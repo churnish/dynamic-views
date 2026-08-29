@@ -87,11 +87,14 @@ declare module 'obsidian' {
     /** Appends native's URL actions (Copy URL, Open link in default browser) to an existing menu and fires `url-menu`. Undocumented — verified present in 1.13.7. */
     handleExternalLinkContextMenu(menu: Menu, url: string): boolean;
   }
+  interface BasesView {
+    /** Shared global that can return the wrong file — the views' currentFile getters exist to bypass it (undocumented API) */
+    file: TFile;
+  }
   interface MetadataCache {
     /** Get all known property types across the vault (undocumented API) */
     getAllPropertyInfos():
-      | Record<string, { type?: string; widget?: string }>
-      | undefined;
+      Record<string, { type?: string; widget?: string }> | undefined;
     /** Get incoming links to a file (undocumented API) */
     getBacklinksForFile(file: TFile): { data: Map<string, LinkCache[]> } | null;
   }

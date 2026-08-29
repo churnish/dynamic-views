@@ -124,10 +124,7 @@ export type LayoutSource =
   | 'initial-render'
   | 'resize-observer'
   | 'image-load'
-  | 'image-coalesced'
   | 'expand-group'
-  | 'compact-mode-sync'
-  | 'property-measured'
   | 'queued-update'
   | 'card-disconnected-fallback';
 

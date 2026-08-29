@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   isCorrectionBlocked,
   type CorrectionGuardState,
-} from '../../src/bases/masonry-view';
+} from '../../src/bases/correction-guards';
 
 const idle: CorrectionGuardState = {
   connected: true,

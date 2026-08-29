@@ -72,6 +72,8 @@ import {
   GRID_ROW_BUDGET,
   SCROLL_IDLE_SYNC_MS,
   DEFERRED_MOUNT_THRESHOLD,
+  FALLBACK_PANE_HEIGHT,
+  EPHEMERAL_OVERFETCH,
 } from '../core/constants';
 import {
   setupBasesSwipePrevention,
@@ -133,16 +135,6 @@ import {
   initializeTextPreviewClampForCards,
 } from '../core/text-preview-dom';
 import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
-
-// Extend Obsidian types
-declare module 'obsidian' {
-  interface App {
-    isMobile: boolean;
-  }
-  interface BasesView {
-    file: TFile;
-  }
-}
 
 export const GRID_VIEW_TYPE = 'dynamic-views-grid';
 
@@ -1308,7 +1300,7 @@ export class DynamicViewsGridView extends BasesView {
       if (this.virtualItemCount === 0) {
         if (this.scrollRestoreState) {
           const s = this.scrollRestoreState;
-          const paneHeight = this.scrollEl.clientHeight || 1000;
+          const paneHeight = this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
           if ('anchorIndex' in s) {
             const paneItems = Math.ceil(
               (s.count * paneHeight) / (s.height || 1)
@@ -1322,7 +1314,9 @@ export class DynamicViewsGridView extends BasesView {
               (s.top + paneHeight) / (s.height || 1),
               1
             );
-            this.virtualItemCount = Math.ceil(s.count * neededFraction * 1.2);
+            this.virtualItemCount = Math.ceil(
+              s.count * neededFraction * EPHEMERAL_OVERFETCH
+            );
           }
           const total = this.totalEntries || this.scrollRestoreState.count;
           this.virtualItemCount = Math.max(
@@ -1339,7 +1333,7 @@ export class DynamicViewsGridView extends BasesView {
         configChangeAnchor &&
         this.virtualItemCount < configChangeAnchor.index + 1
       ) {
-        const paneHeight = this.scrollEl.clientHeight || 1000;
+        const paneHeight = this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
         const totalItems = Math.max(
           1,
           this.virtualItems.length || configChangeAnchor.index

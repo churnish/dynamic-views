@@ -17,6 +17,7 @@ dynamic-views/
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
+│   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-view.ts              # Grid layout view
 │   │   ├── full-screen.ts              # Full screen mobile scrolling + createFullScreenController() factory
 │   │   ├── masonry-view.ts           # Masonry layout view

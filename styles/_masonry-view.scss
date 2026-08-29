@@ -128,7 +128,7 @@
   }
 
   // Must not exceed MOUNT_REMEASURE_MS / MASONRY_CORRECTION_MS in
-  // shared/constants.ts — transitions must finish before next reposition tick
+  // src/core/constants.ts — transitions must finish before next reposition tick
   --masonry-reposition-duration: 200ms;
 
   /* Masonry positioned cards.
@@ -153,19 +153,6 @@
   // transition so positions update in sync with scrollTop compensation
   .masonry-skip-transition .card.masonry-positioned {
     transition: none !important;
-  }
-
-  // During active resize, keep top/left/height transitions for smooth repositioning.
-  // Per-frame JS cost is ~0.3ms after offset skip — budget for transition smoothing.
-  // Width is NOT transitioned — left positions assume target width instantly.
-  .masonry-resize-active .card.masonry-positioned {
-    transition:
-      top var(--masonry-reposition-duration) ease,
-      left var(--masonry-reposition-duration) ease,
-      box-shadow var(--dynamic-views-anim-duration-fast) ease-in-out,
-      background-color var(--dynamic-views-anim-duration-fast) ease,
-      scale var(--dynamic-views-anim-duration-fast) ease,
-      translate var(--dynamic-views-anim-duration-fast) ease;
   }
 }
 

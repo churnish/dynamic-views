@@ -15,10 +15,11 @@ export const HIDDEN_BUFFER_MULTIPLIER = 2;
 /** Scroll event throttle in milliseconds */
 export const SCROLL_THROTTLE_MS = 100;
 
-/** Scroll-idle debounce for virtual scroll fallback sync (ms).
- * Velocity gate suppresses budgetExhausted reschedule during fast scroll —
- * this timeout guarantees a final sync after scroll stops. Must exceed
- * SCROLL_THROTTLE_MS so the idle fires after the last throttled check. */
+/** Scroll-idle debounce (ms) with two consumers: Grid's scroll-idle fallback
+ * sync (velocity gate suppresses budgetExhausted reschedule during fast scroll —
+ * this timeout guarantees a final sync after scroll stops) and Masonry's WebKit
+ * momentum flush of deferred image relayouts. Must exceed SCROLL_THROTTLE_MS
+ * so the idle fires after the last throttled check. */
 export const SCROLL_IDLE_SYNC_MS = 150;
 
 /** Rows per column for batch size calculation */
@@ -35,15 +36,30 @@ export const UNMEASURED_CARD_HEIGHT = 200;
 /** Card count above which ephemeral scroll restore uses deferred mount (creates unmounted VirtualItems + pane-only mount via syncVirtualScroll). */
 export const DEFERRED_MOUNT_THRESHOLD = 200;
 
-/** Masonry correction delay and transition duration in ms (must match CSS masonry-correcting) */
+/** Fallback pane height (px) when the scroll container reports 0 (hidden or not yet laid out). */
+export const FALLBACK_PANE_HEIGHT = 1000;
+
+/** Overfetch multiplier for ephemeral scroll restore — covers estimate error when sizing the restore batch. */
+export const EPHEMERAL_OVERFETCH = 1.2;
+
+/** Masonry correction delay and transition duration in ms (JS-only timing marker; no CSS counterpart) */
 export const MASONRY_CORRECTION_MS = 200;
 
 /** Throttle interval for scroll-concurrent CLS correction.
  *  During post-resize scroll, corrections run at most once per this interval. */
 export const SCROLL_CORRECTION_INTERVAL_MS = 1000;
 
+/** Safety-net window (ms) that clears postResizeScrollActive when the user never scrolls after a resize. */
+export const POST_RESIZE_IDLE_MS = 2000;
+
+// Stable-column imbalance thresholds — empirically tuned against grouped-batch column drift.
+/** Greedy relayout triggers when the stable column-height range exceeds the greedy range by this ratio. */
+export const IMBALANCE_RATIO = 1.5;
+/** ...and by at least this many gap-widths in absolute terms. */
+export const IMBALANCE_MIN_GAPS = 8;
+
 /** Throttle interval for post-mount remeasure during scroll.
- * --masonry-reposition-duration in _core.scss must not exceed this value. */
+ * --masonry-reposition-duration in styles/_masonry-view.scss must not exceed this value. */
 export const MOUNT_REMEASURE_MS = 200;
 
 /** Masonry mount budget fallback before first layout (card width unknown).
