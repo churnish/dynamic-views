@@ -82,6 +82,8 @@ import {
   SCROLL_MOUNT_BUDGET,
   GRID_ROW_BUDGET,
   DEFERRED_MOUNT_THRESHOLD,
+  MOMENTUM_GUARD_MS,
+  BATCH_IMAGE_WAIT_MS,
   computeHoverScale,
 } from '../core/constants';
 import {
@@ -270,6 +272,8 @@ export class DynamicViewsMasonryView extends BasesView {
   private virtualItemCount: number = 50;
   private isLoading: boolean = false;
   private batchLayoutPending: boolean = false;
+  /** Data update arrived while a batch held isLoading — replayed when the batch settles or bails. */
+  private pendingDataUpdate = false;
   private pendingImageRelayout: boolean = false;
   /** Blocks synchronous onMountRemeasure while unmounted post-resize cards remain.
    *  Cleared when all items are measured at the current width. Prevents cascade
@@ -412,7 +416,9 @@ export class DynamicViewsMasonryView extends BasesView {
     if (wasCollapsed) {
       // Expanding: surgically populate only this group (avoids full re-render flash)
       if (groupEl && this.data) {
-        void this.expandGroup(collapseKey, groupEl);
+        void this.expandGroup(collapseKey, groupEl).catch((e) =>
+          console.error('Dynamic Views: group expand failed', e)
+        );
       }
     } else {
       // Collapsing: destroy cards, then scroll header to pane top — all
@@ -612,7 +618,14 @@ export class DynamicViewsMasonryView extends BasesView {
   // #endregion Group collapse/expand
   // #region WebKit momentum guard
   private isWebKitCoasting(): boolean {
-    return Platform.isIosApp && !this.touchActive;
+    // Time-bounded like Grid's momentum guard — without the window, a mouse or
+    // keyboard scroll after the last touch would defer work indefinitely.
+    // Before any touch, touchActive is true, so the predicate is false.
+    return (
+      Platform.isIosApp &&
+      !this.touchActive &&
+      performance.now() - this.lastTouchEndTime < MOMENTUM_GUARD_MS
+    );
   }
 
   private clearMomentumIdleTimer(): void {
@@ -703,7 +716,9 @@ export class DynamicViewsMasonryView extends BasesView {
         this.virtualItemCount + batchSize,
         this.totalEntries
       );
-      void this.appendBatch(settings);
+      void this.appendBatch(settings).catch((e) =>
+        console.error('Dynamic Views: batch append failed', e)
+      );
     }
   }
   // #endregion Batch sizing
@@ -1018,8 +1033,9 @@ export class DynamicViewsMasonryView extends BasesView {
         return;
       }
 
-      // Guard: skip if batch loading in progress
+      // Guard: skip if batch loading in progress — flag it so the batch replays the update when it settles
       if (this.isLoading) {
+        this.pendingDataUpdate = true;
         return;
       }
 
@@ -1032,9 +1048,6 @@ export class DynamicViewsMasonryView extends BasesView {
         this.renderState.abortController.abort();
       }
       this.renderState.abortController = new AbortController();
-
-      // Reset focusable card index to prevent out-of-bounds when card count changes
-      this.focusState.cardIndex = 0;
 
       const groupedData = this.data.groupedData;
       const allEntries = this.data.data;
@@ -1402,6 +1415,10 @@ export class DynamicViewsMasonryView extends BasesView {
         this.renderState.version !== currentVersion ||
         this.renderState.abortController?.signal.aborted
       ) {
+        // An aborted render un-claims only its own hash — a superseding render has already written its own claim synchronously, and an unconditional reset would clobber it (tab-switch-flash rebuild).
+        if (this.renderState.lastRenderHash === renderHash) {
+          this.renderState.lastRenderHash = '';
+        }
         return;
       }
 
@@ -1411,6 +1428,11 @@ export class DynamicViewsMasonryView extends BasesView {
         '--dynamic-views-preserve-height': `${currentHeight}px`,
       });
       this.containerEl.addClass('dynamic-views-height-preserved');
+
+      // Reset focusable card index only when a rebuild is certain — resetting
+      // before the early returns above would desync the roving tabindex on
+      // skipped renders (prevents out-of-bounds when card count changes)
+      this.focusState.cardIndex = 0;
 
       // Clear and re-render
       this.containerEl.empty();
@@ -1736,7 +1758,7 @@ export class DynamicViewsMasonryView extends BasesView {
             ?.classList.remove('skip-cover-fade');
         });
       });
-    })();
+    })().catch((e) => console.error('Dynamic Views: render failed', e));
   }
   // #endregion Data processing
   // #region Layout engine
@@ -1801,8 +1823,17 @@ export class DynamicViewsMasonryView extends BasesView {
       if (source === 'image-load') {
         if (!this.pendingImageRelayout) {
           this.pendingImageRelayout = true;
-          // During WebKit momentum, don't schedule rAF — flush at scroll idle
-          if (this.isWebKitCoasting()) return;
+          // During WebKit momentum, don't schedule rAF — arm the idle timer
+          // instead (mirrors the scroll listener) so the deferred relayout
+          // still flushes when no further scroll event fires to arm it.
+          if (this.isWebKitCoasting()) {
+            this.clearMomentumIdleTimer();
+            this.momentumIdleTimer = window.setTimeout(() => {
+              this.momentumIdleTimer = null;
+              this.flushMomentumDeferred();
+            }, SCROLL_IDLE_SYNC_MS);
+            return;
+          }
           this.win.requestAnimationFrame(() => {
             if (!this.pendingImageRelayout || this.correctionBlocked()) return;
             this.pendingImageRelayout = false;
@@ -1934,13 +1965,13 @@ export class DynamicViewsMasonryView extends BasesView {
 
             // Store result for appendBatch continuation and stable column guards.
             // Positions built from VirtualItems updated in-place by proportionalResizeLayout.
-            // heights intentionally omitted — proportional values are scaled,
-            // not original measured heights. appendBatch merge handles undefined.
+            // Proportional heights ARE item.height — index-aligned with positions, safe for the appendBatch merge.
             this.groupLayoutResults.set(groupKey, {
               positions: groupItems.map((item) => ({
                 left: item.x,
                 top: item.y,
               })),
+              heights: groupItems.map((item) => item.height),
               columnHeights,
               containerHeight,
               containerWidth,
@@ -2486,8 +2517,11 @@ export class DynamicViewsMasonryView extends BasesView {
       }
 
       if (delta !== 0) {
-        this.compensatingScrollCount++;
         this.scrollEl.scrollTop = scrollTop + delta;
+        // Count only writes that actually moved scrollTop — no-op writes (clamp boundary, sub-pixel) fire no scroll event, and counting them would swallow a real user scroll
+        if (this.scrollEl.scrollTop !== scrollTop) {
+          this.compensatingScrollCount++;
+        }
       }
     }
 
@@ -2797,6 +2831,7 @@ export class DynamicViewsMasonryView extends BasesView {
     const stableColumns = priorColumns === columns;
     const columnAssignments: number[] = [];
     const hoverScaleX = computeHoverScale(cardWidth);
+    let wroteExplicitHeight = false;
 
     for (let i = 0; i < groupItems.length; i++) {
       const item = groupItems[i];
@@ -2837,10 +2872,15 @@ export class DynamicViewsMasonryView extends BasesView {
         item.el.style.left = `${left}px`;
         item.el.style.top = `${top}px`;
         item.el.style.height = `${height}px`;
+        wroteExplicitHeight = true;
         item.el.style.setProperty('--hover-scale-x', hoverScaleX);
         item.el.style.setProperty('--hover-scale-y', computeHoverScale(height));
       }
     }
+
+    // The explicit heights written above must be tracked, or the at-rest
+    // correction never clears them and its drift check passes falsely.
+    if (wroteExplicitHeight) this.hasExplicitScrollHeights = true;
 
     const maxH = columns > 0 ? Math.max(...columnHeights) : 0;
     const containerHeight = Math.round(maxH > 0 ? maxH - gap : 0);
@@ -3653,11 +3693,11 @@ export class DynamicViewsMasonryView extends BasesView {
             const nextSibling = item.el.nextSibling;
             item.el.remove();
 
-            // Detached scratch parent — renderCard() needs something to build
-            // into, but only handle.el is inserted (via insertBefore, to restore
-            // the card's original sibling position). tempContainer itself is
-            // never attached, so createDiv() cannot be used.
-            const tempContainer = item.el.ownerDocument.createElement('div');
+            // Detached scratch parent — renderCard() builds into it, but only
+            // handle.el is inserted (via insertBefore, to restore the card's
+            // original sibling position). The window-level createDiv leaves it
+            // unparented while keeping it in the card's own document.
+            const tempContainer = getOwnerWindow(item.el).createDiv();
             const handle = this.renderCard(
               tempContainer,
               newCard,
@@ -3741,6 +3781,23 @@ export class DynamicViewsMasonryView extends BasesView {
   }
   // #endregion Card rendering
   // #region Infinite scroll
+  /** Replay a data update that arrived while a batch held isLoading. */
+  private consumePendingDataUpdate(): void {
+    if (this.pendingDataUpdate) {
+      this.pendingDataUpdate = false;
+      // Reset the throttle so the replay is not rejected as a duplicate
+      this.lastDataUpdateTime.value = 0;
+      this.onDataUpdated();
+    }
+  }
+
+  /** Bail out of a batch: clear both flags, then replay any update the batch blocked. */
+  private abandonBatch(): void {
+    this.batchLayoutPending = false;
+    this.isLoading = false;
+    this.consumePendingDataUpdate();
+  }
+
   private async appendBatch(settings: ResolvedSettings): Promise<void> {
     // Guard: return early if data not initialized or no masonry container
     if (!this.data || !this.masonryContainer) {
@@ -3979,13 +4036,11 @@ export class DynamicViewsMasonryView extends BasesView {
 
         const runPerGroupLayout = () => {
           if (!this.containerEl?.isConnected) {
-            this.batchLayoutPending = false;
-            this.isLoading = false;
+            this.abandonBatch();
             return;
           }
           if (this.renderState.version !== currentVersion) {
-            this.batchLayoutPending = false;
-            this.isLoading = false;
+            this.abandonBatch();
             return;
           }
 
@@ -3993,8 +4048,8 @@ export class DynamicViewsMasonryView extends BasesView {
           // alignment when cards are missing from the per-group arrays
           const allNewCards = [...newCardsPerGroup.values()].flat();
           if (allNewCards.some((c) => !c.isConnected)) {
-            this.batchLayoutPending = false;
-            this.isLoading = false;
+            // Must run BEFORE the dispatch — the layout closure early-returns while batchLayoutPending is true
+            this.abandonBatch();
             // When unmounted items exist this dispatch no-ops by design — the
             // version guard means a full re-render is imminent and owns recovery.
             this.updateLayoutRef.current?.('card-disconnected-fallback');
@@ -4153,10 +4208,11 @@ export class DynamicViewsMasonryView extends BasesView {
                 'masonry-skip-transition'
               );
             });
+            // Flags clear in finally so a layout throw cannot strand them (a stuck batchLayoutPending blocks every future relayout)
+            this.batchLayoutPending = false;
+            this.isLoading = false;
+            this.consumePendingDataUpdate();
           }
-
-          this.batchLayoutPending = false;
-          this.isLoading = false;
 
           // Catch height drift in previously-positioned cards whose image-load
           // signals were blocked by batchLayoutPending (e.g., batch 1 covers
@@ -4199,14 +4255,12 @@ export class DynamicViewsMasonryView extends BasesView {
         const runAfterLayout = (fn: () => void) => {
           this.win.requestAnimationFrame(() => {
             if (!this.containerEl?.isConnected) {
-              this.batchLayoutPending = false;
-              this.isLoading = false;
+              this.abandonBatch();
               return;
             }
             this.win.requestAnimationFrame(() => {
               if (!this.containerEl?.isConnected) {
-                this.batchLayoutPending = false;
-                this.isLoading = false;
+                this.abandonBatch();
                 return;
               }
               fn();
@@ -4245,31 +4299,35 @@ export class DynamicViewsMasonryView extends BasesView {
           if (uncachedImages.length === 0) {
             runAfterLayout(runPerGroupLayout);
           } else {
-            void Promise.all(
-              uncachedImages.map(
-                (img) =>
-                  new Promise<void>((resolve) => {
-                    if (img.complete) {
-                      resolve();
-                      return;
-                    }
-                    img.addEventListener('load', () => resolve(), {
-                      once: true,
-                    });
-                    img.addEventListener('error', () => resolve(), {
-                      once: true,
-                    });
-                  })
-              )
-            ).then(() => {
+            // Race against a timeout — stalled requests must not strand batch flags; partial heights self-correct via the batch-settle remeasure
+            void Promise.race([
+              Promise.all(
+                uncachedImages.map(
+                  (img) =>
+                    new Promise<void>((resolve) => {
+                      if (img.complete) {
+                        resolve();
+                        return;
+                      }
+                      img.addEventListener('load', () => resolve(), {
+                        once: true,
+                      });
+                      img.addEventListener('error', () => resolve(), {
+                        once: true,
+                      });
+                    })
+                )
+              ),
+              new Promise<void>((resolve) => {
+                window.setTimeout(resolve, BATCH_IMAGE_WAIT_MS);
+              }),
+            ]).then(() => {
               if (!this.containerEl?.isConnected) {
-                this.batchLayoutPending = false;
-                this.isLoading = false;
+                this.abandonBatch();
                 return;
               }
               if (this.renderState.version !== currentVersion) {
-                this.batchLayoutPending = false;
-                this.isLoading = false;
+                this.abandonBatch();
                 return;
               }
               runAfterLayout(runPerGroupLayout);

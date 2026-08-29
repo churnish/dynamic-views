@@ -76,6 +76,9 @@ export const GRID_ROW_BUDGET = 2;
  *  deceleration (which is killed by any programmatic scrollTop write). */
 export const MOMENTUM_GUARD_MS = 3000;
 
+/** Max wait (ms) for uncached batch images before layout proceeds — stalled requests must not strand batch flags; partial heights self-correct via the batch-settle remeasure. */
+export const BATCH_IMAGE_WAIT_MS = 3000;
+
 /** Delay for safety net remeasure after initial render.
  * Catches slow async height changes that the double-rAF deferred remeasure misses. */
 export const INITIAL_REMEASURE_MS = 500;

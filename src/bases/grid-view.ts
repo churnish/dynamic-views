@@ -1046,9 +1046,6 @@ export class DynamicViewsGridView extends BasesView {
       }
       this.renderState.abortController = new AbortController();
 
-      // Reset focusable card index to prevent out-of-bounds when card count changes
-      this.focusState.cardIndex = 0;
-
       const groupedData = this.data.groupedData;
       const allEntries = this.data.data;
 
@@ -1435,6 +1432,10 @@ export class DynamicViewsGridView extends BasesView {
         this.renderState.version !== currentVersion ||
         this.renderState.abortController?.signal.aborted
       ) {
+        // An aborted render un-claims only its own hash — a superseding render has already written its own claim synchronously, and an unconditional reset would clobber it (tab-switch-flash rebuild).
+        if (this.renderState.lastRenderHash === renderHash) {
+          this.renderState.lastRenderHash = '';
+        }
         return;
       }
 
@@ -1450,6 +1451,11 @@ export class DynamicViewsGridView extends BasesView {
       const savedEstimatedHeight = this.ephemeralEstimatedHeight;
       this.resetVirtualState();
       this.ephemeralEstimatedHeight = savedEstimatedHeight;
+
+      // Reset focusable card index only when a rebuild is certain — resetting
+      // before the early returns above would desync the roving tabindex on
+      // skipped renders (prevents out-of-bounds when card count changes)
+      this.focusState.cardIndex = 0;
 
       // Clear and re-render
       this.containerEl.empty();
@@ -1992,7 +1998,7 @@ export class DynamicViewsGridView extends BasesView {
       });
 
       // Note: Don't reset isLoading here - scroll listener may have started a batch
-    })();
+    })().catch((e) => console.error('Dynamic Views: render failed', e));
   }
   // #endregion Data processing
   // #region Card rendering
@@ -2787,11 +2793,12 @@ export class DynamicViewsGridView extends BasesView {
       this.focusState.hoveredEl = null;
     }
 
-    // Detached creation — the placeholder takes the card's place via
-    // replaceWith rather than being appended, so createDiv() (which always
-    // appends) cannot be used.
-    const placeholder = item.el.ownerDocument.createElement('div');
-    placeholder.className = 'dynamic-views-grid-placeholder';
+    // Detached: the placeholder takes the card's place via replaceWith, which
+    // createEl's parent option cannot express. The window-level createDiv leaves
+    // it unparented while keeping it in the card's own document.
+    const placeholder = getOwnerWindow(item.el).createDiv({
+      cls: 'dynamic-views-grid-placeholder',
+    });
     placeholder.style.height = `${item.height}px`;
     placeholder.style.minHeight = `${item.height}px`;
 

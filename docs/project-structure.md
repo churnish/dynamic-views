@@ -123,6 +123,7 @@ dynamic-views/
 │   │   ├── full-screen-factory.test.ts
 │   │   ├── grid-equalize.test.ts
 │   │   ├── grid-scroll.test.ts
+│   │   ├── proportional-layout.test.ts
 │   │   ├── shared-renderer.test.ts
 │   │   ├── sync-responsive-classes.test.ts
 │   │   └── utils.test.ts

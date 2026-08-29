@@ -1,0 +1,225 @@
+/**
+ * Tests for proportionalResizeLayout from masonry-view.ts.
+ *
+ * The method is private but self-contained (its only instance state is the
+ * hasExplicitScrollHeights flag), so it is invoked directly off the prototype
+ * with a minimal stub as `this`.
+ */
+
+import { describe, it, expect } from 'vitest';
+import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
+import type { VirtualItem } from '../../src/core/virtual-scroll';
+
+// ---------------------------------------------------------------------------
+// Prototype access + stub
+// ---------------------------------------------------------------------------
+
+interface ProportionalResult {
+  containerHeight: number;
+  columnHeights: number[];
+  columnAssignments: number[];
+}
+
+type ProportionalResizeLayout = (
+  this: LayoutStub,
+  groupItems: VirtualItem[],
+  cardWidth: number,
+  columns: number,
+  gap: number,
+  priorColumns: number | undefined
+) => ProportionalResult;
+
+const proportionalResizeLayout = (
+  DynamicViewsMasonryView.prototype as unknown as {
+    proportionalResizeLayout: ProportionalResizeLayout;
+  }
+).proportionalResizeLayout;
+
+interface LayoutStub {
+  hasExplicitScrollHeights: boolean;
+}
+
+function makeStub(): LayoutStub {
+  return { hasExplicitScrollHeights: false };
+}
+
+// ---------------------------------------------------------------------------
+// VirtualItem factory
+// ---------------------------------------------------------------------------
+
+// measuredAtWidth 0 makes estimateUnmountedHeight pass `height` through
+// unscaled, keeping the column math exact.
+function makeItem(overrides: Partial<VirtualItem> = {}): VirtualItem {
+  return {
+    index: 0,
+    x: -1,
+    y: -1,
+    width: -1,
+    height: 100,
+    measuredHeight: 0,
+    measuredAtWidth: 0,
+    scalableHeight: 0,
+    fixedHeight: 0,
+    col: 0,
+    cardData: null as unknown as VirtualItem['cardData'],
+    entry: null as unknown as VirtualItem['entry'],
+    groupKey: undefined,
+    compactStacked: false,
+    hasBeenMounted: false,
+    el: null,
+    handle: null,
+    ...overrides,
+  };
+}
+
+const CARD_WIDTH = 100;
+const GAP = 10;
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('proportionalResizeLayout', () => {
+  it('reuses stored column assignments when priorColumns === columns', () => {
+    const items = [
+      makeItem({ height: 100, col: 1 }),
+      makeItem({ height: 50, col: 0 }),
+      makeItem({ height: 80, col: 1 }),
+    ];
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      2,
+      GAP,
+      2
+    );
+
+    // Greedy would assign [0, 1, 1] — stable reuse keeps the stored columns
+    expect(result.columnAssignments).toEqual([1, 0, 1]);
+    expect(result.columnHeights).toEqual([60, 200]);
+    // Items stack within their stored column
+    expect(items[0].y).toBe(0);
+    expect(items[2].y).toBe(110);
+  });
+
+  it('falls back to greedy shortest-column when the column count changed', () => {
+    const items = [
+      makeItem({ height: 100, col: 1 }),
+      makeItem({ height: 50, col: 0 }),
+      makeItem({ height: 80, col: 1 }),
+    ];
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      2,
+      GAP,
+      3
+    );
+
+    expect(result.columnAssignments).toEqual([0, 1, 1]);
+    expect(result.columnHeights).toEqual([110, 150]);
+    expect(result.containerHeight).toBe(140);
+  });
+
+  it('falls back to greedy when priorColumns is undefined', () => {
+    const items = [
+      makeItem({ height: 100, col: 1 }),
+      makeItem({ height: 50, col: 1 }),
+    ];
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      2,
+      GAP,
+      undefined
+    );
+
+    expect(result.columnAssignments).toEqual([0, 1]);
+  });
+
+  it('clamps stale column indices to the last column', () => {
+    const items = [makeItem({ height: 100, col: 5 })];
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      2,
+      GAP,
+      2
+    );
+
+    expect(result.columnAssignments).toEqual([1]);
+    expect(items[0].col).toBe(1);
+    expect(items[0].x).toBe(CARD_WIDTH + GAP);
+  });
+
+  it('reports container height as the tallest column minus the trailing gap', () => {
+    const items = [
+      makeItem({ height: 120, col: 0 }),
+      makeItem({ height: 40, col: 1 }),
+    ];
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      2,
+      GAP,
+      2
+    );
+
+    // Tallest column: 120 + gap → containerHeight strips the trailing gap
+    expect(result.columnHeights).toEqual([130, 50]);
+    expect(result.containerHeight).toBe(120);
+  });
+
+  it('updates VirtualItem x/y/width/height/col in place', () => {
+    const item = makeItem({ height: 75, col: 1 });
+
+    proportionalResizeLayout.call(makeStub(), [item], CARD_WIDTH, 2, GAP, 2);
+
+    expect(item.x).toBe(CARD_WIDTH + GAP);
+    expect(item.y).toBe(0);
+    expect(item.width).toBe(CARD_WIDTH);
+    expect(item.height).toBe(75);
+    expect(item.col).toBe(1);
+  });
+
+  it('writes explicit styles to mounted cards and flags hasExplicitScrollHeights', () => {
+    const el = document.createElement('div');
+    const items = [
+      makeItem({ height: 90, col: 0, el }),
+      makeItem({ height: 60, col: 1 }),
+    ];
+    const stub = makeStub();
+
+    proportionalResizeLayout.call(stub, items, CARD_WIDTH, 2, GAP, 2);
+
+    expect(el.style.width).toBe(`${CARD_WIDTH}px`);
+    expect(el.style.left).toBe('0px');
+    expect(el.style.top).toBe('0px');
+    expect(el.style.height).toBe('90px');
+    // Locks the explicit-height tracking: the at-rest correction must see
+    // these heights to clear them before its drift check
+    expect(stub.hasExplicitScrollHeights).toBe(true);
+  });
+
+  it('leaves hasExplicitScrollHeights untouched when no item is mounted', () => {
+    const items = [
+      makeItem({ height: 90, col: 0 }),
+      makeItem({ height: 60, col: 1 }),
+    ];
+    const stub = makeStub();
+
+    proportionalResizeLayout.call(stub, items, CARD_WIDTH, 2, GAP, 2);
+
+    expect(stub.hasExplicitScrollHeights).toBe(false);
+  });
+});
