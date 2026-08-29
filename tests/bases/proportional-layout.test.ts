@@ -9,6 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import type { VirtualItem } from '../../src/core/virtual-scroll';
+import type { MasonryLayoutResult } from '../../src/utils/masonry-layout';
 
 // ---------------------------------------------------------------------------
 // Prototype access + stub
@@ -26,7 +27,8 @@ type ProportionalResizeLayout = (
   cardWidth: number,
   columns: number,
   gap: number,
-  priorColumns: number | undefined
+  priorColumns: number | undefined,
+  reuse?: MasonryLayoutResult
 ) => ProportionalResult;
 
 const proportionalResizeLayout = (
@@ -221,5 +223,87 @@ describe('proportionalResizeLayout', () => {
     proportionalResizeLayout.call(stub, items, CARD_WIDTH, 2, GAP, 2);
 
     expect(stub.hasExplicitScrollHeights).toBe(false);
+  });
+});
+
+describe('proportionalResizeLayout array reuse', () => {
+  function makeReuse(itemCount: number, columns: number): MasonryLayoutResult {
+    return {
+      positions: Array.from({ length: itemCount }, () => ({
+        left: -1,
+        top: -1,
+      })),
+      heights: new Array(itemCount).fill(-1),
+      columnHeights: new Array(columns).fill(999),
+      containerHeight: 0,
+      containerWidth: 0,
+      cardWidth: 0,
+      columns,
+      columnAssignments: new Array(itemCount).fill(-1),
+    };
+  }
+
+  it('refills the supplied arrays in place instead of allocating', () => {
+    const items = [
+      makeItem({ height: 100, col: 1 }),
+      makeItem({ height: 50, col: 0 }),
+    ];
+    const reuse = makeReuse(2, 2);
+    const heightsRef = reuse.columnHeights;
+    const assignmentsRef = reuse.columnAssignments;
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      2,
+      GAP,
+      2,
+      reuse
+    );
+
+    expect(result.columnHeights).toBe(heightsRef);
+    expect(result.columnAssignments).toBe(assignmentsRef);
+    // Stale 999 seeds are zeroed before accumulation
+    expect(result.columnHeights).toEqual([60, 110]);
+    expect(result.columnAssignments).toEqual([1, 0]);
+  });
+
+  it('allocates fresh arrays when the item count no longer matches', () => {
+    const items = [makeItem({ height: 100, col: 0 })];
+    const reuse = makeReuse(5, 2);
+    const assignmentsRef = reuse.columnAssignments;
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      2,
+      GAP,
+      2,
+      reuse
+    );
+
+    expect(result.columnAssignments).not.toBe(assignmentsRef);
+    expect(result.columnAssignments).toEqual([0]);
+  });
+
+  it('allocates a fresh column-height array when the column count changed', () => {
+    const items = [makeItem({ height: 100, col: 0 })];
+    const reuse = makeReuse(1, 2);
+    const heightsRef = reuse.columnHeights;
+
+    const result = proportionalResizeLayout.call(
+      makeStub(),
+      items,
+      CARD_WIDTH,
+      3,
+      GAP,
+      2,
+      reuse
+    );
+
+    expect(result.columnHeights).not.toBe(heightsRef);
+    expect(result.columnHeights).toHaveLength(3);
   });
 });

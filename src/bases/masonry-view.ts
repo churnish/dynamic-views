@@ -1765,13 +1765,27 @@ export class DynamicViewsMasonryView extends CardViewShared {
             if (groupItems.length === 0) continue;
 
             const existingResult = this.groupLayoutResults.get(groupKey);
+            // In-place invariant: when the shape is unchanged the stored result
+            // is refilled rather than replaced. Safe because no consumer keeps a
+            // MasonryLayoutResult across frames — mergeIncrementalResult and
+            // resolveStableOrGreedy both read the map at use and return fresh
+            // objects, and the synthetic-offset snapshot copies containerHeight
+            // by value. Resize fires per frame, so a fresh positions array plus
+            // one object per card per group per frame is pure allocator churn.
+            const reusable =
+              existingResult &&
+              existingResult.columns === columns &&
+              existingResult.positions.length === groupItems.length
+                ? existingResult
+                : undefined;
             const { containerHeight, columnHeights, columnAssignments } =
               this.proportionalResizeLayout(
                 groupItems,
                 cardWidth,
                 columns,
                 gap,
-                existingResult?.columns
+                existingResult?.columns,
+                reusable
               );
 
             const container =
@@ -1784,19 +1798,44 @@ export class DynamicViewsMasonryView extends CardViewShared {
             // Store result for appendBatch continuation and stable column guards.
             // Positions built from VirtualItems updated in-place by proportionalResizeLayout.
             // Proportional heights ARE item.height — index-aligned with positions, safe for the appendBatch merge.
-            this.groupLayoutResults.set(groupKey, {
-              positions: groupItems.map((item) => ({
-                left: item.x,
-                top: item.y,
-              })),
-              heights: groupItems.map((item) => item.height),
-              columnHeights,
-              containerHeight,
-              containerWidth,
-              cardWidth,
-              columns,
-              columnAssignments,
-            });
+            if (reusable) {
+              const positions = reusable.positions;
+              let heights = reusable.heights;
+              if (!heights || heights.length !== groupItems.length) {
+                heights = new Array(groupItems.length).fill(0) as number[];
+                reusable.heights = heights;
+              }
+              for (let i = 0; i < groupItems.length; i++) {
+                const item = groupItems[i];
+                positions[i].left = item.x;
+                positions[i].top = item.y;
+                heights[i] = item.height;
+              }
+              reusable.columnHeights = columnHeights;
+              reusable.containerHeight = containerHeight;
+              reusable.containerWidth = containerWidth;
+              reusable.cardWidth = cardWidth;
+              reusable.columns = columns;
+              reusable.columnAssignments = columnAssignments;
+              // These heights are scaled estimates, not DOM measurements — the
+              // replaced-object path dropped this field, so clearing it keeps
+              // updateVirtualItemPositions from refreshing baselines off them
+              reusable.measuredAtCardWidth = undefined;
+            } else {
+              this.groupLayoutResults.set(groupKey, {
+                positions: groupItems.map((item) => ({
+                  left: item.x,
+                  top: item.y,
+                })),
+                heights: groupItems.map((item) => item.height),
+                columnHeights,
+                containerHeight,
+                containerWidth,
+                cardWidth,
+                columns,
+                columnAssignments,
+              });
+            }
           }
           this.lastLayoutWidth = containerWidth;
           // Group container heights changed — update offsets before sync.
@@ -2698,21 +2737,34 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
   /** Proportional resize: single-pass layout with zero intermediate allocations.
    *  Inlines the greedy shortest-column algorithm, updates VirtualItems in-place,
-   *  and writes styles to mounted cards — all in one iteration. */
+   *  and writes styles to mounted cards — all in one iteration.
+   *
+   *  `reuse` supplies the previous result's arrays to refill rather than
+   *  replace. Every slot is overwritten before return, so no stale value can
+   *  survive; see the caller for why in-place is safe. */
   private proportionalResizeLayout(
     groupItems: VirtualItem[],
     cardWidth: number,
     columns: number,
     gap: number,
-    priorColumns: number | undefined
+    priorColumns: number | undefined,
+    reuse?: MasonryLayoutResult
   ): {
     containerHeight: number;
     columnHeights: number[];
     columnAssignments: number[];
   } {
-    const columnHeights = new Array(columns).fill(0) as number[];
+    const columnHeights =
+      reuse && reuse.columnHeights.length === columns
+        ? reuse.columnHeights.fill(0)
+        : (new Array(columns).fill(0) as number[]);
     const stableColumns = priorColumns === columns;
-    const columnAssignments: number[] = [];
+    // Pre-sized and zero-filled rather than push-grown: index writes keep the
+    // array packed, and a holey array would cost every later read
+    const columnAssignments =
+      reuse && reuse.columnAssignments.length === groupItems.length
+        ? reuse.columnAssignments
+        : (new Array(groupItems.length).fill(0) as number[]);
     let wroteExplicitHeight = false;
 
     for (let i = 0; i < groupItems.length; i++) {
@@ -2739,7 +2791,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const left = col * (cardWidth + gap);
       const top = columnHeights[col];
       columnHeights[col] += height + gap;
-      columnAssignments.push(col);
+      columnAssignments[i] = col;
 
       // Update VirtualItem in-place (replaces updateVirtualItemPositions)
       item.x = left;
