@@ -9,7 +9,8 @@ export interface MasonryPosition {
 }
 
 export interface MasonryLayoutParams {
-  cards: HTMLElement[];
+  cards?: HTMLElement[]; // Card elements for the DOM-read height fallback — heights is required when absent
+  count: number; // Number of cards to lay out
   containerWidth: number;
   cardSize: number; // Represents minimum width; actual width may be larger to fill space
   minColumns: number;
@@ -98,7 +99,7 @@ function finalizeContainerHeight(columnHeights: number[], gap: number): number {
 export function calculateMasonryLayout(
   params: MasonryLayoutParams
 ): MasonryLayoutResult {
-  const { cards, heights: preHeights } = params;
+  const { cards, count, heights: preHeights } = params;
   // Validate inputs - clamp negative values to 0 (calculateMasonryDimensions clamps its own inputs)
   const containerWidth = Math.max(0, params.containerWidth);
   const gap = Math.max(0, params.gap);
@@ -117,11 +118,19 @@ export function calculateMasonryLayout(
   // Use pre-measured heights if provided and valid (avoids reflow in grouped mode),
   // otherwise batch read all card heights in single pass
   const heights =
-    preHeights && preHeights.length === cards.length
+    preHeights && preHeights.length === count
       ? preHeights
-      : cards.map((card) => card.offsetHeight);
+      : cards
+        ? cards.map((card) => card.offsetHeight)
+        : null;
+  // A heightless call without elements has nothing to measure — caller bug
+  if (!heights) {
+    throw new Error(
+      'calculateMasonryLayout: heights (length === count) required when cards is absent'
+    );
+  }
 
-  for (let index = 0; index < cards.length; index++) {
+  for (let index = 0; index < count; index++) {
     const shortestColumn = findShortestColumn(columnHeights);
 
     // Calculate position
@@ -214,21 +223,13 @@ export interface StableRepositionParams {
   columns: number;
   cardWidth: number;
   gap: number;
-  /** Authoritative column assignments from prior layout — used directly when
-   *  available, bypassing all position-based derivation. */
-  columnAssignments?: number[];
-  /** Fallback: existing positions for column derivation when columnAssignments
-   *  is unavailable (e.g. first layout after upgrade). */
-  existingPositions?: MasonryPosition[];
-  /** Card width when existingPositions were computed. Only used for position-based
-   *  fallback derivation. */
-  existingCardWidth?: number;
+  /** Authoritative column assignments from prior layout */
+  columnAssignments: number[];
 }
 
 /**
  * Reposition cards with stable column assignment — only vertical positions change.
- * Uses stored column assignments directly when available; falls back to deriving
- * columns from existing positions for backwards compatibility.
+ * Uses the stored column assignments directly.
  */
 export function repositionWithStableColumns(params: StableRepositionParams): {
   positions: MasonryPosition[];
@@ -242,32 +243,15 @@ export function repositionWithStableColumns(params: StableRepositionParams): {
     cardWidth,
     gap,
     columnAssignments: priorCols,
-    existingPositions,
-    existingCardWidth,
   } = params;
   const columnHeights = new Array(columns).fill(0) as number[];
   const positions: MasonryPosition[] = [];
   const columnAssignments: number[] = [];
 
-  // Fallback step size for position-based derivation (only when priorCols unavailable)
-  const colStep = (existingCardWidth ?? cardWidth) + gap;
-
-  const count = priorCols?.length ?? existingPositions?.length ?? 0;
-  const heightCount = Math.min(count, newHeights.length);
+  const heightCount = Math.min(priorCols.length, newHeights.length);
   for (let i = 0; i < heightCount; i++) {
-    let col: number;
-    if (priorCols && i < priorCols.length) {
-      // Authoritative: stored column index — immune to width/rounding changes
-      col = Math.min(priorCols[i], columns - 1);
-    } else if (existingPositions && columns > 1) {
-      // Fallback: derive from position (legacy path)
-      col = Math.min(
-        Math.round(existingPositions[i].left / colStep),
-        columns - 1
-      );
-    } else {
-      col = 0;
-    }
+    // Authoritative: stored column index — immune to width/rounding changes; clamp absorbs column-count decreases
+    const col = Math.min(priorCols[i], columns - 1);
     const left = col * (cardWidth + gap);
     const top = columnHeights[col];
     positions.push({ left, top });
@@ -278,6 +262,25 @@ export function repositionWithStableColumns(params: StableRepositionParams): {
   const containerHeight = finalizeContainerHeight(columnHeights, gap);
 
   return { positions, containerHeight, columnHeights, columnAssignments };
+}
+
+/**
+ * Merge an incremental layout result onto the previous full result for a group.
+ * Positions/heights/columnAssignments concatenate; scalar fields come from `next`.
+ */
+export function mergeIncrementalResult(
+  prev: MasonryLayoutResult,
+  next: MasonryLayoutResult
+): MasonryLayoutResult {
+  // Pad a heightless prev with zeros so heights stays index-aligned with positions — offset-indexed consumers (applyCardPositions, updateVirtualItemPositions) rely on shared indices
+  const prevHeights =
+    prev.heights ?? (new Array(prev.positions.length).fill(0) as number[]);
+  return {
+    ...next,
+    positions: [...prev.positions, ...next.positions],
+    heights: [...prevHeights, ...(next.heights ?? [])],
+    columnAssignments: [...prev.columnAssignments, ...next.columnAssignments],
+  };
 }
 
 /**

@@ -52,9 +52,11 @@ import {
   repositionWithStableColumns,
   computeGreedyColumnHeights,
   computeSyntheticGroupOffsets,
+  mergeIncrementalResult,
   type MasonryLayoutResult,
   type MasonryPosition,
 } from '../utils/masonry-layout';
+import { computeBatchRanges } from './batch-slicing';
 import {
   SharedCardRenderer,
   syncResponsiveClasses,
@@ -167,6 +169,12 @@ interface DeferredLayoutDimensions {
   gap: number;
   columns: number;
   cardWidth: number;
+}
+
+/** Write hover scale factors derived from the card's laid-out box */
+function applyHoverScale(el: HTMLElement, width: number, height: number): void {
+  el.style.setProperty('--hover-scale-x', computeHoverScale(width));
+  el.style.setProperty('--hover-scale-y', computeHoverScale(height));
 }
 
 export const MASONRY_VIEW_TYPE = 'dynamic-views-masonry';
@@ -519,43 +527,47 @@ export class DynamicViewsMasonryView extends BasesView {
       this.contentCache.hasImageAvailable
     );
 
-    // Count cards in preceding groups for correct card index
-    const precedingCards = groupEl.parentElement
-      ? Array.from(
-          groupEl.parentElement.querySelectorAll<HTMLElement>(
-            '.bases-cards-group'
-          )
-        )
-          .filter((el) => el !== groupEl)
-          .reduce(
-            (sum, el) =>
-              sum +
-              (el.compareDocumentPosition(groupEl) &
-              Node.DOCUMENT_POSITION_FOLLOWING
-                ? el.querySelectorAll('.card').length
-                : 0),
-            0
-          )
-      : 0;
+    // Data-derived start index: sum entry counts of preceding non-collapsed
+    // groups. Preceding non-collapsed groups are always fully rendered when a
+    // header is expandable (rendering is sequential and reached this header),
+    // so this is both the flat index and the virtualItems splice position.
+    let insertPos = 0;
+    for (const g of this.data.groupedData) {
+      const gk = g.hasKey() ? serializeGroupKey(g.key) : undefined;
+      if (this.getCollapseKey(gk) === collapseKey) break;
+      if (!this.collapsedGroups.has(this.getCollapseKey(gk))) {
+        insertPos += g.entries.length;
+      }
+    }
+
+    // Clamp: a budget-truncated preceding group renders fewer items than its data count, and card indices must match the renumbered VirtualItems below
+    const spliceAt = Math.min(insertPos, this.virtualItems.length);
 
     const expandGroupKey = getGroupKeyDataset(groupEl);
+    const newItems: VirtualItem[] = [];
     for (let i = 0; i < cards.length; i++) {
       const handle = this.renderCard(
         groupEl,
         cards[i],
         entries[i],
-        precedingCards + i,
+        spliceAt + i,
         settings
       );
-      this.virtualItems.push(
+      newItems.push(
         this.createVirtualItem(
-          precedingCards + i,
+          spliceAt + i,
           cards[i],
           entries[i],
           expandGroupKey,
           handle
         )
       );
+    }
+    // Splice at the flat position so virtualItems stays in data order, then
+    // renumber from the insertion point — collapse leaves index gaps behind
+    this.virtualItems.splice(spliceAt, 0, ...newItems);
+    for (let i = spliceAt; i < this.virtualItems.length; i++) {
+      this.virtualItems[i].index = i;
     }
     this.rebuildGroupIndex();
     this.recalculateTotalEntries();
@@ -1683,14 +1695,7 @@ export class DynamicViewsMasonryView extends BasesView {
         // Safety net: delayed remeasure catches slow async height changes
         // (uncached images, text layout) that the double-rAF deferred remeasure misses.
         // Cancelled if remeasureAndReposition runs from RO or image-load before this fires.
-        if (this.initialRemeasureTimeout !== null) {
-          window.clearTimeout(this.initialRemeasureTimeout);
-        }
-        this.initialRemeasureTimeout = window.setTimeout(() => {
-          this.initialRemeasureTimeout = null;
-          if (this.correctionBlocked()) return;
-          this.remeasureAndReposition();
-        }, INITIAL_REMEASURE_MS);
+        this.scheduleInitialRemeasure();
       }
 
       // Update total entries for end indicator (excludes collapsed groups)
@@ -1725,12 +1730,11 @@ export class DynamicViewsMasonryView extends BasesView {
             this.cachedGroupOffsets
           );
           if (anchorTop !== null) {
-            if (this.lastLayoutColumnCount === configChangeColumns) {
-              this.scrollEl.scrollTop = anchorTop + configChangeAnchor.offset;
-            } else {
-              const configGap = getCardSpacing(this.containerEl);
-              this.scrollEl.scrollTop = anchorTop - configGap;
-            }
+            this.scrollEl.scrollTop = this.computeAnchorScrollTop(
+              anchorTop,
+              configChangeColumns,
+              configChangeAnchor.offset
+            );
           }
         } else {
           this.scrollPreservation?.restoreAfterRender();
@@ -1927,13 +1931,7 @@ export class DynamicViewsMasonryView extends BasesView {
         // height constraint. ~3-5ms per frame.
         if (source === 'resize-observer' && hasUnmountedItems) {
           // Snapshot for synthetic offset computation
-          const oldContainerHeightsFastPath = new Map<
-            string | undefined,
-            number
-          >();
-          for (const [key, result] of this.groupLayoutResults) {
-            oldContainerHeightsFastPath.set(key, result.containerHeight);
-          }
+          const oldContainerHeightsFastPath = this.snapshotContainerHeights();
 
           // ── Proportional resize: single-pass, zero DOM reads ──
           // Inlines greedy placement + VirtualItem update + style writes
@@ -1992,14 +1990,13 @@ export class DynamicViewsMasonryView extends BasesView {
               this.cachedGroupOffsets
             );
             if (anchorTop !== null) {
-              if (this.lastLayoutColumnCount === savedColumns) {
-                this.scrollEl.scrollTop = anchorTop + resizeAnchor.offset;
-                scrollTop = anchorTop + resizeAnchor.offset;
-              } else {
-                const resizeGap = getCardSpacing(this.containerEl);
-                this.scrollEl.scrollTop = anchorTop - resizeGap;
-                scrollTop = anchorTop - resizeGap;
-              }
+              const anchoredTop = this.computeAnchorScrollTop(
+                anchorTop,
+                savedColumns,
+                resizeAnchor.offset
+              );
+              this.scrollEl.scrollTop = anchoredTop;
+              scrollTop = anchoredTop;
             }
           }
           this.syncVirtualScroll({ scrollTop, paneHeight });
@@ -2049,9 +2046,7 @@ export class DynamicViewsMasonryView extends BasesView {
 
         // Snapshot for synthetic offsets in finally block
         if (this.hasUserScrolled) {
-          for (const [key, result] of this.groupLayoutResults) {
-            oldContainerHeightsForSync.set(key, result.containerHeight);
-          }
+          oldContainerHeightsForSync = this.snapshotContainerHeights();
         }
 
         // Phase 4: Calculate and apply layout
@@ -2200,17 +2195,7 @@ export class DynamicViewsMasonryView extends BasesView {
             this.postResizeScrollActive = true;
 
             // Safety net: clear flag if user never scrolls.
-            if (this.postResizeIdleTimeout !== null) {
-              window.clearTimeout(this.postResizeIdleTimeout);
-            }
-            this.postResizeIdleTimeout = window.setTimeout(() => {
-              this.postResizeIdleTimeout = null;
-              if (!this.postResizeScrollActive) return;
-              this.postResizeScrollActive = false;
-              this.masonryContainer?.classList.remove(
-                'masonry-skip-transition'
-              );
-            }, POST_RESIZE_IDLE_MS);
+            this.armPostResizeIdle();
           }
         }
 
@@ -2285,13 +2270,18 @@ export class DynamicViewsMasonryView extends BasesView {
     }
   }
 
-  /** Update VirtualItem positions from a layout result for a specific group */
+  /** Update VirtualItem positions from a layout result for a specific group. `startIndex` skips already-final items when the result extends a prior layout (batch append). */
   private updateVirtualItemPositions(
     groupKey: string | undefined,
-    result: MasonryLayoutResult
+    result: MasonryLayoutResult,
+    startIndex = 0
   ): void {
     const groupItems = this.virtualItemsByGroup.get(groupKey) ?? [];
-    for (let i = 0; i < groupItems.length && i < result.positions.length; i++) {
+    for (
+      let i = startIndex;
+      i < groupItems.length && i < result.positions.length;
+      i++
+    ) {
       const item = groupItems[i];
       const pos = result.positions[i];
       item.x = pos.left;
@@ -2328,6 +2318,62 @@ export class DynamicViewsMasonryView extends BasesView {
       },
       postResize
     );
+  }
+
+  /** Arm (or re-arm) the idle safety net that clears post-resize scroll state when the user stops scrolling — clears the flag only, no correction. */
+  private armPostResizeIdle(): void {
+    if (this.postResizeIdleTimeout !== null) {
+      window.clearTimeout(this.postResizeIdleTimeout);
+    }
+    this.postResizeIdleTimeout = window.setTimeout(() => {
+      this.postResizeIdleTimeout = null;
+      if (!this.postResizeScrollActive) return;
+      this.postResizeScrollActive = false;
+      this.masonryContainer?.classList.remove('masonry-skip-transition');
+    }, POST_RESIZE_IDLE_MS);
+  }
+
+  /** Clear post-resize scroll state: flag, idle timer, and the transition-suppressing class. */
+  private clearPostResizeState(): void {
+    this.postResizeScrollActive = false;
+    if (this.postResizeIdleTimeout !== null) {
+      window.clearTimeout(this.postResizeIdleTimeout);
+      this.postResizeIdleTimeout = null;
+    }
+    this.masonryContainer?.classList.remove('masonry-skip-transition');
+  }
+
+  /** Snapshot per-group container heights for synthetic offset computation. */
+  private snapshotContainerHeights(): Map<string | undefined, number> {
+    const heights = new Map<string | undefined, number>();
+    for (const [key, result] of this.groupLayoutResults) {
+      heights.set(key, result.containerHeight);
+    }
+    return heights;
+  }
+
+  /** Anchor-based scrollTop after relayout. When the column count changed the saved offset is meaningless — align the anchor to the pane top minus one gap instead. */
+  private computeAnchorScrollTop(
+    anchorTop: number,
+    savedColumns: number,
+    savedOffset: number
+  ): number {
+    if (this.lastLayoutColumnCount === savedColumns) {
+      return anchorTop + savedOffset;
+    }
+    return anchorTop - getCardSpacing(this.containerEl);
+  }
+
+  /** (Re)start the delayed remeasure safety net that catches slow async height changes after initial or deferred mounts. */
+  private scheduleInitialRemeasure(): void {
+    if (this.initialRemeasureTimeout !== null) {
+      window.clearTimeout(this.initialRemeasureTimeout);
+    }
+    this.initialRemeasureTimeout = window.setTimeout(() => {
+      this.initialRemeasureTimeout = null;
+      if (this.correctionBlocked()) return;
+      this.remeasureAndReposition();
+    }, INITIAL_REMEASURE_MS);
   }
 
   /** Re-measure mounted cards and reposition after correction's sync mounts
@@ -2462,10 +2508,7 @@ export class DynamicViewsMasonryView extends BasesView {
     }
 
     // Snapshot for synthetic offset computation after writes
-    const oldContainerHeights = new Map<string | undefined, number>();
-    for (const [key, result] of this.groupLayoutResults) {
-      oldContainerHeights.set(key, result.containerHeight);
-    }
+    const oldContainerHeights = this.snapshotContainerHeights();
 
     // ── Calculate + write phase: zero DOM reads ──
     for (const [groupKey, heights] of groupHeightsMap) {
@@ -2664,24 +2707,37 @@ export class DynamicViewsMasonryView extends BasesView {
     };
   }
 
+  /** Write positions and hover scales to mounted cards. `startIndex` skips already-positioned items when the arrays extend a prior layout (batch append). */
   private applyCardPositions(
     items: VirtualItem[],
     positions: MasonryPosition[],
     cardWidth: number,
     heights: number[],
-    addPositionedClass: boolean
+    addPositionedClass: boolean,
+    startIndex = 0
   ): void {
-    const hoverScaleX = computeHoverScale(cardWidth);
-    for (let i = 0; i < items.length; i++) {
+    for (let i = startIndex; i < items.length && i < positions.length; i++) {
       const el = items[i].el;
       if (!el) continue;
       const pos = positions[i];
       if (addPositionedClass) el.classList.add('masonry-positioned');
       el.style.left = `${pos.left}px`;
       el.style.top = `${pos.top}px`;
-      el.style.setProperty('--hover-scale-x', hoverScaleX);
-      el.style.setProperty('--hover-scale-y', computeHoverScale(heights[i]));
+      applyHoverScale(el, cardWidth, heights[i]);
     }
+  }
+
+  /** Resolve a group's container (ungrouped maps undefined → masonryContainer), ensure the masonry-container class, and write its layout height. */
+  private writeContainerHeight(
+    groupKey: string | undefined,
+    height: number
+  ): void {
+    const container =
+      this.groupContainers.get(groupKey) ?? this.masonryContainer;
+    if (!container) return;
+    // classList.add is idempotent — one lookup covers grouped and ungrouped modes
+    container.classList.add('masonry-container');
+    container.style.setProperty('--masonry-height', `${height}px`);
   }
 
   private resolveStableOrGreedy(
@@ -2702,8 +2758,6 @@ export class DynamicViewsMasonryView extends BasesView {
     ) {
       const stable = repositionWithStableColumns({
         columnAssignments: existingResult.columnAssignments,
-        existingPositions: existingResult.positions,
-        existingCardWidth: existingResult.cardWidth,
         newHeights: heights,
         columns,
         cardWidth,
@@ -2741,7 +2795,7 @@ export class DynamicViewsMasonryView extends BasesView {
     }
 
     return calculateMasonryLayout({
-      cards: Array.from<HTMLElement>({ length: itemCount }),
+      count: itemCount,
       containerWidth,
       cardSize,
       minColumns,
@@ -2781,7 +2835,7 @@ export class DynamicViewsMasonryView extends BasesView {
           opts.checkImbalance
         )
       : calculateMasonryLayout({
-          cards: Array.from<HTMLElement>({ length: opts.groupItems.length }),
+          count: opts.groupItems.length,
           containerWidth: opts.containerWidth,
           cardSize: opts.cardSize,
           minColumns: opts.minColumns,
@@ -2795,17 +2849,7 @@ export class DynamicViewsMasonryView extends BasesView {
       opts.heights,
       opts.addPositionedClass
     );
-    // Ungrouped mode: groupContainers maps undefined → masonryContainer, so one
-    // lookup covers both modes. classList.add is idempotent.
-    const container =
-      this.groupContainers.get(opts.groupKey) ?? this.masonryContainer;
-    if (container) {
-      container.classList.add('masonry-container');
-      container.style.setProperty(
-        '--masonry-height',
-        `${result.containerHeight}px`
-      );
-    }
+    this.writeContainerHeight(opts.groupKey, result.containerHeight);
     // Mounted items were DOM-measured by the caller at this width; unmounted
     // baselines are protected by the item.el gate in updateVirtualItemPositions.
     result.measuredAtCardWidth = opts.cardWidth;
@@ -2830,7 +2874,6 @@ export class DynamicViewsMasonryView extends BasesView {
     const columnHeights = new Array(columns).fill(0) as number[];
     const stableColumns = priorColumns === columns;
     const columnAssignments: number[] = [];
-    const hoverScaleX = computeHoverScale(cardWidth);
     let wroteExplicitHeight = false;
 
     for (let i = 0; i < groupItems.length; i++) {
@@ -2873,8 +2916,7 @@ export class DynamicViewsMasonryView extends BasesView {
         item.el.style.top = `${top}px`;
         item.el.style.height = `${height}px`;
         wroteExplicitHeight = true;
-        item.el.style.setProperty('--hover-scale-x', hoverScaleX);
-        item.el.style.setProperty('--hover-scale-y', computeHoverScale(height));
+        applyHoverScale(item.el, cardWidth, height);
       }
     }
 
@@ -2969,11 +3011,7 @@ export class DynamicViewsMasonryView extends BasesView {
     this.frozenAnchorY = null;
     this.anchorFresh = false;
     this.hasExplicitScrollHeights = false;
-    this.postResizeScrollActive = false;
-    if (this.postResizeIdleTimeout !== null) {
-      window.clearTimeout(this.postResizeIdleTimeout);
-      this.postResizeIdleTimeout = null;
-    }
+    this.clearPostResizeState();
     if (this.initialRemeasureTimeout !== null) {
       window.clearTimeout(this.initialRemeasureTimeout);
       this.initialRemeasureTimeout = null;
@@ -3032,14 +3070,7 @@ export class DynamicViewsMasonryView extends BasesView {
     // scroll — small per-card differences cascade through columns, causing
     // visible jumping. Cleared when remeasureAndReposition runs at scroll-idle.
     handle.el.style.height = `${item.height}px`;
-    handle.el.style.setProperty(
-      '--hover-scale-x',
-      computeHoverScale(item.width)
-    );
-    handle.el.style.setProperty(
-      '--hover-scale-y',
-      computeHoverScale(item.height)
-    );
+    applyHoverScale(handle.el, item.width, item.height);
     this.hasExplicitScrollHeights = true;
     item.el = handle.el;
     item.handle = handle;
@@ -3327,18 +3358,9 @@ export class DynamicViewsMasonryView extends BasesView {
 
     // Reset scroll-idle safety net while postResizeScrollActive. If the
     // user stops scrolling, the timeout clears the flag only — no correction.
+    // Cards keep estimated heights until next scroll-through.
     if (this.postResizeScrollActive) {
-      if (this.postResizeIdleTimeout !== null) {
-        window.clearTimeout(this.postResizeIdleTimeout);
-      }
-      // Clear flag only — no correction. Cards keep estimated heights
-      // until next scroll-through.
-      this.postResizeIdleTimeout = window.setTimeout(() => {
-        this.postResizeIdleTimeout = null;
-        if (!this.postResizeScrollActive) return;
-        this.postResizeScrollActive = false;
-        this.masonryContainer?.classList.remove('masonry-skip-transition');
-      }, POST_RESIZE_IDLE_MS);
+      this.armPostResizeIdle();
     }
 
     // Synchronous mount remeasure: measure + reposition in the same frame
@@ -3372,12 +3394,7 @@ export class DynamicViewsMasonryView extends BasesView {
           // re-entering the correction block on this recursive call.
           this.syncVirtualScroll();
         } else {
-          this.postResizeScrollActive = false;
-          if (this.postResizeIdleTimeout !== null) {
-            window.clearTimeout(this.postResizeIdleTimeout);
-            this.postResizeIdleTimeout = null;
-          }
-          this.masonryContainer?.classList.remove('masonry-skip-transition');
+          this.clearPostResizeState();
         }
       }
     }
@@ -3388,18 +3405,22 @@ export class DynamicViewsMasonryView extends BasesView {
     }
   }
 
+  /** Batch deferred passes (responsive classes, gradients, text clamp) on cards mounted since the last call. */
+  private processNewlyMountedCards(): void {
+    if (this.newlyMountedEls.length === 0) return;
+    const newEls = this.newlyMountedEls.filter((el) => el.isConnected);
+    this.newlyMountedEls.length = 0;
+    syncResponsiveClasses(newEls);
+    initializeScrollGradientsForCards(newEls);
+    initializeTextPreviewClampForCards(newEls);
+  }
+
   /** Correct height drift from recently mounted cards.
    *  Called synchronously from syncVirtualScroll after new mounts, which
    *  checks correctionBlocked() in the same tick — no internal re-checks. */
   private onMountRemeasure(): void {
-    // Batch deferred passes on scroll-mounted cards (mirrors grid onMountRemeasure)
-    if (this.newlyMountedEls.length > 0) {
-      const newEls = this.newlyMountedEls.filter((el) => el.isConnected);
-      this.newlyMountedEls.length = 0;
-      syncResponsiveClasses(newEls);
-      initializeScrollGradientsForCards(newEls);
-      initializeTextPreviewClampForCards(newEls);
-    }
+    // Mirrors grid onMountRemeasure
+    this.processNewlyMountedCards();
 
     this.remeasureAndReposition(
       true // skipTransition — instant correction during scroll
@@ -3483,23 +3504,10 @@ export class DynamicViewsMasonryView extends BasesView {
     }
 
     // Post-mount processing — mirrors onMountRemeasure for newly mounted cards
-    if (this.newlyMountedEls.length > 0) {
-      const newEls = this.newlyMountedEls.filter((el) => el.isConnected);
-      this.newlyMountedEls.length = 0;
-      syncResponsiveClasses(newEls);
-      initializeScrollGradientsForCards(newEls);
-      initializeTextPreviewClampForCards(newEls);
-    }
+    this.processNewlyMountedCards();
 
     // Deferred remeasure corrects estimated heights after mount
-    if (this.initialRemeasureTimeout !== null) {
-      window.clearTimeout(this.initialRemeasureTimeout);
-    }
-    this.initialRemeasureTimeout = window.setTimeout(() => {
-      this.initialRemeasureTimeout = null;
-      if (this.correctionBlocked()) return;
-      this.remeasureAndReposition();
-    }, INITIAL_REMEASURE_MS);
+    this.scheduleInitialRemeasure();
   }
 
   /** Mount a specific virtual item by index (for keyboard nav to unmounted cards) */
@@ -3712,14 +3720,7 @@ export class DynamicViewsMasonryView extends BasesView {
             handle.el.style.left = `${item.x}px`;
             handle.el.style.top = `${item.y}px`;
             handle.el.classList.add('masonry-positioned');
-            handle.el.style.setProperty(
-              '--hover-scale-x',
-              computeHoverScale(item.width)
-            );
-            handle.el.style.setProperty(
-              '--hover-scale-y',
-              computeHoverScale(item.height)
-            );
+            applyHoverScale(handle.el, item.width, item.height);
 
             item.el = handle.el;
             item.handle = handle;
@@ -3799,9 +3800,10 @@ export class DynamicViewsMasonryView extends BasesView {
   }
 
   private async appendBatch(settings: ResolvedSettings): Promise<void> {
-    // Guard: return early if data not initialized or no masonry container
+    // Guard: bail if data not initialized or no masonry container.
+    // abandonBatch (not a bare isLoading clear) so an update that arrived while the flag was up gets replayed.
     if (!this.data || !this.masonryContainer) {
-      this.isLoading = false;
+      this.abandonBatch();
       return;
     }
 
@@ -3824,41 +3826,35 @@ export class DynamicViewsMasonryView extends BasesView {
       const prevCount = this.previousVirtualItemCount;
       const currCount = this.virtualItemCount;
 
-      // Collect ONLY NEW entries (from prevCount to currCount), skipping collapsed groups
-      const newEntries: BasesEntry[] = [];
-      let currentCount = 0;
+      // Per-group slices of the flat [prevCount, currCount) append window.
+      // Computed once from a consistent snapshot — the entry walk and the
+      // render loop below join ranges back to processedGroups by index.
+      // Empty ranges (start === end) mean collapsed, fully rendered, or
+      // beyond the window — consumers skip them uniformly.
       const isGrouped = hasGroupBy(this.config);
+      const batchRanges = computeBatchRanges(
+        processedGroups.map((pg) => {
+          const key = pg.group.hasKey()
+            ? serializeGroupKey(pg.group.key)
+            : undefined;
+          return {
+            key,
+            count: pg.entries.length,
+            collapsed:
+              isGrouped && this.collapsedGroups.has(this.getCollapseKey(key)),
+          };
+        }),
+        prevCount,
+        currCount
+      );
 
-      for (const processedGroup of processedGroups) {
-        const groupKey = processedGroup.group.hasKey()
-          ? serializeGroupKey(processedGroup.group.key)
-          : undefined;
-        if (
-          isGrouped &&
-          this.collapsedGroups.has(this.getCollapseKey(groupKey))
-        )
-          continue;
-
-        const groupStart = currentCount;
-        const groupEnd = currentCount + processedGroup.entries.length;
-
-        // Determine which entries from this group are new
-        const newStartInGroup = Math.max(0, prevCount - groupStart);
-        const newEndInGroup = Math.min(
-          processedGroup.entries.length,
-          currCount - groupStart
-        );
-
-        if (
-          newEndInGroup > newStartInGroup &&
-          newStartInGroup < processedGroup.entries.length
-        ) {
-          newEntries.push(
-            ...processedGroup.entries.slice(newStartInGroup, newEndInGroup)
-          );
+      // Collect ONLY NEW entries for content loading
+      const newEntries: BasesEntry[] = [];
+      for (let i = 0; i < processedGroups.length; i++) {
+        const { start, end } = batchRanges[i];
+        if (end > start) {
+          newEntries.push(...processedGroups[i].entries.slice(start, end));
         }
-
-        currentCount = groupEnd;
       }
 
       // Load content ONLY for new entries
@@ -3885,45 +3881,21 @@ export class DynamicViewsMasonryView extends BasesView {
 
       // Render new cards, handling group boundaries
       // Use captured prevCount/currCount to avoid race conditions
-      let displayedSoFar = 0;
       let newCardsRendered = 0;
       const startIndex = prevCount;
       const newCardEls: HTMLElement[] = [];
       const newCardsPerGroup = new Map<string | undefined, HTMLElement[]>();
 
-      for (const processedGroup of processedGroups) {
-        if (displayedSoFar >= currCount) break;
+      for (let groupIdx = 0; groupIdx < processedGroups.length; groupIdx++) {
+        const range = batchRanges[groupIdx];
+        // Empty range: nothing new in this group — create no DOM for it
+        if (range.end <= range.start) continue;
 
-        const currentGroupKey = processedGroup.group.hasKey()
-          ? serializeGroupKey(processedGroup.group.key)
-          : undefined;
-
-        // Skip collapsed groups entirely (only when grouped)
-        if (
-          isGrouped &&
-          this.collapsedGroups.has(this.getCollapseKey(currentGroupKey))
-        )
-          continue;
-
-        const groupEntriesToDisplay = Math.min(
-          processedGroup.entries.length,
-          currCount - displayedSoFar
-        );
-
-        // Skip groups that were fully rendered before
-        if (displayedSoFar + groupEntriesToDisplay <= prevCount) {
-          displayedSoFar += groupEntriesToDisplay;
-          continue;
-        }
-
-        // Determine entries to render in this group
-        // startInGroup: skip already-rendered entries
-        // endInGroup: stop at currCount boundary
-        const startInGroup = Math.max(0, prevCount - displayedSoFar);
-        const endInGroup = groupEntriesToDisplay; // Already capped by currCount
+        const processedGroup = processedGroups[groupIdx];
+        const currentGroupKey = range.key;
         const groupEntries = processedGroup.entries.slice(
-          startInGroup,
-          endInGroup
+          range.start,
+          range.end
         );
 
         // Get or create group container
@@ -4012,8 +3984,6 @@ export class DynamicViewsMasonryView extends BasesView {
           );
           newCardsRendered++;
         }
-
-        displayedSoFar += groupEntriesToDisplay;
       }
 
       // Update state for next append - use currCount (captured at start)
@@ -4078,76 +4048,50 @@ export class DynamicViewsMasonryView extends BasesView {
               let result: MasonryLayoutResult;
 
               if (currentPrevLayout) {
-                // Incremental: continue from previous column heights
-                result = calculateIncrementalMasonryLayout({
-                  newCards: groupNewCards,
-                  columnHeights: currentPrevLayout.columnHeights,
-                  containerWidth: currentPrevLayout.containerWidth,
-                  cardWidth: currentPrevLayout.cardWidth,
-                  columns: currentPrevLayout.columns,
-                  gap,
-                });
-
-                // Merge with previous results
-                const prevPositions = currentPrevLayout.positions ?? [];
-                result.positions = [
-                  ...prevPositions,
-                  ...(result.positions ?? []),
-                ];
-                const prevHeights = currentPrevLayout.heights ?? [];
-                result.heights = [...prevHeights, ...(result.heights ?? [])];
-                const prevCols = currentPrevLayout.columnAssignments ?? [];
-                result.columnAssignments = [
-                  ...prevCols,
-                  ...(result.columnAssignments ?? []),
-                ];
+                // Incremental: continue from previous column heights, merged onto the prior full result
+                result = mergeIncrementalResult(
+                  currentPrevLayout,
+                  calculateIncrementalMasonryLayout({
+                    newCards: groupNewCards,
+                    columnHeights: currentPrevLayout.columnHeights,
+                    containerWidth: currentPrevLayout.containerWidth,
+                    cardWidth: currentPrevLayout.cardWidth,
+                    columns: currentPrevLayout.columns,
+                    gap,
+                  })
+                );
               } else {
                 // New group: full layout for just this group's cards
-                const heights = groupNewCards.map((c) => c.offsetHeight);
                 result = calculateMasonryLayout({
-                  cards: groupNewCards,
+                  count: groupNewCards.length,
                   containerWidth: this.lastLayoutWidth,
                   cardSize: settings.cardSize,
                   minColumns: settings.minimumColumns,
                   gap,
-                  heights,
+                  heights: groupNewCards.map((c) => c.offsetHeight),
                 });
                 // calculateMasonryLayout doesn't set measuredAtCardWidth — add it
                 // so virtualItem baselines are set for the resize fast path
                 result.measuredAtCardWidth = result.cardWidth;
               }
 
-              // Position new cards only
-              const posOffset = currentPrevLayout
-                ? (currentPrevLayout.positions?.length ?? 0)
+              // Group-flat index where this batch's cards begin — everything before it is already positioned
+              const groupStartIndex = currentPrevLayout
+                ? currentPrevLayout.positions.length
                 : 0;
-              groupNewCards.forEach((card, index) => {
-                const pos = result.positions[posOffset + index];
-                card.classList.add('masonry-positioned');
-                card.style.left = `${pos.left}px`;
-                card.style.top = `${pos.top}px`;
-                card.style.setProperty(
-                  '--hover-scale-x',
-                  computeHoverScale(result.cardWidth)
-                );
-                const h = result.heights?.[posOffset + index];
-                if (h)
-                  card.style.setProperty(
-                    '--hover-scale-y',
-                    computeHoverScale(h)
-                  );
-              });
+              const groupItems = this.virtualItemsByGroup.get(groupKey) ?? [];
 
-              // Ensure container has masonry-container class
-              if (!groupContainer.classList.contains('masonry-container')) {
-                groupContainer.classList.add('masonry-container');
-              }
-
-              // Update container height
-              groupContainer.style.setProperty(
-                '--masonry-height',
-                `${result.containerHeight}px`
+              // Position new cards only
+              this.applyCardPositions(
+                groupItems,
+                result.positions,
+                result.cardWidth,
+                result.heights ?? [],
+                true,
+                groupStartIndex
               );
+
+              this.writeContainerHeight(groupKey, result.containerHeight);
 
               // Track expected height for ungrouped mode (ResizeObserver skip)
               if (newCardsPerGroup.size === 1 && groupKey === undefined) {
@@ -4156,49 +4100,21 @@ export class DynamicViewsMasonryView extends BasesView {
 
               // Store for next incremental append
               this.groupLayoutResults.set(groupKey, result);
-            }
 
-            // Update virtualItem positions for ALL new cards
-            // (new cards are the last N items in virtualItems)
-            const viOffset = this.virtualItems.length - newCardsRendered;
-            let cardIdx = 0;
-            for (const [groupKey, groupNewCards] of newCardsPerGroup) {
-              const groupResult = this.groupLayoutResults.get(groupKey);
-              if (!groupResult) {
-                cardIdx += groupNewCards.length;
-                continue;
-              }
-
-              const posOffset =
-                (groupResult.positions?.length ?? 0) - groupNewCards.length;
-
-              for (let i = 0; i < groupNewCards.length; i++) {
-                const item = this.virtualItems[viOffset + cardIdx];
-                if (item) {
-                  const pos = groupResult.positions[posOffset + i];
-                  item.x = pos.left;
-                  item.y = pos.top;
-                  item.width = groupResult.cardWidth;
-                  item.height =
-                    groupResult.heights?.[posOffset + i] ?? item.height;
-                  if (
-                    groupResult.columnAssignments &&
-                    posOffset + i < groupResult.columnAssignments.length
-                  ) {
-                    item.col = groupResult.columnAssignments[posOffset + i];
-                  }
-                  if (groupResult.measuredAtCardWidth) {
-                    item.measuredHeight = item.height;
-                    item.measuredAtWidth = groupResult.measuredAtCardWidth;
-                    item.scalableHeight = item.el
-                      ? measureScalableHeight(item.el)
-                      : 0;
-                    item.fixedHeight =
-                      item.measuredHeight - item.scalableHeight;
+              // updateVirtualItemPositions derives fixedHeight from scalableHeight, which new items carry as 0 — measure it first (DOM read inside the measuring window)
+              if (result.measuredAtCardWidth) {
+                for (let i = groupStartIndex; i < groupItems.length; i++) {
+                  const el = groupItems[i].el;
+                  if (el) {
+                    groupItems[i].scalableHeight = measureScalableHeight(el);
                   }
                 }
-                cardIdx++;
               }
+              this.updateVirtualItemPositions(
+                groupKey,
+                result,
+                groupStartIndex
+              );
             }
           } finally {
             this.masonryContainer?.classList.remove('masonry-measuring');
@@ -4345,6 +4261,8 @@ export class DynamicViewsMasonryView extends BasesView {
       // The per-group path clears isLoading when its deferred layout executes.
       if (!this.batchLayoutPending) {
         this.isLoading = false;
+        // Replay any update that arrived while the flag was up — the per-group path consumes in its own finally
+        this.consumePendingDataUpdate();
       }
     }
   }
@@ -4517,9 +4435,7 @@ export class DynamicViewsMasonryView extends BasesView {
     if (this.resizeCorrectionTimeout !== null) {
       window.clearTimeout(this.resizeCorrectionTimeout);
     }
-    if (this.postResizeIdleTimeout !== null) {
-      window.clearTimeout(this.postResizeIdleTimeout);
-    }
+    this.clearPostResizeState();
     this.clearMomentumIdleTimer();
     this.touchAbort?.abort();
     this.touchAbort = null;
@@ -4652,11 +4568,12 @@ export class DynamicViewsMasonryView extends BasesView {
       );
       if (anchorTop === null) {
         this.scrollEl.scrollTop = 0;
-      } else if (this.lastLayoutColumnCount === state.columns) {
-        this.scrollEl.scrollTop = anchorTop + state.anchorOffset;
       } else {
-        const navGap = getCardSpacing(this.containerEl);
-        this.scrollEl.scrollTop = anchorTop - navGap;
+        this.scrollEl.scrollTop = this.computeAnchorScrollTop(
+          anchorTop,
+          state.columns,
+          state.anchorOffset
+        );
       }
     } else {
       this.scrollEl.scrollTop = state.top;

@@ -16,6 +16,7 @@ dynamic-views/
 │   └── ...
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
+│   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-view.ts              # Grid layout view
@@ -117,6 +118,7 @@ dynamic-views/
 │   ├── __mocks__/
 │   │   └── obsidian.ts
 │   ├── bases/
+│   │   ├── batch-slicing.test.ts
 │   │   ├── change-detection.test.ts
 │   │   ├── cleanup.test.ts
 │   │   ├── correction-guards.test.ts

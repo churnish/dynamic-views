@@ -5,6 +5,8 @@ import {
   repositionWithStableColumns,
   computeGreedyColumnHeights,
   computeSyntheticGroupOffsets,
+  mergeIncrementalResult,
+  type MasonryLayoutResult,
 } from '../../src/utils/masonry-layout';
 
 describe('masonry-layout', () => {
@@ -22,6 +24,7 @@ describe('masonry-layout', () => {
       const cards = [createMockCard(200), createMockCard(300)];
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 1000,
         cardSize: 200,
         minColumns: 2,
@@ -36,6 +39,7 @@ describe('masonry-layout', () => {
       const cards = [createMockCard(200)];
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 100,
         cardSize: 200,
         minColumns: 3,
@@ -49,6 +53,7 @@ describe('masonry-layout', () => {
       const cards = [createMockCard(200)];
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 1000,
         cardSize: 200,
         minColumns: 2,
@@ -70,6 +75,7 @@ describe('masonry-layout', () => {
 
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 500,
         cardSize: 100,
         minColumns: 2,
@@ -96,6 +102,7 @@ describe('masonry-layout', () => {
       const cards = [createMockCard(100), createMockCard(200)];
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 200,
         cardSize: 200,
         minColumns: 1,
@@ -111,6 +118,7 @@ describe('masonry-layout', () => {
     it('should handle empty cards array', () => {
       const result = calculateMasonryLayout({
         cards: [],
+        count: 0,
         containerWidth: 1000,
         cardSize: 200,
         minColumns: 2,
@@ -132,6 +140,7 @@ describe('masonry-layout', () => {
 
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 500,
         cardSize: 100,
         minColumns: 2,
@@ -148,6 +157,7 @@ describe('masonry-layout', () => {
 
       const resultNoGap = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 500,
         cardSize: 100,
         minColumns: 2,
@@ -156,6 +166,7 @@ describe('masonry-layout', () => {
 
       const resultWithGap = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 500,
         cardSize: 100,
         minColumns: 2,
@@ -179,6 +190,7 @@ describe('masonry-layout', () => {
 
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 600,
         cardSize: 100,
         minColumns: 3,
@@ -204,6 +216,7 @@ describe('masonry-layout', () => {
 
       const result = calculateMasonryLayout({
         cards,
+        count: cards.length,
         containerWidth: 630,
         cardSize: 200,
         minColumns: 1,
@@ -227,18 +240,10 @@ describe('masonry-layout', () => {
       const gap = 8;
       const cardWidth = 194;
       const step = cardWidth + gap;
-      const existingPositions = [
-        { left: 0, top: 0 }, // col0
-        { left: step, top: 0 }, // col1
-        { left: step * 2, top: 0 }, // col2
-        { left: 0, top: 108 }, // col0
-        { left: step, top: 128 }, // col1
-        { left: step * 2, top: 98 }, // col2
-      ];
       const newHeights = [124, 120, 90, 110, 80, 95]; // card 0 grew 24px
 
       const result = repositionWithStableColumns({
-        existingPositions,
+        columnAssignments: [0, 1, 2, 0, 1, 2],
         newHeights,
         columns: 3,
         cardWidth,
@@ -251,16 +256,13 @@ describe('masonry-layout', () => {
       expect(result.positions[1]).toEqual({ left: step, top: 0 });
       // Card 3: col0, top 132 (shifted +24 from card 0's growth)
       expect(result.positions[3]).toEqual({ left: 0, top: 132 });
-      // Card 4: col1, top 128 (unchanged — different column)
+      // Card 4: col1, top 128 (below card 1's 120px + 8px gap)
       expect(result.positions[4]).toEqual({ left: step, top: 128 });
     });
 
     it('should handle single column', () => {
       const result = repositionWithStableColumns({
-        existingPositions: [
-          { left: 0, top: 0 },
-          { left: 0, top: 108 },
-        ],
+        columnAssignments: [0, 0],
         newHeights: [124, 80],
         columns: 1,
         cardWidth: 400,
@@ -273,7 +275,7 @@ describe('masonry-layout', () => {
 
     it('should handle empty input', () => {
       const result = repositionWithStableColumns({
-        existingPositions: [],
+        columnAssignments: [],
         newHeights: [],
         columns: 3,
         cardWidth: 200,
@@ -282,18 +284,6 @@ describe('masonry-layout', () => {
 
       expect(result.positions).toEqual([]);
       expect(result.containerHeight).toBe(0);
-    });
-
-    it('should clamp column index when out of bounds', () => {
-      const result = repositionWithStableColumns({
-        existingPositions: [{ left: 808, top: 0 }],
-        newHeights: [100],
-        columns: 3,
-        cardWidth: 194,
-        gap: 8,
-      });
-
-      expect(result.positions[0].left).toBe(2 * (194 + 8));
     });
 
     it('should use columnAssignments directly when provided', () => {
@@ -324,25 +314,78 @@ describe('masonry-layout', () => {
       expect(result.columnAssignments).toEqual([0, 1, 2, 2]);
       expect(result.positions[3].left).toBe(420); // clamped to col 2
     });
+  });
 
-    it('should prefer columnAssignments over existingPositions', () => {
-      const result = repositionWithStableColumns({
-        columnAssignments: [2, 1, 0],
-        existingPositions: [
-          { left: 0, top: 0 }, // would derive col 0
-          { left: 210, top: 0 }, // would derive col 1
-          { left: 420, top: 0 }, // would derive col 2
+  describe('mergeIncrementalResult', () => {
+    const makeResult = (
+      overrides: Partial<MasonryLayoutResult>
+    ): MasonryLayoutResult => ({
+      positions: [],
+      columnHeights: [0, 0],
+      containerHeight: 0,
+      containerWidth: 400,
+      cardWidth: 195,
+      columns: 2,
+      columnAssignments: [],
+      ...overrides,
+    });
+
+    it('should concatenate arrays and take scalar fields from next', () => {
+      const prev = makeResult({
+        positions: [
+          { left: 0, top: 0 },
+          { left: 205, top: 0 },
         ],
-        newHeights: [100, 100, 100],
-        columns: 3,
-        cardWidth: 200,
-        gap: 10,
+        heights: [100, 120],
+        columnAssignments: [0, 1],
+        columnHeights: [110, 130],
+        containerHeight: 122,
+      });
+      const next = makeResult({
+        positions: [{ left: 0, top: 110 }],
+        heights: [90],
+        columnAssignments: [0],
+        columnHeights: [210, 130],
+        containerHeight: 202,
+        measuredAtCardWidth: 195,
       });
 
-      // Uses columnAssignments [2, 1, 0], not positions
-      expect(result.positions[0].left).toBe(420); // col 2
-      expect(result.positions[1].left).toBe(210); // col 1
-      expect(result.positions[2].left).toBe(0); // col 0
+      const merged = mergeIncrementalResult(prev, next);
+
+      expect(merged.positions).toEqual([
+        { left: 0, top: 0 },
+        { left: 205, top: 0 },
+        { left: 0, top: 110 },
+      ]);
+      expect(merged.heights).toEqual([100, 120, 90]);
+      expect(merged.columnAssignments).toEqual([0, 1, 0]);
+      // Scalars come from next
+      expect(merged.containerHeight).toBe(202);
+      expect(merged.columnHeights).toEqual([210, 130]);
+      expect(merged.measuredAtCardWidth).toBe(195);
+    });
+
+    it('should keep heights index-aligned with positions when prev has no heights', () => {
+      const prev = makeResult({
+        positions: [
+          { left: 0, top: 0 },
+          { left: 205, top: 0 },
+        ],
+        heights: undefined,
+        columnAssignments: [0, 1],
+      });
+      const next = makeResult({
+        positions: [{ left: 0, top: 110 }],
+        heights: [90],
+        columnAssignments: [0],
+      });
+
+      const merged = mergeIncrementalResult(prev, next);
+
+      expect(merged.positions).toHaveLength(3);
+      expect(merged.heights).toHaveLength(3);
+      // The new card's height lands at its position index
+      expect(merged.heights![2]).toBe(90);
     });
   });
 
