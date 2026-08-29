@@ -15,6 +15,24 @@ import {
 } from '../utils/style-settings';
 
 /**
+ * The one shape of moment used here.
+ *
+ * Obsidian re-exports moment's types from the `moment` package, which reaches
+ * this plugin only as a transitive dependency of `obsidian`. Tooling that lints
+ * the source without installing dependencies — the Obsidian review bot does —
+ * cannot resolve them, so `moment` degrades to `any` and every call through it
+ * reads as an unsafe call, member access and return. Declaring the shape keeps
+ * the boundary typed in either environment, and confines the cast to one place.
+ */
+type MomentFormatter = { format: (format: string) => string };
+
+function formatWithMoment(timestamp: number, format: string): string {
+  return (moment as unknown as (input: number) => MomentFormatter)(
+    timestamp
+  ).format(format);
+}
+
+/**
  * Interface for Bases date values
  * Bases API returns objects with a date property
  */
@@ -50,12 +68,12 @@ export function formatTimestamp(
 ): string {
   // For date-only properties, use date format
   if (isDateOnly) {
-    return moment(timestamp).format(getDateFormat());
+    return formatWithMoment(timestamp, getDateFormat());
   }
 
   // For non-styled properties, use full datetime format
   if (!styled) {
-    return moment(timestamp).format(getDatetimeFormat());
+    return formatWithMoment(timestamp, getDatetimeFormat());
   }
 
   // Determine whether to show time-only or date-only format
@@ -66,14 +84,14 @@ export function formatTimestamp(
   const showDateOnly = !isToday && !isFuture && shouldShowOlderDateOnly();
 
   if (showTimeOnly) {
-    return moment(timestamp).format(getTimeFormat());
+    return formatWithMoment(timestamp, getTimeFormat());
   }
   if (showDateOnly) {
-    return moment(timestamp).format(getDateFormat());
+    return formatWithMoment(timestamp, getDateFormat());
   }
 
   // Full datetime for styled
-  return moment(timestamp).format(getDatetimeFormat());
+  return formatWithMoment(timestamp, getDatetimeFormat());
 }
 
 /**

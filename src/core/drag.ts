@@ -287,7 +287,7 @@ function patchWindowDataTransfer(win: OwnerWindow): () => void {
     if (format === 'text/uri-list' && this.types.includes(DRAG_MARKER)) {
       return '';
     }
-    return origGetData.call(this, format) as string;
+    return origGetData.call(this, format);
   };
   return () => {
     proto.getData = origGetData;

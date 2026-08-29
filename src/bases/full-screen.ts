@@ -14,6 +14,7 @@
  */
 
 import { OPEN_ON_TITLE_CLASS } from '../core/open-file-action';
+import { getOwnerWindow } from '../utils/owner-window';
 import {
   FULL_SCREEN_HIDE_DEAD_ZONE,
   FULL_SCREEN_SHOW_DEAD_ZONE,
@@ -588,11 +589,12 @@ export class FullScreenController {
 
   private ensureSpacerChrome(): void {
     if (this.spacerEl) return;
-    const doc = this.scrollEl.ownerDocument;
-    // Detached creation — the spacer is inserted before the container, not
-    // appended, so createDiv() (which always appends) cannot be used.
-    this.spacerEl = doc.createElement('div');
-    this.spacerEl.className = 'dynamic-views-spacer';
+    // Detached: the spacer goes before the container, a named anchor that
+    // createEl's parent option cannot target. The window-level createDiv builds
+    // it unparented in the scroll container's own document.
+    this.spacerEl = getOwnerWindow(this.scrollEl).createDiv({
+      cls: 'dynamic-views-spacer',
+    });
     this.scrollEl.insertBefore(this.spacerEl, this.container);
   }
 

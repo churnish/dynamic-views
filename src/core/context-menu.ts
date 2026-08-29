@@ -267,12 +267,14 @@ export function showFileContextMenu(
           onClick: () => void,
           isWarning = false
         ): HTMLElement => {
-          // Detached creation — the item is returned unparented and appended
-          // later during the rebuild pass, so createDiv() cannot be used.
-          const item = menuDoc.createElement('div');
-          item.className = isWarning
-            ? 'menu-item tappable is-warning'
-            : 'menu-item tappable';
+          // Detached: the item is returned unparented and bucketed into a group
+          // later by the rebuild pass, so it cannot be created with a parent.
+          // The window-level createDiv builds it in the menu's own document.
+          const item = menuWin.createDiv({
+            cls: isWarning
+              ? 'menu-item tappable is-warning'
+              : 'menu-item tappable',
+          });
           // Items built here bypass Menu.addItem(), so the section native would
           // have stamped on them has to be set by hand for the rebuild to bucket
           // them alongside their native counterparts.
@@ -419,7 +421,11 @@ export function showFileContextMenu(
       // otherwise trail. Stable within each rank, so native's own relative
       // order survives.
       const sectionRank = (item: HTMLElement): number =>
-        item.dataset.dynamicViewsLinkAction ? 0 : item.dataset.dynamicViewsCoreStandIn ? 1 : 2;
+        item.dataset.dynamicViewsLinkAction
+          ? 0
+          : item.dataset.dynamicViewsCoreStandIn
+            ? 1
+            : 2;
       sectionBuckets.forEach((items, section) => {
         const ranks = items.map(sectionRank);
         if (ranks.every((r) => r === ranks[0])) return;

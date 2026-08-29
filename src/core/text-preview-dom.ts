@@ -91,9 +91,13 @@ export function updateTextPreviewDOM(
       // Case 3: no previews wrapper at all — build from scratch
       const bodyEl = cardEl.querySelector<HTMLElement>('.card-body');
       if (bodyEl) {
-        const doc = cardEl.ownerDocument;
-        const wrapper = doc.createElement('div');
-        wrapper.className = 'card-previews';
+        // Detached: the wrapper is inserted before .card-properties-bottom when
+        // that exists and appended otherwise, which createEl's parent option
+        // cannot express. The window-level createDiv builds it unparented in the
+        // card's own document — getOwnerWindow keeps that correct in popouts.
+        const wrapper = getOwnerWindow(cardEl).createDiv({
+          cls: 'card-previews',
+        });
         const textWrapper = wrapper.createDiv({
           cls: 'card-text-preview-wrapper',
         });

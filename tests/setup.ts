@@ -70,8 +70,12 @@ function applyElementInfo(
   }
 }
 
-function createChild<K extends keyof HTMLElementTagNameMap>(
-  parent: Node,
+// Mirrors enhance.js's window.createEl: create, apply the info, run the
+// callback, and only then parent the element — taking the parent from
+// info.parent, which is how the global form works. Node.prototype.createEl
+// supplies parent itself; the window-level form leaves it unset, which is how
+// production creates detached nodes in a chosen document.
+function buildEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   info?: DomElementInfo | string,
   callback?: (el: HTMLElementTagNameMap[K]) => void
@@ -82,13 +86,33 @@ function createChild<K extends keyof HTMLElementTagNameMap>(
   // inside it reaches the document in a single mutation. Mirror that ordering —
   // appending first would make the mock disagree with production timing.
   callback?.(el);
-  if (typeof info === 'object' && info.prepend) {
-    parent.insertBefore(el, parent.firstChild);
-  } else {
-    parent.appendChild(el);
+  const opts = typeof info === 'object' ? info : undefined;
+  const parent = opts?.parent;
+  if (parent) {
+    if (opts?.prepend) {
+      parent.insertBefore(el, parent.firstChild);
+    } else {
+      parent.appendChild(el);
+    }
   }
   return el;
 }
+
+function createChild<K extends keyof HTMLElementTagNameMap>(
+  parent: Node,
+  tag: K,
+  info?: DomElementInfo | string,
+  callback?: (el: HTMLElementTagNameMap[K]) => void
+): HTMLElementTagNameMap[K] {
+  const opts: DomElementInfo =
+    typeof info === 'string' ? { cls: info } : { ...(info ?? {}) };
+  opts.parent = parent;
+  return buildEl(tag, opts, callback);
+}
+
+globalThis.createEl = buildEl;
+globalThis.createDiv = (info, callback) => buildEl('div', info, callback);
+globalThis.createSpan = (info, callback) => buildEl('span', info, callback);
 
 Node.prototype.createEl = function <K extends keyof HTMLElementTagNameMap>(
   this: Node,

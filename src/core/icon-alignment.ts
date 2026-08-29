@@ -57,7 +57,6 @@ export function applyIconOpticalOffset(container: HTMLElement): boolean {
     const range = wrapper.ownerDocument.createRange();
     range.selectNodeContents(textNode);
     textRect = range.getBoundingClientRect();
-    range.detach();
   } else if (textNode.nodeType === 1) {
     textRect = (textNode as HTMLElement).getBoundingClientRect();
   } else {

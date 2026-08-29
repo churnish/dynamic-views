@@ -91,7 +91,7 @@ export function getActiveBasesView(
         data: wrapper.controller.view.data,
         onDataUpdated: wrapper.controller.view.onDataUpdated?.bind(
           wrapper.controller.view
-        ) as (() => void) | undefined,
+        ),
         isShuffled: wrapper.controller.view.isShuffled,
         shuffledOrder: wrapper.controller.view.shuffledOrder,
       };
