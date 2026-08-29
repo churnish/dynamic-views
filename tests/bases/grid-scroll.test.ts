@@ -2,8 +2,10 @@
  * Tests for grid-view infinite scroll logic:
  *   - getBatchSize calculation (columns × ROWS_PER_COLUMN, capped at MAX_BATCH_SIZE)
  *   - checkAndLoadMore guard conditions (isLoading, virtualItemCount, distanceFromBottom)
+ *   - remeasureMountedCards scroll-compensation read-back
+ *   - expandGroup data-derived start index
  *
- * Both methods are private on DynamicViewsGridView and cannot be imported directly.
+ * All four are private on DynamicViewsGridView and cannot be imported directly.
  * These tests verify the same pure arithmetic to ensure correctness and catch regressions.
  */
 
@@ -161,5 +163,111 @@ describe('checkAndLoadMore guards', () => {
 describe('SCROLL_IDLE_SYNC_MS', () => {
   it('must exceed SCROLL_THROTTLE_MS', () => {
     expect(SCROLL_IDLE_SYNC_MS).toBeGreaterThan(SCROLL_THROTTLE_MS);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// remeasureMountedCards scroll-compensation read-back
+// ---------------------------------------------------------------------------
+
+describe('scroll compensation read-back', () => {
+  /** Scroll container that clamps and pixel-rounds writes, as browsers do. */
+  function makeScrollEl(scrollTop: number, maxScrollTop: number) {
+    let value = scrollTop;
+    return {
+      get scrollTop() {
+        return value;
+      },
+      set scrollTop(next: number) {
+        value = Math.round(Math.min(Math.max(next, 0), maxScrollTop));
+      },
+    };
+  }
+
+  /** Replicates the compensation write + read-back from remeasureMountedCards */
+  function compensate(
+    scrollEl: { scrollTop: number },
+    scrollTop: number,
+    delta: number
+  ): number {
+    let compensatingScrollCount = 0;
+    scrollEl.scrollTop = scrollTop + delta;
+    if (scrollEl.scrollTop !== scrollTop) {
+      compensatingScrollCount++;
+    }
+    return compensatingScrollCount;
+  }
+
+  it('counts a write that actually moved scrollTop', () => {
+    const el = makeScrollEl(500, 2000);
+    expect(compensate(el, 500, 40)).toBe(1);
+    expect(el.scrollTop).toBe(540);
+  });
+
+  it('does not count a write clamped at the bottom boundary', () => {
+    // Already at max — the write cannot move scrollTop, so no scroll event fires
+    const el = makeScrollEl(2000, 2000);
+    expect(compensate(el, 2000, 40)).toBe(0);
+    expect(el.scrollTop).toBe(2000);
+  });
+
+  it('does not count a write clamped at the top boundary', () => {
+    const el = makeScrollEl(0, 2000);
+    expect(compensate(el, 0, -40)).toBe(0);
+  });
+
+  it('does not count a sub-pixel write rounded back to the same value', () => {
+    const el = makeScrollEl(500, 2000);
+    expect(compensate(el, 500, 0.2)).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// expandGroup data-derived start index
+// ---------------------------------------------------------------------------
+
+describe('expandGroup start index', () => {
+  /** Replicates the data-derived start index from expandGroup */
+  function computeStartIndex(
+    groups: { collapseKey: string; count: number }[],
+    targetKey: string,
+    collapsed: Set<string>,
+    virtualItemsLength: number
+  ): number {
+    let precedingEntries = 0;
+    for (const g of groups) {
+      if (g.collapseKey === targetKey) break;
+      if (!collapsed.has(g.collapseKey)) {
+        precedingEntries += g.count;
+      }
+    }
+    return Math.min(precedingEntries, virtualItemsLength);
+  }
+
+  const GROUPS = [
+    { collapseKey: 'a', count: 10 },
+    { collapseKey: 'b', count: 5 },
+    { collapseKey: 'c', count: 7 },
+  ];
+
+  it('returns 0 for the first group', () => {
+    expect(computeStartIndex(GROUPS, 'a', new Set(), 100)).toBe(0);
+  });
+
+  it('sums entry counts of all preceding groups', () => {
+    expect(computeStartIndex(GROUPS, 'c', new Set(), 100)).toBe(15);
+  });
+
+  it('skips collapsed preceding groups', () => {
+    expect(computeStartIndex(GROUPS, 'c', new Set(['a']), 100)).toBe(5);
+  });
+
+  it('counts entries, not mounted cards — virtual scroll does not shift the index', () => {
+    // A DOM walk over mounted .card elements would return far less than 15 here
+    expect(computeStartIndex(GROUPS, 'c', new Set(), 100)).toBe(15);
+  });
+
+  it('clamps to virtualItems length when a preceding group was budget-truncated', () => {
+    expect(computeStartIndex(GROUPS, 'c', new Set(), 12)).toBe(12);
   });
 });

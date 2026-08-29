@@ -199,6 +199,8 @@ export class DynamicViewsGridView extends CardViewShared {
   private updateLayoutRef: { current: (() => void) | null } = { current: null };
   private virtualItemCount: number = 50;
   private isLoading: boolean = false;
+  /** Data update arrived while a batch held isLoading — replayed when the batch settles or bails. */
+  private pendingDataUpdate = false;
   private resizeObserver: ResizeObserver | null = null;
   private observerWindow: OwnerWindow | null = null;
   private get win(): OwnerWindow {
@@ -300,7 +302,9 @@ export class DynamicViewsGridView extends CardViewShared {
     if (wasCollapsed) {
       // Expanding: surgically populate only this group (avoids full re-render flash)
       if (groupEl && this.data) {
-        void this.expandGroup(collapseKey, groupEl);
+        void this.expandGroup(collapseKey, groupEl).catch((e) =>
+          console.error('Dynamic Views: group expand failed', e)
+        );
       }
     } else {
       // Collapsing: destroy cards, then scroll header to pane top — all
@@ -435,86 +439,85 @@ export class DynamicViewsGridView extends CardViewShared {
       this.contentCache.hasImageAvailable
     );
 
-    // Count cards in preceding groups for correct card index
-    const precedingCards = groupEl.parentElement
-      ? Array.from(
-          groupEl.parentElement.querySelectorAll<HTMLElement>(
-            '.bases-cards-group'
-          )
-        )
-          .filter((el) => el !== groupEl)
-          .reduce(
-            (sum, el) =>
-              sum +
-              (el.compareDocumentPosition(groupEl) &
-              Node.DOCUMENT_POSITION_FOLLOWING
-                ? el.querySelectorAll('.card').length
-                : 0),
-            0
-          )
-      : 0;
+    // Data-derived start index: sum entry counts of preceding non-collapsed
+    // groups. A DOM walk counts only MOUNTED cards, so virtual scroll made the
+    // index drift; the data count is stable regardless of what is mounted.
+    let precedingEntries = 0;
+    for (const g of this.data.groupedData) {
+      const gk = g.hasKey() ? serializeGroupKey(g.key) : undefined;
+      if (this.getCollapseKey(gk) === collapseKey) break;
+      if (!this.collapsedGroups.has(this.getCollapseKey(gk))) {
+        precedingEntries += g.entries.length;
+      }
+    }
+    // Clamp: a budget-truncated preceding group renders fewer cards than its data count
+    const startIndex = Math.min(precedingEntries, this.virtualItems.length);
 
     this.isLayoutBusy = true;
 
-    const groupKey =
-      collapseKey === UNDEFINED_GROUP_KEY_SENTINEL ? undefined : collapseKey;
-    const newItems: VirtualItem[] = [];
+    try {
+      const groupKey =
+        collapseKey === UNDEFINED_GROUP_KEY_SENTINEL ? undefined : collapseKey;
+      const newItems: VirtualItem[] = [];
 
-    for (let i = 0; i < cards.length; i++) {
-      const handle = this.renderCard(
-        groupEl,
-        cards[i],
-        entries[i],
-        precedingCards + i,
-        settings
-      );
-      const item = this.createVirtualItem(
-        0,
-        cards[i],
-        entries[i],
-        groupKey,
-        handle
-      );
-      newItems.push(item);
-      this.virtualItemByPath.set(cards[i].path, item);
-      this.cardResizeObserver?.observe(handle.el);
-    }
-
-    this.groupContainers.set(groupKey, groupEl);
-    this.virtualItemsByGroup.set(groupKey, newItems);
-    this.rebuildVirtualItemsOrder(); // Splice in DOM order
-    this.rebuildGroupIndex(); // Refresh cached item.index values
-    this.recalculateTotalEntries();
-    this.virtualItemCount = this.virtualItems.length;
-    this.previousVirtualItemCount = this.virtualItemCount;
-
-    // Post-render hooks scoped to this group
-    const groupCards = Array.from(
-      groupEl.querySelectorAll<HTMLElement>('.card')
-    );
-    syncResponsiveClasses(groupCards);
-    initializeScrollGradients(groupEl);
-    initializeTextPreviewClamp(groupEl);
-    setHoverScaleForCards(groupCards);
-
-    // Measure new card positions
-    for (const item of newItems) {
-      if (item.el && item.height === 0) {
-        this.cacheCardVerticalPadding(item.el);
-        const groupContainer = this.groupContainers.get(item.groupKey);
-        item.y = item.el.offsetTop - (groupContainer?.offsetTop ?? 0);
-        item.x = item.el.offsetLeft - (groupContainer?.offsetLeft ?? 0);
-        item.height = item.el.offsetHeight;
-        item.width = item.el.offsetWidth;
-        item.measuredHeight = item.height;
-        item.measuredAtWidth = item.width;
-        item.scalableHeight = measureScalableHeight(item.el);
-        item.fixedHeight = item.measuredHeight - item.scalableHeight;
+      for (let i = 0; i < cards.length; i++) {
+        const handle = this.renderCard(
+          groupEl,
+          cards[i],
+          entries[i],
+          startIndex + i,
+          settings
+        );
+        const item = this.createVirtualItem(
+          0,
+          cards[i],
+          entries[i],
+          groupKey,
+          handle
+        );
+        newItems.push(item);
+        this.virtualItemByPath.set(cards[i].path, item);
+        this.cardResizeObserver?.observe(handle.el);
       }
-    }
-    this.refreshGroupOffsets();
 
-    this.isLayoutBusy = false;
+      this.groupContainers.set(groupKey, groupEl);
+      this.virtualItemsByGroup.set(groupKey, newItems);
+      this.rebuildVirtualItemsOrder(); // Splice in DOM order
+      this.rebuildGroupIndex(); // Refresh cached item.index values
+      this.recalculateTotalEntries();
+      this.virtualItemCount = this.virtualItems.length;
+      this.previousVirtualItemCount = this.virtualItemCount;
+
+      // Post-render hooks scoped to this group
+      const groupCards = Array.from(
+        groupEl.querySelectorAll<HTMLElement>('.card')
+      );
+      syncResponsiveClasses(groupCards);
+      initializeScrollGradients(groupEl);
+      initializeTextPreviewClamp(groupEl);
+      setHoverScaleForCards(groupCards);
+
+      // Measure new card positions
+      for (const item of newItems) {
+        if (item.el && item.height === 0) {
+          this.cacheCardVerticalPadding(item.el);
+          const groupContainer = this.groupContainers.get(item.groupKey);
+          item.y = item.el.offsetTop - (groupContainer?.offsetTop ?? 0);
+          item.x = item.el.offsetLeft - (groupContainer?.offsetLeft ?? 0);
+          item.height = item.el.offsetHeight;
+          item.width = item.el.offsetWidth;
+          item.measuredHeight = item.height;
+          item.measuredAtWidth = item.width;
+          item.scalableHeight = measureScalableHeight(item.el);
+          item.fixedHeight = item.measuredHeight - item.scalableHeight;
+        }
+      }
+      this.refreshGroupOffsets();
+    } finally {
+      // Clear in finally so a render throw cannot strand the flag — a stuck
+      // isLayoutBusy blocks every future virtual-scroll sync
+      this.isLayoutBusy = false;
+    }
     // Immediate cull: expanding a large group can dump many cards into DOM
     if (this.hasUserScrolled) this.syncVirtualScroll();
 
@@ -841,9 +844,10 @@ export class DynamicViewsGridView extends CardViewShared {
         return;
       }
 
-      // Guard: skip if batch loading in progress to prevent race conditions
-      // The batch append will handle rendering new entries
+      // Guard: skip if batch loading in progress to prevent race conditions —
+      // flag it so the batch replays the update when it settles
       if (this.isLoading) {
+        this.pendingDataUpdate = true;
         return;
       }
 
@@ -1584,121 +1588,128 @@ export class DynamicViewsGridView extends CardViewShared {
                 // Remount-and-cull: column change invalidates height estimates
                 this.isLayoutBusy = true;
                 this.win.requestAnimationFrame(() => {
-                  if (!this.containerEl?.isConnected) {
-                    this.isLayoutBusy = false;
-                    return;
-                  }
+                  // Body wrapped so a layout throw cannot strand isLayoutBusy —
+                  // a stuck flag blocks every future virtual-scroll sync
+                  try {
+                    if (!this.containerEl?.isConnected) return;
 
-                  const rvSettings = this.lastRenderedSettings;
-                  if (!rvSettings) {
-                    this.isLayoutBusy = false;
-                    return;
-                  }
+                    const rvSettings = this.lastRenderedSettings;
+                    if (!rvSettings) return;
 
-                  // Refresh group offsets — column change reflows CSS Grid
-                  this.refreshGroupOffsets();
+                    // Refresh group offsets — column change reflows CSS Grid
+                    this.refreshGroupOffsets();
 
-                  // Unmount content-hidden cards: can't measure at new width
-                  for (const item of this.virtualItems) {
-                    if (item.el?.classList.contains(CONTENT_HIDDEN_CLASS)) {
-                      this.unmountVirtualItem(item);
+                    // Unmount content-hidden cards: can't measure at new width
+                    for (const item of this.virtualItems) {
+                      if (item.el?.classList.contains(CONTENT_HIDDEN_CLASS)) {
+                        this.unmountVirtualItem(item);
+                      }
                     }
-                  }
 
-                  const rvScrollTop = this.scrollEl.scrollTop;
-                  const paneHeight = this.scrollEl.clientHeight;
-                  const visibleTop = rvScrollTop - paneHeight;
-                  const visibleBottom = rvScrollTop + paneHeight + paneHeight;
+                    const rvScrollTop = this.scrollEl.scrollTop;
+                    const paneHeight = this.scrollEl.clientHeight;
+                    const visibleTop = rvScrollTop - paneHeight;
+                    const visibleBottom = rvScrollTop + paneHeight + paneHeight;
 
-                  // Phase 1: Mount all items in pane + buffer
-                  for (const item of this.virtualItems) {
-                    if (!item.el && item.height > 0) {
+                    // Phase 1: Mount all items in pane + buffer
+                    for (const item of this.virtualItems) {
+                      if (!item.el && item.height > 0) {
+                        const containerOffsetY = this.cachedGroupOffsets.get(
+                          item.groupKey
+                        );
+                        if (containerOffsetY === undefined) continue;
+                        const itemTop = containerOffsetY + item.y;
+                        const itemBottom = itemTop + item.height;
+                        if (
+                          itemBottom > visibleTop &&
+                          itemTop < visibleBottom
+                        ) {
+                          this.mountVirtualItem(item, rvSettings);
+                        }
+                      }
+                    }
+
+                    // Phase 2: Measure actual heights and positions
+                    // Read from DOM — item.width is stale (from pre-resize).
+                    const newCardWidth =
+                      this.virtualItems.find((v) => v.el)?.el?.offsetWidth ?? 0;
+                    this.lastMeasuredCardWidth = newCardWidth;
+                    for (const item of this.virtualItems) {
+                      if (item.el) {
+                        const groupEl = this.groupContainers.get(item.groupKey);
+                        item.x =
+                          item.el.offsetLeft - (groupEl?.offsetLeft ?? 0);
+                        item.height = item.el.offsetHeight;
+                        item.width = item.el.offsetWidth;
+                        item.measuredHeight = item.height;
+                        item.measuredAtWidth = item.width;
+                        item.scalableHeight = measureScalableHeight(item.el);
+                        item.fixedHeight =
+                          item.measuredHeight - item.scalableHeight;
+                      } else if (newCardWidth > 0) {
+                        item.height = estimateUnmountedHeight(
+                          item,
+                          newCardWidth
+                        );
+                        item.measuredHeight = item.height;
+                      }
+                    }
+
+                    this.recomputeYPositions();
+
+                    // Update placeholder heights BEFORE group offsets
+                    for (const item of this.virtualItems) {
+                      if (!item.el) {
+                        const placeholder = this.placeholderEls.get(item);
+                        if (placeholder) {
+                          placeholder.style.height = `${item.height}px`;
+                          placeholder.style.minHeight = `${item.height}px`;
+                        }
+                      }
+                    }
+
+                    this.refreshGroupOffsets();
+
+                    // Anchor-based scroll restore after column change
+                    if (resizeAnchor) {
+                      const anchorTop = getAnchorTop(
+                        resizeAnchor.path,
+                        this.virtualItems,
+                        this.cachedGroupOffsets
+                      );
+                      if (anchorTop !== null) {
+                        // Offset by gap so card sits below spacing, not flush with pane top
+                        const resizeGap = getCardSpacing(this.containerEl);
+                        this.scrollEl.scrollTop = anchorTop - resizeGap;
+                      }
+                    }
+
+                    // Phase 3: Cull — unmount items now outside pane
+                    for (const item of this.virtualItems) {
+                      if (!item.el) continue;
                       const containerOffsetY = this.cachedGroupOffsets.get(
                         item.groupKey
                       );
                       if (containerOffsetY === undefined) continue;
                       const itemTop = containerOffsetY + item.y;
                       const itemBottom = itemTop + item.height;
-                      if (itemBottom > visibleTop && itemTop < visibleBottom) {
-                        this.mountVirtualItem(item, rvSettings);
+                      if (!(
+                        itemBottom > visibleTop && itemTop < visibleBottom
+                      )) {
+                        this.unmountVirtualItem(item);
                       }
                     }
+
+                    // Sync responsive classes on mounted cards only
+                    const mountedCards = this.virtualItems
+                      .filter((v) => v.el)
+                      .map((v) => v.el!);
+                    setHoverScaleForCards(mountedCards);
+                    syncResponsiveClasses(mountedCards);
+                    initializeScrollGradients(this.feedContainerRef.current!);
+                  } finally {
+                    this.isLayoutBusy = false;
                   }
-
-                  // Phase 2: Measure actual heights and positions
-                  // Read from DOM — item.width is stale (from pre-resize).
-                  const newCardWidth =
-                    this.virtualItems.find((v) => v.el)?.el?.offsetWidth ?? 0;
-                  this.lastMeasuredCardWidth = newCardWidth;
-                  for (const item of this.virtualItems) {
-                    if (item.el) {
-                      const groupEl = this.groupContainers.get(item.groupKey);
-                      item.x = item.el.offsetLeft - (groupEl?.offsetLeft ?? 0);
-                      item.height = item.el.offsetHeight;
-                      item.width = item.el.offsetWidth;
-                      item.measuredHeight = item.height;
-                      item.measuredAtWidth = item.width;
-                      item.scalableHeight = measureScalableHeight(item.el);
-                      item.fixedHeight =
-                        item.measuredHeight - item.scalableHeight;
-                    } else if (newCardWidth > 0) {
-                      item.height = estimateUnmountedHeight(item, newCardWidth);
-                      item.measuredHeight = item.height;
-                    }
-                  }
-
-                  this.recomputeYPositions();
-
-                  // Update placeholder heights BEFORE group offsets
-                  for (const item of this.virtualItems) {
-                    if (!item.el) {
-                      const placeholder = this.placeholderEls.get(item);
-                      if (placeholder) {
-                        placeholder.style.height = `${item.height}px`;
-                        placeholder.style.minHeight = `${item.height}px`;
-                      }
-                    }
-                  }
-
-                  this.refreshGroupOffsets();
-
-                  // Anchor-based scroll restore after column change
-                  if (resizeAnchor) {
-                    const anchorTop = getAnchorTop(
-                      resizeAnchor.path,
-                      this.virtualItems,
-                      this.cachedGroupOffsets
-                    );
-                    if (anchorTop !== null) {
-                      // Offset by gap so card sits below spacing, not flush with pane top
-                      const resizeGap = getCardSpacing(this.containerEl);
-                      this.scrollEl.scrollTop = anchorTop - resizeGap;
-                    }
-                  }
-
-                  // Phase 3: Cull — unmount items now outside pane
-                  for (const item of this.virtualItems) {
-                    if (!item.el) continue;
-                    const containerOffsetY = this.cachedGroupOffsets.get(
-                      item.groupKey
-                    );
-                    if (containerOffsetY === undefined) continue;
-                    const itemTop = containerOffsetY + item.y;
-                    const itemBottom = itemTop + item.height;
-                    if (!(itemBottom > visibleTop && itemTop < visibleBottom)) {
-                      this.unmountVirtualItem(item);
-                    }
-                  }
-
-                  // Sync responsive classes on mounted cards only
-                  const mountedCards = this.virtualItems
-                    .filter((v) => v.el)
-                    .map((v) => v.el!);
-                  setHoverScaleForCards(mountedCards);
-                  syncResponsiveClasses(mountedCards);
-                  initializeScrollGradients(this.feedContainerRef.current!);
-
-                  this.isLayoutBusy = false;
 
                   // Run deferred passes inline so height changes settle
                   // before syncVirtualScroll — no visible jump.
@@ -1941,6 +1952,17 @@ export class DynamicViewsGridView extends CardViewShared {
     const changedEntries = allEntries.filter((e) =>
       changedPaths.has(e.file.path)
     );
+    // Index by path once — the lookup below was a full changedEntries scan, so
+    // the work was O(changedPaths x changedEntries)
+    const entriesByPath = new Map(changedEntries.map((e) => [e.file.path, e]));
+    // Multi-value: a multi-value groupBy renders the same file in several groups,
+    // and virtualItemByPath keeps only the last of them
+    const itemsByPath = new Map<string, VirtualItem[]>();
+    for (const item of this.virtualItems) {
+      const existing = itemsByPath.get(item.cardData.path);
+      if (existing) existing.push(item);
+      else itemsByPath.set(item.cardData.path, [item]);
+    }
     await loadContentForEntries(
       changedEntries,
       settings,
@@ -1957,7 +1979,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
     for (const path of changedPaths) {
       const stored = this.cardDataByPath.get(path);
-      const freshEntry = changedEntries.find((e) => e.file.path === path);
+      const freshEntry = entriesByPath.get(path);
       if (!freshEntry) continue;
 
       const oldCard = stored?.cardData;
@@ -1977,63 +1999,62 @@ export class DynamicViewsGridView extends CardViewShared {
         stored.entry = freshEntry;
       }
 
-      const vItem = this.virtualItemByPath.get(path);
-      if (vItem) {
+      for (const vItem of itemsByPath.get(path) ?? []) {
         vItem.cardData = newCard;
         vItem.entry = freshEntry;
-      }
 
-      // Unmounted: skip DOM update (next mount uses fresh cardData)
-      if (!vItem?.el) continue;
+        // Unmounted: skip DOM update (next mount uses fresh cardData)
+        if (!vItem.el) continue;
 
-      const cardEl = vItem.el; // Non-null — continue above guarantees el exists
+        const cardEl = vItem.el; // Non-null — continue above guarantees el exists
 
-      if (SharedCardRenderer.hasImageChanged(oldCard, newCard)) {
-        const groupEl = vItem.el.parentElement;
-        if (!groupEl) continue;
-        const nextSibling = vItem.el.nextSibling;
+        if (SharedCardRenderer.hasImageChanged(oldCard, newCard)) {
+          const groupEl = vItem.el.parentElement;
+          if (!groupEl) continue;
+          const nextSibling = vItem.el.nextSibling;
 
-        // Cleanup old card
-        vItem.handle?.cleanup();
-        this.cardRenderer.abortCardRerenderControllers(vItem.el);
-        this.cardResizeObserver?.unobserve(vItem.el);
-        vItem.el.remove();
+          // Cleanup old card
+          vItem.handle?.cleanup();
+          this.cardRenderer.abortCardRerenderControllers(vItem.el);
+          this.cardResizeObserver?.unobserve(vItem.el);
+          vItem.el.remove();
 
-        // Render into connected group container (appends at end for offsetWidth reads),
-        // then move to correct slot. Uses cached index instead of hardcoded 0.
-        const handle = this.renderCard(
-          groupEl,
-          newCard,
-          freshEntry,
-          vItem.index,
-          settings
-        );
-        if (nextSibling) {
-          groupEl.insertBefore(handle.el, nextSibling);
+          // Render into connected group container (appends at end for offsetWidth reads),
+          // then move to correct slot. Uses cached index instead of hardcoded 0.
+          const handle = this.renderCard(
+            groupEl,
+            newCard,
+            freshEntry,
+            vItem.index,
+            settings
+          );
+          if (nextSibling) {
+            groupEl.insertBefore(handle.el, nextSibling);
+          }
+          // If was last child, renderCard already appended at correct position.
+
+          vItem.el = handle.el;
+          vItem.handle = handle;
+          this.cardResizeObserver?.observe(handle.el);
+
+          // Height-lock + deferred passes (same as mountVirtualItem)
+          handle.el.style.height = `${vItem.height}px`;
+          handle.el.addClass('dynamic-views-height-locked');
+          syncResponsiveClasses([handle.el]);
+          setHoverScaleForCards([handle.el]);
+          this.newlyMountedEls.push(handle.el);
+          this.scheduleMountRemeasure();
+
+          replacedCardEls.push(handle.el);
+        } else {
+          this.cardRenderer.updateCardContent(
+            cardEl,
+            newCard,
+            freshEntry,
+            settings
+          );
+          contentUpdatedCardEls.push(cardEl);
         }
-        // If was last child, renderCard already appended at correct position.
-
-        vItem.el = handle.el;
-        vItem.handle = handle;
-        this.cardResizeObserver?.observe(handle.el);
-
-        // Height-lock + deferred passes (same as mountVirtualItem)
-        handle.el.style.height = `${vItem.height}px`;
-        handle.el.addClass('dynamic-views-height-locked');
-        syncResponsiveClasses([handle.el]);
-        setHoverScaleForCards([handle.el]);
-        this.newlyMountedEls.push(handle.el);
-        this.scheduleMountRemeasure();
-
-        replacedCardEls.push(handle.el);
-      } else {
-        this.cardRenderer.updateCardContent(
-          cardEl,
-          newCard,
-          freshEntry,
-          settings
-        );
-        contentUpdatedCardEls.push(cardEl);
       }
     }
 
@@ -2075,18 +2096,32 @@ export class DynamicViewsGridView extends CardViewShared {
         this.virtualItemCount + batchSize,
         this.totalEntries
       );
-      void this.appendBatch();
+      void this.appendBatch().catch((e) =>
+        console.error('Dynamic Views: batch append failed', e)
+      );
+    }
+  }
+
+  /** Replay a data update that arrived while a batch held isLoading. */
+  private consumePendingDataUpdate(): void {
+    if (this.pendingDataUpdate) {
+      this.pendingDataUpdate = false;
+      // Reset the throttle so the replay is not rejected as a duplicate
+      this.lastDataUpdateTime.value = 0;
+      this.onDataUpdated();
     }
   }
 
   private async appendBatch(): Promise<void> {
-    // Guard: return early if data not initialized or no feed container
+    // Guard: return early if data not initialized or no feed container.
+    // Consume (not a bare isLoading clear) so an update that arrived while the flag was up gets replayed.
     if (
       !this.data ||
       !this.feedContainerRef.current ||
       !this.lastRenderedSettings
     ) {
       this.isLoading = false;
+      this.consumePendingDataUpdate();
       return;
     }
 
@@ -2338,7 +2373,8 @@ export class DynamicViewsGridView extends CardViewShared {
       }
       this.refreshGroupOffsets();
 
-      // Clear guard, then sync
+      // Clear guard, then sync — the finally below cannot do it, syncVirtualScroll
+      // runs inside the try and bails while isLayoutBusy is up
       this.isLayoutBusy = false;
       if (this.hasUserScrolled) this.syncVirtualScroll();
 
@@ -2350,7 +2386,12 @@ export class DynamicViewsGridView extends CardViewShared {
         this.showEndIndicator();
       }
     } finally {
+      // Flags clear in finally so a render throw or the version abort cannot strand
+      // them (a stuck isLayoutBusy blocks every future virtual-scroll sync)
+      this.isLayoutBusy = false;
       this.isLoading = false;
+      // Replay any update that arrived while the flag was up
+      this.consumePendingDataUpdate();
     }
     // Only chain if this batch wasn't aborted by a new render
     if (this.renderState.version === currentVersion) {
@@ -2626,6 +2667,11 @@ export class DynamicViewsGridView extends CardViewShared {
     this.cardRenderer.abortCardRerenderControllers(item.el);
     this.cardResizeObserver?.unobserve(item.el);
     this.scrollMountLockedEls.delete(item.el);
+    // Hint WKWebView to release decoded image bitmaps sooner
+    for (const img of item.el.querySelectorAll('img')) {
+      img.removeAttribute('src');
+      img.removeAttribute('srcset');
+    }
     item.el = null;
     item.handle = null;
   }
@@ -3312,8 +3358,11 @@ export class DynamicViewsGridView extends CardViewShared {
         ) {
           // Skip — momentum active. Compensation deferred to lock release.
         } else {
-          this.compensatingScrollCount++;
           this.scrollEl.scrollTop = scrollTop + delta;
+          // Count only writes that actually moved scrollTop — no-op writes (clamp boundary, sub-pixel) fire no scroll event, and counting them would swallow a real user scroll
+          if (this.scrollEl.scrollTop !== scrollTop) {
+            this.compensatingScrollCount++;
+          }
         }
         // Clear committed row only when compensation shifted scrollTop —
         // syncVirtualScroll will re-select the topmost visible row at the new position.
