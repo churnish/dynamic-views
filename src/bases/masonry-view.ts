@@ -4,14 +4,7 @@
  */
 
 import type { BasesViewConfig, BasesAllOptions } from 'obsidian';
-import {
-  BasesView,
-  BasesEntry,
-  Events,
-  Platform,
-  QueryController,
-  TFile,
-} from 'obsidian';
+import { BasesEntry, Events, Platform, QueryController } from 'obsidian';
 import { CardData } from '../core/card-data';
 import {
   basesEntryToCardData,
@@ -36,10 +29,7 @@ import {
   scheduleLateConfigRechecks,
   applyCustomClasses,
 } from './change-detection';
-import {
-  FullScreenController,
-  createFullScreenController,
-} from './full-screen';
+import { CardViewShared } from './card-view-shared';
 import {
   initializeScrollGradients,
   initializeScrollGradientsForCards,
@@ -93,7 +83,6 @@ import {
 import {
   setupBasesSwipePrevention,
   setupIndicatorRestoreTriggers,
-  setupStyleSettingsObserver,
   getStyleSettingsHash,
   getSortMethod,
   loadContentForEntries,
@@ -103,20 +92,15 @@ import {
   serializeGroupKey,
   setGroupKeyDataset,
   getGroupKeyDataset,
-  UNDEFINED_GROUP_KEY_SENTINEL,
   cleanUpBaseFile,
   shouldProcessDataUpdate,
-  handleTemplateToggle,
   scrollToGroupIndex,
 } from './utils';
 import {
   initializeContainerFocus,
   setupHoverKeyboardNavigation,
 } from '../core/keyboard-nav';
-import {
-  setupSelectionScoping,
-  type SelectionScoping,
-} from '../core/text-selection';
+import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
 import { resetPersistentWidthCache } from '../core/property-measure';
 import {
@@ -128,20 +112,16 @@ import {
   buildSyntaxToDisplayMap,
 } from '../core/property-mapping';
 import { normalizeSettingsPropertyNames } from '../core/property-display';
-import type DynamicViews from '../../main';
 import type {
   ResolvedSettings,
   ViewDefaults,
   ContentCache,
   LayoutSource,
-  RenderState,
   LastGroupState,
   ScrollThrottleState,
   SortState,
   FocusState,
   AnchorScrollState,
-  LegacyScrollState,
-  ScrollRestoreState,
   MountEstimateProfile,
 } from '../types';
 import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
@@ -159,7 +139,6 @@ import {
   buildMountEstimateProfile,
   estimateCardHeight,
   hasCardImage,
-  isMountEstimateProfile,
   type ScrollAnchor,
 } from '../core/virtual-scroll';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
@@ -181,47 +160,24 @@ function applyHoverScale(el: HTMLElement, width: number, height: number): void {
 
 export const MASONRY_VIEW_TYPE = 'dynamic-views-masonry';
 
-export class DynamicViewsMasonryView extends BasesView {
+export class DynamicViewsMasonryView extends CardViewShared {
   // #region State & field declarations
   readonly type = MASONRY_VIEW_TYPE;
-  private scrollEl: HTMLElement;
+  protected readonly viewKind = 'masonry' as const;
   private leafId: string;
-  private containerEl: HTMLElement;
-  /** Embedded .base views (via ![[file.base]]) skip the end indicator */
-  private isEmbedded: boolean;
-  /** Resolves from registry each time — survives hot-reload / plugin re-enable */
-  private get plugin(): DynamicViews {
-    return this.app.plugins.plugins['dynamic-views'] as DynamicViews;
-  }
   /** Read per access, not cached: a popout can sit on a differently-scaled monitor */
   private get devicePixelRatio(): number {
     return getOwnerWindow(this.containerEl).devicePixelRatio;
   }
   private scrollPreservation: ScrollPreservation | null = null;
-  private scrollRestoreState: ScrollRestoreState = null;
-  /** Persists across render cycles for deferred mount (see Grid's docstring) */
-  private deferredMountState: ScrollRestoreState = null;
   private cardRenderer: SharedCardRenderer;
-  private _resolvedFile: TFile | null | undefined = undefined;
   private _collapsedGroupsLoaded = false;
   private _previousCustomClasses: string[] = [];
-  private currentDoc: Document = document;
-  private disconnectStyleObserver: (() => void) | null = null;
   // Consolidated state objects (shared patterns with grid-view)
   private contentCache: ContentCache = {
     textPreviews: {},
     images: {},
     hasImageAvailable: {},
-  };
-  private renderState: RenderState = {
-    version: 0,
-    abortController: null,
-    lastRenderHash: '',
-    lastSettingsHash: null,
-    lastPropertySetHash: null,
-    lastSettingsHashExcludingOrder: null,
-    lastStyleSettingsHash: null,
-    lastMtimes: new Map(),
   };
   // Track last rendered settings to detect stale config (see readBasesSettings)
   private lastRenderedSettings: ResolvedSettings | null = null;
@@ -239,13 +195,6 @@ export class DynamicViewsMasonryView extends BasesView {
   private lastTitleProperty: string | null = null;
   private lastSubtitleProperty: string | null = null;
   private focusCleanup: (() => void) | null = null;
-  private keyboardNav: { cleanup: () => void; reattach: () => void } | null =
-    null;
-  private selectionScoping: SelectionScoping | null = null;
-  private templateInitializedRef = { value: false };
-  private templateCooldownRef = {
-    value: null as number | null,
-  };
 
   // Public accessors for sortState (used by randomize.ts)
   get isShuffled(): boolean {
@@ -327,23 +276,6 @@ export class DynamicViewsMasonryView extends BasesView {
   /** Per-card height profile from ephemeral scroll state — refines the flat
    *  ephemeralEstimatedHeight, which is only the fallback when absent */
   private ephemeralEstimate: MountEstimateProfile | null = null;
-  private totalEntries: number = 0;
-
-  /** Recalculate totalEntries excluding collapsed groups. Called on
-   *  collapse/expand and during processDataUpdate to keep the end
-   *  indicator and infinite scroll in sync with visible card count. */
-  private recalculateTotalEntries(): void {
-    if (!this.data) return;
-    const isGrouped = hasGroupBy(this.config);
-    let total = 0;
-    for (const group of this.data.groupedData) {
-      const gk = group.hasKey() ? serializeGroupKey(group.key) : undefined;
-      if (!isGrouped || !this.collapsedGroups.has(this.getCollapseKey(gk))) {
-        total += group.entries.length;
-      }
-    }
-    this.totalEntries = total;
-  }
   /** Latest container width from ResizeObserver. Never reset — deferred resize
    *  at scroll-idle reads the most recent value, which is always the correct
    *  target width regardless of when the deferral was scheduled. */
@@ -366,9 +298,6 @@ export class DynamicViewsMasonryView extends BasesView {
     timeoutId: null,
     callback: null,
   };
-  private collapsedGroups: Set<string> = new Set();
-  private viewId: string | null = null;
-  private fullScreen: FullScreenController | null = null;
   // WebKit momentum guard — defer heavy work while compositor coasts
   private touchActive = true;
   private lastTouchEndTime = 0;
@@ -377,28 +306,6 @@ export class DynamicViewsMasonryView extends BasesView {
   private momentumFlushScheduled = false;
   // #endregion State & field declarations
   // #region Group collapse/expand
-  /** Get the current file by resolving from the leaf's view state (cached).
-   *  controller.currentFile is a shared global that can return the wrong file. */
-  private get currentFile(): TFile | null {
-    if (this._resolvedFile !== undefined) return this._resolvedFile;
-    this._resolvedFile = null;
-    this.app.workspace.iterateAllLeaves((leaf) => {
-      if (leaf.view?.containerEl?.contains(this.scrollEl)) {
-        const path = (leaf.view.getState() as { file?: string })?.file;
-        if (path) {
-          const abstract = this.app.vault.getAbstractFileByPath(path);
-          this._resolvedFile = abstract instanceof TFile ? abstract : null;
-        }
-      }
-    });
-    return this._resolvedFile;
-  }
-
-  /** Get the collapse key for a group (sentinel for undefined keys) */
-  private getCollapseKey(groupKey: string | undefined): string {
-    return groupKey ?? UNDEFINED_GROUP_KEY_SENTINEL;
-  }
-
   /** Toggle collapse state for a group and persist */
   private toggleGroupCollapse(
     collapseKey: string,
@@ -602,35 +509,6 @@ export class DynamicViewsMasonryView extends BasesView {
     return hasGroupBy(this.config) && (this.data?.groupedData?.length ?? 0) > 0;
   }
 
-  /** Fold all groups — called by command palette */
-  public foldAllGroups(): void {
-    if (!this.data) return;
-    // Collect all group keys from data (not DOM — infinite scroll may not have rendered all)
-    for (const g of this.data.groupedData) {
-      const groupKey = g.hasKey() ? serializeGroupKey(g.key) : undefined;
-      this.collapsedGroups.add(this.getCollapseKey(groupKey));
-    }
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: Array.from(this.collapsedGroups),
-      }
-    );
-    this.renderState.lastRenderHash = '';
-    this.onDataUpdated();
-  }
-
-  /** Unfold all groups — called by command palette */
-  public unfoldAllGroups(): void {
-    this.collapsedGroups.clear();
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: [],
-      }
-    );
-    this.onDataUpdated();
-  }
   // #endregion Group collapse/expand
   // #region WebKit momentum guard
   private isWebKitCoasting(): boolean {
@@ -739,20 +617,6 @@ export class DynamicViewsMasonryView extends BasesView {
   }
   // #endregion Batch sizing
   // #region Lifecycle
-  /**
-   * Handle template toggle changes
-   * Called from onDataUpdated() since Obsidian calls that for config changes
-   */
-  private handleTemplateToggleLocal(): void {
-    handleTemplateToggle(
-      this.config,
-      'masonry',
-      this.plugin,
-      this.templateInitializedRef,
-      this.templateCooldownRef
-    );
-  }
-
   constructor(controller: QueryController, scrollEl: HTMLElement) {
     super(controller);
     // Note: this.config is undefined in constructor (assigned later by QueryController.update())
@@ -803,9 +667,8 @@ export class DynamicViewsMasonryView extends BasesView {
         const ownerDoc = this.containerEl.ownerDocument;
 
         if (ownerDoc !== this.currentDoc) {
-          const oldDoc = this.currentDoc;
           this.currentDoc = ownerDoc;
-          this.handleDocumentChange(oldDoc, ownerDoc);
+          this.handleDocumentChange(ownerDoc);
           // Re-render to recalculate positions with new window context
           this.onDataUpdated();
         }
@@ -863,22 +726,9 @@ export class DynamicViewsMasonryView extends BasesView {
     }
   }
 
-  /** Lazy-init full screen controller. Called from constructor and retried
-   *  from onDataUpdated() — on Android, .mobile-navbar may not exist yet at
-   *  construction time (FUSE filesystem delays DOM assembly). */
-  private initFullScreen(): void {
-    if (this.fullScreen) return;
-    this.fullScreen = createFullScreenController(
-      this.scrollEl,
-      this.containerEl,
-      this.plugin,
-      (c) => this.register(c)
-    );
-  }
-
   /** Cancel pending RAFs and timeouts, disconnect observers, and clear window reference.
    *  RAFs must be canceled BEFORE nullifying observerWindow — IDs are per-window. */
-  private teardownObservers(): void {
+  protected teardownObservers(): void {
     if (this.cardResizeRafId !== null) {
       this.win.cancelAnimationFrame(this.cardResizeRafId);
       this.cardResizeRafId = null;
@@ -900,45 +750,6 @@ export class DynamicViewsMasonryView extends BasesView {
     this.observerWindow = null;
   }
 
-  /** (Re)bind the Style Settings observer to the container's current document.
-   *  The one-time unload cleanup is registered in the constructor. */
-  private bindStyleObserver(): void {
-    this.disconnectStyleObserver?.();
-    this.disconnectStyleObserver = setupStyleSettingsObserver(() => {
-      resetPersistentWidthCache(); // Invalidate persistent width cache on settings change
-      this.onDataUpdated();
-    }, this.containerEl);
-  }
-
-  /** Handle view moving to a different document (popout window) */
-  private handleDocumentChange(oldDoc: Document, newDoc: Document): void {
-    // Sync body classes from main window so CSS rules match immediately
-    if (newDoc !== document) {
-      for (const cls of document.body.classList) {
-        if (
-          cls.startsWith('dynamic-views-') ||
-          cls === 'css-settings-manager'
-        ) {
-          newDoc.body.classList.add(cls);
-        }
-      }
-    }
-    // Rebind style observer to new document's body
-    this.bindStyleObserver();
-
-    this.teardownObservers();
-
-    // Rebind keydown listener to the new document (was on old document)
-    this.keyboardNav?.reattach();
-    this.selectionScoping?.reattach();
-
-    // Force processDataUpdate to fall through to setupMasonryLayout (which
-    // recreates observers in the new window context). Without this, the
-    // renderHash early return prevents observer recreation — cards keep
-    // stale inline positions from the old window width.
-    this.renderState.lastRenderHash = '';
-  }
-
   onload(): void {
     // Ensure view is fully initialized before Obsidian renders it
     // This prevents race conditions when view is embedded in notes
@@ -953,9 +764,8 @@ export class DynamicViewsMasonryView extends BasesView {
     // (layout-change handler may miss the document swap due to timing)
     const ownerDoc = this.containerEl.ownerDocument;
     if (ownerDoc !== this.currentDoc) {
-      const oldDoc = this.currentDoc;
       this.currentDoc = ownerDoc;
-      this.handleDocumentChange(oldDoc, ownerDoc);
+      this.handleDocumentChange(ownerDoc);
     }
 
     // Handle template toggle changes (Obsidian calls onDataUpdated for config changes)
@@ -4469,17 +4279,6 @@ export class DynamicViewsMasonryView extends BasesView {
     });
   }
 
-  /** Show end-of-content indicator when all items are displayed (standalone .base files only) */
-  private showEndIndicator(): void {
-    if (this.isEmbedded) return;
-    // Guard against disconnected container (RAF callback after view destroyed)
-    if (!this.containerEl?.isConnected) return;
-    // Avoid duplicates
-    if (this.containerEl.querySelector('.dynamic-views-end-indicator')) {
-      return;
-    }
-    this.containerEl.createDiv('dynamic-views-end-indicator');
-  }
   // #endregion Infinite scroll
   // #region Cleanup
   onunload(): void {
@@ -4568,40 +4367,6 @@ export class DynamicViewsMasonryView extends BasesView {
       if (wrapper && wrapper.offsetHeight > 0) return wrapper.offsetWidth;
     }
     return 0;
-  }
-
-  setEphemeralState(state: Record<string, unknown>): void {
-    if (!state || typeof state !== 'object' || !('scroll' in state)) return;
-    const s = state.scroll as Record<string, unknown>;
-    if (!s || typeof s !== 'object') return;
-    if ('anchorPath' in s && typeof s.anchorPath === 'string') {
-      if (
-        typeof s.anchorOffset !== 'number' ||
-        typeof s.anchorIndex !== 'number' ||
-        typeof s.columns !== 'number' ||
-        typeof s.count !== 'number' ||
-        typeof s.height !== 'number'
-      )
-        return;
-      // Copy before pruning — `s` belongs to the caller
-      const scrollState = { ...(s as unknown as AnchorScrollState) };
-      // Drop only a malformed profile; the anchor itself is still usable
-      if (!isMountEstimateProfile(scrollState.estimate)) {
-        delete scrollState.estimate;
-      }
-      this.scrollRestoreState = { ...scrollState };
-      this.deferredMountState = { ...scrollState };
-      return;
-    }
-    if (
-      typeof s.top === 'number' &&
-      typeof s.count === 'number' &&
-      typeof s.height === 'number'
-    ) {
-      const legacy = s as unknown as LegacyScrollState;
-      this.scrollRestoreState = { ...legacy };
-      this.deferredMountState = { ...legacy };
-    }
   }
 
   /** Consume pending ephemeral scroll (back/forward nav). Returns true if consumed. */

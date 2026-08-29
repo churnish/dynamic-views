@@ -4,14 +4,7 @@
  */
 
 import type { BasesViewConfig, BasesAllOptions } from 'obsidian';
-import {
-  BasesView,
-  BasesEntry,
-  Events,
-  Platform,
-  QueryController,
-  TFile,
-} from 'obsidian';
+import { BasesEntry, Events, Platform, QueryController } from 'obsidian';
 import { CardData } from '../core/card-data';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import {
@@ -36,10 +29,7 @@ import {
   scheduleLateConfigRechecks,
   applyCustomClasses,
 } from './change-detection';
-import {
-  FullScreenController,
-  createFullScreenController,
-} from './full-screen';
+import { CardViewShared } from './card-view-shared';
 import {
   initializeScrollGradients,
   initializeScrollGradientsForCards,
@@ -78,7 +68,6 @@ import {
 import {
   setupBasesSwipePrevention,
   setupIndicatorRestoreTriggers,
-  setupStyleSettingsObserver,
   getStyleSettingsHash,
   getSortMethod,
   loadContentForEntries,
@@ -90,7 +79,6 @@ import {
   UNDEFINED_GROUP_KEY_SENTINEL,
   cleanUpBaseFile,
   shouldProcessDataUpdate,
-  handleTemplateToggle,
   scrollToGroupIndex,
 } from './utils';
 import {
@@ -98,28 +86,21 @@ import {
   setupHoverKeyboardNavigation,
   type VirtualCardRect,
 } from '../core/keyboard-nav';
-import {
-  setupSelectionScoping,
-  type SelectionScoping,
-} from '../core/text-selection';
+import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
 import {
   buildDisplayToSyntaxMap,
   buildSyntaxToDisplayMap,
 } from '../core/property-mapping';
 import { normalizeSettingsPropertyNames } from '../core/property-display';
-import type DynamicViews from '../../main';
 import type {
   ResolvedSettings,
   ContentCache,
-  RenderState,
   LastGroupState,
   ScrollThrottleState,
   SortState,
   FocusState,
   AnchorScrollState,
-  LegacyScrollState,
-  ScrollRestoreState,
 } from '../types';
 import {
   VirtualItem,
@@ -153,51 +134,25 @@ function setHoverScaleForCards(cards: HTMLElement[]): void {
   }
 }
 
-export class DynamicViewsGridView extends BasesView {
+export class DynamicViewsGridView extends CardViewShared {
   // #region State & field declarations
   readonly type = GRID_VIEW_TYPE;
-  private scrollEl: HTMLElement;
+  protected readonly viewKind = 'grid' as const;
   private leafId: string;
-  private containerEl: HTMLElement;
-  /** Embedded .base views (via ![[file.base]]) skip the end indicator */
-  private isEmbedded: boolean;
-  /** Resolves from registry each time — survives hot-reload / plugin re-enable */
-  private get plugin(): DynamicViews {
-    return this.app.plugins.plugins['dynamic-views'] as DynamicViews;
-  }
   /** Read per access, not cached: a popout can sit on a differently-scaled monitor */
   private get devicePixelRatio(): number {
     return getOwnerWindow(this.containerEl).devicePixelRatio;
   }
-  private _resolvedFile: TFile | null | undefined = undefined;
   private _collapsedGroupsLoaded = false;
   private scrollPreservation: ScrollPreservation | null = null;
-  private scrollRestoreState: ScrollRestoreState = null;
-  /** Separate copy of ephemeral scroll state for deferred mount decisions.
-   *  `scrollRestoreState` is consumed by `restoreEphemeralScroll`, making it
-   *  unavailable to subsequent processDataUpdate calls during initialization.
-   *  This field persists until deferred mount burst completes. */
-  private deferredMountState: ScrollRestoreState = null;
   private cardRenderer: SharedCardRenderer;
   private _previousCustomClasses: string[] = [];
-  private currentDoc: Document = document;
-  private disconnectStyleObserver: (() => void) | null = null;
 
   // Consolidated state objects (shared patterns with masonry-view)
   private contentCache: ContentCache = {
     textPreviews: {},
     images: {},
     hasImageAvailable: {},
-  };
-  private renderState: RenderState = {
-    version: 0,
-    abortController: null,
-    lastRenderHash: '',
-    lastSettingsHash: null,
-    lastPropertySetHash: null,
-    lastSettingsHashExcludingOrder: null,
-    lastStyleSettingsHash: null,
-    lastMtimes: new Map(),
   };
   // Track last rendered settings to detect stale config (see readBasesSettings)
   private lastRenderedSettings: ResolvedSettings | null = null;
@@ -218,13 +173,6 @@ export class DynamicViewsGridView extends BasesView {
   };
   private focusState: FocusState = { cardIndex: 0, hoveredEl: null };
   private focusCleanup: (() => void) | null = null;
-  private keyboardNav: { cleanup: () => void; reattach: () => void } | null =
-    null;
-  private selectionScoping: SelectionScoping | null = null;
-  private templateInitializedRef = { value: false };
-  private templateCooldownRef = {
-    value: null as number | null,
-  };
 
   // Public accessors for sortState (used by randomize.ts)
   get isShuffled(): boolean {
@@ -267,8 +215,6 @@ export class DynamicViewsGridView extends BasesView {
   private stickyHeaders: ReturnType<typeof setupStickyHeaderObserver> | null =
     null;
   private hasBatchAppended: boolean = false;
-  private collapsedGroups: Set<string> = new Set();
-  private viewId: string | null = null;
   private lastDataUpdateTime = { value: 0 };
   private trailingUpdate: {
     timeoutId: number | null;
@@ -303,23 +249,6 @@ export class DynamicViewsGridView extends BasesView {
   private scrollDirectionAccum = 0;
   private isLayoutBusy = false;
   private virtualScrollRafId: number | null = null;
-  private totalEntries = 0;
-
-  /** Recalculate totalEntries excluding collapsed groups. Called on
-   *  collapse/expand and during onDataUpdated to keep the end
-   *  indicator and infinite scroll in sync with visible card count. */
-  private recalculateTotalEntries(): void {
-    if (!this.data) return;
-    const isGrouped = hasGroupBy(this.config);
-    let total = 0;
-    for (const group of this.data.groupedData) {
-      const gk = group.hasKey() ? serializeGroupKey(group.key) : undefined;
-      if (!isGrouped || !this.collapsedGroups.has(this.getCollapseKey(gk))) {
-        total += group.entries.length;
-      }
-    }
-    this.totalEntries = total;
-  }
   private cardResizeObserver: ResizeObserver | null = null;
   private cardResizeRafId: number | null = null;
   private cardResizeDirty = false;
@@ -339,32 +268,9 @@ export class DynamicViewsGridView extends BasesView {
   private touchActive = true;
   private lastTouchEndTime = 0;
   private touchAbort: AbortController | null = null;
-  private fullScreen: FullScreenController | null = null;
 
   // #endregion State & field declarations
   // #region Group collapse/expand
-  /** Get the current file by resolving from the leaf's view state (cached).
-   *  controller.currentFile is a shared global that can return the wrong file. */
-  private get currentFile(): TFile | null {
-    if (this._resolvedFile !== undefined) return this._resolvedFile;
-    this._resolvedFile = null;
-    this.app.workspace.iterateAllLeaves((leaf) => {
-      if (leaf.view?.containerEl?.contains(this.scrollEl)) {
-        const path = (leaf.view.getState() as { file?: string })?.file;
-        if (path) {
-          const abstract = this.app.vault.getAbstractFileByPath(path);
-          this._resolvedFile = abstract instanceof TFile ? abstract : null;
-        }
-      }
-    });
-    return this._resolvedFile;
-  }
-
-  /** Get the collapse key for a group (sentinel for undefined keys) */
-  private getCollapseKey(groupKey: string | undefined): string {
-    return groupKey ?? UNDEFINED_GROUP_KEY_SENTINEL;
-  }
-
   /** Toggle collapse state for a group and persist */
   private toggleGroupCollapse(
     collapseKey: string,
@@ -627,35 +533,6 @@ export class DynamicViewsGridView extends BasesView {
     return hasGroupBy(this.config) && (this.data?.groupedData?.length ?? 0) > 0;
   }
 
-  /** Fold all groups — called by command palette */
-  public foldAllGroups(): void {
-    if (!this.data) return;
-    // Collect all group keys from data (not DOM — infinite scroll may not have rendered all)
-    for (const g of this.data.groupedData) {
-      const groupKey = g.hasKey() ? serializeGroupKey(g.key) : undefined;
-      this.collapsedGroups.add(this.getCollapseKey(groupKey));
-    }
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: Array.from(this.collapsedGroups),
-      }
-    );
-    this.renderState.lastRenderHash = '';
-    this.onDataUpdated();
-  }
-
-  /** Unfold all groups — called by command palette */
-  public unfoldAllGroups(): void {
-    this.collapsedGroups.clear();
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: [],
-      }
-    );
-    this.onDataUpdated();
-  }
   // #endregion Group collapse/expand
   // #region Batch sizing
   /** Calculate batch size based on current column count */
@@ -702,20 +579,6 @@ export class DynamicViewsGridView extends BasesView {
   }
   // #endregion Batch sizing
   // #region Lifecycle
-  /**
-   * Handle template toggle changes
-   * Called from onDataUpdated() since Obsidian calls that for config changes
-   */
-  private handleTemplateToggleLocal(): void {
-    handleTemplateToggle(
-      this.config,
-      'grid',
-      this.plugin,
-      this.templateInitializedRef,
-      this.templateCooldownRef
-    );
-  }
-
   constructor(controller: QueryController, scrollEl: HTMLElement) {
     super(controller);
     // Note: this.config is undefined in constructor (assigned later by QueryController.update())
@@ -757,10 +620,7 @@ export class DynamicViewsGridView extends BasesView {
     if (Platform.isPhone) this.initFullScreen();
 
     // Watch for Style Settings and plugin settings changes
-    this.disconnectStyleObserver = setupStyleSettingsObserver(() => {
-      resetPersistentWidthCache();
-      this.onDataUpdated();
-    }, this.containerEl);
+    this.bindStyleObserver();
     this.register(() => this.disconnectStyleObserver?.());
 
     // Detect popout move: sync body classes + rebind observer to new document
@@ -828,22 +688,9 @@ export class DynamicViewsGridView extends BasesView {
     }
   }
 
-  /** Lazy-init full screen controller. Called from constructor and retried
-   *  from onDataUpdated() — on Android, .mobile-navbar may not exist yet at
-   *  construction time (FUSE filesystem delays DOM assembly). */
-  private initFullScreen(): void {
-    if (this.fullScreen) return;
-    this.fullScreen = createFullScreenController(
-      this.scrollEl,
-      this.containerEl,
-      this.plugin,
-      (c) => this.register(c)
-    );
-  }
-
   /** Cancel pending RAFs and timeouts, disconnect observers, and clear window reference.
    *  RAFs must be canceled BEFORE nullifying observerWindow — IDs are per-window. */
-  private teardownObservers(): void {
+  protected teardownObservers(): void {
     if (this.virtualScrollRafId !== null) {
       this.win.cancelAnimationFrame(this.virtualScrollRafId);
       this.virtualScrollRafId = null;
@@ -865,42 +712,6 @@ export class DynamicViewsGridView extends BasesView {
       this.mountRemeasureTimeout = null;
     }
     this.observerWindow = null;
-  }
-
-  /** Handle view moving to a different document (popout window).
-   *  Unlike masonry's (oldDoc, newDoc) signature, grid doesn't need oldDoc
-   *  because it has no document-level event listeners to rebind (no
-   *  PROPERTY_MEASURED — CSS Grid auto-reflows when property widths change). */
-  private handleDocumentChange(newDoc: Document): void {
-    // Sync body classes from main window so CSS rules match immediately
-    if (newDoc !== document) {
-      for (const cls of document.body.classList) {
-        if (
-          cls.startsWith('dynamic-views-') ||
-          cls === 'css-settings-manager'
-        ) {
-          newDoc.body.classList.add(cls);
-        }
-      }
-    }
-    // Rebind style observer to new document's body
-    this.disconnectStyleObserver?.();
-    this.disconnectStyleObserver = setupStyleSettingsObserver(() => {
-      resetPersistentWidthCache();
-      this.onDataUpdated();
-    }, this.containerEl);
-
-    this.teardownObservers();
-
-    // Rebind keydown listener to the new document (was on old document)
-    this.keyboardNav?.reattach();
-    this.selectionScoping?.reattach();
-
-    // Force processDataUpdate to fall through to full render (which
-    // recreates observers in the new window context). Without this, the
-    // renderHash early return prevents observer recreation — infinite
-    // scroll and card resize detection stay broken in the popout.
-    this.renderState.lastRenderHash = '';
   }
 
   onload(): void {
@@ -3768,16 +3579,6 @@ export class DynamicViewsGridView extends BasesView {
   }
   // #endregion Keyboard navigation
   // #region Cleanup
-  /** Show end-of-content indicator when all items are displayed (standalone .base files only) */
-  private showEndIndicator(): void {
-    if (this.isEmbedded) return;
-    // Guard against disconnected container (RAF callback after view destroyed)
-    if (!this.containerEl?.isConnected) return;
-    // Avoid duplicates
-    if (this.containerEl.querySelector('.dynamic-views-end-indicator')) return;
-    this.containerEl.createDiv('dynamic-views-end-indicator');
-  }
-
   onunload(): void {
     this.scrollPreservation?.cleanup();
     this.teardownObservers();
@@ -3842,35 +3643,6 @@ export class DynamicViewsGridView extends BasesView {
         height: this.scrollEl.scrollHeight,
       } satisfies AnchorScrollState,
     };
-  }
-
-  setEphemeralState(state: Record<string, unknown>): void {
-    if (!state || typeof state !== 'object' || !('scroll' in state)) return;
-    const s = state.scroll as Record<string, unknown>;
-    if (!s || typeof s !== 'object') return;
-    if ('anchorPath' in s && typeof s.anchorPath === 'string') {
-      if (
-        typeof s.anchorOffset !== 'number' ||
-        typeof s.anchorIndex !== 'number' ||
-        typeof s.columns !== 'number' ||
-        typeof s.count !== 'number' ||
-        typeof s.height !== 'number'
-      )
-        return;
-      const scrollState = s as unknown as AnchorScrollState;
-      this.scrollRestoreState = { ...scrollState };
-      this.deferredMountState = { ...scrollState };
-      return;
-    }
-    if (
-      typeof s.top === 'number' &&
-      typeof s.count === 'number' &&
-      typeof s.height === 'number'
-    ) {
-      const legacy = s as unknown as LegacyScrollState;
-      this.scrollRestoreState = { ...legacy };
-      this.deferredMountState = { ...legacy };
-    }
   }
 
   /** Consume pending ephemeral scroll (back/forward nav). Returns true if consumed. */

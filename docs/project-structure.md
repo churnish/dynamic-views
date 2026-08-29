@@ -17,6 +17,7 @@ dynamic-views/
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
+│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-view.ts              # Grid layout view
@@ -169,7 +170,8 @@ dynamic-views/
 │   │   ├── sanitize.test.ts
 │   │   └── style-settings.test.ts
 │   ├── persistence.test.ts
-│   └── setup.ts
+│   ├── setup.ts
+│   └── version-bump.test.ts
 │
 ├── AGENTS.md                         # AI agent instructions
 ├── CLAUDE.md                         # AI agent instructions (pointer)
