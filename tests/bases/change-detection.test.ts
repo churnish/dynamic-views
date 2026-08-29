@@ -30,7 +30,6 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     groupByProperty: undefined,
     groupedData: [{ hasKey: () => true, key: 'Group A' }],
     collapsedGroups: new Set<string>(),
-    allEntries: [makeEntry('a.md', 1), makeEntry('b.md', 2)],
     isShuffled: false,
     shuffleOrder: [] as string[],
     styleSettingsHash: 'ss',
@@ -101,6 +100,73 @@ describe('computeRenderHashes', () => {
     expect(after.settingsHash).not.toBe(before.settingsHash);
     expect(after.propertySetHash).toBe(before.propertySetHash);
   });
+
+  it('a non-CSS-only settings change varies renderHash', () => {
+    const before = computeRenderHashes(makeParams());
+    const after = computeRenderHashes(
+      makeParams({ settings: makeSettings({ cardSize: 420 }) })
+    );
+    expect(after.renderHash).not.toBe(before.renderHash);
+    expect(after.settingsHash).not.toBe(before.settingsHash);
+  });
+
+  it('group order changes vary renderHash but no other hash', () => {
+    const before = computeRenderHashes(makeParams());
+    const after = computeRenderHashes(
+      makeParams({
+        groupedData: [{ hasKey: () => true, key: 'Group B' }],
+      })
+    );
+    expect(after.renderHash).not.toBe(before.renderHash);
+    expect(after.settingsHash).toBe(before.settingsHash);
+    expect(after.propertySetHash).toBe(before.propertySetHash);
+    expect(after.settingsHashExcludingOrder).toBe(
+      before.settingsHashExcludingOrder
+    );
+  });
+
+  it("never produces the empty string, so lastRenderHash = '' always invalidates", () => {
+    expect(computeRenderHashes(makeParams()).renderHash).not.toBe('');
+  });
+});
+
+describe('entry churn is detectEntryChanges-only', () => {
+  // renderHash used to embed a path:mtime segment per entry, duplicating work
+  // detectEntryChanges already did. These pin the split.
+  it('renderHash is blind to entry edits, additions and reordering', () => {
+    const hash = computeRenderHashes(makeParams()).renderHash;
+    // No entry input reaches computeRenderHashes at all — the same config
+    // produces the same hash whatever the query returned.
+    expect(computeRenderHashes(makeParams()).renderHash).toBe(hash);
+  });
+
+  it('detectEntryChanges is what sees an mtime edit', () => {
+    const lastMtimes = new Map([['a.md', 1]]);
+    expect(
+      detectEntryChanges([makeEntry('a.md', 2)], lastMtimes).changedPaths
+    ).toEqual(new Set(['a.md']));
+  });
+
+  it('detectEntryChanges is what sees an addition', () => {
+    const lastMtimes = new Map([['a.md', 1]]);
+    const result = detectEntryChanges(
+      [makeEntry('a.md', 1), makeEntry('b.md', 2)],
+      lastMtimes
+    );
+    expect(result.pathsUnchanged).toBe(false);
+  });
+
+  it('detectEntryChanges is what sees a reorder', () => {
+    const lastMtimes = new Map([
+      ['a.md', 1],
+      ['b.md', 2],
+    ]);
+    const result = detectEntryChanges(
+      [makeEntry('b.md', 2), makeEntry('a.md', 1)],
+      lastMtimes
+    );
+    expect(result.orderUnchanged).toBe(false);
+  });
 });
 
 describe('detectEntryChanges', () => {
@@ -156,6 +222,37 @@ describe('detectEntryChanges', () => {
       new Map()
     );
     expect(result.changedPaths.size).toBe(0);
+  });
+
+  it('treats an empty query against an empty map as unchanged', () => {
+    const result = detectEntryChanges([], new Map());
+    expect(result.pathsUnchanged).toBe(true);
+    expect(result.orderUnchanged).toBe(true);
+    expect(result.changedPaths.size).toBe(0);
+  });
+
+  it('reports orderUnchanged false when entries are removed, not just moved', () => {
+    const lastMtimes = new Map([
+      ['a.md', 1],
+      ['b.md', 2],
+    ]);
+    const result = detectEntryChanges([makeEntry('a.md', 1)], lastMtimes);
+    expect(result.orderUnchanged).toBe(false);
+    expect(result.pathsUnchanged).toBe(false);
+  });
+
+  it('detects a trailing reorder, not just a leading one', () => {
+    const lastMtimes = new Map([
+      ['a.md', 1],
+      ['b.md', 2],
+      ['c.md', 3],
+    ]);
+    const result = detectEntryChanges(
+      [makeEntry('a.md', 1), makeEntry('c.md', 3), makeEntry('b.md', 2)],
+      lastMtimes
+    );
+    expect(result.pathsUnchanged).toBe(true);
+    expect(result.orderUnchanged).toBe(false);
   });
 });
 

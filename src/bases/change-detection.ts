@@ -24,7 +24,6 @@ export function computeRenderHashes(params: {
   // key is optional to match BasesEntryGroup — hasKey() gates every read
   groupedData: Array<{ hasKey(): boolean; key?: unknown }>;
   collapsedGroups: ReadonlySet<string>;
-  allEntries: BasesEntry[];
   isShuffled: boolean;
   shuffleOrder: string[];
   styleSettingsHash: string;
@@ -37,7 +36,6 @@ export function computeRenderHashes(params: {
     groupByProperty,
     groupedData,
     collapsedGroups,
-    allEntries,
     isShuffled,
     shuffleOrder,
     styleSettingsHash,
@@ -73,17 +71,16 @@ export function computeRenderHashes(params: {
     '\0\0' +
     (groupByProperty ?? '');
 
-  // Include mtime, sortMethod, and group order in hash so content/sort/group changes trigger updates
+  // Include sortMethod and group order in hash so sort/group changes trigger updates
   const collapsedHash = Array.from(collapsedGroups).sort().join('\0');
   const groupOrderHash = groupedData
     .map((g) => (g.hasKey() ? (serializeGroupKey(g.key) ?? '') : ''))
     .join('\0');
-  // groupByProperty, sortMethod, and visibleProperties are already inside settingsHash — not re-appended
+  // groupByProperty, sortMethod, and visibleProperties are already inside settingsHash — not re-appended.
+  // Entry paths/mtimes are deliberately absent: detectEntryChanges() is the sole
+  // authority on entry churn, and building an O(n) string here every update cycle
+  // duplicated that work for nothing.
   const renderHash =
-    allEntries
-      .map((e: BasesEntry) => `${e.file.path}:${e.file.stat.mtime}`)
-      .join('\0') +
-    '\0\0' +
     settingsHash +
     '\0\0' +
     groupOrderHash +
@@ -112,34 +109,38 @@ export interface EntryChanges {
   orderUnchanged: boolean;
 }
 
-/** Read-only diff of current entries vs last-render mtimes. */
+/** Read-only diff of current entries vs last-render mtimes.
+ *
+ *  Single pass: presence, position and mtime are all decided per entry. The
+ *  positional check walks lastMtimes' key iterator in lockstep — its insertion
+ *  order is the previous render's entry order, so no key array is materialised. */
 export function detectEntryChanges(
   allEntries: BasesEntry[],
   lastMtimes: ReadonlyMap<string, number>
 ): EntryChanges {
   // Detect files with changed content (mtime changed but paths unchanged)
   const changedPaths = new Set<string>();
-  const currentPaths = allEntries.map((e) => e.file.path);
-  const lastKeys = Array.from(lastMtimes.keys());
-  const pathsUnchanged =
-    currentPaths.length === lastKeys.length &&
-    currentPaths.every((p) => lastMtimes.has(p));
+  const sameLength = allEntries.length === lastMtimes.size;
+  let pathsUnchanged = sameLength;
   // Detect sort-order changes: when a sort-relevant property is edited,
   // Bases re-sorts allEntries AND updates mtime, so changedPaths is
   // non-empty and the renderHash early-exit is bypassed. This check is
   // the only gate that prevents the in-place path from preserving stale
   // DOM positions when the sort order has actually changed.
-  const orderUnchanged =
-    lastKeys.length === currentPaths.length &&
-    currentPaths.every((p, i) => p === lastKeys[i]);
+  let orderUnchanged = sameLength;
+  const lastKeys = lastMtimes.keys();
 
   for (const entry of allEntries) {
     const path = entry.file.path;
-    const mtime = entry.file.stat.mtime;
+    // has() rather than a get() undefined-test: presence and value are
+    // separate questions, exactly as the two original passes had them
+    if (pathsUnchanged && !lastMtimes.has(path)) pathsUnchanged = false;
     const lastMtime = lastMtimes.get(path);
-    if (lastMtime !== undefined && lastMtime !== mtime) {
+    if (lastMtime !== undefined && lastMtime !== entry.file.stat.mtime) {
       changedPaths.add(path);
     }
+    if (orderUnchanged && lastKeys.next().value !== path)
+      orderUnchanged = false;
   }
 
   return { changedPaths, pathsUnchanged, orderUnchanged };

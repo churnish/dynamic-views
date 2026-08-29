@@ -934,7 +934,6 @@ export class DynamicViewsGridView extends CardViewShared {
         groupByProperty,
         groupedData,
         collapsedGroups: this.collapsedGroups,
-        allEntries,
         isShuffled: this.sortState.isShuffled,
         shuffleOrder: this.sortState.order,
         styleSettingsHash,
@@ -943,12 +942,19 @@ export class DynamicViewsGridView extends CardViewShared {
 
       const { changedPaths, pathsUnchanged, orderUnchanged } =
         detectEntryChanges(allEntries, this.renderState.lastMtimes);
-      commitMtimes(allEntries, this.renderState.lastMtimes);
+      // Entry churn no longer feeds renderHash, so the early-exit has to test it
+      // directly — detectEntryChanges is now the only thing that sees it.
+      const entriesUnchanged =
+        pathsUnchanged && orderUnchanged && changedPaths.size === 0;
+      // Rebuilding the map would reproduce it key for key in the same order
+      if (!entriesUnchanged) {
+        commitMtimes(allEntries, this.renderState.lastMtimes);
+      }
 
       if (
         renderHash === this.renderState.lastRenderHash &&
-        this.feedContainerRef.current?.children.length &&
-        changedPaths.size === 0
+        entriesUnchanged &&
+        this.feedContainerRef.current?.children.length
       ) {
         // Drop the shuffle target — no full render here to consume it.
         this.pendingShuffleScroll = null;

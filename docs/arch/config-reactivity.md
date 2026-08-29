@@ -2,7 +2,7 @@
 title: Config reactivity
 description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, and Style Settings reactivity.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-24
+updated: 2026-08-30
 ---
 # Config reactivity
 
@@ -24,9 +24,10 @@ Obsidian fires onDataUpdated()
        ├─ guards: !data, isLoading   ← bail if no data yet
        ├─ cleanUpBaseFile()          ← first render or view rename only
        ├─ readBasesSettings()        ← 3-layer merge + stale guards
-       ├─ build renderHash           ← 10-component composite
+       ├─ build renderHash           ← 9-component config composite
+       ├─ detectEntryChanges()       ← entry adds/removes/reorders/edits
        │
-       ├─ renderHash unchanged + cards exist + no changedPaths?
+       ├─ renderHash unchanged + entries unchanged + cards exist?
        │    └─ EARLY RETURN (skip re-render)
        │
        ├─ changedPaths > 0 + settings stable + order unchanged?
@@ -93,22 +94,32 @@ The caller passes `this.lastRenderedSettings` as the fallback source, which stor
 
 ## Render hash
 
-The render hash is a 10-component string built from all inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, and `settingsHashExcludingOrder`). If the hash is unchanged AND cards are already rendered AND no file content changed, the view skips re-rendering entirely.
+The render hash is a 9-component string built from the **config-level** inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, and `settingsHashExcludingOrder`). If the hash is unchanged AND the entry set is unchanged AND cards are already rendered, the view skips re-rendering entirely.
 
 ### Hash components
 
 | # | Component | What it detects |
 |---|---|---|
-| 1 | `path:mtime` for each entry | File additions, removals, content edits |
-| 2 | `settingsHash` | Any non-CSS-only setting change |
-| 3 | `groupByProperty` | Group-by property change or enable/disable |
-| 4 | `sortMethod` | Entry-level sort field/direction change |
-| 5 | `groupOrderHash` | Group sort order change (group key sequence) |
-| 6 | `styleSettingsHash` | Style Settings changes affecting rendering |
+| 1 | `settingsHash` | Any non-CSS-only setting change |
+| 2 | `groupByProperty` | Group-by property change or enable/disable |
+| 3 | `sortMethod` | Entry-level sort field/direction change |
+| 4 | `groupOrderHash` | Group sort order change (group key sequence) |
+| 5 | `styleSettingsHash` | Style Settings changes affecting rendering |
+| 6 | `styleSettingsLayoutHash` | Style Settings values that change layout geometry |
 | 7 | `collapsedHash` | Group collapse/expand state |
 | 8 | `isShuffled` flag | Shuffle toggle |
 | 9 | `shuffledOrder` | Shuffle seed/sequence |
-| 10 | `visibleProperties` | Property display order |
+
+`visibleProperties` is folded into `settingsHash` rather than appended separately, as are `sortMethod` and `groupByProperty`.
+
+### Entries are NOT in the hash
+
+The hash carries **no entry data** — no paths, no mtimes. Entry churn (additions, removals, reorders, content edits) is detected exclusively by `detectEntryChanges()`, which the view calls on every update cycle regardless. Embedding a `path:mtime` segment duplicated that work: building the string cost an O(n) map + join over every entry on every cycle, and at 5,000 entries dominated the hash block entirely.
+
+Two consequences worth knowing:
+
+- **The early-return guard must test entry state itself** — the hash no longer implies it. See below.
+- **The hash can never be the empty string.** It always contains `settingsHash` (minimally `{}`) plus five literal `\0\0` separators, so the eight `lastRenderHash = ''` invalidation sites across the views remain effective sentinels.
 
 ### `settingsHash` internals
 
@@ -135,10 +146,12 @@ Computed by `getStyleSettingsHash()` in `style-settings.ts`. Captures JS-readabl
 
 ```
 renderHash === lastRenderHash
-  && feedContainer has children
-  && changedPaths.size === 0
+  && pathsUnchanged && orderUnchanged && changedPaths.size === 0
+  && card container has children
 → SKIP re-render
 ```
+
+The three entry flags are collapsed into a local `entriesUnchanged`. `detectEntryChanges()` runs before the guard, so they are always available. `pathsUnchanged` and `orderUnchanged` are load-bearing here — before entries were removed from the hash, an addition or reorder changed the hash implicitly; now nothing else would catch it.
 
 When skipped, the view still:
 - Restores CSS grid column count (may be lost on tab switch)
@@ -152,6 +165,10 @@ The `lastMtimes` map (`Map<string, number>`) tracks `file.path → file.stat.mti
 1. Compare current mtimes against stored values
 2. Files with changed mtimes → `changedPaths` set
 3. Insertion order matches `allEntries` order (Bases sort order) — used for `orderUnchanged` check
+
+`detectEntryChanges()` decides presence, position and mtime in a **single pass** over `allEntries`. The positional check walks the `lastMtimes` key iterator in lockstep instead of materialising a key array — the map's insertion order is the previous render's entry order by construction.
+
+`commitMtimes()` is **skipped** when `pathsUnchanged && orderUnchanged && changedPaths.size === 0`. Under those three conditions the rebuild would reproduce the map key for key in the same order, so the clear-and-refill is pure waste.
 
 Two derived flags control the update path:
 
@@ -202,6 +219,7 @@ The **stylesheet observer** uses a simpler check: fires `onDataUpdated()` whenev
 
 - CSS-only settings NEVER trigger a full re-render — they're applied synchronously and excluded from the render hash.
 - `queueMicrotask` delay between `onDataUpdated()` and `processDataUpdate()` is mandatory — `config.getOrder()` may return stale values without it.
-- `lastMtimes` insertion order MUST match `allEntries` order for `orderUnchanged` to work.
+- `lastMtimes` insertion order MUST match `allEntries` order for `orderUnchanged` to work — `detectEntryChanges()` now reads that order directly from the map's key iterator.
+- The render hash carries NO entry data. Any new early-exit condition MUST consult `detectEntryChanges()` output, never the hash, to learn about entry churn.
 - Stale config guards only protect `imageFormat` and `propertyNames` — other enum settings are not known to produce stale callbacks.
 - Body class observer hash deduplication prevents observer storms when Style Settings writes multiple class changes in rapid succession. The stylesheet observer uses a simpler content-contains check.
