@@ -75,12 +75,14 @@ import {
   MASONRY_CORRECTION_MS,
   SCROLL_CORRECTION_INTERVAL_MS,
   POST_RESIZE_IDLE_MS,
+  POST_RESIZE_IDLE_REARM_MS,
   IMBALANCE_RATIO,
   IMBALANCE_MIN_GAPS,
   FALLBACK_PANE_HEIGHT,
   EPHEMERAL_OVERFETCH,
   INITIAL_REMEASURE_MS,
   HIDDEN_BUFFER_MULTIPLIER,
+  MOBILE_UNMOUNT_MARGIN,
   SCROLL_MOUNT_BUDGET,
   GRID_ROW_BUDGET,
   DEFERRED_MOUNT_THRESHOLD,
@@ -317,6 +319,8 @@ export class DynamicViewsMasonryView extends BasesView {
   private hasUserScrolled = false;
   private lastScrollCorrectionTime = 0;
   private postResizeIdleTimeout: number | null = null;
+  /** Timestamp of the last armPostResizeIdle() — throttles per-frame re-arming. */
+  private lastPostResizeIdleArm = 0;
   private expectedIncrementalHeight: number | null = null;
   /** Estimated card height from ephemeral scroll state — used for deferred mount layout */
   private ephemeralEstimatedHeight: number | null = null;
@@ -1984,11 +1988,17 @@ export class DynamicViewsMasonryView extends BasesView {
           // cards in wrong groups (blank pane on grouped masonry resize).
           this.refreshGroupOffsets(oldContainerHeightsFastPath);
           if (resizeAnchor) {
-            const anchorTop = getAnchorTop(
-              resizeAnchor.path,
-              this.virtualItems,
-              this.cachedGroupOffsets
-            );
+            // proportionalResizeLayout mutated the anchor item in place, so its
+            // new y is already here — no second scan by path over every item.
+            const anchorItem = resizeAnchor.item;
+            const anchorTop = anchorItem
+              ? (this.cachedGroupOffsets.get(anchorItem.groupKey) ?? 0) +
+                anchorItem.y
+              : getAnchorTop(
+                  resizeAnchor.path,
+                  this.virtualItems,
+                  this.cachedGroupOffsets
+                );
             if (anchorTop !== null) {
               const anchoredTop = this.computeAnchorScrollTop(
                 anchorTop,
@@ -2007,7 +2017,7 @@ export class DynamicViewsMasonryView extends BasesView {
         // Phase 1: Set all widths + force content rendering for accurate measurement
         // masonry-measuring overrides content-visibility: hidden (desktop) so
         // off-screen cards render their content for accurate offsetHeight reads
-        this.masonryContainer.classList.add('masonry-measuring');
+        this.setMeasuring(true);
         for (const card of allCards) {
           if (!skipHiding) {
             card.classList.remove('masonry-positioned');
@@ -2104,7 +2114,7 @@ export class DynamicViewsMasonryView extends BasesView {
 
         this.lastLayoutWidth = containerWidth;
       } finally {
-        this.masonryContainer?.classList.remove('masonry-measuring');
+        this.setMeasuring(false);
 
         if (!skipHiding && this.masonryContainer?.isConnected) {
           this.masonryContainer.classList.remove('masonry-resizing');
@@ -2322,6 +2332,7 @@ export class DynamicViewsMasonryView extends BasesView {
 
   /** Arm (or re-arm) the idle safety net that clears post-resize scroll state when the user stops scrolling — clears the flag only, no correction. */
   private armPostResizeIdle(): void {
+    this.lastPostResizeIdleArm = performance.now();
     if (this.postResizeIdleTimeout !== null) {
       window.clearTimeout(this.postResizeIdleTimeout);
     }
@@ -2376,6 +2387,18 @@ export class DynamicViewsMasonryView extends BasesView {
     }, INITIAL_REMEASURE_MS);
   }
 
+  /** Toggle the measuring class that forces off-screen cards to render their
+   *  content for accurate offsetHeight reads.
+   *
+   *  No-op on mobile: the hidden content buffer is desktop-only (syncVirtualScroll
+   *  gates it on !Platform.isMobile), so no masonry card ever carries
+   *  content-visibility: hidden there. The class has nothing to override and only
+   *  widens forced style recalc across every mounted card. */
+  private setMeasuring(on: boolean): void {
+    if (Platform.isMobile) return;
+    this.masonryContainer?.classList.toggle('masonry-measuring', on);
+  }
+
   /** Re-measure mounted cards and reposition after correction's sync mounts
    *  new items whose DOM heights differ from proportional layout heights.
    *  Only runs when at least one mounted card's DOM height differs by >1px.
@@ -2413,7 +2436,7 @@ export class DynamicViewsMasonryView extends BasesView {
     // Must be set BEFORE the drift check — without this, content-visibility: hidden
     // returns incorrect offsetHeight for off-screen elements, causing
     // false-positive drift detection.
-    this.masonryContainer?.classList.add('masonry-measuring');
+    this.setMeasuring(true);
 
     const firstMounted = this.virtualItems.find((v) => v.el);
     if (firstMounted) void firstMounted.el!.offsetHeight;
@@ -2428,7 +2451,7 @@ export class DynamicViewsMasonryView extends BasesView {
       }
     }
     if (!needsReposition) {
-      this.masonryContainer?.classList.remove('masonry-measuring');
+      this.setMeasuring(false);
       if (skipTransition && !this.postResizeScrollActive) {
         this.win.requestAnimationFrame(() => {
           this.masonryContainer?.classList.remove('masonry-skip-transition');
@@ -2530,7 +2553,7 @@ export class DynamicViewsMasonryView extends BasesView {
         addPositionedClass: false,
       });
     }
-    this.masonryContainer?.classList.remove('masonry-measuring');
+    this.setMeasuring(false);
     this.refreshGroupOffsets(oldContainerHeights);
 
     // Compensate scroll: weighted median of per-column deltas minimizes
@@ -3151,6 +3174,18 @@ export class DynamicViewsMasonryView extends BasesView {
       ? scrollTop + paneHeight * (HIDDEN_BUFFER_MULTIPLIER + 1)
       : mountBottom;
 
+    // Unmount zone — consulted only by the final unmount branch, never by the
+    // mount tiers above. On desktop it is the content-hidden boundary, so the
+    // branch stays exactly the old "everything past the hidden zone". On mobile,
+    // where no hidden buffer exists, it sits MOBILE_UNMOUNT_MARGIN past the
+    // mount zone so direction reversal cannot thrash mount/unmount at the edge.
+    const unmountTop = useHiddenBuffer
+      ? hiddenTop
+      : scrollTop - paneHeight * MOBILE_UNMOUNT_MARGIN;
+    const unmountBottom = useHiddenBuffer
+      ? hiddenBottom
+      : scrollTop + paneHeight * (MOBILE_UNMOUNT_MARGIN + 1);
+
     let mountedNeverMeasured = false;
     let mountedPostResize = false;
     let mountCount = 0;
@@ -3331,12 +3366,15 @@ export class DynamicViewsMasonryView extends BasesView {
             `${Math.max(0, item.height - (this.cardVerticalPadding ?? 0))}px`
           );
         }
-      } else {
-        // Beyond content-hidden zone: full unmount
+      } else if (itemTop >= unmountBottom || itemBottom <= unmountTop) {
+        // Beyond the unmount zone: full unmount
         if (item.el) {
           this.unmountVirtualItem(item);
         }
       }
+      // Mobile only: items in the gap between the mount and unmount zones are
+      // left mounted as-is (hysteresis). On desktop the two zones coincide, so
+      // nothing falls here.
     }
 
     // Eager pre-measurement: measure post-resize cards in the content-hidden
@@ -3359,7 +3397,14 @@ export class DynamicViewsMasonryView extends BasesView {
     // Reset scroll-idle safety net while postResizeScrollActive. If the
     // user stops scrolling, the timeout clears the flag only — no correction.
     // Cards keep estimated heights until next scroll-through.
-    if (this.postResizeScrollActive) {
+    // Throttled: this runs on every scroll frame, and the 2s window cannot tell
+    // a per-frame re-arm from a per-250ms one — same semantics, ~60x fewer
+    // timer churns during a flick.
+    if (
+      this.postResizeScrollActive &&
+      performance.now() - this.lastPostResizeIdleArm >=
+        POST_RESIZE_IDLE_REARM_MS
+    ) {
       this.armPostResizeIdle();
     }
 
@@ -3631,12 +3676,23 @@ export class DynamicViewsMasonryView extends BasesView {
     sortMethod: string,
     visibleProperties: string[]
   ): Promise<void> {
+    // Index by path once — every lookup below was a full virtualItems scan or a
+    // container-wide querySelector, so the work was O(changedPaths x cards).
+    // Multi-value defensively: nothing forbids the same file appearing twice.
+    const itemsByPath = new Map<string, VirtualItem[]>();
+    for (const item of this.virtualItems) {
+      const existing = itemsByPath.get(item.cardData.path);
+      if (existing) existing.push(item);
+      else itemsByPath.set(item.cardData.path, [item]);
+    }
+    // Mirrors the old querySelector, which could only ever find a mounted card.
+    const mountedElForPath = (path: string): HTMLElement | null =>
+      itemsByPath.get(path)?.find((item) => item.el)?.el ?? null;
+
     // Capture old heights for masonry relayout check
     const heightsBefore = new Map<string, number>();
     for (const path of changedPaths) {
-      const cardEl = this.containerEl.querySelector<HTMLElement>(
-        `[data-path="${CSS.escape(path)}"]`
-      );
+      const cardEl = mountedElForPath(path);
       if (cardEl) heightsBefore.set(path, cardEl.offsetHeight);
     }
 
@@ -3651,6 +3707,7 @@ export class DynamicViewsMasonryView extends BasesView {
     const changedEntries = allEntries.filter((e) =>
       changedPaths.has(e.file.path)
     );
+    const entriesByPath = new Map(changedEntries.map((e) => [e.file.path, e]));
     await loadContentForEntries(
       changedEntries,
       settings,
@@ -3665,7 +3722,7 @@ export class DynamicViewsMasonryView extends BasesView {
     const contentUpdatedCardEls: HTMLElement[] = [];
 
     for (const path of changedPaths) {
-      const freshEntry = changedEntries.find((e) => e.file.path === path);
+      const freshEntry = entriesByPath.get(path);
       if (!freshEntry) continue;
 
       // Rebuild CardData from fresh entry + cached content
@@ -3683,57 +3740,55 @@ export class DynamicViewsMasonryView extends BasesView {
       // Update VirtualItem references (mounted and unmounted)
       const replacedCardEls: HTMLElement[] = [];
 
-      for (const item of this.virtualItems) {
-        if (item.cardData.path === path) {
-          const oldCard = item.cardData;
-          item.cardData = newCard;
-          item.entry = freshEntry;
+      for (const item of itemsByPath.get(path) ?? []) {
+        const oldCard = item.cardData;
+        item.cardData = newCard;
+        item.entry = freshEntry;
 
-          if (item.el && SharedCardRenderer.hasImageChanged(oldCard, newCard)) {
-            if (this.focusState.hoveredEl === item.el) {
-              this.focusState.hoveredEl = null;
-            }
-            item.handle?.cleanup();
-            this.cardRenderer.abortCardRerenderControllers(item.el);
-            this.cardResizeObserver?.unobserve(item.el);
-            const parent = item.el.parentElement;
-            if (!parent) continue;
-            const nextSibling = item.el.nextSibling;
-            item.el.remove();
-
-            // Detached scratch parent — renderCard() builds into it, but only
-            // handle.el is inserted (via insertBefore, to restore the card's
-            // original sibling position). The window-level createDiv leaves it
-            // unparented while keeping it in the card's own document.
-            const tempContainer = getOwnerWindow(item.el).createDiv();
-            const handle = this.renderCard(
-              tempContainer,
-              newCard,
-              freshEntry,
-              item.index,
-              settings
-            );
-            parent.insertBefore(handle.el, nextSibling);
-
-            // Re-apply masonry positioning (no explicit height — let natural flow trigger relayout)
-            handle.el.style.width = `${item.width}px`;
-            handle.el.style.left = `${item.x}px`;
-            handle.el.style.top = `${item.y}px`;
-            handle.el.classList.add('masonry-positioned');
-            applyHoverScale(handle.el, item.width, item.height);
-
-            item.el = handle.el;
-            item.handle = handle;
-            replacedCardEls.push(handle.el);
-          } else if (item.el) {
-            this.cardRenderer.updateCardContent(
-              item.el,
-              newCard,
-              freshEntry,
-              settings
-            );
-            contentUpdatedCardEls.push(item.el);
+        if (item.el && SharedCardRenderer.hasImageChanged(oldCard, newCard)) {
+          if (this.focusState.hoveredEl === item.el) {
+            this.focusState.hoveredEl = null;
           }
+          item.handle?.cleanup();
+          this.cardRenderer.abortCardRerenderControllers(item.el);
+          this.cardResizeObserver?.unobserve(item.el);
+          const parent = item.el.parentElement;
+          if (!parent) continue;
+          const nextSibling = item.el.nextSibling;
+          item.el.remove();
+
+          // Detached scratch parent — renderCard() builds into it, but only
+          // handle.el is inserted (via insertBefore, to restore the card's
+          // original sibling position). The window-level createDiv leaves it
+          // unparented while keeping it in the card's own document.
+          const tempContainer = getOwnerWindow(item.el).createDiv();
+          const handle = this.renderCard(
+            tempContainer,
+            newCard,
+            freshEntry,
+            item.index,
+            settings
+          );
+          parent.insertBefore(handle.el, nextSibling);
+
+          // Re-apply masonry positioning (no explicit height — let natural flow trigger relayout)
+          handle.el.style.width = `${item.width}px`;
+          handle.el.style.left = `${item.x}px`;
+          handle.el.style.top = `${item.y}px`;
+          handle.el.classList.add('masonry-positioned');
+          applyHoverScale(handle.el, item.width, item.height);
+
+          item.el = handle.el;
+          item.handle = handle;
+          replacedCardEls.push(handle.el);
+        } else if (item.el) {
+          this.cardRenderer.updateCardContent(
+            item.el,
+            newCard,
+            freshEntry,
+            settings
+          );
+          contentUpdatedCardEls.push(item.el);
         }
       }
 
@@ -3747,9 +3802,7 @@ export class DynamicViewsMasonryView extends BasesView {
     // Check for height changes and trigger masonry relayout if needed
     let anyHeightChanged = false;
     for (const path of changedPaths) {
-      const cardEl = this.containerEl.querySelector<HTMLElement>(
-        `[data-path="${CSS.escape(path)}"]`
-      );
+      const cardEl = mountedElForPath(path);
       if (cardEl && cardEl.offsetHeight !== heightsBefore.get(path)) {
         anyHeightChanged = true;
         break;
@@ -4026,7 +4079,7 @@ export class DynamicViewsMasonryView extends BasesView {
             return;
           }
 
-          this.masonryContainer?.classList.add('masonry-measuring');
+          this.setMeasuring(true);
           this.masonryContainer?.classList.add('masonry-skip-transition');
 
           try {
@@ -4117,7 +4170,7 @@ export class DynamicViewsMasonryView extends BasesView {
               );
             }
           } finally {
-            this.masonryContainer?.classList.remove('masonry-measuring');
+            this.setMeasuring(false);
             // Clean up skip-transition in finally to avoid permanent stuck class on throw
             this.win.requestAnimationFrame(() => {
               this.masonryContainer?.classList.remove(

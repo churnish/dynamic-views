@@ -364,7 +364,12 @@ describe('getScrollAnchor', () => {
     ];
     // scrollTop=150 means card a is above pane, b straddles, c fully visible
     const anchor = getScrollAnchor(items, noOffsets, 150, 300);
-    expect(anchor).toEqual({ path: 'b.md', offset: 50, index: 1 });
+    expect(anchor).toEqual({
+      path: 'b.md',
+      offset: 50,
+      index: 1,
+      item: items[1],
+    });
   });
 
   it('skips unmounted items (el: null)', () => {
@@ -373,7 +378,12 @@ describe('getScrollAnchor', () => {
       stub({ y: 100, height: 100, path: 'b.md', index: 1 }),
     ];
     const anchor = getScrollAnchor(items, noOffsets, 0, 300);
-    expect(anchor).toEqual({ path: 'b.md', offset: -100, index: 1 });
+    expect(anchor).toEqual({
+      path: 'b.md',
+      offset: -100,
+      index: 1,
+      item: items[1],
+    });
   });
 
   it('breaks ties by leftmost item.x', () => {
@@ -382,7 +392,12 @@ describe('getScrollAnchor', () => {
       stub({ y: 0, x: 0, height: 100, path: 'left.md', index: 1 }),
     ];
     const anchor = getScrollAnchor(items, noOffsets, 0, 300);
-    expect(anchor).toEqual({ path: 'left.md', offset: 0, index: 1 });
+    expect(anchor).toEqual({
+      path: 'left.md',
+      offset: 0,
+      index: 1,
+      item: items[1],
+    });
   });
 
   it('returns null when no mounted items', () => {
@@ -406,7 +421,12 @@ describe('getScrollAnchor', () => {
     ];
     // absoluteY = 500 + 50 = 550, scrollTop=540, paneHeight=200
     const anchor = getScrollAnchor(items, offsets, 540, 200);
-    expect(anchor).toEqual({ path: 'g.md', offset: -10, index: 0 });
+    expect(anchor).toEqual({
+      path: 'g.md',
+      offset: -10,
+      index: 0,
+      item: items[0],
+    });
   });
 
   it('returns null when all mounted cards are outside scroll range', () => {

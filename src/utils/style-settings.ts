@@ -12,8 +12,11 @@ import { PHONE_CARD_GAP } from '../core/constants';
  */
 const cssTextCache = new Map<string, string>();
 
-/** Per-container cache for getCardSpacing results. Cleared alongside cssTextCache. */
-const containerSpacingCache = new Map<HTMLElement, number>();
+/** Per-container cache for getCardSpacing results. Cleared alongside cssTextCache.
+ *  WeakMap, not Map: a strong Map kept every container it had ever seen alive,
+ *  pinning detached containers and their whole card subtrees after the last leaf
+ *  closed — until the next render cycle happened to clear it. */
+let containerSpacingCache = new WeakMap<HTMLElement, number>();
 
 /** Matches `dynamic-views-` prefixed class names on body */
 const DYNAMIC_VIEWS_CLASS_PATTERN = /\bdynamic-views-\S+/g;
@@ -74,7 +77,9 @@ const TEXT_METRIC_CLASS_PATTERN =
  */
 export function clearStyleSettingsCache(): void {
   cssTextCache.clear();
-  containerSpacingCache.clear();
+  // WeakMap has no clear() — a fresh instance is the equivalent, and drops the
+  // last references this module held to any container.
+  containerSpacingCache = new WeakMap();
 }
 
 /**

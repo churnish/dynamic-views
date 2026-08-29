@@ -12,6 +12,13 @@ export const PANE_MULTIPLIER = 3;
  *  content-visibility: hidden instead of full unmount (non-WebKit only). */
 export const HIDDEN_BUFFER_MULTIPLIER = 2;
 
+/** Unmount zone multiplier on mobile, where there is no content-hidden buffer to
+ *  act as a cushion. The 0.25×paneHeight gap past the mount zone is hysteresis
+ *  against direction-reversal thrash: a card that just left the mount zone is
+ *  not destroyed before a flick-back can re-enter it. Mount zone and per-frame
+ *  mount budget are untouched. */
+export const MOBILE_UNMOUNT_MARGIN = 1.25;
+
 /** Scroll event throttle in milliseconds */
 export const SCROLL_THROTTLE_MS = 100;
 
@@ -51,6 +58,11 @@ export const SCROLL_CORRECTION_INTERVAL_MS = 1000;
 
 /** Safety-net window (ms) that clears postResizeScrollActive when the user never scrolls after a resize. */
 export const POST_RESIZE_IDLE_MS = 2000;
+
+/** Floor (ms) between re-arms of the POST_RESIZE_IDLE_MS safety net. Scroll
+ *  re-arms it every frame, which is ~60x more timer churn than the 2s window
+ *  can distinguish; the slack this adds is bounded by the floor. */
+export const POST_RESIZE_IDLE_REARM_MS = 250;
 
 // Stable-column imbalance thresholds — empirically tuned against grouped-batch column drift.
 /** Greedy relayout triggers when the stable column-height range exceeds the greedy range by this ratio. */

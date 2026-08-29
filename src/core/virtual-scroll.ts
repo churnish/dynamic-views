@@ -58,6 +58,12 @@ export interface ScrollAnchor {
   offset: number;
   // position in virtualItems (for count expansion)
   index: number;
+  // The item this anchor was taken from — lets a same-render caller read its new
+  // y directly instead of re-scanning by path. Live reference, so it is only
+  // valid while virtualItems is the same array; cross-render callers (config
+  // change, ephemeral restore) must keep using getAnchorTop. Never persisted —
+  // getEphemeralState copies the primitive fields one by one.
+  item?: VirtualItem;
 }
 
 // Find topmost-leftmost mounted card with >=1px visible
@@ -89,6 +95,7 @@ export function getScrollAnchor(
     path: bestItem.cardData.path,
     offset: scrollTop - bestY,
     index: bestItem.index,
+    item: bestItem,
   };
 }
 
