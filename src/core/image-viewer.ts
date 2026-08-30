@@ -914,6 +914,24 @@ function openImageViewer(
       cloneEl.dataset.ignoreSwipe = 'true';
       const swipeController = new AbortController();
       setupTouchInterceptAll(cloneEl, swipeController.signal);
+      // Obsidian runs its own long-press recogniser on the document: it stamps
+      // `mobile-tap` on the pressed element, and roughly 800ms later synthesises
+      // a `contextmenu` and fires a 200ms haptic. Traced on an iPhone; native's
+      // own lightbox never buzzes, so this is ours to suppress. The viewer's
+      // `contextmenu` handler cannot help — the haptic hangs off Obsidian's
+      // timer, not off whether the event is cancelled — so the press has to be
+      // hidden from the recogniser instead. Stopping propagation at the clone
+      // keeps the gesture backend, whose listeners sit on this same element and
+      // therefore still run, and blinds only what is above.
+      // Fullscreen only: constrained mode on tablets depends on a long press
+      // starting a vault drag-out, which this would kill.
+      if (isFullscreen) {
+        cloneEl.addEventListener(
+          'touchstart',
+          (e: TouchEvent) => e.stopPropagation(),
+          { passive: true, signal: swipeController.signal }
+        );
+      }
       viewerCleanupFns.set(cloneEl, () => {
         gestureControls.cleanup();
         swipeController.abort();
@@ -1012,8 +1030,16 @@ function openImageViewer(
         return;
       }
 
+      // Open deliberately skips the clip the close animates, so this is not the
+      // max/min drift the helper warns about — the scale is still shared, only
+      // the crop is dropped. Opening the crop over the full duration reads as a
+      // wipe whenever the card's frame and the image's own ratio diverge, and a
+      // 149x37 thumbnail over a 1000x1500 portrait is a 6x divergence. Without
+      // it the hidden strips appear in the first frame, the pixels the card was
+      // already showing never move, and the rest is a uniform grow. The close
+      // keeps its clip: trimming into the frame on the way out reads as the
+      // image being placed back, not as a wipe.
       imgEl.style.transform = cardPose.transform;
-      imgEl.style.clipPath = cardPose.clipPath;
 
       openFrame = animWin.requestAnimationFrame(() => {
         openFrame = 0;
@@ -1033,14 +1059,11 @@ function openImageViewer(
         // titlebar's own opacity transition, which would otherwise run alongside
         backdropEl.animate([{ opacity: 0 }, { opacity: 1 }], timing);
         titlebarEl.animate([{ opacity: 0 }, { opacity: 1 }], timing);
-        // Clip travels with the transform, in the same call — see the close
+        // Transform only — the crop is resolved before the first frame
         const openAnim = imgEl.animate(
           [
-            { transform: cardPose.transform, clipPath: cardPose.clipPath },
-            {
-              transform: VIEWER_FLIP_IDENTITY.transform,
-              clipPath: VIEWER_FLIP_IDENTITY.clipPath,
-            },
+            { transform: cardPose.transform },
+            { transform: VIEWER_FLIP_IDENTITY.transform },
           ],
           timing
         );

@@ -24,6 +24,22 @@ const WHEEL_ZOOM_DIVISOR = 150;
 const WHEEL_PAN_MULTIPLIER = 1.5;
 const VIEWER_MAX_ZOOM = 10;
 
+/**
+ * Pan and momentum constants, ported from the native lightbox's `applyPanMove`
+ * and `startMomentum`. Velocities are screen px/ms — they derive from raw
+ * client-coordinate deltas and integrate straight into the pan, which is in
+ * screen pixels under native's transform order.
+ */
+const PAN_THRESHOLD_PX = 5;
+/** Native weights the fresh sample and the running average equally. */
+const VELOCITY_EMA_WEIGHT = 0.5;
+/** Both thresholds are squared so no frame ever pays for a square root. */
+const MOMENTUM_MIN_START_VELOCITY_SQ = 0.03 * 0.03;
+const MOMENTUM_STOP_VELOCITY_SQ = (0.1 / 16) * (0.1 / 16);
+const MOMENTUM_DECAY_HALF_LIFE_MS = 200;
+/** The first frame has no previous timestamp to subtract, so it assumes 60Hz. */
+const MOMENTUM_FIRST_FRAME_MS = 16;
+
 export type GestureMode = 'mobile' | 'desktop';
 
 export interface ViewerGestureControls {
@@ -325,35 +341,76 @@ export function setupImageViewerGestures(
       syncPannable();
     };
 
-    // Momentum state. `velocity` is screen px/ms — it is derived from raw
-    // client-coordinate deltas and integrated straight into `panX`/`panY`,
-    // which are screen pixels under native's transform order, so a fling
-    // travels the same on-screen distance at every zoom level.
-    let velocity = 0;
-    let direction = 0;
-    let lastTime = 0;
+    // Momentum state, per axis as native tracks it. A single magnitude plus an
+    // `atan2` direction cannot carry an exponential moving average: the average
+    // has to survive a change of direction mid-flick, and a scalar collapses
+    // that into a speed that never dips.
+    let velocityX = 0;
+    let velocityY = 0;
+    /** Native's `lastMoveTime` — the timestamp the next velocity sample spans. */
+    let lastMoveTime = 0;
 
-    const momentumTick = () => {
+    /**
+     * Native's `stopMomentum`. Cancelling the frame is only half of it: the
+     * velocities have to be zeroed too, because the moving average carries
+     * across events and would otherwise seed the next gesture's first samples
+     * with the previous flick.
+     */
+    const stopMomentum = () => {
       gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      if (scale <= 1) return; // No momentum at base zoom — pan is clamped to 0
-      const now = Date.now();
-      const dt = now - lastTime;
-      panX += Math.cos(direction) * velocity * dt;
-      panY += Math.sin(direction) * velocity * dt;
-      applyTransform();
-      velocity -= Math.min(0.003 * dt, velocity);
-      if (velocity > 0.01) {
-        lastTime = now;
-        mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
+      mobileAnimFrame = 0;
+      velocityX = 0;
+      velocityY = 0;
+    };
+
+    /**
+     * Native's `startMomentum` — a coast that integrates the release velocity
+     * and decays it on a half-life, replacing the previous linear ramp.
+     */
+    const startMomentum = () => {
+      if (
+        velocityX * velocityX + velocityY * velocityY <
+        MOMENTUM_MIN_START_VELOCITY_SQ
+      ) {
+        return;
       }
+      // Scoped to this coast rather than to the closure, so a fling that
+      // follows a long pause cannot integrate the gap between them
+      let previousFrameTime: number | null = null;
+      const momentumTick = (frameTime: number) => {
+        const frameDt =
+          previousFrameTime !== null
+            ? frameTime - previousFrameTime
+            : MOMENTUM_FIRST_FRAME_MS;
+        previousFrameTime = frameTime;
+        // Native integrates *before* decaying. The reverse order shortens every
+        // coast by roughly 5% and moves where it comes to rest, so the order is
+        // not cosmetic.
+        panX += velocityX * frameDt;
+        panY += velocityY * frameDt;
+        const decay = Math.pow(0.5, frameDt / MOMENTUM_DECAY_HALF_LIFE_MS);
+        velocityX *= decay;
+        velocityY *= decay;
+        // Clamps and writes the transform, which is what native's `clampPan`
+        // plus its inline transform write do at this point in the frame
+        applyTransform();
+        if (
+          velocityX * velocityX + velocityY * velocityY <
+          MOMENTUM_STOP_VELOCITY_SQ
+        ) {
+          stopMomentum();
+        } else {
+          mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
+        }
+      };
+      mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
     };
 
     // Arrow navigation must drop zoom/pan on the mobile backend too — the load
     // handler below refreshes bounds but deliberately preserves scale, so
     // without this a navigated image would inherit the previous zoom
     mobileResetTransform = () => {
-      gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      velocity = 0;
+      stopMomentum();
       scale = 1;
       panX = 0;
       panY = 0;
@@ -372,6 +429,18 @@ export function setupImageViewerGestures(
     let prevTouch1: Touch | null = null;
     let prevTouch2: Touch | null = null;
 
+    /**
+     * Native's pan threshold state (`startSinglePointerGesture` /
+     * `handlePointerMove`). `panThresholdMet` is the single authority behind
+     * three gates: the pan stays put until the finger has travelled
+     * `PAN_THRESHOLD_PX`, momentum starts only for a gesture that armed, and a
+     * sub-threshold wiggle is still a tap — which is what the double-tap
+     * detection will read.
+     */
+    let gestureStartX = 0;
+    let gestureStartY = 0;
+    let panThresholdMet = false;
+
     // Pinch anchors. Native's `startPinch` captures these once, when the second
     // finger lands, and every later frame is derived from them rather than from
     // the previous frame — accumulating a per-frame ratio instead lets rounding
@@ -385,9 +454,23 @@ export function setupImageViewerGestures(
     let initialPinchPanY = 0;
 
     const handleTouch = (e: TouchEvent) => {
-      gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      const now = Date.now();
-      const dt = now - lastTime;
+      // Native stops momentum on every touch pointerdown, and nowhere else —
+      // momentum is only ever scheduled once the last finger lifts, so the next
+      // event that can reach a running coast is necessarily a `touchstart`
+      if (e.type === 'touchstart') {
+        stopMomentum();
+        // Native anchors the threshold in `startSinglePointerGesture`, which
+        // runs for the first finger only — a second finger landing mid-gesture
+        // must not move the origin the first one is measured against
+        if (!prevTouch1) {
+          const firstTouch = e.touches[0];
+          gestureStartX = firstTouch?.clientX ?? 0;
+          gestureStartY = firstTouch?.clientY ?? 0;
+          panThresholdMet = false;
+        }
+      }
+      // Read before the matching below rewrites `prevTouch1/2`
+      const hadTwoTouches = prevTouch1 !== null && prevTouch2 !== null;
       const touches = Array.from(e.touches);
 
       // Match existing touches by identifier
@@ -487,15 +570,46 @@ export function setupImageViewerGestures(
         } else {
           // One-finger: pan with momentum tracking. Screen pixels, with no
           // scale division — native's `applyPanMove`.
-          const deltaX = currTouch1.clientX - prevTouch1.clientX;
-          const deltaY = currTouch1.clientY - prevTouch1.clientY;
-          panX += deltaX;
-          panY += deltaY;
-          // Guard dt === 0 (two events in same ms) to prevent Infinity velocity
-          velocity =
-            dt > 0 ? Math.sqrt(deltaX * deltaX + deltaY * deltaY) / dt : 0;
-          direction = Math.atan2(deltaY, deltaX);
-          applyTransform();
+          const armingNow =
+            !panThresholdMet &&
+            Math.hypot(
+              currTouch1.clientX - gestureStartX,
+              currTouch1.clientY - gestureStartY
+            ) >= PAN_THRESHOLD_PX;
+          if (armingNow) {
+            panThresholdMet = true;
+            // Native re-anchors the clock here so the idle time spent below the
+            // threshold cannot dilute the first velocity sample. It also makes
+            // that sample's `dt` zero, which the guard below skips outright.
+            lastMoveTime = e.timeStamp;
+          }
+          if (panThresholdMet) {
+            // On the arming frame the anchor is still the gesture start, so the
+            // whole threshold distance is applied in one step — native's
+            // `lastPointerX/Y`, which only advance inside `applyPanMove`.
+            // Trailing the finger by the threshold for the rest of the drag is
+            // what the alternative costs.
+            const anchorX = armingNow ? gestureStartX : prevTouch1.clientX;
+            const anchorY = armingNow ? gestureStartY : prevTouch1.clientY;
+            const deltaX = currTouch1.clientX - anchorX;
+            const deltaY = currTouch1.clientY - anchorY;
+            const dt = e.timeStamp - lastMoveTime;
+            // Per-axis exponential moving average. A zero `dt` — two events in
+            // the same tick, or the arming frame — leaves the average untouched
+            // rather than dividing by zero.
+            if (dt > 0) {
+              velocityX =
+                VELOCITY_EMA_WEIGHT * (deltaX / dt) +
+                (1 - VELOCITY_EMA_WEIGHT) * velocityX;
+              velocityY =
+                VELOCITY_EMA_WEIGHT * (deltaY / dt) +
+                (1 - VELOCITY_EMA_WEIGHT) * velocityY;
+            }
+            panX += deltaX;
+            panY += deltaY;
+            lastMoveTime = e.timeStamp;
+            applyTransform();
+          }
         }
       }
 
@@ -506,11 +620,36 @@ export function setupImageViewerGestures(
       // the next pinch captures fresh state rather than the previous pinch's
       if (!prevTouch2) initialPinchDistance = 0;
 
-      // Start momentum when all fingers lifted
-      if (!prevTouch1 && !prevTouch2) {
-        mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
+      // Native's `endPinch` re-anchors the pan threshold on whichever finger a
+      // pinch leaves behind. Without it the anchor is still where the *first*
+      // finger landed — a place the pinch has usually left far behind, and one
+      // the promoted finger was never at — so the threshold would trip on the
+      // next move and jump the pan by that entire stale distance.
+      if (hadTwoTouches && prevTouch1 && !prevTouch2) {
+        gestureStartX = prevTouch1.clientX;
+        gestureStartY = prevTouch1.clientY;
+        // Native stops panning outright for the rest of a pinched gesture
+        // (`startPinch` clears `isPanning`); requiring a fresh threshold is the
+        // closest this backend gets while still letting the pan resume
+        panThresholdMet = false;
       }
-      lastTime = now;
+
+      if (!prevTouch1 && !prevTouch2) {
+        if (e.type === 'touchcancel') {
+          // Native's `handlePointerCancel` stops momentum and never starts it.
+          // `touchcancel` shares this handler, so a gesture the system takes
+          // away — WebKit's long-press image drag, a sidebar swipe, an incoming
+          // call — would otherwise fling on a release that never happened.
+          stopMomentum();
+        } else if (panThresholdMet && scale > 1) {
+          // Native's two gates on release: the pan actually armed, and the
+          // image is zoomed enough to have somewhere to travel. The second
+          // replaces the per-frame scale check the coast used to run.
+          startMomentum();
+        }
+        // Native's `resetGestureState`, read after both gates above
+        panThresholdMet = false;
+      }
     };
 
     // Store ref at outer scope for cleanup access
