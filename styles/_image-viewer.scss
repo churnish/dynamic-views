@@ -38,6 +38,33 @@
   height: auto;
 }
 
+/* The dim is painted by its own element rather than by the clone, so the open
+   and close animations can fade it independently of the image they transform at
+   the same time. `z-index: -1` inside the clone's own stacking context (its
+   `contain: strict` creates one) puts it under the statically positioned img
+   whatever the DOM order, and `pointer-events: none` keeps it out of hit
+   testing — `onOverlayClick` dismisses only when `e.target` is the clone
+   itself, so a hit-testable backdrop would kill backdrop dismissal. */
+.dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* Open animation start state, applied at clone-build time so the backdrop never
+   paints opaque while the image is still loading. Cleared by JS on the frame the
+   animation starts, and by every bail that skips the animation. */
+.dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-hidden {
+  opacity: 0;
+}
+
+/* Specificity has to beat `.is-zoomed img { opacity: 1 }` below, which is
+   (0,2,1) — hence the repeated `.is-zoomed` rather than the class alone. */
+.dynamic-views-image-embed.is-zoomed img.dynamic-views-viewer-measuring {
+  opacity: 0;
+}
+
 /* Overlay chrome — declarations replicated from Obsidian's native lightbox
    (.lightbox-titlebar / .modal-close-button) rather than reusing its class names:
    the lightbox is not part of the plugin API, so its classes carry no
@@ -189,10 +216,27 @@ body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
    --background-primary tint rather than the lightbox black — but it matches the
    native lightbox's 0.9 alpha so the two modes dim by the same amount. */
 body:not(.is-phone).dynamic-views-image-viewer-constrain-to-pane
-  .dynamic-views-image-embed.is-zoomed {
+  .dynamic-views-image-embed.is-zoomed
+  .dynamic-views-viewer-backdrop {
   background: color-mix(
     in srgb,
     var(--dynamic-views-background-primary) 90%,
+    transparent
+  );
+  transition: background var(--dynamic-views-anim-duration-fast) ease;
+}
+
+/* Fullscreen backdrop: phone (always) or desktop/tablet with fullscreen enabled */
+body.is-phone
+  .dynamic-views-image-embed.is-zoomed
+  .dynamic-views-viewer-backdrop,
+body:not(.dynamic-views-image-viewer-constrain-to-pane):not(.is-phone)
+  .dynamic-views-image-embed.is-zoomed
+  .dynamic-views-viewer-backdrop {
+  /* 0.9 alpha matches Obsidian's native lightbox backdrop opacity */
+  background: color-mix(
+    in srgb,
+    var(--dynamic-views-lightbox-background) 90%,
     transparent
   );
   transition: background var(--dynamic-views-anim-duration-fast) ease;
@@ -202,14 +246,7 @@ body:not(.is-phone).dynamic-views-image-viewer-constrain-to-pane
 body.is-phone .dynamic-views-image-embed.is-zoomed,
 body:not(.dynamic-views-image-viewer-constrain-to-pane):not(.is-phone)
   .dynamic-views-image-embed.is-zoomed {
-  /* 0.9 alpha matches Obsidian's native lightbox backdrop opacity */
-  background: color-mix(
-    in srgb,
-    var(--dynamic-views-lightbox-background) 90%,
-    transparent
-  );
   position: fixed;
-  transition: background var(--dynamic-views-anim-duration-fast) ease;
   /* Opt out of every default touch behaviour, as native does on
      `.lightbox-media` (app.css:8624-8633). Both gesture backends own their pan
      and zoom, so nothing here wants the browser's. Without it WebKit keeps its

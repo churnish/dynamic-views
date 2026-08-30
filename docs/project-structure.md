@@ -42,6 +42,7 @@ dynamic-views/
 │   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink)
 │   │   ├── image-loader.ts           # Image aspect ratio caching + fallbacks
 │   │   ├── image-viewer.ts           # Image viewer (hand-rolled zoom/pan gestures)
+│   │   ├── image-viewer-gestures.ts  # Image viewer gesture backends: hand-rolled desktop wheel/pointer zoom-pan, native-style mobile touch handler
 │   │   ├── keyboard-nav.ts           # Keyboard focus management for cards
 │   │   ├── multi-image-icon.ts       # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
 │   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage) + shared visibility reset IO for multi-image covers and thumbnails

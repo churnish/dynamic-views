@@ -84,6 +84,8 @@ div.card                                    ← data-path="{path}"
 
 **Poster format note**: In poster format, `.card-content` is the scroll container (not `.card-body`). Both `.card-header` and `.card-body` are direct children of `.card-content` and scroll together when content overflows.
 
+**Image viewer note**: Opening a `.dynamic-views-image-embed` deep-clones it out of the card and mounts the copy on `body` or on the `.workspace-leaf`. The copy grows three children the card's own embed never has — `.dynamic-views-viewer-backdrop`, `.dynamic-views-viewer-titlebar` and `.dynamic-views-viewer-close` — so a search that finds those class names has left the card DOM. See [image-viewer.md](image-viewer.md).
+
 ## Property rows
 
 > For the full measurement pipeline, pairing logic, width allocation, and alignment modes, see [property-layout.md](property-layout.md).

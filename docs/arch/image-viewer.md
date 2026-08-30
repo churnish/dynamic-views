@@ -1,8 +1,8 @@
 ---
 title: Image viewer
-description: Dual-mode image viewer architecture — gesture systems (hand-rolled desktop wheel/pointer, native mobile touch), keyboard handler map, arrow navigation, constrained vs fullscreen modes, touch and drag-out gating, cleanup lifecycle, and invariants.
+description: Dual-mode image viewer architecture — gesture systems (hand-rolled desktop wheel/pointer, native mobile touch), keyboard handler map, arrow navigation, constrained vs fullscreen modes, touch and drag-out gating, the open/close animation, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-26
+updated: 2026-08-30
 ---
 # Image viewer
 
@@ -43,23 +43,32 @@ Mounting the constrained clone inside its leaf rather than on `body` is what mak
 
 The fullscreen backdrop uses `--lightbox-background` (Obsidian's native lightbox variable, wrapped as `--dynamic-views-lightbox-background`) at 0.9 alpha, matching the native lightbox in both themes. Constrained mode has no native counterpart, so it keeps the pane-blended `--background-primary` tint — but at the same 0.9 alpha, so both modes dim by the same amount. It previously derived its alpha from the theme's `--background-modifier-cover`, which made the two modes dim differently. The native lightbox class itself is not exported from the `obsidian` module, so it cannot be used directly (see [#419](https://github.com/churnish/dynamic-views/issues/419)).
 
+Both backdrops paint on a **child element**, not on the clone — see [Overlay chrome](#overlay-chrome).
+
 Modals need no special handling, matching native — nothing in the renderer couples the lightbox to the modal system. Obsidian's `.modal-container` reads `z-index: var(--layer-modal)`, the same variable the viewer reads, and is appended to `body` afterwards, so it stacks on top by DOM order and the viewer stays open behind it. Keyboard precedence is handled separately, by the keymap scope — see [Keyboard handlers](#keyboard-handlers).
 
 Both modes also opt out of the browser's default touch behaviours, but only fullscreen does so wholesale (`touch-action: none`, matching native's `.lightbox-media`). See [Touch and drag-out](#touch-and-drag-out).
 
 ## Overlay chrome
 
-The clone carries two chrome elements, both absolutely positioned against it (the clone's `contain: strict` gives it layout containment, making it their containing block):
+The clone carries three chrome elements, all absolutely positioned against it (the clone's `contain: strict` gives it layout containment, making it their containing block):
 
 ```
 .dynamic-views-image-embed.is-zoomed
 ├── img
+├── .dynamic-views-viewer-backdrop        ← z-index: -1, pointer-events: none
 ├── .dynamic-views-viewer-titlebar        ← pointer-events: none
 │   └── .dynamic-views-viewer-titlebar-text
 └── .dynamic-views-viewer-close           ← setIcon(el, 'x')
 ```
 
-Both replicate Obsidian's native lightbox declarations (`.lightbox-titlebar`, `.modal-close-button` + `.clickable-icon` + `.mod-raised`) rather than reusing those class names. Obsidian's internal class names carry no compatibility guarantee — the lightbox itself is not part of the plugin API (see [#419](https://github.com/churnish/dynamic-views/issues/419)) — so borrowing them would couple the viewer's appearance to private implementation detail. Theme customization still reaches these elements through the wrapped `--lightbox-titlebar-color` / `--lightbox-titlebar-display` variables, which is the supported surface.
+**The dim is painted by the backdrop element, never by the clone.** The open and close animations fade it while transforming the image at the same time, which a background on the clone could not express — one element, one opacity. Three consequences:
+
+- `pointer-events: none` is mandatory. `onOverlayClick` dismisses only when `e.target === cloneEl`, so a hit-testable backdrop would silently kill backdrop dismissal.
+- DOM order is irrelevant. The clone's `contain: strict` makes it a stacking context, and `z-index: -1` paints the backdrop below the statically positioned `img` wherever it sits among the children — it is appended, like the other chrome.
+- The `transition: background` that smooths theme changes moved with the background. Left on the clone it would style nothing.
+
+The titlebar and close button replicate Obsidian's native lightbox declarations (`.lightbox-titlebar`, `.modal-close-button` + `.clickable-icon` + `.mod-raised`) rather than reusing those class names. Obsidian's internal class names carry no compatibility guarantee — the lightbox itself is not part of the plugin API (see [#419](https://github.com/churnish/dynamic-views/issues/419)) — so borrowing them would couple the viewer's appearance to private implementation detail. Theme customization still reaches these elements through the wrapped `--lightbox-titlebar-color` / `--lightbox-titlebar-display` variables, which is the supported surface.
 
 The titlebar name resolves as `img.title || img.alt || getImageDisplayName(src)` — the same chain the native lightbox uses, verified against Obsidian 1.13.5. It must be computed **before** `getCachedBlobUrl()` swaps external `src` values for `blob:` URLs, which have no usable basename.
 
@@ -79,7 +88,103 @@ There is no percentage cap. An earlier `90vh`/`90vw` desktop cap made large imag
 
 Three paths close the viewer: the `x` button, a press on the backdrop, and Escape/Space on desktop. **Pressing the image itself never dismisses** — `onOverlayClick` requires `e.target === cloneEl`, so image targets fall through. This matches the native lightbox, whose media-container click handler closes only when the target is not an `HTMLImageElement`. There is no longer a `dynamic-views-image-viewer-disable-dismiss-on-press` Style Setting; it existed solely to suppress image-press dismissal and became a no-op.
 
+## Open and close animation
+
+The image grows out of the source card's rect on open and shrinks back into it on close, while the backdrop and titlebar cross-fade. 200ms, `cubic-bezier(0.4, 0, 0.22, 1)` — both read off the native lightbox's own `animate()` calls.
+
+Two things native does **not** do, and neither does this: it does not skip mobile, and it does not consult `prefers-reduced-motion`.
+
+### Geometry
+
+**One helper computes the card-side pose, and both directions call it.** `computeViewerFlipPose(embedEl, imgEl, win)` returns a `{ transform, clipPath }` pair — the pose the image grows out of on open and shrinks back into on close — or `null` when the geometry is unusable, which sends each caller to its own no-animation path.
+
+That sharing is the fix, not an incidental tidy-up. Native uses `Math.max` on open and `Math.min` on close, and the asymmetry is invisible there because its source is an unclipped `<img>` in a note, where the element box and the rendered-image box are the same rect and both calls return the same number. A card image is `object-fit`-ed, so the two diverge. Ported verbatim, one measured card opened at `scale(0.2172)` and closed at `scale(0.1456)` — it grew out of one pose and shrank into a different, 33%-smaller one, reading as the image collapsing into a small box hovering over the card and then popping out of existence.
+
+| Quantity | Value |
+|---|---|
+| Source rect `src` | The **card image's** rect, not the embed's. The embed is what was clicked; the image is what the animation has to land on |
+| Rendered box | `k = min(cw / naturalW, ch / naturalH)`, then `naturalW × k` by `naturalH × k`, where `cw`/`ch` are `imgEl.offsetWidth`/`offsetHeight` minus `2 × paddingLeft`. The viewer image is `object-fit: contain` inside a padded `box-sizing: border-box` box, so neither its rect nor its content box is reliably the box its pixels occupy |
+| Scale `s` | `min(src.w / shownW, src.h / shownH)` when the **card image's** own `object-fit` is `contain`, `max(...)` otherwise. The same expression at both ends |
+| Offset | `src` centre minus `imgEl` rect centre, on each axis |
+| Clip | `inset(insetY px insetX px)`, with `insetX = max(0, (offsetWidth − src.w / s) / 2)` and the same for Y |
+
+Cards crop by default — `.card-thumbnail img` and `.card-cover img` are `object-fit: cover` until the container's `.image-fit-contain` class flips them (`styles/card/_previews.scss`, `styles/card/_cover-elements.scss`) — so `cover` is the common branch, not the exception.
+
+`null` comes back when the card image is missing or zero-size, when `naturalWidth`/`naturalHeight` is 0 (never decoded), or when `k` or `s` is non-finite or non-positive. A degenerate value would otherwise land in a transform string, where a `NaN` invalidates the whole declaration and the write silently no-ops.
+
+#### The clip is what makes a cropped card land correctly
+
+Scale alone lands the whole letterboxed image on a card that shows only a crop of it. `clip-path` closes the gap: it resolves against the **border box** and **scales with the transform** — verified empirically, a 40px inset on a 200px element at `scale(0.5)` paints as a 20px screen inset. So the inset is written in untransformed pixels, and dividing the card's rect by the scale gives the window that lands exactly on it.
+
+**One formula serves both fits — do not branch here.** On a 605×900 element with 8px padding, rendering 589×884, against a 128×128 card:
+
+| Card fit | `s` | insetX | insetY | Result |
+|---|---|---|---|---|
+| `contain` | 0.1448 | 0 | 8 | Exactly the padding, which should never show |
+| `cover` | 0.2172 | 8 | 155.5 | A 589×589 window scaling to the card's 128×128 crop |
+
+**Known limitation**: splitting the inset evenly assumes `object-position: center`, which the stylesheet sets for every card image today. A non-centred crop would need the inset distributed by that position instead of halved.
+
+The transform is written as `translate(dx px, dy px) scale(s)` and the clip as `inset(…)`, both on the image, and both animate to (open) or from (close) the identity pose — `translate(0px, 0px) scale(1)` and `inset(0px)`, held together in the `VIEWER_FLIP_IDENTITY` constant.
+
+### Mechanism
+
+**WAAPI, `fill: 'none'`, never `fill: 'forwards'`.** A forwards fill outranks inline style permanently, which would override every transform the gesture backends write for the rest of the viewer's life.
+
+`fill: 'none'` means the animation stops holding its end value the instant it ends, so **the underlying inline style is always made to equal the animation's end value** — for `clip-path` as well as `transform`, since the two are animated in a single call and revert together. The open clears both properties right after starting (its end state is the identity pose); the close writes both end values right after starting. Either way the revert is invisible whenever it happens, including when the fallback timer completes the open rather than `onfinish` — the open's finish handler clears both properties too.
+
+Clearing goes through `imgEl.style.removeProperty('clip-path')`, not an assignment: `el.style.x = ''` trips `obsidianmd/no-static-styles-assignment` in this repo.
+
+Completion is `animation.onfinish` **plus a `setTimeout` at duration + 50ms**, with an idempotent handler. `animation.finished` is unusable: the promise **rejects with `AbortError` on `cancel()`**, and every pre-empt, second close and `cleanupAllViewers` cancels — each would surface an unhandled rejection. `onfinish` does not fire on cancel either, which is why the cancel paths tear down explicitly rather than leaning on the timer.
+
+### Open
+
+The hidden state is applied **at clone-build time**, synchronously, not after load — applying it after load would leave the backdrop fully opaque for the whole load window and then jump. The image gets `.dynamic-views-viewer-measuring` (written as `.is-zoomed img.dynamic-views-viewer-measuring`, (0,3,1), to beat `.is-zoomed img { opacity: 1 }`); the backdrop and titlebar get `.dynamic-views-viewer-hidden`. No inline opacity anywhere.
+
+`runOpen` is one-shot, with the flag set as its first statement, before any bail: `{ once: true }` removes only the listener that fired, so after an `error` the `load` listener survives, and a later navigation load would otherwise replay the open against a stale source rect.
+
+It bails **on the clone first, then on the embed**. The embed outlives the viewer in every close, so checking only the embed lets a dead clone through. The clone test is repeated as the first statement of the inner rAF, since a close can land between the measurement and the frame that starts the animations.
+
+All three hidden states are cleared **in that rAF, not on finish** — under `fill: 'none'` the backdrop and titlebar would otherwise revert and vanish 200ms after every open. The fades use explicit `0 → 1` keyframes, which also sidestep the titlebar's own `transition: opacity`.
+
+**The `error` listener is not optional.** Hidden states are applied at clone-build time, so a first image that fails to load with nothing to clear them leaves the backdrop, titlebar and image all invisible while the clone still hit-tests and its pushed `Scope` still swallows every key — the user clicks, sees nothing, and lands on an invisible layer. `no-valid-images` does not cover it: that fires only for all-broken cards, and indices 1+ are validated on hover or touch, so a first image can still fail here. The bail sets the one-shot flag, clears all three hidden states, and calls `ensureGestures()`.
+
+### Scheduling
+
+`complete && naturalWidth > 0` schedules immediately — a `cloneNode` of an already-decoded card image is complete, which is the common case — otherwise the schedule waits for `load`. **`complete` with no pixels takes the bail instead of the wait**: the card's image had already failed when the clone was taken, so neither `load` nor `error` will fire again and a listener would never reveal it.
+
+Desktop then needs a single `requestAnimationFrame`. **Mobile defers until the visual viewport settles**: `resize` on both the owner window and `visualViewport`, each resize re-arming a 100ms timer, plus a 700ms backstop. The first to fire removes every listener, clears every timer, and runs one rAF.
+
+### Tearing the deferred machinery down
+
+The open path arms five deferred triggers: the `load` listener, the `error` listener, the mobile settle timer and its backstop, and a rAF (the scheduler's, then `runOpen`'s own). **An `AbortController` alone is not enough** — `signal` detaches listeners, but clears no `setTimeout` and cancels no `requestAnimationFrame`.
+
+All of it is composed into the clone's `viewerCleanupFns` entry — composed, never overwritten; that entry also holds the gesture cleanup, the mobile swipe abort and the `contextmenu` removal. Stage 1 of the close runs it, and `openImageViewer`'s setup `catch` already invokes it. Closing during the mobile settle window without it leaves the 700ms backstop live, which then measures a removed clone and attaches wheel/pointer/touch listeners to it.
+
+### Gesture attachment is deferred
+
+`setupImageViewerGestures()` still runs synchronously; its `autoAttach` parameter suppresses the internal attach, and `ensureGestures()` is called from the open's finish handler and from every bail. A gesture writes `imgEl.style.transform`, which a running animation outranks — an early write would be swallowed and then jump into effect the moment the animation ended. Double-attach is already prevented by the existing `desktopAttached`/`mobileTouchHandler` sentinel inside `ensureGestures`.
+
+### Close skip conditions
+
+Native animates the close only when it can land on the element it grew from. The animation is skipped, and the viewer destroyed instantly, when any of these hold:
+
+| Condition | Why |
+|---|---|
+| `animate === false` | Caller replaces the view in its next statement (see [Close behavior](#close-behavior)) |
+| Source embed missing or disconnected | Nothing to land on |
+| `computeViewerFlipPose` returns `null` | Unusable geometry — a zero-size or missing card image, an undecoded viewer image. The zero-size test lives here rather than on the embed's rect, since the embed is not the box being animated to |
+| A close is already in flight on this clone | The second call finishes the first one's teardown instead |
+| Navigated away from the opening image | The card is not showing this image |
+| Still zoomed (`.is-pannable`) | Native requires zoom exactly 1 |
+| An open animation is still in flight | |
+| The image still carries the measuring class | The open never ran, so there is no state to animate from |
+
+**The navigated test is two-way.** Native compares the current index against the opening index, so navigating away and back **re-arms** the animated close. A one-way "has navigated" latch would disable it permanently. `showIndex` sets or clears a `data-navigated` flag on the clone on every step, comparing against the index the viewer opened at.
+
 ## Gesture system
+
+Implemented in `src/core/image-viewer-gestures.ts`, called from `openImageViewer()` in `image-viewer.ts`.
 
 ```
 GestureMode = 'mobile' | 'desktop'
@@ -129,12 +234,14 @@ Returning to 1x zeroes the pan explicitly, as native does, so zooming out after 
 
 Direct `touchstart`/`touchmove`/`touchend` listeners on the container. Behavior modeled after Obsidian's native `mobile-image-viewer`.
 
-**The mobile backend keeps the opposite transform order** — `scale(s) translate(x, y)`, so its pan is pre-scale and its one-finger delta is divided by the scale. This divergence from the desktop backend (and from native) is deliberate: the mobile pinch/pan/momentum maths is written against pre-scale units throughout, and it is already at parity with Obsidian's mobile viewer, which is a different implementation from the desktop lightbox.
+**The mobile backend uses native's transform order too** — `translate(panXpx, panYpx) scale(scale)`, so its pan is in screen pixels, exactly like the desktop backend. It previously wrote the opposite order (`scale(s) translate(x, y)`, pre-scale pan); that divergence blocked porting native's pinch and clamp formulas, and was removed rather than kept.
 
-- **Pinch zoom**: Two-finger gesture with focal-point tracking (midpoint between fingers, relative to `container.getBoundingClientRect()` — works in both fullscreen and constrained modes).
-- **Pan**: One-finger drag. Clamped: `maxPan = imgDim * (scale-1) / scale / 2` — prevents showing empty space.
-- **Momentum**: Linear velocity decay after touch release (`momentumTick` — `velocity -= Math.min(0.003 * dt, velocity)`, clamped to prevent negative overshoot). Scale guard: `if (scale <= 1) return` — no momentum at 1x zoom since pan is clamped to 0.
-- **Snap-back**: Pinching below 1x snaps back to 1x.
+- **Pinch zoom**: Two-finger gesture, **anchored to the state the pinch started from** rather than to the previous frame — native's `startPinch`/`handlePinchMove`. `initialPinchDistance`, `initialPinchZoom`, `initialPinchCenter` and `initialPinchPan` are captured on the first two-finger frame, then every later frame recomputes `zoom = clamp(initialPinchZoom * currentDistance / initialPinchDistance, 1, 10)` and re-pins the image point that sat under the starting centre. Accumulating a per-frame ratio instead let rounding drift the zoom over a long gesture and never returned to the starting zoom when the fingers did. The centre is `container.getBoundingClientRect()`'s, so both fullscreen and constrained modes work.
+- **A zero `initialPinchDistance` bails.** Two coincident touches give `0/0 → NaN`, and a NaN in the transform string makes the write silently no-op, permanently stranding `panX`/`scale`. Native guards the same condition. The anchors stay at zero so the capture re-arms on the next frame, once the fingers separate, and they are cleared as soon as the gesture drops below two fingers so a second pinch never inherits the first one's anchors.
+- **Pan**: One-finger drag, in screen pixels with no scale division (native's `applyPanMove`). Clamped against live dimensions with the same `getMaxPanBounds` expression the desktop backend uses, read fresh every frame — a cached size would strand the pan after a rotation or split-view resize, neither of which fires `load`. The old `imgDim * (scale-1) / scale / 2` bound went with the pre-scale pan; it also over-permitted, allowing empty space whenever the image was narrower than the container.
+- **Zoom ceiling is a flat 1–10**, native's range on every path. The former ceiling scaled with the image's natural resolution (`2 * max(naturalW/w, naturalH/h)`); native has no such resolution awareness.
+- **Momentum**: Linear velocity decay after touch release (`momentumTick` — `velocity -= Math.min(0.003 * dt, velocity)`, clamped to prevent negative overshoot). Scale guard: `if (scale <= 1) return` — no momentum at 1x zoom since pan is clamped to 0. `velocity` is screen px/ms, derived from raw client deltas and integrated straight into `panX`/`panY`, so the units match the new pan and a fling covers the same on-screen distance at every zoom level.
+- **Snap-back**: Pinching below 1x snaps back to 1x. Native instead treats a pinch-in from 1x as a dismiss gesture; that is not ported.
 - **WebKit drag & drop**: Touch handler uses `{ passive: true }`. WebKit fires `touchcancel` when it takes over for drag, cleaning up handler state. At scale=1, maxPan=0 so microtremor during long-press hold is clamped.
 
 ## Touch and drag-out
@@ -205,7 +312,7 @@ ArrowLeft/ArrowRight step through the images a card can already navigate. Enable
 
 `hasPhysicalKeyboard()` is a local accessor, not a `Platform` property — see its doc comment in `image-viewer.ts` for why module augmentation cannot reach it, and why it can only ever widen the mobile case.
 
-Tablets run the **mobile** gesture backend, so `desktopResetTransform` is null. `resetZoom()` therefore also calls `mobileResetTransform()`, exposed from the mobile gesture closure, to zero `scale`/`panX`/`panY` and cancel momentum — otherwise a navigated image would inherit the previous zoom. Bounds need no extra handling: `mobileLoadHandler` already recomputes `imgWidth`/`imgHeight`/`maxScale` on every load, src swaps included.
+Tablets run the **mobile** gesture backend, so `desktopResetTransform` is null. `resetZoom()` therefore also calls `mobileResetTransform()`, exposed from the mobile gesture closure, to zero `scale`/`panX`/`panY` and cancel momentum — otherwise a navigated image would inherit the previous zoom. Bounds need no extra handling: `mobileLoadHandler` re-clamps the pan on every load, src swaps included, and the clamp reads the image's live dimensions rather than any cached ones.
 
 ### The navigable set
 
@@ -248,7 +355,7 @@ On error the handler marks the URL broken and retries in the same direction, bou
 
 `showIndex` calls `gestureControls.resetZoom()` before swapping `src` so the incoming image starts at 1x. `.is-pannable` self-clears on the next frame, when `applyDesktopTransform` (or the mobile `applyTransform`) sees the scale back at 1.
 
-`ensureGestures()` closes a hole navigation opens: if the *first* image is broken, the gesture module's `errorHandler` removes `initialLoadHandler` and neither is re-armed. Without it, navigating to a valid image would leave that image with no pan, no wheel zoom, and no working `resetZoom` for the rest of the viewer session. `showIndex` calls it on every successful load.
+`ensureGestures()` closes a hole navigation opens: if the *first* image is broken, gestures never attached and nothing re-arms them. Without it, navigating to a valid image would leave that image with no pan, no wheel zoom, and no working `resetZoom` for the rest of the viewer session. `showIndex` calls it on every successful load. It is also how the viewer attaches gestures at all — see [Gesture attachment is deferred](#gesture-attachment-is-deferred).
 
 ### Titles
 
@@ -258,10 +365,12 @@ Titles after navigation use `getImageDisplayName(url)` only — not the `title |
 
 ### Two-level tracking
 
-1. **`viewerCleanupFns`** (passed in from caller): Gesture cleanup — desktop wheel/pointer listeners and pending rAF, mobile touch handlers, momentum `cancelAnimationFrame()`.
-2. **`viewerListenerCleanups`** (module-scope Map): Listener cleanup — all keyboard, click, pointer, touch, drag handlers. Timeout cleanup. Observer cleanup.
+1. **`viewerCleanupFns`** (passed in from caller): Gesture cleanup, returned by `setupImageViewerGestures()` in `image-viewer-gestures.ts` — desktop wheel/pointer listeners and pending rAF, mobile touch handlers, momentum `cancelAnimationFrame()` — composed with the mobile swipe abort, the `contextmenu` removal, and the open animation's schedulers (abort + both settle timers + the fallback timer + any pending rAF + the animation itself).
+2. **`viewerListenerCleanups`** (module-scope Map, owned by `image-viewer.ts`): Listener cleanup — all keyboard, click, pointer, touch, drag handlers. Timeout cleanup. Observer cleanup. A close animation composes its own cancel into this entry while it runs.
 
-`viewerCleanupFns` is keyed by clone element. `viewerClones` (the caller-provided map) is keyed by original embed element (original → clone mapping). Deletion happens in pairs in `closeImageViewer()` and `cleanupAllViewers()`.
+Both entries are **composed, never overwritten**, and every member is idempotent — the close runs them at stage 1 and may run them again on a second call.
+
+`viewerCleanupFns` is keyed by clone element. `viewerClones` (the caller-provided map) is keyed by original embed element (original → clone mapping). Deletion happens in pairs in `closeImageViewer()`'s teardown and in `cleanupAllViewers()`.
 
 **The two levels have different ownership, and that asymmetry is load-bearing.** `viewerCleanupFns` and `viewerClones` are per-renderer instance fields — one pair per card view. `viewerListenerCleanups` and `openViewerClosers` are module-scope and shared by every view in every window. `cleanupAllViewers()` receives only one view's maps, so it must **prune the module-scope maps per clone**, never clear them: clearing tears down a viewer still open in a different view, popping its keymap scope and dropping its closer while its clone stays mounted. That leaves an overlay with every close path dead at once — Escape, the backdrop, the close button and `closeAllViewers()` — and the source card unreachable underneath it.
 
@@ -283,7 +392,27 @@ Because these maps are module-scope, a probe that removes a clone with `el.remov
 
 ## Close behavior
 
-`closeImageViewer()` handles two post-close restorations:
+`closeImageViewer()` runs in three stages. The clone stays mounted and visible for the length of the animation, but stops being live from the first stage onwards.
+
+| Stage | What runs | Why here |
+|---|---|---|
+| 1. Immediately | `data-closing` on the clone; the `viewerListenerCleanups` entry; the composed `viewerCleanupFns` entry (which cancels any open animation and, through the gesture cleanup, drops `is-grabbing`) | Keys, clicks and gestures must not survive the frame the close starts on. Map entries are **not** deleted yet |
+| 2. Animate | The shrink back into the card, or nothing — see [Close skip conditions](#close-skip-conditions) | |
+| 3. `runTeardown()` | `cloneEl.remove()`; **then** `dropZoomedBodyClass()`; then `viewer-active` removal and the `data-viewer-dismissing` flag with its timer; then the map deletions; then `restoreViewerSource()` | |
+
+Two orderings inside stage 3 are load-bearing. `dropZoomedBodyClass()` queries for a still-present `.is-zoomed`, so running it before the removal finds this very clone and strands the body class. And the dismiss flag is armed here rather than at stage 1 so its window covers the moment the card becomes reachable again, not the moment the overlay started animating away.
+
+**`runTeardown` is idempotent, and the latch lives on the clone** — a module `WeakSet`, not a closure flag. Each call to `closeImageViewer` builds its own `runTeardown` closing over its own `restoreHoverIntent`, so a closure-local flag would let a superseded close's fallback timer run a second teardown after a pre-empting close already finished: a double `restoreViewerSource()`, with the `restoreHoverIntent = true` variant firing while the pointer sits on a different card. The clone's `viewerClones` entry is deleted only when it is still the registered one, since a pre-empting viewer may already have claimed it.
+
+**A second `closeImageViewer()` on an already-closing clone cancels the animation and tears down immediately** rather than returning early or animating again — the flag is read before it is written, precisely for that test.
+
+**The close animation's handle is registered in `viewerListenerCleanups`, not in the open-animation `WeakMap`.** That map's `has()` means "an open is in flight", which stage 2 reads. Both cancel paths reach the listener entry: `cleanupAllViewers()` runs it per clone, and a second close runs it at stage 1. Without it, destroying a view mid-close leaves `runTeardown` and its 250ms fallback to fire ~200ms after the view is gone — running `restoreViewerSource()` against detached cards and arming a dismiss timer post-mortem.
+
+`animate` is `false` from two call sites, both of which mutate the view in their next statement: the pre-empt loop in `openImageViewer()`, and the closer registered in `openViewerClosers` (what `closeAllViewers()` invokes, for shuffle and randomize). `cleanupAllViewers()` does not route through `closeImageViewer()` at all and needs no argument.
+
+Card keyboard navigation reads a closing clone as closed: `isImageViewerBlockingNav()` matches `.dynamic-views-image-embed.is-zoomed:not([data-closing])`, since stage 1 cannot drop `.is-zoomed` without ending the animation.
+
+Both post-close restorations are handed to `restoreViewerSource()`, a private helper in the same file:
 
 - **Hover intent**: Restores `.interact` and `.interact-hover` on the original card to work around an Electron hit-testing issue where `:hover` and `mouseenter` are unreliable after clone overlay removal. The `restoreHoverIntent` parameter (default `true`) is `false` when a new viewer pre-empts the current one. When the cursor is outside the card both classes are removed instead — the `pointerleave` that would normally clear them already fired under the overlay and will not fire again, and a stranded `.interact-hover` holds the image zoom open.
 - **Scrub resume**: Tracks cursor position in the `viewerCursorPositions` `WeakMap` (set by a `mousemove` listener on the overlay during open). On close, dispatches a synthetic `pointermove` to resume scrubbing if the cursor is still over a multi-image cover or thumbnail, and a `pointerleave` if it is out of bounds. Both must be `PointerEvent`s carrying `pointerType: 'mouse'` — the scrub handlers bind `pointermove`/`pointerleave` and gate on `isHoverPointer`, so a `MouseEvent` reaches no listener and fails silently.
@@ -304,7 +433,7 @@ interface ViewerGestureControls {
 }
 ```
 
-Returned by `setupImageViewerGestures()`. `resetZoom` and `ensureGestures` are called only from arrow navigation, which is desktop-only plus keyboard-equipped tablets.
+Returned by `setupImageViewerGestures()`. `resetZoom` is called only from arrow navigation, which is desktop-only plus keyboard-equipped tablets. `ensureGestures` is called from there too, but is also the viewer's **only** attachment path, since the viewer passes `autoAttach: false`.
 
 The navigable set is a bare `string[]`, registered by `setViewerImageSet()` from the renderer. It carried a `format` discriminator until the two per-format looping settings it selected between were removed; navigation now always wraps. See [Arrow navigation](#arrow-navigation).
 
@@ -313,7 +442,7 @@ The navigable set is a bare `string[]`, registered by `setViewerImageSet()` from
 1. **At most one viewer open at a time.** `openImageViewer()` closes all others first.
 2. **`CloneElement.__originalEmbed` always points to source.** Used for cleanup lookup and leaf detection.
 3. **Gesture controls and listeners always cleaned up together.** `viewerCleanupFns` and `viewerListenerCleanups` deletion happens in pairs.
-4. **Image load must be awaited before gesture attachment.** Checks `imgEl.complete && imgEl.naturalWidth > 0` (catches broken images where `complete` is true but decode failed); otherwise waits for `load` event.
+4. **Image load must be awaited before gesture attachment.** Checks `imgEl.complete && imgEl.naturalWidth > 0` (catches broken images where `complete` is true but decode failed); otherwise waits for `load` event. In the viewer the wait is longer still — gestures attach only once the open animation ends.
 5. **Touch identifier matching is required.** Mobile handler tracks `prevTouch1/2` by `identifier` to distinguish finger lifts from new touches.
 6. **Momentum animation frame must be canceled on all paths.** `mobileAnimFrame` canceled on cleanup, new touch start, and scale <= 1.
 7. **Modals take keys, not the viewer's existence.** A modal's parentless keymap scope shadows the viewer's, so the viewer stays open behind it and the first Escape closes only the modal. There is no DOM observation and no coupling in either direction — the earlier MutationObserver that closed fullscreen viewers on modal open was a plugin invention with no native counterpart, and it left constrained viewers permanently behind a class it never removed.
@@ -324,3 +453,9 @@ The navigable set is a bare `string[]`, registered by `setViewerImageSet()` from
 12. **Module-scope registries are pruned per clone, never cleared.** They are shared across every card view; clearing them from one view's teardown strands another view's open viewer with no close path.
 13. **Every exit without a viewer rolls back the body class and `viewer-active`.** Early returns and the setup catch share `abandonViewerOpen()`.
 14. **The YouTube resolution upgrade runs on every index change, never only at open.** Applying it once lets one arrow round trip revert the image permanently, because `showIndex` re-reads the card's raw URLs.
+15. **Every path that skips or ends the open animation reveals the viewer.** The hidden state is applied at clone-build time, so a path that leaves it on strands the user on an invisible layer that still hit-tests and still swallows every key. The `error` listener exists for exactly this.
+16. **Animations never use `fill: 'forwards'`, and the underlying inline style always matches the animation's end value.** A forwards fill outranks inline style permanently and would override every gesture transform for the rest of the viewer's life; a mismatched underlying value flashes the pre-animation state when `fill: 'none'` stops holding the end. Covers `clip-path` as well as `transform` — both are animated in the same call, and both are matched and cleared together.
+17. **Every deferred trigger the open arms is cancellable from one composed cleanup.** An `AbortSignal` covers only the listeners — the timers and the rAF need explicit clearing, in the same entry.
+18. **Teardown runs at most once per clone, latched on the clone itself.** A closure-local latch does not survive a second `closeImageViewer` call building a second `runTeardown`.
+19. **The open and close FLIP poses come from one function.** `computeViewerFlipPose` is called by both directions, so the pose the image grows out of is the pose it shrinks back into. Writing the arithmetic twice — which is what porting native's `Math.max`/`Math.min` asymmetry amounted to — lets the two ends drift apart, and they did.
+20. **The FLIP scale is derived from the rendered image and the card's own `object-fit`, never from element boxes alone.** The viewer image is `contain`-fitted in a padded box and the card image is usually `cover`-cropped, so element rects answer for boxes neither end actually shows.

@@ -271,7 +271,12 @@ export function isImageViewerBlockingNav(
   // keypress, once per open card view, and no viewer open is the common case
   if (!hasOpenViewer()) return false;
   const doc = container?.ownerDocument ?? document;
-  const viewer = doc.querySelector('.dynamic-views-image-embed.is-zoomed');
+  // A closing clone stays mounted, and keeps `.is-zoomed`, for the length of its
+  // close animation — but its keys are already gone, so it must not keep
+  // blocking card navigation for those frames
+  const viewer = doc.querySelector(
+    '.dynamic-views-image-embed.is-zoomed:not([data-closing])'
+  );
   if (!viewer) return false;
   // Fullscreen viewer → block all nav
   if (!viewer.classList.contains('dynamic-views-viewer-constrained'))

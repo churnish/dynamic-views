@@ -3,9 +3,9 @@
  *
  * Owns the clone's lifecycle and its two mount modes — fullscreen appends to
  * `body`, constrained appends to the owning `.workspace-leaf` so the overlay
- * takes part in Obsidian's tab-drop preview — plus two gesture backends with
- * deliberately opposite transform orders, arrow navigation, drag-out, and the
- * keymap `Scope` that carries every viewer key.
+ * takes part in Obsidian's tab-drop preview — plus the open/close FLIP
+ * animation, arrow navigation, drag-out, and the keymap `Scope` that carries
+ * every viewer key. Both gesture backends live in `image-viewer-gestures.ts`.
  *
  * See docs/arch/image-viewer.md.
  */
@@ -31,22 +31,55 @@ import {
   getVideoIdFromThumbnailUrl,
   getYouTubeThumbnailUrl,
 } from './youtube-preview';
-
-/** Wheel event listener options (stored for proper cleanup) */
-const WHEEL_OPTIONS: AddEventListenerOptions = { passive: false };
+import {
+  setupImageViewerGestures,
+  setupTouchInterceptAll,
+  type GestureMode,
+  type ViewerGestureControls,
+} from './image-viewer-gestures';
+import { getOwnerWindow } from '../utils/owner-window';
 
 /**
- * Constants replicating the native lightbox's `handleWheelZoom`. Native
- * normalises `deltaY` by `deltaMode`, converts it to an **additive** zoom step,
- * and pans by a flat multiple of the raw delta once zoomed.
+ * Open/close animation timing, read off the native lightbox's own `animate()`
+ * calls. Native runs it on every platform and does not consult
+ * `prefers-reduced-motion`; both are deliberate here too.
  */
-const WHEEL_DELTA_LINE_SCALE = 40;
-const WHEEL_DELTA_PAGE_SCALE = 800;
-const WHEEL_ZOOM_DIVISOR = 150;
-const WHEEL_PAN_MULTIPLIER = 1.5;
-const VIEWER_MAX_ZOOM = 10;
+const VIEWER_ANIM_DURATION_MS = 200;
+const VIEWER_ANIM_EASING = 'cubic-bezier(0.4, 0, 0.22, 1)';
 
-type GestureMode = 'mobile' | 'desktop';
+/**
+ * Backstop for the `finish` event. `Animation.finished` is not usable here: it
+ * rejects with `AbortError` on `cancel()`, and every pre-empt, second close and
+ * `cleanupAllViewers` cancels — each would surface an unhandled rejection.
+ * `onfinish` does not fire on cancel either, which is why the cancel paths tear
+ * down explicitly rather than leaning on this timer.
+ */
+const VIEWER_ANIM_FALLBACK_MS = VIEWER_ANIM_DURATION_MS + 50;
+
+/**
+ * Mobile defers the open measurement until the visual viewport stops moving —
+ * the on-screen keyboard, the address bar and a rotation all resize it after the
+ * clone mounts, and a rect read mid-flight animates from the wrong place. Each
+ * resize re-arms the settle timer; the backstop covers devices that resize once
+ * and never again.
+ */
+const VIEWER_SETTLE_MS = 100;
+const VIEWER_SETTLE_BACKSTOP_MS = 700;
+
+/** Start state for the open animation, cleared on the frame it starts. */
+const VIEWER_HIDDEN_CLASS = 'dynamic-views-viewer-hidden';
+const VIEWER_MEASURING_CLASS = 'dynamic-views-viewer-measuring';
+
+// In-flight open animation, keyed by clone. Presence means "an open is still
+// running", which the close path reads to decide whether it may animate out.
+const openViewerAnimations = new WeakMap<HTMLElement, Animation>();
+
+// Clones whose teardown has already run. The latch has to live here rather than
+// in a closure: each `closeImageViewer` call builds its own `runTeardown` with
+// its own `restoreHoverIntent`, so a closure-local flag would let a superseded
+// close's fallback timer run a second teardown — restoring hover intent onto a
+// card the pointer has long left.
+const viewerTeardownsDone = new WeakSet<HTMLElement>();
 
 // Store cleanup functions for event listeners (Map for explicit lifecycle control)
 const viewerListenerCleanups = new Map<HTMLElement, () => void>();
@@ -190,138 +223,363 @@ export function getViewerSourceEmbed(el: Element): HTMLElement | undefined {
 }
 
 /**
- * Closes image viewer clone and removes it from DOM
+ * Restores the source card's hover state and thumbnail scrub position after a
+ * viewer closes. Electron does not re-hit-test when the overlay is removed, so
+ * `:hover` and `pointerenter` are unreliable — state is reapplied from the last
+ * tracked cursor position instead.
+ */
+function restoreViewerSource(
+  original: HTMLElement,
+  cursor: { x: number; y: number } | undefined
+): void {
+  // Gated on canHover, not Platform: whether hover intent was ever wired is a
+  // canHover decision, and a tablet with a trackpad is Platform.isMobile yet
+  // fully hover-capable. Gating on the platform left exactly those devices with
+  // the hover state the viewer suppressed and no path back out of it.
+  if (!canHover(original)) return;
+
+  // The card and the thumbnail below ask the same question of two rects
+  const contains = (rect: DOMRect): boolean =>
+    !!cursor &&
+    cursor.x >= rect.left &&
+    cursor.x <= rect.right &&
+    cursor.y >= rect.top &&
+    cursor.y <= rect.bottom;
+
+  const cardEl = original.closest<HTMLElement>('.card');
+  if (cardEl && cursor) {
+    if (contains(cardEl.getBoundingClientRect())) {
+      // Cursor is over the card — restore without re-triggering transitions
+      cardEl.classList.add('interact-restore');
+      // Hover source only. This is standing in for the pointerenter the
+      // overlay ate, so it may restore exactly what a real hover would —
+      // re-adding interact wholesale would resurrect a press or a poster
+      // reveal that ended while the viewer was open.
+      setInteractSource(cardEl, 'hover', true);
+      markContainerHoverCard(cardEl);
+      void cardEl.offsetHeight;
+      cardEl.classList.remove('interact-restore');
+      // Removing the overlay makes Chromium fire a genuine mouseenter on the
+      // card under the stationary cursor, which the hover zoom would read as
+      // a fresh hover and animate in again. Covers only — nothing else arms
+      // that zoom. Consumed by the enter handler in core/slideshow.ts rather
+      // than timed out, because the enter waits on the user's next physical
+      // mouse move and may arrive long after any timeout would have lapsed.
+      if (original.closest('.card-cover')) cardEl.dataset.zoomResume = '1';
+    } else {
+      // Cursor outside card — release the hover source that was preserved
+      // during viewer open (pointerleave was suppressed by viewer-active).
+      // This close is the hover source's missing exit: the real pointerleave
+      // already fired under the overlay and will not fire again, so without
+      // it the image zoom stays on for good.
+      setInteractSource(cardEl, 'hover', false);
+      cardEl.classList.remove('poster-hover-active');
+      deferContainerHoverDrop(cardEl);
+    }
+  }
+
+  // Resume scrubbing at last cursor position, or reset if cursor is outside
+  // the cover/thumbnail (e.g. dismissed via keyboard or moved away)
+  const scrubEl = original.closest<HTMLElement>(
+    '.card-thumbnail.multi-image, .card-cover.multi-image'
+  );
+  if (scrubEl && cursor) {
+    // Both dispatches below must stay PointerEvents: the scrub handlers in
+    // shared-renderer.ts bind `pointermove`/`pointerleave`, so a mouse
+    // equivalent lands on no listener and does nothing — silently, which is
+    // exactly how this regressed unnoticed once the handlers were rebound.
+    // `pointerType: 'mouse'` is load-bearing too: both handlers gate on
+    // `isHoverPointer(e)`, which rejects touch and pressured pen.
+    if (contains(scrubEl.getBoundingClientRect())) {
+      // Recalculate scrub position for current cursor coordinates
+      scrubEl.dispatchEvent(
+        new PointerEvent('pointermove', {
+          clientX: cursor.x,
+          clientY: cursor.y,
+          pointerType: 'mouse',
+          bubbles: false,
+        })
+      );
+    } else {
+      // Cursor outside the cover/thumbnail — trigger reset to first image
+      scrubEl.dispatchEvent(
+        new PointerEvent('pointerleave', {
+          pointerType: 'mouse',
+          bubbles: false,
+        })
+      );
+    }
+  }
+}
+
+/**
+ * The card-side pose of the open/close FLIP: the transform and clip the viewer
+ * image grows out of, and shrinks back into.
+ */
+interface ViewerFlipPose {
+  transform: string;
+  clipPath: string;
+}
+
+/**
+ * Computes that pose. **Both directions call this, and must keep calling this.**
+ *
+ * Native uses `Math.max` on open and `Math.min` on close, and the asymmetry is
+ * invisible there because its source is an unclipped `<img>` in a note: element
+ * box and rendered-image box are the same rect, so both calls return the same
+ * number. A card image is `object-fit`-ed, so the two diverge, and porting the
+ * asymmetry verbatim made the image grow out of one pose and shrink into a
+ * different, smaller one. One helper, one scale, no drift.
+ *
+ * Returns null when the geometry is unusable — an undecoded image, a collapsed
+ * card — leaving each caller to take its own no-animation path.
+ */
+function computeViewerFlipPose(
+  embedEl: HTMLElement,
+  imgEl: HTMLImageElement,
+  win: Window
+): ViewerFlipPose | null {
+  // Mirrors how the clone picks its own image. A slideshow swaps the
+  // current/next classes rather than the elements, so DOM order alone can name
+  // the hidden one.
+  const cardImg =
+    embedEl.querySelector<HTMLImageElement>('img.slideshow-img-current') ??
+    embedEl.querySelector<HTMLImageElement>('img');
+  if (!cardImg) return null;
+
+  const src = cardImg.getBoundingClientRect();
+  if (src.width <= 0 || src.height <= 0) return null;
+
+  // The viewer image is `object-fit: contain` inside a padded, `box-sizing:
+  // border-box` box, so the box its pixels occupy is neither its own rect nor
+  // that rect minus the padding — it is the natural size fitted to the content
+  // box. The two coincide whenever the element box already carries the image's
+  // aspect ratio, which is the common case; they do not when anything else
+  // sizes the element.
+  const pad = parseFloat(win.getComputedStyle(imgEl).paddingLeft) || 0;
+  const contentWidth = imgEl.offsetWidth - 2 * pad;
+  const contentHeight = imgEl.offsetHeight - 2 * pad;
+  const { naturalWidth, naturalHeight } = imgEl;
+  if (naturalWidth <= 0 || naturalHeight <= 0) return null;
+  const fitRatio = Math.min(
+    contentWidth / naturalWidth,
+    contentHeight / naturalHeight
+  );
+  if (!Number.isFinite(fitRatio) || fitRatio <= 0) return null;
+  const shownWidth = naturalWidth * fitRatio;
+  const shownHeight = naturalHeight * fitRatio;
+
+  // The card's own fit decides which way the scale rounds: a cropped card shows
+  // the image covering its rect, a contained one shows it fitting inside. Cards
+  // crop by default (`.card-thumbnail img` / `.card-cover img` are
+  // `object-fit: cover` until the container's `.image-fit-contain` flips them),
+  // so `cover` is the common branch, not the exceptional one.
+  const cardFit = win.getComputedStyle(cardImg).objectFit;
+  const scale =
+    cardFit === 'contain'
+      ? Math.min(src.width / shownWidth, src.height / shownHeight)
+      : Math.max(src.width / shownWidth, src.height / shownHeight);
+  if (!Number.isFinite(scale) || scale <= 0) return null;
+
+  const targetRect = imgEl.getBoundingClientRect();
+  const dx =
+    src.left + src.width / 2 - (targetRect.left + targetRect.width / 2);
+  const dy =
+    src.top + src.height / 2 - (targetRect.top + targetRect.height / 2);
+
+  // What makes a cropped card land correctly. `clip-path` resolves against the
+  // border box and scales with the transform, so an inset written in
+  // untransformed pixels paints at `scale` on screen — dividing the card's rect
+  // by `scale` gives the window that lands exactly on it. One formula serves
+  // both fits: under `contain` it collapses to the padding, which should never
+  // show anyway, and under `cover` it is the crop window the card displays.
+  // Splitting the inset evenly assumes `object-position: center`, which the
+  // stylesheet sets for every card image; an off-centre crop would need it
+  // distributed by the position instead.
+  const insetX = Math.max(0, (imgEl.offsetWidth - src.width / scale) / 2);
+  const insetY = Math.max(0, (imgEl.offsetHeight - src.height / scale) / 2);
+
+  return {
+    transform: `translate(${dx}px, ${dy}px) scale(${scale})`,
+    clipPath: `inset(${insetY}px ${insetX}px)`,
+  };
+}
+
+/** Viewer-side pose: identity transform, no clip. The other end of every FLIP. */
+const VIEWER_FLIP_IDENTITY: ViewerFlipPose = {
+  transform: 'translate(0px, 0px) scale(1)',
+  clipPath: 'inset(0px)',
+};
+
+/**
+ * Closes an image viewer clone, animating it back to its source card first.
+ *
+ * Three stages: everything that must not survive the current frame runs
+ * immediately, the shrink-to-card animation runs next (or is skipped), and the
+ * teardown that destroys the clone runs last. Splitting them is what lets the
+ * clone stay mounted and visible for the length of the animation without also
+ * staying live — its listeners, gestures and keymap scope are all gone from the
+ * first stage onwards.
+ *
+ * @param animate - false destroys instantly. Passed by callers that mutate the
+ *   view in their next statement, where an animation would play against cards
+ *   already being replaced.
  */
 function closeImageViewer(
   cloneEl: CloneElement,
   viewerCleanupFns: Map<HTMLElement, () => void>,
   viewerClones: Map<HTMLElement, HTMLElement>,
-  restoreHoverIntent = true
+  restoreHoverIntent = true,
+  animate = true
 ): void {
-  // Mark the source card to suppress touch-press interact from the dismiss tap
-  const sourceCard = cloneEl.__originalEmbed?.closest<HTMLElement>('.card');
-  if (sourceCard) {
-    sourceCard.dataset.viewerDismissing = '1';
-    window.setTimeout(
-      () => delete sourceCard.dataset.viewerDismissing,
-      VIEWER_DISMISS_SUPPRESS_MS
-    );
-    sourceCard.classList.remove('viewer-active');
-  }
+  // Read before the flag is written, so a second close on an already-closing
+  // clone skips straight to teardown instead of animating a second time
+  const wasClosing = !!cloneEl.dataset.closing;
 
-  cloneEl.remove();
-
-  dropZoomedBodyClass(cloneEl.ownerDocument);
+  // Stage 1 — the clone stays mounted for the animation, so everything that
+  // must not outlive this frame goes now: the keymap scope, every listener, the
+  // gesture backend (which also drops the `is-grabbing` cursor), and any
+  // in-flight open animation. Map entries stay in place; every member is
+  // idempotent and stage 3 deletes them.
+  cloneEl.dataset.closing = '1';
+  viewerListenerCleanups.get(cloneEl)?.();
+  viewerCleanupFns.get(cloneEl)?.();
 
   // O(1) lookup using stored reference instead of iterating map
   const original = cloneEl.__originalEmbed;
-  if (original) {
-    viewerClones.delete(original);
-    delete cloneEl.__originalEmbed;
 
-    // Restore hover intent so cursor stays zoom-in/pointer after dismiss.
-    // Clone overlay causes pointerleave → hover intent deactivates. After
-    // removal, Electron doesn't re-hit-test so :hover and pointerenter are
-    // unreliable — restore class directly using last tracked cursor position.
-    // Skipped when a new viewer pre-empts this one (mouse is on a different card).
-    //
-    // Gated on canHover, not Platform: whether hover intent was ever wired is a
-    // canHover decision, and a tablet with a trackpad is Platform.isMobile yet
-    // fully hover-capable. Gating on the platform left exactly those devices
-    // with the hover state the viewer suppressed and no path back out of it.
-    if (restoreHoverIntent && canHover(original)) {
-      const cursor = viewerCursorPositions.get(original);
-      // The card and the thumbnail below ask the same question of two rects
-      const contains = (rect: DOMRect): boolean =>
-        !!cursor &&
-        cursor.x >= rect.left &&
-        cursor.x <= rect.right &&
-        cursor.y >= rect.top &&
-        cursor.y <= rect.bottom;
+  // Stage 3, deferred behind the animation below when there is one
+  const runTeardown = (): void => {
+    if (viewerTeardownsDone.has(cloneEl)) return;
+    viewerTeardownsDone.add(cloneEl);
 
-      const cardEl = original.closest<HTMLElement>('.card');
-      if (cardEl && cursor) {
-        if (contains(cardEl.getBoundingClientRect())) {
-          // Cursor is over the card — restore without re-triggering transitions
-          cardEl.classList.add('interact-restore');
-          // Hover source only. This is standing in for the pointerenter the
-          // overlay ate, so it may restore exactly what a real hover would —
-          // re-adding interact wholesale would resurrect a press or a poster
-          // reveal that ended while the viewer was open.
-          setInteractSource(cardEl, 'hover', true);
-          markContainerHoverCard(cardEl);
-          void cardEl.offsetHeight;
-          cardEl.classList.remove('interact-restore');
-          // Removing the overlay makes Chromium fire a genuine mouseenter on the
-          // card under the stationary cursor, which the hover zoom would read as
-          // a fresh hover and animate in again. Covers only — nothing else arms
-          // that zoom. Consumed by the enter handler in core/slideshow.ts rather
-          // than timed out, because the enter waits on the user's next physical
-          // mouse move and may arrive long after any timeout would have lapsed.
-          if (original.closest('.card-cover')) cardEl.dataset.zoomResume = '1';
-        } else {
-          // Cursor outside card — release the hover source that was preserved
-          // during viewer open (pointerleave was suppressed by viewer-active).
-          // This close is the hover source's missing exit: the real pointerleave
-          // already fired under the overlay and will not fire again, so without
-          // it the image zoom stays on for good.
-          setInteractSource(cardEl, 'hover', false);
-          cardEl.classList.remove('poster-hover-active');
-          deferContainerHoverDrop(cardEl);
-        }
-      }
+    cloneEl.remove();
 
-      // Resume scrubbing at last cursor position, or reset if cursor is outside
-      // the cover/thumbnail (e.g. dismissed via keyboard or moved away)
-      const scrubEl = original.closest<HTMLElement>(
-        '.card-thumbnail.multi-image, .card-cover.multi-image'
+    // After the removal, not before: the guard queries for a still-present
+    // `.is-zoomed`, so running it first would find this very clone and strand
+    // the body class
+    dropZoomedBodyClass(cloneEl.ownerDocument);
+
+    const sourceCard = original?.closest<HTMLElement>('.card');
+    if (sourceCard) {
+      sourceCard.classList.remove('viewer-active');
+      // Suppresses touch-press interact from the dismiss tap. Armed here rather
+      // than at stage 1 so the window covers the moment the card becomes
+      // reachable again, not the moment the overlay began animating away.
+      sourceCard.dataset.viewerDismissing = '1';
+      getOwnerWindow(sourceCard).setTimeout(
+        () => delete sourceCard.dataset.viewerDismissing,
+        VIEWER_DISMISS_SUPPRESS_MS
       );
-      if (scrubEl && cursor) {
-        // Both dispatches below must stay PointerEvents: the scrub handlers in
-        // shared-renderer.ts bind `pointermove`/`pointerleave`, so a mouse
-        // equivalent lands on no listener and does nothing — silently, which is
-        // exactly how this regressed unnoticed once the handlers were rebound.
-        // `pointerType: 'mouse'` is load-bearing too: both handlers gate on
-        // `isHoverPointer(e)`, which rejects touch and pressured pen.
-        if (contains(scrubEl.getBoundingClientRect())) {
-          // Recalculate scrub position for current cursor coordinates
-          scrubEl.dispatchEvent(
-            new PointerEvent('pointermove', {
-              clientX: cursor.x,
-              clientY: cursor.y,
-              pointerType: 'mouse',
-              bubbles: false,
-            })
-          );
-        } else {
-          // Cursor outside the cover/thumbnail — trigger reset to first image
-          scrubEl.dispatchEvent(
-            new PointerEvent('pointerleave', {
-              pointerType: 'mouse',
-              bubbles: false,
-            })
-          );
-        }
-      }
-      // Scoped to one viewer session: the open path always writes a fresh
-      // position, so a leftover entry would only ever be stale
-      viewerCursorPositions.delete(original);
     }
-  }
 
-  openViewerClosers.delete(cloneEl);
-
-  const cleanup = viewerCleanupFns.get(cloneEl);
-  if (cleanup) {
-    cleanup();
+    openViewerClosers.delete(cloneEl);
     viewerCleanupFns.delete(cloneEl);
+    viewerListenerCleanups.delete(cloneEl);
+
+    if (original) {
+      // Only while this clone is still the registered one — a pre-empting
+      // viewer may already have claimed the entry for its own clone
+      if (viewerClones.get(original) === cloneEl) viewerClones.delete(original);
+      delete cloneEl.__originalEmbed;
+
+      // Restore hover intent so cursor stays zoom-in/pointer after dismiss.
+      // Clone overlay causes pointerleave → hover intent deactivates. After
+      // removal, Electron doesn't re-hit-test so :hover and pointerenter are
+      // unreliable — restore class directly using last tracked cursor position.
+      // Skipped when a new viewer pre-empts this one (mouse is on a different card).
+      if (restoreHoverIntent) {
+        const cursor = viewerCursorPositions.get(original);
+        restoreViewerSource(original, cursor);
+        // Mirrors restoreViewerSource's own canHover gate — re-checked here since
+        // that function returns void. Scoped to one viewer session: the open path
+        // always writes a fresh position, so a leftover entry would only ever be
+        // stale.
+        if (canHover(original)) viewerCursorPositions.delete(original);
+      }
+    }
+  };
+
+  // Stage 2 — animate back into the card, or skip. Native animates only when it
+  // can land on the element it grew from: the source must still be there, the
+  // viewer must still show the image it opened with, and zoom must be untouched.
+  // Anything else destroys instantly.
+  const imgEl = cloneEl.querySelector<HTMLImageElement>('img');
+  const canAnimate =
+    animate &&
+    !wasClosing &&
+    !!imgEl &&
+    !!original &&
+    original.isConnected &&
+    !cloneEl.dataset.navigated &&
+    !cloneEl.classList.contains('is-pannable') &&
+    !openViewerAnimations.has(cloneEl) &&
+    !imgEl.classList.contains(VIEWER_MEASURING_CLASS);
+
+  if (!canAnimate || !imgEl || !original) {
+    runTeardown();
+    return;
   }
 
-  const removeListeners = viewerListenerCleanups.get(cloneEl);
-  if (removeListeners) {
-    removeListeners();
-    viewerListenerCleanups.delete(cloneEl);
+  const closeWin = getOwnerWindow(cloneEl);
+  // The zero-size source test lives inside the helper now: it measures the card
+  // image rather than the embed, so the embed's own rect would answer for a
+  // different box than the one being animated to.
+  const cardPose = computeViewerFlipPose(original, imgEl, closeWin);
+  if (!cardPose) {
+    runTeardown();
+    return;
   }
+
+  const timing: KeyframeAnimationOptions = {
+    duration: VIEWER_ANIM_DURATION_MS,
+    easing: VIEWER_ANIM_EASING,
+    fill: 'none',
+  };
+  cloneEl
+    .querySelector<HTMLElement>('.dynamic-views-viewer-backdrop')
+    ?.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+  cloneEl
+    .querySelector<HTMLElement>('.dynamic-views-viewer-titlebar')
+    ?.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+  // Clip travels with the transform, in the same call: the scale alone lands a
+  // whole letterboxed image on a card that shows a crop of it
+  const closeAnim = imgEl.animate(
+    [
+      {
+        transform: VIEWER_FLIP_IDENTITY.transform,
+        clipPath: VIEWER_FLIP_IDENTITY.clipPath,
+      },
+      { transform: cardPose.transform, clipPath: cardPose.clipPath },
+    ],
+    timing
+  );
+  // `fill: 'none'` stops holding the end value the instant the animation ends,
+  // so the underlying style is written to match it. Without this the image snaps
+  // back to full size for as long as teardown takes to run.
+  imgEl.style.transform = cardPose.transform;
+  imgEl.style.clipPath = cardPose.clipPath;
+
+  const fallbackTimer = closeWin.setTimeout(
+    runTeardown,
+    VIEWER_ANIM_FALLBACK_MS
+  );
+  closeAnim.onfinish = () => {
+    closeWin.clearTimeout(fallbackTimer);
+    runTeardown();
+  };
+
+  // Registered where both cancel paths reach it: `cleanupAllViewers` runs this
+  // entry per clone, and a second `closeImageViewer` runs it at stage 1. Without
+  // it, destroying the view mid-close leaves the animation and its fallback to
+  // fire afterwards — running `restoreViewerSource` against detached cards and
+  // arming a dismiss timer post-mortem.
+  const beforeCloseCleanup = viewerListenerCleanups.get(cloneEl);
+  viewerListenerCleanups.set(cloneEl, () => {
+    beforeCloseCleanup?.();
+    closeAnim.cancel();
+    closeWin.clearTimeout(fallbackTimer);
+  });
 }
 
 /**
@@ -378,14 +636,6 @@ export function handleImageViewerTrigger(
   }
 }
 
-interface ViewerGestureControls {
-  cleanup: () => void;
-  /** Drop zoom/pan instantly so a newly navigated image starts at 1x. */
-  resetZoom: () => void;
-  /** Attach gestures that initial load never got (first image was broken). */
-  ensureGestures: () => void;
-}
-
 /** Constrained viewer: returns true when the key event should be ignored (viewer's leaf is not active). */
 function isConstrainedViewerInactive(el: CloneElement, doc: Document): boolean {
   if (!el.classList.contains('dynamic-views-viewer-constrained')) return false;
@@ -410,528 +660,6 @@ function isConstrainedViewerInactive(el: CloneElement, doc: Document): boolean {
 }
 
 /**
- * Setup zoom and pan gestures for an image in the viewer
- * @param imgEl - The image element
- * @param container - The container element (overlay or embed)
- * @param mode - 'mobile' for touch devices, 'desktop' otherwise. Touch devices run the
- *   mobile backend in both mount modes, so that backend applies the same zoom gate to
- *   `draggable` as the desktop one — tablets get drag-out constrained, at 1x.
- * @param allowDragOut - whether the image may be dragged out into the vault. Constrained only:
- *   fullscreen has nowhere to drop, so it stays inert. Even when allowed it is suppressed while
- *   zoomed, since panning owns the pointer.
- */
-function setupImageViewerGestures(
-  imgEl: HTMLImageElement,
-  container: HTMLElement,
-  mode: GestureMode,
-  allowDragOut: boolean
-): ViewerGestureControls {
-  const isMobileMode = mode === 'mobile';
-  // Images are draggable by default, so this must be set even when neither
-  // backend attaches (a broken first image). Phones never reach here with
-  // `allowDragOut` true — they are always fullscreen.
-  imgEl.draggable = allowDragOut;
-  let errorHandler: (() => void) | null = null;
-  let initialLoadHandler: (() => void) | null = null;
-  // The desktop backend keeps its transform state in `attachDesktopGestures`'s
-  // closure; these bridges expose it to the returned controls, mirroring the
-  // `mobileResetTransform` pattern below
-  let desktopAttached = false;
-  let desktopResetTransform: (() => void) | null = null;
-  let desktopCleanup: (() => void) | null = null;
-  let mobileTouchHandler: ((e: TouchEvent) => void) | null = null;
-  let mobileAnimFrame = 0;
-  let mobileLoadHandler: (() => void) | null = null;
-  let mobileResetTransform: (() => void) | null = null;
-  const gestureDoc = container.ownerDocument;
-  const gestureWin = gestureDoc.defaultView ?? window;
-
-  /**
-   * Closed-fist cursor while a pointer drag pans the image.
-   *
-   * Native drives Obsidian's app-wide `is-grabbing` body class from its own pan
-   * handler (app.js:95706), and its rule is
-   * `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3244) — a
-   * universal descendant selector, so every toggle invalidates style for the
-   * entire document: measured 5.5ms on add and 5.3ms on remove at 60 cards
-   * (~7,000 elements), i.e. a dropped frame at each end of every drag. It also
-   * wakes the body-class MutationObserver in `style-settings.ts`, which then
-   * bails.
-   *
-   * Only constrained mode needs that reach — a captured pointer can leave the
-   * leaf mid-drag, and nothing but the app-wide rule follows it there. A
-   * fullscreen clone already covers the viewport, so scoping the same cursor to
-   * the clone is visually identical while the selector can only match the
-   * clone's handful of descendants.
-   *
-   * Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
-   */
-  const usesAppWideGrabCursor = container.classList.contains(
-    'dynamic-views-viewer-constrained'
-  );
-  const setGrabbingCursor = (grabbing: boolean): void => {
-    const target = usesAppWideGrabCursor ? gestureDoc.body : container;
-    target.classList.toggle('is-grabbing', grabbing);
-  };
-
-  /**
-   * Desktop gesture backend — wheel zoom/pan plus pointer-drag panning, written
-   * against native's transform order: `translate(Ppx) scale(z)`, so the pan is
-   * in **screen** pixels. The mobile backend below deliberately keeps the
-   * opposite order (`scale(s) translate(x, y)`, pre-scale pan).
-   */
-  function attachDesktopGestures(): void {
-    let scale = 1;
-    let panX = 0;
-    let panY = 0;
-    let rafId = 0;
-    let wasPannable = false;
-    let activePointerId: number | null = null;
-    let lastX = 0;
-    let lastY = 0;
-
-    /**
-     * Commit the pending transform on the next frame. Native coalesces the same
-     * way (`applyZoom`), and a single-slot guard keeps a burst of wheel or
-     * pointer events to one write per frame.
-     */
-    const applyDesktopTransform = () => {
-      if (rafId) return;
-      rafId = gestureWin.requestAnimationFrame(() => {
-        rafId = 0;
-        // Clamp against live dimensions, as native's `getMaxPanBounds` does.
-        // Caching them would go stale: the container resizes without a `load`
-        // event on window resize (fullscreen) and via the `.workspace-leaf`
-        // ResizeObserver that rewrites the clone's inline size (constrained).
-        // It would also buy nothing — `imgEl.offsetWidth` is read in the same
-        // expression, and the clone's `contain: strict` keeps the read cheap.
-        const maxPanX = Math.max(
-          0,
-          (imgEl.offsetWidth * scale - container.offsetWidth) / 2
-        );
-        const maxPanY = Math.max(
-          0,
-          (imgEl.offsetHeight * scale - container.offsetHeight) / 2
-        );
-        panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
-        panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
-        imgEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
-
-        // Guarded like the mobile backend's `syncPannable` — this runs every
-        // gesture frame and the container has `contain: strict`, so a needless
-        // class write would invalidate style on each one
-        const pannable = scale > 1;
-        if (pannable !== wasPannable) {
-          wasPannable = pannable;
-          container.classList.toggle('is-pannable', pannable);
-          // Zoomed, the pointer belongs to panning, so the image must not also
-          // start a native drag
-          imgEl.draggable = allowDragOut && !pannable;
-        }
-      });
-    };
-
-    desktopResetTransform = () => {
-      scale = 1;
-      panX = 0;
-      panY = 0;
-      applyDesktopTransform();
-    };
-
-    const pointerController = new AbortController();
-
-    // Native's three-branch wheel model (`handleWheelZoom`, app.js:95656):
-    // Ctrl/Cmd zooms about the cursor, a plain wheel pans once zoomed, and a
-    // plain wheel at 1x is ignored outright — not even preventDefault, so the
-    // page keeps its normal scroll. Native binds this to the whole viewer with
-    // no target check, so hovering the backdrop behaves the same as the image.
-    // Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
-    const wheelHandler = (e: WheelEvent) => {
-      // Trackpad pinch synthesises ctrlKey on every platform, so macOS pinch
-      // lands here too
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        let delta = e.deltaY;
-        if (e.deltaMode === e.DOM_DELTA_LINE) delta *= WHEEL_DELTA_LINE_SCALE;
-        else if (e.deltaMode === e.DOM_DELTA_PAGE)
-          delta *= WHEEL_DELTA_PAGE_SCALE;
-
-        let step = -delta / WHEEL_ZOOM_DIVISOR;
-        // Trackpads emit fractional deltas; native doubles those on macOS only
-        if (Platform.isMacOS && !Number.isInteger(e.deltaY)) step *= 2;
-
-        const nextScale = Math.min(VIEWER_MAX_ZOOM, Math.max(1, scale + step));
-        if (nextScale === scale) return;
-
-        // Native's focal update, verbatim: the cursor offset from the container
-        // centre stays fixed on screen while everything else scales around it
-        const rect = container.getBoundingClientRect();
-        const focalX = e.clientX - rect.left - rect.width / 2;
-        const focalY = e.clientY - rect.top - rect.height / 2;
-        const ratio = nextScale / scale;
-        panX = (panX - focalX) * ratio + focalX;
-        panY = (panY - focalY) * ratio + focalY;
-        scale = nextScale;
-        // Native drops the pan the moment zoom returns to 1x, so the image is
-        // never stranded off-screen at a zoom level that cannot pan it back
-        if (scale <= 1) {
-          panX = 0;
-          panY = 0;
-        }
-        applyDesktopTransform();
-        return;
-      }
-
-      if (scale <= 1) return;
-      e.preventDefault();
-      // Pan is in screen pixels, so native's flat multiplier applies as-is
-      panX -= WHEEL_PAN_MULTIPLIER * e.deltaX;
-      panY -= WHEEL_PAN_MULTIPLIER * e.deltaY;
-      applyDesktopTransform();
-    };
-    container.addEventListener('wheel', wheelHandler, WHEEL_OPTIONS);
-
-    // Armed the moment anything is registered — a throw further down would
-    // otherwise make `cleanup()` skip desktop teardown and leak the wheel
-    // listener
-    desktopAttached = true;
-    desktopCleanup = () => {
-      container.removeEventListener('wheel', wheelHandler, WHEEL_OPTIONS);
-      pointerController.abort();
-      if (rafId) {
-        gestureWin.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
-
-    // All four listeners live on `imgEl`: `setPointerCapture` retargets the
-    // stream to the capture element, so document-level listeners are
-    // unnecessary and container-level ones would never fire.
-    const onPointerDown = (e: PointerEvent) => {
-      // Native's `handleMouseDown` bails on non-primary buttons and at 1x
-      if (e.button !== 0 || scale <= 1) return;
-      activePointerId = e.pointerId;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      imgEl.setPointerCapture(e.pointerId);
-      setGrabbingCursor(true);
-    };
-
-    // The listeners are permanently attached, so without the id gate merely
-    // hovering a zoomed image would pan it
-    const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerId !== activePointerId) return;
-      panX += e.clientX - lastX;
-      panY += e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      applyDesktopTransform();
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (e.pointerId !== activePointerId) return;
-      if (imgEl.hasPointerCapture(e.pointerId)) {
-        imgEl.releasePointerCapture(e.pointerId);
-      }
-      activePointerId = null;
-      setGrabbingCursor(false);
-    };
-
-    const pointerOptions = { signal: pointerController.signal };
-    imgEl.addEventListener('pointerdown', onPointerDown, pointerOptions);
-    imgEl.addEventListener('pointermove', onPointerMove, pointerOptions);
-    imgEl.addEventListener('pointerup', onPointerUp, pointerOptions);
-    imgEl.addEventListener('pointercancel', onPointerUp, pointerOptions);
-  }
-
-  /**
-   * Native mobile touch handler — behavior modeled after Obsidian's built-in `mobile-image-viewer`.
-   * Direct touch events with focal-point pinch zoom and momentum. Keeps its own
-   * `scale(s) translate(x, y)` order, so its pan is pre-scale — the desktop
-   * backend above uses native's opposite order.
-   */
-  function attachMobileGestures(): void {
-    let imgWidth = imgEl.width;
-    let imgHeight = imgEl.height;
-    let maxScale = Math.max(
-      1,
-      2 *
-        Math.max(
-          imgEl.naturalWidth / (imgWidth || 1),
-          imgEl.naturalHeight / (imgHeight || 1)
-        )
-    );
-    let panX = 0;
-    let panY = 0;
-    let scale = 1;
-
-    // Mirrors the desktop backend's `.is-pannable` toggle so the zoom-dependent
-    // styling (titlebar hide) works on touch too. Guarded — applyTransform runs every
-    // gesture frame, and the container has `contain: strict`, so a needless
-    // class write would invalidate style on each one.
-    let wasPannable = false;
-    const syncPannable = () => {
-      const pannable = scale > 1;
-      if (pannable === wasPannable) return;
-      wasPannable = pannable;
-      container.classList.toggle('is-pannable', pannable);
-      // Zoomed, a one-finger drag is a pan, so the image must not also be
-      // draggable — same gate the desktop backend applies in its rAF
-      imgEl.draggable = allowDragOut && !pannable;
-    };
-
-    /** Apply clamped transform — native formula: maxPan = imgDim * (scale-1)/scale/2 */
-    const applyTransform = () => {
-      const panFactor = (scale - 1) / scale / 2;
-      const maxPanX = Math.max(0, imgWidth * panFactor);
-      const maxPanY = Math.max(0, imgHeight * panFactor);
-      panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
-      panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
-      scale = Math.max(1, Math.min(maxScale, scale));
-      imgEl.style.transform = `scale(${scale}) translate(${panX}px, ${panY}px)`;
-      syncPannable();
-    };
-
-    // Momentum state
-    let velocity = 0;
-    let direction = 0;
-    let lastTime = 0;
-
-    const momentumTick = () => {
-      gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      if (scale <= 1) return; // No momentum at base zoom — pan is clamped to 0
-      const now = Date.now();
-      const dt = now - lastTime;
-      panX += Math.cos(direction) * velocity * dt;
-      panY += Math.sin(direction) * velocity * dt;
-      applyTransform();
-      velocity -= Math.min(0.003 * dt, velocity);
-      if (velocity > 0.01) {
-        lastTime = now;
-        mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
-      }
-    };
-
-    // Arrow navigation must drop zoom/pan on the mobile backend too — the load
-    // handler below refreshes bounds but deliberately preserves scale, so
-    // without this a navigated image would inherit the previous zoom
-    mobileResetTransform = () => {
-      gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      velocity = 0;
-      scale = 1;
-      panX = 0;
-      panY = 0;
-      applyTransform();
-    };
-
-    // Recalculate dimensions on subsequent loads (e.g. src changes)
-    mobileLoadHandler = () => {
-      imgWidth = imgEl.width;
-      imgHeight = imgEl.height;
-      maxScale = Math.max(
-        1,
-        2 *
-          Math.max(
-            imgEl.naturalWidth / (imgWidth || 1),
-            imgEl.naturalHeight / (imgHeight || 1)
-          )
-      );
-      applyTransform();
-    };
-    imgEl.addEventListener('load', mobileLoadHandler);
-
-    // Touch tracking
-    let prevTouch1: Touch | null = null;
-    let prevTouch2: Touch | null = null;
-
-    const handleTouch = (e: TouchEvent) => {
-      gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      const now = Date.now();
-      const dt = now - lastTime;
-      const touches = Array.from(e.touches);
-
-      // Match existing touches by identifier
-      let currTouch1: Touch | null = null;
-      let currTouch2: Touch | null = null;
-      for (const touch of touches) {
-        if (prevTouch1 && touch.identifier === prevTouch1.identifier)
-          currTouch1 = touch;
-        if (prevTouch2 && touch.identifier === prevTouch2.identifier)
-          currTouch2 = touch;
-      }
-
-      // If touch2 active but touch1 lifted → promote
-      if (currTouch2 && !currTouch1) {
-        prevTouch1 = prevTouch2;
-        currTouch1 = currTouch2;
-        prevTouch2 = null;
-        currTouch2 = null;
-      }
-
-      // Assign remaining unmatched touches
-      if (currTouch1) {
-        const idx = touches.indexOf(currTouch1);
-        if (idx !== -1) touches.splice(idx, 1);
-      } else if (touches.length > 0) {
-        currTouch1 = touches[0];
-        touches.splice(0, 1);
-      }
-      if (currTouch2) {
-        const idx = touches.indexOf(currTouch2);
-        if (idx !== -1) touches.splice(idx, 1);
-      } else if (touches.length > 0) {
-        currTouch2 = touches[0];
-        touches.splice(0, 1);
-      }
-
-      if (
-        prevTouch1 &&
-        currTouch1 &&
-        prevTouch1.identifier === currTouch1.identifier
-      ) {
-        const rect = container.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-
-        if (
-          prevTouch2 &&
-          currTouch2 &&
-          prevTouch2.identifier === currTouch2.identifier
-        ) {
-          // Two-finger: pinch zoom with focal point
-          const focalOffsetX =
-            -panX +
-            ((prevTouch1.clientX + prevTouch2.clientX) / 2 - cx) / scale;
-          const focalOffsetY =
-            -panY +
-            ((prevTouch1.clientY + prevTouch2.clientY) / 2 - cy) / scale;
-
-          const newMidX = (currTouch1.clientX + currTouch2.clientX) / 2;
-          const newMidY = (currTouch1.clientY + currTouch2.clientY) / 2;
-
-          const prevDx = prevTouch1.clientX - prevTouch2.clientX;
-          const prevDy = prevTouch1.clientY - prevTouch2.clientY;
-          const currDx = currTouch1.clientX - currTouch2.clientX;
-          const currDy = currTouch1.clientY - currTouch2.clientY;
-          const prevDistSq = prevDx * prevDx + prevDy * prevDy;
-          const currDistSq = currDx * currDx + currDy * currDy;
-
-          if (prevDistSq !== 0 && currDistSq !== 0) {
-            const ratio = Math.sqrt(currDistSq / prevDistSq);
-            const newScale = scale * ratio;
-            panX = (newMidX - cx) / newScale - focalOffsetX;
-            panY = (newMidY - cy) / newScale - focalOffsetY;
-            scale = newScale;
-            applyTransform();
-          }
-        } else {
-          // One-finger: pan with momentum tracking
-          const deltaX = (currTouch1.clientX - prevTouch1.clientX) / scale;
-          const deltaY = (currTouch1.clientY - prevTouch1.clientY) / scale;
-          panX += deltaX;
-          panY += deltaY;
-          // Guard dt === 0 (two events in same ms) to prevent Infinity velocity
-          velocity =
-            dt > 0 ? Math.sqrt(deltaX * deltaX + deltaY * deltaY) / dt : 0;
-          direction = Math.atan2(deltaY, deltaX);
-          applyTransform();
-        }
-      }
-
-      prevTouch2 = currTouch2;
-      prevTouch1 = currTouch1;
-
-      // Start momentum when all fingers lifted
-      if (!prevTouch1 && !prevTouch2) {
-        mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
-      }
-      lastTime = now;
-    };
-
-    // Store ref at outer scope for cleanup access
-    mobileTouchHandler = handleTouch;
-
-    container.addEventListener('touchstart', handleTouch, { passive: true });
-    container.addEventListener('touchend', handleTouch, { passive: true });
-    container.addEventListener('touchmove', handleTouch, { passive: true });
-    container.addEventListener('touchcancel', handleTouch, { passive: true });
-  }
-
-  // Check if image already loaded
-  if (imgEl.complete && imgEl.naturalWidth > 0) {
-    if (isMobileMode) attachMobileGestures();
-    else attachDesktopGestures();
-  } else {
-    // Both handlers are hoisted so `cleanup()` can remove them: a detached
-    // `<img>` still fires `load`, so a viewer closed before its image arrived
-    // would otherwise attach gestures to a dead clone after teardown ran — a
-    // pending rAF and the app-wide `is-grabbing` class included, neither of
-    // which any later cleanup can reach
-    initialLoadHandler = () => {
-      initialLoadHandler = null;
-      if (errorHandler) {
-        imgEl.removeEventListener('error', errorHandler);
-        errorHandler = null;
-      }
-      if (isMobileMode) attachMobileGestures();
-      else attachDesktopGestures();
-    };
-    imgEl.addEventListener('load', initialLoadHandler, { once: true });
-
-    errorHandler = () => {
-      errorHandler = null;
-      console.warn('Image failed to load, viewer gestures not attached');
-      if (initialLoadHandler) {
-        imgEl.removeEventListener('load', initialLoadHandler);
-        initialLoadHandler = null;
-      }
-    };
-    imgEl.addEventListener('error', errorHandler, { once: true });
-  }
-
-  return {
-    cleanup: () => {
-      if (desktopAttached) {
-        desktopCleanup?.();
-      }
-      if (errorHandler) {
-        imgEl.removeEventListener('error', errorHandler);
-      }
-      // Never leave the grabbing cursor behind if the viewer is torn down
-      // mid-drag — pointerup would not fire. A viewer only ever writes its own
-      // branch, so clearing that one is complete; it matters only for the
-      // constrained branch, whose class outlives the clone.
-      setGrabbingCursor(false);
-      if (mobileTouchHandler) {
-        container.removeEventListener('touchstart', mobileTouchHandler);
-        container.removeEventListener('touchend', mobileTouchHandler);
-        container.removeEventListener('touchmove', mobileTouchHandler);
-        container.removeEventListener('touchcancel', mobileTouchHandler);
-        gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      }
-      if (mobileLoadHandler) {
-        imgEl.removeEventListener('load', mobileLoadHandler);
-      }
-      if (initialLoadHandler) {
-        imgEl.removeEventListener('load', initialLoadHandler);
-        initialLoadHandler = null;
-      }
-    },
-    resetZoom: () => {
-      desktopResetTransform?.();
-      // Tablets with a keyboard can arrow-navigate while on the mobile backend
-      mobileResetTransform?.();
-    },
-    ensureGestures: () => {
-      if (desktopAttached || mobileTouchHandler) return;
-      if (!(imgEl.complete && imgEl.naturalWidth > 0)) return;
-      if (isMobileMode) attachMobileGestures();
-      else attachDesktopGestures();
-    },
-  };
-}
-
-/**
  * Opens image viewer with gesture support and close handlers
  */
 function openImageViewer(
@@ -953,13 +681,21 @@ function openImageViewer(
 
   // Close other open viewers (clone array to avoid mutation during iteration)
   // Don't restore hover intent — mouse is on the new card, not the old one
+  // Never animated: the viewer being replaced would fly back to a card the
+  // pointer has already left, behind the one taking its place
   for (const clone of Array.from(viewerClones.values())) {
-    closeImageViewer(clone, viewerCleanupFns, viewerClones, false);
+    closeImageViewer(clone, viewerCleanupFns, viewerClones, false, false);
   }
 
   // Clone the embed element for viewing (original stays on card)
   const cloneEl = embedEl.cloneNode(true) as CloneElement;
   cloneEl.classList.add('is-zoomed');
+  // The dim gets its own element so the open and close animations can fade it
+  // independently of the image they transform. Appended rather than prepended:
+  // its `z-index: -1` decides the paint order inside the clone's own stacking
+  // context, so DOM order is irrelevant.
+  const backdropEl = cloneEl.createDiv('dynamic-views-viewer-backdrop');
+  backdropEl.classList.add(VIEWER_HIDDEN_CLASS);
   embedEl.ownerDocument.body.classList.add('dynamic-views-image-zoomed');
 
   // Store reference to original for O(1) cleanup lookup
@@ -982,6 +718,11 @@ function openImageViewer(
   if (nextImg) {
     nextImg.remove();
   }
+
+  // Hidden from the moment the clone is built, not from the moment the image
+  // loads: applying it after load would leave the backdrop fully opaque for the
+  // whole load window and then jump
+  imgEl.classList.add(VIEWER_MEASURING_CLASS);
 
   // Locate the opened image within the card's navigable set. Cards render raw
   // src values, but a slideshow/scrub step may already have swapped in a blob:
@@ -1057,6 +798,7 @@ function openImageViewer(
 
   // Overlay chrome — mirrors the native lightbox titlebar and close button
   const titlebarEl = cloneEl.createDiv('dynamic-views-viewer-titlebar');
+  titlebarEl.classList.add(VIEWER_HIDDEN_CLASS);
   const titlebarTextEl = titlebarEl.createDiv({
     cls: 'dynamic-views-viewer-titlebar-text',
     text: displayName,
@@ -1064,6 +806,16 @@ function openImageViewer(
   // No aria-label — Obsidian derives tooltips from it, and the native close button has none
   const closeEl = cloneEl.createDiv('dynamic-views-viewer-close');
   setIcon(closeEl, 'x');
+
+  /** Reveals what the open animation starts hidden. Every path that runs the
+   *  animation, and every path that skips it, must call this — the clone still
+   *  hit-tests and its keymap scope still swallows keys while invisible, so a
+   *  missed call leaves the user clicking a layer they cannot see. */
+  const clearOpenHiddenState = (): void => {
+    backdropEl.classList.remove(VIEWER_HIDDEN_CLASS);
+    titlebarEl.classList.remove(VIEWER_HIDDEN_CLASS);
+    imgEl.classList.remove(VIEWER_MEASURING_CLASS);
+  };
 
   // Append clone to appropriate container based on fullscreen setting
   // Phone: always fullscreen. Desktop/tablet: fullscreen unless explicitly disabled
@@ -1145,11 +897,15 @@ function openImageViewer(
     // never removed, since it only watched `addedNodes`.
 
     const gestureMode: GestureMode = isMobile ? 'mobile' : 'desktop';
+    // Attachment is deferred to the open animation's completion: a gesture
+    // writes `imgEl.style.transform`, which the running animation outranks, so
+    // anything the user did mid-animation would be swallowed and then jump
     const gestureControls: ViewerGestureControls = setupImageViewerGestures(
       imgEl,
       cloneEl,
       gestureMode,
-      !isFullscreen
+      !isFullscreen,
+      false
     );
 
     // On mobile, block single-finger touch propagation on non-IMG elements so the
@@ -1180,6 +936,223 @@ function openImageViewer(
       existingCleanup?.();
       imgEl.removeEventListener('contextmenu', onContextMenu);
     });
+
+    // Open animation: the image grows out of the card's rect while the backdrop
+    // and titlebar fade in, mirroring the native lightbox.
+    const animWin = getOwnerWindow(cloneEl);
+    const openController = new AbortController();
+    let settleTimer: number | null = null;
+    let backstopTimer: number | null = null;
+    let openFallbackTimer: number | null = null;
+    let openFrame = 0;
+    let openStarted = false;
+
+    /**
+     * Drops every deferred trigger the open path can leave behind.
+     *
+     * An `AbortController` alone is not enough: `signal` detaches listeners, but
+     * neither clears a `setTimeout` nor cancels a `requestAnimationFrame`.
+     * Closing during the mobile settle window would otherwise leave the backstop
+     * live, and it would then measure a removed clone and attach gestures to it.
+     */
+    const clearOpenSchedulers = (): void => {
+      openController.abort();
+      if (settleTimer !== null) {
+        animWin.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (backstopTimer !== null) {
+        animWin.clearTimeout(backstopTimer);
+        backstopTimer = null;
+      }
+      if (openFallbackTimer !== null) {
+        animWin.clearTimeout(openFallbackTimer);
+        openFallbackTimer = null;
+      }
+      if (openFrame) {
+        animWin.cancelAnimationFrame(openFrame);
+        openFrame = 0;
+      }
+      openViewerAnimations.get(cloneEl)?.cancel();
+    };
+
+    const beforeOpenCleanup = viewerCleanupFns.get(cloneEl);
+    viewerCleanupFns.set(cloneEl, () => {
+      beforeOpenCleanup?.();
+      clearOpenSchedulers();
+    });
+
+    /** Reveal without animating, for every path that cannot measure a source. */
+    const revealWithoutAnimation = (): void => {
+      clearOpenHiddenState();
+      gestureControls.ensureGestures();
+    };
+
+    const runOpen = (): void => {
+      // One-shot, flagged before any bail: `{ once: true }` removes only the
+      // listener that fired, so after an `error` the `load` listener survives —
+      // and a later navigation load would replay the open against a stale rect
+      if (openStarted) return;
+      openStarted = true;
+
+      // The clone is tested before the embed because the embed outlives the
+      // viewer in every close: checking only the embed lets a dead clone through
+      if (!cloneEl.isConnected || cloneEl.dataset.closing) return;
+
+      if (!embedEl.isConnected) {
+        revealWithoutAnimation();
+        return;
+      }
+
+      // Same helper the close calls, so the pose the image grows out of is the
+      // pose it shrinks back into
+      const cardPose = computeViewerFlipPose(embedEl, imgEl, animWin);
+      if (!cardPose) {
+        revealWithoutAnimation();
+        return;
+      }
+
+      imgEl.style.transform = cardPose.transform;
+      imgEl.style.clipPath = cardPose.clipPath;
+
+      openFrame = animWin.requestAnimationFrame(() => {
+        openFrame = 0;
+        // Repeated: a close can land between the measurement above and this frame
+        if (!cloneEl.isConnected || cloneEl.dataset.closing) return;
+
+        // Revealed here rather than on finish — with `fill: 'none'` the backdrop
+        // and titlebar would otherwise revert to hidden when the animation ends
+        clearOpenHiddenState();
+
+        const timing: KeyframeAnimationOptions = {
+          duration: VIEWER_ANIM_DURATION_MS,
+          easing: VIEWER_ANIM_EASING,
+          fill: 'none',
+        };
+        // Explicit 0 → 1 keyframes, not a class flip: they also sidestep the
+        // titlebar's own opacity transition, which would otherwise run alongside
+        backdropEl.animate([{ opacity: 0 }, { opacity: 1 }], timing);
+        titlebarEl.animate([{ opacity: 0 }, { opacity: 1 }], timing);
+        // Clip travels with the transform, in the same call — see the close
+        const openAnim = imgEl.animate(
+          [
+            { transform: cardPose.transform, clipPath: cardPose.clipPath },
+            {
+              transform: VIEWER_FLIP_IDENTITY.transform,
+              clipPath: VIEWER_FLIP_IDENTITY.clipPath,
+            },
+          ],
+          timing
+        );
+        openViewerAnimations.set(cloneEl, openAnim);
+        // Cleared while the animation masks it, so the `fill: 'none'` revert
+        // lands on the end state rather than snapping back to the card's pose
+        imgEl.style.removeProperty('transform');
+        imgEl.style.removeProperty('clip-path');
+
+        const finishOpen = (): void => {
+          if (openViewerAnimations.get(cloneEl) === openAnim) {
+            openViewerAnimations.delete(cloneEl);
+          }
+          if (openFallbackTimer !== null) {
+            animWin.clearTimeout(openFallbackTimer);
+            openFallbackTimer = null;
+          }
+          imgEl.style.removeProperty('transform');
+          imgEl.style.removeProperty('clip-path');
+          if (!imgEl.isConnected || cloneEl.dataset.closing) return;
+          gestureControls.ensureGestures();
+        };
+
+        openAnim.onfinish = finishOpen;
+        // `Animation.finished` is unusable here — it rejects on `cancel()`, and
+        // every pre-empt and teardown cancels. `onfinish` does not fire on
+        // cancel either, so the cancel path clears up on its own.
+        openAnim.oncancel = finishOpen;
+        openFallbackTimer = animWin.setTimeout(
+          finishOpen,
+          VIEWER_ANIM_FALLBACK_MS
+        );
+      });
+    };
+
+    /** Reveals without animating after a failed load, so the invisible-but-live
+     *  clone can never outlast the image it was waiting on. `no-valid-images`
+     *  does not cover this: it only fires for all-broken cards, while indices 1+
+     *  are validated on hover or touch, so a first image can still fail here. */
+    const runOpenBail = (): void => {
+      openStarted = true;
+      revealWithoutAnimation();
+    };
+
+    /**
+     * Runs the open once the geometry it measures is stable.
+     *
+     * Desktop needs a single frame. Mobile waits for the visual viewport to
+     * settle first — each resize re-arms a short timer, with a backstop for
+     * devices that resize once and then go quiet.
+     */
+    const scheduleOpenAnimation = (): void => {
+      const runFrame = (): void => {
+        openFrame = animWin.requestAnimationFrame(() => {
+          openFrame = 0;
+          runOpen();
+        });
+      };
+
+      if (!isMobile) {
+        runFrame();
+        return;
+      }
+
+      const settle = (): void => {
+        openController.abort();
+        if (settleTimer !== null) {
+          animWin.clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+        if (backstopTimer !== null) {
+          animWin.clearTimeout(backstopTimer);
+          backstopTimer = null;
+        }
+        runFrame();
+      };
+
+      const armSettle = (): void => {
+        if (settleTimer !== null) animWin.clearTimeout(settleTimer);
+        settleTimer = animWin.setTimeout(settle, VIEWER_SETTLE_MS);
+      };
+
+      armSettle();
+      backstopTimer = animWin.setTimeout(settle, VIEWER_SETTLE_BACKSTOP_MS);
+      animWin.addEventListener('resize', armSettle, {
+        signal: openController.signal,
+      });
+      animWin.visualViewport?.addEventListener('resize', armSettle, {
+        signal: openController.signal,
+      });
+    };
+
+    // A `cloneNode` of an already-decoded card image is complete immediately,
+    // which is the common case — waiting for a `load` that never fires would
+    // leave the viewer hidden
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      scheduleOpenAnimation();
+    } else if (imgEl.complete) {
+      // Complete with no pixels: the card's image had already failed when the
+      // clone was taken, so neither `load` nor `error` will fire again and the
+      // listeners below would never reveal it
+      runOpenBail();
+    } else {
+      imgEl.addEventListener('load', scheduleOpenAnimation, {
+        once: true,
+        signal: openController.signal,
+      });
+      imgEl.addEventListener('error', runOpenBail, {
+        once: true,
+        signal: openController.signal,
+      });
+    }
 
     // Track multi-touch gesture state to prevent pinch from triggering close
     let gestureInProgress = false;
@@ -1246,6 +1219,10 @@ function openImageViewer(
 
     if (canArrowNavigate && imageSet && imageSet.length > 1) {
       const urls = imageSet;
+      // The close animation lands on the card's own image, so it may only play
+      // while the viewer is still showing it. Tracked two-way, as native does:
+      // navigating away and back re-arms it rather than disabling it for good.
+      const openingIndex = currentIndex;
 
       const clearPendingNavError = (): void => {
         if (pendingNavError) {
@@ -1264,6 +1241,8 @@ function openImageViewer(
         // perfectly good URL broken when a later step genuinely fails
         clearPendingNavError();
         currentIndex = index;
+        if (index === openingIndex) delete cloneEl.dataset.navigated;
+        else cloneEl.dataset.navigated = '1';
         const url = urls[index];
 
         const onNavError = (): void => {
@@ -1460,8 +1439,11 @@ function openImageViewer(
 
     // Register in tracking maps AFTER all setup succeeds (prevents partial state)
     viewerClones.set(embedEl, cloneEl);
+    // Never animated: `closeAllViewers` is the entry point for shuffle and
+    // randomize, whose callers replace the view's cards in the next statement —
+    // the animation would fly back to a card that no longer exists
     openViewerClosers.set(cloneEl, () =>
-      closeImageViewer(cloneEl, viewerCleanupFns, viewerClones)
+      closeImageViewer(cloneEl, viewerCleanupFns, viewerClones, true, false)
     );
   } catch (error) {
     // Comprehensive cleanup in reverse order of allocation
@@ -1491,31 +1473,4 @@ function openImageViewer(
     // 5. Roll back the two mutations made before the try block
     abandonViewerOpen(embedEl);
   }
-}
-
-/**
- * Block single-finger touch propagation on non-IMG elements in the image viewer.
- * Prevents sidebar swipe and pull-down gestures from interfering with pan/pinch.
- */
-function setupTouchInterceptAll(
-  container: HTMLElement,
-  signal: AbortSignal
-): void {
-  container.addEventListener(
-    'touchmove',
-    (e: TouchEvent) => {
-      if (e.touches.length !== 1) return;
-      const target = e.target as HTMLElement;
-      if (target.tagName !== 'IMG') {
-        e.stopPropagation();
-      }
-    },
-    // Passive on purpose: the handler only ever calls `stopPropagation`, which
-    // needs no opt-out, and a non-passive `touchmove` makes WebKit wait for the
-    // main thread on every move — it also silently negated the mobile backend's
-    // own `{ passive: true }` registrations on this same element. `passive: true`
-    // must be stated: the default-passive intervention covers only
-    // window/document/body, not a regular element.
-    { passive: true, signal }
-  );
 }

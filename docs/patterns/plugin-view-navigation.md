@@ -204,6 +204,10 @@ These classes are applied by the `FullScreenController` during bar hide/show tra
 | Group heading | `.bases-group-heading` | Only rendered when `groupBy` is set |
 | View header | `.view-header` | Obsidian native — sibling of `.view-content` inside `.workspace-leaf-content` |
 | Measure lane | `.dynamic-views-measure-lane` | Temporary element for column width measurement during re-render |
+| Viewer clone | `.dynamic-views-image-embed.is-zoomed` | The open image viewer. Child of `body` (fullscreen) or of `.workspace-leaf` (constrained) — never inside `.dynamic-views` |
+| Viewer backdrop | `.dynamic-views-viewer-backdrop` | Child of the clone, paints the dim. `pointer-events: none`, so it is never an event target |
+
+**A clone carrying `data-closing` is on its way out.** The close animation keeps it mounted for ~200ms after every listener, gesture and keymap scope is gone, so during that window it looks open to a selector and answers nothing. Probe `.is-zoomed:not([data-closing])` when the question is "is a viewer open".
 
 ## Programmatic view instance access
 
