@@ -271,3 +271,85 @@ describe('expandGroup start index', () => {
     expect(computeStartIndex(GROUPS, 'c', new Set(), 12)).toBe(12);
   });
 });
+
+// ---------------------------------------------------------------------------
+// remeasureMountedCards collapsed-pane guard
+// ---------------------------------------------------------------------------
+
+describe('remeasureMountedCards collapsed-pane guard', () => {
+  interface Item {
+    y: number;
+    height: number;
+    offsetHeight: number;
+  }
+
+  /** Replicates the bail-out at the top of remeasureMountedCards */
+  function shouldRemeasure(paneClientHeight: number): boolean {
+    return paneClientHeight !== 0;
+  }
+
+  /** Replicates the anchor loop and scroll compensation of remeasureMountedCards */
+  function computeCompensatedScrollTop(
+    items: Item[],
+    groupOffsetBefore: number,
+    groupOffsetAfter: number,
+    scrollTop: number
+  ): number {
+    let anchorIndex = -1;
+    let anchorOldY = 0;
+    for (let i = 0; i < items.length; i++) {
+      const absY = groupOffsetBefore + items[i].y;
+      if (absY + items[i].height > scrollTop) {
+        anchorIndex = i;
+        anchorOldY = absY;
+        break;
+      }
+    }
+    if (anchorIndex === -1) return scrollTop;
+    // Remeasure: heights become the real DOM heights, y recomputed per row
+    const measured = items.map((it) => ({ ...it, height: it.offsetHeight }));
+    let y = 0;
+    for (let i = 0; i < measured.length; i++) {
+      measured[i].y = y;
+      y += measured[i].height + 8;
+    }
+    const delta = groupOffsetAfter + measured[anchorIndex].y - anchorOldY;
+    return Math.abs(delta) > 1 ? scrollTop + delta : scrollTop;
+  }
+
+  /** Geometry a hidden tab leaves behind: every height zeroed, rows flattened */
+  const POISONED: Item[] = [
+    { y: 0, height: 0, offsetHeight: 208 },
+    { y: 8, height: 0, offsetHeight: 208 },
+    { y: 16, height: 0, offsetHeight: 208 },
+  ];
+
+  /** The same cards with their real pre-hide geometry intact */
+  const INTACT: Item[] = [
+    { y: 0, height: 208, offsetHeight: 208 },
+    { y: 216, height: 208, offsetHeight: 208 },
+    { y: 432, height: 208, offsetHeight: 208 },
+  ];
+
+  it('skips remeasure when the pane is collapsed', () => {
+    expect(shouldRemeasure(0)).toBe(false);
+  });
+
+  it('remeasures when the pane has height', () => {
+    expect(shouldRemeasure(784)).toBe(true);
+  });
+
+  it('poisoned geometry anchors past the first row and shifts a full row down', () => {
+    // The zero-height first row fails `absY + height > scrollTop` at the top,
+    // so the anchor lands on row 2 and compensation pushes the view down.
+    expect(computeCompensatedScrollTop(POISONED, 0, 12, 0)).toBe(220);
+  });
+
+  it('intact geometry leaves a top-scrolled view at the top', () => {
+    expect(computeCompensatedScrollTop(INTACT, 12, 12, 0)).toBe(0);
+  });
+
+  it('intact geometry preserves a mid-scroll position', () => {
+    expect(computeCompensatedScrollTop(INTACT, 12, 12, 300)).toBe(300);
+  });
+});

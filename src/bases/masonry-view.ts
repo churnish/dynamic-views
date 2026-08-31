@@ -791,7 +791,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.config,
       this.plugin.persistenceManager.getPluginSettings(),
       'masonry',
-      this.lastRenderedSettings ?? undefined,
+      this.staleConfigFallback(this.lastRenderedSettings),
       templateOverrides
     );
     const reverseMap = buildDisplayToSyntaxMap(this.config, this.allProperties);
@@ -890,6 +890,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // Read settings — templateOverrides so new views render with template values immediately
       const settings = this.readNormalizedSettings(templateOverrides);
       this.lastRenderedSettings = settings;
+      this.lastRenderedViewId = this.viewId;
 
       // Apply per-view CSS classes and variables to container
       applyViewContainerStyles(this.containerEl, settings);

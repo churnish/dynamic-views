@@ -27,6 +27,7 @@ import type {
   AnchorScrollState,
   LegacyScrollState,
   RenderState,
+  ResolvedSettings,
   ScrollRestoreState,
 } from '../types';
 
@@ -50,6 +51,8 @@ export abstract class CardViewShared extends BasesView {
   protected _resolvedFile: TFile | null | undefined = undefined;
   protected collapsedGroups: Set<string> = new Set();
   protected viewId: string | null = null;
+  /** Which view `lastRenderedSettings` was resolved for — see staleConfigFallback. */
+  protected lastRenderedViewId: string | null = null;
   protected totalEntries: number = 0;
   protected fullScreen: FullScreenController | null = null;
 
@@ -228,6 +231,15 @@ export abstract class CardViewShared extends BasesView {
     // Avoid duplicates
     if (this.containerEl.querySelector('.dynamic-views-end-indicator')) return;
     this.containerEl.createDiv('dynamic-views-end-indicator');
+  }
+
+  /** Previous settings to hand `readBasesSettings` as its stale-config fallback, or undefined when the last render belonged to a different view.
+   *  The fallback exists because Obsidian fires duplicate `onDataUpdated()` calls whose config reads come back empty, and `getValidEnum` cannot tell those from a view that legitimately omits the key. Switching views inside one base reuses this instance and swaps `config` to a different view, so its omitted keys must resolve to their defaults instead of inheriting the view just left — otherwise a thumbnail view opened after a backdrop view keeps rendering backdrops until the base is reopened. */
+  protected staleConfigFallback(
+    lastRendered: ResolvedSettings | null
+  ): ResolvedSettings | undefined {
+    if (this.lastRenderedViewId !== this.viewId) return undefined;
+    return lastRendered ?? undefined;
   }
 
   setEphemeralState(state: Record<string, unknown>): void {

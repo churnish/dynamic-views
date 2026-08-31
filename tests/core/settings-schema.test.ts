@@ -585,3 +585,71 @@ describe('readBasesSettings — getValidEnum branches', () => {
     expect(result.showFileImages).toBe('always');
   });
 });
+
+describe('readBasesSettings — stale-config fallback scoping', () => {
+  it('falls back to previousSettings when the key is absent, not only when invalid', () => {
+    // The behaviour the view-scoping guard exists to contain: an omitted key is
+    // indistinguishable from an empty duplicate update at this layer.
+    const config = createMockConfig({}, []);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+      imageFormat: 'backdrop',
+    });
+    expect(result.imageFormat).toBe('backdrop');
+  });
+
+  it('resolves an absent key to the default when no previousSettings is passed', () => {
+    const config = createMockConfig({}, []);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.imageFormat).toBe('thumbnail');
+  });
+
+  it('resolves propertyNames the same way for an absent key', () => {
+    const config = createMockConfig({}, []);
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+        propertyNames: 'above',
+      }).propertyNames
+    ).toBe('above');
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').propertyNames
+    ).toBe('inline');
+  });
+});
+
+describe('CardViewShared.staleConfigFallback view scoping', () => {
+  /** Replicates staleConfigFallback from card-view-shared.ts */
+  function staleConfigFallback<T>(
+    lastRenderedViewId: string | null,
+    viewId: string | null,
+    lastRendered: T | null
+  ): T | undefined {
+    if (lastRenderedViewId !== viewId) return undefined;
+    return lastRendered ?? undefined;
+  }
+
+  const PREV = { imageFormat: 'backdrop' as const };
+
+  it('passes the fallback through for a repeat render of the same view', () => {
+    expect(staleConfigFallback('50ddae-Grid', '50ddae-Grid', PREV)).toBe(PREV);
+  });
+
+  it('drops the fallback after a switch to another view of the same base', () => {
+    expect(
+      staleConfigFallback('xiwhsx-Grid 2', '50ddae-Grid', PREV)
+    ).toBeUndefined();
+  });
+
+  it('drops the fallback on the first render, before any view id is recorded', () => {
+    expect(staleConfigFallback(null, '50ddae-Grid', PREV)).toBeUndefined();
+  });
+
+  it('keeps the fallback when neither id resolved — no worse than before', () => {
+    expect(staleConfigFallback(null, null, PREV)).toBe(PREV);
+  });
+
+  it('returns undefined rather than null when nothing was rendered yet', () => {
+    expect(
+      staleConfigFallback('50ddae-Grid', '50ddae-Grid', null)
+    ).toBeUndefined();
+  });
+});

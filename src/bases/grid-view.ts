@@ -386,7 +386,7 @@ export class DynamicViewsGridView extends CardViewShared {
       this.config,
       this.plugin.persistenceManager.getPluginSettings(),
       'grid',
-      this.lastRenderedSettings ?? undefined
+      this.staleConfigFallback(this.lastRenderedSettings)
     );
 
     // Normalize property names once — downstream code uses pre-normalized values
@@ -876,10 +876,11 @@ export class DynamicViewsGridView extends CardViewShared {
         this.config,
         this.plugin.persistenceManager.getPluginSettings(),
         'grid',
-        this.lastRenderedSettings ?? undefined,
+        this.staleConfigFallback(this.lastRenderedSettings),
         templateOverrides
       );
       this.lastRenderedSettings = settings;
+      this.lastRenderedViewId = this.viewId;
 
       // Normalize property names once — downstream code uses pre-normalized values
       const reverseMap = buildDisplayToSyntaxMap(
@@ -3229,6 +3230,8 @@ export class DynamicViewsGridView extends CardViewShared {
       this.cardResizeRafId = this.win.requestAnimationFrame(() => {
         this.cardResizeRafId = null;
         if (!this.containerEl?.isConnected) return;
+        // A background tab collapses the pane to 0x0, which is itself a resize and fires this observer. Nothing downstream can measure anything, and the pane resizing back re-fires the observer with real dimensions, so there is no work to flag dirty either.
+        if (this.scrollEl.clientHeight === 0) return;
         if (this.lastMeasuredCardWidth === 0 || !this.lastRenderedSettings)
           return;
         if (this.isLayoutBusy) {
@@ -3288,6 +3291,9 @@ export class DynamicViewsGridView extends CardViewShared {
   private remeasureMountedCards(): void {
     const feedEl = this.feedContainerRef.current;
     if (!feedEl?.isConnected) return;
+
+    // A background tab collapses the pane to 0x0, so every card's offsetHeight reads 0. Without this guard the drift check below reads that as real shrinkage, writes height 0 onto every item and flattens the y positions; on return the anchor loop then skips the zero-height first row, anchors to row 2 and compensates the view down by a full row height. Nothing is measurable at zero height, so there is no work to defer either.
+    if (this.scrollEl.clientHeight === 0) return;
 
     // Check for height drift in mounted cards
     let needsReposition = false;
@@ -3417,6 +3423,8 @@ export class DynamicViewsGridView extends CardViewShared {
     cssVariable: string;
   }): void {
     if (!this.containerEl?.isConnected) return;
+    // Same collapsed-pane bail as remeasureMountedCards: a background tab invalidates every card's style data, so the per-card --actual-aspect-ratio reads below each force a full recalc rather than hitting clean style. Measured at ~12x the laid-out cost, to equalize rows nobody can see that are recomputed on return anyway.
+    if (this.scrollEl.clientHeight === 0) return;
     if (this.lastRenderedSettings?.imageFormat !== config.expectedFormat)
       return;
 
