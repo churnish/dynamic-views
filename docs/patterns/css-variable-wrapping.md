@@ -41,20 +41,14 @@ These do not wrap an Obsidian variable. They compute a value from other `--dynam
 
 ```scss
 // Composed from HSL components set by Style Settings (hsl-split format)
---dynamic-views-property-color-with-names-custom: hsl(
-  var(--dynamic-views-property-color-with-names-custom-h),
-  var(--dynamic-views-property-color-with-names-custom-s),
-  var(--dynamic-views-property-color-with-names-custom-l)
-);
-// Hover variant with slight hue shift, saturation boost, and lightness increase
---dynamic-views-property-color-with-names-custom-hover: hsl(
-  calc(var(--dynamic-views-property-color-with-names-custom-h) - 3),
-  calc(var(--dynamic-views-property-color-with-names-custom-s) * 1.02),
-  calc(var(--dynamic-views-property-color-with-names-custom-l) * 1.15)
+--dynamic-views-tag-color-custom: hsl(
+  var(--dynamic-views-tag-color-custom-h),
+  var(--dynamic-views-tag-color-custom-s),
+  var(--dynamic-views-tag-color-custom-l)
 );
 ```
 
-The title hover color resolver at the bottom of `_variables.scss` also falls into this category — it maps body class presets to a single `--dynamic-views-title-hover-color-value` variable. Its semantic and custom arms are declared on `.dynamic-views .card` rather than `body`, for the reason given under [Second-order case](#second-order-case-variables-derived-from-wrappers).
+The per-view text colours do NOT use this shape. Their custom values arrive as a whole colour string written inline on `.dynamic-views` by `applyColorSetting()`, so there is nothing to compose — the hover derivation is a `color-mix()` in `hover-color-vars` (`_property-colors.scss`) instead, scoped to `.card` for the reason given under [Second-order case](#second-order-case-variables-derived-from-wrappers).
 
 ### 3. Plugin-owned variables (SCSS string values)
 
@@ -174,9 +168,9 @@ Redefining the wrappers at the override site fixes anything that reads `var(--dy
 A preset resolver declared on `body` computes its value on `body`, so it captures the theme's token and inherits that fixed color into every card — including cards whose palette was replaced:
 
 ```scss
-// Declared on body — resolves to the THEME's --dynamic-views-text-normal
-body.dynamic-views-property-color-with-names-muted {
-  --dynamic-views-property-with-name-color-hover-color: var(
+// Declared on the container — resolves to the THEME's --dynamic-views-text-normal
+.dynamic-views.dynamic-views-property-value-color-muted {
+  --dynamic-views-property-value-color-hover-color: var(
     --dynamic-views-text-normal
   );
 }
@@ -184,9 +178,9 @@ body.dynamic-views-property-color-with-names-muted {
 
 On a poster card the resting text is `#fafafa` (set at the card) but this hover color stays at the theme's near-black — the symptom is text that reads correctly until it is hovered, then jumps to the wrong end of the contrast range.
 
-**Rule**: a variable whose value references a `--dynamic-views-text-*` wrapper, and which is consumed inside cards, must be declared at or below `.card` — not on `body`. The semantic and custom arms of `hover-color-vars` (`_property-colors.scss`) and the title hover resolver (`_variables.scss`) are scoped to `.dynamic-views .card` for this reason.
+**Rule**: a variable whose value references a `--dynamic-views-text-*` wrapper, and which is consumed inside cards, must be declared at or below `.card` — not on `body` and not on `.dynamic-views`. The semantic and custom arms of `hover-color-vars` (`_property-colors.scss`) are scoped to `.dynamic-views… .card` for this reason.
 
-Named-color presets are exempt: they resolve to literal palette colors that are card-independent by design, so they stay on `body`. The same split already exists on the non-hover side — `color-setting` applies its semantic arm as a `color` declaration on the target element, which is why resting colors were never affected.
+Named-color presets are exempt: they resolve to literal palette colors that are card-independent by design, so they stay at the container. The same split already exists on the non-hover side — `color-setting` applies its semantic arm as a `color` declaration on the target element, which is why resting colors were never affected. It is also why moving the preset classes from `body` to the container changed nothing here: the container is above `.card` just as `body` was.
 
 Tag colors show the correct shape from the other direction: `--tag-text-color` is declared on `:is(.card-properties, .card-subtitle)` and every tag color, hover included, derives from it at the element.
 

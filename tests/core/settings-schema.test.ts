@@ -37,6 +37,27 @@ vi.mock('../../src/constants', () => ({
     invertPropertyPosition: '',
     urlProperty: 'url',
     minimumColumns: 1,
+    titleColor: 'normal',
+    titleColorCustom: '',
+    subtitleColor: 'faint',
+    subtitleColorCustom: '',
+    textPreviewColor: 'muted',
+    textPreviewColorCustom: '',
+    propertyNameColor: 'faint',
+    propertyNameColorCustom: '',
+    propertyValueColor: 'muted',
+    propertyValueColorCustom: '',
+    cardColor: 'subtle',
+    cardColorCustom: '',
+    cardBorderColor: 'faint',
+    cardBorderColorCustom: '',
+    cardShadowDepth: 'none',
+    cardShadowDepthHover: 'none',
+    cardShadowColor: 'default',
+    cardShadowColorCustom: '',
+    embeddedHeight: 0,
+    viewBackground: 'default',
+    viewBackgroundCustom: '',
     cssclasses: '',
   },
   BASES_DEFAULTS: {
@@ -95,6 +116,27 @@ const MOCK_VIEW_DEFAULTS: any = {
   invertPropertyPosition: '',
   urlProperty: 'url',
   minimumColumns: 1,
+  titleColor: 'normal',
+  titleColorCustom: '',
+  subtitleColor: 'faint',
+  subtitleColorCustom: '',
+  textPreviewColor: 'muted',
+  textPreviewColorCustom: '',
+  propertyNameColor: 'faint',
+  propertyNameColorCustom: '',
+  propertyValueColor: 'muted',
+  propertyValueColorCustom: '',
+  cardColor: 'subtle',
+  cardColorCustom: '',
+  cardBorderColor: 'faint',
+  cardBorderColorCustom: '',
+  cardShadowDepth: 'none',
+  cardShadowDepthHover: 'none',
+  cardShadowColor: 'default',
+  cardShadowColorCustom: '',
+  embeddedHeight: 0,
+  viewBackground: 'default',
+  viewBackgroundCustom: '',
   cssclasses: '',
 };
 
@@ -586,10 +628,11 @@ describe('readBasesSettings — getValidEnum branches', () => {
   });
 });
 
-describe('readBasesSettings — stale-config fallback scoping', () => {
+describe('readBasesSettings — fallback applies to absent keys', () => {
   it('falls back to previousSettings when the key is absent, not only when invalid', () => {
     // The behaviour the view-scoping guard exists to contain: an omitted key is
-    // indistinguishable from an empty duplicate update at this layer.
+    // indistinguishable from an empty duplicate update at this layer. The guard
+    // itself is covered in tests/bases/card-view-shared.test.ts.
     const config = createMockConfig({}, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
       imageFormat: 'backdrop',
@@ -616,40 +659,203 @@ describe('readBasesSettings — stale-config fallback scoping', () => {
   });
 });
 
-describe('CardViewShared.staleConfigFallback view scoping', () => {
-  /** Replicates staleConfigFallback from card-view-shared.ts */
-  function staleConfigFallback<T>(
-    lastRenderedViewId: string | null,
-    viewId: string | null,
-    lastRendered: T | null
-  ): T | undefined {
-    if (lastRenderedViewId !== viewId) return undefined;
-    return lastRendered ?? undefined;
+describe('readBasesSettings — colour settings', () => {
+  it('round-trips a valid colour preset', () => {
+    const config = createMockConfig({ titleColor: 'purple' }, []);
+    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).titleColor).toBe(
+      'purple'
+    );
+  });
+
+  it('falls back to the default for an invalid colour preset', () => {
+    const config = createMockConfig({ titleColor: 'chartreuse' }, []);
+    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).titleColor).toBe(
+      'normal'
+    );
+  });
+
+  it('reads every colour key back at its own default', () => {
+    const result = readBasesSettings(
+      createMockConfig({}, []),
+      MOCK_PLUGIN_SETTINGS
+    );
+    expect(result.subtitleColor).toBe('faint');
+    expect(result.textPreviewColor).toBe('muted');
+    expect(result.propertyNameColor).toBe('faint');
+    expect(result.propertyValueColor).toBe('muted');
+    expect(result.cardColor).toBe('subtle');
+    expect(result.cardBorderColor).toBe('faint');
+    expect(result.cardShadowDepth).toBe('none');
+    expect(result.cardShadowDepthHover).toBe('none');
+    expect(result.cardShadowColor).toBe('default');
+    expect(result.viewBackground).toBe('default');
+  });
+
+  it('passes a custom colour string through untouched', () => {
+    const config = createMockConfig(
+      { titleColor: 'custom', titleColorCustom: 'var(--color-accent)' },
+      []
+    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS).titleColorCustom
+    ).toBe('var(--color-accent)');
+  });
+});
+
+describe('readBasesSettings — embeddedHeight', () => {
+  it('clamps above the slider maximum', () => {
+    const config = createMockConfig({ embeddedHeight: 5000 }, []);
+    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
+      1000
+    );
+  });
+
+  it('clamps below the slider minimum', () => {
+    const config = createMockConfig({ embeddedHeight: -50 }, []);
+    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
+      0
+    );
+  });
+
+  it('preserves 0, the no-limit position', () => {
+    const config = createMockConfig({ embeddedHeight: 0 }, []);
+    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
+      0
+    );
+  });
+
+  it('rounds a fractional value', () => {
+    const config = createMockConfig({ embeddedHeight: 420.6 }, []);
+    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
+      421
+    );
+  });
+
+  it('falls back to the default for a non-number', () => {
+    const config = createMockConfig({ embeddedHeight: 'tall' }, []);
+    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
+      0
+    );
+  });
+});
+
+describe('getBasesViewOptions — custom colour row gates', () => {
+  const cases: Array<[string, string, string]> = [
+    ['titleColorCustom', 'titleColor', 'displayFirstAsTitle'],
+    ['textPreviewColorCustom', 'textPreviewColor', ''],
+    ['propertyValueColorCustom', 'propertyValueColor', ''],
+    ['cardColorCustom', 'cardColor', ''],
+    ['cardBorderColorCustom', 'cardBorderColor', ''],
+    ['cardShadowColorCustom', 'cardShadowColor', ''],
+    ['viewBackgroundCustom', 'viewBackground', ''],
+  ];
+
+  for (const [customKey, dropdownKey, extraToggle] of cases) {
+    it(`hides ${customKey} unless ${dropdownKey} reads custom`, () => {
+      const base: Record<string, unknown> = { id: 'x-grid' };
+      if (extraToggle) base[extraToggle] = true;
+      const hidden = findItem(
+        getBasesViewOptions('grid', createMockConfig(base, []) as any),
+        customKey
+      );
+      expect(hidden.shouldHide()).toBe(true);
+
+      const shown = findItem(
+        getBasesViewOptions(
+          'grid',
+          createMockConfig({ ...base, [dropdownKey]: 'custom' }, []) as any
+        ),
+        customKey
+      );
+      expect(shown.shouldHide()).toBe(false);
+    });
   }
 
-  const PREV = { imageFormat: 'backdrop' as const };
-
-  it('passes the fallback through for a repeat render of the same view', () => {
-    expect(staleConfigFallback('50ddae-Grid', '50ddae-Grid', PREV)).toBe(PREV);
+  it('keeps Custom subtitle color hidden when the subtitle is off', () => {
+    const config = createMockConfig(
+      {
+        id: 'x-grid',
+        displayFirstAsTitle: true,
+        displaySecondAsSubtitle: false,
+        subtitleColor: 'custom',
+      },
+      []
+    ) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'subtitleColorCustom'
+    );
+    expect(item.shouldHide()).toBe(true);
   });
 
-  it('drops the fallback after a switch to another view of the same base', () => {
-    expect(
-      staleConfigFallback('xiwhsx-Grid 2', '50ddae-Grid', PREV)
-    ).toBeUndefined();
+  it('hides the property name colour rows when names are hidden', () => {
+    const config = createMockConfig(
+      { id: 'x-grid', propertyNames: 'hide', propertyNameColor: 'custom' },
+      []
+    ) as any;
+    const options = getBasesViewOptions('grid', config);
+    expect(findItem(options, 'propertyNameColor').shouldHide()).toBe(true);
+    expect(findItem(options, 'propertyNameColorCustom').shouldHide()).toBe(
+      true
+    );
   });
 
-  it('drops the fallback on the first render, before any view id is recorded', () => {
-    expect(staleConfigFallback(null, '50ddae-Grid', PREV)).toBeUndefined();
+  it('shows the property value colour dropdown unconditionally', () => {
+    const config = createMockConfig(
+      { id: 'x-grid', propertyNames: 'hide' },
+      []
+    ) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'propertyValueColor'
+    );
+    expect(item.shouldHide).toBeUndefined();
+  });
+});
+
+describe('getBasesViewOptions — Embedded height row', () => {
+  afterEach(() => {
+    Platform.isPhone = false;
   });
 
-  it('keeps the fallback when neither id resolved — no worse than before', () => {
-    expect(staleConfigFallback(null, null, PREV)).toBe(PREV);
+  it('is never hidden off phone', () => {
+    const item = findItem(getBasesViewOptions('grid'), 'embeddedHeight');
+    expect(item).toBeDefined();
+    expect(item.shouldHide).toBeUndefined();
   });
 
-  it('returns undefined rather than null when nothing was rendered yet', () => {
-    expect(
-      staleConfigFallback('50ddae-Grid', '50ddae-Grid', null)
-    ).toBeUndefined();
+  it('is never hidden on phone either', () => {
+    Platform.isPhone = true;
+    const item = findItem(getBasesViewOptions('grid'), 'embeddedHeight');
+    expect(item).toBeDefined();
+    expect(item.shouldHide).toBeUndefined();
+  });
+});
+
+describe('extractBasesTemplate — colour keys', () => {
+  it('omits colours left at their defaults', () => {
+    const config = createMockConfig(
+      { titleColor: 'normal', viewBackground: 'default' },
+      []
+    );
+    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    expect(result.titleColor).toBeUndefined();
+    expect(result.viewBackground).toBeUndefined();
+  });
+
+  it('includes non-default colours and their custom values', () => {
+    const config = createMockConfig(
+      { titleColor: 'custom', titleColorCustom: '#ff0000' },
+      []
+    );
+    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    expect(result.titleColor).toBe('custom');
+    expect(result.titleColorCustom).toBe('#ff0000');
+  });
+
+  it('includes a non-default embedded height', () => {
+    const config = createMockConfig({ embeddedHeight: 600 }, []);
+    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    expect(result.embeddedHeight).toBe(600);
   });
 });

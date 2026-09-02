@@ -2,7 +2,7 @@
 title: Style Settings fallback selectors
 description: Patterns for CSS defaults that work with or without the Style Settings plugin installed.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-28
+updated: 2026-09-02
 ---
 # Style Settings fallback selectors
 
@@ -29,11 +29,11 @@ body:is(
 Where the default is one of the explicit options rather than a distinct "off" state, the `:not()` form alone is enough — it restates the default option's declarations for the no-class case:
 
 ```scss
-/* Primary is the default hover background — fires with or without Style Settings */
-body:not([class*='dynamic-views-card-background-hover-'])
+/* Dimmed is the default cover background — fires with or without Style Settings */
+body:not([class*='dynamic-views-cover-bg-'])
   .dynamic-views
-  .card.interact {
-  --card-bg: var(--dynamic-views-background-primary);
+  .card-cover-wrapper {
+  --cover-bg: var(--dynamic-views-background-secondary);
 }
 ```
 
@@ -214,25 +214,17 @@ When multiple `class-select` presets all resolve to a single CSS variable consum
 **Solution**: Add `[class*='dynamic-views-{setting-prefix}-']` to the consumption rule. This only matches when at least one preset class from that setting group exists on body:
 
 ```scss
-/* Gate: rule only fires when a title-color preset is active */
-body.dynamic-views-open-on-title:not(
-    .dynamic-views-title-hover-color-no-change
-  ):is(
-    [class*='dynamic-views-title-color-'],
-    [class*='dynamic-views-title-hover-color-']
-  )
+/* Gate: rule only fires when a card background preset is active */
+body[class*='dynamic-views-card-background-']
   .dynamic-views
-  .card.interact
-  .card-title
-  a:is(:hover, :active) {
-  color: var(
-    --dynamic-views-title-hover-color-value,
-    var(--dynamic-views-title-color-hover-color)
-  );
+  .card {
+  background-color: var(--card-bg);
 }
 ```
 
-The body-level variable assignments (`hover-color-vars` mixin in [_property-colors.scss](../../styles/_property-colors.scss)) have zero hover-path cost — they only re-evaluate when body classes change (rare Style Settings events). The consumption rules in [_hover-and-touch.scss](../../styles/_hover-and-touch.scss) are the only card-level rules evaluated during hover recalculations.
+The variable assignments have zero hover-path cost — they only re-evaluate when the gating classes change. Only the consumption rules are evaluated during hover recalculations.
+
+**Text colours no longer use this pattern.** The five text colour settings, the card background, border and shadow settings and the view background moved to per-view Bases settings; their classes land on `.dynamic-views` (or `.bases-view`) rather than on `body`, and the container always carries exactly one class per setting, so IACVT cannot occur and no gate is needed. See [view-configuration.md](view-configuration.md).
 
 **Specificity**: `[class*='...']` has the same specificity as a class selector (0,1,0), so the gate adds specificity equivalent to the per-variant body class it replaces.
 
@@ -245,13 +237,13 @@ The body-level variable assignments (`hover-color-vars` mixin in [_property-colo
 When all preset classes are known at authorship time (they usually are), replace the `[class*=]` gate with an explicit `:is()` enumeration:
 
 ```scss
-/* ❌ Substring — invalidates on every body class change */
-body[class*='dynamic-views-view-background-']:not(
+/* ❌ Substring — invalidates on every class change */
+.bases-view[class*='dynamic-views-view-background-']:not(
     .dynamic-views-view-background-default
   ) ...
 
 /* ✅ Enumeration — invalidates only when a listed class changes */
-body:is(
+.bases-view:is(
     .dynamic-views-view-background-flexoki,
     .dynamic-views-view-background-ayu,
     ...
@@ -295,15 +287,10 @@ Font *family* settings are still not covered: they are `variable-text`, so they 
 | Cover background          | dimmed         | [_cover-placeholders.scss](../../styles/card/_cover-placeholders.scss), [_cover-elements.scss](../../styles/card/_cover-elements.scss)               |
 | Poster background         | dimmed         | [_poster.scss](../../styles/card/_poster.scss)                                                   |
 | Show cover placeholder    | Grid           | [_cover-side.scss](../../styles/card/_cover-side.scss), [_cover-placeholders.scss](../../styles/card/_cover-placeholders.scss)                   |
-| Card border color (hover) | muted          | [_core.scss](../../styles/card/_core.scss)                                                     |
-| Card background (hover)   | transparent    | [_hover-and-touch.scss](../../styles/_hover-and-touch.scss)                                             |
-| Card shadow color         | Default        | No CSS fallback needed — Default passes theme shadow vars through unchanged |
-| Card shadow color (hover) | Default        | No CSS fallback needed — Default emits no rule, so the hovered card keeps the base shadow color |
 | File type indicator      | None           | [_header.scss](../../styles/card/_header.scss) — suffix visible by default, only Flair hides it  |
 | Fixed cover height       | Grid (slider)  | [_grid-view.scss](../../styles/_grid-view.scss), [_cover-elements.scss](../../styles/card/_cover-elements.scss) — `:not(-masonry, -none)` exclusion (fires for `-grid`, `-both`, and no class) |
 | Fixed poster height      | Grid (slider)  | [_poster.scss](../../styles/card/_poster.scss) — `:not(-masonry, -none)` exclusion (fires for `-grid`, `-both`, and no class) |
 | Omit first line           | ifMatchesTitle | No CSS fallback needed — JS default via `getOmitFirstLineMode()` |
-| View background           | Default        | No CSS fallback needed — natural baseline (transparent, no rule fires) |
 | Font size (8 settings)    | per element    | No CSS fallback needed — natural baseline, `var(--…-size-value, <theme default>)` resolves when no class is present |
 | Group header color (3 settings) | per element | No CSS fallback needed — natural baseline, `var(--…-color-value, <theme default>)` resolves when no class is present |
 
@@ -311,19 +298,13 @@ Note: "Show cover placeholder" uses the fallback only in Grid sections. Masonry 
 
 ### Body-level variable + `[class*=...]` gate
 
-| Setting group | Gate selector | Variable | Consumption file |
-| --- | --- | --- | --- |
-| Title color (hover, open-on-title) | `[class*='dynamic-views-title-color-']`, `[class*='dynamic-views-title-hover-color-']` | `--dynamic-views-title-color-hover-color`, `--dynamic-views-title-hover-color-value` | [_hover-and-touch.scss](../../styles/_hover-and-touch.scss) |
-| Title color (hover, open-on-card) | `[class*='dynamic-views-title-hover-color-']` | `--dynamic-views-title-hover-color-value` | [_hover-and-touch.scss](../../styles/_hover-and-touch.scss) |
-| Subtitle color (hover) | `[class*='dynamic-views-subtitle-color-']` | `--dynamic-views-subtitle-color-hover-color` | [_hover-and-touch.scss](../../styles/_hover-and-touch.scss) |
-| Property color with names (hover) | `[class*='dynamic-views-property-color-with-names-']` | `--dynamic-views-property-with-name-color-hover-color` | [_hover-and-touch.scss](../../styles/_hover-and-touch.scss) |
-| Property color without names (hover) | `[class*='dynamic-views-property-color-without-names-']` | `--dynamic-views-property-no-name-color-hover-color` | [_hover-and-touch.scss](../../styles/_hover-and-touch.scss) |
+No Style Settings option uses this pattern any more. Every setting that did — the text colours and their hover derivations — is now a per-view setting whose class lands on `.dynamic-views`, where exactly one class per setting is always present.
 
 ### `class-toggle` — inverted (CSS)
 
 | Setting                  | Toggle class                                    | Fallback file        |
 | ------------------------ | ----------------------------------------------- | -------------------- |
-| Disable lift (card hover) | `dynamic-views-card-hover-disable-lift`      | [_hover-and-touch.scss](../../styles/_hover-and-touch.scss) |
+| Embed scroll fade        | `dynamic-views-hide-embed-scroll-fade`          | [_grid-masonry-shared.scss](../../styles/_grid-masonry-shared.scss) |
 | Poster reveal zoom       | `dynamic-views-poster-disable-reveal-zoom`      | [_poster.scss](../../styles/card/_poster.scss)       |
 | Image viewer fullscreen  | `dynamic-views-image-viewer-constrain-to-pane` | [_image-viewer.scss](../../styles/_image-viewer.scss) |
 | Cover hover zoom         | `dynamic-views-cover-disable-hover-zoom`        | [_cover-elements.scss](../../styles/card/_cover-elements.scss) |

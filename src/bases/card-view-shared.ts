@@ -19,8 +19,18 @@ import {
   setupStyleSettingsObserver,
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
+import {
+  createEmbedScrollFade,
+  type EmbedScrollFadeController,
+} from '../core/embed-scroll-fade';
 import { isMountEstimateProfile } from '../core/virtual-scroll';
 import { resetPersistentWidthCache } from '../core/property-measure';
+import { readBasesSettings } from '../core/settings-schema';
+import { normalizeSettingsPropertyNames } from '../core/property-display';
+import {
+  buildDisplayToSyntaxMap,
+  buildSyntaxToDisplayMap,
+} from '../core/property-mapping';
 import type { SelectionScoping } from '../core/text-selection';
 import type DynamicViews from '../../main';
 import type {
@@ -29,6 +39,7 @@ import type {
   RenderState,
   ResolvedSettings,
   ScrollRestoreState,
+  ViewDefaults,
 } from '../types';
 
 export abstract class CardViewShared extends BasesView {
@@ -50,9 +61,13 @@ export abstract class CardViewShared extends BasesView {
 
   protected _resolvedFile: TFile | null | undefined = undefined;
   protected collapsedGroups: Set<string> = new Set();
+  /** A render was skipped because the pane was collapsed; the reveal replays it. */
+  protected pendingHiddenRender = false;
   protected viewId: string | null = null;
-  /** Which view `lastRenderedSettings` was resolved for — see staleConfigFallback. */
-  protected lastRenderedViewId: string | null = null;
+  /** Settings the last completed render resolved, and the two keys identifying the view they were resolved for. Written only by recordRenderedSettings so they can never drift apart. */
+  protected lastRenderedSettings: ResolvedSettings | null = null;
+  private lastRenderedViewId: string | null = null;
+  private lastRenderedConfig: unknown = null;
   protected totalEntries: number = 0;
   protected fullScreen: FullScreenController | null = null;
 
@@ -84,6 +99,7 @@ export abstract class CardViewShared extends BasesView {
   protected keyboardNav: { cleanup: () => void; reattach: () => void } | null =
     null;
   protected selectionScoping: SelectionScoping | null = null;
+  protected embedScrollFade: EmbedScrollFadeController | null = null;
 
   /** Cancel pending RAFs and timeouts, disconnect observers, and clear the
    *  window reference. Per-view — the observer and RAF sets differ. */
@@ -184,6 +200,22 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
+  /** Attach the embedded-view edge fade. Idempotent — the scroll setup it is
+   *  called from runs on every render. Standalone views never get one. */
+  protected initEmbedScrollFade(): void {
+    if (!this.isEmbedded || this.embedScrollFade) return;
+    this.embedScrollFade = createEmbedScrollFade(
+      this.scrollEl,
+      this.containerEl
+    );
+  }
+
+  /** Release the edge fade. Called at teardown and on a document change. */
+  protected teardownEmbedScrollFade(): void {
+    this.embedScrollFade?.destroy();
+    this.embedScrollFade = null;
+  }
+
   /** (Re)bind the Style Settings observer to the container's current document.
    *  The one-time unload cleanup is registered in each view's constructor. */
   protected bindStyleObserver(): void {
@@ -212,6 +244,10 @@ export abstract class CardViewShared extends BasesView {
 
     this.teardownObservers();
 
+    // A ResizeObserver constructed in the previous window stops delivering
+    // silently, so the fade is rebuilt from the new document on the next render.
+    this.teardownEmbedScrollFade();
+
     // Rebind keydown listener to the new document (was on old document)
     this.keyboardNav?.reattach();
     this.selectionScoping?.reattach();
@@ -233,13 +269,48 @@ export abstract class CardViewShared extends BasesView {
     this.containerEl.createDiv('dynamic-views-end-indicator');
   }
 
+  /** Read settings and normalize property names in place — downstream code uses pre-normalized values. */
+  protected readNormalizedSettings(
+    templateOverrides?: Partial<ViewDefaults>
+  ): ResolvedSettings {
+    const settings = readBasesSettings(
+      this.config,
+      this.plugin.persistenceManager.getPluginSettings(),
+      this.viewKind,
+      this.staleConfigFallback(),
+      templateOverrides
+    );
+    const reverseMap = buildDisplayToSyntaxMap(this.config, this.allProperties);
+    const displayNameMap = buildSyntaxToDisplayMap(
+      this.config,
+      this.allProperties
+    );
+    normalizeSettingsPropertyNames(
+      this.app,
+      settings,
+      reverseMap,
+      displayNameMap
+    );
+    return settings;
+  }
+
+  /** Record a completed render's settings. The only writer of the pair — an unpaired assignment would silently restore the cross-view leak staleConfigFallback exists to prevent. */
+  protected recordRenderedSettings(settings: ResolvedSettings): void {
+    this.lastRenderedSettings = settings;
+    this.lastRenderedViewId = this.viewId;
+    this.lastRenderedConfig = this.config;
+  }
+
   /** Previous settings to hand `readBasesSettings` as its stale-config fallback, or undefined when the last render belonged to a different view.
    *  The fallback exists because Obsidian fires duplicate `onDataUpdated()` calls whose config reads come back empty, and `getValidEnum` cannot tell those from a view that legitimately omits the key. Switching views inside one base reuses this instance and swaps `config` to a different view, so its omitted keys must resolve to their defaults instead of inheriting the view just left — otherwise a thumbnail view opened after a backdrop view keeps rendering backdrops until the base is reopened. */
-  protected staleConfigFallback(
-    lastRendered: ResolvedSettings | null
-  ): ResolvedSettings | undefined {
-    if (this.lastRenderedViewId !== this.viewId) return undefined;
-    return lastRendered ?? undefined;
+  protected staleConfigFallback(): ResolvedSettings | undefined {
+    // Both keys, because neither alone covers every view: `viewId` is null for an embedded base (cleanUpBaseFile resolves the HOST note and bails), so two views of one embed would compare null to null and inherit each other's settings. The config object is swapped per view and its identity is stable across repeat updates within a view — measured across direct duplicate calls, config.set round trips and body-class changes — so it discriminates where the id cannot.
+    if (
+      this.lastRenderedViewId !== this.viewId ||
+      this.lastRenderedConfig !== this.config
+    )
+      return undefined;
+    return this.lastRenderedSettings ?? undefined;
   }
 
   setEphemeralState(state: Record<string, unknown>): void {

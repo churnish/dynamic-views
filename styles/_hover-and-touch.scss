@@ -1,45 +1,25 @@
-/* Poster hover mode: apply title hover color on :hover (not hover-intent) so
-   the color is correct from the start of the 300ms content fade-in.
-   hover-intent requires pointerenter + pointermove, but CSS :hover matches as
-   soon as the pointer enters — the gap causes a flash of normal color.
-   All presets resolve to --dynamic-views-title-hover-color-value (see _variables.scss). */
-body.dynamic-views-open-on-card:not(
-    .dynamic-views-title-hover-color-no-change
-  )[class*='dynamic-views-title-hover-color-']
-  .dynamic-views
-  .card.image-format-poster.has-poster
-  .card-title {
-  /* Sync color transition with content opacity fade (300ms) so the
-     hover→normal color shift is masked by the fade-out on mouse-leave */
-  transition: color var(--dynamic-views-anim-duration-moderate);
-}
-body.dynamic-views-open-on-card:not(
-    .dynamic-views-title-hover-color-no-change
-  )[class*='dynamic-views-title-hover-color-']
-  .dynamic-views
-  .card.image-format-poster.has-poster:is(:hover, .interact)
-  .card-title {
-  color: var(--dynamic-views-title-hover-color-value);
-}
-
-/* Card background on hover options — override --card-bg so placeholder color derives from it. Exception: the relative presets (Strengthen, Weaken) set background-color directly to avoid a CSS self-reference cycle. */
-body.dynamic-views-card-background-hover-flat .dynamic-views .card.interact {
-  --card-bg: var(--dynamic-views-background-primary);
-}
-
-body.dynamic-views-card-background-hover-subtle .dynamic-views .card.interact {
-  --card-bg: var(--dynamic-views-background-primary-alt);
-}
-
-body.dynamic-views-card-background-hover-strong .dynamic-views .card.interact {
-  --card-bg: var(--dynamic-views-background-modifier-border);
-}
-
-/* Strengthen and Weaken shift the resting --card-bg instead of replacing it, so they compose with whichever background preset is active. Both set background-color directly rather than --card-bg, because reading a variable while setting it would cycle. */
-/* Verbs, not adjectives: these sit in the same dropdown as Flat/Subtle/Strong, and comparative forms (Subtler, Stronger) read as degrees of those adjectives rather than as a different kind of option. The dropdown also lists them next to No change, away from Strong, so the two mental models — shift the colour vs set the colour — stay visually separated. */
-/* The sign flips per theme on purpose. The anchor is --background-primary (what Flat resolves to), which is the lightest surface in light themes and the darkest in dark ones, so "away from the anchor" means subtract in light and add in dark. NOT the view background — that is a separate setting and may be any colour. Naming these by direction (Dimmed/Brightened) would invert their meaning between themes — the same trap that kept Faint/Muted/Normal out of the background labels. */
-/* Placeholder offset = hover card step + initial placeholder depth (-15 light, -10 dark, both set in _grid-masonry-shared.scss). Change one and the other must follow. Magnitudes carried over from the Dimmed preset these replace: 8 light, 5 dark. */
-body.dynamic-views-card-background-hover-strengthen
+/* Card background on hover — hardcoded, no longer a setting.
+   Lift and hover shadow are both off by default now, so background and border are
+   the ONLY hover feedback a stock card has.
+   Scoped to open-on-card: in open-on-title the title link carries the affordance
+   itself, and shifting the whole card as well would signal that the card is the
+   click target when it is not. Exactly one of the two open-on classes is always
+   set (applyOpenFileActionClass in core/open-file-action.ts), so this needs no
+   fallback for the neither-set case.
+   The opt-out is phrased as a Disable toggle so its absence means "shift", which
+   is both the default and what a Style-Settings-less install must show. */
+/* Strengthen shifts the resting --card-bg instead of replacing it, so it composes
+   with whichever background preset is active. It sets background-color directly
+   rather than --card-bg, because reading a variable while setting it would cycle. */
+/* The sign flips per theme on purpose. The anchor is --background-primary (what
+   Flat resolves to), which is the lightest surface in light themes and the darkest
+   in dark ones, so "away from the anchor" means subtract in light and add in dark.
+   Flat needs no cancel rule: strengthening moves away from the anchor, into the
+   direction that has headroom, so it cannot overshoot the way weakening did. */
+/* Placeholder offset = hover card step + initial placeholder depth (-15 light,
+   -10 dark, both set in _grid-masonry-shared.scss). Change one and the other must
+   follow. Magnitudes: 8 light, 5 dark. */
+body.dynamic-views-open-on-card:not(.dynamic-views-card-hover-flat-background)
   .dynamic-views
   .card.interact {
   background-color: rgb(
@@ -49,7 +29,9 @@ body.dynamic-views-card-background-hover-strengthen
     from var(--card-bg) calc(r - 23) calc(g - 23) calc(b - 23)
   );
 }
-body.theme-dark.dynamic-views-card-background-hover-strengthen
+body.theme-dark.dynamic-views-open-on-card:not(
+    .dynamic-views-card-hover-flat-background
+  )
   .dynamic-views
   .card.interact {
   background-color: rgb(
@@ -57,68 +39,6 @@ body.theme-dark.dynamic-views-card-background-hover-strengthen
   );
   --dynamic-views-image-background-dimmed: rgb(
     from var(--card-bg) calc(r - 5) calc(g - 5) calc(b - 5)
-  );
-}
-
-/* Weaken (default) — the :is() arm carries the default when Style Settings is not installed and no body class exists. */
-/* Weaken is the default DELIBERATELY, including the consequence that on a stock setup — where the view background equals --background-primary — a hovered card blends INTO the page rather than standing out. That is the intended affordance, not an oversight: do NOT switch the default to Strengthen or Flat on the reasoning that hover should increase contrast. */
-body:is(
-    .dynamic-views-card-background-hover-weaken,
-    :not([class*='dynamic-views-card-background-hover-'])
-  )
-  .dynamic-views
-  .card.interact {
-  background-color: rgb(
-    from var(--card-bg) calc(r + 8) calc(g + 8) calc(b + 8)
-  );
-  --dynamic-views-image-background-dimmed: rgb(
-    from var(--card-bg) calc(r - 7) calc(g - 7) calc(b - 7)
-  );
-}
-body.theme-dark:is(
-    .dynamic-views-card-background-hover-weaken,
-    :not([class*='dynamic-views-card-background-hover-'])
-  )
-  .dynamic-views
-  .card.interact {
-  background-color: rgb(
-    from var(--card-bg) calc(r - 5) calc(g - 5) calc(b - 5)
-  );
-  --dynamic-views-image-background-dimmed: rgb(
-    from var(--card-bg) calc(r - 15) calc(g - 15) calc(b - 15)
-  );
-}
-
-/* Flat + Weaken is a no-op: the card already sits on --background-primary, so there is no separation left to reduce. Without this the fixed step pushes the card PAST the anchor — in light it happens to clamp at #ffffff because the anchor is the top of the range, but in dark it lands 5 below and the card ends up darker than the surface it is meant to blend into. */
-/* Same specificity as the light Weaken rule above (0,5,1), so source order decides — this must stay after both Weaken rules. It intentionally also wins in dark, where the theme-dark Weaken rule ties at (0,5,1). */
-body.dynamic-views-card-background-flat:is(
-    .dynamic-views-card-background-hover-weaken,
-    :not([class*='dynamic-views-card-background-hover-'])
-  )
-  .dynamic-views
-  .card.interact {
-  background-color: var(--card-bg);
-  --dynamic-views-image-background-dimmed: rgb(
-    from var(--card-bg) calc(r - 15) calc(g - 15) calc(b - 15)
-  );
-}
-/* Placeholder depth only — the rule above already cancels the background shift for both themes. Matches the resting dark offset in _grid-masonry-shared.scss. */
-body.theme-dark.dynamic-views-card-background-flat:is(
-    .dynamic-views-card-background-hover-weaken,
-    :not([class*='dynamic-views-card-background-hover-'])
-  )
-  .dynamic-views
-  .card.interact {
-  --dynamic-views-image-background-dimmed: rgb(
-    from var(--card-bg) calc(r - 10) calc(g - 10) calc(b - 10)
-  );
-}
-
-/* Colour presets (accent, red, orange, ...) for this setting live in card/_core.scss, generated from the same $card-bg-colors list as their resting counterparts. */
-body.dynamic-views-card-background-hover-custom .dynamic-views .card.interact {
-  --card-bg: var(
-    --dynamic-views-card-background-color-hover-custom,
-    var(--dynamic-views-background-primary-alt)
   );
 }
 
@@ -133,7 +53,7 @@ body.dynamic-views-card-hover-enlarge
   z-index: 21;
 }
 
-body:not(.dynamic-views-card-hover-disable-lift)
+body.dynamic-views-card-hover-lift
   .workspace-leaf-content[data-type='bases']
   .dynamic-views
   .card.interact {
@@ -144,10 +64,7 @@ body:not(.dynamic-views-card-hover-disable-lift)
 /* Lift card container above sticky group headers when a card is hovered.
    Masonry: contain: layout on .masonry-container traps card z-index.
    Grid: defensive — prevents overlap clipping with small card spacing. */
-body:is(
-    .dynamic-views-card-hover-enlarge,
-    :not(.dynamic-views-card-hover-disable-lift)
-  )
+body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift)
   .workspace-leaf-content[data-type='bases']
   :is(.dynamic-views-masonry, .dynamic-views-grid)
   :is(.masonry-container, .bases-cards-group).has-hover-card {

@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-28
+updated: 2026-08-30
 ---
 # Project structure
 
@@ -35,6 +35,7 @@ dynamic-views/
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
+│   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
 │   │   ├── file.ts                   # File timestamps + path resolution
 │   │   ├── hover-and-touch.ts        # Shared hover and touch interaction utilities
 │   │   ├── icon-alignment.ts         # Timestamp icon optical vertical alignment (live DOM measurement + boost ratio)
@@ -42,19 +43,19 @@ dynamic-views/
 │   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink)
 │   │   ├── image-loader.ts           # Image aspect ratio caching + fallbacks
 │   │   ├── image-viewer.ts           # Image viewer (hand-rolled zoom/pan gestures)
-│   │   ├── image-viewer-gestures.ts  # Image viewer gesture backends: hand-rolled desktop wheel/pointer zoom-pan, native-style mobile touch handler
 │   │   ├── keyboard-nav.ts           # Keyboard focus management for cards
 │   │   ├── multi-image-icon.ts       # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
 │   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage) + shared visibility reset IO for multi-image covers and thumbnails
 │   │   ├── notebook-navigator.ts     # Notebook Navigator plugin integration
 │   │   ├── opaque-scan.ts            # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
+│   │   ├── pane-target.ts            # Owning-leaf lookup, pinned-aware pane type resolution for file and URL opens, web viewer routing
 │   │   ├── poster.ts                 # Poster format utilities (static clipping, scroll reset)
 │   │   ├── property-display.ts       # Property display names, settings normalization
 │   │   ├── property-extraction.ts    # Bases entry value extraction (first/all property values)
 │   │   ├── property-helpers.ts       # Type-checking for tags, timestamps, checkboxes; compact wrapping detection
 │   │   ├── property-mapping.ts       # Display name ↔ syntax name bidirectional maps
 │   │   ├── property-measure.ts       # Measures property field widths + scroll gradients
-│   │   ├── randomize.ts              # Randomization, shuffle, pane type from modifier keys
+│   │   ├── randomize.ts              # Randomization, shuffle, active/visible Bases view lookup
 │   │   ├── render-utils.ts           # Date/timestamp/property rendering functions
 │   │   ├── scroll-gradient.ts        # Horizontal scroll gradients for properties
 │   │   ├── scroll-preservation.ts    # Scroll position save/restore
@@ -63,7 +64,9 @@ dynamic-views/
 │   │   ├── text-preview-dom.ts       # DOM updates for card text previews
 │   │   ├── text-preview.ts           # Markdown stripping for card previews
 │   │   ├── text-selection.ts         # Confines drag text selection to the card it started in
+│   │   ├── view-colors.ts            # Per-view colour settings: preset class swap + custom colour write
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
+│   │   ├── image-viewer-gestures.ts        # Image viewer gesture backends: hand-rolled desktop wheel/pointer zoom-pan, native-style mobile touch handler
 │   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
 │   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
@@ -138,6 +141,7 @@ dynamic-views/
 │   │   ├── content-visibility.test.ts
 │   │   ├── data-transform.test.ts
 │   │   ├── drag.test.ts
+│   │   ├── embed-scroll-fade.test.ts
 │   │   ├── file.test.ts
 │   │   ├── hover-and-touch.test.ts
 │   │   ├── hover-zoom-eligibility.test.ts
@@ -149,6 +153,7 @@ dynamic-views/
 │   │   ├── multi-image-icon.test.ts
 │   │   ├── multi-image-nav.test.ts
 │   │   ├── opaque-scan.test.ts
+│   │   ├── pane-target.test.ts
 │   │   ├── poster.test.ts
 │   │   ├── property-display.test.ts
 │   │   ├── property-extraction.test.ts
@@ -163,6 +168,7 @@ dynamic-views/
 │   │   ├── text-preview.test.ts
 │   │   ├── text-selection.test.ts
 │   │   ├── viewer-navigation.test.ts
+│   │   ├── view-colors.test.ts
 │   │   ├── virtual-scroll.test.ts
 │   │   └── youtube-preview.test.ts
 │   ├── utils/

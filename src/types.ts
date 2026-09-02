@@ -20,6 +20,77 @@ export interface PluginSettings {
   fullScreen: boolean;
 }
 
+/** Colour presets shared by every text element and by the card border */
+export type TextColorPreset =
+  | 'faint'
+  | 'muted'
+  | 'normal'
+  | 'accent'
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'cyan'
+  | 'blue'
+  | 'purple'
+  | 'pink'
+  | 'custom';
+
+/** View background presets — theme colours plus the named colour schemes */
+export type ViewBackgroundPreset =
+  | 'default'
+  | 'accent'
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'cyan'
+  | 'blue'
+  | 'purple'
+  | 'pink'
+  | 'flexoki'
+  | 'ayu'
+  | 'catppuccin'
+  | 'everforest'
+  | 'gruvbox'
+  | 'nord'
+  | 'rose-pine'
+  | 'solarized'
+  | 'custom';
+
+/** Card background presets — surface tiers plus the theme colours */
+export type CardBackgroundPreset =
+  | 'flat'
+  | 'subtle'
+  | 'strong'
+  | 'accent'
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'cyan'
+  | 'blue'
+  | 'purple'
+  | 'pink'
+  | 'custom';
+
+/** Card shadow depth tiers */
+export type ShadowDepthPreset = 'none' | 'subtle' | 'soft' | 'dramatic';
+
+/** Card shadow colour presets */
+export type ShadowColorPreset =
+  | 'default'
+  | 'accent'
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'cyan'
+  | 'blue'
+  | 'purple'
+  | 'pink'
+  | 'custom';
+
 /** Per-view visual defaults */
 export interface ViewDefaults {
   // Card size
@@ -27,8 +98,12 @@ export interface ViewDefaults {
   // Title
   titleProperty: string;
   titleLines: number;
+  titleColor: TextColorPreset;
+  titleColorCustom: string;
   subtitleProperty: string;
   subtitleLines: number;
+  subtitleColor: TextColorPreset;
+  subtitleColorCustom: string;
   // Position-based title/subtitle
   displayFirstAsTitle: boolean;
   displaySecondAsSubtitle: boolean;
@@ -36,6 +111,8 @@ export interface ViewDefaults {
   textPreviewProperty: string;
   fallbackToContent: boolean;
   textPreviewLines: number;
+  textPreviewColor: TextColorPreset;
+  textPreviewColorCustom: string;
   // Image
   imageProperty: string;
   showFileImages: 'always' | 'if-unavailable' | 'never';
@@ -49,15 +126,31 @@ export interface ViewDefaults {
   imageRatio: number;
   // Properties
   propertyNames: 'hide' | 'inline' | 'above';
+  propertyNameColor: TextColorPreset;
+  propertyNameColorCustom: string;
+  propertyValueColor: TextColorPreset;
+  propertyValueColorCustom: string;
   pairProperties: boolean;
   rightPropertyPosition: 'left' | 'column' | 'right';
   invertPropertyPairing: string;
   showPropertiesAbove: boolean;
   invertPropertyPosition: string;
   urlProperty: string;
+  // Card
+  cardColor: CardBackgroundPreset;
+  cardColorCustom: string;
+  cardBorderColor: TextColorPreset;
+  cardBorderColorCustom: string;
+  cardShadowDepth: ShadowDepthPreset;
+  cardShadowDepthHover: ShadowDepthPreset;
+  cardShadowColor: ShadowColorPreset;
+  cardShadowColorCustom: string;
   // Other
   minimumColumns: 1 | 2;
   cardGapDesktop: number;
+  embeddedHeight: number;
+  viewBackground: ViewBackgroundPreset;
+  viewBackgroundCustom: string;
   cssclasses: string;
 }
 

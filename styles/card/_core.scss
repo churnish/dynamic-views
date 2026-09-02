@@ -1,18 +1,14 @@
 @use 'sass:list';
 @use '../color-presets' as *;
 
-/* Builds the :is() gate for the shadow tier rebuild. Base and hover gates come
-   from this one list so they cannot drift out of parity with the preset rules —
-   a gate listing a class with no matching preset fires the rebuild with the
-   colour variable unset. */
-@function shadow-color-gate($infix: '') {
+/* Builds the :is() gate for the shadow tier rebuild from the same list that
+   defines the preset rules, so the two cannot drift out of parity — a gate
+   listing a class with no matching preset fires the rebuild with the colour
+   variable unset. */
+@function shadow-color-gate() {
   $sel: ();
   @each $c in list.append($preset-colors, 'custom') {
-    $sel: list.append(
-      $sel,
-      '.dynamic-views-card-shadow-color#{$infix}-#{$c}',
-      comma
-    );
+    $sel: list.append($sel, '.dynamic-views-card-shadow-color-#{$c}', comma);
   }
   @return $sel;
 }
@@ -59,22 +55,24 @@
 }
 
 /* Card background options — override --card-bg on .dynamic-views container so cards inherit. Resolved once per container, not per card. */
+/* Gated on the container itself, not body: the preset is a per-view setting
+   written by applyColorSetting(), so two views in one window can differ. */
 /* Labels name separation from --background-primary (the Flat rung), never direction: --background-modifier-border sits darker than it in light themes and lighter in dark ones, so any darker/lighter wording would invert between themes. The anchor is the token, NOT the view background — that is a separate setting and may be any colour. */
-body.dynamic-views-card-background-flat .dynamic-views {
+.dynamic-views.dynamic-views-card-background-flat {
   --card-bg: var(--dynamic-views-background-primary);
 }
-body.dynamic-views-card-background-subtle .dynamic-views {
+.dynamic-views.dynamic-views-card-background-subtle {
   --card-bg: var(--dynamic-views-background-primary-alt);
 }
 /* Strong borrows a border token because no stock surface rung separates far enough from --background-primary: --background-primary-alt and --background-secondary land 5 and 9 of 255 from it in light themes, indistinguishable on a card. Obsidian fills with --background-modifier-border itself (PDF toolbar and canvas card menu dividers), so it is a real opaque colour rather than a line-only value. --background-secondary-alt is deliberately not offered — it maps to base-05 in light but base-30 in dark, so its rank flips between themes. */
-/* ACCEPTED COLLISION: this is the token the `Faint` border preset also uses, and Faint is the border DEFAULT — so Strong with an untouched border renders fill and stroke identical and the border disappears. Left as is by decision: Strong separates by fill (27 of 255 from the anchor in light), making the border redundant trim, and Card border sits directly below Card background for anyone who wants it back. Do NOT add a rule bumping the border when both are selected — Style Settings would still display `Faint` while rendering something else. */
-body.dynamic-views-card-background-strong .dynamic-views {
+/* ACCEPTED COLLISION: this is the token the `Faint` border preset also uses, and Faint is the border DEFAULT — so Strong with an untouched border renders fill and stroke identical and the border disappears. Left as is by decision: Strong separates by fill (27 of 255 from the anchor in light), making the border redundant trim, and Border color sits directly below Color in the Card group for anyone who wants it back. Do NOT add a rule bumping the border when both are selected — the settings panel would still display `Faint` while rendering something else. */
+.dynamic-views.dynamic-views-card-background-strong {
   --card-bg: var(--dynamic-views-background-modifier-border);
 }
 
 /* Card background color presets — 7% tint over primary (matches canvas node tint) */
 @each $color in $preset-colors {
-  body.dynamic-views-card-background-#{$color} .dynamic-views {
+  .dynamic-views.dynamic-views-card-background-#{$color} {
     --card-bg: color-mix(
       in srgb,
       var(--dynamic-views-color-#{$color}) 7%,
@@ -83,20 +81,7 @@ body.dynamic-views-card-background-strong .dynamic-views {
   }
 }
 
-/* Hover counterparts — same tint, applied on the card rather than the container so it wins over the inherited resting value. Kept here beside the resting loop so both share one $preset-colors list, matching how the shadow colour presets pair up. */
-@each $color in $preset-colors {
-  body.dynamic-views-card-background-hover-#{$color}
-    .dynamic-views
-    .card.interact {
-    --card-bg: color-mix(
-      in srgb,
-      var(--dynamic-views-color-#{$color}) 7%,
-      var(--dynamic-views-background-primary)
-    );
-  }
-}
-
-body.dynamic-views-card-background-custom .dynamic-views {
+.dynamic-views.dynamic-views-card-background-custom {
   --card-bg: var(
     --dynamic-views-card-background-color-custom,
     var(--dynamic-views-background-primary-alt)
@@ -104,132 +89,64 @@ body.dynamic-views-card-background-custom .dynamic-views {
 }
 
 /* Card shadow presets — scoped to Bases files only (embed overflow: hidden clips shadow) */
-body.dynamic-views-card-shadow-subtle
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+/* Disable emits no rule at the resting tier — nothing is setting a shadow to unset. */
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-subtle
   .card {
   box-shadow: var(--dynamic-views-shadow-xs);
 }
-body.dynamic-views-card-shadow-soft
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-soft
   .card {
   box-shadow: var(--dynamic-views-shadow-s);
 }
-body.dynamic-views-card-shadow-dramatic
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-dramatic
   .card {
   box-shadow: var(--dynamic-views-shadow-l);
 }
 
-/* Card shadow on hover presets */
-/* Subtle (default) */
-body:is(
-    .dynamic-views-card-shadow-hover-subtle,
-    :not([class*='dynamic-views-card-shadow-hover-'])
-  )
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+/* Card shadow on hover presets. No no-class fallback arm: the default is Disable,
+   and an inverted arm would give every card a hover shadow whenever the class is
+   momentarily absent. */
+/* Disable DOES need a rule here, unlike the resting tier: with no declaration the
+   resting shadow simply keeps applying while hovered, so the shadow persists
+   instead of disappearing. Outranks every resting tier rule by `.interact`. */
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-hover-none
+  .card.interact {
+  box-shadow: none;
+}
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-hover-subtle
   .card.interact {
   box-shadow: var(--dynamic-views-shadow-xs);
 }
-body.dynamic-views-card-shadow-hover-soft
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-hover-soft
   .card.interact {
   box-shadow: var(--dynamic-views-shadow-s);
 }
-body.dynamic-views-card-shadow-hover-dramatic
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-hover-dramatic
   .card.interact {
   box-shadow: var(--dynamic-views-shadow-l);
 }
 
 /* Shadow color presets — set shared variable, consumed by tier override below */
 /* Default — no rule needed, shadow vars flow through from body unchanged */
-body.dynamic-views-card-shadow-color-accent
+@each $c in $preset-colors {
   .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-accent);
+    .dynamic-views.dynamic-views-card-shadow-color-#{$c}
+    .card {
+    --card-shadow-color: var(--dynamic-views-color-#{$c});
+  }
 }
-body.dynamic-views-card-shadow-color-red
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-red);
-}
-body.dynamic-views-card-shadow-color-orange
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-orange);
-}
-body.dynamic-views-card-shadow-color-yellow
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-yellow);
-}
-body.dynamic-views-card-shadow-color-green
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-green);
-}
-body.dynamic-views-card-shadow-color-cyan
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-cyan);
-}
-body.dynamic-views-card-shadow-color-blue
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-blue);
-}
-body.dynamic-views-card-shadow-color-purple
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-purple);
-}
-body.dynamic-views-card-shadow-color-pink
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card {
-  --card-shadow-color: var(--dynamic-views-color-pink);
-}
-body.dynamic-views-card-shadow-color-custom
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views.dynamic-views-card-shadow-color-custom
   .card {
   --card-shadow-color: var(
     --dynamic-views-card-shadow-color-custom,
-    var(--dynamic-views-color-accent)
-  );
-}
-
-/* Shadow color on hover presets — set a separate variable on the hovered card.
-   Default emits no rule, so an unset hover colour keeps whatever the base colour
-   resolved to. */
-@each $c in $preset-colors {
-  body.dynamic-views-card-shadow-color-hover-#{$c}
-    .workspace-leaf-content[data-type='bases']
-    .dynamic-views
-    .card.interact {
-    --card-shadow-color-hover: var(--dynamic-views-color-#{$c});
-  }
-}
-body.dynamic-views-card-shadow-color-hover-custom
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card.interact {
-  --card-shadow-color-hover: var(
-    --dynamic-views-card-shadow-color-hover-custom,
     var(--dynamic-views-color-accent)
   );
 }
@@ -249,50 +166,32 @@ body.dynamic-views-card-shadow-color-hover-custom
    hand-rounded to 3dp. Do NOT round to match: 0.071 * 6.5 * 1000 is
    461.49999999999994 in doubles, so rounding gives 0.461, further off than the
    raw value. */
-@mixin shadow-color-tiers($scale, $var: --card-shadow-color) {
+@mixin shadow-color-tiers($scale) {
   --dynamic-views-shadow-xs:
-    0 1px 6px rgb(from var(#{$var}) r g b / #{0.015 * $scale}),
-    0 4px 24px rgb(from var(#{$var}) r g b / #{0.065 * $scale});
+    0 1px 6px rgb(from var(--card-shadow-color) r g b / #{0.015 * $scale}),
+    0 4px 24px rgb(from var(--card-shadow-color) r g b / #{0.065 * $scale});
   --dynamic-views-shadow-s:
-    0px 1px 2px rgb(from var(#{$var}) r g b / #{0.028 * $scale}),
-    0px 3.4px 6.7px rgb(from var(#{$var}) r g b / #{0.042 * $scale}),
-    0px 15px 30px rgb(from var(#{$var}) r g b / #{0.07 * $scale});
+    0px 1px 2px rgb(from var(--card-shadow-color) r g b / #{0.028 * $scale}),
+    0px 3.4px 6.7px rgb(from var(--card-shadow-color) r g b / #{0.042 * $scale}),
+    0px 15px 30px rgb(from var(--card-shadow-color) r g b / #{0.07 * $scale});
   --dynamic-views-shadow-l:
-    0px 1.8px 7.3px rgb(from var(#{$var}) r g b / #{0.071 * $scale}),
-    0px 6.3px 24.7px rgb(from var(#{$var}) r g b / #{0.112 * $scale}),
-    0px 15px 30px rgb(from var(#{$var}) r g b / #{0.1 * $scale});
+    0px 1.8px 7.3px rgb(from var(--card-shadow-color) r g b / #{0.071 * $scale}),
+    0px 6.3px 24.7px
+      rgb(from var(--card-shadow-color) r g b / #{0.112 * $scale}),
+    0px 15px 30px rgb(from var(--card-shadow-color) r g b / #{0.1 * $scale});
 }
 
 // Light mode (3×)
-body:is(#{shadow-color-gate()})
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+.workspace-leaf-content[data-type='bases']
+  .dynamic-views:is(#{shadow-color-gate()})
   .card {
   @include shadow-color-tiers(3);
 }
 
 // Dark mode (6.5×)
-body.theme-dark:is(#{shadow-color-gate()})
+body.theme-dark
   .workspace-leaf-content[data-type='bases']
-  .dynamic-views
+  .dynamic-views:is(#{shadow-color-gate()})
   .card {
   @include shadow-color-tiers(6.5);
-}
-
-/* Shadow color on hover — same rebuild against a separate variable, scoped to
-   .card.interact so it outranks the base rule while hovered and falls back to it
-   otherwise. Gated on the hover classes ALONE: base Default + hover Red must work,
-   so requiring a base class here would break that pairing. */
-body:is(#{shadow-color-gate('-hover')})
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card.interact {
-  @include shadow-color-tiers(3, --card-shadow-color-hover);
-}
-
-body.theme-dark:is(#{shadow-color-gate('-hover')})
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .card.interact {
-  @include shadow-color-tiers(6.5, --card-shadow-color-hover);
 }

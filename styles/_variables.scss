@@ -57,6 +57,18 @@ body {
   --dynamic-views-anim-duration-moderate: var(--anim-duration-moderate, 300ms);
 
   /* Shadows */
+  /* Furthest a card shadow is actually PAINTED past its border box, measured — not
+     derived. The widest layer of both the `s` and `l` presets below is `0 15px 30px`,
+     which suggests offset + blur/2 = 30px, but Chromium's blur carries a longer tail
+     than that: sampled below the last row, luminance runs 192 at the card edge and
+     only reaches the background's 255 about 52px down. 60px leaves headroom for
+     rounding and for a theme that overrides --shadow-l slightly larger; `xs` reaches
+     far less and fits regardless.
+     Consumed by Masonry's overflow-clip-margin, which rejects calc() and must receive
+     a plain length. Overshooting is free: .bases-view clips everything at its own box
+     anyway, and `overflow: clip` never produces a scrollbar whatever the margin. */
+  --dynamic-views-card-shadow-reach: 60px;
+
   --dynamic-views-shadow-xs: var(
     --shadow-xs,
     0 1px 6px rgba(0, 0, 0, 0.015),
@@ -183,29 +195,8 @@ body {
      dead. */
   --dynamic-views-list-separator: ' ';
   --dynamic-views-empty-value-marker: '—';
-  /* Custom colors from HSL components — hover variants shift hue slightly
-     cooler (-3°), minimal saturation boost (×1.02), noticeable lightness
-     increase (×1.15). When undefined, CSS ignores the declaration. */
-  --dynamic-views-property-color-with-names-custom: hsl(
-    var(--dynamic-views-property-color-with-names-custom-h),
-    var(--dynamic-views-property-color-with-names-custom-s),
-    var(--dynamic-views-property-color-with-names-custom-l)
-  );
-  --dynamic-views-property-color-with-names-custom-hover: hsl(
-    calc(var(--dynamic-views-property-color-with-names-custom-h) - 3),
-    calc(var(--dynamic-views-property-color-with-names-custom-s) * 1.02),
-    calc(var(--dynamic-views-property-color-with-names-custom-l) * 1.15)
-  );
-  --dynamic-views-property-color-without-names-custom: hsl(
-    var(--dynamic-views-property-color-without-names-custom-h),
-    var(--dynamic-views-property-color-without-names-custom-s),
-    var(--dynamic-views-property-color-without-names-custom-l)
-  );
-  --dynamic-views-property-color-without-names-custom-hover: hsl(
-    calc(var(--dynamic-views-property-color-without-names-custom-h) - 3),
-    calc(var(--dynamic-views-property-color-without-names-custom-s) * 1.02),
-    calc(var(--dynamic-views-property-color-without-names-custom-l) * 1.15)
-  );
+  /* Custom tag colour from HSL components. When undefined, CSS ignores the
+     declaration. */
   --dynamic-views-tag-color-custom: hsl(
     var(--dynamic-views-tag-color-custom-h),
     var(--dynamic-views-tag-color-custom-s),
@@ -291,31 +282,3 @@ body {
 @include typography-setting(group-value, $emit-weight: false);
 @include typography-setting(group-property);
 @include typography-setting(group-count);
-
-/* Resolve title hover color to a single variable for all presets.
-   Named colors (red-pink) already set --dynamic-views-title-hover-color-value
-   via Style Settings; built-in presets and custom need explicit mapping.
-   Scoped to the card, not body: these derive from --dynamic-views-text-*, which
-   the poster and backdrop formats re-point on the card, and a custom property
-   substitutes its var() references at the element that declares it. See the
-   matching note on hover-color-vars in _property-colors.scss. */
-body.dynamic-views-title-hover-color-faint .dynamic-views .card {
-  --dynamic-views-title-hover-color-value: var(--dynamic-views-text-faint);
-}
-body.dynamic-views-title-hover-color-muted .dynamic-views .card {
-  --dynamic-views-title-hover-color-value: var(--dynamic-views-text-muted);
-}
-body.dynamic-views-title-hover-color-normal .dynamic-views .card {
-  --dynamic-views-title-hover-color-value: var(--dynamic-views-text-normal);
-}
-body.dynamic-views-title-hover-color-accent .dynamic-views .card {
-  --dynamic-views-title-hover-color-value: var(
-    --dynamic-views-text-accent-hover
-  );
-}
-body.dynamic-views-title-hover-color-custom .dynamic-views .card {
-  --dynamic-views-title-hover-color-value: var(
-    --dynamic-views-title-hover-color-custom,
-    var(--dynamic-views-text-normal)
-  );
-}

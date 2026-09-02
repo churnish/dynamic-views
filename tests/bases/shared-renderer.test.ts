@@ -49,7 +49,8 @@ vi.mock('../../src/core/property-display', () => ({
   parsePropertyList: vi.fn(),
   stripNotePrefix: vi.fn(),
 }));
-vi.mock('../../src/utils/link-parser', () => ({
+vi.mock('../../src/utils/link-parser', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/utils/link-parser')>()),
   findLinksInText: vi.fn(),
 }));
 vi.mock('../../src/core/image-viewer', () => ({
@@ -628,6 +629,105 @@ describe('updateCardContent — URL button', () => {
     expect(after!.getAttribute('href')).toBe('https://new.example');
     expect(after!.getAttribute('aria-label')).toBe('https://new.example');
     expect(after!.dataset.dynamicViewsUrlValue).toBe('https://new.example');
+  });
+
+  // pane-target is deliberately NOT mocked in this describe block — these
+  // stub only what openUrlInPane/getOwningLeaf read off `app`, so a real
+  // resolveUrlPaneType/openUrlInPane runs end to end.
+  it('a click after refresh opens the new URL, not the closed-over original', () => {
+    const openUrl = vi.fn();
+    const app = {
+      workspace: { iterateAllLeaves: vi.fn() },
+      internalPlugins: {
+        getEnabledPluginById: vi.fn(() => ({
+          options: { openExternalURLs: true },
+          openUrl,
+        })),
+      },
+    };
+    const cardEl = buildCard({ header: true });
+    const renderer = new SharedCardRenderer(app as never, {} as never, {
+      current: null,
+    });
+
+    renderer.updateCardContent(
+      cardEl,
+      cardData('https://old.example'),
+      entry,
+      settings()
+    );
+    renderer.updateCardContent(
+      cardEl,
+      cardData('https://new.example'),
+      entry,
+      settings()
+    );
+
+    cardEl
+      .querySelector('.card-title-url-icon')!
+      .dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true })
+      );
+
+    expect(openUrl).toHaveBeenCalledWith('https://new.example', 'tab');
+  });
+
+  it('leaves a custom-scheme click unprevented and does not reach the Web viewer', () => {
+    const getEnabledPluginById = vi.fn();
+    const app = {
+      workspace: { iterateAllLeaves: vi.fn() },
+      internalPlugins: { getEnabledPluginById },
+    };
+    const cardEl = buildCard({ header: true });
+
+    new SharedCardRenderer(app as never, {} as never, {
+      current: null,
+    }).updateCardContent(
+      cardEl,
+      cardData('obsidian://open?vault=Test'),
+      entry,
+      settings()
+    );
+
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    cardEl.querySelector('.card-title-url-icon')!.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(getEnabledPluginById).not.toHaveBeenCalled();
+  });
+
+  it('a web-URL click reaches openUrlInPane with the resolved pane type', () => {
+    const openUrl = vi.fn();
+    const app = {
+      workspace: { iterateAllLeaves: vi.fn() },
+      internalPlugins: {
+        getEnabledPluginById: vi.fn(() => ({
+          options: { openExternalURLs: true },
+          openUrl,
+        })),
+      },
+    };
+    const cardEl = buildCard({ header: true });
+
+    new SharedCardRenderer(app as never, {} as never, {
+      current: null,
+    }).updateCardContent(
+      cardEl,
+      cardData('https://example.com'),
+      entry,
+      settings()
+    );
+
+    const event = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      altKey: true,
+    });
+    cardEl.querySelector('.card-title-url-icon')!.dispatchEvent(event);
+
+    expect(openUrl).toHaveBeenCalledWith('https://example.com', 'split');
+    expect(event.defaultPrevented).toBe(true);
   });
 
   // cardPath only surfaces through the button's context menu, which resolves
@@ -1479,5 +1579,125 @@ describe('renderCard — titleless open-on-title fallback', () => {
     );
 
     expect(el.classList.contains('clickable-card')).toBe(true);
+  });
+});
+
+describe('applyViewContainerStyles — embedded height cap', () => {
+  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
+    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
+
+  /** Builds .bases-view > .dynamic-views, optionally inside an embed wrapper. */
+  function mount(embedClass?: string): {
+    container: HTMLElement;
+    scrollEl: HTMLElement;
+  } {
+    const scrollEl = document.createElement('div');
+    scrollEl.className = 'bases-view';
+    const container = document.createElement('div');
+    container.className = 'dynamic-views';
+    scrollEl.appendChild(container);
+    if (embedClass) {
+      const embed = document.createElement('div');
+      embed.className = embedClass;
+      embed.appendChild(scrollEl);
+    }
+    return { container, scrollEl };
+  }
+
+  it.each([
+    ['internal-embed bases-embed'],
+    ['block-language-base bases-embed'],
+  ])('caps the scroller inside %s', (embedClass) => {
+    const { container, scrollEl } = mount(embedClass);
+
+    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+
+    expect(scrollEl.style.maxHeight).toBe('520px');
+  });
+
+  it('leaves a standalone view uncapped', () => {
+    const { container, scrollEl } = mount();
+
+    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+
+    expect(scrollEl.style.maxHeight).toBe('');
+  });
+
+  // The element outlives the view, so a cap left from an embed would silently
+  // shorten whatever renders next.
+  it('releases a stale cap when the view is no longer embedded', () => {
+    const { container, scrollEl } = mount();
+    scrollEl.style.maxHeight = '300px';
+
+    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+
+    expect(scrollEl.style.maxHeight).toBe('');
+  });
+
+  it('clears the cap at teardown', () => {
+    const { container, scrollEl } = mount('internal-embed bases-embed');
+    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+
+    clearViewContainerStyles(container);
+
+    expect(scrollEl.style.maxHeight).toBe('');
+  });
+});
+
+describe('applyViewContainerStyles — colour settings', () => {
+  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
+    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
+
+  function mount(): { container: HTMLElement; scrollEl: HTMLElement } {
+    const scrollEl = document.createElement('div');
+    scrollEl.className = 'bases-view';
+    const container = document.createElement('div');
+    container.className = 'dynamic-views';
+    scrollEl.appendChild(container);
+    return { container, scrollEl };
+  }
+
+  it('writes the preset classes on the container', () => {
+    const { container } = mount();
+
+    applyViewContainerStyles(
+      container,
+      settings({ titleColor: 'blue', cardShadowDepth: 'soft' })
+    );
+
+    expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
+      true
+    );
+    expect(container.classList.contains('dynamic-views-card-shadow-soft')).toBe(
+      true
+    );
+  });
+
+  it('writes the view background on the scroller, not the container', () => {
+    const { container, scrollEl } = mount();
+
+    applyViewContainerStyles(container, settings({ viewBackground: 'nord' }));
+
+    expect(
+      scrollEl.classList.contains('dynamic-views-view-background-nord')
+    ).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-view-background-nord')
+    ).toBe(false);
+  });
+
+  it('releases the view background at teardown', () => {
+    const { container, scrollEl } = mount();
+    applyViewContainerStyles(
+      container,
+      settings({ viewBackground: 'custom', viewBackgroundCustom: '#123456' })
+    );
+
+    clearViewContainerStyles(container);
+
+    expect(scrollEl.className).toBe('bases-view');
+    expect(
+      scrollEl.style.getPropertyValue('--dynamic-views-view-background-custom')
+    ).toBe('');
   });
 });

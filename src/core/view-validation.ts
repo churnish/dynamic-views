@@ -6,6 +6,48 @@
 import type { ViewDefaults } from '../types';
 import { VIEW_DEFAULTS } from '../constants';
 
+/**
+ * Colour options shared by every text element and by the card border, ordered so
+ * a caller can splice its own default to the front. cleanUpBaseFile() resets an
+ * invalid enum to validValues[0], so each entry below must lead with its default.
+ */
+const TEXT_COLOR_VALUES = [
+  'faint',
+  'muted',
+  'normal',
+  'accent',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'purple',
+  'pink',
+  'custom',
+] as const;
+
+/** TEXT_COLOR_VALUES reordered so `preferred` leads — see the note above. */
+function textColorValues(preferred: (typeof TEXT_COLOR_VALUES)[number]) {
+  return [preferred, ...TEXT_COLOR_VALUES.filter((v) => v !== preferred)];
+}
+
+const SHADOW_DEPTH_VALUES = ['none', 'subtle', 'soft', 'dramatic'] as const;
+
+const SHADOW_COLOR_VALUES = [
+  'default',
+  'accent',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'purple',
+  'pink',
+  'custom',
+] as const;
+
 /** Valid enum values for ViewDefaults string-enum fields */
 export const VALID_VIEW_VALUES: Partial<
   Record<keyof ViewDefaults, readonly string[]>
@@ -19,6 +61,51 @@ export const VALID_VIEW_VALUES: Partial<
   propertyNames: ['hide', 'inline', 'above'],
   rightPropertyPosition: ['left', 'column', 'right'],
   minimumColumns: ['one', 'two'],
+  titleColor: textColorValues('normal'),
+  subtitleColor: textColorValues('faint'),
+  textPreviewColor: textColorValues('muted'),
+  propertyNameColor: textColorValues('faint'),
+  propertyValueColor: textColorValues('muted'),
+  cardColor: [
+    'subtle',
+    'flat',
+    'strong',
+    'accent',
+    'red',
+    'orange',
+    'yellow',
+    'green',
+    'cyan',
+    'blue',
+    'purple',
+    'pink',
+    'custom',
+  ],
+  cardBorderColor: textColorValues('faint'),
+  cardShadowDepth: SHADOW_DEPTH_VALUES,
+  cardShadowDepthHover: SHADOW_DEPTH_VALUES,
+  cardShadowColor: SHADOW_COLOR_VALUES,
+  viewBackground: [
+    'default',
+    'accent',
+    'red',
+    'orange',
+    'yellow',
+    'green',
+    'cyan',
+    'blue',
+    'purple',
+    'pink',
+    'flexoki',
+    'ayu',
+    'catppuccin',
+    'everforest',
+    'gruvbox',
+    'nord',
+    'rose-pine',
+    'solarized',
+    'custom',
+  ],
 };
 
 /** Expected runtime types for ViewDefaults fields */
@@ -37,6 +124,7 @@ export const VIEW_DEFAULTS_RANGES: Record<string, [number, number]> = {
   subtitleLines: [1, 5],
   textPreviewLines: [1, 10],
   cardGapDesktop: [0, 64],
+  embeddedHeight: [0, 1000],
   thumbnailSize: [64, 128],
   imageRatio: [0.25, 2.5],
 };

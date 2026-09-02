@@ -209,7 +209,8 @@ export function getCardSpacing(containerEl?: HTMLElement): number {
   }
 
   // Embeds otherwise follow Obsidian's own spacing rather than plugin defaults
-  if (containerEl?.closest('.internal-embed')) {
+  // .bases-embed covers both wrapper forms; .internal-embed misses code blocks.
+  if (containerEl?.closest('.bases-embed')) {
     const result = getCSSVariableAsNumber('--size-4-2', 8);
     containerSpacingCache.set(containerEl, result);
     return result;

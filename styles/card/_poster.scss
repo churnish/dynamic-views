@@ -96,9 +96,20 @@
   }
 }
 
+/* The reveal-state arms are not redundant with the bare one: they exist purely
+   to out-specify the rules that open scrolling. The bare arm is (0,5,1), which
+   loses to the hover rule above at (0,6,0) — class count decides before element
+   count. Naming the state class brings each arm to (0,6,1), which wins. Both
+   states are listed because they never co-occur: `poster-hover-active` is
+   desktop hover intent, `poster-revealed` is the mobile tap path and is gated on
+   `app.isMobile` in shared-renderer.ts. */
 body.dynamic-views-poster-disable-scroll
   .dynamic-views
   .card.image-format-poster
+  .card-content,
+body.dynamic-views-poster-disable-scroll
+  .dynamic-views
+  .card.image-format-poster.poster-hover-active
   .card-content,
 body.dynamic-views-poster-disable-scroll
   .dynamic-views
@@ -312,16 +323,13 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   );
 }
 
-/* The property and subtitle colour presets own the hover colour for links AND path segments, at a specificity a poster-scoped rule cannot reach without padding the selector (theirs lands around (0,11,2) against (0,7,0) here). Repointing the three variables they read is what makes the dim stick: their rules keep winning, they just resolve to the dim. Each variable is consumed in exactly one hover rule, so nothing else moves. */
+/* The property and subtitle colour presets own the hover colour for links AND path segments, at a specificity a poster-scoped rule cannot reach without padding the selector (theirs lands around (0,11,2) against (0,7,0) here). Repointing the variables they read is what makes the dim stick: their rules keep winning, they just resolve to the dim. Each variable is consumed in exactly one hover rule, so nothing else moves. */
 /* Without this a segment shifts 245 -> 250 on hover under the muted preset — a change too small to read as feedback at all. */
 .dynamic-views #{$over-image-card} {
   --dynamic-views-subtitle-color-hover-color: var(
     --dynamic-views-tinted-hover-dim
   );
-  --dynamic-views-property-with-name-color-hover-color: var(
-    --dynamic-views-tinted-hover-dim
-  );
-  --dynamic-views-property-no-name-color-hover-color: var(
+  --dynamic-views-property-value-color-hover-color: var(
     --dynamic-views-tinted-hover-dim
   );
   /* The generic property link hover reaches internal and external links that the three preset rules above deliberately exclude, and it is the one path back to the accent colour this format exists to avoid. Repointing it too makes the poster hover colour single-sourced: whichever of the five competing rules wins, it resolves through the same variable. */
@@ -331,7 +339,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   );
 }
 
-/* Direct rules for the case the presets do not cover: with no colour preset set, no body class matches and those rules never fire, leaving these as the only source of the dim. */
+/* Direct rules for the elements the preset hover rules do not reach, which are the only source of the dim there. */
 .dynamic-views
   #{$over-image-card}.interact
   .property
@@ -520,6 +528,17 @@ body.theme-light
       transform var(--dynamic-views-anim-duration-moderate);
   }
 
+  /* The pinned URL button is parented to .card, so it no longer inherits
+     .card-content's opacity and needs the same reveal gating of its own. Kept
+     beside the rules it mirrors so the pair cannot drift. Opacity only — it sits
+     at a fixed corner and has no slide to match. Each arm's specificity is matched
+     to the .card-content rule it pairs with; see the static arm for why. */
+  .card.image-format-poster.has-poster > .card-title-url-icon {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dynamic-views-anim-duration-moderate);
+  }
+
   /* Fade gradient hidden by default */
   &.poster-mode-fade .card.image-format-poster .card-poster .poster-gradient {
     opacity: 0;
@@ -529,6 +548,11 @@ body.theme-light
     opacity: 1;
     pointer-events: auto;
     transform: translateY(0);
+  }
+
+  .card.image-format-poster.poster-revealed.has-poster > .card-title-url-icon {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   /* Fade gradient shown on reveal */
@@ -549,6 +573,12 @@ body.theme-light
       transform: translateY(0);
     }
 
+    .card.image-format-poster.poster-hover-active.has-poster
+      > .card-title-url-icon {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
     /* Fade gradient on hover reveal */
     &.poster-mode-fade
       .card.image-format-poster.poster-hover-active
@@ -565,6 +595,15 @@ body.theme-light
     opacity: 1;
     pointer-events: auto;
     transform: none;
+  }
+
+  /* (0,6,0), and deliberately no heavier: the desktop rule in
+     card/_url-button.scss that blinds a non-.interact button to hit-testing is
+     (0,6,1), so a higher-specificity pointer-events here would silently override
+     it and undo #430's fix. */
+  .card.image-format-poster.has-poster > .card-title-url-icon {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   /* Fade gradient always visible for readability */
@@ -622,9 +661,9 @@ body.theme-light
    Imageless cards are included so every card in a Grid row resolves to the same
    ratio-derived height. `.card.image-format-poster` already sets overflow:hidden,
    which zeroes the automatic minimum size so the ratio wins over content height. */
-body:not(
-    .dynamic-views-fixed-poster-height-masonry,
-    .dynamic-views-fixed-poster-height-none
+body:is(
+    .dynamic-views-trim-poster-bars-masonry,
+    .dynamic-views-trim-poster-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -633,9 +672,9 @@ body:not(
 }
 
 /* Grid dynamic poster height: without equalization, each card sizes to its own image, causing uneven row heights */
-body:is(
-    .dynamic-views-fixed-poster-height-masonry,
-    .dynamic-views-fixed-poster-height-none
+body:not(
+    .dynamic-views-trim-poster-bars-masonry,
+    .dynamic-views-trim-poster-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -648,9 +687,9 @@ body:is(
 }
 
 /* Grid dynamic poster height + contain: cap at slider to collapse bars without exceeding slider */
-body:is(
-    .dynamic-views-fixed-poster-height-masonry,
-    .dynamic-views-fixed-poster-height-none
+body:not(
+    .dynamic-views-trim-poster-bars-masonry,
+    .dynamic-views-trim-poster-bars-none
   )
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
@@ -667,18 +706,8 @@ body:is(
 
 /* Masonry contain + fixed poster height: force slider value (bars visible) */
 body:is(
-    .dynamic-views-fixed-poster-height-masonry,
-    .dynamic-views-fixed-poster-height-both
-  )
-  [data-view-type='dynamic-views-masonry']
-  .dynamic-views.image-fit-contain
-  .card.image-format-poster.has-poster {
-  aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio, 1);
-}
-
-/* Backward compat: old class-toggle → masonry fixed poster height */
-body.dynamic-views-fixed-poster-height:not(
-    [class*='dynamic-views-fixed-poster-height-']
+    .dynamic-views-trim-poster-bars-grid,
+    .dynamic-views-trim-poster-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain

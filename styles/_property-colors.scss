@@ -2,8 +2,19 @@
 @use 'sass:string';
 
 // Color setting mixin — generates semantic, preset, and custom color rules.
-// Body classes follow the pattern: body.dynamic-views-{class-stem}-{variant}.
 // CSS variable for preset/custom values: --dynamic-views-{var-stem}-value.
+//
+// $scope picks where the preset class lives:
+//   'view' — .dynamic-views.dynamic-views-{class-stem}-{variant}. The class is a
+//            per-view setting written by applyColorSetting(), so two views in one
+//            window can carry different colours.
+//   'body' — body.dynamic-views-{class-stem}-{variant} .dynamic-views. Still used
+//            by the three group colours, which remain Style Settings.
+//
+// The semantic arms deliberately emit `color` directly on the target element
+// rather than a container variable: they read var(--dynamic-views-text-*), which
+// the poster and backdrop formats re-point per card, and a custom property
+// substitutes its var() references at the element that declares it.
 @mixin color-setting(
   $class-stem,
   $var-stem: $class-stem,
@@ -12,31 +23,37 @@
   $property: color,
   $include-semantics: true,
   $include-accent: true,
-  $include-custom: true
+  $include-custom: true,
+  $scope: 'view'
 ) {
   $colors: 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink';
+  $gate: '.dynamic-views';
+  $descend: '';
+  @if $scope == 'body' {
+    $gate: 'body';
+    $descend: ' .dynamic-views';
+  }
 
   // Semantic text variants — applied directly on target elements
   @if $include-semantics and $selector {
     @each $variant in faint, muted, normal {
-      body.dynamic-views-#{$class-stem}-#{$variant}
-        .dynamic-views
+      #{$gate}.dynamic-views-#{$class-stem}-#{$variant}#{$descend}
         #{$selector} {
         #{$property}: var(--dynamic-views-text-#{$variant});
       }
     }
   }
 
-  // Accent preset — body-level variable
+  // Accent preset — gate-level variable
   @if $include-accent {
-    body.dynamic-views-#{$class-stem}-accent {
+    #{$gate}.dynamic-views-#{$class-stem}-accent {
       --dynamic-views-#{$var-stem}-value: var(--dynamic-views-text-accent);
     }
   }
 
-  // Color presets — body-level variable
+  // Color presets — gate-level variable
   @each $color in $colors {
-    body.dynamic-views-#{$class-stem}-#{$color} {
+    #{$gate}.dynamic-views-#{$class-stem}-#{$color} {
       --dynamic-views-#{$var-stem}-value: var(--dynamic-views-color-#{$color});
     }
   }
@@ -44,16 +61,16 @@
   // Namespaced fallback variable (e.g. --text-faint -> --dynamic-views-text-faint)
   $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
 
-  // Custom picker — body-level variable + direct element override with fallback
+  // Custom picker — gate-level variable + direct element override with fallback
   @if $include-custom {
-    body.dynamic-views-#{$class-stem}-custom {
+    #{$gate}.dynamic-views-#{$class-stem}-custom {
       --dynamic-views-#{$var-stem}-value: var(
         --dynamic-views-#{$class-stem}-custom,
         var(#{$namespaced-fallback})
       );
     }
     @if $selector {
-      body.dynamic-views-#{$class-stem}-custom .dynamic-views #{$selector} {
+      #{$gate}.dynamic-views-#{$class-stem}-custom#{$descend} #{$selector} {
         #{$property}: var(
           --dynamic-views-#{$class-stem}-custom,
           var(#{$namespaced-fallback})
@@ -63,35 +80,37 @@
   }
 }
 
+// Group colours stay Style Settings, so they keep the body scope.
 @include color-setting(
   'group-property-color',
   $selector: '.bases-group-property',
-  $fallback: --text-muted
+  $fallback: --text-muted,
+  $scope: 'body'
 );
 // .bases-group-heading included to outrank the app.css rule on .bases-group-value
 @include color-setting(
   'group-value-color',
   $selector: '.bases-group-heading .bases-group-value',
-  $fallback: --text-normal
+  $fallback: --text-normal,
+  $scope: 'body'
 );
 @include color-setting(
   'group-count-color',
   $selector: '.bases-group-count',
-  $fallback: --text-muted
+  $fallback: --text-muted,
+  $scope: 'body'
 );
 @include color-setting(
   'property-name-color',
   $selector: ':is(.property-name, .property-name-inline)'
 );
+// One setting for every property row: has-name/has-name-inline is set uniformly
+// from settings.propertyNames, so the old with-names/without-names split was only
+// ever a proxy for a setting the view now owns.
 @include color-setting(
-  'property-color-with-names',
-  $var-stem: 'property-with-name-color',
-  $selector: '.property:is(.has-name, .has-name-inline)'
-);
-@include color-setting(
-  'property-color-without-names',
-  $var-stem: 'property-no-name-color',
-  $selector: '.property:not(.has-name, .has-name-inline)'
+  'property-value-color',
+  $selector: '.property',
+  $fallback: --text-muted
 );
 @include color-setting('subtitle-color', $selector: '.card-subtitle');
 @include color-setting(
@@ -105,43 +124,38 @@
   $property: --dynamic-views-title-color,
   $fallback: --text-normal
 );
-@include color-setting(
-  'title-hover-color',
-  $include-semantics: false,
-  $include-accent: false,
-  $include-custom: false
-);
 
 // Derives hover color for each color preset.
 // Sets --dynamic-views-{$var-stem}-hover-color on the card (semantic and custom
-// presets) or on body (named colors, which are literal and card-independent).
+// presets) or on the view container (named colors, which are literal and
+// card-independent).
 @mixin hover-color-vars(
   $class-stem,
   $var-stem: $class-stem,
-  $custom-hover-var: null,
   $custom-fallback: --dynamic-views-text-muted
 ) {
   $colors: 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink';
 
   // Semantic: one step brighter. Normal maps to itself — no visible change, but
   // a declared value avoids IACVT on the consuming rule.
-  // Scoped to the card, NOT body: a custom property substitutes its var()
-  // references at the element that declares it, and the poster and backdrop
-  // formats re-point --dynamic-views-text-* on the card. Declared on body these
+  // Scoped to the card, NOT the container: a custom property substitutes its
+  // var() references at the element that declares it, and the poster and backdrop
+  // formats re-point --dynamic-views-text-* on the card. Declared higher up these
   // resolve against the theme palette instead, so a card whose resting text is
   // light-on-image jumps to the theme's near-black on hover (#400).
   @each $variant,
     $token
       in (faint: muted, muted: normal, normal: normal, accent: accent-hover)
   {
-    body.dynamic-views-#{$class-stem}-#{$variant} .dynamic-views .card {
+    .dynamic-views.dynamic-views-#{$class-stem}-#{$variant} .card {
       --dynamic-views-#{$var-stem}-hover-color: var(
         --dynamic-views-text-#{$token}
       );
     }
   }
 
-  // Named colors: 15% white mix
+  // Named colors: 15% white mix. Literal colours, so the container is a safe
+  // declaration site — nothing in the mix resolves per card.
   $color-list: ();
   @each $c in $colors {
     $color-list: list.append(
@@ -150,15 +164,7 @@
       comma
     );
   }
-  @if not $custom-hover-var {
-    // Custom uses same color-mix as named colors
-    $color-list: list.append(
-      $color-list,
-      string.unquote('.dynamic-views-#{$class-stem}-custom'),
-      comma
-    );
-  }
-  body:is(#{$color-list}) {
+  .dynamic-views:is(#{$color-list}) {
     --dynamic-views-#{$var-stem}-hover-color: color-mix(
       in hsl,
       var(--dynamic-views-#{$var-stem}-value),
@@ -166,63 +172,76 @@
     );
   }
 
-  // Custom with dedicated hover variable (property groups only). Card-scoped
-  // for the same reason as the semantic steps — its fallback is a text token.
-  @if $custom-hover-var {
-    body.dynamic-views-#{$class-stem}-custom .dynamic-views .card {
-      --dynamic-views-#{$var-stem}-hover-color: var(
-        #{$custom-hover-var},
-        var(#{$custom-fallback})
-      );
-    }
+  // Custom takes the same 15% white mix, but card-scoped so its fallback resolves
+  // at the card. Routed through the container-level -value it would resolve
+  // var(--dynamic-views-text-*) against the theme palette, and an empty custom
+  // field on a poster or backdrop card would jump dark on hover (#400).
+  .dynamic-views.dynamic-views-#{$class-stem}-custom .card {
+    --dynamic-views-#{$var-stem}-hover-color: color-mix(
+      in hsl,
+      var(--dynamic-views-#{$class-stem}-custom, var(#{$custom-fallback})),
+      white 15%
+    );
   }
 }
 
-@include hover-color-vars('title-color', 'title-color');
-@include hover-color-vars('subtitle-color', 'subtitle-color');
+// No title-color include: nothing derives a title hover colour from the title
+// preset any more — open-on-title hover is a flat accent (below), and the
+// open-on-card title hover was removed with its setting.
 @include hover-color-vars(
-  'property-color-with-names',
-  'property-with-name-color',
-  $custom-hover-var: '--dynamic-views-property-color-with-names-custom-hover'
+  'subtitle-color',
+  'subtitle-color',
+  $custom-fallback: --dynamic-views-text-faint
 );
 @include hover-color-vars(
-  'property-color-without-names',
-  'property-no-name-color',
-  $custom-hover-var: '--dynamic-views-property-color-without-names-custom-hover'
+  'property-value-color',
+  'property-value-color',
+  $custom-fallback: --dynamic-views-text-muted
 );
 
-/* Title hover: open-on-title → hover title link.
-   Fallback chain: explicit title-hover-color → derived from title-color preset. */
-body.dynamic-views-open-on-title:not(
-    .dynamic-views-title-hover-color-no-change
-  ):is(
-    [class*='dynamic-views-title-color-'],
-    [class*='dynamic-views-title-hover-color-']
+/* Title hover, open-on-title: accent rather than an underline.
+   .interact-hover, not .interact: .interact is set by a touch press too, while
+   .interact-hover is published by setupHoverIntent only after isHoverPointer()
+   accepts the pointer type. Touch keeps its own feedback — the :active opacity
+   in card/_header.scss. */
+/* Neutral titles have no colour of their own to brighten, so they pick up the
+   accent — the same signal a link gives. */
+body.dynamic-views-open-on-title
+  .dynamic-views:is(
+    .dynamic-views-title-color-faint,
+    .dynamic-views-title-color-muted,
+    .dynamic-views-title-color-normal
   )
-  .dynamic-views
-  .card.interact
+  .card.interact-hover
   .card-title
-  a:is(.is-title-hover-hit, :active) {
-  color: var(
-    --dynamic-views-title-hover-color-value,
-    var(--dynamic-views-title-color-hover-color)
+  a.is-title-hover-hit {
+  color: var(--dynamic-views-text-accent);
+}
+
+/* Every other preset already carries a colour, and moving it to accent would
+   discard the user's choice — lighten it in place instead, by the exact step
+   Obsidian applies to its own links: --link-color is hsl(258, 88%, 66%) and
+   --link-color-hover is hsl(calc(258 - 3), calc(88% * 1.02), calc(66% * 1.15)).
+   Applied to Accent this reproduces --text-accent-hover byte for byte. */
+body.dynamic-views-open-on-title
+  .dynamic-views:not(
+    .dynamic-views-title-color-faint,
+    .dynamic-views-title-color-muted,
+    .dynamic-views-title-color-normal
+  )
+  .card.interact-hover
+  .card-title
+  a.is-title-hover-hit {
+  color: hsl(
+    from var(--dynamic-views-title-color) calc(h - 3) calc(s * 1.02)
+      calc(l * 1.15)
   );
 }
 
-/* Title hover: open-on-card → hover card changes title.
-   Explicit title-hover-color only — does NOT derive from title-color. */
-body.dynamic-views-open-on-card:not(
-    .dynamic-views-title-hover-color-no-change
-  )[class*='dynamic-views-title-hover-color-']
-  .dynamic-views
-  .card.interact
-  .card-title {
-  color: var(--dynamic-views-title-hover-color-value);
-}
-
-/* Subtitle hover — exclude real links which keep default hover */
-body[class*='dynamic-views-subtitle-color-']
-  .dynamic-views
+/* Subtitle hover — exclude real links which keep default hover.
+   No preset gate: the container always carries a colour class and every value
+   declares the hover variable (normal maps to itself), so IACVT cannot occur. */
+.dynamic-views
   .card.interact
   .card-subtitle
   :is(
@@ -233,32 +252,17 @@ body[class*='dynamic-views-subtitle-color-']
   color: var(--dynamic-views-subtitle-color-hover-color);
 }
 
-/* Property hover — with names */
-body[class*='dynamic-views-property-color-with-names-']
-  .dynamic-views
+/* Property hover — one rule for every property row, named or not. */
+.dynamic-views
   .card.interact
-  .property:is(.has-name, .has-name-inline)
+  .property
   .property-content
   :is(
     a:not(.tag):not(.internal-link):not(.external-link),
     .folder-segment,
     .filename-segment
   ):is(:hover, :active) {
-  color: var(--dynamic-views-property-with-name-color-hover-color);
-}
-
-/* Property hover — without names */
-body[class*='dynamic-views-property-color-without-names-']
-  .dynamic-views
-  .card.interact
-  .property:not(.has-name, .has-name-inline)
-  .property-content
-  :is(
-    a:not(.tag):not(.internal-link):not(.external-link),
-    .folder-segment,
-    .filename-segment
-  ):is(:hover, :active) {
-  color: var(--dynamic-views-property-no-name-color-hover-color);
+  color: var(--dynamic-views-property-value-color-hover-color);
 }
 
 /* Color application rules (moved from _properties.scss) */
@@ -271,19 +275,11 @@ body[class*='dynamic-views-property-color-without-names-']
     );
   }
 
-  /* Property text color application - with names */
-  .property:is(.has-name, .has-name-inline) {
+  /* Property text color application */
+  .property {
     color: var(
-      --dynamic-views-property-with-name-color-value,
+      --dynamic-views-property-value-color-value,
       var(--dynamic-views-text-muted)
-    );
-  }
-
-  /* Property text color application - without names */
-  .property:not(.has-name, .has-name-inline) {
-    color: var(
-      --dynamic-views-property-no-name-color-value,
-      var(--dynamic-views-text-faint)
     );
   }
 

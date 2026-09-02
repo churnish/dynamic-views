@@ -71,13 +71,28 @@ import {
   parsePropertyList,
   stripNotePrefix,
 } from '../core/property-display';
-import { findLinksInText, type ParsedLink } from '../utils/link-parser';
+import {
+  findLinksInText,
+  isWebUrl,
+  type ParsedLink,
+} from '../utils/link-parser';
+import {
+  getOwningLeaf,
+  openUrlInPane,
+  resolveUrlPaneType,
+} from '../core/pane-target';
 import {
   handleImageViewerTrigger,
   cleanupAllViewers,
   setViewerImageSet,
 } from '../core/image-viewer';
 import { applyIconOpticalOffset } from '../core/icon-alignment';
+import {
+  applyColorSetting,
+  VIEW_BACKGROUND_SETTING,
+  VIEW_COLOR_SETTINGS,
+  type ViewColorSetting,
+} from '../core/view-colors';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
 import type DynamicViews from '../../main';
 import type { ResolvedSettings, LayoutSource } from '../types';
@@ -142,9 +157,6 @@ import {
   isFormulaProperty,
   shouldCollapseField,
   computeInvertPairs,
-  queueCompactStackedCheck,
-  cancelCompactStackedCheck,
-  invalidateCompactStackedCache,
 } from '../core/property-helpers';
 import { getOwnerWindow } from '../utils/owner-window';
 import {
@@ -232,6 +244,12 @@ const DEFAULT_CHROME_INSET = 12;
 /* applyViewContainerStyles writes this before first paint, so the fallbacks in
    the consuming CSS are dead paths kept only to keep the rules readable */
 const CARD_GAP_VAR = '--dynamic-views-card-gap';
+
+/** Height of the embed chrome above the scroller, read by the drag-drop overlay. */
+const EMBED_CHROME_VAR = '--dynamic-views-embed-chrome';
+
+/** Marks a `.bases-embed` wrapper as hosting one of this plugin's views. */
+const EMBED_HOST_CLASS = 'dynamic-views-embed';
 
 /**
  * Line-count and display-mode values for the view container.
@@ -400,6 +418,70 @@ export function applyViewContainerStyles(
     imageFit: settings.imageFit,
   });
 
+  // Declared here rather than in the edge-inset block below: the colour, height
+  // and inset writes all need them, and the first two run before that block.
+  const scrollEl = container.closest<HTMLElement>('.bases-view');
+  const isEmbedded = !!container.closest('.bases-embed');
+
+  for (const setting of VIEW_COLOR_SETTINGS) {
+    applyColorSetting(
+      container,
+      setting,
+      String(settings[setting.key]),
+      setting.customKey ? String(settings[setting.customKey]) : ''
+    );
+  }
+
+  if (scrollEl) {
+    // View background paints the scroller, not the container — the container is
+    // only as tall as its cards, so a short list would leave the pane unpainted.
+    applyColorSetting(
+      scrollEl,
+      VIEW_BACKGROUND_SETTING,
+      settings.viewBackground,
+      settings.viewBackgroundCustom
+    );
+
+    // Embeds have no intrinsic height: core leaves .bases-view at `auto` with
+    // `flex: 1 1 auto`, so a long card list grows the note unbounded (#435).
+    // The else arm is load-bearing — the same .bases-view can be reused after
+    // the embed context changes, and a stale cap would shorten a full-tab view.
+    // 0 is the slider's "no limit" position, not a zero-height embed — it must
+    // clear the cap rather than write `max-height: 0`.
+    if (isEmbedded && settings.embeddedHeight > 0) {
+      scrollEl.style.maxHeight = `${settings.embeddedHeight}px`;
+    } else {
+      scrollEl.style.removeProperty('max-height');
+    }
+
+    // Height of the embed chrome above the scroller — toolbar, search row, error
+    // row. The drag-drop overlay is painted on the wrapper, because an absolutely
+    // positioned one inside the scroller scrolls away with the content, and the
+    // wrapper spans that chrome as well as the scroller. Offsetting the overlay
+    // by this keeps it off the toolbar. Measured rather than assumed: the search
+    // and error rows collapse to zero height until they have something to show.
+    const embedEl = isEmbedded
+      ? container.closest<HTMLElement>('.bases-embed')
+      : null;
+    if (embedEl) {
+      const chrome = Math.max(
+        0,
+        Math.round(
+          scrollEl.getBoundingClientRect().top -
+            embedEl.getBoundingClientRect().top
+        )
+      );
+      const value = `${chrome}px`;
+      if (embedEl.style.getPropertyValue(EMBED_CHROME_VAR) !== value) {
+        embedEl.style.setProperty(EMBED_CHROME_VAR, value);
+      }
+      // Marks the wrapper as hosting one of this plugin's views. The wrapper
+      // carries nothing identifying the view type, and the alternative — :has()
+      // on the child — re-evaluates on every drag state change.
+      embedEl.addClass(EMBED_HOST_CLASS);
+    }
+  }
+
   // Gap feeds both the CSS `gap` rules and getCardSpacing()'s layout math, so it
   // is written once here. Compare before writing: clearing the spacing cache on
   // every render would force getStyleSettingsHash's ~13 body reads to re-run.
@@ -433,12 +515,11 @@ export function applyViewContainerStyles(
   // read per gap change rather than one per render.
   //
   // Scoped to the scroll element because --bases-view-padding lives there.
-  // Skipped inside embeds: an embedded .bases-view keeps a 1px inset no matter
-  // what this variable says, so writing the gap would desync it from the group
-  // heading, whose width and negative margins cancel the inset by reading the
-  // same variable — at gap 64 that overflowed the heading 51px on each side.
-  const scrollEl = container.closest<HTMLElement>('.bases-view');
-  const isEmbedded = !!container.closest('.bases-embed');
+  // Skipped inside embeds: an embedded .bases-view takes its inset from
+  // --bases-embed-padding, which _grid-masonry-shared.scss owns for the scroll
+  // fade, so writing the gap would desync it from the group heading, whose width
+  // and negative margins cancel the inset by reading the same variable — at gap
+  // 64 that overflowed the heading 51px on each side.
   const gapPx = Platform.isPhone ? PHONE_CARD_GAP : settings.cardGapDesktop;
   if (
     scrollEl &&
@@ -463,23 +544,43 @@ export function applyViewContainerStyles(
 }
 
 /**
- * Release the inline --bases-view-padding override at view teardown.
+ * Release this view's writes on .bases-view at teardown.
  *
  * Obsidian creates .bases-view once per query controller and reuses it for
  * whatever view type replaces this one, emptying its children but keeping its
- * inline styles. Inline style outranks the per-view-type rules in app.css, so
- * leaving the override behind hands this view's gap to a native Table, List or
- * Cards view as its padding until the leaf is closed and reopened.
+ * inline styles and classes. Inline style outranks the per-view-type rules in
+ * app.css, so leaving the padding override behind hands this view's gap to a
+ * native Table, List or Cards view until the leaf is closed and reopened, and
+ * the background class would paint under it.
  *
  * The dataset guard goes with it: the element outlives the view, so a stale
  * marker would make the next view skip the write and inherit whatever padding
  * happened to be left behind.
+ *
+ * Releasing max-height is what keeps the embedded height scoped to one view —
+ * the next view type starts from a bare element and writes its own.
  */
 export function clearViewContainerStyles(container: HTMLElement): void {
   const scrollEl = container.closest<HTMLElement>('.bases-view');
   if (!scrollEl) return;
   scrollEl.style.removeProperty(VIEW_PADDING_VAR);
   delete scrollEl.dataset.dynamicViewsGap;
+  for (const cls of [...scrollEl.classList]) {
+    if (cls.startsWith('dynamic-views-view-background-')) {
+      scrollEl.removeClass(cls);
+    }
+  }
+  if (VIEW_BACKGROUND_SETTING.customVar) {
+    scrollEl.style.removeProperty(VIEW_BACKGROUND_SETTING.customVar);
+  }
+  scrollEl.style.removeProperty('max-height');
+  // The wrapper is Obsidian-owned and outlives this view, so neither the marker
+  // nor the chrome offset may be left behind for whatever renders next.
+  const embedEl = container.closest<HTMLElement>('.bases-embed');
+  if (embedEl) {
+    embedEl.removeClass(EMBED_HOST_CLASS);
+    embedEl.style.removeProperty(EMBED_CHROME_VAR);
+  }
 }
 
 /**
@@ -502,6 +603,32 @@ export function applyCssOnlySettings(
     const value = config.get(key);
     return typeof value === 'number' ? value : undefined;
   };
+
+  const readString = (key: string): string | undefined => {
+    const value = config.get(key);
+    return typeof value === 'string' ? value : undefined;
+  };
+
+  // Skipping an unreadable setting leaves the previous class in place until
+  // applyViewContainerStyles writes the validated value. Substituting the
+  // default instead would flash it: Obsidian fires duplicate onDataUpdated()
+  // calls whose config reads come back empty (see staleConfigFallback).
+  const applyColorFromConfig = (
+    el: HTMLElement,
+    setting: ViewColorSetting
+  ): void => {
+    const value = readString(setting.key);
+    const custom = setting.customKey ? readString(setting.customKey) : '';
+    if (value === undefined || custom === undefined) return;
+    applyColorSetting(el, setting, value, custom);
+  };
+
+  for (const setting of VIEW_COLOR_SETTINGS) {
+    applyColorFromConfig(containerEl, setting);
+  }
+
+  const bgScrollEl = containerEl.closest<HTMLElement>('.bases-view');
+  if (bgScrollEl) applyColorFromConfig(bgScrollEl, VIEW_BACKGROUND_SETTING);
 
   const rawPosterMode = config.get('posterDisplayMode');
   const posterDisplayMode =
@@ -581,6 +708,18 @@ export function applyCssOnlySettings(
       clipPosterStaticOverflowBatch([...posterCards]);
     });
   }
+
+  // Placement follows the mode in BOTH interaction models, so this sits outside
+  // the isStatic branch above. posterDisplayMode is CSS-only and never
+  // re-renders, so without this pass the button keeps whichever side it was
+  // rendered on when the mode changes.
+  if (prevMode !== null && posterDisplayMode !== prevMode) {
+    for (const cardEl of containerEl.querySelectorAll<HTMLElement>(
+      '.card.image-format-poster.has-poster'
+    )) {
+      syncPosterUrlButtonPlacement(cardEl, posterDisplayMode === 'fade');
+    }
+  }
 }
 
 /**
@@ -649,7 +788,6 @@ export function syncResponsiveClasses(cards: HTMLElement[]): boolean {
     if (shouldBeCompact !== wasCompact) {
       card.classList.toggle('compact-mode', shouldBeCompact);
       if (!shouldBeCompact) {
-        cancelCompactStackedCheck(card);
         exitedCompact.push(card);
       }
       anyChanged = true;
@@ -666,9 +804,6 @@ export function syncResponsiveClasses(cards: HTMLElement[]): boolean {
   for (const card of exitedCompact) {
     remeasureCardPairs(card);
   }
-
-  // Compact-stacked wrapping detection is handled by RAF-batched
-  // queueCompactStackedCheck() in property-helpers.ts (per-card RO queues).
 
   return anyChanged;
 }
@@ -707,12 +842,23 @@ export function syncStructuralClasses(
   );
   // Prevents cover-only padding reset from zeroing padding on title-only cards.
   cardEl.classList.toggle('has-header', !!cardEl.querySelector('.card-header'));
-  // Gates the poster header's icon containment strips — see _header.scss.
-  // Derived from the DOM rather than from hasValidUrl: a valid URL on a card
-  // with no header renders no icon, and the class must track the icon.
+  // Gates the poster header's icon containment strips and the give-backs that pay
+  // them back — see _header.scss.
+  // Derived from the DOM rather than from hasValidUrl: a valid URL on a card with
+  // neither a header nor a pinned slot renders no icon, and the class must track
+  // the icon. The query is card-wide because the icon does not always sit in the
+  // header — a poster card with an image parents it to .card instead.
   cardEl.classList.toggle(
     'has-url-icon',
     !!cardEl.querySelector(URL_ICON_SELECTOR)
+  );
+  // Whether the icon is pinned to the card rather than sitting in the header.
+  // Derived from the icon's actual parent, not from has-poster: image failure
+  // strips has-poster at runtime without moving the icon, which would flip the
+  // header's spacing arms back on for a button that is no longer in the header.
+  cardEl.classList.toggle(
+    'has-pinned-url-button',
+    !!cardEl.querySelector(`:scope > ${URL_ICON_SELECTOR}`)
   );
   // Distinguishes a header holding only the URL button from one that also carries
   // text. The icon alone is the case that collapses onto the cover; a title or
@@ -735,6 +881,39 @@ export function syncStructuralClasses(
  * Returns null when the card has no `.card-content`. Unreachable in practice —
  * every card renders one unconditionally — so this is defence, not a live case.
  */
+/** Move a poster card's URL button between the header and the card itself.
+ *  Fade bottom-aligns the header, so the button is pinned to the card to reach
+ *  its top-right; overlay's header already sits at the card's top edge and keeps
+ *  it. posterDisplayMode is CSS-only, so this runs on the mode switch too — the
+ *  render path alone would strand the button on the side it started. */
+export function syncPosterUrlButtonPlacement(
+  cardEl: HTMLElement,
+  pinned: boolean
+): void {
+  const icon = cardEl.querySelector<HTMLElement>(URL_ICON_SELECTOR);
+  if (!icon) return;
+  const isPinned = icon.parentElement === cardEl;
+  if (isPinned === pinned) return;
+
+  if (pinned) {
+    const headerEl = icon.closest<HTMLElement>('.card-header');
+    cardEl.appendChild(icon);
+    // Mirrors updateUrlButton's removal path: a header the button was the sole
+    // occupant of would otherwise keep holding its gap open.
+    if (headerEl && headerEl.childElementCount === 0) headerEl.remove();
+  } else {
+    const headerEl =
+      cardEl.querySelector<HTMLElement>('.card-header') ??
+      prependHeader(cardEl);
+    if (!headerEl) return;
+    headerEl.appendChild(icon);
+  }
+  syncStructuralClasses(
+    cardEl,
+    cardEl.querySelector<HTMLElement>('.card-body')
+  );
+}
+
 function prependHeader(cardEl: HTMLElement): HTMLElement | null {
   const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
   if (!contentEl) return null;
@@ -1006,13 +1185,15 @@ export class SharedCardRenderer {
       return;
     }
     // Regular external link
-    // Only open in new tab for web URLs, not custom URIs like obsidian://
     const el = container.createEl('a', {
       cls: 'external-link',
       text: link.caption,
       href: link.url,
     });
     el.tabIndex = -1;
+    // target/rel no longer decide whether the URL opens in a tab — the click
+    // handler already resolves the pane via resolveUrlPaneType.
+    // Kept for the middle-click and context-menu opens the handler never sees.
     if (link.isWebUrl) {
       el.target = '_blank';
       el.rel = 'noopener noreferrer';
@@ -1021,6 +1202,7 @@ export class SharedCardRenderer {
       'click',
       (e) => {
         e.stopPropagation();
+        this.openWebUrlFromClick(e, link.url, el);
       },
       { signal }
     );
@@ -1483,8 +1665,16 @@ export class SharedCardRenderer {
         link.append(displayTitle);
         if (isTitleEmpty) link.classList.add('empty-value-marker');
 
-        // Precise ink-rect state — hoisted for click/contextmenu access
-        const isPreciseHover = effectiveOpenOnTitle && !this.app.isMobile;
+        // Precise ink-rect state — hoisted for click/contextmenu access.
+        // Two questions, two predicates. The VISUAL hover may run wherever a
+        // pointer can hover, an iPad with a trackpad included: its listeners are
+        // mouse events, and .interact-hover in the CSS already narrows the effect
+        // to genuine hover pointers. Gating it on the device instead left the
+        // accent title unreachable on every touch-capable machine, trackpad or
+        // not. The CLICK gate stays device-class on purpose — a finger on that
+        // same iPad must keep the wide tap area an ink-rect test would remove.
+        const isPreciseHover = effectiveOpenOnTitle && canHover(link);
+        const isPreciseClick = effectiveOpenOnTitle && !this.app.isMobile;
         let inkRects: InkRect[] = [];
 
         const checkInkHit = (e: MouseEvent): boolean =>
@@ -1502,7 +1692,7 @@ export class SharedCardRenderer {
             e.preventDefault();
             e.stopPropagation();
             // Desktop open-on-title: only open file when clicking on text
-            if (isPreciseHover && !checkInkHit(e)) return;
+            if (isPreciseClick && !checkInkHit(e)) return;
             // Suppress context-menu / long-touch click — see touchDownTime setup
             if (Date.now() - lastContextMenuTime < CONTEXT_MENU_SUPPRESS_MS)
               return;
@@ -1548,7 +1738,8 @@ export class SharedCardRenderer {
         // -webkit-box fills available width; this prevents hover on dead space.
         if (isPreciseHover) {
           // CSS uses this class to gate :active opacity behind ink-rect hit.
-          // Desktop-only — mobile never sets this regardless of connected pointer.
+          // Set wherever a pointer can hover, so a trackpad iPad qualifies; the
+          // :active arm it gates still only fires on a real press.
           link.classList.add('precise-hover');
 
           // Block Obsidian's delegated mouseover handler on .internal-link — it
@@ -1641,7 +1832,7 @@ export class SharedCardRenderer {
         link.addEventListener(
           'contextmenu',
           (e) => {
-            if (isPreciseHover && !checkInkHit(e)) return;
+            if (isPreciseClick && !checkInkHit(e)) return;
             handleContextMenu(e);
           },
           { signal }
@@ -1818,12 +2009,26 @@ export class SharedCardRenderer {
     // Universal content wrapper: header + body
     const cardContent = cardEl.createDiv('card-content');
 
+    // A poster card with an image pins its URL button to the card's top-right
+    // corner instead of leaving it in the header, matching where a cover card puts
+    // it. The button has to leave the header to get there: .card-content carries
+    // the reveal slide's transform, and a transformed element is the containing
+    // block for its absolutely positioned descendants, so nothing inside it can
+    // reach the card corner. See card/_url-button.scss.
+    const pinsUrlButtonToCard =
+      format === 'poster' && hasImage && settings.posterDisplayMode === 'fade';
+    const urlButtonValue =
+      card.hasValidUrl && card.urlValue ? card.urlValue : null;
+    // Exactly one of these is ever non-null, so each createUrlIcon() call site
+    // below carries its whole condition in the value it reads.
+    const inHeaderUrlValue = pinsUrlButtonToCard ? null : urlButtonValue;
+    const pinnedUrlValue = pinsUrlButtonToCard ? urlButtonValue : null;
+
     // Title, Subtitle, and URL button — always wrapped in card-header.
     // Header always placed in card-content — poster header scrolls with
     // content since card-content is the scroll container.
     const createHeader = (parent: HTMLElement): void => {
-      if (!(hasTitle || hasSubtitle || (card.hasValidUrl && card.urlValue)))
-        return;
+      if (!(hasTitle || hasSubtitle || inHeaderUrlValue)) return;
 
       const headerEl = parent.createDiv('card-header');
 
@@ -1843,13 +2048,21 @@ export class SharedCardRenderer {
         }
       }
 
-      if (card.hasValidUrl && card.urlValue) {
-        this.createUrlIcon(headerEl, card.urlValue, card.path, signal);
+      if (inHeaderUrlValue) {
+        this.createUrlIcon(headerEl, inHeaderUrlValue, card.path, signal);
       }
     };
 
     // Header in card-content (before body) — all formats
     createHeader(cardContent);
+
+    // Pinned button, parented to .card rather than to the header. Created outside
+    // createHeader() on purpose: a poster card with a URL but no title or subtitle
+    // has nothing to put in a header, and building an empty one just to hold the
+    // button would leave a flex gap and, with the divider on, a line under nothing.
+    if (pinnedUrlValue) {
+      this.createUrlIcon(cardEl, pinnedUrlValue, card.path, signal);
+    }
 
     // Make card draggable when open-on-title is off
     if (!effectiveOpenOnTitle) {
@@ -2039,9 +2252,7 @@ export class SharedCardRenderer {
       // Guard against race with cleanup or element removal
       if (signal.aborted || !cardEl.isConnected) return;
       // Skip content-hidden cards (dimension reads trigger Chromium warnings).
-      // Invalidate cache so wrapping is re-evaluated when the card becomes visible.
       if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) {
-        invalidateCompactStackedCache(cardEl);
         return;
       }
       for (const entry of entries) {
@@ -2053,15 +2264,9 @@ export class SharedCardRenderer {
         // Skip if card hasn't been sized yet (masonry sets width)
         if (cardWidth <= 0) continue;
 
-        // Compact mode + wrapping detection
+        // Compact mode
         if (breakpoint > 0) {
-          const isCompact = cardWidth < breakpoint;
-          cardEl.classList.toggle('compact-mode', isCompact);
-          if (isCompact) {
-            queueCompactStackedCheck(cardEl, cardWidth);
-          } else {
-            cancelCompactStackedCheck(cardEl);
-          }
+          cardEl.classList.toggle('compact-mode', cardWidth < breakpoint);
         }
 
         // Thumbnail stacking: class toggle + optional DOM move
@@ -2865,14 +3070,6 @@ export class SharedCardRenderer {
   }
 
   /**
-   * Build the URL button anchor inside a card header.
-   *
-   * Shared by the render path and updateUrlButton(). The caller owns the
-   * listener lifecycle and passes its own signal — the per-render controller at
-   * render time, the per-card urlButtonRerenderController on update — so the two
-   * lifecycles stay distinct without branching in here.
-   */
-  /**
    * Point an existing URL button at a URL: href, tooltip label, external-link
    * attributes, drag ghost text, and the dataset copy the drag and
    * context-menu handlers read so a surgical update needs no re-binding.
@@ -2888,7 +3085,10 @@ export class SharedCardRenderer {
   ): void {
     iconEl.href = urlValue;
     iconEl.setAttribute('aria-label', urlValue);
-    if (/^https?:\/\//i.test(urlValue)) {
+    // target/rel no longer decide whether the URL opens in a tab — the click
+    // handler already resolves the pane via resolveUrlPaneType.
+    // Kept for the middle-click and context-menu opens the handler never sees.
+    if (isWebUrl(urlValue)) {
       iconEl.target = '_blank';
       iconEl.rel = 'noopener noreferrer';
     } else if (clearNonWebAttrs) {
@@ -2900,6 +3100,32 @@ export class SharedCardRenderer {
     iconEl.dataset.dynamicViewsUrlValue = urlValue;
   }
 
+  /** Shared click behavior for the property-text external link and the card header URL button. */
+  private openWebUrlFromClick(
+    e: MouseEvent,
+    url: string,
+    anchorEl: HTMLElement
+  ): void {
+    // Custom schemes keep plain anchor navigation — the web viewer only
+    // handles http/https, and window.open is what native does for the rest.
+    if (!isWebUrl(url)) return;
+    e.preventDefault();
+    openUrlInPane(
+      this.app,
+      url,
+      resolveUrlPaneType(e, getOwningLeaf(this.app, anchorEl)),
+      getOwnerWindow(anchorEl)
+    );
+  }
+
+  /**
+   * Build the URL button anchor inside a card header.
+   *
+   * Shared by the render path and updateUrlButton(). The caller owns the
+   * listener lifecycle and passes its own signal — the per-render controller at
+   * render time, the per-card urlButtonRerenderController on update — so the two
+   * lifecycles stay distinct without branching in here.
+   */
   private createUrlIcon(
     headerEl: HTMLElement,
     urlValue: string,
@@ -2922,6 +3148,8 @@ export class SharedCardRenderer {
       (e) => {
         e.stopPropagation();
         iconEl.ownerDocument.body.querySelector('.tooltip')?.remove();
+        const url = iconEl.dataset.dynamicViewsUrlValue ?? urlValue;
+        this.openWebUrlFromClick(e, url, iconEl);
       },
       { signal }
     );
@@ -2936,6 +3164,45 @@ export class SharedCardRenderer {
           file,
           cardPath,
           iconEl.dataset.dynamicViewsUrlValue ?? urlValue
+        );
+      },
+      { signal }
+    );
+    // The card-level page preview passes the whole card as targetEl, so Obsidian's
+    // document-level cancel never fires for a descendant — a Mod-hover anywhere on
+    // this button would preview the note sitting behind it, which is not what the
+    // button opens. Cancel from outside the card, the same synthetic-mouseover
+    // trick the title link uses, then re-arm on the way back so the rest of the
+    // card keeps its preview.
+    iconEl.addEventListener(
+      'mouseenter',
+      () => {
+        const cardEl = iconEl.closest<HTMLElement>('.card');
+        cardEl?.parentElement?.dispatchEvent(
+          new (getOwnerWindow(iconEl).MouseEvent)('mouseover', {
+            bubbles: true,
+          })
+        );
+      },
+      { signal }
+    );
+    iconEl.addEventListener(
+      'mouseleave',
+      (e) => {
+        const cardEl = iconEl.closest<HTMLElement>('.card');
+        const to = e.relatedTarget;
+        if (!cardEl || !(to instanceof Node) || !cardEl.contains(to)) return;
+        // A live popover means Obsidian would create a second one over the first
+        // mid-load, which reads as a blank flash — and there is nothing to re-arm,
+        // since the preview the re-arm exists to restore is already on screen.
+        if (this.hoverParent.hoverPopover) return;
+        // Replay the card's own enter rather than re-triggering hover-link here —
+        // whichever hover regime is active owns that decision, and open-on-title
+        // cards have no card-level listener to replay onto.
+        cardEl.dispatchEvent(
+          new (getOwnerWindow(iconEl).MouseEvent)('mouseenter', {
+            bubbles: false,
+          })
         );
       },
       { signal }
@@ -2960,10 +3227,25 @@ export class SharedCardRenderer {
       if (existingIcon) {
         SharedCardRenderer.applyUrlToButton(existingIcon, card.urlValue, true);
       } else {
+        // Mirrors the render path's `format === 'poster' && hasImage`, read off
+        // the DOM because this function receives neither the settings nor the
+        // image list. The .card-poster element rather than `has-poster`:
+        // handleAllImagesFailed() drops both together, and the element is what the
+        // render path actually branches on. Either way a card whose images all
+        // failed is imageless, and its button belongs back in the header.
+        // Fade only — overlay's header sits at the card's top edge already, so
+        // the button stays in it. The mode lives on the container, not the card.
+        const pinsUrlButtonToCard =
+          cardEl.classList.contains('image-format-poster') &&
+          !!cardEl.querySelector('.card-poster') &&
+          !!cardEl.closest('.dynamic-views.poster-mode-fade');
         // A card with no header is the displayFirstAsTitle-OFF case: nothing was
         // renderable at render time, so the header has to be created now or the
-        // URL button never appears until a full re-render.
-        const targetEl = headerEl ?? prependHeader(cardEl);
+        // URL button never appears until a full re-render. A pinned button needs
+        // no header at all — it is parented to the card.
+        const targetEl = pinsUrlButtonToCard
+          ? cardEl
+          : (headerEl ?? prependHeader(cardEl));
         if (targetEl) {
           this.urlButtonRerenderController.get(cardEl)?.abort();
           const urlButtonAbort = new AbortController();

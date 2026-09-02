@@ -96,420 +96,42 @@ settings:
         description: Make cards slightly bigger on hover. Does not apply in embedded views.
         type: class-toggle
     -
-        id: dynamic-views-card-hover-disable-lift
-        title: Disable lift
-        description: Do not elevate cards on hover.
+        id: dynamic-views-card-hover-lift
+        title: Lift
+        description: Raise cards slightly on hover.
         type: class-toggle
+        default: false
+    -
+        id: dynamic-views-card-hover-flat-background
+        title: Disable background shift
+        description: Do not deepen the card background on hover. Applies when “Press title to open” is off.
+        type: class-toggle
+        default: false
     -
         id: dynamic-views-hide-scroll-gradients
         title: Hide scroll gradients
         description: Do not show gradient fade on scrollable card text elements.
         type: class-toggle
     -
-        id: card-background-heading
-        title: Card background
-        type: heading
-        level: 3
-        collapsed: false
-    -
-        id: dynamic-views-card-background
-        title: Color
-        description: Color of the card background.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-background-subtle
-        options:
-            -
-                label: Flat
-                value: dynamic-views-card-background-flat
-            -
-                label: Subtle
-                value: dynamic-views-card-background-subtle
-            -
-                label: Strong
-                value: dynamic-views-card-background-strong
-            -
-                label: Accent
-                value: dynamic-views-card-background-accent
-            -
-                label: Red
-                value: dynamic-views-card-background-red
-            -
-                label: Orange
-                value: dynamic-views-card-background-orange
-            -
-                label: Yellow
-                value: dynamic-views-card-background-yellow
-            -
-                label: Green
-                value: dynamic-views-card-background-green
-            -
-                label: Cyan
-                value: dynamic-views-card-background-cyan
-            -
-                label: Blue
-                value: dynamic-views-card-background-blue
-            -
-                label: Purple
-                value: dynamic-views-card-background-purple
-            -
-                label: Pink
-                value: dynamic-views-card-background-pink
-            -
-                label: Custom
-                value: dynamic-views-card-background-custom
-    -
-        id: dynamic-views-card-background-color-custom
-        title: Custom color
-        description: Custom color for the card background.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-card-background-hover
-        title: Color (hover)
-        description: Color of the card background on hover.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-background-hover-weaken
-        options:
-            -
-                label: No change
-                value: dynamic-views-card-background-hover-none
-            -
-                label: Strengthen
-                value: dynamic-views-card-background-hover-strengthen
-            -
-                label: Weaken
-                value: dynamic-views-card-background-hover-weaken
-            -
-                label: Flat
-                value: dynamic-views-card-background-hover-flat
-            -
-                label: Subtle
-                value: dynamic-views-card-background-hover-subtle
-            -
-                label: Strong
-                value: dynamic-views-card-background-hover-strong
-            -
-                label: Accent
-                value: dynamic-views-card-background-hover-accent
-            -
-                label: Red
-                value: dynamic-views-card-background-hover-red
-            -
-                label: Orange
-                value: dynamic-views-card-background-hover-orange
-            -
-                label: Yellow
-                value: dynamic-views-card-background-hover-yellow
-            -
-                label: Green
-                value: dynamic-views-card-background-hover-green
-            -
-                label: Cyan
-                value: dynamic-views-card-background-hover-cyan
-            -
-                label: Blue
-                value: dynamic-views-card-background-hover-blue
-            -
-                label: Purple
-                value: dynamic-views-card-background-hover-purple
-            -
-                label: Pink
-                value: dynamic-views-card-background-hover-pink
-            -
-                label: Custom
-                value: dynamic-views-card-background-hover-custom
-    -
-        id: dynamic-views-card-background-color-hover-custom
-        title: Custom color (hover)
-        description: Custom color for the card background on hover.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: card-border-heading
-        title: Card border
-        type: heading
-        level: 3
-        collapsed: false
-    -
         id: dynamic-views-card-border-thickness
-        title: Thickness
+        title: Border thickness
         description: Thickness of the card border. Set to 0 to hide.
         type: variable-number-slider
         default: 1
         min: 0
-        max: 24
+        max: 16
         step: 1
         format: px
     -
         id: dynamic-views-card-border-thickness-hover
-        title: Thickness (hover)
+        title: Border thickness (hover)
         description: Thickness of the card border on hover. Set to 0 to hide.
         type: variable-number-slider
         default: 1
         min: 0
-        max: 24
+        max: 16
         step: 1
         format: px
-    -
-        id: dynamic-views-card-border-color
-        title: Color
-        description: Theme color preset for the card border.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-border-color-faint
-        options:
-            -
-                label: Faint
-                value: dynamic-views-card-border-color-faint
-            -
-                label: Muted
-                value: dynamic-views-card-border-color-muted
-            -
-                label: Normal
-                value: dynamic-views-card-border-color-normal
-            -
-                label: Accent
-                value: dynamic-views-card-border-color-accent
-            -
-                label: Red
-                value: dynamic-views-card-border-color-red
-            -
-                label: Orange
-                value: dynamic-views-card-border-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-card-border-color-yellow
-            -
-                label: Green
-                value: dynamic-views-card-border-color-green
-            -
-                label: Cyan
-                value: dynamic-views-card-border-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-card-border-color-blue
-            -
-                label: Purple
-                value: dynamic-views-card-border-color-purple
-            -
-                label: Pink
-                value: dynamic-views-card-border-color-pink
-            -
-                label: Custom
-                value: dynamic-views-card-border-color-custom
-    -
-        id: dynamic-views-card-border-color-custom
-        title: Custom color
-        description: Custom color for the card border.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-card-border-color-hover
-        title: Color (hover)
-        description: Theme color preset for the card border on hover.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-border-color-hover-muted
-        options:
-            -
-                label: Faint
-                value: dynamic-views-card-border-color-hover-faint
-            -
-                label: Muted
-                value: dynamic-views-card-border-color-hover-muted
-            -
-                label: Normal
-                value: dynamic-views-card-border-color-hover-normal
-            -
-                label: Accent
-                value: dynamic-views-card-border-color-hover-accent
-            -
-                label: Red
-                value: dynamic-views-card-border-color-hover-red
-            -
-                label: Orange
-                value: dynamic-views-card-border-color-hover-orange
-            -
-                label: Yellow
-                value: dynamic-views-card-border-color-hover-yellow
-            -
-                label: Green
-                value: dynamic-views-card-border-color-hover-green
-            -
-                label: Cyan
-                value: dynamic-views-card-border-color-hover-cyan
-            -
-                label: Blue
-                value: dynamic-views-card-border-color-hover-blue
-            -
-                label: Purple
-                value: dynamic-views-card-border-color-hover-purple
-            -
-                label: Pink
-                value: dynamic-views-card-border-color-hover-pink
-            -
-                label: Custom
-                value: dynamic-views-card-border-color-hover-custom
-    -
-        id: dynamic-views-card-border-color-hover-custom
-        title: Custom color (hover)
-        description: Custom color for the card border on hover.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: card-shadow-heading
-        title: Card shadow
-        type: heading
-        level: 3
-        collapsed: false
-    -
-        id: dynamic-views-card-shadow
-        title: Depth
-        description: Strength of the drop shadow behind cards. Does not apply in embedded views.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-shadow-none
-        options:
-            -
-                label: Disable
-                value: dynamic-views-card-shadow-none
-            -
-                label: Subtle
-                value: dynamic-views-card-shadow-subtle
-            -
-                label: Soft
-                value: dynamic-views-card-shadow-soft
-            -
-                label: Dramatic
-                value: dynamic-views-card-shadow-dramatic
-    -
-        id: dynamic-views-card-shadow-hover
-        title: Depth (hover)
-        description: Strength of the drop shadow behind cards on hover. Does not apply in embedded views.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-shadow-hover-subtle
-        options:
-            -
-                label: Disable
-                value: dynamic-views-card-shadow-hover-none
-            -
-                label: Subtle
-                value: dynamic-views-card-shadow-hover-subtle
-            -
-                label: Soft
-                value: dynamic-views-card-shadow-hover-soft
-            -
-                label: Dramatic
-                value: dynamic-views-card-shadow-hover-dramatic
-    -
-        id: dynamic-views-card-shadow-color
-        title: Color
-        description: Theme color preset for the card shadow. Does not apply in embedded views.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-shadow-color-default
-        options:
-            -
-                label: Default
-                value: dynamic-views-card-shadow-color-default
-            -
-                label: Accent
-                value: dynamic-views-card-shadow-color-accent
-            -
-                label: Red
-                value: dynamic-views-card-shadow-color-red
-            -
-                label: Orange
-                value: dynamic-views-card-shadow-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-card-shadow-color-yellow
-            -
-                label: Green
-                value: dynamic-views-card-shadow-color-green
-            -
-                label: Cyan
-                value: dynamic-views-card-shadow-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-card-shadow-color-blue
-            -
-                label: Purple
-                value: dynamic-views-card-shadow-color-purple
-            -
-                label: Pink
-                value: dynamic-views-card-shadow-color-pink
-            -
-                label: Custom
-                value: dynamic-views-card-shadow-color-custom
-    -
-        id: dynamic-views-card-shadow-color-custom
-        title: Custom color
-        description: Custom color for the card shadow.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-card-shadow-color-hover
-        title: Color (hover)
-        description: Theme color preset for the card shadow on hover. Does not apply in embedded views.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-card-shadow-color-hover-default
-        options:
-            -
-                label: Default
-                value: dynamic-views-card-shadow-color-hover-default
-            -
-                label: Accent
-                value: dynamic-views-card-shadow-color-hover-accent
-            -
-                label: Red
-                value: dynamic-views-card-shadow-color-hover-red
-            -
-                label: Orange
-                value: dynamic-views-card-shadow-color-hover-orange
-            -
-                label: Yellow
-                value: dynamic-views-card-shadow-color-hover-yellow
-            -
-                label: Green
-                value: dynamic-views-card-shadow-color-hover-green
-            -
-                label: Cyan
-                value: dynamic-views-card-shadow-color-hover-cyan
-            -
-                label: Blue
-                value: dynamic-views-card-shadow-color-hover-blue
-            -
-                label: Purple
-                value: dynamic-views-card-shadow-color-hover-purple
-            -
-                label: Pink
-                value: dynamic-views-card-shadow-color-hover-pink
-            -
-                label: Custom
-                value: dynamic-views-card-shadow-color-hover-custom
-    -
-        id: dynamic-views-card-shadow-color-hover-custom
-        title: Custom color (hover)
-        description: Custom color for the card shadow on hover.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
     -
         id: cover-heading
         title: Cover
@@ -560,25 +182,25 @@ settings:
         default-light: '#'
         default-dark: '#'
     -
-        id: dynamic-views-fixed-cover-height
-        title: Fixed height
-        description: Show background bars above and below contained cover images that do not fit.
+        id: dynamic-views-trim-cover-bars
+        title: Trim letterbox bars
+        description: Shrink empty space above and below contained cover images.
         type: class-select
         allowEmpty: false
-        default: dynamic-views-fixed-cover-height-grid
+        default: dynamic-views-trim-cover-bars-both
         options:
             -
                 label: In Grid
-                value: dynamic-views-fixed-cover-height-grid
+                value: dynamic-views-trim-cover-bars-grid
             -
                 label: In Masonry
-                value: dynamic-views-fixed-cover-height-masonry
+                value: dynamic-views-trim-cover-bars-masonry
             -
                 label: In Grid & Masonry
-                value: dynamic-views-fixed-cover-height-both
+                value: dynamic-views-trim-cover-bars-both
             -
                 label: Disable
-                value: dynamic-views-fixed-cover-height-none
+                value: dynamic-views-trim-cover-bars-none
     -
         id: dynamic-views-show-cover-placeholder
         title: Show placeholders
@@ -1250,25 +872,25 @@ settings:
         step: 1
         format: px
     -
-        id: dynamic-views-fixed-poster-height
-        title: Fixed height
-        description: Show background bars above and below contained images in poster cards.
+        id: dynamic-views-trim-poster-bars
+        title: Trim letterbox bars
+        description: Shrink empty space above and below contained poster images.
         type: class-select
         allowEmpty: false
-        default: dynamic-views-fixed-poster-height-grid
+        default: dynamic-views-trim-poster-bars-both
         options:
             -
                 label: In Grid
-                value: dynamic-views-fixed-poster-height-grid
+                value: dynamic-views-trim-poster-bars-grid
             -
                 label: In Masonry
-                value: dynamic-views-fixed-poster-height-masonry
+                value: dynamic-views-trim-poster-bars-masonry
             -
                 label: In Grid & Masonry
-                value: dynamic-views-fixed-poster-height-both
+                value: dynamic-views-trim-poster-bars-both
             -
                 label: Disable
-                value: dynamic-views-fixed-poster-height-none
+                value: dynamic-views-trim-poster-bars-none
     -
         id: properties-heading
         title: Properties
@@ -1371,116 +993,6 @@ settings:
         type: variable-text
         default: ''
     -
-        id: dynamic-views-property-color-with-names
-        title: Color (names shown)
-        description: Theme color preset for property text when property names shown.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-property-color-with-names-muted
-        options:
-            -
-                label: Faint
-                value: dynamic-views-property-color-with-names-faint
-            -
-                label: Muted
-                value: dynamic-views-property-color-with-names-muted
-            -
-                label: Normal
-                value: dynamic-views-property-color-with-names-normal
-            -
-                label: Accent
-                value: dynamic-views-property-color-with-names-accent
-            -
-                label: Red
-                value: dynamic-views-property-color-with-names-red
-            -
-                label: Orange
-                value: dynamic-views-property-color-with-names-orange
-            -
-                label: Yellow
-                value: dynamic-views-property-color-with-names-yellow
-            -
-                label: Green
-                value: dynamic-views-property-color-with-names-green
-            -
-                label: Cyan
-                value: dynamic-views-property-color-with-names-cyan
-            -
-                label: Blue
-                value: dynamic-views-property-color-with-names-blue
-            -
-                label: Purple
-                value: dynamic-views-property-color-with-names-purple
-            -
-                label: Pink
-                value: dynamic-views-property-color-with-names-pink
-            -
-                label: Custom
-                value: dynamic-views-property-color-with-names-custom
-    -
-        id: dynamic-views-property-color-with-names-custom
-        title: Custom color (names shown)
-        description: Custom color for properties with names.
-        type: variable-themed-color
-        format: hsl-split
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-property-color-without-names
-        title: Color (names hidden)
-        description: Theme color preset for property text when property names hidden.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-property-color-without-names-faint
-        options:
-            -
-                label: Faint
-                value: dynamic-views-property-color-without-names-faint
-            -
-                label: Muted
-                value: dynamic-views-property-color-without-names-muted
-            -
-                label: Normal
-                value: dynamic-views-property-color-without-names-normal
-            -
-                label: Accent
-                value: dynamic-views-property-color-without-names-accent
-            -
-                label: Red
-                value: dynamic-views-property-color-without-names-red
-            -
-                label: Orange
-                value: dynamic-views-property-color-without-names-orange
-            -
-                label: Yellow
-                value: dynamic-views-property-color-without-names-yellow
-            -
-                label: Green
-                value: dynamic-views-property-color-without-names-green
-            -
-                label: Cyan
-                value: dynamic-views-property-color-without-names-cyan
-            -
-                label: Blue
-                value: dynamic-views-property-color-without-names-blue
-            -
-                label: Purple
-                value: dynamic-views-property-color-without-names-purple
-            -
-                label: Pink
-                value: dynamic-views-property-color-without-names-pink
-            -
-                label: Custom
-                value: dynamic-views-property-color-without-names-custom
-    -
-        id: dynamic-views-property-color-without-names-custom
-        title: Custom color (names hidden)
-        description: Set custom color for property values when property names hidden.
-        type: variable-themed-color
-        format: hsl-split
-        default-light: '#'
-        default-dark: '#'
-    -
         id: dynamic-views-property-bold
         title: Bold
         description: Make property values bold.
@@ -1559,61 +1071,6 @@ settings:
         description: Custom font size for property names (e.g., 0.8em, 13px, 0.8125rem).
         type: variable-text
         default: ''
-    -
-        id: dynamic-views-property-name-color
-        title: Color
-        description: Theme color preset for property names.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-property-name-color-faint
-        options:
-            -
-                label: Faint
-                value: dynamic-views-property-name-color-faint
-            -
-                label: Muted
-                value: dynamic-views-property-name-color-muted
-            -
-                label: Normal
-                value: dynamic-views-property-name-color-normal
-            -
-                label: Accent
-                value: dynamic-views-property-name-color-accent
-            -
-                label: Red
-                value: dynamic-views-property-name-color-red
-            -
-                label: Orange
-                value: dynamic-views-property-name-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-property-name-color-yellow
-            -
-                label: Green
-                value: dynamic-views-property-name-color-green
-            -
-                label: Cyan
-                value: dynamic-views-property-name-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-property-name-color-blue
-            -
-                label: Purple
-                value: dynamic-views-property-name-color-purple
-            -
-                label: Pink
-                value: dynamic-views-property-name-color-pink
-            -
-                label: Custom
-                value: dynamic-views-property-name-color-custom
-    -
-        id: dynamic-views-property-name-color-custom
-        title: Custom color
-        description: Set custom color for property names.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
     -
         id: dynamic-views-property-name-bold
         title: Bold
@@ -1734,61 +1191,6 @@ settings:
         description: Custom subtitle font size (e.g., 0.9em, 14px).
         type: variable-text
         default: ''
-    -
-        id: dynamic-views-subtitle-color
-        title: Color
-        description: Theme color preset for subtitle.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-subtitle-color-faint
-        options:
-            -
-                label: Faint
-                value: dynamic-views-subtitle-color-faint
-            -
-                label: Muted
-                value: dynamic-views-subtitle-color-muted
-            -
-                label: Normal
-                value: dynamic-views-subtitle-color-normal
-            -
-                label: Accent
-                value: dynamic-views-subtitle-color-accent
-            -
-                label: Red
-                value: dynamic-views-subtitle-color-red
-            -
-                label: Orange
-                value: dynamic-views-subtitle-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-subtitle-color-yellow
-            -
-                label: Green
-                value: dynamic-views-subtitle-color-green
-            -
-                label: Cyan
-                value: dynamic-views-subtitle-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-subtitle-color-blue
-            -
-                label: Purple
-                value: dynamic-views-subtitle-color-purple
-            -
-                label: Pink
-                value: dynamic-views-subtitle-color-pink
-            -
-                label: Custom
-                value: dynamic-views-subtitle-color-custom
-    -
-        id: dynamic-views-subtitle-color-custom
-        title: Custom color
-        description: Set custom color for subtitle.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
     -
         id: dynamic-views-subtitle-bold
         title: Bold
@@ -2081,61 +1483,6 @@ settings:
         type: variable-text
         default: ''
     -
-        id: dynamic-views-text-preview-color
-        title: Color
-        description: Theme color preset for text preview.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-text-preview-color-muted
-        options:
-            -
-                label: Faint
-                value: dynamic-views-text-preview-color-faint
-            -
-                label: Muted
-                value: dynamic-views-text-preview-color-muted
-            -
-                label: Normal
-                value: dynamic-views-text-preview-color-normal
-            -
-                label: Accent
-                value: dynamic-views-text-preview-color-accent
-            -
-                label: Red
-                value: dynamic-views-text-preview-color-red
-            -
-                label: Orange
-                value: dynamic-views-text-preview-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-text-preview-color-yellow
-            -
-                label: Green
-                value: dynamic-views-text-preview-color-green
-            -
-                label: Cyan
-                value: dynamic-views-text-preview-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-text-preview-color-blue
-            -
-                label: Purple
-                value: dynamic-views-text-preview-color-purple
-            -
-                label: Pink
-                value: dynamic-views-text-preview-color-pink
-            -
-                label: Custom
-                value: dynamic-views-text-preview-color-custom
-    -
-        id: dynamic-views-text-preview-color-custom
-        title: Custom color
-        description: Set custom color for text preview.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
         id: dynamic-views-text-preview-bold
         title: Bold
         description: Make text preview bold.
@@ -2315,119 +1662,6 @@ settings:
         type: variable-text
         default: ''
     -
-        id: dynamic-views-title-color
-        title: Color
-        description: Theme color preset for title.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-title-color-normal
-        options:
-            -
-                label: Faint
-                value: dynamic-views-title-color-faint
-            -
-                label: Muted
-                value: dynamic-views-title-color-muted
-            -
-                label: Normal
-                value: dynamic-views-title-color-normal
-            -
-                label: Accent
-                value: dynamic-views-title-color-accent
-            -
-                label: Red
-                value: dynamic-views-title-color-red
-            -
-                label: Orange
-                value: dynamic-views-title-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-title-color-yellow
-            -
-                label: Green
-                value: dynamic-views-title-color-green
-            -
-                label: Cyan
-                value: dynamic-views-title-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-title-color-blue
-            -
-                label: Purple
-                value: dynamic-views-title-color-purple
-            -
-                label: Pink
-                value: dynamic-views-title-color-pink
-            -
-                label: Custom
-                value: dynamic-views-title-color-custom
-    -
-        id: dynamic-views-title-color-custom
-        title: Custom color
-        description: Set custom title color.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-title-hover-color
-        title: Color (hover)
-        description: Theme color preset for title on hover.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-title-hover-color-no-change
-        options:
-            -
-                label: No change
-                value: dynamic-views-title-hover-color-no-change
-            -
-                label: Faint
-                value: dynamic-views-title-hover-color-faint
-            -
-                label: Muted
-                value: dynamic-views-title-hover-color-muted
-            -
-                label: Normal
-                value: dynamic-views-title-hover-color-normal
-            -
-                label: Accent
-                value: dynamic-views-title-hover-color-accent
-            -
-                label: Red
-                value: dynamic-views-title-hover-color-red
-            -
-                label: Orange
-                value: dynamic-views-title-hover-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-title-hover-color-yellow
-            -
-                label: Green
-                value: dynamic-views-title-hover-color-green
-            -
-                label: Cyan
-                value: dynamic-views-title-hover-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-title-hover-color-blue
-            -
-                label: Purple
-                value: dynamic-views-title-hover-color-purple
-            -
-                label: Pink
-                value: dynamic-views-title-hover-color-pink
-            -
-                label: Custom
-                value: dynamic-views-title-hover-color-custom
-    -
-        id: dynamic-views-title-hover-color-custom
-        title: Custom color (hover)
-        description: Set custom title hover color.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
         id: dynamic-views-title-bold
         title: Bold
         description: Make title text bold.
@@ -2472,78 +1706,11 @@ settings:
         level: 2
         collapsed: true
     -
-        id: dynamic-views-view-background
-        title: Background
-        description: Background color for card views. Does not apply in embedded views.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-view-background-default
-        options:
-            -
-                label: Default
-                value: dynamic-views-view-background-default
-            -
-                label: Accent
-                value: dynamic-views-view-background-accent
-            -
-                label: Red
-                value: dynamic-views-view-background-red
-            -
-                label: Orange
-                value: dynamic-views-view-background-orange
-            -
-                label: Yellow
-                value: dynamic-views-view-background-yellow
-            -
-                label: Green
-                value: dynamic-views-view-background-green
-            -
-                label: Cyan
-                value: dynamic-views-view-background-cyan
-            -
-                label: Blue
-                value: dynamic-views-view-background-blue
-            -
-                label: Purple
-                value: dynamic-views-view-background-purple
-            -
-                label: Pink
-                value: dynamic-views-view-background-pink
-            -
-                label: Flexoki
-                value: dynamic-views-view-background-flexoki
-            -
-                label: Ayu
-                value: dynamic-views-view-background-ayu
-            -
-                label: Catppuccin
-                value: dynamic-views-view-background-catppuccin
-            -
-                label: Everforest
-                value: dynamic-views-view-background-everforest
-            -
-                label: Gruvbox
-                value: dynamic-views-view-background-gruvbox
-            -
-                label: Nord
-                value: dynamic-views-view-background-nord
-            -
-                label: "Rosé Pine"
-                value: dynamic-views-view-background-rose-pine
-            -
-                label: Solarized
-                value: dynamic-views-view-background-solarized
-            -
-                label: Custom
-                value: dynamic-views-view-background-custom
-    -
-        id: dynamic-views-view-background-custom
-        title: Custom background
-        description: Custom background color for card views.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
+        id: dynamic-views-hide-embed-scroll-fade
+        title: Hide embed scroll fade
+        description: Do not fade top and bottom edges of embedded views when there is more to scroll.
+        type: class-toggle
+        default: false
     -
         id: dynamic-views-hide-end-indicator
         title: Hide end of view line
@@ -2554,24 +1721,6 @@ settings:
 */
 
 /* Conditional Style Settings visibility */
-body:not(.dynamic-views-card-background-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-background-color-custom'],
-body:not(.dynamic-views-card-background-hover-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-background-color-hover-custom'],
-body:not(.dynamic-views-card-border-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-border-color-custom'],
-body:not(.dynamic-views-card-border-color-hover-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-border-color-hover-custom'],
-body:not(.dynamic-views-card-shadow-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-shadow-color-custom'],
-body:not(.dynamic-views-card-shadow-color-hover-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-shadow-color-hover-custom'],
 body:not(.dynamic-views-cover-bg-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-cover-background-color-custom'],
@@ -2631,15 +1780,6 @@ body.dynamic-views-hide-group-property-names
 body.dynamic-views-image-viewer-disabled
   .style-settings-container
   .setting-item[data-id='dynamic-views-image-viewer-constrain-to-pane'],
-body:not(.dynamic-views-property-color-with-names-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-property-color-with-names-custom'],
-body:not(.dynamic-views-property-color-without-names-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-property-color-without-names-custom'],
-body:not(.dynamic-views-property-name-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-property-name-color-custom'],
 body:not(.dynamic-views-property-size-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-property-size-custom'],
@@ -2652,9 +1792,6 @@ body.dynamic-views-cover-disable-navigation
     [data-id='dynamic-views-cover-navigation'],
     [data-id='dynamic-views-hide-cover-icon']
   ),
-body:not(.dynamic-views-subtitle-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-subtitle-color-custom'],
 body:not(.dynamic-views-subtitle-size-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-subtitle-size-custom'],
@@ -2667,9 +1804,6 @@ body.dynamic-views-tag-style-theme
 body:not(.dynamic-views-tag-color-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-tag-color-custom'],
-body:not(.dynamic-views-text-preview-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-text-preview-color-custom'],
 body:not(.dynamic-views-text-preview-size-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-text-preview-size-custom'],
@@ -2685,18 +1819,9 @@ body.is-phone
 body.dynamic-views-thumbnail-disable-navigation
   .style-settings-container
   .setting-item[data-id='dynamic-views-hide-thumbnail-icon'],
-body:not(.dynamic-views-title-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-title-color-custom'],
-body:not(.dynamic-views-title-hover-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-title-hover-color-custom'],
 body:not(.dynamic-views-title-size-custom)
   .style-settings-container
-  .setting-item[data-id='dynamic-views-title-size-custom'],
-body:not(.dynamic-views-view-background-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-view-background-custom'] {
+  .setting-item[data-id='dynamic-views-title-size-custom'] {
   display: none !important;
 }
 
@@ -2731,24 +1856,6 @@ body.dynamic-views-cover-disable-navigation
 body.dynamic-views-thumbnail-disable-navigation
   .style-settings-container
   .setting-item[data-id='dynamic-views-thumbnail-disable-navigation'] {
-  border-bottom-right-radius: var(--setting-items-radius);
-  border-bottom-left-radius: var(--setting-items-radius);
-}
-
-// Each Cards sub-heading (Card background / Card border / Card shadow) is its own
-// container, and all three END on a custom-colour row that is hidden unless that
-// colour is set to Custom — so by default the radius lands on a hidden row and the
-// sub-section renders square-bottomed. The hover colour row above it becomes
-// visually last in exactly that state, which is what these restore.
-body:not(.dynamic-views-card-background-hover-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-background-hover'],
-body:not(.dynamic-views-card-border-color-hover-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-border-color-hover'],
-body:not(.dynamic-views-card-shadow-color-hover-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-card-shadow-color-hover'] {
   border-bottom-right-radius: var(--setting-items-radius);
   border-bottom-left-radius: var(--setting-items-radius);
 }

@@ -92,7 +92,7 @@ describe('style-settings', () => {
     it('should return Obsidian spacing for embeds when the container has no gap', () => {
       const mockContainer = document.createElement('div');
       mockContainer.closest = vi.fn((selector: string) =>
-        selector === '.internal-embed' ? document.createElement('div') : null
+        selector === '.bases-embed' ? document.createElement('div') : null
       );
 
       mockGetComputedStyle.mockReturnValue({
@@ -107,7 +107,7 @@ describe('style-settings', () => {
     it('should prefer the container gap over Obsidian spacing inside an embed', () => {
       const mockContainer = document.createElement('div');
       mockContainer.closest = vi.fn((selector: string) =>
-        selector === '.internal-embed' ? document.createElement('div') : null
+        selector === '.bases-embed' ? document.createElement('div') : null
       );
 
       mockGetComputedStyle.mockImplementation(
@@ -540,10 +540,11 @@ describe('style-settings', () => {
       expect(getStyleSettingsLayoutHash()).toBe(cls);
     });
 
-    // Colour, style and alignment settings do not change text metrics
+    // Colour, style and alignment settings do not change text metrics.
+    // Text colour presets are per-view classes now, so only body-scoped ones qualify.
     it.each([
-      ['dynamic-views-title-color-red'],
-      ['dynamic-views-title-hover-color-accent'],
+      ['dynamic-views-group-value-color-red'],
+      ['dynamic-views-group-property-color-accent'],
       ['dynamic-views-tag-style-outline'],
       ['dynamic-views-tag-color-faint'],
       ['dynamic-views-subtitle-align-left'],

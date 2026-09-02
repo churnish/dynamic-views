@@ -2,7 +2,7 @@
 title: Settings resolution pipeline
 description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, and migration.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-10
+updated: 2026-09-02
 ---
 # Settings resolution pipeline
 
@@ -46,7 +46,7 @@ Plugin-level settings from the settings tab. Not per-view.
 
 ### ViewDefaults (`src/types.ts`)
 
-Per-view visual settings. 29 fields covering card size, title, text preview, image, properties, and layout.
+Per-view visual settings. 50 fields covering card size, title, text preview, image, properties, card appearance, and layout.
 
 | Field                     | Type                            | Default         | Notes                                                                               |
 | ------------------------- | ------------------------------- | --------------- | ----------------------------------------------------------------------------------- |
@@ -58,6 +58,19 @@ Per-view visual settings. 29 fields covering card size, title, text preview, ima
 | `propertyNames`           | `'hide' \| 'inline' \| 'above'` | `'hide'`        | Overridden by `BASES_DEFAULTS` (`'inline'`). Has stale config guard                 |
 | `minimumColumns`          | `1 \| 2`                        | `1`             | Masonry default is `2` (view-type-specific, not in `BASES_DEFAULTS`)                |
 | `imageFormat`             | enum                            | `'thumbnail'`   | Has stale config guard                                                              |
+| `titleColor`              | enum                            | `'normal'`      | Preset class on `.dynamic-views`; CSS-only                                          |
+| `subtitleColor`           | enum                            | `'faint'`       | CSS-only                                                                            |
+| `textPreviewColor`        | enum                            | `'muted'`       | CSS-only                                                                            |
+| `propertyNameColor`       | enum                            | `'faint'`       | CSS-only                                                                            |
+| `propertyValueColor`      | enum                            | `'muted'`       | CSS-only. Replaced the with-names/without-names split                               |
+| `cardColor`               | enum                            | `'subtle'`      | CSS-only                                                                            |
+| `cardBorderColor`         | enum                            | `'faint'`       | CSS-only                                                                            |
+| `cardShadowDepth`         | enum                            | `'none'`        | CSS-only                                                                            |
+| `cardShadowDepthHover`    | enum                            | `'none'`        | CSS-only                                                                            |
+| `cardShadowColor`         | enum                            | `'default'`     | CSS-only                                                                            |
+| `viewBackground`          | enum                            | `'default'`     | Preset class on `.bases-view`, not the container; CSS-only                          |
+| `*Custom` (×9)            | `string`                        | `''`            | Free-form CSS colour, written inline as `--dynamic-views-{stem}-custom`; CSS-only   |
+| `embeddedHeight`          | `number`                        | `400`           | 200–800. NOT CSS-only — resizes the pane, so it takes the render path               |
 
 ### BasesDefaults (`src/types.ts`)
 
@@ -221,6 +234,10 @@ Returns `Promise<Map<string, { id: string; isNew: boolean }> | null>`. Returns `
 | `VIEW_DEFAULTS_TYPES` | `Record<string, string>` | Expected `typeof` for each `VIEW_DEFAULTS` key (computed at module load from `VIEW_DEFAULTS`). Used by `cleanUpBaseFile()` and `cleanupTemplateSettings()` to delete wrong-typed values. |
 
 These constants are extracted into a shared module to ensure that YAML cleanup, template cleanup, and runtime config reading all validate against the same set of valid values and types. Without this, adding a new enum option would require updating multiple files.
+
+`VIEW_DEFAULTS_RANGES` sits alongside them and must agree with the schema's slider bounds — a hand-edited `.base` file can carry any number. `embeddedHeight` is clamped to `[200, 800]` there, matching its slider.
+
+The colour entries lead with their own default because `cleanUpBaseFile()` resets an invalid enum to `validValues[0]`. Since that value IS the default, the sparse pass immediately drops the key — so an invalid colour is observed as an absent key, not as a rewritten one.
 
 ## Sparse storage pattern
 

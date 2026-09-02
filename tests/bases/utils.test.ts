@@ -686,6 +686,56 @@ describe('cleanUpBaseFile — card gap keys', () => {
     expect('cardGapDesktop' in view).toBe(false);
     expect('cardGapPhone' in view).toBe(false);
   });
+
+  // Colour enums live here rather than in cleanup.test.ts, which mocks
+  // VIEW_DEFAULTS — ALLOWED_VIEW_KEYS there would strip a colour key as unknown
+  // before the enum check ever ran.
+  // An invalid enum is reset to validValues[0], which IS the default, so the
+  // sparse pass then drops the key entirely — its absence is the reset.
+  it('resets an invalid colour enum to the default and drops it as sparse', async () => {
+    const view = await cleanView({
+      ...baseView,
+      titleColor: 'chartreuse',
+      subtitleColor: 'bogus',
+      viewBackground: 'nonsense',
+    });
+
+    expect('titleColor' in view).toBe(false);
+    expect('subtitleColor' in view).toBe(false);
+    expect('viewBackground' in view).toBe(false);
+  });
+
+  it('preserves a valid non-default colour enum', async () => {
+    const view = await cleanView({
+      ...baseView,
+      titleColor: 'purple',
+      cardShadowDepthHover: 'soft',
+    });
+
+    expect(view.titleColor).toBe('purple');
+    expect(view.cardShadowDepthHover).toBe('soft');
+  });
+
+  it('strips a colour equal to its default', async () => {
+    const view = await cleanView({
+      ...baseView,
+      titleColor: 'normal',
+      cardShadowDepth: 'none',
+    });
+
+    expect('titleColor' in view).toBe(false);
+    expect('cardShadowDepth' in view).toBe(false);
+  });
+
+  it('deletes a non-string colour value via the type check', async () => {
+    const view = await cleanView({ ...baseView, titleColor: 7 });
+    expect('titleColor' in view).toBe(false);
+  });
+
+  it('preserves a non-default embedded height', async () => {
+    const view = await cleanView({ ...baseView, embeddedHeight: 600 });
+    expect(view.embeddedHeight).toBe(600);
+  });
 });
 
 /** jsdom does no layout, so every rect is zeros unless stubbed. */

@@ -44,8 +44,13 @@
      the border box overhanging the flow, which the scroll container counts as
      scrollable overflow and poster's JS clipping then acts on. On a title-only
      card the rule below hands the 4px straight back, so the card is no taller
-     than one without an icon. */
-  .card.image-format-poster.has-url-icon .card-header {
+     than one without an icon.
+     :not(.has-pinned-url-button) because a poster card that pins the button to the
+     card instead, where it is out of flow and bleeds into nothing — there is no
+     overhang left in the header to contain. The same gate is on the title-only
+     give-back below, so the pair stays balanced. */
+  .card.image-format-poster.has-url-icon:not(.has-pinned-url-button)
+    .card-header {
     --dynamic-views-header-icon-strip: var(--size-2-2);
   }
 
@@ -53,7 +58,10 @@
      Subtracted rather than replaced — the padding is a Style Settings slider
      (0–24px), so a literal would override the user's value. Below 4px there is
      nothing left to give back and the card grows by the shortfall. */
-  .card.image-format-poster.has-url-icon:not(.has-card-content) {
+  .card.image-format-poster.has-url-icon:not(
+      .has-pinned-url-button,
+      .has-card-content
+    ) {
     padding-block-end: max(
       0px,
       calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2))
@@ -74,6 +82,17 @@
      pushing down. */
   .card.image-format-poster.has-url-icon.has-card-content .card-body {
     margin-block-start: calc(var(--size-2-2) - var(--size-2-3));
+  }
+
+  /* Out of flow the hover background bleeds into nothing, so both give-backs above
+     are unearned on a pinned card — same reasoning as the cover rule further down.
+     Zeroed additively rather than by re-scoping those arms with :not(.has-pinned-url-button):
+     at (0,7,0) the re-scoped body arm would outrank the divider's own zero rule at
+     (0,6,1) and shift divider-on imageless and failed poster cards by 2px. This
+     rule is also (0,7,0), but it agrees with the divider rule on the value. */
+  .card.image-format-poster.has-pinned-url-button.has-url-icon.has-card-content
+    .card-body {
+    margin-block-start: 0;
   }
 
   .card-title-block {
@@ -245,15 +264,16 @@ body.dynamic-views-file-type-flair .dynamic-views .card-title-ext::before {
 }
 
 /* Flair: normal title — subtler tint */
-body.dynamic-views-file-type-flair:not([class*='dynamic-views-title-color-']),
-body.dynamic-views-file-type-flair.dynamic-views-title-color-normal {
-  .dynamic-views .card-title-ext::before {
-    background-color: color-mix(
-      in srgb,
-      currentColor 17%,
-      var(--dynamic-views-background-primary)
-    );
-  }
+/* The container always carries a title-colour class, so `normal` alone covers the
+   untinted case and no :not([class*=...]) arm is needed. */
+body.dynamic-views-file-type-flair
+  .dynamic-views.dynamic-views-title-color-normal
+  .card-title-ext::before {
+  background-color: color-mix(
+    in srgb,
+    currentColor 17%,
+    var(--dynamic-views-background-primary)
+  );
 }
 
 /* Poster: transparent flair with border, color matches title */
@@ -267,11 +287,11 @@ body.dynamic-views-file-type-flair
 }
 
 /* Poster flair: stronger border for colored title */
-body.dynamic-views-file-type-flair:not(
+body.dynamic-views-file-type-flair
+  .dynamic-views:not(
     .dynamic-views-title-color-muted,
     .dynamic-views-title-color-normal
-  )[class*='dynamic-views-title-color-']
-  .dynamic-views
+  )
   .card.image-format-poster.has-poster
   .card-title-ext::before {
   border-color: currentColor;
@@ -300,6 +320,15 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
   display: none;
 }
 
+/* app.css underlines and re-tints `.markdown-rendered .internal-link:hover` at
+   (0,3,0), and `.markdown-rendered` exists only inside embeds — so without this
+   an embedded card title gains an underline and the link colour on hover that
+   the same view never shows in a full tab. (0,3,1) takes it back. */
+.dynamic-views .card-title a.internal-link:hover {
+  text-decoration-line: none;
+  color: inherit;
+}
+
 /* Dim on touch/press for visual feedback (matches Bases <a> tag behavior) */
 .dynamic-views {
   .card-title a {
@@ -322,24 +351,6 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
     opacity: 1;
   }
 }
-
-/* Underline title on hover when open action is "Press on title".
-   Desktop-only: .is-title-hover-hit is set by JS on !app.isMobile.
-   Touch gets opacity feedback (`:active` rule above), not underline. */
-@media (any-hover: hover) {
-  body.dynamic-views-open-on-title
-    .dynamic-views
-    .card.interact
-    .card-title
-    a.is-title-hover-hit {
-    text-decoration: underline;
-    color: var(--dynamic-views-title-color, var(--dynamic-views-text-normal));
-  }
-}
-
-/* Suffix underline: no explicit rule needed — the parent link's
-   text-decoration: underline propagates through inline descendants
-   using the link's currentColor, which tracks the hover title color. */
 
 .dynamic-views {
   .card-subtitle {
@@ -515,12 +526,23 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
 }
 
 /* Title divider line — only when card has content below title (excludes cover-bottom-only cards) */
+/* Thickness follows the card border so frame and divider read as one weight.
+   The FIXED value, not the rendered one: this is a real border in flow, so
+   tracking the hover thickness would reflow the header on every hover — the
+   reason the card keeps the two apart in the first place.
+   Floored at 1px because the divider owns its own toggle: a card border set to
+   0 must not silently delete a line the user switched on separately. */
 body.dynamic-views-title-divider
   .dynamic-views
   .card.has-card-content
   .card-header {
+  --dynamic-views-divider-thickness: max(
+    1px,
+    var(--card-border-thickness-fixed, 1px)
+  );
   --dynamic-views-header-divider-gap: var(--size-4-2);
-  border-bottom: 1px solid var(--dynamic-views-background-modifier-border);
+  border-bottom: var(--dynamic-views-divider-thickness) solid
+    var(--dynamic-views-background-modifier-border);
 }
 
 /* WHAT DECIDES THE DIVIDER COLOUR, and WHAT PAINTS IT, are separate concerns here. Every card publishes `--dynamic-views-divider-color`; two consumer rules below turn it into pixels, and which consumer a card gets depends only on whether its header carries the inline-end strip. Keeping the two apart is what lets an imageless poster take a border-derived colour through the background painter, which is a combination neither concern can express alone. */
@@ -590,7 +612,7 @@ body.theme-light.dynamic-views-title-divider
     .card-header {
     --dynamic-views-divider-color: color-mix(
       in srgb,
-      var(--card-border-color)
+      var(--card-border-color-rendered)
         calc(
           min(1, var(--dynamic-views-card-border-thickness, 1px) / 1px) * 100%
         ),
@@ -600,7 +622,7 @@ body.theme-light.dynamic-views-title-divider
 }
 
 /* Painter 1 — EVERY poster card, with an image or without. Poster's header carries a 4px inline-end strip so the URL button's hover background has room inside `overflow: clip`; that strip is on `.image-format-poster`, NOT on `.has-poster`, so it widens the box a border paints across on every poster card alike and the line reaches 4px further right than left. A background can be sized to stop short of the strip; a border cannot be inset. Gating this on `.has-poster` left imageless poster cards painting a real border across the widened box — visibly longer on the right, and the reason this rule is scoped to the format rather than to the image. */
-/* The border stays in the box at `transparent` so it keeps contributing its 1px, leaving the header's height and the divider gap exactly as they were. `background-origin: border-box` puts the line on that same 1px row rather than one pixel above it. */
+/* The border stays in the box at `transparent` so it keeps contributing its width, leaving the header's height and the divider gap exactly as they were. `background-origin: border-box` puts the line on that same row rather than one pixel above it, which is why the background height must track the border width. */
 body.dynamic-views-title-divider
   .dynamic-views
   .card.image-format-poster.has-card-content
@@ -616,7 +638,8 @@ body.dynamic-views-title-divider
       var(--dynamic-views-background-modifier-border)
     )
   );
-  background-size: calc(100% - var(--size-2-2)) 1px;
+  background-size: calc(100% - var(--size-2-2))
+    var(--dynamic-views-divider-thickness, 1px);
   background-position: left bottom;
   background-origin: border-box;
   background-repeat: no-repeat;

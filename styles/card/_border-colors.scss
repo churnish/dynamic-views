@@ -1,46 +1,47 @@
 /* Card border color presets — set shared variable, consumed by ::after and cover-content divider */
+/* Gated on the view container, not body: the preset is a per-view setting written
+   by applyColorSetting(), so two views in one window can differ. */
 /* Faint (default) — no rule needed, default --card-border-color is --background-modifier-border */
-body.dynamic-views-card-border-color-muted .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-muted .card {
   --card-border-color: var(--dynamic-views-background-modifier-border-hover);
 }
-body.dynamic-views-card-border-color-normal .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-normal .card {
   --card-border-color: var(--dynamic-views-background-modifier-border-focus);
 }
-body.dynamic-views-card-border-color-accent .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-accent .card {
   --card-border-color: var(--dynamic-views-text-accent);
 }
-body.dynamic-views-card-border-color-red .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-red .card {
   --card-border-color: var(--dynamic-views-color-red);
 }
-body.dynamic-views-card-border-color-orange .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-orange .card {
   --card-border-color: var(--dynamic-views-color-orange);
 }
-body.dynamic-views-card-border-color-yellow .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-yellow .card {
   --card-border-color: var(--dynamic-views-color-yellow);
 }
-body.dynamic-views-card-border-color-green .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-green .card {
   --card-border-color: var(--dynamic-views-color-green);
 }
-body.dynamic-views-card-border-color-cyan .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-cyan .card {
   --card-border-color: var(--dynamic-views-color-cyan);
 }
-body.dynamic-views-card-border-color-blue .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-blue .card {
   --card-border-color: var(--dynamic-views-color-blue);
 }
-body.dynamic-views-card-border-color-purple .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-purple .card {
   --card-border-color: var(--dynamic-views-color-purple);
 }
-body.dynamic-views-card-border-color-pink .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-pink .card {
   --card-border-color: var(--dynamic-views-color-pink);
 }
-body.dynamic-views-card-border-color-custom .dynamic-views .card {
+.dynamic-views.dynamic-views-card-border-color-custom .card {
   --card-border-color: var(
     --dynamic-views-card-border-color-custom,
     var(--dynamic-views-background-modifier-border)
   );
 }
 
-/* Card border color on hover presets */
 .dynamic-views .card.interact {
   /* Visual-only: changes ::after box-shadow without reflowing cover/poster/backdrop insets */
   --card-border-thickness-rendered: var(
@@ -49,64 +50,26 @@ body.dynamic-views-card-border-color-custom .dynamic-views .card {
   );
 }
 
-/* Muted (default) */
-body:not([class*='dynamic-views-card-border-color-hover-'])
-  .dynamic-views
-  .card.interact {
-  --card-border-color: var(--dynamic-views-background-modifier-border-hover);
+/* Border hover — a fixed step on whatever colour is set, rather than a jump to a
+   named colour, so a red border hovers to a stronger red instead of to grey.
+   Written to --card-border-color-rendered rather than back into
+   --card-border-color: a custom property may not reference itself. Every
+   consumer reads the -rendered variable, mirroring the
+   --card-border-thickness-fixed / -rendered split above, which also keeps the
+   title divider following the hover.
+   The sign flips per theme exactly as the card background does: the anchor is
+   the lightest surface in light themes and the darkest in dark ones.
+   Magnitudes match Obsidian's own one-step border hover in the default theme —
+   --background-modifier-border #e4e4e4 → -hover #dadada is -10, and #333333 →
+   #3f3f3f is +12. Tuning values: raise them if the hover reads too faint at 1px. */
+.dynamic-views .card.interact {
+  --card-border-color-rendered: rgb(
+    from var(--card-border-color) calc(r - 10) calc(g - 10) calc(b - 10)
+  );
 }
 
-body.dynamic-views-card-border-color-hover-normal
-  .dynamic-views
-  .card.interact {
-  --card-border-color: var(--dynamic-views-background-modifier-border-focus);
-}
-body.dynamic-views-card-border-color-hover-faint .dynamic-views .card.interact {
-  --card-border-color: var(--dynamic-views-background-modifier-border);
-}
-body.dynamic-views-card-border-color-hover-muted .dynamic-views .card.interact {
-  --card-border-color: var(--dynamic-views-background-modifier-border-hover);
-}
-body.dynamic-views-card-border-color-hover-accent
-  .dynamic-views
-  .card.interact {
-  --card-border-color: var(--dynamic-views-text-accent);
-}
-body.dynamic-views-card-border-color-hover-red .dynamic-views .card.interact {
-  --card-border-color: var(--dynamic-views-color-red);
-}
-body.dynamic-views-card-border-color-hover-orange
-  .dynamic-views
-  .card.interact {
-  --card-border-color: var(--dynamic-views-color-orange);
-}
-body.dynamic-views-card-border-color-hover-yellow
-  .dynamic-views
-  .card.interact {
-  --card-border-color: var(--dynamic-views-color-yellow);
-}
-body.dynamic-views-card-border-color-hover-green .dynamic-views .card.interact {
-  --card-border-color: var(--dynamic-views-color-green);
-}
-body.dynamic-views-card-border-color-hover-cyan .dynamic-views .card.interact {
-  --card-border-color: var(--dynamic-views-color-cyan);
-}
-body.dynamic-views-card-border-color-hover-blue .dynamic-views .card.interact {
-  --card-border-color: var(--dynamic-views-color-blue);
-}
-body.dynamic-views-card-border-color-hover-purple
-  .dynamic-views
-  .card.interact {
-  --card-border-color: var(--dynamic-views-color-purple);
-}
-body.dynamic-views-card-border-color-hover-pink .dynamic-views .card.interact {
-  --card-border-color: var(--dynamic-views-color-pink);
-}
-body.dynamic-views-card-border-color-hover-custom
-  .dynamic-views
-  .card.interact {
-  --card-border-color: var(
-    --dynamic-views-card-border-color-hover-custom,
-    var(--dynamic-views-background-modifier-border-focus)
+body.theme-dark .dynamic-views .card.interact {
+  --card-border-color-rendered: rgb(
+    from var(--card-border-color) calc(r + 12) calc(g + 12) calc(b + 12)
   );
 }

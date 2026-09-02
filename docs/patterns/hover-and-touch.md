@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-08-28
+updated: 2026-09-02
 ---
 # Hover and touch interactions
 
@@ -148,11 +148,9 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | -------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------- | ------------------------------------- |
 | **Card hover/touch intent** -- `.interact` class, gates all card effects   | `setupHoverIntent` via `canHover`                 | `setupHoverIntent` via `canHover` + `isHoverPointer` | `setupTouchPress` via `isTouchPointer` |
 | **Card hover-input intent** -- `.interact-hover` class, gates image zoom    | `setupHoverIntent` via `canHover`                 | `setupHoverIntent` via `canHover` + `isHoverPointer` | -- (never set by touch)               |
-| **Title hover color** (open-on-title)                                      | CSS `.interact .card-title a:is(:hover, :active)` | Same (class set by pen hover)                        | `.interact` + `:active`              |
-| **Title hover color** (open-on-card)                                       | CSS `.interact .card-title`                        | Same                                                 | `.interact`                          |
+| **Title accent** (open-on-title)                                           | CSS `.interact-hover .card-title a.is-title-hover-hit` | Same (class set by pen hover)                    | -- (touch gets `:active` opacity)   |
 | **File path segment hover color** (subtitle + property values)             | CSS `.interact` scoped                            | Same                                                 | `.interact`                          |
-| **Poster title hover color**                                               | CSS `.has-poster:is(:hover, .interact) .card-title` | Same                                                | `.interact`                          |
-| **Card background hover** (flat/subtle/strong/strengthen/weaken/custom) | CSS `.interact`                                    | Same                                                 | `.interact`                          |
+| **Card background hover** (hardcoded strengthen)                           | CSS `.interact`                                    | Same                                                 | `.interact`                          |
 | **Card elevation + enlarge** (scale/translate)                             | CSS `.interact`                                    | Same                                                 | `.interact`                          |
 | **Card border/shadow hover**                                               | CSS `.interact` scoped                            | Same                                                 | `.interact`                          |
 | **Cover hover zoom**                                                       | CSS `.interact-hover` scoped                      | Same                                                 | --                                   |
@@ -162,7 +160,6 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Property link hover**                                                    | CSS `.interact .property a:is(:hover, :active)`   | Same                                                 | `.interact` + `:active`             |
 | **URL button hover bg** (in header, no image behind it)                     | CSS `.card.interact-hover .card-title-url-icon:is(:hover, :active)` | Same                                | -- (never set by touch)             |
 | **URL button hover bg** (over a cover, poster or backdrop)                  | CSS `.interact` scoped, one arm per image format  | Same                                                 | `.interact` + `:active`             |
-| **Title underline** (open-on-title)                                        | CSS `.interact .card-title a:is(:hover, :active)` in `@media (any-hover: hover)` | Same                                    | -- (touch gets `:active` opacity)   |
 | **Title link press opacity** (open-on-title)                               | CSS `.card-title a:active` (brief flash on click)  | Same                                                 | CSS `.card-title a:active` (sustained on press) |
 | **Pointer cursor gating**                                                  | CSS `.interact` scoped (hover-only)               | Same                                                 | --                                   |
 | **Poster content scroll** -- `overflow-y: auto` on hover                   | CSS `.poster-hover-active` via `canPrimaryHover`  | No (tap-to-reveal)                                   | --                                   |
@@ -208,7 +205,6 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | `_properties.scss`            | List/heading segment hover (card hover unwrapped)                |
 | `_utilities.scss`             | Embed block hover (suppresses box-shadow + edit button) |
 | `card/_core.scss`             | (Card border/shadow hover unwrapped)                             |
-| `card/_header.scss`           | Title underline (open-on-title)                                  |
 | `card/_url-button.scss`       | URL button pointer-events gating, drag suppression (the hover background is unwrapped, keyed on `.interact-hover`) |
 | `card/_cover-elements.scss`   | Cover hover zoom transition (trigger unwrapped)                  |
 | `card/_backdrop.scss`         | Backdrop hover zoom transition (trigger unwrapped)               |

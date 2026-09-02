@@ -33,8 +33,12 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   // Title
   titleProperty: 'file.name',
   titleLines: 2,
+  titleColor: 'normal',
+  titleColorCustom: '',
   subtitleProperty: 'file.folder',
   subtitleLines: 2,
+  subtitleColor: 'faint',
+  subtitleColorCustom: '',
   // Position-based title/subtitle
   displayFirstAsTitle: false,
   displaySecondAsSubtitle: false,
@@ -42,6 +46,8 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   textPreviewProperty: '',
   fallbackToContent: true,
   textPreviewLines: 5,
+  textPreviewColor: 'muted',
+  textPreviewColorCustom: '',
   // Image
   imageProperty: '',
   showFileImages: 'always',
@@ -55,15 +61,32 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   imageRatio: 1.0,
   // Properties
   propertyNames: 'hide',
+  propertyNameColor: 'faint',
+  propertyValueColor: 'muted',
+  propertyNameColorCustom: '',
+  propertyValueColorCustom: '',
   pairProperties: false,
   rightPropertyPosition: 'column',
   invertPropertyPairing: '',
   showPropertiesAbove: false,
   invertPropertyPosition: '',
   urlProperty: '',
+  // Card
+  cardColor: 'subtle',
+  cardColorCustom: '',
+  cardBorderColor: 'faint',
+  cardBorderColorCustom: '',
+  cardShadowDepth: 'none',
+  cardShadowDepthHover: 'none',
+  cardShadowColor: 'default',
+  cardShadowColorCustom: '',
   // Other
   minimumColumns: 1 as const,
   cardGapDesktop: 8,
+  // Matches obsidian-maps' DEFAULT_MAP_HEIGHT so both plugins cap embeds alike
+  embeddedHeight: 0,
+  viewBackground: 'default',
+  viewBackgroundCustom: '',
   cssclasses: '',
 };
 
@@ -79,6 +102,8 @@ export const DEFAULT_BASES_STATE = {
 };
 
 // posterInteractToReveal excluded — toggling requires re-render to wire hover intent + tap handlers
+// embeddedHeight excluded — it resizes the pane, which Masonry's virtual scroll and
+// Grid's content-visibility gating both read, so it needs the normal render path
 export const CSS_ONLY_SETTINGS_KEYS = new Set([
   'textPreviewLines',
   'imageRatio',
@@ -86,6 +111,27 @@ export const CSS_ONLY_SETTINGS_KEYS = new Set([
   'posterDisplayMode',
   'tint',
   'imageFit',
+  // Colour never alters card geometry or content, so it stays out of the render hash
+  'titleColor',
+  'titleColorCustom',
+  'subtitleColor',
+  'subtitleColorCustom',
+  'textPreviewColor',
+  'textPreviewColorCustom',
+  'propertyNameColor',
+  'propertyNameColorCustom',
+  'propertyValueColor',
+  'propertyValueColorCustom',
+  'cardColor',
+  'cardColorCustom',
+  'cardBorderColor',
+  'cardBorderColorCustom',
+  'cardShadowDepth',
+  'cardShadowDepthHover',
+  'cardShadowColor',
+  'cardShadowColorCustom',
+  'viewBackground',
+  'viewBackgroundCustom',
 ]);
 
 export const ORDER_DERIVED_SETTINGS_KEYS = new Set([

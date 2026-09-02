@@ -10,10 +10,7 @@ import {
   basesEntryToCardData,
   transformBasesEntries,
 } from '../core/data-transform';
-import {
-  readBasesSettings,
-  getMasonryViewOptions,
-} from '../core/settings-schema';
+import { getMasonryViewOptions } from '../core/settings-schema';
 import {
   getCardSpacing,
   getCompactBreakpoint,
@@ -43,6 +40,7 @@ import {
   computeGreedyColumnHeights,
   computeSyntheticGroupOffsets,
   mergeIncrementalResult,
+  shouldRebalance,
   type MasonryLayoutResult,
   type MasonryPosition,
 } from '../utils/masonry-layout';
@@ -66,8 +64,6 @@ import {
   SCROLL_CORRECTION_INTERVAL_MS,
   POST_RESIZE_IDLE_MS,
   POST_RESIZE_IDLE_REARM_MS,
-  IMBALANCE_RATIO,
-  IMBALANCE_MIN_GAPS,
   FALLBACK_PANE_HEIGHT,
   EPHEMERAL_OVERFETCH,
   INITIAL_REMEASURE_MS,
@@ -103,18 +99,8 @@ import {
 import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
 import { resetPersistentWidthCache } from '../core/property-measure';
-import {
-  preseedCompactStackedCache,
-  invalidateCompactStackedCache,
-} from '../core/property-helpers';
-import {
-  buildDisplayToSyntaxMap,
-  buildSyntaxToDisplayMap,
-} from '../core/property-mapping';
-import { normalizeSettingsPropertyNames } from '../core/property-display';
 import type {
   ResolvedSettings,
-  ViewDefaults,
   ContentCache,
   LayoutSource,
   LastGroupState,
@@ -179,8 +165,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     images: {},
     hasImageAvailable: {},
   };
-  // Track last rendered settings to detect stale config (see readBasesSettings)
-  private lastRenderedSettings: ResolvedSettings | null = null;
   private lastGroup: LastGroupState = { key: undefined, container: null };
   private scrollThrottle: ScrollThrottleState = {
     listener: null,
@@ -624,7 +608,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     // Store scroll parent reference
     this.scrollEl = scrollEl;
-    this.isEmbedded = !!scrollEl.closest('.internal-embed');
+    // .bases-embed, not .internal-embed: core sets it on both embed wrappers,
+    // where .internal-embed misses the ```base code-block form.
+    this.isEmbedded = !!scrollEl.closest('.bases-embed');
     // Find leaf by matching container (getLeaf() creates new leaf if pinned, activeLeaf is deprecated)
     this.leafId = '';
     this.app.workspace.iterateAllLeaves((leaf) => {
@@ -782,32 +768,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
   }
   // #endregion Lifecycle
   // #region Data processing
-  /** Read settings (with lastRenderedSettings as stale-config fallback) and
-   *  normalize property names in place — downstream code uses pre-normalized values. */
-  private readNormalizedSettings(
-    templateOverrides?: Partial<ViewDefaults>
-  ): ResolvedSettings {
-    const settings = readBasesSettings(
-      this.config,
-      this.plugin.persistenceManager.getPluginSettings(),
-      'masonry',
-      this.staleConfigFallback(this.lastRenderedSettings),
-      templateOverrides
-    );
-    const reverseMap = buildDisplayToSyntaxMap(this.config, this.allProperties);
-    const displayNameMap = buildSyntaxToDisplayMap(
-      this.config,
-      this.allProperties
-    );
-    normalizeSettingsPropertyNames(
-      this.app,
-      settings,
-      reverseMap,
-      displayNameMap
-    );
-    return settings;
-  }
-
   /** Internal handler after config has settled */
   private processDataUpdate(): void {
     this.trailingUpdate.isTrailing = false;
@@ -830,7 +790,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // Obsidian's debounced config.set() file writes (overwrites pending settings).
       const viewName = this.config?.name;
       let isNewView = false;
-      if (!this.viewId || (viewName && !this.viewId.endsWith(`-${viewName}`))) {
+      // Ids are `{hash}-{viewName}` and the hash never contains a dash, so the name is everything past the FIRST one — the same parse cleanUpBaseFile uses. An endsWith test instead matches whenever the stored name merely ENDS with the incoming one ('abc123-Sub-Grid' vs 'Grid'), skipping the refresh and leaving viewId pointing at the view just left.
+      const storedViewName = this.viewId?.slice(this.viewId.indexOf('-') + 1);
+      if (!this.viewId || (viewName && storedViewName !== viewName)) {
         const viewIds = await cleanUpBaseFile(
           this.app,
           this.currentFile,
@@ -865,6 +827,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
         return;
       }
 
+      // Nothing measured here is meaningful while the pane is collapsed: every offsetHeight reads 0, so the seeding loop writes height 0 onto every item and the column count collapses to the minimum. When the revealed pane's column count happens to equal that minimum — any single-column pane, so every phone — the container observer's mismatch branch never fires and the poisoned geometry survives the return. Replay from the reveal instead.
+      if (this.scrollEl.clientHeight === 0) {
+        this.pendingHiddenRender = true;
+        return;
+      }
+
       // Increment render version to cancel any in-flight stale renders
       this.renderState.version++;
       const currentVersion = this.renderState.version;
@@ -889,8 +857,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       // Read settings — templateOverrides so new views render with template values immediately
       const settings = this.readNormalizedSettings(templateOverrides);
-      this.lastRenderedSettings = settings;
-      this.lastRenderedViewId = this.viewId;
+      this.recordRenderedSettings(settings);
 
       // Apply per-view CSS classes and variables to container
       applyViewContainerStyles(this.containerEl, settings);
@@ -1437,7 +1404,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
               cardData: card,
               entry,
               groupKey,
-              compactStacked: false,
               hasBeenMounted: false,
               el: null,
               handle: null,
@@ -1916,6 +1882,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
         }
 
         // Phase 4: Calculate and apply layout
+        // Balanced tail only applies once nothing more can be appended below the last row
+        const allRendered =
+          this.virtualItems.length >= this.totalEntries &&
+          this.totalEntries > 0;
         if (isGrouped && groups) {
           for (const groupEl of groups) {
             const groupKey = getGroupKeyDataset(groupEl);
@@ -1943,6 +1913,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
               minColumns,
               checkImbalance: source !== 'resize-observer',
               addPositionedClass: true,
+              balancedTail: allRendered,
             });
           }
         } else {
@@ -1953,6 +1924,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
             }
             return estimateUnmountedHeight(item, cardWidth);
           });
+          // Skip imbalance check during resize — visual stability matters more.
+          // Only check for non-resize sources (batch appends, group expand).
           this.layoutGroupAndApply({
             groupKey: undefined,
             groupItems: this.virtualItems,
@@ -1963,8 +1936,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
             gap,
             cardSize: settings.cardSize,
             minColumns,
-            checkImbalance: false,
+            checkImbalance: source !== 'resize-observer',
             addPositionedClass: true,
+            balancedTail: allRendered,
           });
         }
 
@@ -2027,12 +2001,19 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const onContainerResize = (entries: ResizeObserverEntry[]) => {
       if (entries.length === 0) return;
       const newWidth = Math.floor(entries[0].contentRect.width);
+      // Ahead of the width-equality return: a hidden render leaves lastLayoutWidth untouched, so the reveal looks like "no change" and would never replay it.
+      if (newWidth > 0 && this.pendingHiddenRender) {
+        this.pendingHiddenRender = false;
+        this.lastDataUpdateTime.value = 0;
+        this.renderState.lastRenderHash = '';
+        this.onDataUpdated();
+        return;
+      }
       if (newWidth === this.lastLayoutWidth) return;
 
       // Cache width for the layout function — avoids getBoundingClientRect reflow
       this.pendingResizeWidth = newWidth;
 
-      // Cards animate to proportional positions via the default .masonry-positioned transition
       if (this.resizeCorrectionTimeout !== null) {
         window.clearTimeout(this.resizeCorrectionTimeout);
       }
@@ -2051,7 +2032,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
           // One-time at-rest correction: fix estimated heights on mounted cards.
           // Trades a single position jump (200ms after resize) for accurate text
           // rendering. Subsequent corrections guarded by scroll.
-          this.masonryContainer?.classList.add('masonry-skip-transition');
           const didWork = this.remeasureAndReposition(true);
 
           // Only guard subsequent corrections when the at-rest correction
@@ -2196,18 +2176,16 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.postResizeIdleTimeout = null;
       if (!this.postResizeScrollActive) return;
       this.postResizeScrollActive = false;
-      this.masonryContainer?.classList.remove('masonry-skip-transition');
     }, POST_RESIZE_IDLE_MS);
   }
 
-  /** Clear post-resize scroll state: flag, idle timer, and the transition-suppressing class. */
+  /** Clear post-resize scroll state: flag and idle timer. */
   private clearPostResizeState(): void {
     this.postResizeScrollActive = false;
     if (this.postResizeIdleTimeout !== null) {
       window.clearTimeout(this.postResizeIdleTimeout);
       this.postResizeIdleTimeout = null;
     }
-    this.masonryContainer?.classList.remove('masonry-skip-transition');
   }
 
   /** Snapshot per-group container heights for synthetic offset computation. */
@@ -2298,6 +2276,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     if (firstMounted) void firstMounted.el!.offsetHeight;
 
     // Quick check: does any mounted item need repositioning?
+    // No collapsed-pane bail here, unlike Grid's remeasureMountedCards: every path into this method is already blocked while the tab is hidden — the layout function bails at containerWidth 0, the correction timer bails on its own rect read, and the card ResizeObserver is suppressed by the pending-correction block. Masonry's virtualItems geometry is measurably unchanged across a hide, so there are no zeroed heights to guard against.
     let needsReposition = false;
     for (const item of this.virtualItems) {
       // 1px tolerance absorbs sub-pixel rounding from offsetHeight
@@ -2308,11 +2287,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }
     if (!needsReposition) {
       this.setMeasuring(false);
-      if (skipTransition && !this.postResizeScrollActive) {
-        this.win.requestAnimationFrame(() => {
-          this.masonryContainer?.classList.remove('masonry-skip-transition');
-        });
-      }
       return false;
     }
 
@@ -2322,14 +2296,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     if (this.initialRemeasureTimeout !== null) {
       window.clearTimeout(this.initialRemeasureTimeout);
       this.initialRemeasureTimeout = null;
-    }
-
-    if (skipTransition) {
-      this.masonryContainer?.classList.add('masonry-skip-transition');
-    }
-
-    if (!skipTransition) {
-      this.masonryContainer?.classList.add('masonry-correcting');
     }
 
     // Per-column scroll anchors: record absolute Y + visible weight for
@@ -2390,24 +2356,31 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const oldContainerHeights = this.snapshotContainerHeights();
 
     // ── Calculate + write phase: zero DOM reads ──
+    // Balanced tail only applies once nothing more can be appended below the last row
+    const allRendered =
+      this.virtualItems.length >= this.totalEntries && this.totalEntries > 0;
+    let anyGreedy = false;
     for (const [groupKey, heights] of groupHeightsMap) {
       const groupItems = this.virtualItemsByGroup.get(groupKey)!;
 
       // Stable column reposition when prior layout exists — prevents
       // cascading column switching from small height changes.
-      this.layoutGroupAndApply({
-        groupKey,
-        groupItems,
-        heights,
-        containerWidth,
-        cardWidth,
-        columns,
-        gap,
-        cardSize: settings.cardSize,
-        minColumns,
-        checkImbalance: isGrouped,
-        addPositionedClass: false,
-      });
+      // At-rest corrections may rebalance in ungrouped mode too — image loads after placement are the one path that leaves gross imbalance there; scroll-concurrent and post-resize-settle calls (skipTransition) stay stable-only for CLS.
+      anyGreedy =
+        this.layoutGroupAndApply({
+          groupKey,
+          groupItems,
+          heights,
+          containerWidth,
+          cardWidth,
+          columns,
+          gap,
+          cardSize: settings.cardSize,
+          minColumns,
+          checkImbalance: isGrouped || !skipTransition,
+          addPositionedClass: false,
+          balancedTail: allRendered,
+        }) || anyGreedy;
     }
     this.setMeasuring(false);
     this.refreshGroupOffsets(oldContainerHeights);
@@ -2447,16 +2420,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
       }
     }
 
-    // Remove after transition completes
-    if (skipTransition && !this.postResizeScrollActive) {
-      // Re-enable transitions after browser paints the instant correction
-      this.win.requestAnimationFrame(() => {
-        this.masonryContainer?.classList.remove('masonry-skip-transition');
-      });
-    } else if (!skipTransition) {
-      window.setTimeout(() => {
-        this.masonryContainer?.classList.remove('masonry-correcting');
-      }, MASONRY_CORRECTION_MS);
+    // A greedy pass reassigns columns wholesale, so the mounted/unmounted zones
+    // computed against the old assignments are stale until the next scroll.
+    if (anyGreedy && !skipTransition) {
+      this.syncVirtualScroll();
     }
     return true;
   }
@@ -2505,12 +2472,17 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     const isGrouped = this.containerEl.classList.contains('is-grouped');
 
+    // Balanced tail only applies once nothing more can be appended below the last row
+    const allRendered =
+      this.virtualItems.length >= this.totalEntries && this.totalEntries > 0;
+
     if (isGrouped) {
       for (const groupKey of this.virtualItemsByGroup.keys()) {
         const groupItems = this.virtualItemsByGroup.get(groupKey)!;
         if (groupItems.length === 0) continue;
 
         const groupHeights = groupItems.map((item) => item.height);
+        // Never rebalance on estimated heights — a reshuffle here would wreck the restored scroll anchor.
         this.layoutGroupAndApply({
           groupKey,
           groupItems,
@@ -2523,10 +2495,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
           minColumns,
           checkImbalance: false,
           addPositionedClass: false,
+          balancedTail: allRendered,
         });
       }
     } else {
       const heights = this.virtualItems.map((item) => item.height);
+      // Never rebalance on estimated heights — a reshuffle here would wreck the restored scroll anchor.
       this.layoutGroupAndApply({
         groupKey: undefined,
         groupItems: this.virtualItems,
@@ -2539,6 +2513,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         minColumns,
         checkImbalance: false,
         addPositionedClass: false,
+        balancedTail: allRendered,
       });
     }
   }
@@ -2579,7 +2554,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       cardData,
       entry,
       groupKey,
-      compactStacked: false,
       hasBeenMounted: true,
       el: handle.el,
       handle,
@@ -2629,8 +2603,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
     containerWidth: number,
     cardSize: number,
     minColumns: number,
-    checkImbalance: boolean
-  ): MasonryLayoutResult {
+    checkImbalance: boolean,
+    balancedTail: boolean
+  ): { result: MasonryLayoutResult; usedGreedy: boolean } {
     if (
       existingResult.columns === columns &&
       existingResult.positions.length >= itemCount
@@ -2643,49 +2618,50 @@ export class DynamicViewsMasonryView extends CardViewShared {
         gap,
       });
 
-      let useGreedy = false;
-      if (checkImbalance) {
-        const stableRange =
-          Math.max(...stable.columnHeights) - Math.min(...stable.columnHeights);
-        const greedyColHeights = computeGreedyColumnHeights(
-          heights,
-          columns,
+      const useGreedy =
+        checkImbalance &&
+        shouldRebalance(
+          stable.columnHeights,
+          computeGreedyColumnHeights(heights, columns, gap),
           gap
         );
-        const greedyRange =
-          Math.max(...greedyColHeights) - Math.min(...greedyColHeights);
-        useGreedy =
-          stableRange > greedyRange * IMBALANCE_RATIO &&
-          stableRange - greedyRange > gap * IMBALANCE_MIN_GAPS;
-      }
 
       if (!useGreedy) {
         return {
-          ...existingResult,
-          positions: stable.positions,
-          columnHeights: stable.columnHeights,
-          containerHeight: stable.containerHeight,
-          columnAssignments: stable.columnAssignments,
-          containerWidth,
-          cardWidth,
-          heights,
+          result: {
+            ...existingResult,
+            positions: stable.positions,
+            columnHeights: stable.columnHeights,
+            containerHeight: stable.containerHeight,
+            columnAssignments: stable.columnAssignments,
+            containerWidth,
+            cardWidth,
+            heights,
+          },
+          usedGreedy: false,
         };
       }
     }
 
-    return calculateMasonryLayout({
-      count: itemCount,
-      containerWidth,
-      cardSize,
-      minColumns,
-      gap,
-      heights,
-    });
+    return {
+      result: calculateMasonryLayout({
+        count: itemCount,
+        containerWidth,
+        cardSize,
+        minColumns,
+        gap,
+        heights,
+        balancedTail,
+      }),
+      usedGreedy: true,
+    };
   }
 
   /** Shared per-group layout pipeline: stable-or-greedy calculation, position
    *  application, container height write, result storage, VirtualItem update.
-   *  Callers own the height read phase. */
+   *  Callers own the height read phase.
+   *  Returns true when the group was laid out greedily — column assignments
+   *  were reshuffled, so mount/unmount zones need re-evaluating. */
   private layoutGroupAndApply(opts: {
     groupKey: string | undefined;
     groupItems: VirtualItem[];
@@ -2698,9 +2674,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
     minColumns: number;
     checkImbalance: boolean;
     addPositionedClass: boolean;
-  }): void {
+    balancedTail: boolean;
+  }): boolean {
     const existingResult = this.groupLayoutResults.get(opts.groupKey);
-    const result = existingResult
+    const resolved = existingResult
       ? this.resolveStableOrGreedy(
           existingResult,
           opts.heights,
@@ -2711,16 +2688,23 @@ export class DynamicViewsMasonryView extends CardViewShared {
           opts.containerWidth,
           opts.cardSize,
           opts.minColumns,
-          opts.checkImbalance
+          opts.checkImbalance,
+          opts.balancedTail
         )
-      : calculateMasonryLayout({
-          count: opts.groupItems.length,
-          containerWidth: opts.containerWidth,
-          cardSize: opts.cardSize,
-          minColumns: opts.minColumns,
-          gap: opts.gap,
-          heights: opts.heights,
-        });
+      : {
+          result: calculateMasonryLayout({
+            count: opts.groupItems.length,
+            containerWidth: opts.containerWidth,
+            cardSize: opts.cardSize,
+            minColumns: opts.minColumns,
+            gap: opts.gap,
+            heights: opts.heights,
+            balancedTail: opts.balancedTail,
+          }),
+          // Fresh layout: there are no prior assignments to invalidate
+          usedGreedy: false,
+        };
+    const result = resolved.result;
     this.applyCardPositions(
       opts.groupItems,
       result.positions,
@@ -2734,6 +2718,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     result.measuredAtCardWidth = opts.cardWidth;
     this.groupLayoutResults.set(opts.groupKey, result);
     this.updateVirtualItemPositions(opts.groupKey, result);
+    return resolved.usedGreedy;
   }
 
   /** Proportional resize: single-pass layout with zero intermediate allocations.
@@ -2976,13 +2961,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       item.width < compactBreakpoint
     ) {
       handle.el.classList.add('compact-mode');
-      // Pre-seed width cache for ALL compact remounts — prevents the per-card
-      // RO from scheduling processCompactStackedBatch (getBoundingClientRect
-      // per pair) during WebKit momentum scroll.
-      preseedCompactStackedCache(handle.el, item.width);
-    }
-    if (item.compactStacked) {
-      handle.el.classList.add('compact-stacked');
     }
     this.newlyMountedEls.push(handle.el);
   }
@@ -2994,8 +2972,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     if (this.focusState.hoveredEl === el) {
       this.focusState.hoveredEl = null;
     }
-    item.compactStacked = el.classList.contains('compact-stacked');
-    invalidateCompactStackedCache(el);
     item.handle?.cleanup();
     this.cardRenderer.abortCardRerenderControllers(el);
     if (el.classList.contains(CONTENT_HIDDEN_CLASS)) {
@@ -3023,6 +2999,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
     if (!this.hasUserScrolled) return;
     const scrollTop = cached?.scrollTop ?? this.scrollEl.scrollTop;
     const paneHeight = cached?.paneHeight ?? this.scrollEl.clientHeight;
+    // A collapsed pane makes every zone boundary 0..0, so the unmount branch below is true for EVERY mounted item — one sync straddling a tab hide (a pending scroll-idle timer, a queued frame, or a batch finishing hidden) tears down the whole grid, and nothing remounts it until the next scroll, leaving a blank view on return. Verified: 33 mounted -> 0, still blank after 5s idle. The return-side observers re-fire with real dimensions and rebuild from there.
+    if (paneHeight === 0) return;
     const settings = this.lastRenderedSettings;
 
     if (this.cachedGroupOffsets.size === 0) return;
@@ -3260,7 +3238,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // and need scroll-concurrent correction.
     if (mountedPostResize && !this.postResizeScrollActive) {
       this.postResizeScrollActive = true;
-      this.masonryContainer?.classList.add('masonry-skip-transition');
     }
 
     // Reset scroll-idle safety net while postResizeScrollActive. If the
@@ -3754,21 +3731,27 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // Empty ranges (start === end) mean collapsed, fully rendered, or
       // beyond the window — consumers skip them uniformly.
       const isGrouped = hasGroupBy(this.config);
-      const batchRanges = computeBatchRanges(
-        processedGroups.map((pg) => {
-          const key = pg.group.hasKey()
-            ? serializeGroupKey(pg.group.key)
-            : undefined;
-          return {
-            key,
-            count: pg.entries.length,
-            collapsed:
-              isGrouped && this.collapsedGroups.has(this.getCollapseKey(key)),
-          };
-        }),
-        prevCount,
-        currCount
-      );
+      const batchGroups = processedGroups.map((pg) => {
+        const key = pg.group.hasKey()
+          ? serializeGroupKey(pg.group.key)
+          : undefined;
+        return {
+          key,
+          count: pg.entries.length,
+          collapsed:
+            isGrouped && this.collapsedGroups.has(this.getCollapseKey(key)),
+        };
+      });
+      const batchRanges = computeBatchRanges(batchGroups, prevCount, currCount);
+
+      // Total entries per group — the balanced tail is gated per group, since a group completed in an earlier batch never re-lays-out and view-wide gating would skip it
+      const groupEntryTotals = new Map<string | undefined, number>();
+      for (const group of batchGroups) {
+        groupEntryTotals.set(
+          group.key,
+          (groupEntryTotals.get(group.key) ?? 0) + group.count
+        );
+      }
 
       // Collect ONLY NEW entries for content loading
       const newEntries: BasesEntry[] = [];
@@ -3949,7 +3932,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
           }
 
           this.setMeasuring(true);
-          this.masonryContainer?.classList.add('masonry-skip-transition');
 
           try {
             // Force synchronous reflow so heights reflect new widths
@@ -3967,6 +3949,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
               syncResponsiveClasses(groupNewCards);
 
               const currentPrevLayout = this.groupLayoutResults.get(groupKey);
+              const groupItems = this.virtualItemsByGroup.get(groupKey) ?? [];
+
+              // This batch completed the group — its bottom edge is final and can be balanced
+              const groupTotal = groupEntryTotals.get(groupKey);
+              const groupComplete =
+                groupTotal !== undefined && groupItems.length >= groupTotal;
+
               let result: MasonryLayoutResult;
 
               if (currentPrevLayout) {
@@ -3980,6 +3969,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
                     cardWidth: currentPrevLayout.cardWidth,
                     columns: currentPrevLayout.columns,
                     gap,
+                    balancedTail: groupComplete,
                   })
                 );
               } else {
@@ -3991,6 +3981,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
                   minColumns: settings.minimumColumns,
                   gap,
                   heights: groupNewCards.map((c) => c.offsetHeight),
+                  balancedTail: groupComplete,
                 });
                 // calculateMasonryLayout doesn't set measuredAtCardWidth — add it
                 // so virtualItem baselines are set for the resize fast path
@@ -4001,7 +3992,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
               const groupStartIndex = currentPrevLayout
                 ? currentPrevLayout.positions.length
                 : 0;
-              const groupItems = this.virtualItemsByGroup.get(groupKey) ?? [];
 
               // Position new cards only
               this.applyCardPositions(
@@ -4040,12 +4030,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
             }
           } finally {
             this.setMeasuring(false);
-            // Clean up skip-transition in finally to avoid permanent stuck class on throw
-            this.win.requestAnimationFrame(() => {
-              this.masonryContainer?.classList.remove(
-                'masonry-skip-transition'
-              );
-            });
             // Flags clear in finally so a layout throw cannot strand them (a stuck batchLayoutPending blocks every future relayout)
             this.batchLayoutPending = false;
             this.isLoading = false;
@@ -4210,9 +4194,15 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.scrollThrottle.timeoutId = null;
     }
 
+    this.initEmbedScrollFade();
+
     // Create scroll handler with throttling (scroll tracking is in constructor)
     // Uses leading+trailing pattern: runs immediately on first event, then again when throttle expires
     this.scrollThrottle.listener = () => {
+      // Ahead of the compensation guard: a programmatic scroll still moves the
+      // edges, and a skipped update would leave the fade stale.
+      this.embedScrollFade?.update();
+
       // Skip sync for programmatic scroll compensation — positions were
       // just recalculated, syncing would cascade into another remeasure
       if (this.compensatingScrollCount > 0) {
@@ -4374,6 +4364,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       .closest('.workspace-leaf-content')
       ?.classList.remove('dynamic-views-grouped');
     clearViewContainerStyles(this.containerEl);
+    this.teardownEmbedScrollFade();
     this.focusCleanup?.();
     this.stickyHeaders?.disconnect();
     this.cardRenderer.cleanup(true); // Force viewer cleanup on view destruction
