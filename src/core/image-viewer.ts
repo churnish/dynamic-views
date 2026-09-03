@@ -905,7 +905,12 @@ function openImageViewer(
       cloneEl,
       gestureMode,
       !isFullscreen,
-      false
+      false,
+      // A committed drag-down dismiss or pinch-to-close has already animated the
+      // clone off screen by the time this runs, so the FLIP shrink-back must not
+      // play on top of it — hence `animate: false`
+      () =>
+        closeImageViewer(cloneEl, viewerCleanupFns, viewerClones, true, false)
     );
 
     // On mobile, block single-finger touch propagation on non-IMG elements so the

@@ -64,14 +64,7 @@ export const POST_RESIZE_IDLE_MS = 2000;
  *  can distinguish; the slack this adds is bounded by the floor. */
 export const POST_RESIZE_IDLE_REARM_MS = 250;
 
-// Stable-column imbalance thresholds — empirically tuned against grouped-batch column drift.
-/** Greedy relayout triggers when the stable column-height range exceeds the greedy range by this ratio. */
-export const IMBALANCE_RATIO = 1.5;
-/** ...and by at least this many gap-widths in absolute terms. */
-export const IMBALANCE_MIN_GAPS = 8;
-
-/** Throttle interval for post-mount remeasure during scroll.
- * --masonry-reposition-duration in styles/_masonry-view.scss must not exceed this value. */
+/** Throttle interval for post-mount remeasure during scroll. */
 export const MOUNT_REMEASURE_MS = 200;
 
 /** Masonry mount budget fallback before first layout (card width unknown).
@@ -160,25 +153,21 @@ export const VISIBLE_BODY_SELECTOR =
 /** Selector for the URL button anchor in a card header — used by shared-renderer and poster clipping. */
 export const URL_ICON_SELECTOR = '.card-title-url-icon';
 
-// Fixed cover height body classes (Style Settings class-select options)
-export const FIXED_COVER_HEIGHT_GRID = 'dynamic-views-fixed-cover-height-grid';
-export const FIXED_COVER_HEIGHT_MASONRY =
-  'dynamic-views-fixed-cover-height-masonry';
-export const FIXED_COVER_HEIGHT_BOTH = 'dynamic-views-fixed-cover-height-both';
-export const FIXED_COVER_HEIGHT_NONE = 'dynamic-views-fixed-cover-height-none';
+// Trim letterbox bars body classes (Style Settings class-select options).
+// The class names a view where bars ARE trimmed; a view absent from the value
+// keeps the full slider height, which is what the JS below tests for.
+export const TRIM_COVER_BARS_GRID = 'dynamic-views-trim-cover-bars-grid';
+export const TRIM_COVER_BARS_MASONRY = 'dynamic-views-trim-cover-bars-masonry';
+export const TRIM_COVER_BARS_BOTH = 'dynamic-views-trim-cover-bars-both';
+export const TRIM_COVER_BARS_NONE = 'dynamic-views-trim-cover-bars-none';
 
-// Fixed poster height body classes (Style Settings class-select options).
-// GRID and BOTH mean fixed height is ON — JS only checks the OFF variants (MASONRY, NONE).
-/** ON variants not checked in JS (default behavior) @public */
-export const FIXED_POSTER_HEIGHT_GRID =
-  'dynamic-views-fixed-poster-height-grid';
-export const FIXED_POSTER_HEIGHT_MASONRY =
-  'dynamic-views-fixed-poster-height-masonry';
 /** @public */
-export const FIXED_POSTER_HEIGHT_BOTH =
-  'dynamic-views-fixed-poster-height-both';
-export const FIXED_POSTER_HEIGHT_NONE =
-  'dynamic-views-fixed-poster-height-none';
+export const TRIM_POSTER_BARS_GRID = 'dynamic-views-trim-poster-bars-grid';
+export const TRIM_POSTER_BARS_MASONRY =
+  'dynamic-views-trim-poster-bars-masonry';
+/** @public */
+export const TRIM_POSTER_BARS_BOTH = 'dynamic-views-trim-poster-bars-both';
+export const TRIM_POSTER_BARS_NONE = 'dynamic-views-trim-poster-bars-none';
 
 /** Size-adaptive hover scale for a card — consistent gap consumption regardless of height.
     Returns empty string for invalid heights (removes property, falls back to CSS default). */

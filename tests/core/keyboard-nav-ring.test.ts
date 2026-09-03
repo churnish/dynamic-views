@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { setKeyboardNavActive } from '../../src/core/keyboard-nav';
+import {
+  setKeyboardNavActive,
+  type FocusManagedContainer,
+} from '../../src/core/keyboard-nav';
 
 /**
  * The focus ring cannot rely on `:focus-visible` — WebKit does not carry that
@@ -8,7 +11,7 @@ import { setKeyboardNavActive } from '../../src/core/keyboard-nav';
  * property exactly.
  */
 describe('setKeyboardNavActive', () => {
-  let container: HTMLElement & { _keyboardNavActive?: boolean };
+  let container: FocusManagedContainer;
 
   beforeEach(() => {
     container = document.createElement('div');

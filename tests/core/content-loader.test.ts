@@ -8,6 +8,7 @@ import {
   loadTextPreviewsForEntries,
   clearInFlightLoads,
   invalidateContentCacheForPath,
+  invalidateImageResultsReferencing,
 } from '../../src/core/content-loader';
 
 // Mock image utilities
@@ -1079,6 +1080,76 @@ describe('content-loader', () => {
         hasImageCache2
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-loads after invalidateImageResultsReferencing when the cached result references the modified image', async () => {
+      // Image results are keyed by NOTE path but store resolved resource URLs;
+      // an image-file edit must invalidate by referenced URL, not by key.
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: ['Utility/pic one.jpg'],
+        externalUrls: [],
+      });
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
+        'app://x/Users/me/vault/Utility/pic%20one.jpg?111',
+      ]);
+
+      await loadImageForEntry(
+        'test/file.md',
+        mockFile,
+        mockApp,
+        ['pic one.jpg'],
+        'never',
+        {},
+        {}
+      );
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
+
+      invalidateImageResultsReferencing('Utility/pic one.jpg');
+
+      await loadImageForEntry(
+        'test/file.md',
+        mockFile,
+        mockApp,
+        ['pic one.jpg'],
+        'never',
+        {},
+        {}
+      );
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps cached results that do not reference the modified image', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: ['Utility/pic one.jpg'],
+        externalUrls: [],
+      });
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
+        'app://x/Users/me/vault/Utility/pic%20one.jpg?111',
+      ]);
+
+      await loadImageForEntry(
+        'test/file.md',
+        mockFile,
+        mockApp,
+        ['pic one.jpg'],
+        'never',
+        {},
+        {}
+      );
+
+      invalidateImageResultsReferencing('Utility/other.jpg');
+
+      await loadImageForEntry(
+        'test/file.md',
+        mockFile,
+        mockApp,
+        ['pic one.jpg'],
+        'never',
+        {},
+        {}
+      );
+      // Second call served from cache — the loader never re-ran
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
     });
 
     it('should re-load text preview after invalidateContentCacheForPath', async () => {

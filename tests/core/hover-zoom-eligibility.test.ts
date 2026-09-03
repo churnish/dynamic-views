@@ -17,11 +17,19 @@ describe('setupHoverZoomEligibility', () => {
 
   const enter = (pointerType: string, pressure = 0) =>
     hoverTarget.dispatchEvent(
-      new PointerEvent('pointerenter', { pointerType, pressure, bubbles: false })
+      new PointerEvent('pointerenter', {
+        pointerType,
+        pressure,
+        bubbles: false,
+      })
     );
   const leave = (pointerType: string, pressure = 0) =>
     hoverTarget.dispatchEvent(
-      new PointerEvent('pointerleave', { pointerType, pressure, bubbles: false })
+      new PointerEvent('pointerleave', {
+        pointerType,
+        pressure,
+        bubbles: false,
+      })
     );
   const eligible = () => currImg.classList.contains('hover-zoom-eligible');
 

@@ -119,6 +119,26 @@ body.is-mobile
   opacity: 0;
 }
 
+/* `.is-dismissing` is on the clone for the whole of a drag-down dismiss or a
+   pinch-to-close, added when the gesture arms and removed on spring-back.
+   Native hides the titlebar for that window (app.css:8644) and kills the close
+   button's opacity transition (app.css:8647): both gestures write the chrome's
+   opacity once per frame to track the finger, and a transition would lag every
+   one of those writes. Ours declares the transition on the icon rather than on
+   the button, so both are covered.
+   Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
+.dynamic-views-image-embed.is-zoomed.is-dismissing
+  .dynamic-views-viewer-titlebar {
+  opacity: 0;
+}
+
+.dynamic-views-image-embed.is-zoomed.is-dismissing .dynamic-views-viewer-close,
+.dynamic-views-image-embed.is-zoomed.is-dismissing
+  .dynamic-views-viewer-close
+  .svg-icon {
+  transition: none;
+}
+
 /* Constrained mode chrome is theme-coloured, not lightbox-white.
    The overlay is tinted with --background-primary rather than lightbox black, so
    white text and a dark scrim are unreadable in a light theme. Constrained mode
@@ -208,7 +228,10 @@ body.is-phone .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close {
    Reset to normal card border instead of none (::after is shared). */
 body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
   box-shadow: inset 0 0 0 1px
-    var(--card-border-color, var(--dynamic-views-background-modifier-border));
+    var(
+      --card-border-color-rendered,
+      var(--dynamic-views-background-modifier-border)
+    );
 }
 
 /* Constrained mode: overlay styling (non-phone, fullscreen disabled).

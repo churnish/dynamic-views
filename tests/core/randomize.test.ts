@@ -7,12 +7,12 @@ import {
   openRandomFile,
   toggleShuffleActiveView,
 } from '../../src/core/randomize';
-import { App } from 'obsidian';
+import { App, TFile } from 'obsidian';
 // Imported by path, not from 'obsidian' — tsc types that specifier from the real
 // obsidian.d.ts, which has no notice log. Same module instance either way.
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
 
-const NO_ACTIVE_VIEW = 'No active base';
+const NO_VISIBLE_BASE = 'No visible base';
 
 describe('randomize', () => {
   describe('shuffleArray', () => {
@@ -155,6 +155,7 @@ describe('randomize', () => {
         view: {
           getViewType: () => 'markdown',
         },
+        getViewState: () => ({ type: 'markdown', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -180,6 +181,7 @@ describe('randomize', () => {
             view: mockView,
           },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -202,6 +204,7 @@ describe('randomize', () => {
             view: mockView,
           },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -225,32 +228,13 @@ describe('randomize', () => {
             view: mockView,
           },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
       const result = getActiveBasesView(mockApp);
       expect(result?.type).toBe('table');
       expect(result?.data).toBe(mockView.data);
-    });
-
-    it('should handle base-view type', () => {
-      const mockView = {
-        type: 'dynamic-views-grid',
-        data: { data: [] },
-      };
-
-      const mockLeaf = {
-        view: {
-          getViewType: () => 'base-view',
-          controller: {
-            view: mockView,
-          },
-        },
-      };
-      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
-
-      const result = getActiveBasesView(mockApp);
-      expect(result).toBeTruthy();
     });
   });
 
@@ -278,6 +262,7 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -296,6 +281,7 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -314,6 +300,7 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -333,8 +320,8 @@ describe('randomize', () => {
 
     it('should show notice when no active Bases view', async () => {
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(null);
-      await openRandomFile(mockApp, false);
-      expect(noticeLog).toEqual([NO_ACTIVE_VIEW]);
+      await openRandomFile(mockApp, null, false);
+      expect(noticeLog).toEqual([NO_VISIBLE_BASE]);
     });
 
     it('should return early when no entries', async () => {
@@ -348,10 +335,11 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
-      await openRandomFile(mockApp, false);
+      await openRandomFile(mockApp, null, false);
       expect(mockApp.workspace.openLinkText).not.toHaveBeenCalled();
     });
 
@@ -372,10 +360,11 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
-      await openRandomFile(mockApp, false);
+      await openRandomFile(mockApp, null, false);
 
       expect(mockApp.workspace.openLinkText).toHaveBeenCalledTimes(1);
       const calledPath = (mockApp.workspace.openLinkText as Mock).mock
@@ -383,26 +372,64 @@ describe('randomize', () => {
       expect(['file1.md', 'file2.md', 'file3.md']).toContain(calledPath);
     });
 
-    it('should respect openInNewPane parameter', async () => {
+    it('opens a new tab in the base own tab group when the setting is on', async () => {
       const mockEntries = [{ file: { path: 'file.md' } }];
       const mockView = {
         type: 'dynamic-views-grid',
         data: { data: mockEntries },
       };
-
+      const openFile = vi.fn();
+      const parent = { children: [] as unknown[] };
       const mockLeaf = {
         view: {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
+        parent,
+      };
+      parent.children.push(mockLeaf);
+      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
+      mockApp.vault.getAbstractFileByPath = vi
+        .fn()
+        .mockReturnValue(new TFile());
+      mockApp.workspace.createLeafInParent = vi
+        .fn()
+        .mockReturnValue({ openFile });
+      mockApp.workspace.revealLeaf = vi.fn();
+
+      await openRandomFile(mockApp, null, true);
+
+      expect(mockApp.workspace.createLeafInParent).toHaveBeenCalledWith(
+        parent,
+        1
+      );
+      expect(openFile).toHaveBeenCalledTimes(1);
+      expect(mockApp.workspace.openLinkText).not.toHaveBeenCalled();
+    });
+
+    it('falls back to openLinkText when the source leaf cannot be resolved to a file', async () => {
+      const mockEntries = [{ file: { path: 'file.md' } }];
+      const mockView = {
+        type: 'dynamic-views-grid',
+        data: { data: mockEntries },
+      };
+      const mockLeaf = {
+        view: {
+          getViewType: () => 'bases',
+          controller: { view: mockView },
+        },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
+      mockApp.vault.getAbstractFileByPath = vi.fn().mockReturnValue(null);
 
-      await openRandomFile(mockApp, true);
+      await openRandomFile(mockApp, null, true);
+
       expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
         'file.md',
         '',
-        true
+        false
       );
     });
 
@@ -418,11 +445,134 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
-      await openRandomFile(mockApp, false);
+      await openRandomFile(mockApp, null, false);
       expect(mockApp.workspace.openLinkText).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the first visible base when the most recent leaf is not a base', async () => {
+      const mockEntries = [{ file: { path: 'file.md' } }];
+      const mockView = {
+        type: 'dynamic-views-grid',
+        data: { data: mockEntries },
+      };
+      const nonBasesLeaf = { view: { getViewType: () => 'markdown' } };
+      const basesLeaf = {
+        view: { getViewType: () => 'bases', controller: { view: mockView } },
+        getViewState: () => ({ type: 'bases', state: {} }),
+      };
+      mockApp.workspace.getMostRecentLeaf = vi
+        .fn()
+        .mockReturnValue(nonBasesLeaf);
+      mockApp.workspace.iterateAllLeaves = vi.fn((cb) => {
+        [nonBasesLeaf, basesLeaf].forEach((l) => cb(l));
+      });
+
+      await openRandomFile(mockApp, null, false);
+
+      expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
+        'file.md',
+        '',
+        false
+      );
+    });
+
+    it('skips a hidden base while searching for a visible source', async () => {
+      const nonBasesLeaf = { view: { getViewType: () => 'markdown' } };
+      const hiddenBasesLeaf = {
+        view: {
+          getViewType: () => 'bases',
+          controller: {
+            view: {
+              type: 'dynamic-views-grid',
+              data: { data: [{ file: { path: 'hidden.md' } }] },
+            },
+          },
+        },
+        getViewState: () => ({ type: 'bases', state: {} }),
+        isVisible: () => false,
+      };
+      const visibleBasesLeaf = {
+        view: {
+          getViewType: () => 'bases',
+          controller: {
+            view: {
+              type: 'dynamic-views-grid',
+              data: { data: [{ file: { path: 'visible.md' } }] },
+            },
+          },
+        },
+        getViewState: () => ({ type: 'bases', state: {} }),
+      };
+      mockApp.workspace.getMostRecentLeaf = vi
+        .fn()
+        .mockReturnValue(nonBasesLeaf);
+      mockApp.workspace.iterateAllLeaves = vi.fn((cb) => {
+        [hiddenBasesLeaf, visibleBasesLeaf].forEach((l) => cb(l));
+      });
+
+      await openRandomFile(mockApp, null, false);
+
+      expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
+        'visible.md',
+        '',
+        false
+      );
+    });
+
+    it('forces the counterpart pane when the source base is pinned, even with the setting on', async () => {
+      const mockEntries = [{ file: { path: 'file.md' } }];
+      const mockView = {
+        type: 'dynamic-views-grid',
+        data: { data: mockEntries },
+      };
+      const mockLeaf = {
+        view: { getViewType: () => 'bases', controller: { view: mockView } },
+        getViewState: () => ({ type: 'bases', state: {}, pinned: true }),
+      };
+      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
+
+      await openRandomFile(mockApp, null, true);
+
+      expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
+        'file.md',
+        '',
+        false
+      );
+    });
+
+    // Composes the fallback-to-visible-base lookup with the pinned-source
+    // downgrade. The pin wins even when the base was found only by visibility and
+    // never held focus, so the file can replace whatever the user was reading in
+    // the counterpart pane — decided deliberately over gating on focus.
+    it('downgrades to the same pane when the fallback-found visible base is pinned', async () => {
+      const mockEntries = [{ file: { path: 'file.md' } }];
+      const mockView = {
+        type: 'dynamic-views-grid',
+        data: { data: mockEntries },
+      };
+      const nonBasesLeaf = { view: { getViewType: () => 'markdown' } };
+      const basesLeaf = {
+        view: { getViewType: () => 'bases', controller: { view: mockView } },
+        getViewState: () => ({ type: 'bases', state: {}, pinned: true }),
+      };
+      mockApp.workspace.getMostRecentLeaf = vi
+        .fn()
+        .mockReturnValue(nonBasesLeaf);
+      mockApp.workspace.iterateAllLeaves = vi.fn((cb) => {
+        [nonBasesLeaf, basesLeaf].forEach((l) => cb(l));
+      });
+
+      await openRandomFile(mockApp, null, true);
+
+      expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
+        'file.md',
+        '',
+        false
+      );
     });
   });
 
@@ -441,7 +591,7 @@ describe('randomize', () => {
     it('should show notice when no active Bases view', () => {
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(null);
       toggleShuffleActiveView(mockApp);
-      expect(noticeLog).toEqual([NO_ACTIVE_VIEW]);
+      expect(noticeLog).toEqual([NO_VISIBLE_BASE]);
     });
 
     it('should toggle shuffle on Dynamic Views Grid view', () => {
@@ -465,6 +615,7 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -490,6 +641,7 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
@@ -520,6 +672,7 @@ describe('randomize', () => {
           getViewType: () => 'bases',
           controller: { view: mockView },
         },
+        getViewState: () => ({ type: 'bases', state: {} }),
       };
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 

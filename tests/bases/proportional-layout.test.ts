@@ -66,7 +66,6 @@ function makeItem(overrides: Partial<VirtualItem> = {}): VirtualItem {
     cardData: null as unknown as VirtualItem['cardData'],
     entry: null as unknown as VirtualItem['entry'],
     groupKey: undefined,
-    compactStacked: false,
     hasBeenMounted: false,
     el: null,
     handle: null,

@@ -77,6 +77,33 @@
   filter: var(--dynamic-views-icon-shadow);
 }
 
+/* Poster fade takes the same over-image treatment as a cover: the glyph sits on
+   the photo itself, above the gradient, so it reads against the image rather
+   than against the tint. Overrides the `inherit` rule above on specificity —
+   that rule keeps poster overlay and backdrop following their tint, where the
+   glyph sits on a dimmed surface rather than directly on the image. */
+.theme-light
+  .dynamic-views.poster-mode-fade
+  .card.image-format-poster.has-poster
+  .card-title-url-icon {
+  color: white;
+}
+
+.theme-dark
+  .dynamic-views.poster-mode-fade
+  .card.image-format-poster.has-poster
+  .card-title-url-icon {
+  color: var(--dynamic-views-color-base-100);
+}
+
+.dynamic-views.poster-mode-fade
+  .card.image-format-poster.has-poster
+  .card-title-url-icon
+  svg {
+  color: inherit;
+  filter: var(--dynamic-views-icon-shadow);
+}
+
 /* Obsidian dims `.text-icon-button` on hover to `--icon-opacity-hover`, which
    some environments set below 1 — measured at 0.65 on mobile, against a default
    of 1 on desktop. The button then faded on hover on one platform and not the
@@ -204,6 +231,31 @@ body.theme-light
   /* The base rule's negative margin cancels .text-icon-button padding in flow;
      out of flow it would shift the icon off its inset. */
   margin: 0;
+  z-index: 4;
+}
+
+/* Poster with an image pins the button to the card's top-right, the same place
+   every cover layout puts it. Reparented to .card by the renderer rather than
+   positioned from inside the header: .card-content carries the reveal slide's
+   transform, which makes it the containing block for its abspos descendants.
+
+   Scoped by the child combinator, NOT by .has-poster. handleAllImagesFailed()
+   strips that class at runtime, which would drop the button out of position and
+   into flow at the card's end; the combinator matches only the reparented button
+   and survives the removal. It also leaves an imageless poster card's in-header
+   button — which is never a child of .card — untouched. */
+.dynamic-views .card.image-format-poster > .card-title-url-icon {
+  position: absolute;
+  /* Same arithmetic and the same rationale as the cover variants above. */
+  top: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
+  right: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
+  /* The base rule's negative margin cancels .text-icon-button padding in flow;
+     out of flow it would shift the icon off its inset. */
+  margin: 0;
+  /* .card-poster is z-index 0 and is created after the button inside the card's
+     isolation: isolate context, so at `auto` the image paints over the button.
+     4 matches the cover convention: above .card-content at 1, below the card
+     border ::after at 5, which is pointer-events: none. */
   z-index: 4;
 }
 

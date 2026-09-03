@@ -28,15 +28,20 @@ import {
 import {
   openRandomFile,
   toggleShuffleActiveView,
-  getPaneType,
   getActiveBasesView,
 } from './src/core/randomize';
+import { getPaneType } from './src/core/pane-target';
 import {
   clearInFlightLoads,
   invalidateContentCacheForPath,
+  invalidateImageResultsReferencing,
 } from './src/core/content-loader';
 import { installDropTextPatch } from './src/core/drag';
-import { invalidateCacheForFile } from './src/core/image-loader';
+import {
+  invalidateCacheForFile,
+  initAspectRatioPersistence,
+  flushAspectRatioPersistence,
+} from './src/core/image-loader';
 import { getNotebookNavigatorAPI } from './src/core/notebook-navigator';
 import {
   applyOpenFileActionClass,
@@ -70,6 +75,14 @@ export default class DynamicViews extends Plugin {
 
   async onload() {
     initExternalBlobCache();
+    // Two closure stores, no I/O — the store hydrates lazily on first read
+    initAspectRatioPersistence({
+      // loadLocalStorage is typed `any` — narrow at the boundary, the store validates the shape itself
+      load: () =>
+        this.app.loadLocalStorage('dynamic-views-aspect-ratios') as unknown,
+      save: (data) =>
+        this.app.saveLocalStorage('dynamic-views-aspect-ratios', data),
+    });
     setDocumentProvider(() => [document, ...this.getAllPopoutDocuments()]);
     this.register(installDropTextPatch(this.app));
     this.persistenceManager = new PersistenceManager(this);
@@ -159,7 +172,7 @@ export default class DynamicViews extends Plugin {
         closeAllViewers();
         const openInNewTab =
           this.persistenceManager.getPluginSettings().openRandomInNewTab;
-        await openRandomFile(this.app, getPaneType(evt, openInNewTab));
+        await openRandomFile(this.app, evt, openInNewTab);
       }
     );
 
@@ -177,7 +190,7 @@ export default class DynamicViews extends Plugin {
           closeAllViewers();
           const openInNewTab =
             this.persistenceManager.getPluginSettings().openRandomInNewTab;
-          void openRandomFile(this.app, openInNewTab);
+          void openRandomFile(this.app, null, openInNewTab);
         }
         return true;
       },
@@ -258,6 +271,8 @@ export default class DynamicViews extends Plugin {
           const ext = file.extension.toLowerCase();
           if (IMAGE_EXTENSIONS.has(ext)) {
             invalidateCacheForFile(file.path);
+            // Notes embedding this image cache its resource URL under THEIR paths — the line above cannot reach those entries
+            invalidateImageResultsReferencing(file.path);
           }
         }
       })
@@ -477,9 +492,7 @@ export default class DynamicViews extends Plugin {
   }
 
   private getActiveDynamicViewsGroupedView():
-    | DynamicViewsGridView
-    | DynamicViewsMasonryView
-    | null {
+    DynamicViewsGridView | DynamicViewsMasonryView | null {
     const leaf = this.app.workspace.getMostRecentLeaf();
     if (!leaf) return null;
     const view = leaf.view as unknown as {
@@ -567,5 +580,6 @@ export default class DynamicViews extends Plugin {
 
     clearInFlightLoads();
     cleanupExternalBlobCache();
+    flushAspectRatioPersistence();
   }
 }

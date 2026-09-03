@@ -238,38 +238,34 @@ body.dynamic-views-show-cover-placeholder-none
   padding-bottom: var(--dynamic-views-card-padding, 8px);
 }
 
-/* Masonry contain mode + fixed cover height + placeholder enabled: show placeholder */
+/* Masonry not trimming bars + placeholder enabled: show placeholder */
 body:is(
-    .dynamic-views-fixed-cover-height,
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-both
+    .dynamic-views-trim-cover-bars-grid,
+    .dynamic-views-trim-cover-bars-none
   ).dynamic-views-show-cover-placeholder-masonry
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
   .card.image-format-cover:not(.image-ready).card-cover-top
   .card-cover-wrapper.card-cover-wrapper-placeholder,
 body:is(
-    .dynamic-views-fixed-cover-height,
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-both
+    .dynamic-views-trim-cover-bars-grid,
+    .dynamic-views-trim-cover-bars-none
   ).dynamic-views-show-cover-placeholder-masonry
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
   .card.image-format-cover:not(.image-ready).card-cover-bottom
   .card-cover-wrapper.card-cover-wrapper-placeholder,
 body:is(
-    .dynamic-views-fixed-cover-height,
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-both
+    .dynamic-views-trim-cover-bars-grid,
+    .dynamic-views-trim-cover-bars-none
   ).dynamic-views-show-cover-placeholder-both
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
   .card.image-format-cover:not(.image-ready).card-cover-top
   .card-cover-wrapper.card-cover-wrapper-placeholder,
 body:is(
-    .dynamic-views-fixed-cover-height,
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-both
+    .dynamic-views-trim-cover-bars-grid,
+    .dynamic-views-trim-cover-bars-none
   ).dynamic-views-show-cover-placeholder-both
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain

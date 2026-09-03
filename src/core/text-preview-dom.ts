@@ -26,9 +26,12 @@ import { getOwnerWindow } from '../utils/owner-window';
  * apply cls/text and run their callback before appending — so a subtree built
  * inside the callback still enters the live DOM as a single mutation.
  *
- * Case 3's wrapper is the one exception and stays on createElement: its
- * insertion point is a named sibling (.card-properties-bottom) or a plain
- * append, and createEl can express only append or index 0.
+ * Two forms are used. The Node form appends to its receiver and covers every
+ * site whose parent is known and unconditional. Case 3 takes the window-level
+ * form through getOwnerWindow instead: its wrapper goes before
+ * .card-properties-bottom when that exists and is appended otherwise, which
+ * createEl cannot express — it offers only append or index 0 — so the node is
+ * built unparented, in the card's own document, and inserted by hand.
  */
 
 /**

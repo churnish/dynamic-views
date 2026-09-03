@@ -70,12 +70,133 @@ const imageMetadataCache = new Map<string, { aspectRatio?: number }>();
 // Default aspect ratio for failed images to prevent layout issues
 export const DEFAULT_ASPECT_RATIO = 0.75; // 4:3 landscape
 
+/** Entry ceiling for the persisted store — keeps the serialized payload small on huge vaults. */
+const MAX_PERSISTED_RATIOS = 2000;
+/** Trailing debounce (ms) so a burst of image loads produces one write, not one per card. */
+const PERSIST_SAVE_DEBOUNCE_MS = 2000;
+
+/** Injected storage for the persisted aspect-ratio store — core/ must not reach for `app` itself. */
+export interface AspectRatioPersistenceIO {
+  load(): unknown;
+  save(data: Record<string, number> | null): void;
+}
+
+// Survives app restarts, unlike imageMetadataCache. Keyed by resource URL with the mtime query stripped; insertion order is the recency order the cap evicts from.
+const persistedRatios = new Map<string, number>();
+let persistenceIO: AspectRatioPersistenceIO | null = null;
+let persistedHydrated = false;
+let persistSaveTimer: number | null = null;
+
+/**
+ * Install the storage backend for the persisted aspect-ratio store.
+ *
+ * Fully resets module state: production calls this once against a fresh module,
+ * and tests have no other reset hook.
+ */
+export function initAspectRatioPersistence(io: AspectRatioPersistenceIO): void {
+  if (persistSaveTimer !== null) {
+    window.clearTimeout(persistSaveTimer);
+    persistSaveTimer = null;
+  }
+  persistenceIO = io;
+  persistedHydrated = false;
+  persistedRatios.clear();
+}
+
+/** Read the store on first use — keeps plugin load free of the parse cost. */
+function hydratePersistedRatios(): void {
+  if (persistedHydrated || !persistenceIO) return;
+  persistedHydrated = true;
+  const raw = persistenceIO.load();
+  // Anything but a plain object is unusable — treat it as an empty store rather than throwing
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      persistedRatios.set(key, value);
+    }
+  }
+}
+
+/** Persist key for an image src, or null when the src is not vault-resource shaped. */
+function stripTimestampQuery(src: string): string | null {
+  // Vault resource URLs carry a pure-numeric mtime query; external URLs with semantic queries and query-less srcs are left alone
+  const match = /^(.*)\?\d+$/.exec(src);
+  return match ? match[1] : null;
+}
+
+function savePersistedRatios(): void {
+  if (!persistenceIO) return;
+  const entries = [...persistedRatios];
+  // Oldest entries sit at the front — drop from there so recently seen images survive the cap
+  const capped =
+    entries.length > MAX_PERSISTED_RATIOS
+      ? entries.slice(entries.length - MAX_PERSISTED_RATIOS)
+      : entries;
+  persistenceIO.save(Object.fromEntries(capped));
+}
+
+function schedulePersistSave(): void {
+  if (!persistenceIO) return;
+  if (persistSaveTimer !== null) window.clearTimeout(persistSaveTimer);
+  persistSaveTimer = window.setTimeout(() => {
+    persistSaveTimer = null;
+    savePersistedRatios();
+  }, PERSIST_SAVE_DEBOUNCE_MS);
+}
+
+/** Write a pending debounced save immediately — call before the plugin goes away. */
+export function flushAspectRatioPersistence(): void {
+  if (persistSaveTimer === null) return;
+  window.clearTimeout(persistSaveTimer);
+  persistSaveTimer = null;
+  savePersistedRatios();
+}
+
+/** Record a ratio in the persisted store. Hydrates first: saving an un-hydrated store would drop every previously stored entry. */
+function persistAspectRatio(imgSrc: string, aspectRatio: number): void {
+  if (!persistenceIO) return;
+  const key = stripTimestampQuery(imgSrc);
+  if (key === null) return;
+  hydratePersistedRatios();
+  // delete + set re-inserts at the end, keeping the Map ordered oldest-first for the cap
+  persistedRatios.delete(key);
+  persistedRatios.set(key, Math.round(aspectRatio * 1000) / 1000);
+  schedulePersistSave();
+}
+
+/** Ratio recorded for this src in a previous app session, if any. */
+function getPersistedAspectRatio(imgSrc: string): number | undefined {
+  if (!persistenceIO) return undefined;
+  const key = stripTimestampQuery(imgSrc);
+  if (key === null) return undefined;
+  hydratePersistedRatios();
+  return persistedRatios.get(key);
+}
+
 /**
  * Get cached aspect ratio for an image URL
  * Used by masonry layout to determine if card height is known before image loads
  */
 export function getCachedAspectRatio(imgSrc: string): number | undefined {
-  return imageMetadataCache.get(imgSrc)?.aspectRatio;
+  // In-memory wins: it is this session's measurement, the persisted value is a prior session's
+  const cached = imageMetadataCache.get(imgSrc)?.aspectRatio;
+  if (cached !== undefined) return cached;
+  return getPersistedAspectRatio(imgSrc);
+}
+
+/** Whether a resource URL's path points at the given vault-relative file. Shared with content-loader's image-result invalidation. */
+export function resourceUrlMatchesFile(url: string, filePath: string): boolean {
+  try {
+    // Resource URLs stay percent-encoded — decode before matching, or paths with spaces or non-ASCII never match
+    const urlPath = decodeURIComponent(url.split('?')[0]);
+    // Separator prefix avoids partial filename matches (e.g., "image.png" shouldn't match "myimage.png")
+    return (
+      urlPath.endsWith('/' + filePath) || urlPath.endsWith('\\' + filePath)
+    );
+  } catch {
+    // Malformed URL — cannot match
+    return false;
+  }
 }
 
 /**
@@ -85,23 +206,20 @@ export function getCachedAspectRatio(imgSrc: string): number | undefined {
  */
 export function invalidateCacheForFile(filePath: string): void {
   // Cache keys are app:// URLs with timestamps, e.g., app://local/<path>?123456
-  // Strip query params and decode to get the path for matching
   for (const key of imageMetadataCache.keys()) {
-    try {
-      // Strip query params (timestamps) and decode URL
-      const urlPath = decodeURIComponent(key.split('?')[0]);
-      // Match if URL path ends with the vault-relative file path
-      // Use separator prefix to avoid partial filename matches (e.g., "image.png" shouldn't match "myimage.png")
-      if (
-        urlPath.endsWith('/' + filePath) ||
-        urlPath.endsWith('\\' + filePath)
-      ) {
-        imageMetadataCache.delete(key);
-      }
-    } catch {
-      // Skip malformed URLs
+    if (resourceUrlMatchesFile(key, filePath)) imageMetadataCache.delete(key);
+  }
+
+  // Hydrate first, or a stale on-disk entry survives and is read back later
+  hydratePersistedRatios();
+  let removedPersisted = false;
+  for (const key of persistedRatios.keys()) {
+    if (resourceUrlMatchesFile(key, filePath)) {
+      persistedRatios.delete(key);
+      removedPersisted = true;
     }
   }
+  if (removedPersisted) schedulePersistSave();
 }
 
 /**
@@ -125,15 +243,14 @@ export function applyCachedImageMetadata(
   imgSrc: string,
   cardEl: HTMLElement
 ): void {
-  const cached = imageMetadataCache.get(imgSrc);
-  if (!cached) return;
+  // A persisted hit reserves space exactly like an in-memory one — the ratio's provenance does not change what CSS needs
+  const ratio = getCachedAspectRatio(imgSrc);
+  if (ratio === undefined) return;
 
   // Guard against unmounted elements
   if (!cardEl.isConnected) return;
 
-  if (cached.aspectRatio !== undefined) {
-    setKnownAspectRatio(cardEl, cached.aspectRatio);
-  }
+  setKnownAspectRatio(cardEl, ratio);
   // Don't add image-ready here - wait for actual image load to trigger fade-in
 }
 
@@ -167,6 +284,7 @@ export function handleImageLoad(
   // Cache for future re-renders
   if (imgEl.src && aspectRatio !== undefined) {
     imageMetadataCache.set(imgEl.src, { aspectRatio });
+    persistAspectRatio(imgEl.src, aspectRatio);
     // Lock aspect ratio to first successful image (for slideshow contain mode)
     cardEl.dataset.aspectRatioSet = '1';
   }

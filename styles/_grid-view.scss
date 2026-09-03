@@ -199,17 +199,17 @@ body.dynamic-views-hide-group-divider-line
 }
 
 /* Grid fixed cover height: slider value (default — fires with or without Style Settings) */
-body:not(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:is(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
   .card-cover,
-body:not(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:is(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -220,17 +220,17 @@ body:not(
 }
 
 /* Grid dynamic cover height: match tallest image in row via JS-set variable */
-body:is(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:not(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
   .card-cover,
-body:is(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:not(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid

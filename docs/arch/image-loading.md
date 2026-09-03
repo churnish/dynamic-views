@@ -179,6 +179,24 @@ Probes are pre-started concurrently before the resolution loop, keyed by **video
 - **Lock flag**: `dataset.aspectRatioSet = '1'` prevents overwriting during slideshow navigation
 - **Unbounded by design**: Entries ~20 bytes each; eviction cost (layout flash) outweighs growth
 
+### Persisted store
+
+`imageMetadataCache` is module-scoped, so it starts empty on every app launch and the first masonry layout of a session places cards against pre-image heights. A second, persisted store backs it.
+
+| Aspect | Behavior |
+| --- | --- |
+| Storage | `app.saveLocalStorage()` / `app.loadLocalStorage()` under key `dynamic-views-aspect-ratios` (vault-namespaced by Obsidian) |
+| Key | Image src with its trailing pure-numeric mtime query stripped — vault resource URLs only. External URLs with semantic queries and query-less srcs are not eligible |
+| Value | Aspect ratio rounded to 3 decimals |
+| Cap | 2000 entries; the serialized payload drops from the front (oldest first) |
+| Save | Trailing debounce of 2000 ms, so a burst of image loads produces one write. `flushAspectRatioPersistence()` writes a pending save immediately on plugin unload |
+| Hydration | Lazy — the store is parsed on first read or write, never at plugin load |
+| Invalidation | `invalidateCacheForFile()` deletes matching persisted keys alongside in-memory ones, using the same decoded suffix match |
+
+- **IO injection**: `initAspectRatioPersistence({ load, save })` is called from [main.ts](../../main.ts) `onload`. `core/` never touches `app` directly — the store only ever sees two closures.
+- **Read order**: `getCachedAspectRatio()` returns the in-memory entry when present (this session's measurement) and falls back to the persisted one. `applyCachedImageMetadata()` treats a persisted hit exactly like an in-memory hit: it sets `--actual-aspect-ratio` but not `image-ready`, so the fade still waits for the real load.
+- **Malformed payloads** hydrate to an empty store rather than throwing.
+
 ## Image load event handlers
 
 ### `setupImageLoadHandler()`

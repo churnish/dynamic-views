@@ -6,6 +6,12 @@ import {
   computeGreedyColumnHeights,
   computeSyntheticGroupOffsets,
   mergeIncrementalResult,
+  shouldRebalance,
+  assignBalancedTail,
+  IMBALANCE_RATIO,
+  IMBALANCE_MIN_GAPS,
+  MAX_TAIL_PERMUTATION_COLUMNS,
+  TAIL_WELL_RATIO,
   type MasonryLayoutResult,
 } from '../../src/utils/masonry-layout';
 
@@ -534,10 +540,7 @@ describe('masonry-layout', () => {
     });
   });
 
-  describe('imbalance threshold (stable vs greedy)', () => {
-    // Tests the threshold used by resolveStableOrGreedy in masonry-view.ts:
-    // useGreedy = stableRange > greedyRange * 1.5 && stableRange - greedyRange > gap * 8
-
+  describe('shouldRebalance (stable vs greedy imbalance threshold)', () => {
     const gap = 8;
     const columns = 3;
 
@@ -559,29 +562,51 @@ describe('masonry-layout', () => {
       );
       const greedyRange = Math.max(...greedyCols) - Math.min(...greedyCols);
 
-      const shouldUseGreedy =
-        stableRange > greedyRange * 1.5 && stableRange - greedyRange > gap * 8;
-      return { stableRange, greedyRange, shouldUseGreedy };
+      return {
+        stableRange,
+        greedyRange,
+        shouldUseGreedy: shouldRebalance(stableCols, greedyCols, gap),
+      };
     }
 
-    it('should NOT trigger greedy when stable columns are balanced', () => {
-      // 6 cards evenly distributed across 3 columns
+    it('should NOT trigger greedy when stable matches greedy assignment', () => {
+      // Round-robin matches greedy for equal heights — ranges identical
       const heights = [100, 100, 100, 100, 100, 100];
-      const assignments = [0, 1, 2, 0, 1, 2];
-      const { shouldUseGreedy } = computeImbalance(heights, assignments);
-      expect(shouldUseGreedy).toBe(false);
-    });
-
-    it('should NOT trigger greedy when imbalance is below absolute threshold', () => {
-      // Small imbalance: range diff < gap * 8 = 64px
-      const heights = [100, 100, 100, 150, 100, 100];
       const assignments = [0, 1, 2, 0, 1, 2];
       const { stableRange, greedyRange, shouldUseGreedy } = computeImbalance(
         heights,
         assignments
       );
-      // stableRange - greedyRange is small, absolute threshold not met
-      expect(stableRange - greedyRange).toBeLessThanOrEqual(gap * 8);
+      expect(stableRange).toBe(greedyRange);
+      expect(shouldUseGreedy).toBe(false);
+    });
+
+    it('should NOT trigger greedy when the ratio is exceeded but the absolute delta is not', () => {
+      const heights = [100, 100, 100, 100, 60, 60];
+      const assignments = [0, 0, 1, 1, 2, 2];
+      const { stableRange, greedyRange, shouldUseGreedy } = computeImbalance(
+        heights,
+        assignments
+      );
+      expect(stableRange).toBeGreaterThan(greedyRange * IMBALANCE_RATIO);
+      expect(stableRange - greedyRange).toBeLessThanOrEqual(
+        gap * IMBALANCE_MIN_GAPS
+      );
+      expect(shouldUseGreedy).toBe(false);
+    });
+
+    it('should NOT trigger greedy when the absolute delta is exceeded but the ratio is not', () => {
+      // One very tall card dominates greedy's range too, so the ratio stays low
+      const heights = [500, 100, 100];
+      const assignments = [0, 1, 1];
+      const { stableRange, greedyRange, shouldUseGreedy } = computeImbalance(
+        heights,
+        assignments
+      );
+      expect(stableRange).toBeLessThanOrEqual(greedyRange * IMBALANCE_RATIO);
+      expect(stableRange - greedyRange).toBeGreaterThan(
+        gap * IMBALANCE_MIN_GAPS
+      );
       expect(shouldUseGreedy).toBe(false);
     });
 
@@ -594,23 +619,11 @@ describe('masonry-layout', () => {
         assignments
       );
       // Stable piles 3×300 in col0 vs 2×50 in col1 — massive imbalance
-      expect(stableRange).toBeGreaterThan(greedyRange * 1.5);
-      expect(stableRange - greedyRange).toBeGreaterThan(gap * 8);
-      expect(shouldUseGreedy).toBe(true);
-    });
-
-    it('should NOT trigger greedy when stable matches greedy assignment', () => {
-      // When stable column assignments happen to match greedy's choice,
-      // both produce identical ranges — ratio is 1.0, threshold not met
-      const heights = [100, 100, 100, 100, 100, 100];
-      // Round-robin matches greedy for equal heights
-      const assignments = [0, 1, 2, 0, 1, 2];
-      const { stableRange, greedyRange, shouldUseGreedy } = computeImbalance(
-        heights,
-        assignments
+      expect(stableRange).toBeGreaterThan(greedyRange * IMBALANCE_RATIO);
+      expect(stableRange - greedyRange).toBeGreaterThan(
+        gap * IMBALANCE_MIN_GAPS
       );
-      expect(stableRange).toBe(greedyRange);
-      expect(shouldUseGreedy).toBe(false);
+      expect(shouldUseGreedy).toBe(true);
     });
   });
 
@@ -784,6 +797,269 @@ describe('masonry-layout', () => {
       // Wrong order: bottom sees no delta and top absorbs bottom's zero delta
       expect(reversed!.get('bottom')).toBe(100);
       expect(reversed!.get('top')).toBe(0);
+    });
+  });
+
+  describe('assignBalancedTail', () => {
+    // Mirrors the module's mid-well definition so fixtures assert in the same terms
+    const countMidWells = (bottoms: number[], median: number): number => {
+      const threshold = TAIL_WELL_RATIO * median;
+      let wells = 0;
+      for (let i = 1; i < bottoms.length - 1; i++) {
+        if (
+          bottoms[i] + threshold < bottoms[i - 1] &&
+          bottoms[i] + threshold < bottoms[i + 1]
+        ) {
+          wells++;
+        }
+      }
+      return wells;
+    };
+
+    const bottomsFor = (
+      columnHeights: number[],
+      tailHeights: number[],
+      gap: number,
+      assignment: number[]
+    ): number[] => {
+      const bottoms = [...columnHeights];
+      assignment.forEach((column, i) => {
+        bottoms[column] += tailHeights[i] + gap;
+      });
+      return bottoms;
+    };
+
+    it('eliminates a card-scale mid-well left behind by greedy placement', () => {
+      // Greedy takes the tail in order: the 800 lands on col0, the 100 drops into
+      // col1 and leaves it a card-scale gap below both neighbours
+      const columnHeights = [500, 800, 900];
+      const tailHeights = [800, 100, 300];
+      const median = 300;
+      expect(countMidWells([1308, 908, 1208], median)).toBe(1);
+
+      const assignment = assignBalancedTail(
+        columnHeights,
+        tailHeights,
+        8,
+        median
+      );
+      expect(assignment).toEqual([0, 2, 1]);
+
+      const bottoms = bottomsFor(columnHeights, tailHeights, 8, assignment!);
+      expect(bottoms).toEqual([1308, 1108, 1008]);
+      expect(countMidWells(bottoms, median)).toBe(0);
+      // Flatter than greedy's 400px spread into the bargain
+      expect(Math.max(...bottoms) - Math.min(...bottoms)).toBe(300);
+    });
+
+    it('picks the minimum-spread arrangement among zero-well candidates', () => {
+      // Heads descend by 200 while the tail heights descend by 200 in the opposite
+      // direction, so exactly one pairing levels every column — and it is the LAST
+      // permutation enumerated, which no first-candidate shortcut would reach
+      const columnHeights = [1000, 800, 600, 400];
+      const tailHeights = [700, 500, 300, 100];
+
+      const assignment = assignBalancedTail(columnHeights, tailHeights, 0, 400);
+      expect(assignment).toEqual([3, 2, 1, 0]);
+      expect(bottomsFor(columnHeights, tailHeights, 0, assignment!)).toEqual([
+        1100, 1100, 1100, 1100,
+      ]);
+    });
+
+    it('breaks a wells-and-spread tie on ascending steps', () => {
+      // Empty columns and heights {100, 100, 300}: every arrangement is zero wells
+      // at 200px spread, so only the step count separates them
+      const columnHeights = [0, 0, 0];
+      const tailHeights = [100, 100, 300];
+
+      const tied = bottomsFor(columnHeights, tailHeights, 0, [0, 1, 2]);
+      expect(tied).toEqual([100, 100, 300]);
+      expect(countMidWells(tied, 100)).toBe(0);
+      expect(Math.max(...tied) - Math.min(...tied)).toBe(200);
+
+      const assignment = assignBalancedTail(columnHeights, tailHeights, 0, 100);
+      // The tall card leads, giving the only edge with no ascending step
+      expect(assignment).toEqual([1, 2, 0]);
+      expect(bottomsFor(columnHeights, tailHeights, 0, assignment!)).toEqual([
+        300, 100, 100,
+      ]);
+    });
+
+    it('stacks the whole tail into a deep hole when that is the flattest edge (exhaustive tier)', () => {
+      // col1's hole is 1000px deep — three cards stacked into it leave a 100px
+      // spread, while one-per-column cannot get within 1000px of that
+      const assignment = assignBalancedTail(
+        [1000, 0, 1000],
+        [100, 400, 400],
+        0,
+        400
+      );
+      expect(assignment).toEqual([1, 1, 1]);
+      expect(
+        bottomsFor([1000, 0, 1000], [100, 400, 400], 0, assignment!)
+      ).toEqual([1000, 900, 1000]);
+    });
+
+    it('stacks tail cards when one-per-column cannot approach the flat edge (note-60 case)', () => {
+      // Deep hole in col1: any one-per-column deal leaves col1 at most 500 vs
+      // 1000+ everywhere else (spread >= 520); stacking the tail into the hole
+      // flattens to <= 100
+      const columnHeights = [1000, 0, 1000, 1000];
+      const tailHeights = [500, 480, 30, 20];
+      const assignment = assignBalancedTail(columnHeights, tailHeights, 0, 400);
+      expect(assignment).not.toBeNull();
+      const bottoms = bottomsFor(columnHeights, tailHeights, 0, assignment!);
+      expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(
+        100
+      );
+      // Some column received multiple tail cards — the one-per-column constraint is gone
+      const counts = new Array(columnHeights.length).fill(0) as number[];
+      assignment!.forEach((c) => counts[c]++);
+      expect(Math.max(...counts)).toBeGreaterThan(1);
+    });
+
+    it('returns null in the permutation tier when stacking beats every permutation (7 columns)', () => {
+      // Same deep-hole shape at 7 columns, where the exhaustive tier is off:
+      // one-per-column cannot approach the stacked spread, so the guard fires
+      const columnHeights = [1000, 0, 1000, 1000, 1000, 1000, 1000];
+      const tailHeights = [100, 400, 400, 30, 30, 30, 30];
+      expect(assignBalancedTail(columnHeights, tailHeights, 0, 400)).toBe(null);
+    });
+
+    it('returns null when the tail size does not match the column count', () => {
+      expect(assignBalancedTail([100, 200, 300], [50, 50], 8, 300)).toBe(null);
+    });
+
+    it('returns null for a single column', () => {
+      expect(assignBalancedTail([100], [50], 8, 300)).toBe(null);
+    });
+
+    it('returns null above the brute-force column ceiling', () => {
+      // Descending heads against descending tail heights: exactly one pairing
+      // levels every column, so the search has an unmistakable answer to find
+      const columnHeights = [1200, 1000, 800, 600, 400, 200, 0];
+      const tailHeights = [1300, 1100, 900, 700, 500, 300, 100];
+      expect(columnHeights).toHaveLength(MAX_TAIL_PERMUTATION_COLUMNS);
+
+      // The ceiling itself still runs
+      expect(assignBalancedTail(columnHeights, tailHeights, 0, 400)).toEqual([
+        6, 5, 4, 3, 2, 1, 0,
+      ]);
+      // One column more and the pass bails rather than enumerating 40,320 candidates
+      expect(
+        assignBalancedTail(
+          [1400, ...columnHeights],
+          [1500, ...tailHeights],
+          0,
+          400
+        )
+      ).toBe(null);
+    });
+  });
+
+  describe('calculateMasonryLayout — balanced tail', () => {
+    // 800px container, 200px cards, no gap → 4 columns of exactly 200px
+    const grid = {
+      containerWidth: 800,
+      cardSize: 200,
+      minColumns: 1,
+      gap: 0,
+    };
+    // First four cards seed one column each; the last four are the tail
+    const heights = [300, 500, 900, 500, 400, 800, 800, 600];
+
+    it('matches plain greedy when the flag is off or omitted', () => {
+      const omitted = calculateMasonryLayout({
+        ...grid,
+        count: heights.length,
+        heights,
+      });
+      const off = calculateMasonryLayout({
+        ...grid,
+        count: heights.length,
+        heights,
+        balancedTail: false,
+      });
+
+      expect(omitted.columnAssignments).toEqual([0, 1, 2, 3, 0, 1, 3, 0]);
+      expect(omitted.columnHeights).toEqual([1300, 1300, 900, 1300]);
+      expect(off).toEqual(omitted);
+    });
+
+    it('reassigns the final row for a flatter bottom edge when the flag is on', () => {
+      const result = calculateMasonryLayout({
+        ...grid,
+        count: heights.length,
+        heights,
+        balancedTail: true,
+      });
+
+      // Head placements are untouched; every column takes exactly one tail card
+      expect(result.columnAssignments).toEqual([0, 1, 2, 3, 2, 0, 1, 3]);
+      expect(result.columnHeights).toEqual([1100, 1300, 1300, 1100]);
+      // Greedy's 400px spread halves, and the col2 hole is gone
+      expect(
+        Math.max(...result.columnHeights) - Math.min(...result.columnHeights)
+      ).toBe(200);
+      expect(result.containerHeight).toBe(1300);
+      // Positions follow the assigned columns
+      expect(result.positions[4]).toEqual({ left: 400, top: 900 });
+      expect(result.positions[5]).toEqual({ left: 0, top: 300 });
+    });
+
+    it('keeps plain greedy when the card count does not exceed the column count', () => {
+      const shortRun = [300, 500, 900, 500];
+      const on = calculateMasonryLayout({
+        ...grid,
+        count: shortRun.length,
+        heights: shortRun,
+        balancedTail: true,
+      });
+      const off = calculateMasonryLayout({
+        ...grid,
+        count: shortRun.length,
+        heights: shortRun,
+        balancedTail: false,
+      });
+
+      expect(on.columnAssignments).toEqual([0, 1, 2, 3]);
+      expect(on).toEqual(off);
+    });
+  });
+
+  describe('calculateIncrementalMasonryLayout — balanced tail', () => {
+    it('levels the bottom edge of the merged result on the final slice', () => {
+      const head = calculateMasonryLayout({
+        containerWidth: 800,
+        cardSize: 200,
+        minColumns: 1,
+        gap: 0,
+        count: 4,
+        heights: [300, 500, 900, 500],
+      });
+      expect(head.columnHeights).toEqual([300, 500, 900, 500]);
+
+      const sliceHeights = [200, 200, 400, 800, 800, 600];
+      const newCards = sliceHeights.map(() => document.createElement('div'));
+      const appended = calculateIncrementalMasonryLayout({
+        newCards,
+        columnHeights: head.columnHeights,
+        containerWidth: head.containerWidth,
+        cardWidth: head.cardWidth,
+        columns: head.columns,
+        gap: 0,
+        heights: sliceHeights,
+        balancedTail: true,
+      });
+
+      // The slice's first two cards deepen col0 greedily; its last four take one
+      // column each and land dead level
+      expect(appended.columnAssignments).toEqual([0, 0, 2, 1, 3, 0]);
+      expect(appended.columnHeights).toEqual([1300, 1300, 1300, 1300]);
+
+      const merged = mergeIncrementalResult(head, appended);
+      expect(merged.columnAssignments).toEqual([0, 1, 2, 3, 0, 0, 2, 1, 3, 0]);
+      expect(merged.containerHeight).toBe(1300);
     });
   });
 });

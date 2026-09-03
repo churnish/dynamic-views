@@ -16,6 +16,7 @@ export interface MasonryLayoutParams {
   minColumns: number;
   gap: number;
   heights?: number[]; // Pre-measured heights — all production callers provide them; the DOM-read fallback is a safety net
+  balancedTail?: boolean; // End of data reached — the last row of cards may be reassigned for a flat bottom edge
 }
 
 export interface IncrementalMasonryParams {
@@ -26,6 +27,7 @@ export interface IncrementalMasonryParams {
   columns: number;
   gap: number;
   heights?: number[]; // Optional pre-measured heights to avoid reflows
+  balancedTail?: boolean; // End of data reached — the last row of cards may be reassigned for a flat bottom edge
 }
 
 export interface MasonryLayoutResult {
@@ -91,6 +93,144 @@ function finalizeContainerHeight(columnHeights: number[], gap: number): number {
   return Math.round(maxHeight > 0 ? maxHeight - gap : 0);
 }
 
+/** Spreads and steps within this many pixels count as tied — sub-card differences do not read as an uneven edge. */
+export const TAIL_EDGE_SLACK_PX = 20;
+/** Brute-force ceiling: 7! = 5,040 candidates of O(columns) work. Wider edges only occur on ultrawide panes, where the bottom row does not read as a row anyway. */
+export const MAX_TAIL_PERMUTATION_COLUMNS = 7;
+
+// Full assignment enumeration is columns^columns (6^6 = 46,656 — sub-ms warm); 7^7 = 823k extrapolates to ~440ms cold-JIT (measured 2.7ms per 5k candidates) — a visible hitch on the ultrawide panes where 7 columns actually occurs — so 7 falls back to one-per-column permutations
+export const MAX_TAIL_EXHAUSTIVE_COLUMNS = 6;
+/** Fraction of the median card height at which a hole reads as a vacant card slot — the justified-gallery widow threshold. */
+export const TAIL_WELL_RATIO = 0.75;
+
+/** Interior columns ending a card-scale gap above BOTH neighbours — the vacant slot the tail pass exists to eliminate. */
+function countMidWells(bottoms: number[], wellThreshold: number): number {
+  let wells = 0;
+  for (let i = 1; i < bottoms.length - 1; i++) {
+    if (
+      bottoms[i] + wellThreshold < bottoms[i - 1] &&
+      bottoms[i] + wellThreshold < bottoms[i + 1]
+    ) {
+      wells++;
+    }
+  }
+  return wells;
+}
+
+/** Vertical distance between the deepest and shallowest column bottom. */
+function spreadOf(bottoms: number[]): number {
+  return Math.max(...bottoms) - Math.min(...bottoms);
+}
+
+/** Left-to-right rises in the bottom edge — a descending edge reads as intentional flow, a rising one as broken. */
+function countAscendingSteps(bottoms: number[]): number {
+  let steps = 0;
+  for (let i = 0; i < bottoms.length - 1; i++) {
+    if (bottoms[i] + TAIL_EDGE_SLACK_PX < bottoms[i + 1]) steps++;
+  }
+  return steps;
+}
+
+/** Median over a copy — the input is the caller's live heights array and must not be reordered. */
+function medianCardHeightOf(heights: number[]): number {
+  if (heights.length === 0) return 0;
+  const sorted = [...heights].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 0
+    ? (sorted[mid - 1] + sorted[mid]) / 2
+    : sorted[mid];
+}
+
+/**
+ * Assign the final `columns` cards one-per-column by exhaustive permutation search.
+ * Returns the column index for each tail card, or null when the pass does not apply
+ * (tail size mismatch, single column, above the brute-force ceiling, or plain greedy
+ * wins outright). Selection is lexicographic with first-found winning every tie, so
+ * the result is deterministic: fewest card-scale mid-wells, then minimum spread, then
+ * fewest ascending steps.
+ */
+export function assignBalancedTail(
+  columnHeights: number[],
+  tailHeights: number[],
+  gap: number,
+  medianCardHeight: number
+): number[] | null {
+  const columns = columnHeights.length;
+  if (
+    columns < 2 ||
+    columns > MAX_TAIL_PERMUTATION_COLUMNS ||
+    tailHeights.length !== columns
+  ) {
+    return null;
+  }
+
+  const wellThreshold = TAIL_WELL_RATIO * medianCardHeight;
+  // Any-column assignments beat one-per-column permutations (a tiny last card stacking onto the shallowest column is often the flattest edge) — permutations only where the exhaustive space explodes
+  const exhaustive = columns <= MAX_TAIL_EXHAUSTIVE_COLUMNS;
+
+  const bottoms = [...columnHeights];
+  const taken = new Array(columns).fill(false) as boolean[];
+  const candidate = new Array(columns).fill(0) as number[];
+
+  let bestAssignment: number[] = [];
+  let bestWells = Infinity;
+  let bestSpread = Infinity;
+  let bestSteps = Infinity;
+
+  const consider = (): void => {
+    const wells = countMidWells(bottoms, wellThreshold);
+    if (wells > bestWells) return;
+    const spread = spreadOf(bottoms);
+    if (wells === bestWells && spread > bestSpread) return;
+    const steps = countAscendingSteps(bottoms);
+    // Ascending steps only break a tie — the reading-flow objective never overrides wells or spread
+    if (wells === bestWells && spread === bestSpread && steps >= bestSteps) {
+      return;
+    }
+    bestWells = wells;
+    bestSpread = spread;
+    bestSteps = steps;
+    bestAssignment = candidate.slice();
+  };
+
+  const search = (cardIndex: number): void => {
+    if (cardIndex === columns) {
+      consider();
+      return;
+    }
+    for (let column = 0; column < columns; column++) {
+      if (!exhaustive) {
+        if (taken[column]) continue;
+        taken[column] = true;
+      }
+      candidate[cardIndex] = column;
+      bottoms[column] += tailHeights[cardIndex] + gap;
+      search(cardIndex + 1);
+      bottoms[column] -= tailHeights[cardIndex] + gap;
+      if (!exhaustive) taken[column] = false;
+    }
+  };
+  search(0);
+
+  if (bestAssignment.length === 0) return null;
+
+  // Permutation tier only: a strict tail that stacks two cards in one column is outside the one-per-column space and can win — the exhaustive tier contains every greedy outcome, so the guard cannot fire there
+  if (!exhaustive) {
+    const strictBottoms = [...columnHeights];
+    for (const tailHeight of tailHeights) {
+      strictBottoms[findShortestColumn(strictBottoms)] += tailHeight + gap;
+    }
+    if (
+      bestSpread - spreadOf(strictBottoms) > TAIL_EDGE_SLACK_PX &&
+      countMidWells(strictBottoms, wellThreshold) <= bestWells
+    ) {
+      return null;
+    }
+  }
+
+  return bestAssignment;
+}
+
 /**
  * Calculate masonry layout positions for cards
  * IMPORTANT: Cards should already have their width set via style.width
@@ -130,7 +270,11 @@ export function calculateMasonryLayout(
     );
   }
 
-  for (let index = 0; index < count; index++) {
+  // At end of data the last `columns` cards get an exhaustive assignment instead of greedy placement; `count <= columns` has no head to seed the pass, so it stays plain greedy
+  const tailStart =
+    params.balancedTail && count > columns ? count - columns : count;
+
+  for (let index = 0; index < tailStart; index++) {
     const shortestColumn = findShortestColumn(columnHeights);
 
     // Calculate position
@@ -143,6 +287,30 @@ export function calculateMasonryLayout(
     // Update column height using pre-measured height
     const cardHeight = heights[index];
     columnHeights[shortestColumn] += cardHeight + gap;
+  }
+
+  // Null assignment (pass not applicable, or greedy wins) falls through to greedy for the tail too
+  const tailAssignment =
+    tailStart < count
+      ? assignBalancedTail(
+          columnHeights,
+          heights.slice(tailStart, count),
+          gap,
+          medianCardHeightOf(heights)
+        )
+      : null;
+
+  for (let index = tailStart; index < count; index++) {
+    const column = tailAssignment
+      ? tailAssignment[index - tailStart]
+      : findShortestColumn(columnHeights);
+
+    const left = column * (cardWidth + gap);
+    const top = columnHeights[column];
+
+    positions.push({ left, top });
+    columnAssignments.push(column);
+    columnHeights[column] += heights[index] + gap;
   }
 
   const containerHeight = finalizeContainerHeight(columnHeights, gap);
@@ -187,7 +355,13 @@ export function calculateIncrementalMasonryLayout(
       ? preHeights
       : newCards.map((card) => card.offsetHeight);
 
-  for (let index = 0; index < newCards.length; index++) {
+  // Terminal slice: its last `columns` cards close the view, seeded by the prior columns' heights. A final slice no larger than the column count keeps the plain greedy edge — accepted limitation
+  const tailStart =
+    params.balancedTail && newCards.length > columns
+      ? newCards.length - columns
+      : newCards.length;
+
+  for (let index = 0; index < tailStart; index++) {
     const shortestColumn = findShortestColumn(columnHeights);
 
     // Calculate position
@@ -200,6 +374,30 @@ export function calculateIncrementalMasonryLayout(
     // Update column height
     const cardHeight = heights[index];
     columnHeights[shortestColumn] += cardHeight + gap;
+  }
+
+  // Null assignment (pass not applicable, or greedy wins) falls through to greedy for the tail too
+  const tailAssignment =
+    tailStart < newCards.length
+      ? assignBalancedTail(
+          columnHeights,
+          heights.slice(tailStart, newCards.length),
+          gap,
+          medianCardHeightOf(heights)
+        )
+      : null;
+
+  for (let index = tailStart; index < newCards.length; index++) {
+    const column = tailAssignment
+      ? tailAssignment[index - tailStart]
+      : findShortestColumn(columnHeights);
+
+    const left = column * (cardWidth + gap);
+    const top = columnHeights[column];
+
+    positions.push({ left, top });
+    columnAssignments.push(column);
+    columnHeights[column] += heights[index] + gap;
   }
 
   const containerHeight = finalizeContainerHeight(columnHeights, gap);
@@ -297,6 +495,33 @@ export function computeGreedyColumnHeights(
     columnHeights[findShortestColumn(columnHeights)] += heights[i] + gap;
   }
   return columnHeights;
+}
+
+// Stable-column imbalance thresholds — empirically tuned against grouped-batch column drift.
+/** Greedy relayout triggers when the stable column-height range exceeds the greedy range by this ratio. */
+export const IMBALANCE_RATIO = 1.5;
+/** ...and by at least this many gap-widths in absolute terms. */
+export const IMBALANCE_MIN_GAPS = 8;
+
+/**
+ * Whether stable column assignments are imbalanced enough to be worth
+ * discarding for a fresh greedy layout. Both thresholds must be exceeded:
+ * the ratio filters out near-equal layouts, the absolute delta filters out
+ * cases too small for the user to notice.
+ */
+export function shouldRebalance(
+  stableColumnHeights: number[],
+  greedyColumnHeights: number[],
+  gap: number
+): boolean {
+  const stableRange =
+    Math.max(...stableColumnHeights) - Math.min(...stableColumnHeights);
+  const greedyRange =
+    Math.max(...greedyColumnHeights) - Math.min(...greedyColumnHeights);
+  return (
+    stableRange > greedyRange * IMBALANCE_RATIO &&
+    stableRange - greedyRange > gap * IMBALANCE_MIN_GAPS
+  );
 }
 
 /** Compute group offsets from cumulative container height deltas — zero DOM reads.

@@ -7,8 +7,8 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  FIXED_POSTER_HEIGHT_MASONRY,
-  FIXED_POSTER_HEIGHT_NONE,
+  TRIM_POSTER_BARS_GRID,
+  TRIM_POSTER_BARS_BOTH,
 } from '../../src/core/constants';
 
 // ---------------------------------------------------------------------------
@@ -60,7 +60,7 @@ interface EqualizeConfig {
   expectedFormat: string;
   matchCard: (el: MockElement) => boolean;
   hasRatio?: (el: MockElement) => boolean;
-  fixedHeightOffClasses: { masonry: string; none: string };
+  trimClasses: { grid: string; both: string };
   cssVariable: string;
 }
 
@@ -84,9 +84,9 @@ function equalizeRowHeights(
   if (!ctx.containerConnected) return;
   if (ctx.imageFormat !== config.expectedFormat) return;
 
-  const { masonry, none } = config.fixedHeightOffClasses;
+  const { grid, both } = config.trimClasses;
   const isFixedHeightActive =
-    !ctx.bodyClasses.has(masonry) && !ctx.bodyClasses.has(none);
+    !ctx.bodyClasses.has(grid) && !ctx.bodyClasses.has(both);
 
   if (isFixedHeightActive) {
     for (const [, groupItems] of ctx.virtualItemsByGroup) {
@@ -152,9 +152,9 @@ describe('equalizeRowHeights', () => {
     expectedFormat: 'poster',
     matchCard: (el) => el.classList.contains('image-format-poster'),
     hasRatio: (el) => el.classList.contains('has-poster'),
-    fixedHeightOffClasses: {
-      masonry: FIXED_POSTER_HEIGHT_MASONRY,
-      none: FIXED_POSTER_HEIGHT_NONE,
+    trimClasses: {
+      grid: TRIM_POSTER_BARS_GRID,
+      both: TRIM_POSTER_BARS_BOTH,
     },
     cssVariable: '--row-poster-aspect-ratio',
   };
@@ -166,7 +166,7 @@ describe('equalizeRowHeights', () => {
     return {
       containerConnected: true,
       imageFormat: 'poster' as string | undefined,
-      bodyClasses: new Set([FIXED_POSTER_HEIGHT_MASONRY]),
+      bodyClasses: new Set([TRIM_POSTER_BARS_GRID]),
       virtualItemsByGroup: new Map<string, VirtualItem[]>(),
       columns: 3,
       getComputedStyle: (el: MockElement) => ({

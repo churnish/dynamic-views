@@ -1,29 +1,13 @@
-import { App, Notice, View, BasesEntry, PaneType, Keymap } from 'obsidian';
+import { App, Notice, View, BasesEntry, WorkspaceLeaf } from 'obsidian';
 import type { DynamicViewsGridView } from '../bases/grid-view';
 import type { DynamicViewsMasonryView } from '../bases/masonry-view';
 import { getTopmostVisibleGroupIndex } from '../bases/utils';
+import { getLeafProps } from './scroll-preservation';
+import { openFileAtTarget, resolveFileOpenTarget } from './pane-target';
 
 type BasesCardView = DynamicViewsGridView | DynamicViewsMasonryView;
 
-const NO_ACTIVE_VIEW = 'No active base';
-
-/**
- * Calculate pane type based on modifier keys and setting.
- * - split/window modifiers take precedence
- * - cmd/ctrl alone inverts the setting
- * - no modifier uses the setting as-is
- */
-export function getPaneType(
-  event: MouseEvent | KeyboardEvent | null,
-  defaultInNewTab: boolean
-): PaneType | boolean {
-  const modEvent = Keymap.isModEvent(event);
-  return modEvent === 'split' || modEvent === 'window'
-    ? modEvent
-    : modEvent
-      ? !defaultInNewTab
-      : defaultInNewTab;
-}
+const NO_VISIBLE_BASE = 'No visible base';
 
 // Internal Obsidian base-view structure
 interface BasesViewWrapper extends View {
@@ -53,20 +37,35 @@ export function shuffleArray<T>(array: T[]): T[] {
   return array;
 }
 
-/**
- * Get any active Bases view (works with all Bases views, not just dynamic-views)
- */
-export function getActiveBasesView(
-  app: App
-): BasesViewWrapper['basesView'] | null {
-  const activeLeaf = app.workspace.getMostRecentLeaf();
-  if (!activeLeaf) return null;
+/** The base to act on. getMostRecentLeaf() only ever returns a focused leaf, and
+ *  the ribbon button does not move focus, so fall back to the first visible base
+ *  in workspace order — leftmost in a side-by-side split. */
+function findSourceBasesLeaf(app: App): WorkspaceLeaf | null {
+  const recent = app.workspace.getMostRecentLeaf();
+  if (recent?.view?.getViewType() === 'bases') return recent;
 
-  const view = activeLeaf.view;
+  let visible: WorkspaceLeaf | null = null;
+  app.workspace.iterateAllLeaves((leaf) => {
+    if (
+      !visible &&
+      leaf.view?.getViewType() === 'bases' &&
+      getLeafProps(leaf).isVisible?.() !== false
+    ) {
+      visible = leaf;
+    }
+  });
+  return visible;
+}
+
+function getBasesViewFromLeaf(
+  leaf: WorkspaceLeaf | null
+): BasesViewWrapper['basesView'] | null {
+  if (!leaf) return null;
+
+  const view = leaf.view;
   const viewType = view.getViewType();
 
-  // Check if it's a Bases view
-  if (viewType === 'bases' || viewType === 'base-view') {
+  if (viewType === 'bases') {
     const wrapper = view as BasesViewWrapper;
 
     // Check controller.view.data.data (standard Bases views)
@@ -107,6 +106,16 @@ export function getActiveBasesView(
 }
 
 /**
+ * Get the source Bases view — the focused leaf, else the first visible base
+ * (works with all Bases views, not just dynamic-views).
+ */
+export function getActiveBasesView(
+  app: App
+): BasesViewWrapper['basesView'] | null {
+  return getBasesViewFromLeaf(findSourceBasesLeaf(app));
+}
+
+/**
  * Get the active Bases view if it's a dynamic-views view (Grid or Masonry)
  */
 export function getActiveDynamicViewsBase(app: App): BasesCardView | null {
@@ -123,16 +132,19 @@ export function getActiveDynamicViewsBase(app: App): BasesCardView | null {
 }
 
 /**
- * Open a random file from the currently visible entries in the active Bases view
+ * Open a random file from the source Bases view's query result — the focused
+ * leaf, else the first visible base.
  */
 export async function openRandomFile(
   app: App,
-  paneType: PaneType | boolean
+  event: MouseEvent | null,
+  defaultInNewTab: boolean
 ): Promise<void> {
-  const basesView = getActiveBasesView(app);
+  const sourceLeaf = findSourceBasesLeaf(app);
+  const basesView = getBasesViewFromLeaf(sourceLeaf);
 
   if (!basesView) {
-    new Notice(NO_ACTIVE_VIEW);
+    new Notice(NO_VISIBLE_BASE);
     return;
   }
 
@@ -142,7 +154,6 @@ export async function openRandomFile(
     return;
   }
 
-  // Pick a random entry
   const randomIndex = Math.floor(Math.random() * entries.length);
   const randomEntry = entries[randomIndex];
 
@@ -150,9 +161,9 @@ export async function openRandomFile(
     return;
   }
 
-  // Open the file
   const filePath = randomEntry.file.path;
-  await app.workspace.openLinkText(filePath, '', paneType);
+  const target = resolveFileOpenTarget(event, defaultInNewTab, sourceLeaf);
+  await openFileAtTarget(app, filePath, target, sourceLeaf);
 }
 
 /**
@@ -162,7 +173,7 @@ export function toggleShuffleActiveView(app: App): void {
   const basesView = getActiveBasesView(app);
 
   if (!basesView) {
-    new Notice(NO_ACTIVE_VIEW);
+    new Notice(NO_VISIBLE_BASE);
     return;
   }
 

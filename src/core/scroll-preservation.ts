@@ -13,6 +13,8 @@ const scrollPositions = new Map<string, number>();
 export interface LeafRuntimeProps {
   id?: string;
   parent?: unknown;
+  /** Undocumented; getMostRecentLeaf() uses it to skip background tabs. */
+  isVisible?: () => boolean;
 }
 
 /** Safely access runtime-only leaf properties */

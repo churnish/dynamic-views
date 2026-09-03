@@ -166,6 +166,10 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
       subtitleEl.style.removeProperty(SUBTITLE_LINES_VAR);
       clippable.push(subtitleEl);
     }
+    // Scoped to the header on purpose. A poster card with an image parents its
+    // URL button to .card instead, out of flow and pinned to the corner, so it
+    // neither competes for content height nor can be clipped away — do NOT widen
+    // this lookup to cardEl. Only an imageless poster card still has one here.
     const urlIcon = header.querySelector<HTMLElement>(URL_ICON_SELECTOR);
     if (urlIcon) clippable.push(urlIcon);
   }
@@ -378,9 +382,7 @@ export function clipPosterStaticOverflowBatch(cards: HTMLElement[]): void {
     if (clamp) applyParagraphClamp(clamp);
   }
 
-  // Caps are per-container, and a compact-stacked batch is collected per document
-  // — it can span two views with different line settings, so memoize instead of
-  // reading once off the first card.
+  // Caps are per-container and a batch is not guaranteed to be single-container, so memoize by container instead of reading once off the first card.
   const capsByContainer = new Map<Element | null, PosterLineCaps>();
   const capsFor = (cardEl: HTMLElement): PosterLineCaps => {
     const containerEl = cardEl.closest('.dynamic-views');

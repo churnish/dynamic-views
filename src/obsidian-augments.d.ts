@@ -10,6 +10,7 @@ import {
   EventRef,
   Menu,
   PluginManifest,
+  PaneType,
 } from 'obsidian';
 
 declare global {
@@ -81,6 +82,16 @@ declare module 'obsidian' {
         }
       >;
       getPluginById(id: string): { instance?: unknown } | null;
+      /** Returns the plugin's instance when enabled, else null (undocumented API) */
+      getEnabledPluginById(id: 'webviewer'): {
+        options?: { openExternalURLs?: boolean };
+        openUrl?(
+          url: string,
+          leafType: PaneType | boolean,
+          active?: boolean
+        ): void;
+      } | null;
+      getEnabledPluginById(id: string): unknown;
     };
   }
   interface Workspace {

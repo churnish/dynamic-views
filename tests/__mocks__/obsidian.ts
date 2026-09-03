@@ -52,10 +52,18 @@ export class Workspace {
   getMostRecentLeaf(): WorkspaceLeaf | null {
     return null;
   }
+
+  iterateAllLeaves(callback: (leaf: WorkspaceLeaf) => any): void {
+    // Mock leaf iteration — tests stub this directly when needed
+  }
 }
 
 export class WorkspaceLeaf {
   view: View = new View();
+
+  getViewState(): { type: string; state: Record<string, unknown> } {
+    return { type: '', state: {} };
+  }
 }
 
 export class View {
@@ -365,3 +373,20 @@ export const Platform = {
   isLinux: false,
   isSafari: false,
 };
+
+// Mock Keymap — mirrors Obsidian's Keymap.isModEvent: middle-click or Mod alone
+// is 'tab', Mod+Alt is 'split', Mod+Alt+Shift is 'window'. Mod is metaKey on
+// macOS, ctrlKey elsewhere, keyed off the mutable Platform.isMacOS above.
+export class Keymap {
+  static isModEvent(
+    evt?: MouseEvent | KeyboardEvent | TouchEvent | PointerEvent | null
+  ): 'tab' | 'split' | 'window' | boolean {
+    if (!evt) return false;
+    const mouseEvt = evt as MouseEvent;
+    if (mouseEvt.button === 1) return 'tab';
+    const isMod = Platform.isMacOS ? mouseEvt.metaKey : mouseEvt.ctrlKey;
+    if (!isMod) return false;
+    if (!mouseEvt.altKey) return 'tab';
+    return mouseEvt.shiftKey ? 'window' : 'split';
+  }
+}

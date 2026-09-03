@@ -2,6 +2,7 @@ import type { App, TFile } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
 import { processImagePaths, resolveInternalImagePaths } from './image';
 import { extractImageEmbeds } from './image-extraction';
+import { resourceUrlMatchesFile } from './image-loader';
 import { loadNotePreview } from './text-preview';
 import { MAX_MULTI_IMAGES } from './constants';
 
@@ -46,6 +47,26 @@ export function invalidateContentCacheForPath(path: string): void {
   }
   for (const key of cachedImageResults.keys()) {
     if (key.startsWith(prefix)) cachedImageResults.delete(key);
+  }
+}
+
+/**
+ * Invalidate cached image results that REFERENCE a modified image file.
+ *
+ * Image results are keyed by the embedding note's path but store resolved
+ * resource URLs with mtime cache-busters. Editing the image file changes
+ * neither the note's mtime nor any cache key, so without this value scan the
+ * stale URL — and the browser's cached bytes behind it — survive every
+ * re-render until an app restart.
+ */
+export function invalidateImageResultsReferencing(filePath: string): void {
+  if (cachedImageResults.size === 0) return;
+  for (const [key, result] of cachedImageResults) {
+    if (result.images === null) continue;
+    const urls = Array.isArray(result.images) ? result.images : [result.images];
+    if (urls.some((url) => resourceUrlMatchesFile(url, filePath))) {
+      cachedImageResults.delete(key);
+    }
   }
 }
 

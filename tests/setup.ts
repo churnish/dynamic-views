@@ -22,14 +22,14 @@
 // them any production path that builds DOM through createEl/createDiv/createSpan
 // throws, which is why renderer code was previously untestable.
 //
-// src/core/text-preview-dom.ts keeps createElement for two wrappers only, and
-// for a DOM-mutation reason rather than a testability one — see the note there.
-// Every other renderer path, that file included, uses the helpers.
+// No production path uses createElement any more. Detached creation goes
+// through the window-level createDiv — getOwnerWindow(el).createDiv() — which
+// is why the globalThis forms below exist alongside the Node.prototype ones.
 //
 // Declared on Node.prototype because that is where obsidian.d.ts declares them
 // (DocumentFragment gets them too, and HTMLElement inherits).
 //
-// Deliberately partial: cls, text, href, attr, prepend, addClass and
+// Deliberately partial: cls, text, href, attr, type, prepend, addClass and
 // removeClass only. empty() is not here — nothing under test reaches it yet.
 
 // addClass/removeClass mirror Obsidian's Element extensions (variadic, class-list based)
@@ -64,6 +64,17 @@ function applyElementInfo(
     el.textContent = info.text;
   }
   if (info.href !== undefined) el.setAttribute('href', info.href);
+  // enhance.js sets `type` as a property on inputs and as an attribute on
+  // <style>. shared-renderer builds its checkbox with { type: 'checkbox' }, so
+  // dropping this renders a text input under jsdom and any assertion on that
+  // checkbox would pass or fail for the wrong reason.
+  if (info.type !== undefined) {
+    if (el instanceof HTMLInputElement) {
+      el.type = info.type;
+    } else if (el instanceof HTMLStyleElement) {
+      el.setAttribute('type', info.type);
+    }
+  }
   for (const [name, value] of Object.entries(info.attr ?? {})) {
     if (value === null) continue;
     el.setAttribute(name, String(value));

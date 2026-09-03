@@ -106,7 +106,6 @@ function makeItem(overrides: Partial<VirtualItem> = {}): VirtualItem {
     cardData: { path: 'note.md' } as unknown as VirtualItem['cardData'],
     entry: null as unknown as VirtualItem['entry'],
     groupKey: undefined,
-    compactStacked: false,
     hasBeenMounted: false,
     el: null,
     handle: null,
@@ -125,38 +124,6 @@ function mount(stub: MountStub, item: VirtualItem, container: HTMLElement) {
 // ---------------------------------------------------------------------------
 
 describe('mount/unmount round trip', () => {
-  it('carries compactStacked across unmount and reapplies it on remount', () => {
-    const stub = makeStub();
-    const container = document.createElement('div');
-    const item = makeItem();
-
-    mount(stub, item, container);
-    // Stand in for the batched responsive pass that stacks a narrow card
-    item.el!.classList.add('compact-stacked');
-
-    unmountVirtualItem.call(stub, item);
-    expect(item.compactStacked).toBe(true);
-
-    mount(stub, item, container);
-    expect(item.el!.classList.contains('compact-stacked')).toBe(true);
-  });
-
-  it('does not resurrect compactStacked when the card was not stacked', () => {
-    const stub = makeStub();
-    const container = document.createElement('div');
-    const item = makeItem({ compactStacked: true });
-
-    mount(stub, item, container);
-    expect(item.el!.classList.contains('compact-stacked')).toBe(true);
-
-    item.el!.classList.remove('compact-stacked');
-    unmountVirtualItem.call(stub, item);
-    expect(item.compactStacked).toBe(false);
-
-    mount(stub, item, container);
-    expect(item.el!.classList.contains('compact-stacked')).toBe(false);
-  });
-
   it('sets an explicit height on mount and removes it on unmount', () => {
     const stub = makeStub();
     const container = document.createElement('div');

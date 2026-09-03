@@ -416,9 +416,9 @@ export function setupHoverKeyboardNavigation(
     const isCardFocused = activeEl?.classList.contains('card');
 
     // Check the DOM-focused card's container for visible focus state
-    const focusedCardContainer = activeEl?.closest(
+    const focusedCardContainer = activeEl?.closest<FocusManagedContainer>(
       '.dynamic-views-masonry, .dynamic-views-grid'
-    ) as (HTMLElement & { _keyboardNavActive?: boolean }) | null;
+    );
     const isVisiblyFocused =
       focusedCardContainer?._keyboardNavActive && isCardFocused;
 

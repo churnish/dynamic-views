@@ -3,16 +3,23 @@
     position: relative;
     width: 100%;
     max-width: 100%;
-    /* Horizontal axis only: cards must not paint over the native overlay
-       scrollbar, but the press lift and sticky group header borders overflow
-       vertically and must stay visible. overflow-clip-margin cannot carry the
-       vertical case — WebKit ships it only behind a default-off flag, so on iOS
-       it computes to nothing and the first card's lift is cut at the padding box.
-       Kept for Chromium, where it still gives the horizontal axis room for hover
-       scale on edge columns. */
-    overflow-x: clip;
-    overflow-y: visible;
-    overflow-clip-margin: var(--dynamic-views-bases-view-padding);
+    /* BOTH axes, because overflow-clip-margin is ignored unless both are clipped.
+       Clipping only the horizontal axis left the margin inert and the clip landed
+       on the border box, so card shadows painted nothing at all into the view's
+       inline padding — measured a flat 255 across all 12px, against a 244 -> 223
+       falloff once both axes clip. Interior gaps were never affected because they
+       sit inside this container, which is what made it read as an edge-only fault.
+       The horizontal clip earns its place separately: it keeps a mispositioned
+       card from giving .bases-view a horizontal scrollbar.
+       The margin covers what the vertical axis previously needed `visible` for —
+       the press lift is 2px and sticky group header borders are thinner still.
+       Sized to the shadow, NOT to the view padding: at the padding's 12px the
+       shadow below the last row stopped dead at the end-of-view line instead of
+       fading past it. Horizontally the extra reach costs nothing — .bases-view
+       clips at the pane edge either way, and the left-edge falloff is identical
+       at both values. */
+    overflow: clip;
+    overflow-clip-margin: var(--dynamic-views-card-shadow-reach);
 
     .card .card-previews {
       flex-grow: 1;
@@ -127,11 +134,12 @@
     contain: layout style paint;
   }
 
-  // Must not exceed MOUNT_REMEASURE_MS / MASONRY_CORRECTION_MS in
-  // src/core/constants.ts — transitions must finish before next reposition tick
-  --masonry-reposition-duration: 200ms;
-
   /* Masonry positioned cards.
+     top/left are deliberately NOT transitioned — repositioning is always instant.
+     Animated moves lag whole viewports behind fast resize drags (each ~10ms frame
+     retargets the transition; measured 2,856px), and instant writes keep positions
+     in exact sync with scrollTop compensation. Matches native Obsidian, which
+     never animates layout shifts.
      No opacity transition — the 0→1 fade triggers GPU compositing which
      switches text to grayscale antialiasing (visible blur on all platforms).
      Batch append/mount fade uses card-fade-in animation instead (animations
@@ -141,19 +149,20 @@
     position: absolute;
     contain: layout style paint;
     transition:
-      top var(--masonry-reposition-duration) ease,
-      left var(--masonry-reposition-duration) ease,
       box-shadow var(--dynamic-views-anim-duration-fast) ease-in-out,
       background-color var(--dynamic-views-anim-duration-fast) ease,
       scale var(--dynamic-views-anim-duration-fast) ease,
       translate var(--dynamic-views-anim-duration-fast) ease;
   }
+}
 
-  // Instant repositioning during scroll-idle remeasure — overrides default
-  // transition so positions update in sync with scrollTop compensation
-  .masonry-skip-transition .card.masonry-positioned {
-    transition: none !important;
-  }
+/* WebKit ships overflow-clip-margin behind a default-off flag, so there the margin
+   computes to nothing and clipping the vertical axis would cut the first card's
+   press lift at the padding box. Left visible on iOS, which also leaves the
+   horizontal margin inert — the platform keeps exactly the shadow behaviour it has
+   always had, and the fix above is Chromium-only by construction. */
+body.is-ios .dynamic-views .dynamic-views-masonry {
+  overflow-y: visible;
 }
 
 /* Force content rendering during masonry height measurement

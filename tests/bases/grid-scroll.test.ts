@@ -4,11 +4,19 @@
  *   - checkAndLoadMore guard conditions (isLoading, virtualItemCount, distanceFromBottom)
  *   - remeasureMountedCards scroll-compensation read-back
  *   - expandGroup data-derived start index
+ *   - remeasureMountedCards collapsed-pane guard
  *
- * All four are private on DynamicViewsGridView and cannot be imported directly.
- * These tests verify the same pure arithmetic to ensure correctness and catch regressions.
+ * All of these are private on DynamicViewsGridView. Most are covered by
+ * replicating the same pure arithmetic here — those replicas can drift from the
+ * source silently, so they document behaviour rather than pin it. The
+ * collapsed-pane guard is the exception: it drives the real method off the
+ * prototype with a minimal stub as `this`, the pattern mount-roundtrip.test.ts
+ * uses, so removing the guard fails the test.
  */
 
+import { describe, it, expect, vi } from 'vitest';
+import { DynamicViewsGridView } from '../../src/bases/grid-view';
+import type { VirtualItem } from '../../src/core/virtual-scroll';
 import {
   ROWS_PER_COLUMN,
   MAX_BATCH_SIZE,
@@ -277,6 +285,8 @@ describe('expandGroup start index', () => {
 // ---------------------------------------------------------------------------
 
 describe('remeasureMountedCards collapsed-pane guard', () => {
+  const GAP = 8;
+
   interface Item {
     y: number;
     height: number;
@@ -288,7 +298,9 @@ describe('remeasureMountedCards collapsed-pane guard', () => {
     return paneClientHeight !== 0;
   }
 
-  /** Replicates the anchor loop and scroll compensation of remeasureMountedCards */
+  /** Replicates the anchor loop and scroll compensation of remeasureMountedCards.
+   *  Single-column projection — one card per row — which is why the poisoned
+   *  fixture's y values step by the gap alone rather than by a row height. */
   function computeCompensatedScrollTop(
     items: Item[],
     groupOffsetBefore: number,
@@ -311,7 +323,7 @@ describe('remeasureMountedCards collapsed-pane guard', () => {
     let y = 0;
     for (let i = 0; i < measured.length; i++) {
       measured[i].y = y;
-      y += measured[i].height + 8;
+      y += measured[i].height + GAP;
     }
     const delta = groupOffsetAfter + measured[anchorIndex].y - anchorOldY;
     return Math.abs(delta) > 1 ? scrollTop + delta : scrollTop;
@@ -351,5 +363,115 @@ describe('remeasureMountedCards collapsed-pane guard', () => {
 
   it('intact geometry preserves a mid-scroll position', () => {
     expect(computeCompensatedScrollTop(INTACT, 12, 12, 300)).toBe(300);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// remeasureMountedCards — the shipped method, driven off the prototype
+// ---------------------------------------------------------------------------
+
+describe('remeasureMountedCards collapsed-pane guard (real method)', () => {
+  interface RemeasureStub {
+    feedContainerRef: { current: { isConnected: boolean } | null };
+    scrollEl: { clientHeight: number; scrollTop: number };
+    virtualItems: VirtualItem[];
+    cachedGroupOffsets: Map<string | undefined, number>;
+    placeholderEls: Map<VirtualItem, HTMLElement>;
+    measureLane: HTMLElement | null;
+    touchActive: boolean;
+    lastTouchEndTime: number;
+    compensatingScrollCount: number;
+    committedRow: number | null;
+    recomputeYPositions: () => void;
+    refreshGroupOffsets: () => void;
+    syncVirtualScroll: () => void;
+    checkAndLoadMore: () => void;
+  }
+
+  const remeasureMountedCards = (
+    DynamicViewsGridView.prototype as unknown as {
+      remeasureMountedCards: (this: RemeasureStub) => void;
+    }
+  ).remeasureMountedCards;
+
+  /** A mounted card whose real box differs from the height the layout recorded. */
+  function mountedItem(recordedHeight: number, domHeight: number): VirtualItem {
+    const el = document.createElement('div');
+    Object.defineProperty(el, 'offsetHeight', { value: domHeight });
+    Object.defineProperty(el, 'offsetWidth', { value: 300 });
+    return {
+      el,
+      height: recordedHeight,
+      y: 0,
+      x: 0,
+      groupKey: undefined,
+    } as unknown as VirtualItem;
+  }
+
+  function makeStub(clientHeight: number, items: VirtualItem[]): RemeasureStub {
+    return {
+      feedContainerRef: { current: { isConnected: true } },
+      scrollEl: { clientHeight, scrollTop: 0 },
+      virtualItems: items,
+      cachedGroupOffsets: new Map([[undefined, 0]]),
+      placeholderEls: new Map(),
+      measureLane: null,
+      touchActive: false,
+      lastTouchEndTime: 0,
+      compensatingScrollCount: 0,
+      committedRow: null,
+      recomputeYPositions: vi.fn(),
+      refreshGroupOffsets: vi.fn(),
+      syncVirtualScroll: vi.fn(),
+      checkAndLoadMore: vi.fn(),
+    };
+  }
+
+  it('leaves item geometry untouched when the pane is collapsed', () => {
+    // A hidden tab reports clientHeight 0 and every card offsetHeight 0. Without
+    // the guard the drift check reads that as real shrinkage and zeroes heights.
+    const items = [mountedItem(208, 0), mountedItem(208, 0)];
+    const stub = makeStub(0, items);
+
+    remeasureMountedCards.call(stub);
+
+    expect(items[0].height).toBe(208);
+    expect(items[1].height).toBe(208);
+    expect(stub.recomputeYPositions).not.toHaveBeenCalled();
+    expect(stub.refreshGroupOffsets).not.toHaveBeenCalled();
+    expect(stub.syncVirtualScroll).not.toHaveBeenCalled();
+  });
+
+  it('remeasures normally when the pane has height', () => {
+    // Same drift, laid-out pane: the guard must not block legitimate work.
+    const items = [mountedItem(208, 240), mountedItem(208, 240)];
+    const stub = makeStub(784, items);
+
+    remeasureMountedCards.call(stub);
+
+    expect(items[0].height).toBe(240);
+    expect(items[1].height).toBe(240);
+    expect(stub.recomputeYPositions).toHaveBeenCalled();
+    expect(stub.syncVirtualScroll).toHaveBeenCalled();
+  });
+
+  it('does no work when the pane has height but nothing drifted', () => {
+    const items = [mountedItem(208, 208)];
+    const stub = makeStub(784, items);
+
+    remeasureMountedCards.call(stub);
+
+    expect(stub.recomputeYPositions).not.toHaveBeenCalled();
+  });
+
+  it('bails before the guard when the feed container is gone', () => {
+    const items = [mountedItem(208, 0)];
+    const stub = makeStub(784, items);
+    stub.feedContainerRef.current = null;
+
+    remeasureMountedCards.call(stub);
+
+    expect(items[0].height).toBe(208);
+    expect(stub.recomputeYPositions).not.toHaveBeenCalled();
   });
 });

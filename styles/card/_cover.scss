@@ -160,7 +160,12 @@
    MASONRY COVER HEIGHT OVERRIDES
    ============================================ */
 
-/* Masonry cover height: use slider value (crop mode only) */
+/* Masonry cover height: use slider value (crop mode only).
+   height: 0 + min-height: 0 make the box purely padding-driven (the Grid
+   pattern in _cover-elements.scss): the height: 100% it otherwise inherits
+   resolves against the wrapper's PREVIOUS-pass height mid-resize and stacks
+   onto the fresh border-box padding — covers double-count (measured +588px)
+   and clip to a top strip during drags. Same for the three rules below. */
 [data-view-type='dynamic-views-masonry']
   .dynamic-views:not(.image-fit-contain)
   .card.card-cover-top.image-format-cover
@@ -169,6 +174,8 @@
   .dynamic-views:not(.image-fit-contain)
   .card.card-cover-bottom.image-format-cover
   .card-cover {
+  height: 0;
+  min-height: 0;
   padding-top: calc(
     var(--dynamic-views-image-aspect-ratio, 0.55) * 100%
   ) !important;
@@ -184,6 +191,8 @@
   .dynamic-views.image-fit-contain
   .card.card-cover-bottom.image-format-cover
   .card-cover {
+  height: 0;
+  min-height: 0;
   padding-top: calc(
     min(
         var(
@@ -207,8 +216,8 @@
    it carries one more element but one fewer class, so this selector outranks
    it. */
 body:not(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-both
+    .dynamic-views-trim-cover-bars-grid,
+    .dynamic-views-trim-cover-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
@@ -217,43 +226,29 @@ body:not(
     .card-cover-bottom
   ).image-format-cover.has-cover:not(.image-ratio-known)
   .card-cover {
+  height: 0;
+  min-height: 0;
   padding-top: 0;
 }
 
 /* Masonry contain mode ON: use slider value (top/bottom bars visible) */
 body:is(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-both
+    .dynamic-views-trim-cover-bars-grid,
+    .dynamic-views-trim-cover-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
   .card.card-cover-top.image-format-cover
   .card-cover,
 body:is(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-both
+    .dynamic-views-trim-cover-bars-grid,
+    .dynamic-views-trim-cover-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
   .card.card-cover-bottom.image-format-cover
   .card-cover {
-  padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
-}
-
-/* Backward compat: old class-toggle → masonry fixed cover height */
-body.dynamic-views-fixed-cover-height:not(
-    [class*='dynamic-views-fixed-cover-height-']
-  )
-  [data-view-type='dynamic-views-masonry']
-  .dynamic-views.image-fit-contain
-  .card.card-cover-top.image-format-cover
-  .card-cover,
-body.dynamic-views-fixed-cover-height:not(
-    [class*='dynamic-views-fixed-cover-height-']
-  )
-  [data-view-type='dynamic-views-masonry']
-  .dynamic-views.image-fit-contain
-  .card.card-cover-bottom.image-format-cover
-  .card-cover {
+  height: 0;
+  min-height: 0;
   padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
 }

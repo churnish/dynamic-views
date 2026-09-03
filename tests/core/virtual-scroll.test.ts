@@ -12,10 +12,10 @@ import type { VirtualItem } from '../../src/core/virtual-scroll';
 import type { MountEstimateProfile } from '../../src/types';
 import {
   UNMEASURED_CARD_HEIGHT,
-  FIXED_COVER_HEIGHT_GRID,
-  FIXED_COVER_HEIGHT_MASONRY,
-  FIXED_COVER_HEIGHT_BOTH,
-  FIXED_COVER_HEIGHT_NONE,
+  TRIM_COVER_BARS_MASONRY,
+  TRIM_COVER_BARS_GRID,
+  TRIM_COVER_BARS_NONE,
+  TRIM_COVER_BARS_BOTH,
 } from '../../src/core/constants';
 
 function createCard(
@@ -85,49 +85,49 @@ describe('measureScalableHeight', () => {
     expect(measureScalableHeight(card)).toBe(0);
   });
 
-  it('returns 0 for masonry card with fixed-cover-height-masonry', () => {
-    document.body.classList.add(FIXED_COVER_HEIGHT_MASONRY);
+  it('returns 0 for masonry card with trim-cover-bars-grid', () => {
+    document.body.classList.add(TRIM_COVER_BARS_GRID);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
     expect(measureScalableHeight(card)).toBe(0);
   });
 
-  it('returns 0 for masonry card with fixed-cover-height-both', () => {
-    document.body.classList.add(FIXED_COVER_HEIGHT_BOTH);
+  it('returns 0 for masonry card with trim-cover-bars-none', () => {
+    document.body.classList.add(TRIM_COVER_BARS_NONE);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
     expect(measureScalableHeight(card)).toBe(0);
   });
 
-  it('returns 0 for grid card with fixed-cover-height-grid', () => {
-    document.body.classList.add(FIXED_COVER_HEIGHT_GRID);
+  it('returns 0 for grid card with trim-cover-bars-masonry', () => {
+    document.body.classList.add(TRIM_COVER_BARS_MASONRY);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(0);
   });
 
-  it('returns 0 for grid card with fixed-cover-height-both', () => {
-    document.body.classList.add(FIXED_COVER_HEIGHT_BOTH);
+  it('returns 0 for grid card with trim-cover-bars-none', () => {
+    document.body.classList.add(TRIM_COVER_BARS_NONE);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(0);
   });
 
-  it('returns 0 for grid card with no body class (Style Settings absent fallback)', () => {
-    const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
-    expect(measureScalableHeight(card)).toBe(0);
-  });
-
-  it('returns wrapper height for grid card with fixed-cover-height-none', () => {
-    document.body.classList.add(FIXED_COVER_HEIGHT_NONE);
+  it('returns wrapper height for grid card with no body class (Style Settings absent fallback)', () => {
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for grid card with fixed-cover-height-masonry', () => {
-    document.body.classList.add(FIXED_COVER_HEIGHT_MASONRY);
+  it('returns wrapper height for grid card with trim-cover-bars-both', () => {
+    document.body.classList.add(TRIM_COVER_BARS_BOTH);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for masonry card with fixed-cover-height-grid', () => {
-    document.body.classList.add(FIXED_COVER_HEIGHT_GRID);
+  it('returns wrapper height for grid card with trim-cover-bars-grid', () => {
+    document.body.classList.add(TRIM_COVER_BARS_GRID);
+    const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
+    expect(measureScalableHeight(card)).toBe(200);
+  });
+
+  it('returns wrapper height for masonry card with trim-cover-bars-masonry', () => {
+    document.body.classList.add(TRIM_COVER_BARS_MASONRY);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
     expect(measureScalableHeight(card)).toBe(200);
   });

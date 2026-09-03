@@ -70,9 +70,9 @@
 }
 
 /* Grid fixed cover-bottom height: slider value (default — fires with or without Style Settings) */
-body:not(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:is(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -83,9 +83,9 @@ body:not(
   padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
 }
 
-body:not(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:is(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -97,9 +97,9 @@ body:not(
 }
 
 /* Grid dynamic cover-bottom height: match tallest image in row via JS-set variable */
-body:is(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:not(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -119,9 +119,9 @@ body:is(
   );
 }
 
-body:is(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:not(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -146,9 +146,9 @@ body:is(
    Only the dynamic-height paths need this — everywhere else the height comes
    from the slider and is correct before anything loads. Scoped to .has-cover so
    placeholder cards, which never load an image, keep their reserved space. */
-body:is(
-    .dynamic-views-fixed-cover-height-masonry,
-    .dynamic-views-fixed-cover-height-none
+body:not(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -258,32 +258,34 @@ body:not(.dynamic-views-cover-disable-hover-zoom)
    COVER-CONTENT BORDER
    ============================================ */
 
-/* Border between cover and card content — inherits --card-border-color from card */
+/* Border between cover and card content — inherits --card-border-color-rendered from card */
 body.dynamic-views-show-cover-divider
   .dynamic-views
   .card.card-cover-top.image-format-cover
   .card-cover-wrapper {
   border-bottom: var(--card-border-thickness-fixed) solid
-    var(--card-border-color);
+    var(--card-border-color-rendered);
 }
 body.dynamic-views-show-cover-divider
   .dynamic-views
   .card.card-cover-bottom.image-format-cover
   .card-cover-wrapper {
-  border-top: var(--card-border-thickness-fixed) solid var(--card-border-color);
+  border-top: var(--card-border-thickness-fixed) solid
+    var(--card-border-color-rendered);
 }
 body.dynamic-views-show-cover-divider
   .dynamic-views
   .card.card-cover-left.image-format-cover
   .card-cover-wrapper {
   border-right: var(--card-border-thickness-fixed) solid
-    var(--card-border-color);
+    var(--card-border-color-rendered);
 }
 body.dynamic-views-show-cover-divider
   .dynamic-views
   .card.card-cover-right.image-format-cover
   .card-cover-wrapper {
-  border-left: var(--card-border-thickness-fixed) solid var(--card-border-color);
+  border-left: var(--card-border-thickness-fixed) solid
+    var(--card-border-color-rendered);
 }
 
 /* ============================================

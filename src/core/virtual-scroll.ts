@@ -8,9 +8,9 @@ import type { CardData, CardHandle } from './card-data';
 import type { MountEstimateProfile } from '../types';
 import {
   UNMEASURED_CARD_HEIGHT,
-  FIXED_COVER_HEIGHT_MASONRY,
-  FIXED_COVER_HEIGHT_BOTH,
-  FIXED_COVER_HEIGHT_NONE,
+  TRIM_COVER_BARS_GRID,
+  TRIM_COVER_BARS_MASONRY,
+  TRIM_COVER_BARS_NONE,
 } from './constants';
 
 /** Lightweight representation of a card's position and data when unmounted */
@@ -41,8 +41,6 @@ export interface VirtualItem {
   col: number;
   /** Group key (undefined for ungrouped) */
   groupKey: string | undefined;
-  /** Cached compact-stacked state — persists across virtual scroll mount/unmount to avoid forced layout from wrapping detection during momentum scroll */
-  compactStacked: boolean;
   /** True after the card has been mounted at least once (distinguishes remount from first mount) */
   hasBeenMounted: boolean;
   /** DOM element when mounted, null when unmounted */
@@ -113,23 +111,23 @@ export function getAnchorTop(
   return null;
 }
 
-/** Check if fixed cover height is active for this card's view context.
- *  Masonry: explicit opt-in (-masonry or -both).
- *  Grid: default on — off only when -masonry or -none is explicit.
- *  Matches CSS :not(-masonry, -none) fallback (no class = fixed height on). */
+/** Check if the cover keeps its full slider height in this card's view context.
+ *  True wherever "Trim letterbox bars" does NOT cover the view: -grid or -none
+ *  for Masonry, -masonry or -none for Grid.
+ *  Matches the CSS gates, whose Grid rules use the same :not() fallback. */
 function isFixedCoverHeight(cardEl: HTMLElement): boolean {
   const body = cardEl.ownerDocument.body;
   const isMasonry = !!cardEl.closest('.dynamic-views-masonry');
   if (isMasonry) {
     return (
-      body.classList.contains(FIXED_COVER_HEIGHT_MASONRY) ||
-      body.classList.contains(FIXED_COVER_HEIGHT_BOTH)
+      body.classList.contains(TRIM_COVER_BARS_GRID) ||
+      body.classList.contains(TRIM_COVER_BARS_NONE)
     );
   }
-  // Grid: fixed height is OFF only when -masonry or -none is explicitly set
+  // Grid: the default trims, so a full-height cover needs an explicit exclusion
   return (
-    !body.classList.contains(FIXED_COVER_HEIGHT_MASONRY) &&
-    !body.classList.contains(FIXED_COVER_HEIGHT_NONE)
+    body.classList.contains(TRIM_COVER_BARS_MASONRY) ||
+    body.classList.contains(TRIM_COVER_BARS_NONE)
   );
 }
 

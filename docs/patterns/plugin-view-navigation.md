@@ -2,7 +2,7 @@
 title: Plugin view navigation
 description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-28
+updated: 2026-09-02
 ---
 # Plugin view navigation
 
@@ -194,6 +194,17 @@ These classes are applied by the `FullScreenController` during bar hide/show tra
 | `dynamic-views-navbar-animated` | `.mobile-navbar` | At mount, removed at unmount | Android only |
 | `dynamic-views-navbar-hidden` | `.mobile-navbar` | During hide rAF, removed by `clearNavbarInlines()` | Android only |
 | `dynamic-views-navbar-show` | `.mobile-navbar` | During show path, removed by `clearNavbarInlines()` | iOS only |
+
+## Embed wrappers
+
+Both embed forms carry `.bases-embed` on the wrapper, verified against live DOM — so `.bases-embed` is the single correct embed predicate. `.internal-embed` misses the code-block form entirely.
+
+| Form | Wrapper element |
+|---|---|
+| `![[File.base]]` | `div.internal-embed.bases-embed` |
+| ` ```base ` code block | `div.block-language-base.bases-embed` |
+
+Inside the wrapper, `.bases-header`, `.bases-search-row`, `.bases-error`, `.bases-view` and `.embed-actions` are siblings — the toolbar sits **above** the scroller, not inside it. `embed-actions` is not always present.
 
 ## Other structural elements
 

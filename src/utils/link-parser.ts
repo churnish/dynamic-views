@@ -14,7 +14,7 @@ export interface ParsedLink {
 /**
  * Check if URL is a web URL (http:// or https://)
  */
-function isWebUrl(url: string): boolean {
+export function isWebUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
 }
 
