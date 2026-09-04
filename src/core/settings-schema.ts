@@ -117,7 +117,7 @@ const CARD_BACKGROUND_OPTIONS: Record<CardBackgroundPreset, string> = {
 };
 
 const SHADOW_DEPTH_OPTIONS: Record<ShadowDepthPreset, string> = {
-  none: 'Disable',
+  none: 'None',
   subtle: 'Subtle',
   soft: 'Soft',
   dramatic: 'Dramatic',
@@ -741,8 +741,10 @@ export function getBasesViewOptions(
           displayName: 'Embedded height',
           key: 'embeddedHeight',
           placeholder: '400',
-          // Stored as a number, edited as text — same conversion as minimumColumns.
-          // The 0 default becomes an empty field so the placeholder shows through.
+          // Only the defaults table and stored templates hold a number; the
+          // YAML and this control both carry the string form, so the default
+          // has to be converted here. The 0 default becomes an empty field so
+          // the placeholder shows through.
           default: d.embeddedHeight > 0 ? String(d.embeddedHeight) : '',
         },
         {

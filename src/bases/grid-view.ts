@@ -71,7 +71,6 @@ import {
   loadContentForEntries,
   processGroups,
   renderGroupHeader,
-  setGroupHeadingCollapsed,
   hasGroupBy,
   serializeGroupKey,
   setGroupKeyDataset,
@@ -104,7 +103,6 @@ import {
   getAnchorTop,
   type ScrollAnchor,
 } from '../core/virtual-scroll';
-import { setupStickyHeaderObserver } from './sticky-header';
 import {
   initializeTextPreviewClamp,
   initializeTextPreviewClampForCards,
@@ -138,6 +136,8 @@ export class DynamicViewsGridView extends CardViewShared {
     return getOwnerWindow(this.containerEl).devicePixelRatio;
   }
   private _collapsedGroupsLoaded = false;
+  /** The view name the in-memory folds were loaded for — null until the first load. */
+  private _collapsedGroupsViewName: string | null = null;
   private scrollPreservation: ScrollPreservation | null = null;
   private cardRenderer: SharedCardRenderer;
 
@@ -207,8 +207,6 @@ export class DynamicViewsGridView extends CardViewShared {
   private lastObservedWidth: number = 0;
   /** Last width the pane actually had — lastObservedWidth is zeroed by every hide, so it cannot tell a restore from a real resize. */
   private lastNonZeroObservedWidth: number = 0;
-  private stickyHeaders: ReturnType<typeof setupStickyHeaderObserver> | null =
-    null;
   private hasBatchAppended: boolean = false;
   private lastDataUpdateTime = { value: 0 };
   private trailingUpdate: {
@@ -271,18 +269,7 @@ export class DynamicViewsGridView extends CardViewShared {
     collapseKey: string,
     headerEl: HTMLElement
   ): void {
-    const wasCollapsed = this.collapsedGroups.has(collapseKey);
-    if (wasCollapsed) {
-      this.collapsedGroups.delete(collapseKey);
-    } else {
-      this.collapsedGroups.add(collapseKey);
-    }
-    setGroupHeadingCollapsed(headerEl, !wasCollapsed);
-
-    // Persist collapse state (async — in-memory state is authoritative)
-    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
-      collapsedGroups: Array.from(this.collapsedGroups),
-    });
+    const wasCollapsed = this.applyGroupCollapseToggle(collapseKey, headerEl);
 
     const groupEl =
       headerEl
@@ -801,16 +788,20 @@ export class DynamicViewsGridView extends CardViewShared {
         isNewView = viewInfo?.isNew ?? false;
       }
 
-      // Load collapsed groups from persisted UI state only on first render.
-      // After that, the in-memory Set is authoritative (toggleGroupCollapse persists changes).
-      // Reloading on every onDataUpdated is unsafe: style-settings triggers onDataUpdated
-      // with stale persistence or wrong-file lookups, wiping the in-memory state.
-      if (!this._collapsedGroupsLoaded) {
+      // Load collapsed groups from persisted UI state on the first render, and again whenever the view name changes.
+      // In between, the in-memory Set is authoritative (toggleGroupCollapse persists changes). Reloading on every onDataUpdated is unsafe: style-settings triggers onDataUpdated with stale persistence or wrong-file lookups, wiping the in-memory state.
+      // Switching between two views of one base reuses this instance and swaps config, so without the name check the second view renders the first's folds and the next toggle persists them under the second's key.
+      // Keyed on the name rather than on basesStateKey, which is deliberately allowed to move: a wikilink embed's key flips from the host-note fallback to the shared id once the base is opened standalone, and the in-memory folds are what carry across on the next write.
+      if (
+        !this._collapsedGroupsLoaded ||
+        (viewName && this._collapsedGroupsViewName !== viewName)
+      ) {
         const basesState = this.plugin.persistenceManager.getBasesState(
           this.basesStateKey
         );
         this.collapsedGroups = new Set(basesState.collapsedGroups ?? []);
         this._collapsedGroupsLoaded = true;
+        this._collapsedGroupsViewName = viewName ?? null;
       }
 
       // Guard: return early if data not yet initialized (race condition with MutationObserver)
@@ -1468,19 +1459,7 @@ export class DynamicViewsGridView extends CardViewShared {
         }
       }
 
-      // Rebuild sticky header observer for all non-collapsed group headings.
-      // Skipped in embeds, where headings are not sticky: the observer would
-      // only toggle a .stuck class no rule there consumes.
-      this.stickyHeaders?.disconnect();
-      this.stickyHeaders = null;
-      if (!this.isEmbedded) {
-        this.stickyHeaders = setupStickyHeaderObserver(this.scrollEl);
-        feedEl
-          .querySelectorAll<HTMLElement>(
-            '.bases-group-heading:not(.is-collapsed)'
-          )
-          .forEach((h) => this.stickyHeaders!.observe(h));
-      }
+      this.rebuildStickyHeaders(feedEl);
 
       // Update total entries for end indicator (excludes collapsed groups)
       this.recalculateTotalEntries();

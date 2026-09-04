@@ -9,9 +9,10 @@
  * A scroll listener writing the opacity is the only approach that works.
  * CSS scroll-driven animations were tried and rejected on-device: an
  * `animation-timeline` on `.bases-view`, or on any ancestor of Masonry/Grid's
- * absolutely positioned cards, breaks card rendering outright on both engines,
- * and hosting the timeline elsewhere leaves the pseudo-elements unpainted on
- * WebKit. See docs/dev/embed-scroll-fade.md.
+ * absolutely positioned cards, breaks card rendering outright on both engines.
+ * Hosting the timeline elsewhere survived that, but never painted on WebKit —
+ * measured against the pseudo-element prototype the real strips below replaced,
+ * so it indicts the timeline, not the elements. See docs/dev/embed-scroll-fade.md.
  */
 
 import { getOwnerWindow } from '../utils/owner-window';

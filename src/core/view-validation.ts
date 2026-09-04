@@ -1,5 +1,5 @@
 /**
- * Shared validation constants for ViewDefaults cleanup.
+ * Shared validation constants and repair predicates for ViewDefaults cleanup.
  * Used by cleanupTemplateSettings (persistence.ts) and cleanUpBaseFile (bases/utils.ts).
  */
 
@@ -21,10 +21,10 @@ export const VALID_VIEW_VALUES: Partial<
   imageFormat: ['thumbnail', 'cover', 'poster', 'backdrop'],
   posterDisplayMode: ['fade', 'overlay'],
   tint: ['adapt', 'dark', 'light'],
-  imagePosition: ['right', 'left', 'top', 'bottom'],
+  imagePosition: ['left', 'right', 'top', 'bottom'],
   imageFit: ['crop', 'contain'],
   propertyNames: ['hide', 'inline', 'above'],
-  rightPropertyPosition: ['column', 'left', 'right'],
+  rightPropertyPosition: ['left', 'column', 'right'],
   minimumColumns: ['one', 'two'],
   titleColor: TEXT_COLOR_PRESETS,
   subtitleColor: TEXT_COLOR_PRESETS,
@@ -43,6 +43,48 @@ export const VALID_VIEW_VALUES: Partial<
 export const VIEW_DEFAULTS_TYPES: Record<string, string> = {};
 for (const [key, value] of Object.entries(VIEW_DEFAULTS)) {
   VIEW_DEFAULTS_TYPES[key] = typeof value;
+}
+
+/** Where a stored ViewDefaults value came from — the two disagree on type for some keys. */
+export type ViewSettingStore = 'yaml' | 'template';
+
+/**
+ * Whether `value` carries the type `key` expects in the given store. A key with
+ * no entry in VIEW_DEFAULTS_TYPES is not ours to judge and always passes.
+ *
+ * Two keys are exempt because their stored type legitimately differs from the
+ * VIEW_DEFAULTS one, and deleting a valid value is the worst outcome here:
+ * minimumColumns is a dropdown both stores hold as 'one'/'two' against a
+ * numeric default, and embeddedHeight rides a text control, so Bases YAML holds
+ * "300" where the default is a number. A template stores the cap already
+ * parsed, so only the YAML side of embeddedHeight is exempt.
+ */
+export function hasExpectedValueType(
+  key: string,
+  value: unknown,
+  store: ViewSettingStore
+): boolean {
+  const expectedType = VIEW_DEFAULTS_TYPES[key];
+  if (!expectedType) return true;
+  if (key === 'minimumColumns') return true;
+  if (key === 'embeddedHeight' && store === 'yaml') return true;
+  return typeof value === expectedType;
+}
+
+/**
+ * The value `key` should hold: `value` when it is a valid option for an enum
+ * field, the VIEW_DEFAULTS value when it is not, and `value` untouched for any
+ * field that is not an enum. Callers compare against what they passed in to
+ * learn whether a repair happened.
+ *
+ * minimumColumns is exempt for the same reason as the type check — its stored
+ * strings never match the numeric default, so every store would look invalid.
+ */
+export function repairEnumValue(key: string, value: unknown): unknown {
+  if (key === 'minimumColumns') return value;
+  const validValues = VALID_VIEW_VALUES[key as keyof ViewDefaults];
+  if (!validValues || validValues.includes(String(value))) return value;
+  return VIEW_DEFAULTS[key as keyof ViewDefaults];
 }
 
 /**

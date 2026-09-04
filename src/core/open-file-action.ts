@@ -6,6 +6,8 @@
  * mutation here takes the full document list rather than assuming `document`.
  */
 
+import { swapExclusiveClass } from '../utils/class-swap';
+
 const OPEN_ON_CARD_CLASS = 'dynamic-views-open-on-card';
 
 /** Set on `.view-header` taps to decide whether a card image is interactive */
@@ -20,8 +22,7 @@ export function applyOpenFileActionClass(
 ): void {
   const cls = openOnTitle ? OPEN_ON_TITLE_CLASS : OPEN_ON_CARD_CLASS;
   for (const doc of docs) {
-    doc.body.classList.remove(...OPEN_ON_CLASSES);
-    doc.body.classList.add(cls);
+    swapExclusiveClass(doc.body, OPEN_ON_CLASSES, cls);
   }
 }
 

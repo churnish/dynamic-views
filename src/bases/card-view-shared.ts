@@ -17,9 +17,11 @@ import {
   serializeGroupKey,
   handleTemplateToggle,
   normalizeEmbeddedHeightConfig,
+  setGroupHeadingCollapsed,
   setupStyleSettingsObserver,
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
+import { setupStickyHeaderObserver } from './sticky-header';
 import {
   createEmbedScrollFade,
   type EmbedScrollFadeController,
@@ -27,7 +29,6 @@ import {
 import { isMountEstimateProfile } from '../core/virtual-scroll';
 import { resetPersistentWidthCache } from '../core/property-measure';
 import { readBasesSettings } from '../core/settings-schema';
-import { getConfigBaseFile } from './base-file';
 import { normalizeSettingsPropertyNames } from '../core/property-display';
 import {
   buildDisplayToSyntaxMap,
@@ -56,7 +57,11 @@ export abstract class CardViewShared extends BasesView {
   // containerEl is created inside it, both before any shared member runs.
   protected scrollEl: HTMLElement;
   protected containerEl: HTMLElement;
-  /** Embedded .base views (via ![[file.base]]) skip the end indicator */
+  /** Whether this view sits inside a `.bases-embed` wrapper — both the
+   *  `![[file.base]]` form and the ```base code block, since core sets that
+   *  class on both. An embed skips the end indicator and the sticky group
+   *  header observer; it alone gets the edge fade, the `embeddedHeight` config
+   *  repair, and a UI-state key that falls back to the host note. */
   protected isEmbedded: boolean;
 
   /** Resolves from registry each time — survives hot-reload / plugin re-enable */
@@ -75,6 +80,8 @@ export abstract class CardViewShared extends BasesView {
   private lastRenderedConfig: unknown = null;
   protected totalEntries: number = 0;
   protected fullScreen: FullScreenController | null = null;
+  protected stickyHeaders: ReturnType<typeof setupStickyHeaderObserver> | null =
+    null;
 
   protected renderState: RenderState = {
     version: 0,
@@ -179,6 +186,43 @@ export abstract class CardViewShared extends BasesView {
     this.totalEntries = total;
   }
 
+  /** Flip one group's collapsed state, sync the heading, and persist. Returns
+   *  the state before the flip, which the caller branches on to expand or
+   *  destroy the group's cards. */
+  protected applyGroupCollapseToggle(
+    collapseKey: string,
+    headerEl: HTMLElement
+  ): boolean {
+    const wasCollapsed = this.collapsedGroups.has(collapseKey);
+    if (wasCollapsed) {
+      this.collapsedGroups.delete(collapseKey);
+    } else {
+      this.collapsedGroups.add(collapseKey);
+    }
+    setGroupHeadingCollapsed(headerEl, !wasCollapsed);
+
+    // Persist collapse state (async — in-memory state is authoritative)
+    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
+      collapsedGroups: Array.from(this.collapsedGroups),
+    });
+
+    return wasCollapsed;
+  }
+
+  /** Rebuild the sticky header observer over every non-collapsed group heading
+   *  under `root`. Skipped in embeds, where headings are not sticky: the
+   *  observer would only toggle a .stuck class no rule there consumes. */
+  protected rebuildStickyHeaders(root: HTMLElement): void {
+    this.stickyHeaders?.disconnect();
+    this.stickyHeaders = null;
+    if (this.isEmbedded) return;
+    const headers = setupStickyHeaderObserver(this.scrollEl);
+    this.stickyHeaders = headers;
+    root
+      .querySelectorAll<HTMLElement>('.bases-group-heading:not(.is-collapsed)')
+      .forEach((h) => headers.observe(h));
+  }
+
   /** Fold all groups — called by command palette */
   public foldAllGroups(): void {
     if (!this.data) return;
@@ -223,15 +267,13 @@ export abstract class CardViewShared extends BasesView {
    * Embed-only on purpose. A standalone view is already covered by
    * cleanUpBaseFile, and writing through config there would put Obsidian's
    * debounced config write in a race with that function's vault.process().
+   *
+   * Only the embed-or-not policy lives here. The narrower rule that keeps a
+   * ```base block's host note out of the write path is enforced inside
+   * normalizeEmbeddedHeightConfig, so no caller can drop it by accident.
    */
   protected normalizeEmbeddedHeightLocal(): void {
     if (!this.isEmbedded) return;
-    // Wikilink embeds only: `config.set` writes wherever the config lives, and for
-    // a ```base block that is the host note — Obsidian's saveFn re-serialises the
-    // whole block through a CM6 transaction, an automatic edit to a user's note,
-    // in their undo stack, discarding comments and hand formatting. A blank field
-    // is the lesser evil there, since the value it cannot show is the text above it.
-    if (!getConfigBaseFile(this.config)) return;
     normalizeEmbeddedHeightConfig(this.config);
   }
 

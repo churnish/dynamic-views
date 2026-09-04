@@ -1,17 +1,20 @@
 @use 'sass:list';
 @use 'sass:map';
 @use 'color-presets' as *;
+@use 'selectors' as *;
 
-// The two view types this plugin registers, named once for every rule that has to
-// scope to them — naming one silently applies to half the plugin. A mixin rather
-// than a selector variable because Sass preserves the source line break inside
-// :is(), so interpolating a one-line variable would reflow the compiled selectors.
-@mixin plugin-view($prefix, $suffix: '') {
-  #{$prefix}
-    .bases-view:is(
-      [data-view-type='dynamic-views-grid'],
-      [data-view-type='dynamic-views-masonry']
-    )#{$suffix} {
+// The sticky group-heading chain, emitted once. $prefix inserts `.bases-embed`
+// for the rules that withdraw the affordance inside an embed, and $state selects
+// the heading. Three rules mirrored it by hand, and the withdrawal only wins by
+// carrying every condition the sticky rule carries — a chain that drifts shorter
+// loses to it silently, no matter how specific it looks.
+@mixin sticky-group-heading($state, $prefix: '') {
+  body:not(.dynamic-views-disable-sticky-group-header)
+    #{$prefix}
+    .dynamic-views.is-grouped
+    .bases-cards-container
+    .dynamic-views-group-section
+    > .bases-group-heading#{$state} {
     @content;
   }
 }
@@ -161,10 +164,7 @@ $view-bg-schemes: (
   @return $sel;
 }
 
-@include plugin-view(
-  ".workspace-leaf-content[data-type='bases']",
-  ':is(#{view-bg-gate()})'
-) {
+@include plugin-view($bases-leaf, ':is(#{view-bg-gate()})') {
   background-color: var(--dynamic-views-view-bg-color);
 }
 
@@ -297,11 +297,7 @@ $embed-fade-distance: 28px;
 /* Sticky group headers (default: on) — collapsed headers should not stick.
    Headers are inside .dynamic-views-group-section wrappers so sticky
    scopes to each group's content height, not the entire feed. */
-body:not(.dynamic-views-disable-sticky-group-header)
-  .dynamic-views.is-grouped
-  .bases-cards-container
-  .dynamic-views-group-section
-  > .bases-group-heading:not(.is-collapsed) {
+@include sticky-group-heading(':not(.is-collapsed)') {
   position: sticky;
   /* Cancels the scroll port's own inset so the stuck heading sits flush with the
      pane top. Tracks the inset because it scales with the per-view card gap. */
@@ -364,34 +360,57 @@ body:not(.dynamic-views-disable-sticky-group-header)
   }
 }
 
+/* Keyboard navigation scrolls with scrollIntoView({ block: 'nearest' }), which aligns to
+   the scroll port's own edge and cannot see the heading painted over it — arrow-navigating
+   into a group's top row left the card's first ~30px behind the stuck heading. scroll-margin
+   moves the alignment edge down instead, so the card lands below the heading with a gap.
+   Built from the heading's own tokens rather than a measured pixel value, so a theme that
+   changes the row height stays correct: line box + its two paddings + one card gap.
+   Gated on the sticky rule's gate — with no stuck heading there is nothing to clear, and
+   the offset would strand cards short of the top edge. That gate is two rules, not one:
+   this selector matches the sticky rule's first two conditions, and the embed withdrawal
+   below matches the third. Any further condition added to the sticky affordance has to be
+   mirrored in both places or the two drift apart again. */
+body:not(.dynamic-views-disable-sticky-group-header)
+  .dynamic-views.is-grouped
+  .card {
+  scroll-margin-top: calc(
+    var(--bases-table-row-height, 30px) + var(--size-4-1) + var(--size-4-2) +
+      var(--dynamic-views-card-gap-floored)
+  );
+}
+
 /* Never sticky inside an embed. A stuck heading needs a scroll port whose top
    it can pin to, and an embed's is the note's scroller, not the view's — the
    heading would pin against the wrong inset and clip above the visible edge.
    An embed is a fixed-height excerpt rather than a feed to scan, so the heading
    has nothing to stay visible for. Native Bases sets no sticky heading at all,
    so this is the plugin's own affordance to withdraw.
-   Mirrors the sticky rule's selector exactly, plus .bases-embed: that rule
-   carries `body:not(...)` and `:not(.is-collapsed)` as well as its five classes,
-   so a shorter chain loses to it no matter how specific it looks.
+   Takes the sticky rule's whole chain from the mixin and adds .bases-embed, which
+   is the only way it outranks it: that rule carries `body:not(...)` and
+   `:not(.is-collapsed)` as well as its five classes.
    `setupStickyHeaderObserver` is skipped in embeds too, so no sentinel is
    created and `.stuck` is never applied here in the first place. */
+@include sticky-group-heading(':not(.is-collapsed)', '.bases-embed') {
+  position: static;
+}
+
+/* Withdraws the scroll-margin with the sticky rule above: an embed's heading stays in
+   flow, so reserving a heading's worth of space above every card only lands arrow-navigated
+   cards short of the top edge — the exact miss the scroll-margin exists to fix.
+   Mirrors that rule's chain plus .bases-embed for the same specificity reason: the base
+   rule scores (0,4,1) because its `:not()` counts as a class, so only the full chain wins. */
 body:not(.dynamic-views-disable-sticky-group-header)
   .bases-embed
   .dynamic-views.is-grouped
-  .bases-cards-container
-  .dynamic-views-group-section
-  > .bases-group-heading:not(.is-collapsed) {
-  position: static;
+  .card {
+  scroll-margin-top: 0;
 }
 
 /* Stuck: above card interact elevation (.has-hover-card z-index 21) so headings
    stay visible during hover grow/elevate. Only when stuck — in normal flow,
    top-row cards should grow/elevate over the heading. */
-body:not(.dynamic-views-disable-sticky-group-header)
-  .dynamic-views.is-grouped
-  .bases-cards-container
-  .dynamic-views-group-section
-  > .bases-group-heading.stuck {
+@include sticky-group-heading('.stuck') {
   z-index: 24;
 }
 

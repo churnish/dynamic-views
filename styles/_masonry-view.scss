@@ -1,3 +1,5 @@
+@use 'selectors' as *;
+
 .dynamic-views {
   .dynamic-views-masonry {
     position: relative;
@@ -68,17 +70,12 @@
 }
 
 /* Reset Bases' mobile margin - applied to parent instead to include end indicator */
-.is-phone
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views-masonry.bases-cards-container {
+.is-phone #{$bases-leaf} .dynamic-views-masonry.bases-cards-container {
   margin-bottom: 0;
 }
 
 .dynamic-views .dynamic-views-masonry .card,
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views
-  .dynamic-views-masonry
-  .card {
+#{$bases-leaf} .dynamic-views .dynamic-views-masonry .card {
   position: absolute;
   /* Width set explicitly via inline style, no max-width needed */
   margin: 0;

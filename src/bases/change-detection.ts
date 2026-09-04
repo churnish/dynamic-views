@@ -183,16 +183,14 @@ export function scheduleLateConfigRechecks(
  *  one .bases-view for whatever view type replaces this one. */
 const appliedCustomClasses = new WeakMap<HTMLElement, string[]>();
 
-/** Diff-apply comma-separated cssclasses to scrollEl. */
+/** Diff-apply comma- or space-separated cssclasses to scrollEl. */
 export function applyCustomClasses(
   scrollEl: HTMLElement,
   cssclasses: string
 ): void {
   const previous = appliedCustomClasses.get(scrollEl) ?? [];
-  const customClasses = cssclasses
-    .split(',')
-    .map((cls) => cls.trim())
-    .filter(Boolean);
+  // Whitespace splits as well as commas, matching Obsidian's own space-separated cssclasses frontmatter. Splitting on commas alone made `wide cards` one token, and classList.add throws InvalidCharacterError on whitespace — inside processDataUpdate's async IIFE that throw aborted the render with nothing to catch it, and every later update threw again.
+  const customClasses = cssclasses.split(/[\s,]+/).filter(Boolean);
 
   // Only update if classes changed (prevents unnecessary DOM mutations)
   const classesChanged =
@@ -201,8 +199,9 @@ export function applyCustomClasses(
   if (!classesChanged) return;
 
   for (const cls of previous) scrollEl.removeClass(cls);
-  for (const cls of customClasses) scrollEl.addClass(cls);
+  // Recorded before the writes, so releaseCustomClasses can always undo every token the loop attempts rather than only those it reached.
   appliedCustomClasses.set(scrollEl, customClasses);
+  for (const cls of customClasses) scrollEl.addClass(cls);
 }
 
 /** Strip the custom classes this plugin wrote on scrollEl. Without it a Grid's

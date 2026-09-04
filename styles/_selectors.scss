@@ -1,0 +1,31 @@
+// Shared structural selectors — the two ancestor chains that scope rules to this
+// plugin's views.
+//
+// Consumed by _grid-masonry-shared.scss, _container.scss, _hover-and-touch.scss,
+// _masonry-view.scss and card/_core.scss. Every one of them scopes to the same two
+// ancestors, so the chains live here rather than being spelled out per partial —
+// naming only one of the two view types silently applies a rule to half the plugin.
+//
+// This module emits NO CSS, so `@use`-ing it from any partial cannot disturb the
+// cascade order main.scss establishes. A partial that `@use`d a rule-emitting
+// module would pull that module's output to the earlier position, which matters
+// here: several rules in this stylesheet tie on specificity and rely on source
+// order.
+
+// The two view types this plugin registers. A mixin rather than a selector
+// variable because Sass preserves the source line break inside :is(), so
+// interpolating a one-line variable would reflow the compiled selectors.
+@mixin plugin-view($prefix, $suffix: '') {
+  #{$prefix}
+    .bases-view:is(
+      [data-view-type='dynamic-views-grid'],
+      [data-view-type='dynamic-views-masonry']
+    )#{$suffix} {
+    @content;
+  }
+}
+
+// A standalone `.base` file's leaf, as opposed to an embed. Scopes the rules an
+// embed's `overflow: hidden` would clip — card shadows and hover transforms — and
+// the phone spacings measured against the mobile navbar.
+$bases-leaf: ".workspace-leaf-content[data-type='bases']";

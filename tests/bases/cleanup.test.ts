@@ -216,9 +216,11 @@ describe('cleanUpBaseFile', () => {
     expect(result.views[0].cardSize).toBe(400);
   });
 
-  // Every option list leads with that field's default, so the reset lands on the
-  // default. propertyNames shows it directly: BASES_DEFAULTS overrides it, so the
-  // sparse pass leaves the repaired value in the file instead of stripping it.
+  // The reset reads VIEW_DEFAULTS directly, not the head of the option list —
+  // titleColor's list leads with 'faint' while its default is 'normal', so a
+  // head-of-list reset would silently repaint every invalid colour.
+  // propertyNames shows the repair in the file: BASES_DEFAULTS overrides it, so
+  // the sparse pass leaves the repaired value behind instead of stripping it.
   it('should reset invalid enum values to the default', async () => {
     const file = createMockFile('test.base');
     const getResult = setupVaultProcess(app, {

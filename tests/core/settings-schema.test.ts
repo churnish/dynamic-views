@@ -871,7 +871,9 @@ describe('extractBasesTemplate — colour keys', () => {
     expect(result.titleColor).toBe('custom');
     expect(result.titleColorCustom).toBe('#ff0000');
   });
+});
 
+describe('extractBasesTemplate — embedded height', () => {
   it('includes a non-default embedded height', () => {
     const config = createMockConfig({ embeddedHeight: 600 }, []);
     const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');

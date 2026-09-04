@@ -14,7 +14,7 @@ import {
   DEFAULT_BASES_STATE,
 } from './constants';
 import { sanitizeObject, sanitizeString } from './utils/sanitize';
-import { VALID_VIEW_VALUES, VIEW_DEFAULTS_TYPES } from './core/view-validation';
+import { hasExpectedValueType, repairEnumValue } from './core/view-validation';
 import { getMinimumColumnsDefault } from './core/settings-schema';
 
 const VIEW_DEFAULTS_KEYS = new Set(Object.keys(VIEW_DEFAULTS));
@@ -66,28 +66,19 @@ function cleanupTemplateSettings(
       continue;
     }
 
-    // Delete values whose type doesn't match VIEW_DEFAULTS
-    // (skipping minimumColumns — has special handling below)
-    const expectedType = VIEW_DEFAULTS_TYPES[key];
-    if (
-      expectedType &&
-      key !== 'minimumColumns' &&
-      typeof settings[key] !== expectedType
-    ) {
+    // Delete values whose type doesn't match VIEW_DEFAULTS. The 'template'
+    // store applies the embeddedHeight check that YAML exempts — a template
+    // holds the cap already parsed, so a string here is a mistyped value.
+    if (!hasExpectedValueType(key, settings[key], 'template')) {
       delete settings[key];
       changed = true;
       continue;
     }
 
     // Reset stale enum values to the field's default
-    // Skip minimumColumns — Bases uses string values ('one'/'two')
-    const validValues = VALID_VIEW_VALUES[key as keyof ViewDefaults];
-    if (
-      key !== 'minimumColumns' &&
-      validValues &&
-      !validValues.includes(String(settings[key]))
-    ) {
-      settings[key] = VIEW_DEFAULTS[key as keyof ViewDefaults];
+    const repaired = repairEnumValue(key, settings[key]);
+    if (repaired !== settings[key]) {
+      settings[key] = repaired;
       changed = true;
     }
   }

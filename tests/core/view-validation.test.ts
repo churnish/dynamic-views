@@ -16,12 +16,9 @@ describe('VALID_VIEW_VALUES — colour setting coverage', () => {
   // applyColorSetting removes the outgoing class by walking this list. A missing
   // entry makes that loop empty, so every preset the view ever carried stays on
   // the element and the last one to win is decided by CSS order, not settings.
-  it.each(colorSettings.map((s) => [s.key, s.stem] as const))(
-    '%s has an option list',
-    (key) => {
-      expect(VALID_VIEW_VALUES[key]?.length).toBeGreaterThan(0);
-    }
-  );
+  it.each(colorSettings.map((s) => s.key))('%s has an option list', (key) => {
+    expect(VALID_VIEW_VALUES[key]?.length).toBeGreaterThan(0);
+  });
 
   it('includes the default of every colour setting in its option list', () => {
     for (const setting of colorSettings) {

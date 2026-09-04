@@ -16,6 +16,7 @@ import {
   Scope,
   Menu,
   Keymap,
+  Notice,
 } from 'obsidian';
 import type { BasesViewConfig } from 'obsidian';
 import { CardData, type CardHandle } from '../core/card-data';
@@ -78,7 +79,9 @@ import {
 } from '../utils/link-parser';
 import {
   getOwningLeaf,
+  openFileAtTarget,
   openUrlInPane,
+  resolveNavigateOpenPlan,
   resolveUrlPaneType,
 } from '../core/pane-target';
 import {
@@ -234,12 +237,23 @@ const PAIRED_PROPERTY_CLASSES = [
   'dynamic-views-paired-property-column',
 ] as const;
 
-const POSTER_MODE_CLASSES = [
-  'poster-mode-fade',
-  'poster-mode-overlay',
-] as const;
-const TINT_CLASSES = ['tint-dark', 'tint-light', 'tint-adapt'] as const;
-const IMAGE_FIT_CLASSES = ['image-fit-crop', 'image-fit-contain'] as const;
+/**
+ * Every class a mode setting can carry, derived from its allowed-value list.
+ *
+ * swapExclusiveClass removes only what the group names, so an option added to
+ * the enum but missed in a hand-written copy would leave the outgoing class
+ * beside the incoming one. Built once at module load — these are not per-render.
+ */
+function modeClassGroup(
+  key: keyof typeof VALID_VIEW_VALUES,
+  prefix: string
+): readonly string[] {
+  return (VALID_VIEW_VALUES[key] ?? []).map((value) => `${prefix}${value}`);
+}
+
+const POSTER_MODE_CLASSES = modeClassGroup('posterDisplayMode', 'poster-mode-');
+const TINT_CLASSES = modeClassGroup('tint', 'tint-');
+const IMAGE_FIT_CLASSES = modeClassGroup('imageFit', 'image-fit-');
 
 /** Obsidian's own inset variable — the plugin's SCSS seeds it, per-view gap overrides it */
 const VIEW_PADDING_VAR = '--bases-view-padding';
@@ -967,6 +981,31 @@ export class SharedCardRenderer {
     }
   ) {}
 
+  /** Open the card focus just landed on, then hand focus back to the card so the
+   *  next arrow keeps navigating — the file explorer's Mod+Arrow never leaves the
+   *  tree either. The re-focus is guarded because an unpinned base is replaced by
+   *  the file it opens, taking the card with it. */
+  private async openWhileNavigating(cardEl: HTMLElement): Promise<void> {
+    const path = cardEl.dataset.path;
+    if (!path) return;
+    const sourceLeaf = getOwningLeaf(this.app, cardEl);
+    const { target, retainFocus } = resolveNavigateOpenPlan(
+      this.app,
+      sourceLeaf
+    );
+    // active: false is what actually keeps the base in front. Restoring focus after
+    // an ordinary open does not hold — measured, the card regains focus and then
+    // Obsidian re-asserts it onto the file somewhere between the next frame and
+    // 100ms, so the ring survives one frame and vanishes. Opening inactive means
+    // nothing re-asserts, and the restore below then sticks.
+    await openFileAtTarget(this.app, path, target, sourceLeaf, {
+      active: retainFocus ? false : undefined,
+    });
+    if (!retainFocus || !sourceLeaf || !cardEl.isConnected) return;
+    this.app.workspace.setActiveLeaf(sourceLeaf, { focus: true });
+    cardEl.focus();
+  }
+
   // Wrapper that tags image-load relayouts with source for coalescing in masonry
   private imageLayoutCallback = (): void => {
     this.updateLayoutRef.current?.('image-load');
@@ -1328,6 +1367,29 @@ export class SharedCardRenderer {
         void this.app.workspace.openLinkText(card.path, '', 'tab');
         return false;
       });
+      // Delete the card's file, on whichever key the native file explorer uses:
+      // Mod+Backspace on macOS, bare Delete elsewhere. Obsidian gates its own two
+      // registrations on Platform.isMacOS the same way, so a single Mod binding
+      // would leave Windows and Linux users pressing a key the explorer never
+      // taught them. Empty modifier array is an exact match — a held modifier
+      // compiles to a different string and simply will not fire.
+      // promptForDeletion rather than trashFile: it reads the vault's own
+      // "Confirm before deleting files" setting and raises Obsidian's confirmation
+      // modal when that is on, then honours the Deleted files and unlinked-attachment
+      // settings too. trashFile does none of that and deleted without asking.
+      const trashCardFile = () => {
+        const file = this.app.vault.getAbstractFileByPath(card.path);
+        if (!(file instanceof TFile)) return false;
+        this.app.fileManager.promptForDeletion(file).catch(() => {
+          new Notice('Failed to delete file');
+        });
+        return false;
+      };
+      if (Platform.isMacOS) {
+        cardScope.register(['Mod'], 'Backspace', trashCardFile);
+      } else {
+        cardScope.register([], 'Delete', trashCardFile);
+      }
       this.cardScopes.push(cardScope);
 
       // Update focus state and push scope when card receives focus
@@ -1382,10 +1444,19 @@ export class SharedCardRenderer {
                 e,
                 cardEl,
                 container,
-                (_targetCard, targetIndex) => {
+                (targetCard, targetIndex) => {
                   setKeyboardNavActive(container, true);
                   if (keyboardNav.onFocusChange) {
                     keyboardNav.onFocusChange(targetIndex);
+                  }
+                  // Mod held while arrowing opens whatever focus lands on, mirroring
+                  // the file explorer's own Mod+Arrow. The arrow event is deliberately
+                  // NOT passed to resolveFileOpenTarget: there Mod means "new tab", and
+                  // here it only means "open as I move", so a null event resolves the
+                  // same way a plain card click does — counterpart pane when the base's
+                  // tab is pinned, the base's own pane when it is not.
+                  if (Keymap.isModEvent(e)) {
+                    void this.openWhileNavigating(targetCard);
                   }
                 },
                 keyboardNav.getVirtualRects?.(),

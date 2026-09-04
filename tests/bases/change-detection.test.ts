@@ -302,6 +302,35 @@ describe('applyCustomClasses', () => {
     expect(el.className).toBe('');
   });
 
+  // classList.add throws InvalidCharacterError on a token with whitespace, and
+  // the caller is an un-awaited async IIFE — the throw aborted the render before
+  // it started and left the view permanently blank. jsdom throws identically, so
+  // a value that splits wrong here is a value that blanks the view in Obsidian.
+  it.each([
+    ['spaces', 'wide cards'],
+    ['commas', 'wide,cards'],
+    ['both', 'wide, cards  extra'],
+  ])('splits a %s separated value into usable tokens', (_label, value) => {
+    const el = document.createElement('div');
+
+    expect(() => applyCustomClasses(el, value)).not.toThrow();
+
+    expect(el.classList.contains('wide')).toBe(true);
+    expect(el.classList.contains('cards')).toBe(true);
+  });
+});
+
+describe('releaseCustomClasses', () => {
+  it('releases every token of a space-separated value', () => {
+    const el = document.createElement('div');
+    el.className = 'bases-view';
+    applyCustomClasses(el, 'wide cards');
+
+    releaseCustomClasses(el);
+
+    expect(el.className).toBe('bases-view');
+  });
+
   // .bases-view outlives the view and Obsidian hands it to whatever view type
   // renders next, so a leftover class keeps restyling a native Table.
   it('releases the applied classes and leaves foreign ones alone', () => {

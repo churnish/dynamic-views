@@ -5,6 +5,7 @@
 import {
   App,
   Keymap,
+  OpenViewState,
   PaneType,
   TFile,
   WorkspaceLeaf,
@@ -80,29 +81,70 @@ export function resolveFileOpenTarget(
  *  parent is a WorkspaceTabs — both are runtime-accurate, types notwithstanding. */
 type LeafParent = WorkspaceSplit & { children?: WorkspaceLeaf[] };
 
+/** Where a file opened by keyboard navigation should land, and whether the base
+ *  keeps focus afterwards. */
+export interface NavigateOpenPlan {
+  target: FileOpenTarget;
+  retainFocus: boolean;
+}
+
+/** Opens driven by arrow navigation, which differ from a click: the point is to
+ *  keep moving through the grid, so the base holds focus whenever the file can go
+ *  somewhere else. It only spills into a counterpart tab group whose own tab is
+ *  free to be replaced — a pinned one cannot be, so the file falls back to the
+ *  base's group and focus follows it, because a base buried behind the file it
+ *  just opened has nothing left to navigate. Delegating to openLinkText is not
+ *  enough for that case: with a pinned counterpart Obsidian creates a leaf in the
+ *  counterpart group rather than the base's, which is the opposite of the fallback. */
+export function resolveNavigateOpenPlan(
+  app: App,
+  sourceLeaf: WorkspaceLeaf | null
+): NavigateOpenPlan {
+  if (!sourceLeaf)
+    return { target: { kind: 'pane', paneType: false }, retainFocus: false };
+  const ownGroup = sourceLeaf.parent;
+  const root = sourceLeaf.getRoot();
+  let counterpart: LeafParent | null = null;
+  app.workspace.iterateAllLeaves((leaf) => {
+    if (counterpart || leaf.getRoot() !== root) return;
+    const group = leaf.parent as LeafParent;
+    if (group && group !== ownGroup) counterpart = group;
+  });
+  if (!counterpart)
+    return { target: { kind: 'sourceGroup' }, retainFocus: false };
+  const blocked = (counterpart as LeafParent).children?.every((leaf) =>
+    isLeafPinned(leaf)
+  );
+  return blocked
+    ? { target: { kind: 'sourceGroup' }, retainFocus: false }
+    : { target: { kind: 'pane', paneType: false }, retainFocus: true };
+}
+
 /** Open `filePath` at a resolved target, falling back to openLinkText whenever the
  *  source anchor is unusable. */
 export async function openFileAtTarget(
   app: App,
   filePath: string,
   target: FileOpenTarget,
-  sourceLeaf: WorkspaceLeaf | null
+  sourceLeaf: WorkspaceLeaf | null,
+  openViewState?: OpenViewState
 ): Promise<void> {
   const file = app.vault.getAbstractFileByPath(filePath);
   if (target.kind === 'pane' || !sourceLeaf || !(file instanceof TFile)) {
     const paneType = target.kind === 'pane' ? target.paneType : false;
-    await app.workspace.openLinkText(filePath, '', paneType);
+    await app.workspace.openLinkText(filePath, '', paneType, openViewState);
     return;
   }
   if (target.kind === 'sourceLeaf') {
-    await sourceLeaf.openFile(file);
+    await sourceLeaf.openFile(file, openViewState);
     return;
   }
   const parent = sourceLeaf.parent as LeafParent;
   const index = (parent.children?.indexOf(sourceLeaf) ?? -1) + 1;
   const leaf = app.workspace.createLeafInParent(parent, index);
-  await leaf.openFile(file);
-  await app.workspace.revealLeaf(leaf);
+  await leaf.openFile(file, openViewState);
+  // revealLeaf focuses what it reveals, which would undo an inactive open.
+  if (openViewState?.active !== false) await app.workspace.revealLeaf(leaf);
 }
 
 /** URL opens: native's isModEvent mapping, with the same pinned downgrade on the

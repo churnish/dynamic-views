@@ -141,6 +141,39 @@ import { canHover } from '../../src/core/hover-and-touch';
 import { Platform, TFile } from 'obsidian';
 import type { BasesEntry, BasesViewConfig } from 'obsidian';
 
+/** The `![[file.base]]` wrapper. The code-block form differs only in its first class, which nothing under test reads. */
+const EMBED_WRAPPER = 'internal-embed bases-embed';
+
+/** Full ResolvedSettings from a sparse override — every suite below needs the same shape. */
+const viewSettings = (overrides: Partial<ResolvedSettings> = {}) =>
+  ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
+
+/**
+ * Builds `.bases-view > .dynamic-views`, optionally inside an embed wrapper.
+ *
+ * applyViewContainerStyles finds both by walking up from the container, so the
+ * wrapper class is what decides whether a suite exercises the embed branches.
+ */
+function mountView(options: { embedClass?: string } = {}): {
+  container: HTMLElement;
+  scrollEl: HTMLElement;
+  embedEl: HTMLElement | null;
+} {
+  const scrollEl = document.createElement('div');
+  scrollEl.className = 'bases-view';
+  const container = document.createElement('div');
+  container.className = 'dynamic-views';
+  scrollEl.appendChild(container);
+
+  let embedEl: HTMLElement | null = null;
+  if (options.embedClass) {
+    embedEl = document.createElement('div');
+    embedEl.className = options.embedClass;
+    embedEl.appendChild(scrollEl);
+  }
+  return { container, scrollEl, embedEl };
+}
+
 describe('SharedCardRenderer.hasImageChanged', () => {
   /** Minimal CardData factory — only imageUrl matters */
   const card = (imageUrl?: string | string[]) =>
@@ -1195,9 +1228,6 @@ describe('applyCssOnlySettings — text preview re-clip gating', () => {
 });
 
 describe('applyViewContainerStyles — card gap variable', () => {
-  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
-    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
-
   beforeEach(() => {
     vi.mocked(clearStyleSettingsCache).mockClear();
   });
@@ -1209,7 +1239,7 @@ describe('applyViewContainerStyles — card gap variable', () => {
   it('writes the desktop variable when not on a phone', () => {
     const container = document.createElement('div');
 
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
 
     expect(
       container.style.getPropertyValue('--dynamic-views-card-spacing-desktop')
@@ -1224,7 +1254,7 @@ describe('applyViewContainerStyles — card gap variable', () => {
     Platform.isPhone = true;
     const container = document.createElement('div');
 
-    applyViewContainerStyles(container, settings());
+    applyViewContainerStyles(container, viewSettings());
 
     expect(
       container.style.getPropertyValue('--dynamic-views-card-spacing-phone')
@@ -1239,8 +1269,8 @@ describe('applyViewContainerStyles — card gap variable', () => {
     const container = document.createElement('div');
     const setProperty = vi.spyOn(container.style, 'setProperty');
 
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
 
     const gapWrites = setProperty.mock.calls.filter(
       ([name]) => name === '--dynamic-views-card-spacing-desktop'
@@ -1310,26 +1340,15 @@ describe('applyViewContainerStyles — subtitle scroll derivation', () => {
 });
 
 describe('applyViewContainerStyles — view padding override', () => {
-  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
-    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
-
-  const mountInScrollEl = () => {
-    const scrollEl = document.createElement('div');
-    scrollEl.className = 'bases-view';
-    const container = document.createElement('div');
-    scrollEl.appendChild(container);
-    return { scrollEl, container };
-  };
-
   // Must stay a PLAIN length: Masonry feeds it to overflow-clip-margin, which
   // rejects calc()/max() and computes 0, clipping the sticky header background
   // at the container edge. jsdom reports no value for the chrome inset token, so
   // these exercise the DEFAULT_CHROME_INSET fallback path — the runtime checks
   // cover resolution against the real token.
   it('writes the gap onto the scroll element as a plain length', () => {
-    const { scrollEl, container } = mountInScrollEl();
+    const { scrollEl, container } = mountView();
 
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
 
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe(
       '20px'
@@ -1339,9 +1358,9 @@ describe('applyViewContainerStyles — view padding override', () => {
   // Gaps below the floor are the reason it exists — the slider reaches 0, which
   // would otherwise put the cards flush against the pane edge.
   it.each([0, 6, 8])('floors a %ipx gap at the chrome inset', (gap) => {
-    const { scrollEl, container } = mountInScrollEl();
+    const { scrollEl, container } = mountView();
 
-    applyViewContainerStyles(container, settings({ cardGapDesktop: gap }));
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: gap }));
 
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe(
       '12px'
@@ -1349,10 +1368,13 @@ describe('applyViewContainerStyles — view padding override', () => {
   });
 
   it('never writes a calc() or max() expression', () => {
-    const { scrollEl, container } = mountInScrollEl();
+    const { scrollEl, container } = mountView();
 
     for (const gap of [0, 8, 12, 64]) {
-      applyViewContainerStyles(container, settings({ cardGapDesktop: gap }));
+      applyViewContainerStyles(
+        container,
+        viewSettings({ cardGapDesktop: gap })
+      );
       const written = scrollEl.style.getPropertyValue('--bases-view-padding');
       expect(written).toMatch(/^\d+(\.\d+)?px$/);
     }
@@ -1361,14 +1383,14 @@ describe('applyViewContainerStyles — view padding override', () => {
   // The element outlives the view, so a stale marker would make the next view
   // skip the write entirely and inherit whatever padding was left behind.
   it('clears the gap guard on teardown so a reused scroll element re-writes', () => {
-    const { scrollEl, container } = mountInScrollEl();
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
+    const { scrollEl, container } = mountView();
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
     expect(scrollEl.dataset.dynamicViewsGap).toBe('20px');
 
     clearViewContainerStyles(container);
     expect(scrollEl.dataset.dynamicViewsGap).toBeUndefined();
 
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe(
       '20px'
     );
@@ -1377,10 +1399,10 @@ describe('applyViewContainerStyles — view padding override', () => {
   it('skips the write inside an embed', () => {
     const embed = document.createElement('div');
     embed.className = 'bases-embed';
-    const { scrollEl, container } = mountInScrollEl();
+    const { scrollEl, container } = mountView();
     embed.appendChild(scrollEl);
 
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
 
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe('');
   });
@@ -1388,8 +1410,8 @@ describe('applyViewContainerStyles — view padding override', () => {
   // .bases-view outlives the view — a leftover override becomes the next view
   // type's padding, so teardown must release it.
   it('releases the override on teardown', () => {
-    const { scrollEl, container } = mountInScrollEl();
-    applyViewContainerStyles(container, settings({ cardGapDesktop: 20 }));
+    const { scrollEl, container } = mountView();
+    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
 
     clearViewContainerStyles(container);
 
@@ -1597,42 +1619,21 @@ describe('renderCard — titleless open-on-title fallback', () => {
 });
 
 describe('applyViewContainerStyles — embedded height cap', () => {
-  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
-    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
-
-  /** Builds .bases-view > .dynamic-views, optionally inside an embed wrapper. */
-  function mount(embedClass?: string): {
-    container: HTMLElement;
-    scrollEl: HTMLElement;
-  } {
-    const scrollEl = document.createElement('div');
-    scrollEl.className = 'bases-view';
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-    scrollEl.appendChild(container);
-    if (embedClass) {
-      const embed = document.createElement('div');
-      embed.className = embedClass;
-      embed.appendChild(scrollEl);
-    }
-    return { container, scrollEl };
-  }
-
   it.each([
     ['internal-embed bases-embed'],
     ['block-language-base bases-embed'],
   ])('caps the scroller inside %s', (embedClass) => {
-    const { container, scrollEl } = mount(embedClass);
+    const { container, scrollEl } = mountView({ embedClass });
 
-    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
 
     expect(scrollEl.style.maxHeight).toBe('520px');
   });
 
   it('leaves a standalone view uncapped', () => {
-    const { container, scrollEl } = mount();
+    const { container, scrollEl } = mountView();
 
-    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
 
     expect(scrollEl.style.maxHeight).toBe('');
   });
@@ -1640,43 +1641,44 @@ describe('applyViewContainerStyles — embedded height cap', () => {
   // The element outlives the view, so a cap left from an embed would silently
   // shorten whatever renders next.
   it('releases a stale cap when the view is no longer embedded', () => {
-    const { container, scrollEl } = mount();
+    const { container, scrollEl } = mountView();
     scrollEl.style.maxHeight = '300px';
 
-    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
 
     expect(scrollEl.style.maxHeight).toBe('');
   });
 
   it('clears the cap at teardown', () => {
-    const { container, scrollEl } = mount('internal-embed bases-embed');
-    applyViewContainerStyles(container, settings({ embeddedHeight: 520 }));
+    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
 
     clearViewContainerStyles(container);
+
+    expect(scrollEl.style.maxHeight).toBe('');
+  });
+
+  // 0 is the "no cap" sentinel an empty field parses to, not a zero-height
+  // embed — an embed that drops back to it must lose the cap the previous
+  // render wrote.
+  it('clears the cap when an embedded view returns to the no-limit position', () => {
+    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 400 }));
+    expect(scrollEl.style.maxHeight).toBe('400px');
+
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 0 }));
 
     expect(scrollEl.style.maxHeight).toBe('');
   });
 });
 
 describe('applyViewContainerStyles — colour settings', () => {
-  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
-    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
-
-  function mount(): { container: HTMLElement; scrollEl: HTMLElement } {
-    const scrollEl = document.createElement('div');
-    scrollEl.className = 'bases-view';
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-    scrollEl.appendChild(container);
-    return { container, scrollEl };
-  }
-
   it('writes the preset classes on the container', () => {
-    const { container } = mount();
+    const { container } = mountView();
 
     applyViewContainerStyles(
       container,
-      settings({ titleColor: 'blue', cardShadowDepth: 'soft' })
+      viewSettings({ titleColor: 'blue', cardShadowDepth: 'soft' })
     );
 
     expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
@@ -1688,9 +1690,12 @@ describe('applyViewContainerStyles — colour settings', () => {
   });
 
   it('writes the view background on the scroller, not the container', () => {
-    const { container, scrollEl } = mount();
+    const { container, scrollEl } = mountView();
 
-    applyViewContainerStyles(container, settings({ viewBackground: 'nord' }));
+    applyViewContainerStyles(
+      container,
+      viewSettings({ viewBackground: 'nord' })
+    );
 
     expect(
       scrollEl.classList.contains('dynamic-views-view-background-nord')
@@ -1701,10 +1706,13 @@ describe('applyViewContainerStyles — colour settings', () => {
   });
 
   it('releases the view background at teardown', () => {
-    const { container, scrollEl } = mount();
+    const { container, scrollEl } = mountView();
     applyViewContainerStyles(
       container,
-      settings({ viewBackground: 'custom', viewBackgroundCustom: '#123456' })
+      viewSettings({
+        viewBackground: 'custom',
+        viewBackgroundCustom: '#123456',
+      })
     );
 
     clearViewContainerStyles(container);
@@ -1729,21 +1737,12 @@ describe('applyCssOnlySettings — colour fast path', () => {
     } as unknown as BasesViewConfig;
   }
 
-  function mount(): { container: HTMLElement; scrollEl: HTMLElement } {
-    const scrollEl = document.createElement('div');
-    scrollEl.className = 'bases-view';
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-    scrollEl.appendChild(container);
-    return { container, scrollEl };
-  }
-
   beforeEach(() => {
     vi.mocked(getOwnerWindow).mockReturnValue(window);
   });
 
   it('writes a raw preset onto the container and the background onto the scroller', () => {
-    const { container, scrollEl } = mount();
+    const { container, scrollEl } = mountView();
 
     applyCssOnlySettings(
       mockConfig({ titleColor: 'blue', viewBackground: 'nord' }),
@@ -1761,7 +1760,7 @@ describe('applyCssOnlySettings — colour fast path', () => {
   // Obsidian fires duplicate onDataUpdated() calls whose config reads come back
   // empty. Substituting the default there would flash it.
   it('leaves the previous class in place when the value is absent', () => {
-    const { container } = mount();
+    const { container } = mountView();
     applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);
 
     applyCssOnlySettings(mockConfig({}), container);
@@ -1776,7 +1775,7 @@ describe('applyCssOnlySettings — colour fast path', () => {
   // onDataUpdated and before the render was queued — so the render never ran,
   // cleanUpBaseFile never repaired the value, and the view stayed blank.
   it('ignores a value classList cannot accept instead of throwing', () => {
-    const { container } = mount();
+    const { container } = mountView();
     applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);
 
     expect(() =>
@@ -1788,7 +1787,7 @@ describe('applyCssOnlySettings — colour fast path', () => {
   });
 
   it('leaves no stray class for a value outside the option list', () => {
-    const { container } = mount();
+    const { container } = mountView();
 
     applyCssOnlySettings(mockConfig({ titleColor: 'chartreuse' }), container);
 
@@ -1801,62 +1800,30 @@ describe('applyCssOnlySettings — colour fast path', () => {
 });
 
 describe('applyViewContainerStyles — embed wrapper writes', () => {
-  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
-    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
-
-  function mount(): {
-    container: HTMLElement;
-    scrollEl: HTMLElement;
-    embedEl: HTMLElement;
-  } {
-    const embedEl = document.createElement('div');
-    embedEl.className = 'internal-embed bases-embed';
-    const scrollEl = document.createElement('div');
-    scrollEl.className = 'bases-view';
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-    scrollEl.appendChild(container);
-    embedEl.appendChild(scrollEl);
-    return { container, scrollEl, embedEl };
-  }
-
   // The wrapper carries nothing identifying the view type, and the drag-drop
   // overlay painted on it needs the chrome height to stay off the toolbar.
   it('marks the wrapper and writes the chrome offset', () => {
-    const { container, embedEl } = mount();
+    const { container, embedEl } = mountView({ embedClass: EMBED_WRAPPER });
 
-    applyViewContainerStyles(container, settings({ embeddedHeight: 400 }));
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 400 }));
 
-    expect(embedEl.classList.contains('dynamic-views-embed')).toBe(true);
-    expect(embedEl.style.getPropertyValue('--dynamic-views-embed-chrome')).toBe(
-      '0px'
-    );
+    expect(embedEl!.classList.contains('dynamic-views-embed')).toBe(true);
+    expect(
+      embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome')
+    ).toBe('0px');
   });
 
   // The wrapper is Obsidian-owned and outlives the view.
   it('releases both wrapper writes at teardown', () => {
-    const { container, embedEl } = mount();
-    applyViewContainerStyles(container, settings({ embeddedHeight: 400 }));
+    const { container, embedEl } = mountView({ embedClass: EMBED_WRAPPER });
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 400 }));
 
     clearViewContainerStyles(container);
 
-    expect(embedEl.classList.contains('dynamic-views-embed')).toBe(false);
-    expect(embedEl.style.getPropertyValue('--dynamic-views-embed-chrome')).toBe(
-      ''
-    );
-  });
-
-  // 0 is the "no cap" sentinel an empty field parses to, not a zero-height
-  // embed — an embed that drops back to it must lose the cap the previous
-  // render wrote.
-  it('clears the cap when an embedded view returns to the no-limit position', () => {
-    const { container, scrollEl } = mount();
-    applyViewContainerStyles(container, settings({ embeddedHeight: 400 }));
-    expect(scrollEl.style.maxHeight).toBe('400px');
-
-    applyViewContainerStyles(container, settings({ embeddedHeight: 0 }));
-
-    expect(scrollEl.style.maxHeight).toBe('');
+    expect(embedEl!.classList.contains('dynamic-views-embed')).toBe(false);
+    expect(
+      embedEl!.style.getPropertyValue('--dynamic-views-embed-chrome')
+    ).toBe('');
   });
 });
 

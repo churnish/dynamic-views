@@ -102,6 +102,10 @@ declare module 'obsidian' {
     /** Shared global that can return the wrong file — the views' currentFile getters exist to bypass it (undocumented API) */
     file: TFile;
   }
+  interface BasesViewConfig {
+    /** Back-reference to the query this config belongs to; `config.set` is `data[k]=v; this.query.save()` (undocumented API). Optional because a ```base code block is parsed from note text and never gets a file. */
+    query?: { file?: TFile };
+  }
   interface MetadataCache {
     /** Get all known property types across the vault (undocumented API) */
     getAllPropertyInfos():

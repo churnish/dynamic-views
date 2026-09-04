@@ -1,3 +1,5 @@
+@use 'selectors' as *;
+
 /* Match Obsidian's native --bases-embed-padding for card views.
    Obsidian defines this per data-view-type; plugin views need their own. */
 .bases-view[data-view-type='dynamic-views-grid'],
@@ -25,9 +27,7 @@
 }
 
 /* Bottom spacing for phone to push view end indicator above mobile toolbar */
-.is-phone
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views-bases-container {
+.is-phone #{$bases-leaf} .dynamic-views-bases-container {
   margin-bottom: var(--dynamic-views-view-bottom-spacing);
 }
 
@@ -38,7 +38,7 @@
    before JS runs. Class added by FullScreenController.mount(), removed
    on unmount(). */
 .is-phone
-  .workspace-leaf-content[data-type='bases']
+  #{$bases-leaf}
   .dynamic-views-bases-container.dynamic-views-full-screen-enabled {
   margin-bottom: calc(
     var(--dynamic-views-view-bottom-spacing) +

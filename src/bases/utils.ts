@@ -6,6 +6,7 @@
 import type { EventRef } from 'obsidian';
 import {
   BasesEntry,
+  type BasesViewConfig,
   TFile,
   TFolder,
   Menu,
@@ -35,11 +36,12 @@ import {
 import type { PluginSettings, ResolvedSettings, ViewDefaults } from '../types';
 import { BASES_DEFAULTS, VIEW_DEFAULTS } from '../constants';
 import {
-  VALID_VIEW_VALUES,
-  VIEW_DEFAULTS_TYPES,
+  hasExpectedValueType,
   parseEmbeddedHeight,
+  repairEnumValue,
 } from '../core/view-validation';
 import { extractBasesTemplate } from '../core/settings-schema';
+import { getConfigBaseFile } from './base-file';
 import type DynamicViews from '../../main';
 
 /** Bases config interface — matches the config object on BasesView subclasses */
@@ -208,33 +210,19 @@ export async function cleanUpBaseFile(
           continue;
         }
 
-        // Delete values whose type doesn't match VIEW_DEFAULTS
-        // (skipping minimumColumns — Bases YAML stores strings, VIEW_DEFAULTS stores numbers)
-        // (skipping embeddedHeight — a text control writes "300" where VIEW_DEFAULTS
-        // holds a number, so the type check would strip a valid cap. Values that
-        // parse to no cap are dropped by the sparse pass below instead.)
-        const expectedType = VIEW_DEFAULTS_TYPES[key];
-        if (
-          expectedType &&
-          key !== 'minimumColumns' &&
-          key !== 'embeddedHeight' &&
-          typeof viewObj[key] !== expectedType
-        ) {
+        // Delete values whose type doesn't match VIEW_DEFAULTS. The 'yaml' store
+        // exempts embeddedHeight, whose text control writes a string here —
+        // values that parse to no cap are dropped by the sparse pass below.
+        if (!hasExpectedValueType(key, viewObj[key], 'yaml')) {
           delete viewObj[key];
           changeCount++;
           continue;
         }
 
-        // Reset stale enum values to config-level defaults.
-        // minimumColumns is skipped because Bases YAML stores 'one'/'two' where
-        // VIEW_DEFAULTS holds 1/2, so every file would look invalid.
-        const validValues = VALID_VIEW_VALUES[key as keyof ViewDefaults];
-        if (
-          validValues &&
-          key !== 'minimumColumns' &&
-          !validValues.includes(String(viewObj[key]))
-        ) {
-          viewObj[key] = VIEW_DEFAULTS[key as keyof ViewDefaults];
+        // Reset stale enum values to config-level defaults
+        const repaired = repairEnumValue(key, viewObj[key]);
+        if (repaired !== viewObj[key]) {
+          viewObj[key] = repaired;
           changeCount++;
         }
       }
@@ -868,8 +856,11 @@ export function renderGroupHeader(
   return headerEl;
 }
 
-/** Native toggles `is-collapsed` on both the heading and its chevron. */
-/** app.css keys the chevron rotation off the icon and the chevron reveal off the heading. */
+/**
+ * Native toggles `is-collapsed` on both the heading and its chevron, because
+ * app.css keys the chevron rotation off the icon and the chevron reveal off the
+ * heading.
+ */
 export function setGroupHeadingCollapsed(
   headerEl: HTMLElement,
   collapsed: boolean
@@ -1107,14 +1098,23 @@ export function shouldProcessDataUpdate(
  *
  * cleanUpBaseFile repairs the standalone case, but it resolves the leaf's file
  * and bails on the host note of an embed — which is the only place the cap does
- * anything. Writing through config reaches both embed forms, including the code
- * block, which has no `.base` file to rewrite.
+ * anything. Writing through config covers the `![[file.base]]` embed, whose
+ * config still lives in a `.base` file.
+ *
+ * A ```base code block is deliberately left alone, and the check that enforces
+ * it lives here rather than in the caller: `config.set` writes wherever the
+ * config lives, and for a code block that is the host note — Obsidian's saveFn
+ * re-serialises the whole block through a CM6 transaction, an automatic edit to
+ * a user's note, in their undo stack, discarding comments and hand formatting.
+ * A blank field is the lesser evil there, since the value it cannot show is the
+ * text above it.
  *
  * Self-limiting: the write makes the value a string, which the guard rejects.
  * A value that parses to no cap is left alone — a blank field and a lifted cap
  * already agree, so only a live cap the field cannot show is worth a write.
  */
-export function normalizeEmbeddedHeightConfig(config: BasesConfigInit): void {
+export function normalizeEmbeddedHeightConfig(config: BasesViewConfig): void {
+  if (!getConfigBaseFile(config)) return;
   const raw = config.get('embeddedHeight');
   if (raw === undefined || raw === null || typeof raw === 'string') return;
   const cap = parseEmbeddedHeight(raw);

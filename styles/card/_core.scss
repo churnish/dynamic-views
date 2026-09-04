@@ -1,9 +1,6 @@
 @use 'sass:list';
 @use '../color-presets' as *;
-
-// Shadows are scoped to standalone Bases files — an embed's overflow: hidden clips
-// them — so every shadow rule below repeats this ancestor.
-$bases-leaf: ".workspace-leaf-content[data-type='bases']";
+@use '../selectors' as *;
 
 // Depth tier to the shadow variable it reads. Drives both the resting and the
 // hover rules, so the two can only offer the same tiers.

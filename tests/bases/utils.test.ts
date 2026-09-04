@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import type { Mock } from 'vitest';
+import type { BasesViewConfig } from 'obsidian';
 import {
   cleanUpBaseFile,
   serializeGroupKey,
@@ -11,7 +12,7 @@ import {
   getTopmostVisibleGroupIndex,
   scrollToGroupIndex,
 } from '../../src/bases/utils';
-import { Notice } from 'obsidian';
+import { Notice, TFile } from 'obsidian';
 
 // Mock extractBasesTemplate — returns a sparse template object
 vi.mock('../../src/core/settings-schema', () => ({
@@ -615,44 +616,41 @@ describe('estimatePaneRange', () => {
   });
 });
 
+/** Run cleanUpBaseFile against an in-memory .base file and return the rewritten view entry */
+async function cleanView(
+  viewEntry: Record<string, unknown>,
+  template?: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  let content = JSON.stringify({ views: [viewEntry] });
+  const app = {
+    vault: {
+      process: vi.fn(
+        async (_file: unknown, fn: (c: string) => string): Promise<string> => {
+          content = fn(content);
+          return content;
+        }
+      ),
+    },
+  } as any;
+  const file = { path: 'Test.base' } as any;
+  const plugin = {
+    persistenceManager: {
+      getSettingsTemplate: vi.fn(() => template),
+      migrateBasesState: vi.fn().mockResolvedValue(undefined),
+    },
+  } as any;
+
+  await cleanUpBaseFile(app, file, plugin, 'Cards');
+  return (JSON.parse(content) as { views: Record<string, unknown>[] }).views[0];
+}
+
+const baseView = {
+  type: 'dynamic-views-grid',
+  name: 'Cards',
+  id: 'abc123-Cards',
+};
+
 describe('cleanUpBaseFile — card gap keys', () => {
-  /** Run cleanUpBaseFile against an in-memory .base file and return the rewritten view entry */
-  async function cleanView(
-    viewEntry: Record<string, unknown>
-  ): Promise<Record<string, unknown>> {
-    let content = JSON.stringify({ views: [viewEntry] });
-    const app = {
-      vault: {
-        process: vi.fn(
-          async (
-            _file: unknown,
-            fn: (c: string) => string
-          ): Promise<string> => {
-            content = fn(content);
-            return content;
-          }
-        ),
-      },
-    } as any;
-    const file = { path: 'Test.base' } as any;
-    const plugin = {
-      persistenceManager: {
-        getSettingsTemplate: vi.fn(() => undefined),
-        migrateBasesState: vi.fn().mockResolvedValue(undefined),
-      },
-    } as any;
-
-    await cleanUpBaseFile(app, file, plugin, 'Cards');
-    return (JSON.parse(content) as { views: Record<string, unknown>[] })
-      .views[0];
-  }
-
-  const baseView = {
-    type: 'dynamic-views-grid',
-    name: 'Cards',
-    id: 'abc123-Cards',
-  };
-
   it('preserves a non-default desktop gap and strips the retired phone gap', async () => {
     const view = await cleanView({
       ...baseView,
@@ -687,10 +685,12 @@ describe('cleanUpBaseFile — card gap keys', () => {
     expect('cardGapDesktop' in view).toBe(false);
     expect('cardGapPhone' in view).toBe(false);
   });
+});
 
-  // Colour enums live here rather than in cleanup.test.ts, which mocks
-  // VIEW_DEFAULTS — ALLOWED_VIEW_KEYS there would strip a colour key as unknown
-  // before the enum check ever ran.
+// Colour enums live here rather than in cleanup.test.ts because that suite mocks
+// the constants module, so its assertions would be about the mock's defaults
+// rather than the shipped ones. This suite mocks no constants at all.
+describe('cleanUpBaseFile — colour keys', () => {
   // An invalid enum is reset to the field's default, so the sparse pass then
   // drops the key entirely — its absence is the reset.
   it('resets an invalid colour enum to the default and drops it as sparse', async () => {
@@ -732,7 +732,9 @@ describe('cleanUpBaseFile — card gap keys', () => {
     const view = await cleanView({ ...baseView, titleColor: 7 });
     expect('titleColor' in view).toBe(false);
   });
+});
 
+describe('cleanUpBaseFile — embedded height', () => {
   // Bases' text control ignores a non-string value, so a numeric cap would leave
   // the field blank — cleanup rewrites it as the string the control can render
   it('normalizes a numeric embedded height to text', async () => {
@@ -774,26 +776,54 @@ describe('cleanUpBaseFile — card gap keys', () => {
     const view = await cleanView({ ...baseView, embeddedHeight: raw });
     expect('embeddedHeight' in view).toBe(false);
   });
+
+  /** A view with no id has never been rendered, which is how cleanUpBaseFile recognises a new one. */
+  const newView = { type: 'dynamic-views-grid', name: 'Cards' };
+
+  // Templates store the cap as a number, so injection writes the one type the
+  // settings field cannot render — the sparse pass below it is what repairs that,
+  // and only for a new view does the pair ever run together
+  it('writes an injected template cap as the text the field can render', async () => {
+    const view = await cleanView(newView, { embeddedHeight: 400 });
+    expect(view.embeddedHeight).toBe('400');
+  });
+
+  it('leaves an existing view untouched by the template cap', async () => {
+    const view = await cleanView(baseView, { embeddedHeight: 400 });
+    expect('embeddedHeight' in view).toBe(false);
+  });
 });
 
 describe('normalizeEmbeddedHeightConfig', () => {
+  /** The function takes the real config type; these stubs carry only the members it reads. */
+  const normalize = (config: unknown) =>
+    normalizeEmbeddedHeightConfig(config as BasesViewConfig);
+
+  /** Bases stamps the `.base` file onto the query for the standalone reader and the `![[file.base]]` embed loader — the two forms this function may write to. */
+  function createBaseFileConfig(initial: Record<string, unknown> = {}) {
+    const file = new TFile();
+    file.path = 'Test.base';
+    file.extension = 'base';
+    return Object.assign(createMockConfig(initial), { query: { file } });
+  }
+
   // The text control renders '' for a non-string, so a numeric cap is invisible
   // while it is applied — the one state the field and the cap can disagree in
   it('rewrites a live numeric cap as text', () => {
-    const config = createMockConfig({ embeddedHeight: 300 });
-    normalizeEmbeddedHeightConfig(config);
+    const config = createBaseFileConfig({ embeddedHeight: 300 });
+    normalize(config);
     expect(config.set).toHaveBeenCalledWith('embeddedHeight', '300');
   });
 
   it('rounds a fractional numeric cap', () => {
-    const config = createMockConfig({ embeddedHeight: 12.7 });
-    normalizeEmbeddedHeightConfig(config);
+    const config = createBaseFileConfig({ embeddedHeight: 12.7 });
+    normalize(config);
     expect(config.set).toHaveBeenCalledWith('embeddedHeight', '13');
   });
 
   it('leaves a value the control can already render alone', () => {
-    const config = createMockConfig({ embeddedHeight: '300' });
-    normalizeEmbeddedHeightConfig(config);
+    const config = createBaseFileConfig({ embeddedHeight: '300' });
+    normalize(config);
     expect(config.set).not.toHaveBeenCalled();
   });
 
@@ -805,19 +835,33 @@ describe('normalizeEmbeddedHeightConfig', () => {
     ['a fraction below one', 0.4],
     ['a non-numeric type', true],
   ])('writes nothing for %s', (_label, raw) => {
-    const config = createMockConfig(
+    const config = createBaseFileConfig(
       raw === undefined ? {} : { embeddedHeight: raw }
     );
-    normalizeEmbeddedHeightConfig(config);
+    normalize(config);
     expect(config.set).not.toHaveBeenCalled();
   });
 
   // Self-limiting: the repaired value is a string, which the guard rejects
   it('does not write again after repairing the value', () => {
-    const config = createMockConfig({ embeddedHeight: 300 });
-    normalizeEmbeddedHeightConfig(config);
-    normalizeEmbeddedHeightConfig(config);
+    const config = createBaseFileConfig({ embeddedHeight: 300 });
+    normalize(config);
+    normalize(config);
     expect(config.set).toHaveBeenCalledTimes(1);
+  });
+
+  // A ```base block is parsed from note text and Bases never stamps a file onto
+  // its query, so config.set would re-serialise the block into the user's note
+  it.each([
+    ['a code block, whose query carries no file', { query: {} }],
+    ['a config with no query at all', {}],
+  ])('refuses to write to %s', (_label, shape) => {
+    const config = Object.assign(
+      createMockConfig({ embeddedHeight: 300 }),
+      shape
+    );
+    normalize(config);
+    expect(config.set).not.toHaveBeenCalled();
   });
 });
 

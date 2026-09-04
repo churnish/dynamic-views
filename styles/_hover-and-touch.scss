@@ -1,3 +1,5 @@
+@use 'selectors' as *;
+
 /* Card background on hover — hardcoded, no longer a setting.
    Lift and hover shadow are both off by default now, so background and border are
    the ONLY hover feedback a stock card has.
@@ -49,7 +51,7 @@ body.theme-dark.dynamic-views-open-on-card:not(
    raised card, so neither effect is offered there.
    z-index 21: above sticky group headers (20) so lifted/enlarged cards paint over them. */
 body.dynamic-views-card-hover-enlarge
-  .workspace-leaf-content[data-type='bases']
+  #{$bases-leaf}
   .dynamic-views
   .card.interact {
   scale: var(--hover-scale-x, 1.02) var(--hover-scale-y, 1.02);
@@ -57,7 +59,7 @@ body.dynamic-views-card-hover-enlarge
 }
 
 body.dynamic-views-card-hover-lift
-  .workspace-leaf-content[data-type='bases']
+  #{$bases-leaf}
   .dynamic-views
   .card.interact {
   translate: 0 -2px;
@@ -68,7 +70,7 @@ body.dynamic-views-card-hover-lift
    Masonry: contain: layout on .masonry-container traps card z-index.
    Grid: defensive — prevents overlap clipping with small card spacing. */
 body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift)
-  .workspace-leaf-content[data-type='bases']
+  #{$bases-leaf}
   :is(.dynamic-views-masonry, .dynamic-views-grid)
   :is(.masonry-container, .bases-cards-group).has-hover-card {
   z-index: 21;

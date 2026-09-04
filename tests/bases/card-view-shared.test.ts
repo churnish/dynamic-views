@@ -9,9 +9,16 @@
  * comparison, or splitting the paired write, fails them.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import type { Mock } from 'vitest';
+import { TFile } from 'obsidian';
 import { CardViewShared } from '../../src/bases/card-view-shared';
 import type { ResolvedSettings } from '../../src/types';
+
+// syncEmbedScrollFade's contract is when it builds and releases a controller, not
+// what the controller does — the real one needs a laid-out scroller jsdom cannot give.
+const createEmbedScrollFade = vi.hoisted(() => vi.fn());
+vi.mock('../../src/core/embed-scroll-fade', () => ({ createEmbedScrollFade }));
 
 // ---------------------------------------------------------------------------
 // Prototype access + stub
@@ -216,5 +223,199 @@ describe('basesStateKey', () => {
   ])('writes nothing rather than half a key when there is %s', (_l, over) => {
     const key = basesStateKey.call(keyStub({ isEmbedded: true, ...over }));
     expect(key).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// State-key consumers — the commands that persist folds
+// ---------------------------------------------------------------------------
+
+/** Two groups whose keys survive serializeGroupKey unchanged. */
+function groupedData() {
+  return [
+    { hasKey: () => true, key: 'Alpha', entries: [] },
+    { hasKey: () => true, key: 'Beta', entries: [] },
+  ];
+}
+
+/**
+ * Built on the real prototype so the getters under test — basesStateKey, and the
+ * plugin lookup it is handed to — run rather than being stubbed out.
+ *
+ * Embedded with no view id is the case the key has to work hardest for: viewId is
+ * null there, so a consumer left on the old `this.viewId` writes under undefined
+ * and the fold is silently dropped.
+ */
+function commandStub(setBasesState: Mock) {
+  return Object.assign(Object.create(CardViewShared.prototype), {
+    isEmbedded: true,
+    viewId: null,
+    _resolvedFile: null,
+    config: {
+      name: 'Grid',
+      get: (k: string) => (k === 'id' ? 'ab12cd-Grid' : undefined),
+    },
+    app: {
+      plugins: {
+        plugins: { 'dynamic-views': { persistenceManager: { setBasesState } } },
+      },
+    },
+    data: { groupedData: groupedData() },
+    collapsedGroups: new Set<string>(),
+    renderState: { lastRenderHash: 'stale' },
+    onDataUpdated: vi.fn(),
+  });
+}
+
+// The per-view collapse toggle and the latch that loads folds back read the same
+// key, but both live on the view subclasses and stay uncovered here.
+describe('fold and unfold commands', () => {
+  it('persists every group under the shared key rather than the null view id', () => {
+    const setBasesState = vi.fn();
+    const view = commandStub(setBasesState);
+
+    CardViewShared.prototype.foldAllGroups.call(view);
+
+    expect(setBasesState).toHaveBeenCalledWith('ab12cd-Grid', {
+      collapsedGroups: ['Alpha', 'Beta'],
+    });
+  });
+
+  it('clears the persisted folds under the same key', () => {
+    const setBasesState = vi.fn();
+    const view = commandStub(setBasesState);
+    view.collapsedGroups = new Set(['Alpha']);
+
+    CardViewShared.prototype.unfoldAllGroups.call(view);
+
+    expect(setBasesState).toHaveBeenCalledWith('ab12cd-Grid', {
+      collapsedGroups: [],
+    });
+    expect(view.collapsedGroups.size).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// normalizeEmbeddedHeightLocal — which configs the writer may reach
+// ---------------------------------------------------------------------------
+
+interface HeightStub {
+  isEmbedded: boolean;
+  config: {
+    get: (k: string) => unknown;
+    set: Mock;
+    query?: { file?: unknown };
+  };
+}
+
+const normalizeEmbeddedHeightLocal = (
+  CardViewShared.prototype as unknown as {
+    normalizeEmbeddedHeightLocal: (this: HeightStub) => void;
+  }
+).normalizeEmbeddedHeightLocal;
+
+/** A numeric cap is the only value the settings field cannot render, so it is the only input that asks for a write. */
+function heightStub(
+  isEmbedded: boolean,
+  query?: { file?: unknown }
+): HeightStub {
+  return {
+    isEmbedded,
+    config: {
+      get: (k) => (k === 'embeddedHeight' ? 300 : undefined),
+      set: vi.fn(),
+      query,
+    },
+  };
+}
+
+describe('normalizeEmbeddedHeightLocal', () => {
+  // cleanUpBaseFile already repairs the file, and a config write here would race
+  // its vault.process()
+  it('writes nothing for a standalone view', () => {
+    const s = heightStub(false, { file: new TFile() });
+    normalizeEmbeddedHeightLocal.call(s);
+    expect(s.config.set).not.toHaveBeenCalled();
+  });
+
+  // A ```base block's config lives in the host note, so config.set would
+  // re-serialise the block into a user's Markdown through a CM6 transaction
+  it('writes nothing for an embedded code block', () => {
+    const s = heightStub(true, {});
+    normalizeEmbeddedHeightLocal.call(s);
+    expect(s.config.set).not.toHaveBeenCalled();
+  });
+
+  it('repairs a wikilink embed, whose config lives in a .base file', () => {
+    const s = heightStub(true, { file: new TFile() });
+    normalizeEmbeddedHeightLocal.call(s);
+    expect(s.config.set).toHaveBeenCalledWith('embeddedHeight', '300');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// syncEmbedScrollFade — when the edge fade exists at all
+// ---------------------------------------------------------------------------
+
+const syncEmbedScrollFade = (
+  CardViewShared.prototype as unknown as {
+    syncEmbedScrollFade: (this: unknown) => void;
+  }
+).syncEmbedScrollFade;
+
+/** Built on the real prototype so teardownEmbedScrollFade runs rather than being stubbed out. */
+function fadeStub(isEmbedded: boolean, embeddedHeight: number) {
+  return Object.assign(Object.create(CardViewShared.prototype), {
+    isEmbedded,
+    scrollEl: document.createElement('div'),
+    containerEl: document.createElement('div'),
+    lastRenderedSettings: { embeddedHeight } as unknown as ResolvedSettings,
+    embedScrollFade: null,
+  });
+}
+
+describe('syncEmbedScrollFade', () => {
+  // A standalone view's scroller is the pane itself, which native Bases leaves
+  // unfaded — the fade is an affordance for a capped excerpt only
+  it('builds nothing for a standalone view, cap or no cap', () => {
+    createEmbedScrollFade.mockClear();
+    const view = fadeStub(false, 400);
+
+    syncEmbedScrollFade.call(view);
+
+    expect(createEmbedScrollFade).not.toHaveBeenCalled();
+    expect(view.embedScrollFade).toBeNull();
+  });
+
+  // Called from scroll setup, which runs on every render
+  it('builds one controller for a capped embed and reuses it', () => {
+    createEmbedScrollFade.mockClear();
+    createEmbedScrollFade.mockReturnValue({
+      update: vi.fn(),
+      destroy: vi.fn(),
+    });
+    const view = fadeStub(true, 400);
+
+    syncEmbedScrollFade.call(view);
+    syncEmbedScrollFade.call(view);
+
+    expect(createEmbedScrollFade).toHaveBeenCalledTimes(1);
+    expect(view.embedScrollFade).not.toBeNull();
+  });
+
+  // Cap 0 means "no cap", so the scroller grows to its content and can never
+  // overflow — both edges would pin to 0 forever
+  it('releases the controller when the cap is lifted', () => {
+    createEmbedScrollFade.mockClear();
+    const destroy = vi.fn();
+    createEmbedScrollFade.mockReturnValue({ update: vi.fn(), destroy });
+    const view = fadeStub(true, 400);
+
+    syncEmbedScrollFade.call(view);
+    view.lastRenderedSettings = { embeddedHeight: 0 };
+    syncEmbedScrollFade.call(view);
+
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(view.embedScrollFade).toBeNull();
   });
 });
