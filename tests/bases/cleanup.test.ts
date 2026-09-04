@@ -56,7 +56,7 @@ vi.mock('../../src/constants', () => ({
     cardShadowDepthHover: 'none',
     cardShadowColor: 'default',
     cardShadowColorCustom: '',
-    embeddedHeight: 400,
+    embeddedHeight: 0,
     viewBackground: 'default',
     viewBackgroundCustom: '',
     cssclasses: '',
@@ -216,7 +216,31 @@ describe('cleanUpBaseFile', () => {
     expect(result.views[0].cardSize).toBe(400);
   });
 
-  it('should reset invalid enum values to first valid value', async () => {
+  // Every option list leads with that field's default, so the reset lands on the
+  // default. propertyNames shows it directly: BASES_DEFAULTS overrides it, so the
+  // sparse pass leaves the repaired value in the file instead of stripping it.
+  it('should reset invalid enum values to the default', async () => {
+    const file = createMockFile('test.base');
+    const getResult = setupVaultProcess(app, {
+      views: [
+        {
+          type: 'dynamic-views-grid',
+          name: 'Test',
+          id: 'abc-Test',
+          propertyNames: 'invalid-mode',
+        },
+      ],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].propertyNames).toBe('hide');
+  });
+
+  // Same repair on a key the sparse pass does strip: the invalid value becomes
+  // the default, and a default-valued key is not persisted.
+  it('should drop an invalid enum value that repairs to a stripped default', async () => {
     const file = createMockFile('test.base');
     const getResult = setupVaultProcess(app, {
       views: [
@@ -232,8 +256,26 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    // First valid value for imagePosition is "left"
-    expect(result.views[0].imagePosition).toBe('left');
+    expect(result.views[0].imagePosition).toBeUndefined();
+  });
+
+  it('should preserve a valid non-default enum value', async () => {
+    const file = createMockFile('test.base');
+    const getResult = setupVaultProcess(app, {
+      views: [
+        {
+          type: 'dynamic-views-grid',
+          name: 'Test',
+          id: 'abc-Test',
+          imagePosition: 'top',
+        },
+      ],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].imagePosition).toBe('top');
   });
 
   it('should remove keys matching VIEW_DEFAULTS (sparse cleanup)', async () => {

@@ -37,6 +37,7 @@ import { BASES_DEFAULTS, VIEW_DEFAULTS } from '../constants';
 import {
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_TYPES,
+  parseEmbeddedHeight,
 } from '../core/view-validation';
 import { extractBasesTemplate } from '../core/settings-schema';
 import type DynamicViews from '../../main';
@@ -209,10 +210,14 @@ export async function cleanUpBaseFile(
 
         // Delete values whose type doesn't match VIEW_DEFAULTS
         // (skipping minimumColumns — Bases YAML stores strings, VIEW_DEFAULTS stores numbers)
+        // (skipping embeddedHeight — a text control writes "300" where VIEW_DEFAULTS
+        // holds a number, so the type check would strip a valid cap. Values that
+        // parse to no cap are dropped by the sparse pass below instead.)
         const expectedType = VIEW_DEFAULTS_TYPES[key];
         if (
           expectedType &&
           key !== 'minimumColumns' &&
+          key !== 'embeddedHeight' &&
           typeof viewObj[key] !== expectedType
         ) {
           delete viewObj[key];
@@ -220,14 +225,16 @@ export async function cleanUpBaseFile(
           continue;
         }
 
-        // Reset stale enum values to config-level defaults
+        // Reset stale enum values to config-level defaults.
+        // minimumColumns is skipped because Bases YAML stores 'one'/'two' where
+        // VIEW_DEFAULTS holds 1/2, so every file would look invalid.
         const validValues = VALID_VIEW_VALUES[key as keyof ViewDefaults];
         if (
           validValues &&
           key !== 'minimumColumns' &&
           !validValues.includes(String(viewObj[key]))
         ) {
-          viewObj[key] = validValues[0];
+          viewObj[key] = VIEW_DEFAULTS[key as keyof ViewDefaults];
           changeCount++;
         }
       }
@@ -253,12 +260,30 @@ export async function cleanUpBaseFile(
         const value = viewObj[key];
         if (value === undefined) continue;
 
+        // embeddedHeight compares parsed, not raw: the text control writes "" or
+        // "0" for "no cap" and neither is === the 0 default, so a raw compare
+        // would leave a meaningless key behind in the file.
         // (minimumColumns: YAML "one"/"two" never === VIEW_DEFAULTS number, so naturally preserved)
-        if (value === VIEW_DEFAULTS[key]) {
+        const isDefault =
+          key === 'embeddedHeight'
+            ? parseEmbeddedHeight(value) === VIEW_DEFAULTS[key]
+            : value === VIEW_DEFAULTS[key];
+        if (isDefault) {
           // Preserve if template would change the effective default
           if (template && key in template) continue;
           delete viewObj[key];
           changeCount++;
+        } else if (key === 'embeddedHeight') {
+          // Bases' text control assigns its value only when it is a string
+          // (TextComponent.setValue ignores anything else), so a number here —
+          // hand-edited, or injected from a template above — leaves the field
+          // blank while the cap is live. Store the parsed string form so the
+          // field always shows the cap the view is actually using.
+          const normalized = String(parseEmbeddedHeight(value));
+          if (viewObj[key] !== normalized) {
+            viewObj[key] = normalized;
+            changeCount++;
+          }
         }
       }
     }
@@ -800,42 +825,32 @@ export function renderGroupHeader(
   // Don't render header when not grouping
   if (!config.groupBy?.property) return null;
 
-  const headerEl = containerEl.createDiv('bases-group-heading');
-  if (collapsed) headerEl.addClass('collapsed');
+  const headerEl = containerEl.createDiv('bases-group-heading mod-collapsible');
 
-  // Clickable region: chevron + property name + group value
-  const collapseRegion = headerEl.createDiv('bases-group-collapse-region');
-  collapseRegion.addEventListener('click', (e) => {
+  // The whole heading is the click target, matching native.
+  // Folder segment handlers call stopPropagation(), so they never reach this listener; tag clicks do reach it but arrive with defaultPrevented already set by the delegated .value-list-container handler.
+  headerEl.addEventListener('click', (e) => {
+    if (e.defaultPrevented) return;
+    if (e.button !== 0) return;
     const target = e.target as HTMLElement;
     if (target.closest('a') || target.classList.contains('path-separator'))
       return;
+    e.preventDefault();
     onToggleCollapse();
   });
 
-  // Collapse chevron (left of all heading content)
-  const chevronBtn = collapseRegion.createDiv('bases-group-collapse-btn');
-  setIcon(chevronBtn, 'chevron-down');
-
-  const propertyEl = collapseRegion.createDiv('bases-group-property');
+  const propertyEl = headerEl.createDiv('bases-group-property');
   const propertyName = config.getDisplayName(config.groupBy.property);
   propertyEl.setText(propertyName);
 
-  const valueEl = collapseRegion.createDiv('bases-group-value');
+  const valueEl = headerEl.createDiv('bases-group-value');
 
   // Show "None" for empty/missing keys (covers hasKey()=false and empty arrays)
   if (!serializeGroupKey(group.key)) {
     valueEl.setText('None');
-    const countEl = headerEl.createDiv('bases-group-count');
-    const formattedCount = entryCount
-      .toString()
-      .replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-    const countText =
-      entryCount === 1 ? '1 result' : `${formattedCount} results`;
-    countEl.setText(countText);
-    return headerEl;
+  } else {
+    renderGroupValue(valueEl, group.key, app, config.groupBy.property);
   }
-
-  renderGroupValue(valueEl, group.key, app, config.groupBy.property);
 
   // Render result count
   const countEl = headerEl.createDiv('bases-group-count');
@@ -844,7 +859,25 @@ export function renderGroupHeader(
     .replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const countText = entryCount === 1 ? '1 result' : `${formattedCount} results`;
   countEl.setText(countText);
+
+  // Chevron last, matching native — app.css positions it by source order, not by an explicit order property.
+  const chevron = headerEl.createDiv('collapse-indicator collapse-icon');
+  setIcon(chevron, 'lucide-chevron-right');
+  setGroupHeadingCollapsed(headerEl, collapsed);
+
   return headerEl;
+}
+
+/** Native toggles `is-collapsed` on both the heading and its chevron. */
+/** app.css keys the chevron rotation off the icon and the chevron reveal off the heading. */
+export function setGroupHeadingCollapsed(
+  headerEl: HTMLElement,
+  collapsed: boolean
+): void {
+  headerEl.toggleClass('is-collapsed', collapsed);
+  headerEl
+    .querySelector<HTMLElement>('.collapse-icon')
+    ?.toggleClass('is-collapsed', collapsed);
 }
 
 /**
@@ -1062,6 +1095,31 @@ export function shouldProcessDataUpdate(
 
   lastTimeRef.value = now;
   return true;
+}
+
+/**
+ * Rewrite a numeric `embeddedHeight` as the string its text control can render.
+ *
+ * Bases builds the control with `config.get(key) ?? schemaDefault` and then
+ * `setValue(String.isString(v) ? v : '')`, so a value of the wrong type is
+ * neither shown nor replaced by the default — a numeric cap leaves the field
+ * blank while the cap stays live, and the user sees no value on a capped embed.
+ *
+ * cleanUpBaseFile repairs the standalone case, but it resolves the leaf's file
+ * and bails on the host note of an embed — which is the only place the cap does
+ * anything. Writing through config reaches both embed forms, including the code
+ * block, which has no `.base` file to rewrite.
+ *
+ * Self-limiting: the write makes the value a string, which the guard rejects.
+ * A value that parses to no cap is left alone — a blank field and a lifted cap
+ * already agree, so only a live cap the field cannot show is worth a write.
+ */
+export function normalizeEmbeddedHeightConfig(config: BasesConfigInit): void {
+  const raw = config.get('embeddedHeight');
+  if (raw === undefined || raw === null || typeof raw === 'string') return;
+  const cap = parseEmbeddedHeight(raw);
+  if (cap <= 0) return;
+  config.set('embeddedHeight', String(cap));
 }
 
 /**

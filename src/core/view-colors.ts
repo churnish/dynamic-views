@@ -1,27 +1,28 @@
 /**
- * Per-view colour settings.
+ * Per-view preset classes — the colour dropdowns and the two shadow depths.
  *
  * These presets used to be Style Settings body classes. They are per-view
  * settings now, so the class lands on the view's own element and two views in
- * one window can carry different colours.
+ * one window can carry different values.
  */
 
-import type { ViewDefaults } from '../types';
+import type { CustomColorSettingKey, PresetSettingKey } from './preset-values';
 import { VALID_VIEW_VALUES } from './view-validation';
+import { swapExclusiveClass } from '../utils/class-swap';
 
-/** One colour dropdown, plus the custom-colour text field it may pair with. */
+/** One preset dropdown, plus the custom-colour text field it may pair with. */
 export interface ViewColorSetting {
   /** Applied class is `dynamic-views-{stem}-{value}` */
   readonly stem: string;
   /** ViewDefaults key holding the preset — also names its option list in VALID_VIEW_VALUES */
-  readonly key: keyof ViewDefaults;
+  readonly key: PresetSettingKey;
   /** ViewDefaults key holding the custom colour; absent for dropdowns with no Custom option */
-  readonly customKey?: keyof ViewDefaults;
+  readonly customKey?: CustomColorSettingKey;
   /** Custom colour variable. Stated rather than derived from the stem: cardColor's stem is `card-background` but its variable is `--dynamic-views-card-background-color-custom`. */
   readonly customVar?: string;
 }
 
-/** Colour settings that live on the `.dynamic-views` container. */
+/** Preset settings that live on the `.dynamic-views` container. */
 export const VIEW_COLOR_SETTINGS: readonly ViewColorSetting[] = [
   {
     stem: 'title-color',
@@ -84,6 +85,26 @@ export const VIEW_BACKGROUND_SETTING: ViewColorSetting = {
 };
 
 /**
+ * Every class this setting can carry, built once per setting object.
+ *
+ * The swap runs on every onDataUpdated() for eleven settings, so deriving the
+ * list inline would re-concatenate ~140 option strings per render even on the
+ * passes that change nothing.
+ */
+const classGroups = new Map<ViewColorSetting, readonly string[]>();
+
+function classGroup(setting: ViewColorSetting): readonly string[] {
+  let group = classGroups.get(setting);
+  if (!group) {
+    group = (VALID_VIEW_VALUES[setting.key] ?? []).map(
+      (option) => `dynamic-views-${setting.stem}-${option}`
+    );
+    classGroups.set(setting, group);
+  }
+  return group;
+}
+
+/**
  * Swap the `dynamic-views-{stem}-*` class on `el` and write the custom colour.
  *
  * The colour string reaches CSS untouched — hex, rgb(), hsl(), a named colour
@@ -96,21 +117,11 @@ export function applyColorSetting(
   value: string,
   custom: string
 ): void {
-  const next = `dynamic-views-${setting.stem}-${value}`;
-  // Runs on every onDataUpdated(), so compare before touching classList — an
-  // unconditional remove+add invalidates style for every card below.
-  if (!el.classList.contains(next)) {
-    // Removed by exact option name, never by prefix: `dynamic-views-card-shadow-`
-    // is a prefix of both `dynamic-views-card-shadow-hover-*` and
-    // `dynamic-views-card-shadow-color-*`, so a prefix strip on one stem would
-    // wipe two sibling settings and force them to be re-added on the same pass.
-    for (const option of VALID_VIEW_VALUES[setting.key] ?? []) {
-      if (option !== value) {
-        el.classList.remove(`dynamic-views-${setting.stem}-${option}`);
-      }
-    }
-    el.classList.add(next);
-  }
+  swapExclusiveClass(
+    el,
+    classGroup(setting),
+    `dynamic-views-${setting.stem}-${value}`
+  );
 
   if (!setting.customVar) return;
   // Empty-after-trim is the only rejected value: an empty custom property
@@ -123,4 +134,21 @@ export function applyColorSetting(
   } else if (current) {
     el.style.removeProperty(setting.customVar);
   }
+}
+
+/**
+ * Drop every class and variable this setting can carry.
+ *
+ * Teardown for the elements Obsidian owns and reuses for whatever view type
+ * replaces this one. Walks the same option list applyColorSetting() adds from,
+ * so the two can never disagree about what belongs to the setting — a prefix
+ * strip cannot, because `dynamic-views-card-shadow-` also prefixes two sibling
+ * settings.
+ */
+export function clearColorSetting(
+  el: HTMLElement,
+  setting: ViewColorSetting
+): void {
+  for (const cls of classGroup(setting)) el.classList.remove(cls);
+  if (setting.customVar) el.style.removeProperty(setting.customVar);
 }

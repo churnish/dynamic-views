@@ -16,6 +16,7 @@ import {
   hasGroupBy,
   serializeGroupKey,
   handleTemplateToggle,
+  normalizeEmbeddedHeightConfig,
   setupStyleSettingsObserver,
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
@@ -26,6 +27,7 @@ import {
 import { isMountEstimateProfile } from '../core/virtual-scroll';
 import { resetPersistentWidthCache } from '../core/property-measure';
 import { readBasesSettings } from '../core/settings-schema';
+import { getConfigBaseFile } from './base-file';
 import { normalizeSettingsPropertyNames } from '../core/property-display';
 import {
   buildDisplayToSyntaxMap,
@@ -41,6 +43,9 @@ import type {
   ScrollRestoreState,
   ViewDefaults,
 } from '../types';
+
+/** Namespace for embed UI-state keys, kept clear of the `{hash}-{viewName}` ids cleanUpBaseFile mints. */
+const EMBED_STATE_KEY_PREFIX = 'embed:';
 
 export abstract class CardViewShared extends BasesView {
   /** Which view registration this instance is — passed to settings/template
@@ -122,6 +127,37 @@ export abstract class CardViewShared extends BasesView {
     return this._resolvedFile;
   }
 
+  /**
+   * The key this view's UI state (collapsed groups) persists under, or
+   * undefined when no stable key exists and nothing should be written.
+   *
+   * A standalone view keys off the `{hash}-{viewName}` id cleanUpBaseFile
+   * stamps into the `.base` YAML. `this.viewId` is null for an embed, because
+   * cleanUpBaseFile resolves the owning leaf's file — the host note — and bails
+   * on the `.base` extension check. But the id itself lives in the YAML the
+   * embed parses too, so reading it back off the config gives an embed the SAME
+   * key its standalone view uses, and the two share folds.
+   *
+   * The host-note fallback covers the cases with no id to share: a ```base code
+   * block, which has no `.base` file at all, and a base not yet opened
+   * standalone. Both converge on the id once one exists, at the cost of the
+   * folds recorded before that — self-healing, and only once.
+   *
+   * The `embed:` namespace cannot collide with a real id — the hash before an
+   * id's first dash is base36, so it never contains a colon.
+   */
+  protected get basesStateKey(): string | undefined {
+    if (this.viewId) return this.viewId;
+    if (!this.isEmbedded) return undefined;
+    const sharedId = this.config?.get('id');
+    if (typeof sharedId === 'string' && sharedId) return sharedId;
+    const hostPath = this.currentFile?.path;
+    const viewName = this.config?.name;
+    // Half a key would alias across notes or across views in one note; losing the fold is the cheaper miss.
+    if (!hostPath || !viewName) return undefined;
+    return `${EMBED_STATE_KEY_PREFIX}${hostPath}::${viewName}`;
+  }
+
   /** Get the collapse key for a group (sentinel for undefined keys) */
   protected getCollapseKey(groupKey: string | undefined): string {
     return groupKey ?? UNDEFINED_GROUP_KEY_SENTINEL;
@@ -151,12 +187,9 @@ export abstract class CardViewShared extends BasesView {
       const groupKey = g.hasKey() ? serializeGroupKey(g.key) : undefined;
       this.collapsedGroups.add(this.getCollapseKey(groupKey));
     }
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: Array.from(this.collapsedGroups),
-      }
-    );
+    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
+      collapsedGroups: Array.from(this.collapsedGroups),
+    });
     this.renderState.lastRenderHash = '';
     this.onDataUpdated();
   }
@@ -164,12 +197,9 @@ export abstract class CardViewShared extends BasesView {
   /** Unfold all groups — called by command palette */
   public unfoldAllGroups(): void {
     this.collapsedGroups.clear();
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: [],
-      }
-    );
+    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
+      collapsedGroups: [],
+    });
     this.onDataUpdated();
   }
 
@@ -187,6 +217,24 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
+  /**
+   * Repair an `embeddedHeight` the settings field cannot render.
+   *
+   * Embed-only on purpose. A standalone view is already covered by
+   * cleanUpBaseFile, and writing through config there would put Obsidian's
+   * debounced config write in a race with that function's vault.process().
+   */
+  protected normalizeEmbeddedHeightLocal(): void {
+    if (!this.isEmbedded) return;
+    // Wikilink embeds only: `config.set` writes wherever the config lives, and for
+    // a ```base block that is the host note — Obsidian's saveFn re-serialises the
+    // whole block through a CM6 transaction, an automatic edit to a user's note,
+    // in their undo stack, discarding comments and hand formatting. A blank field
+    // is the lesser evil there, since the value it cannot show is the text above it.
+    if (!getConfigBaseFile(this.config)) return;
+    normalizeEmbeddedHeightConfig(this.config);
+  }
+
   /** Lazy-init full screen controller. Called from constructor and retried
    *  from onDataUpdated() — on Android, .mobile-navbar may not exist yet at
    *  construction time (FUSE filesystem delays DOM assembly). */
@@ -200,14 +248,23 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
-  /** Attach the embedded-view edge fade. Idempotent — the scroll setup it is
-   *  called from runs on every render. Standalone views never get one. */
-  protected initEmbedScrollFade(): void {
-    if (!this.isEmbedded || this.embedScrollFade) return;
-    this.embedScrollFade = createEmbedScrollFade(
-      this.scrollEl,
-      this.containerEl
-    );
+  /** Attach or release the embedded-view edge fade. Idempotent — the scroll
+   *  setup it is called from runs on every render. Standalone views never get
+   *  one, and neither does an uncapped embed: `embeddedHeight` 0 means "no
+   *  cap", so the scroller grows to its content and can never overflow,
+   *  leaving the controller with two edges that are always 0. */
+  protected syncEmbedScrollFade(): void {
+    const wanted =
+      this.isEmbedded && (this.lastRenderedSettings?.embeddedHeight ?? 0) > 0;
+    if (wanted === !!this.embedScrollFade) return;
+    if (wanted) {
+      this.embedScrollFade = createEmbedScrollFade(
+        this.scrollEl,
+        this.containerEl
+      );
+    } else {
+      this.teardownEmbedScrollFade();
+    }
   }
 
   /** Release the edge fade. Called at teardown and on a document change. */

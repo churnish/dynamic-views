@@ -89,10 +89,14 @@ import {
 import { applyIconOpticalOffset } from '../core/icon-alignment';
 import {
   applyColorSetting,
+  clearColorSetting,
   VIEW_BACKGROUND_SETTING,
   VIEW_COLOR_SETTINGS,
   type ViewColorSetting,
 } from '../core/view-colors';
+import { VALID_VIEW_VALUES } from '../core/view-validation';
+import { releaseCustomClasses } from './change-detection';
+import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
 import type DynamicViews from '../../main';
 import type { ResolvedSettings, LayoutSource } from '../types';
@@ -159,6 +163,7 @@ import {
   computeInvertPairs,
 } from '../core/property-helpers';
 import { getOwnerWindow } from '../utils/owner-window';
+import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import {
   clipPosterStaticOverflow,
   clipPosterStaticOverflowBatch,
@@ -228,6 +233,13 @@ const PAIRED_PROPERTY_CLASSES = [
   'dynamic-views-paired-property-right',
   'dynamic-views-paired-property-column',
 ] as const;
+
+const POSTER_MODE_CLASSES = [
+  'poster-mode-fade',
+  'poster-mode-overlay',
+] as const;
+const TINT_CLASSES = ['tint-dark', 'tint-light', 'tint-adapt'] as const;
+const IMAGE_FIT_CLASSES = ['image-fit-crop', 'image-fit-contain'] as const;
 
 /** Obsidian's own inset variable — the plugin's SCSS seeds it, per-view gap overrides it */
 const VIEW_PADDING_VAR = '--bases-view-padding';
@@ -328,34 +340,23 @@ function applyLineAndModeVariables(
     );
   }
 
-  // All three swaps run on every onDataUpdated(), so compare before touching
-  // classList — an unconditional remove+add invalidates style for every card.
+  // All three swaps run on every onDataUpdated(), so swapExclusiveClass compares
+  // before touching classList — an unconditional remove+add would invalidate
+  // style for every card below.
   if (values.posterDisplayMode !== undefined) {
-    const prevMode = readPosterDisplayMode(el);
-    if (prevMode !== values.posterDisplayMode) {
-      el.classList.remove('poster-mode-fade', 'poster-mode-overlay');
-      el.classList.add(`poster-mode-${values.posterDisplayMode}`);
-    }
+    swapExclusiveClass(
+      el,
+      POSTER_MODE_CLASSES,
+      `poster-mode-${values.posterDisplayMode}`
+    );
   }
 
   if (values.tint !== undefined) {
-    const next = `tint-${values.tint}`;
-    if (!el.classList.contains(next)) {
-      el.classList.remove('tint-dark', 'tint-light', 'tint-adapt');
-      el.classList.add(next);
-    }
+    swapExclusiveClass(el, TINT_CLASSES, `tint-${values.tint}`);
   }
 
   if (values.imageFit !== undefined) {
-    const prevFit = el.classList.contains('image-fit-contain')
-      ? 'contain'
-      : el.classList.contains('image-fit-crop')
-        ? 'crop'
-        : null;
-    if (prevFit !== values.imageFit) {
-      el.classList.remove('image-fit-crop', 'image-fit-contain');
-      el.classList.add(`image-fit-${values.imageFit}`);
-    }
+    swapExclusiveClass(el, IMAGE_FIT_CLASSES, `image-fit-${values.imageFit}`);
   }
 }
 
@@ -391,19 +392,14 @@ export function applyViewContainerStyles(
   container: HTMLElement,
   settings: ResolvedSettings
 ): void {
-  // Paired property layout
-  container.classList.remove(...PAIRED_PROPERTY_CLASSES);
-  switch (settings.rightPropertyPosition) {
-    case 'left':
-      container.classList.add('dynamic-views-paired-property-left');
-      break;
-    case 'right':
-      container.classList.add('dynamic-views-paired-property-right');
-      break;
-    case 'column':
-      container.classList.add('dynamic-views-paired-property-column');
-      break;
-  }
+  // Paired property layout. Compared before writing like every other swap here:
+  // the embed chrome measurement below reads getBoundingClientRect(), so a tree
+  // dirtied for nothing turns that read into a synchronous style+layout flush.
+  swapExclusiveClass(
+    container,
+    PAIRED_PROPERTY_CLASSES,
+    `dynamic-views-paired-property-${settings.rightPropertyPosition}`
+  );
 
   // Line counts, image sizing, and display-mode classes — shared with the CSS
   // fast-path so both entry points leave the container in the same state.
@@ -421,14 +417,14 @@ export function applyViewContainerStyles(
   // Declared here rather than in the edge-inset block below: the colour, height
   // and inset writes all need them, and the first two run before that block.
   const scrollEl = container.closest<HTMLElement>('.bases-view');
-  const isEmbedded = !!container.closest('.bases-embed');
+  const embedEl = getBasesEmbedWrapper(container);
 
   for (const setting of VIEW_COLOR_SETTINGS) {
     applyColorSetting(
       container,
       setting,
-      String(settings[setting.key]),
-      setting.customKey ? String(settings[setting.customKey]) : ''
+      settings[setting.key],
+      setting.customKey ? settings[setting.customKey] : ''
     );
   }
 
@@ -446,9 +442,9 @@ export function applyViewContainerStyles(
     // `flex: 1 1 auto`, so a long card list grows the note unbounded (#435).
     // The else arm is load-bearing — the same .bases-view can be reused after
     // the embed context changes, and a stale cap would shorten a full-tab view.
-    // 0 is the slider's "no limit" position, not a zero-height embed — it must
-    // clear the cap rather than write `max-height: 0`.
-    if (isEmbedded && settings.embeddedHeight > 0) {
+    // 0 means "no cap", not a zero-height embed — it must clear the cap rather
+    // than write `max-height: 0`.
+    if (embedEl && settings.embeddedHeight > 0) {
       scrollEl.style.maxHeight = `${settings.embeddedHeight}px`;
     } else {
       scrollEl.style.removeProperty('max-height');
@@ -460,9 +456,6 @@ export function applyViewContainerStyles(
     // wrapper spans that chrome as well as the scroller. Offsetting the overlay
     // by this keeps it off the toolbar. Measured rather than assumed: the search
     // and error rows collapse to zero height until they have something to show.
-    const embedEl = isEmbedded
-      ? container.closest<HTMLElement>('.bases-embed')
-      : null;
     if (embedEl) {
       const chrome = Math.max(
         0,
@@ -521,11 +514,7 @@ export function applyViewContainerStyles(
   // and negative margins cancel the inset by reading the same variable — at gap
   // 64 that overflowed the heading 51px on each side.
   const gapPx = Platform.isPhone ? PHONE_CARD_GAP : settings.cardGapDesktop;
-  if (
-    scrollEl &&
-    !isEmbedded &&
-    scrollEl.dataset.dynamicViewsGap !== gapValue
-  ) {
+  if (scrollEl && !embedEl && scrollEl.dataset.dynamicViewsGap !== gapValue) {
     const chromeInset =
       parseFloat(
         getComputedStyle(scrollEl).getPropertyValue(CHROME_INSET_VAR)
@@ -558,25 +547,20 @@ export function applyViewContainerStyles(
  * happened to be left behind.
  *
  * Releasing max-height is what keeps the embedded height scoped to one view —
- * the next view type starts from a bare element and writes its own.
+ * the next view type starts from a bare element and writes its own. The
+ * per-view cssclasses go the same way, and for the same reason.
  */
 export function clearViewContainerStyles(container: HTMLElement): void {
   const scrollEl = container.closest<HTMLElement>('.bases-view');
   if (!scrollEl) return;
   scrollEl.style.removeProperty(VIEW_PADDING_VAR);
   delete scrollEl.dataset.dynamicViewsGap;
-  for (const cls of [...scrollEl.classList]) {
-    if (cls.startsWith('dynamic-views-view-background-')) {
-      scrollEl.removeClass(cls);
-    }
-  }
-  if (VIEW_BACKGROUND_SETTING.customVar) {
-    scrollEl.style.removeProperty(VIEW_BACKGROUND_SETTING.customVar);
-  }
+  clearColorSetting(scrollEl, VIEW_BACKGROUND_SETTING);
   scrollEl.style.removeProperty('max-height');
+  releaseCustomClasses(scrollEl);
   // The wrapper is Obsidian-owned and outlives this view, so neither the marker
   // nor the chrome offset may be left behind for whatever renders next.
-  const embedEl = container.closest<HTMLElement>('.bases-embed');
+  const embedEl = getBasesEmbedWrapper(container);
   if (embedEl) {
     embedEl.removeClass(EMBED_HOST_CLASS);
     embedEl.style.removeProperty(EMBED_CHROME_VAR);
@@ -620,6 +604,15 @@ export function applyCssOnlySettings(
     const value = readString(setting.key);
     const custom = setting.customKey ? readString(setting.customKey) : '';
     if (value === undefined || custom === undefined) return;
+    // Out-of-enum values take the same "leave the previous class alone" path as
+    // unreadable ones. A hand-edited .base file can carry anything, and the raw
+    // string becomes a class name: one containing a space throws
+    // InvalidCharacterError out of classList.add, synchronously inside
+    // onDataUpdated and before the render is queued — so the render never runs,
+    // cleanUpBaseFile never repairs the value, and the view stays blank for
+    // good. Anything else outside the enum would stick as a class the removal
+    // loop, which walks that same enum, can never reach.
+    if (!VALID_VIEW_VALUES[setting.key]?.includes(value)) return;
     applyColorSetting(el, setting, value, custom);
   };
 
@@ -847,18 +840,17 @@ export function syncStructuralClasses(
   // Derived from the DOM rather than from hasValidUrl: a valid URL on a card with
   // neither a header nor a pinned slot renders no icon, and the class must track
   // the icon. The query is card-wide because the icon does not always sit in the
-  // header — a poster card with an image parents it to .card instead.
-  cardEl.classList.toggle(
-    'has-url-icon',
-    !!cardEl.querySelector(URL_ICON_SELECTOR)
-  );
+  // header — a poster card with an image parents it to .card instead. One query
+  // answers both classes: a second `:scope >` pass walked the same subtree again.
+  const urlIcon = cardEl.querySelector<HTMLElement>(URL_ICON_SELECTOR);
+  cardEl.classList.toggle('has-url-icon', !!urlIcon);
   // Whether the icon is pinned to the card rather than sitting in the header.
   // Derived from the icon's actual parent, not from has-poster: image failure
   // strips has-poster at runtime without moving the icon, which would flip the
   // header's spacing arms back on for a button that is no longer in the header.
   cardEl.classList.toggle(
     'has-pinned-url-button',
-    !!cardEl.querySelector(`:scope > ${URL_ICON_SELECTOR}`)
+    urlIcon?.parentElement === cardEl
   );
   // Distinguishes a header holding only the URL button from one that also carries
   // text. The icon alone is the case that collapses onto the cover; a title or
@@ -1666,15 +1658,21 @@ export class SharedCardRenderer {
         if (isTitleEmpty) link.classList.add('empty-value-marker');
 
         // Precise ink-rect state — hoisted for click/contextmenu access.
-        // Two questions, two predicates. The VISUAL hover may run wherever a
-        // pointer can hover, an iPad with a trackpad included: its listeners are
-        // mouse events, and .interact-hover in the CSS already narrows the effect
-        // to genuine hover pointers. Gating it on the device instead left the
-        // accent title unreachable on every touch-capable machine, trackpad or
-        // not. The CLICK gate stays device-class on purpose — a finger on that
-        // same iPad must keep the wide tap area an ink-rect test would remove.
+        // The VISUAL hover may run wherever a pointer can hover, an iPad with a
+        // trackpad included: its listeners are mouse events, and .interact-hover
+        // in the CSS already narrows the effect to genuine hover pointers.
+        // Gating it on the device instead left the accent title unreachable on
+        // every touch-capable machine, trackpad or not.
+        // The CLICK gate is narrower still, and must never outlive the hover
+        // gate: inkRects is filled only by the hover block's listeners, so with
+        // hover off and this gate on, checkInkHit answers false forever and
+        // every title click and right-click is silently dropped. That is exactly
+        // a touch-only Windows or Linux desktop, where isMobile is false. The
+        // extra isMobile term is still needed on top — a finger on a
+        // trackpad-equipped iPad passes canHover but must keep the wide tap area
+        // an ink-rect test would remove.
         const isPreciseHover = effectiveOpenOnTitle && canHover(link);
-        const isPreciseClick = effectiveOpenOnTitle && !this.app.isMobile;
+        const isPreciseClick = isPreciseHover && !this.app.isMobile;
         let inkRects: InkRect[] = [];
 
         const checkInkHit = (e: MouseEvent): boolean =>
@@ -1713,10 +1711,14 @@ export class SharedCardRenderer {
 
         // Page preview on hover — skip when card handler already covers it
         // (isPosterClickReveal + open-on-card = card mouseenter handles it)
-        // Also skip desktop open-on-title — precise hover handler below manages it
+        // Also skip whenever the precise hover block below runs, which is the
+        // one authority on the preview when it is active. Gating on the device
+        // instead double-attached on a hover-capable tablet: hovering beside a
+        // short title fired the preview the ink gating exists to prevent, and
+        // hovering the text fired hover-link twice with two hover parents.
         if (
           !(isPosterClickReveal && !effectiveOpenOnTitle) &&
-          !(!this.app.isMobile && effectiveOpenOnTitle)
+          !isPreciseHover
         ) {
           link.addEventListener(
             'mouseenter',

@@ -345,8 +345,10 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
   }
 
   /* Precise hover: gate active feedback behind ink-rect hit so clicking
-     dead space shows no opacity change. .precise-hover is desktop-only —
-     touch keeps the wide tap area on all platforms. */
+     dead space shows no opacity change. .precise-hover tracks pointer
+     capability rather than device class, so a trackpad-equipped iPad carries
+     it; only the click gate adds the device test, and it is derived from this
+     one, so it can never outlive it. */
   .interact .card-title a.precise-hover:active:not(.is-title-hover-hit) {
     opacity: 1;
   }

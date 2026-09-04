@@ -231,7 +231,7 @@ body {
 @include font-size-setting(property, ui-small);
 @include font-size-setting(tag, ui-smaller);
 @include font-size-setting(property-name, ui-smaller);
-@include font-size-setting(group-property, ui-small);
+@include font-size-setting(group-property, ui-smaller);
 @include font-size-setting(group-value, ui-small);
 @include font-size-setting(group-count, ui-smaller);
 

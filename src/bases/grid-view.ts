@@ -7,6 +7,7 @@ import type { BasesViewConfig, BasesAllOptions } from 'obsidian';
 import { BasesEntry, Events, Platform, QueryController } from 'obsidian';
 import { CardData } from '../core/card-data';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
+import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import {
   basesEntryToCardData,
   transformBasesEntries,
@@ -70,6 +71,7 @@ import {
   loadContentForEntries,
   processGroups,
   renderGroupHeader,
+  setGroupHeadingCollapsed,
   hasGroupBy,
   serializeGroupKey,
   setGroupKeyDataset,
@@ -138,7 +140,6 @@ export class DynamicViewsGridView extends CardViewShared {
   private _collapsedGroupsLoaded = false;
   private scrollPreservation: ScrollPreservation | null = null;
   private cardRenderer: SharedCardRenderer;
-  private _previousCustomClasses: string[] = [];
 
   // Consolidated state objects (shared patterns with masonry-view)
   private contentCache: ContentCache = {
@@ -273,19 +274,15 @@ export class DynamicViewsGridView extends CardViewShared {
     const wasCollapsed = this.collapsedGroups.has(collapseKey);
     if (wasCollapsed) {
       this.collapsedGroups.delete(collapseKey);
-      headerEl.removeClass('collapsed');
     } else {
       this.collapsedGroups.add(collapseKey);
-      headerEl.addClass('collapsed');
     }
+    setGroupHeadingCollapsed(headerEl, !wasCollapsed);
 
     // Persist collapse state (async — in-memory state is authoritative)
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: Array.from(this.collapsedGroups),
-      }
-    );
+    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
+      collapsedGroups: Array.from(this.collapsedGroups),
+    });
 
     const groupEl =
       headerEl
@@ -498,7 +495,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // Observe newly expanded heading for sticky stuck detection
     const newHeading = groupEl
       .closest('.dynamic-views-group-section')
-      ?.querySelector<HTMLElement>('.bases-group-heading:not(.collapsed)');
+      ?.querySelector<HTMLElement>('.bases-group-heading:not(.is-collapsed)');
     if (newHeading) this.stickyHeaders?.observe(newHeading);
 
     // Invalidate render hash so next onDataUpdated() doesn't skip
@@ -563,9 +560,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
     // Store scroll parent reference
     this.scrollEl = scrollEl;
-    // .bases-embed, not .internal-embed: core sets it on both embed wrappers,
-    // where .internal-embed misses the ```base code-block form.
-    this.isEmbedded = !!scrollEl.closest('.bases-embed');
+    this.isEmbedded = !!getBasesEmbedWrapper(scrollEl);
     // Find leaf by matching container (getLeaf() creates new leaf if pinned, activeLeaf is deprecated)
     this.leafId = '';
     this.app.workspace.iterateAllLeaves((leaf) => {
@@ -711,6 +706,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
     // Handle template toggle changes (Obsidian calls onDataUpdated for config changes)
     this.handleTemplateToggleLocal();
+    this.normalizeEmbeddedHeightLocal();
 
     // CSS fast-path: apply CSS-only settings immediately (bypasses throttle)
     applyCssOnlySettings(this.config, this.containerEl);
@@ -811,7 +807,7 @@ export class DynamicViewsGridView extends CardViewShared {
       // with stale persistence or wrong-file lookups, wiping the in-memory state.
       if (!this._collapsedGroupsLoaded) {
         const basesState = this.plugin.persistenceManager.getBasesState(
-          this.viewId ?? undefined
+          this.basesStateKey
         );
         this.collapsedGroups = new Set(basesState.collapsedGroups ?? []);
         this._collapsedGroupsLoaded = true;
@@ -862,11 +858,7 @@ export class DynamicViewsGridView extends CardViewShared {
       applyViewContainerStyles(this.containerEl, settings);
 
       // Apply custom CSS classes from settings (mimics cssclasses frontmatter)
-      this._previousCustomClasses = applyCustomClasses(
-        this.scrollEl,
-        this._previousCustomClasses,
-        settings.cssclasses
-      );
+      applyCustomClasses(this.scrollEl, settings.cssclasses);
 
       // Check if data or settings changed - skip re-render if not (prevents tab switch flash)
       const groupByProperty = hasGroupBy(this.config)
@@ -1476,12 +1468,19 @@ export class DynamicViewsGridView extends CardViewShared {
         }
       }
 
-      // Rebuild sticky header observer for all non-collapsed group headings
+      // Rebuild sticky header observer for all non-collapsed group headings.
+      // Skipped in embeds, where headings are not sticky: the observer would
+      // only toggle a .stuck class no rule there consumes.
       this.stickyHeaders?.disconnect();
-      this.stickyHeaders = setupStickyHeaderObserver(this.scrollEl);
-      feedEl
-        .querySelectorAll<HTMLElement>('.bases-group-heading:not(.collapsed)')
-        .forEach((h) => this.stickyHeaders!.observe(h));
+      this.stickyHeaders = null;
+      if (!this.isEmbedded) {
+        this.stickyHeaders = setupStickyHeaderObserver(this.scrollEl);
+        feedEl
+          .querySelectorAll<HTMLElement>(
+            '.bases-group-heading:not(.is-collapsed)'
+          )
+          .forEach((h) => this.stickyHeaders!.observe(h));
+      }
 
       // Update total entries for end indicator (excludes collapsed groups)
       this.recalculateTotalEntries();
@@ -2416,7 +2415,7 @@ export class DynamicViewsGridView extends CardViewShared {
       }
     }
 
-    this.initEmbedScrollFade();
+    this.syncEmbedScrollFade();
 
     // Create scroll handler: virtual scroll sync + infinite scroll throttle
     this.scrollThrottle.listener = () => {

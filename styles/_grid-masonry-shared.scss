@@ -1,5 +1,59 @@
 @use 'sass:list';
+@use 'sass:map';
 @use 'color-presets' as *;
+
+// The two view types this plugin registers, named once for every rule that has to
+// scope to them — naming one silently applies to half the plugin. A mixin rather
+// than a selector variable because Sass preserves the source line break inside
+// :is(), so interpolating a one-line variable would reflow the compiled selectors.
+@mixin plugin-view($prefix, $suffix: '') {
+  #{$prefix}
+    .bases-view:is(
+      [data-view-type='dynamic-views-grid'],
+      [data-view-type='dynamic-views-masonry']
+    )#{$suffix} {
+    @content;
+  }
+}
+
+// Named colour-scheme backgrounds: light value, then dark. One map feeds the two
+// theme blocks and the consumption gate, so a scheme can no longer reach one
+// without the others — half-listed it either loses its dark value or sets the
+// variable with nothing consuming it.
+$view-bg-schemes: (
+  'flexoki': (
+    light: #fffcf0,
+    dark: #100f0f,
+  ),
+  'ayu': (
+    light: #fcfcfc,
+    dark: #1f2430,
+  ),
+  'catppuccin': (
+    light: #eff1f5,
+    dark: #242634,
+  ),
+  'everforest': (
+    light: #fdf6e3,
+    dark: #2d353b,
+  ),
+  'gruvbox': (
+    light: #fbf1c7,
+    dark: #282828,
+  ),
+  'nord': (
+    light: #eceff4,
+    dark: #3b4252,
+  ),
+  'rose-pine': (
+    light: #fffaf3,
+    dark: #191724,
+  ),
+  'solarized': (
+    light: #fdf6e3,
+    dark: #002b36,
+  ),
+);
 
 /* Enable container queries and set view padding for plugin's custom view types
    (Obsidian only sets --bases-view-padding for its own types: cards, list, table) */
@@ -52,29 +106,10 @@
    written by applyColorSetting(), so two views in one window can differ. Each
    option sets --dynamic-views-view-bg-color, consumed by the single generated
    :is() rule below. "Default" = no background. */
-.bases-view.dynamic-views-view-background-flexoki {
-  --dynamic-views-view-bg-color: #fffcf0;
-}
-.bases-view.dynamic-views-view-background-ayu {
-  --dynamic-views-view-bg-color: #fcfcfc;
-}
-.bases-view.dynamic-views-view-background-catppuccin {
-  --dynamic-views-view-bg-color: #eff1f5;
-}
-.bases-view.dynamic-views-view-background-everforest {
-  --dynamic-views-view-bg-color: #fdf6e3;
-}
-.bases-view.dynamic-views-view-background-gruvbox {
-  --dynamic-views-view-bg-color: #fbf1c7;
-}
-.bases-view.dynamic-views-view-background-nord {
-  --dynamic-views-view-bg-color: #eceff4;
-}
-.bases-view.dynamic-views-view-background-rose-pine {
-  --dynamic-views-view-bg-color: #fffaf3;
-}
-.bases-view.dynamic-views-view-background-solarized {
-  --dynamic-views-view-bg-color: #fdf6e3;
+@each $scheme, $values in $view-bg-schemes {
+  .bases-view.dynamic-views-view-background-#{$scheme} {
+    --dynamic-views-view-bg-color: #{map.get($values, light)};
+  }
 }
 /* View background colour presets — same 7% tint over primary as the card
    background presets, from the same $preset-colors list. Unlike the named scheme
@@ -98,29 +133,10 @@
 }
 
 /* Dark mode overrides */
-body.theme-dark .bases-view.dynamic-views-view-background-flexoki {
-  --dynamic-views-view-bg-color: #100f0f;
-}
-body.theme-dark .bases-view.dynamic-views-view-background-ayu {
-  --dynamic-views-view-bg-color: #1f2430;
-}
-body.theme-dark .bases-view.dynamic-views-view-background-catppuccin {
-  --dynamic-views-view-bg-color: #242634;
-}
-body.theme-dark .bases-view.dynamic-views-view-background-everforest {
-  --dynamic-views-view-bg-color: #2d353b;
-}
-body.theme-dark .bases-view.dynamic-views-view-background-gruvbox {
-  --dynamic-views-view-bg-color: #282828;
-}
-body.theme-dark .bases-view.dynamic-views-view-background-nord {
-  --dynamic-views-view-bg-color: #3b4252;
-}
-body.theme-dark .bases-view.dynamic-views-view-background-rose-pine {
-  --dynamic-views-view-bg-color: #191724;
-}
-body.theme-dark .bases-view.dynamic-views-view-background-solarized {
-  --dynamic-views-view-bg-color: #002b36;
+@each $scheme, $values in $view-bg-schemes {
+  body.theme-dark .bases-view.dynamic-views-view-background-#{$scheme} {
+    --dynamic-views-view-bg-color: #{map.get($values, dark)};
+  }
 }
 
 /* Single consumption rule. "Default" has no class rule at all, so it simply
@@ -130,23 +146,25 @@ body.theme-dark .bases-view.dynamic-views-view-background-solarized {
    gate missing a class leaves that preset setting the variable with nothing
    consuming it. Enumerated rather than [class*=] to avoid substring
    invalidation on every class change. */
-$view-bg-schemes:
-  'flexoki', 'ayu', 'catppuccin', 'everforest', 'gruvbox', 'nord', 'rose-pine',
-  'solarized', 'custom';
-
 @function view-bg-gate() {
   $sel: ();
-  @each $c in list.join($preset-colors, $view-bg-schemes) {
+  // Custom is appended rather than mapped: it reads a user-supplied variable, so
+  // it has no scheme colours to carry.
+  @each $c
+    in list.append(
+      list.join($preset-colors, map.keys($view-bg-schemes)),
+      'custom'
+    )
+  {
     $sel: list.append($sel, '.dynamic-views-view-background-#{$c}', comma);
   }
   @return $sel;
 }
 
-.workspace-leaf-content[data-type='bases']
-  .bases-view:is(
-    [data-view-type='dynamic-views-grid'],
-    [data-view-type='dynamic-views-masonry']
-  ):is(#{view-bg-gate()}) {
+@include plugin-view(
+  ".workspace-leaf-content[data-type='bases']",
+  ':is(#{view-bg-gate()})'
+) {
   background-color: var(--dynamic-views-view-bg-color);
 }
 
@@ -156,17 +174,21 @@ $view-bg-schemes:
   --dynamic-views-view-bg-color: initial;
 }
 
+// The gate the three fade selectors share; they differ only in what precedes it.
+$fade-enabled: ':not(.dynamic-views-hide-embed-scroll-fade)';
+
+// Strip height and the negative margin that keeps it out of flow — one number
+// because the two must move together. Cross-referenced to the JS constant at its
+// `height` declaration below.
+$embed-fade-distance: 28px;
+
 /* Embed scroll fade — soft top/bottom edges while there is more to scroll past
    them, so a height-capped embed reads as scrollable rather than cut off.
    Inverted toggle: the rules must hold with Style Settings absent, so the gate
    is the ABSENCE of the hide class.
    Every rule is scoped to this plugin's two view types — an unqualified
    .bases-embed .bases-view would hit embedded Table, Cards and List views too. */
-body:not(.dynamic-views-hide-embed-scroll-fade)
-  .bases-view:is(
-    [data-view-type='dynamic-views-grid'],
-    [data-view-type='dynamic-views-masonry']
-  ) {
+@include plugin-view('body#{$fade-enabled}') {
   /* Sticky top/bottom resolve against the PADDING edge, so core's padding would
      leave a strip of card content visible past the fade, and its hairline border
      (0.33px at iOS Retina scale) sits outside that edge again. Re-pointed at
@@ -177,39 +199,33 @@ body:not(.dynamic-views-hide-embed-scroll-fade)
   --bases-embed-border-width: 0;
 }
 
-body.is-phone:not(.dynamic-views-hide-embed-scroll-fade)
-  .bases-view:is(
-    [data-view-type='dynamic-views-grid'],
-    [data-view-type='dynamic-views-masonry']
-  ) {
+@include plugin-view('body.is-phone#{$fade-enabled}') {
   --bases-embed-padding: 0 var(--size-4-2);
 }
 
 /* Fade strips. Sticky rather than absolute so they track the scroll port without
    needing a containing block, and negatively margined so they consume no layout
-   space. Opacity is driven per scroll event from embed-scroll-fade.ts; no
-   transition — the JS writes a new value every event, so one would only lag it.
-   The bottom strip is a real element, appended by embed-scroll-fade.ts, NOT
-   ::after. app.css paints its drop tint on
-   .bases-view.is-being-dragged-over::after and an element has only one ::after,
-   so a plugin rule there outranks the tint and one of the two has to lose for
-   the length of a drag. A child element has no such conflict and both show. The
-   top strip stays ::before, which nothing competes for. */
-body:not(.dynamic-views-hide-embed-scroll-fade)
-  .bases-embed
-  .bases-view:is(
-    [data-view-type='dynamic-views-grid'],
-    [data-view-type='dynamic-views-masonry']
-  ) {
-  &::before,
+   space. Opacity is driven per scroll event from embed-scroll-fade.ts, written
+   inline on each strip; no transition — the JS writes a new value every event,
+   so one would only lag it.
+   Both strips are real elements, parented by embed-scroll-fade.ts as the
+   scroller's first and last child. Neither may be a pseudo-element: app.css
+   paints its drop tint on .bases-view.is-being-dragged-over::after and an
+   element has only one ::after, so a plugin rule there outranks the tint and one
+   of the two has to lose for the length of a drag; and a pseudo-element's
+   opacity can only be driven from an inherited custom property on the scroller,
+   which marks every mounted card for style recalc on every scroll event. */
+@include plugin-view('body#{$fade-enabled} .bases-embed') {
+  & > .dynamic-views-embed-fade-top,
   & > .dynamic-views-embed-fade-bottom {
-    content: '';
     display: block;
     position: sticky;
     /* Matches FADE_DISTANCE in embed-scroll-fade.ts */
-    height: 28px;
+    height: $embed-fade-distance;
     /* Without this the two strips swallow clicks on the cards beneath */
     pointer-events: none;
+    /* Resting value — embed-scroll-fade.ts writes the live one inline. */
+    opacity: 0;
     /* Above resting cards (z-index 1) but below a stuck group heading (20/24),
        which is opaque chrome and should occlude the fade. 1 would not do: in a
        Grid embed .bases-view establishes no stacking context — container-type:
@@ -219,29 +235,27 @@ body:not(.dynamic-views-hide-embed-scroll-fade)
     z-index: 2;
   }
 
-  &::before {
+  & > .dynamic-views-embed-fade-top {
     /* A plain zero, never a negative offset: --bases-embed-padding can resolve
        as a two-value shorthand, which makes calc(-1 * var(...)) invalid and
        silently drops the sticky offset. */
     top: 0;
-    margin-bottom: -28px;
+    margin-bottom: -$embed-fade-distance;
     background: linear-gradient(
       to bottom,
       var(--dynamic-views-background-primary),
       transparent
     );
-    opacity: var(--dynamic-views-fade-top, 0);
   }
 
   & > .dynamic-views-embed-fade-bottom {
     bottom: 0;
-    margin-top: -28px;
+    margin-top: -$embed-fade-distance;
     background: linear-gradient(
       to top,
       var(--dynamic-views-background-primary),
       transparent
     );
-    opacity: var(--dynamic-views-fade-bottom, 0);
   }
 }
 
@@ -287,22 +301,21 @@ body:not(.dynamic-views-disable-sticky-group-header)
   .dynamic-views.is-grouped
   .bases-cards-container
   .dynamic-views-group-section
-  > .bases-group-heading:not(.collapsed) {
+  > .bases-group-heading:not(.is-collapsed) {
   position: sticky;
   /* Cancels the scroll port's own inset so the stuck heading sits flush with the
      pane top. Tracks the inset because it scales with the per-view card gap. */
   top: calc(-1 * var(--dynamic-views-bases-view-padding));
   overflow: visible;
-  /* Fixed, NOT gap-driven: this padding is inside the sticky box, so the
-     background pseudo (and its stuck border) stretches with it and the border
-     would drift below the text. Gap-driven header-to-cards spacing lives on
-     .dynamic-views-group's margin-top instead, outside the sticky box. */
-  padding-bottom: calc(var(--size-2-2) + 1px);
+  /* app.css owns the padding and it must stay fixed rather than gap-driven: it sits
+     inside the sticky box, so the background pseudo and its stuck border stretch with
+     it. Gap-driven header-to-cards spacing lives on .dynamic-views-group's margin-top
+     instead, outside the sticky box. */
 
   /* Background pseudo-element — spans full pane width behind heading content.
-     On the heading, NOT the collapse region: the region is a flex item sized to
-     its own content, so negative offsets there only reach a few hundred px and
-     the stuck border stopped well short of the right edge. */
+     On the heading, NOT an inner flex item: such an item is sized to its own
+     content, so negative offsets there only reach a few hundred px and the stuck
+     border stopped well short of the right edge. */
   &::before {
     content: '';
     position: absolute;
@@ -349,6 +362,26 @@ body:not(.dynamic-views-disable-sticky-group-header)
     border-bottom: var(--dynamic-views-border-width) solid
       var(--dynamic-views-bases-table-border-color);
   }
+}
+
+/* Never sticky inside an embed. A stuck heading needs a scroll port whose top
+   it can pin to, and an embed's is the note's scroller, not the view's — the
+   heading would pin against the wrong inset and clip above the visible edge.
+   An embed is a fixed-height excerpt rather than a feed to scan, so the heading
+   has nothing to stay visible for. Native Bases sets no sticky heading at all,
+   so this is the plugin's own affordance to withdraw.
+   Mirrors the sticky rule's selector exactly, plus .bases-embed: that rule
+   carries `body:not(...)` and `:not(.is-collapsed)` as well as its five classes,
+   so a shorter chain loses to it no matter how specific it looks.
+   `setupStickyHeaderObserver` is skipped in embeds too, so no sentinel is
+   created and `.stuck` is never applied here in the first place. */
+body:not(.dynamic-views-disable-sticky-group-header)
+  .bases-embed
+  .dynamic-views.is-grouped
+  .bases-cards-container
+  .dynamic-views-group-section
+  > .bases-group-heading:not(.is-collapsed) {
+  position: static;
 }
 
 /* Stuck: above card interact elevation (.has-hover-card z-index 21) so headings
@@ -491,52 +524,15 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
     gap: inherit;
   }
 
+  /* No `gap: inherit` here: at (0,4,0) this rule outranks app.css's own heading
+     rule, and the section declares no gap, so `inherit` resolved to `normal` and
+     killed the native item spacing. */
   &.is-grouped .bases-cards-container .bases-group-heading {
     position: static;
-    gap: inherit;
-  }
-
-  /* Group headings - flex layout for collapse chevron + content.
-     Baseline so independently sized text runs share a baseline. */
-  .bases-group-heading {
-    display: flex;
-    align-items: baseline;
-    gap: var(--size-2-2);
-  }
-
-  /* Clickable region: chevron + property + value */
-  .bases-group-collapse-region {
-    display: flex;
-    align-items: baseline;
-    gap: var(--size-2-2);
-    cursor: pointer;
-  }
-
-  /* Group collapse chevron */
-  .bases-group-collapse-btn {
-    display: flex;
-    align-items: center;
-    /* Opt out of baseline alignment: an icon-only item has no text baseline, so
-       it would otherwise supply the region's baseline from its bottom margin edge. */
-    align-self: center;
-    flex-shrink: 0;
-    color: var(--dynamic-views-text-muted);
-
-    svg {
-      width: 16px;
-      height: 16px;
-      transition: transform var(--dynamic-views-anim-duration-fast) ease;
-    }
-  }
-
-  /* Rotate + accent color when collapsed */
-  .bases-group-heading.collapsed .bases-group-collapse-btn svg {
-    transform: rotate(-90deg);
-    color: var(--dynamic-views-color-accent);
   }
 
   /* Hide card container when heading is collapsed (general sibling) */
-  .bases-group-heading.collapsed ~ .dynamic-views-group {
+  .bases-group-heading.is-collapsed ~ .dynamic-views-group {
     display: none !important;
   }
 
@@ -555,7 +551,7 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
     );
     font-size: var(
       --dynamic-views-group-property-size-value,
-      var(--dynamic-views-font-ui-small)
+      var(--dynamic-views-font-ui-smaller)
     );
     font-family: var(--dynamic-views-group-property-font, inherit);
   }
@@ -578,7 +574,6 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
       var(--dynamic-views-font-ui-smaller)
     );
     font-family: var(--dynamic-views-group-count-font, inherit);
-    padding-left: var(--size-2-3);
   }
 
   /* Group header property value — .bases-group-heading included to outrank the app.css rule */

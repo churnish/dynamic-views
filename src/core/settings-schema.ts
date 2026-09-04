@@ -9,14 +9,25 @@ import type {
   BasesViewConfig,
   BasesAllOptions,
 } from 'obsidian';
-import type { PluginSettings, ViewDefaults, ResolvedSettings } from '../types';
+import type {
+  PluginSettings,
+  ViewDefaults,
+  ResolvedSettings,
+  TextColorPreset,
+  ViewBackgroundPreset,
+  CardBackgroundPreset,
+  ShadowDepthPreset,
+  ShadowColorPreset,
+} from '../types';
 import { VIEW_DEFAULTS, BASES_DEFAULTS } from '../constants';
 import {
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_RANGES,
   FRACTIONAL_VIEW_DEFAULTS,
+  parseEmbeddedHeight,
 } from './view-validation';
 import { stripNotePrefix } from './property-display';
+import type { CustomColorSettingKey, PresetSettingKey } from './preset-values';
 
 /** Masonry defaults to 2 minimum columns; all other view types default to 1. */
 export function getMinimumColumnsDefault(viewType?: string): 1 | 2 {
@@ -46,11 +57,12 @@ function getConfigBool(
 /**
  * Every example spells the SAME colour on purpose — three notations for red read
  * as "these are the accepted notations", where three different colours would read
- * as "pick one of these", the way the comma-separated rows two positions below do.
+ * as "pick one of these", the way the comma-separated placeholders on `Invert
+ * pairing for property` and `CSS classes` do.
  */
 const CUSTOM_COLOR_PLACEHOLDER = '#ff0000, rgb(255 0 0), red';
 
-const TEXT_COLOR_OPTIONS = {
+const TEXT_COLOR_OPTIONS: Record<TextColorPreset, string> = {
   faint: 'Faint',
   muted: 'Muted',
   normal: 'Normal',
@@ -66,7 +78,7 @@ const TEXT_COLOR_OPTIONS = {
   custom: 'Custom',
 };
 
-const VIEW_BACKGROUND_OPTIONS = {
+const VIEW_BACKGROUND_OPTIONS: Record<ViewBackgroundPreset, string> = {
   default: 'Default',
   accent: 'Accent',
   red: 'Red',
@@ -88,7 +100,7 @@ const VIEW_BACKGROUND_OPTIONS = {
   custom: 'Custom',
 };
 
-const CARD_BACKGROUND_OPTIONS = {
+const CARD_BACKGROUND_OPTIONS: Record<CardBackgroundPreset, string> = {
   flat: 'Flat',
   subtle: 'Subtle',
   strong: 'Strong',
@@ -104,14 +116,14 @@ const CARD_BACKGROUND_OPTIONS = {
   custom: 'Custom',
 };
 
-const SHADOW_DEPTH_OPTIONS = {
+const SHADOW_DEPTH_OPTIONS: Record<ShadowDepthPreset, string> = {
   none: 'Disable',
   subtle: 'Subtle',
   soft: 'Soft',
   dramatic: 'Dramatic',
 };
 
-const SHADOW_COLOR_OPTIONS = {
+const SHADOW_COLOR_OPTIONS: Record<ShadowColorPreset, string> = {
   default: 'Default',
   accent: 'Accent',
   red: 'Red',
@@ -200,6 +212,31 @@ export function getBasesViewOptions(
   const textPreviewHidden = (): boolean =>
     !(config?.get('textPreviewProperty') ?? d.textPreviewProperty) &&
     (config?.get('fallbackToContent') ?? d.fallbackToContent) === false;
+
+  /** Gate shared by the property name rows — a hidden name has no colour to set. */
+  const propertyNamesHidden = (): boolean =>
+    (config?.get('propertyNames') ?? d.propertyNames) === 'hide';
+
+  /**
+   * One custom-colour text field, shown only while its partner dropdown reads
+   * Custom — and, where the partner itself is conditional, only while `hidden`
+   * agrees. Nine rows share this shape, and a hand-written `shouldHide` that
+   * names the wrong partner leaves a field the view never reads.
+   */
+  const customColorRow = (
+    displayName: string,
+    key: CustomColorSettingKey,
+    presetKey: PresetSettingKey,
+    hidden?: () => boolean
+  ) => ({
+    type: 'text',
+    displayName,
+    key,
+    placeholder: CUSTOM_COLOR_PLACEHOLDER,
+    default: d[key],
+    shouldHide: () =>
+      (hidden?.() ?? false) || colorValue(presetKey, d[presetKey]) !== 'custom',
+  });
 
   /** Count properties that render as property rows (excludes text preview, URL, and position-derived title/subtitle — none of these render as property rows). Memoized per getBasesViewOptions invocation. */
   let _displayableCountCache: number | null = null;
@@ -304,16 +341,12 @@ export function getBasesViewOptions(
           default: d.titleColor,
           shouldHide: titleHidden,
         },
-        {
-          type: 'text',
-          displayName: 'Custom title color',
-          key: 'titleColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.titleColorCustom,
-          shouldHide: () =>
-            titleHidden() ||
-            colorValue('titleColor', d.titleColor) !== 'custom',
-        },
+        customColorRow(
+          'Custom title color',
+          'titleColorCustom',
+          'titleColor',
+          titleHidden
+        ),
         {
           type: 'toggle',
           displayName: 'Display second property as subtitle',
@@ -342,16 +375,12 @@ export function getBasesViewOptions(
           default: d.subtitleColor,
           shouldHide: subtitleHidden,
         },
-        {
-          type: 'text',
-          displayName: 'Custom subtitle color',
-          key: 'subtitleColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.subtitleColorCustom,
-          shouldHide: () =>
-            subtitleHidden() ||
-            colorValue('subtitleColor', d.subtitleColor) !== 'custom',
-        },
+        customColorRow(
+          'Custom subtitle color',
+          'subtitleColorCustom',
+          'subtitleColor',
+          subtitleHidden
+        ),
       ],
     },
     {
@@ -394,16 +423,12 @@ export function getBasesViewOptions(
           default: d.textPreviewColor,
           shouldHide: textPreviewHidden,
         },
-        {
-          type: 'text',
-          displayName: 'Custom color',
-          key: 'textPreviewColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.textPreviewColorCustom,
-          shouldHide: () =>
-            textPreviewHidden() ||
-            colorValue('textPreviewColor', d.textPreviewColor) !== 'custom',
-        },
+        customColorRow(
+          'Custom color',
+          'textPreviewColorCustom',
+          'textPreviewColor',
+          textPreviewHidden
+        ),
       ],
     },
     {
@@ -573,19 +598,14 @@ export function getBasesViewOptions(
           key: 'propertyNameColor',
           options: TEXT_COLOR_OPTIONS,
           default: d.propertyNameColor,
-          shouldHide: () =>
-            (config?.get('propertyNames') ?? d.propertyNames) === 'hide',
+          shouldHide: propertyNamesHidden,
         },
-        {
-          type: 'text',
-          displayName: 'Custom property name color',
-          key: 'propertyNameColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.propertyNameColorCustom,
-          shouldHide: () =>
-            (config?.get('propertyNames') ?? d.propertyNames) === 'hide' ||
-            colorValue('propertyNameColor', d.propertyNameColor) !== 'custom',
-        },
+        customColorRow(
+          'Custom property name color',
+          'propertyNameColorCustom',
+          'propertyNameColor',
+          propertyNamesHidden
+        ),
         {
           type: 'dropdown',
           displayName: 'Property value color',
@@ -593,15 +613,11 @@ export function getBasesViewOptions(
           options: TEXT_COLOR_OPTIONS,
           default: d.propertyValueColor,
         },
-        {
-          type: 'text',
-          displayName: 'Custom property value color',
-          key: 'propertyValueColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.propertyValueColorCustom,
-          shouldHide: () =>
-            colorValue('propertyValueColor', d.propertyValueColor) !== 'custom',
-        },
+        customColorRow(
+          'Custom property value color',
+          'propertyValueColorCustom',
+          'propertyValueColor'
+        ),
         {
           type: 'property',
           displayName: 'URL property',
@@ -656,14 +672,7 @@ export function getBasesViewOptions(
           options: CARD_BACKGROUND_OPTIONS,
           default: d.cardColor,
         },
-        {
-          type: 'text',
-          displayName: 'Custom color',
-          key: 'cardColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.cardColorCustom,
-          shouldHide: () => colorValue('cardColor', d.cardColor) !== 'custom',
-        },
+        customColorRow('Custom color', 'cardColorCustom', 'cardColor'),
         {
           type: 'dropdown',
           displayName: 'Border color',
@@ -671,15 +680,11 @@ export function getBasesViewOptions(
           options: TEXT_COLOR_OPTIONS,
           default: d.cardBorderColor,
         },
-        {
-          type: 'text',
-          displayName: 'Custom border color',
-          key: 'cardBorderColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.cardBorderColorCustom,
-          shouldHide: () =>
-            colorValue('cardBorderColor', d.cardBorderColor) !== 'custom',
-        },
+        customColorRow(
+          'Custom border color',
+          'cardBorderColorCustom',
+          'cardBorderColor'
+        ),
         {
           type: 'dropdown',
           displayName: 'Shadow depth',
@@ -701,15 +706,11 @@ export function getBasesViewOptions(
           options: SHADOW_COLOR_OPTIONS,
           default: d.cardShadowColor,
         },
-        {
-          type: 'text',
-          displayName: 'Custom shadow color',
-          key: 'cardShadowColorCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.cardShadowColorCustom,
-          shouldHide: () =>
-            colorValue('cardShadowColor', d.cardShadowColor) !== 'custom',
-        },
+        customColorRow(
+          'Custom shadow color',
+          'cardShadowColorCustom',
+          'cardShadowColor'
+        ),
       ],
     },
     {
@@ -733,13 +734,16 @@ export function getBasesViewOptions(
           // Always visible: getBasesViewOptions is handed no element, leaf or
           // container, so whether this view is embedded cannot be determined
           // when the schema is built. Outside an embed it simply has no effect.
-          type: 'slider',
+          // Text rather than a slider: a slider at 0 reads as "zero height" with
+          // nothing on screen to convey the "no cap" sentinel, and any ceiling a
+          // slider needs is one a tall pane can legitimately exceed.
+          type: 'text',
           displayName: 'Embedded height',
           key: 'embeddedHeight',
-          min: 0,
-          max: 1000,
-          step: 10,
-          default: d.embeddedHeight,
+          placeholder: '400',
+          // Stored as a number, edited as text — same conversion as minimumColumns.
+          // The 0 default becomes an empty field so the placeholder shows through.
+          default: d.embeddedHeight > 0 ? String(d.embeddedHeight) : '',
         },
         {
           type: 'dropdown',
@@ -748,15 +752,11 @@ export function getBasesViewOptions(
           options: VIEW_BACKGROUND_OPTIONS,
           default: d.viewBackground,
         },
-        {
-          type: 'text',
-          displayName: 'Custom background color',
-          key: 'viewBackgroundCustom',
-          placeholder: CUSTOM_COLOR_PLACEHOLDER,
-          default: d.viewBackgroundCustom,
-          shouldHide: () =>
-            colorValue('viewBackground', d.viewBackground) !== 'custom',
-        },
+        customColorRow(
+          'Custom background color',
+          'viewBackgroundCustom',
+          'viewBackground'
+        ),
         {
           type: 'dropdown',
           displayName: 'Minimum columns',
@@ -820,6 +820,14 @@ function createConfigGetters(config: BasesConfig) {
       const clamped = Math.min(Math.max(value, range[0]), range[1]);
       return FRACTIONAL_VIEW_DEFAULTS.has(key) ? clamped : Math.round(clamped);
     },
+    // Cannot go through getNumber: the Embedded height text control writes a
+    // string, which getNumber rejects outright. An absent key still falls
+    // through to the caller's defaults so a template seats a new view.
+    getEmbeddedHeight: (fallback: number): number => {
+      const value = config.get('embeddedHeight');
+      if (value === undefined || value === null) return fallback;
+      return parseEmbeddedHeight(value);
+    },
   };
 }
 
@@ -865,7 +873,8 @@ export function readBasesSettings(
     ...templateOverrides,
   };
 
-  const { getString, getBool, getNumber } = createConfigGetters(config);
+  const { getString, getBool, getNumber, getEmbeddedHeight } =
+    createConfigGetters(config);
 
   // Read special-purpose properties first (needed to exclude from title/subtitle)
   let textPreviewProperty = getString(
@@ -1048,7 +1057,7 @@ export function readBasesSettings(
       return defaults.minimumColumns === 1 ? 1 : 2;
     })(),
     cardGapDesktop: getNumber('cardGapDesktop', defaults.cardGapDesktop),
-    embeddedHeight: getNumber('embeddedHeight', defaults.embeddedHeight),
+    embeddedHeight: getEmbeddedHeight(defaults.embeddedHeight),
     viewBackground: getValidEnum(
       config,
       'viewBackground',
@@ -1084,7 +1093,8 @@ export function extractBasesTemplate(
   // Apply view-type-specific defaults before template merge
   mergedDefaults.minimumColumns = getMinimumColumnsDefault(viewType);
 
-  const { getString, getBool, getNumber } = createConfigGetters(config);
+  const { getString, getBool, getNumber, getEmbeddedHeight } =
+    createConfigGetters(config);
 
   // Extract all values with type coercion
   const full: ViewDefaults = {
@@ -1241,7 +1251,7 @@ export function extractBasesTemplate(
       return mergedDefaults.minimumColumns;
     })(),
     cardGapDesktop: getNumber('cardGapDesktop', mergedDefaults.cardGapDesktop),
-    embeddedHeight: getNumber('embeddedHeight', mergedDefaults.embeddedHeight),
+    embeddedHeight: getEmbeddedHeight(mergedDefaults.embeddedHeight),
     viewBackground: getValidEnum(
       config,
       'viewBackground',

@@ -137,6 +137,7 @@ import { showFileContextMenu } from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { ResolvedSettings } from '../../src/types';
 import type { ParsedLink } from '../../src/utils/link-parser';
+import { canHover } from '../../src/core/hover-and-touch';
 import { Platform, TFile } from 'obsidian';
 import type { BasesEntry, BasesViewConfig } from 'obsidian';
 
@@ -689,10 +690,23 @@ describe('updateCardContent — URL button', () => {
       settings()
     );
 
-    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
-    cardEl.querySelector('.card-title-url-icon')!.dispatchEvent(event);
+    // Read from a listener registered after the plugin's own, then prevented:
+    // letting the anchor's default action run has jsdom attempt a real
+    // navigation and print an unhandled error into the run output, where a
+    // genuine one could hide.
+    const iconEl = cardEl.querySelector<HTMLAnchorElement>(
+      '.card-title-url-icon'
+    )!;
+    let prevented: boolean | null = null;
+    iconEl.addEventListener('click', (e) => {
+      prevented = e.defaultPrevented;
+      e.preventDefault();
+    });
+    iconEl.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true })
+    );
 
-    expect(event.defaultPrevented).toBe(false);
+    expect(prevented).toBe(false);
     expect(getEnabledPluginById).not.toHaveBeenCalled();
   });
 
@@ -1699,5 +1713,277 @@ describe('applyViewContainerStyles — colour settings', () => {
     expect(
       scrollEl.style.getPropertyValue('--dynamic-views-view-background-custom')
     ).toBe('');
+  });
+});
+
+describe('applyCssOnlySettings — colour fast path', () => {
+  /** Colour reads bail unless the paired custom key is a string too, so every `*Custom` answers ''. */
+  function mockConfig(overrides: Record<string, unknown>) {
+    return {
+      get: (key: string) =>
+        key in overrides
+          ? overrides[key]
+          : key.endsWith('Custom')
+            ? ''
+            : undefined,
+    } as unknown as BasesViewConfig;
+  }
+
+  function mount(): { container: HTMLElement; scrollEl: HTMLElement } {
+    const scrollEl = document.createElement('div');
+    scrollEl.className = 'bases-view';
+    const container = document.createElement('div');
+    container.className = 'dynamic-views';
+    scrollEl.appendChild(container);
+    return { container, scrollEl };
+  }
+
+  beforeEach(() => {
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+  });
+
+  it('writes a raw preset onto the container and the background onto the scroller', () => {
+    const { container, scrollEl } = mount();
+
+    applyCssOnlySettings(
+      mockConfig({ titleColor: 'blue', viewBackground: 'nord' }),
+      container
+    );
+
+    expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
+      true
+    );
+    expect(
+      scrollEl.classList.contains('dynamic-views-view-background-nord')
+    ).toBe(true);
+  });
+
+  // Obsidian fires duplicate onDataUpdated() calls whose config reads come back
+  // empty. Substituting the default there would flash it.
+  it('leaves the previous class in place when the value is absent', () => {
+    const { container } = mount();
+    applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);
+
+    applyCssOnlySettings(mockConfig({}), container);
+
+    expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
+      true
+    );
+  });
+
+  // A hand-edited .base file can carry anything. A value with a space threw
+  // InvalidCharacterError out of classList.add, synchronously inside
+  // onDataUpdated and before the render was queued — so the render never ran,
+  // cleanUpBaseFile never repaired the value, and the view stayed blank.
+  it('ignores a value classList cannot accept instead of throwing', () => {
+    const { container } = mount();
+    applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);
+
+    expect(() =>
+      applyCssOnlySettings(mockConfig({ titleColor: 'light blue' }), container)
+    ).not.toThrow();
+    expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
+      true
+    );
+  });
+
+  it('leaves no stray class for a value outside the option list', () => {
+    const { container } = mount();
+
+    applyCssOnlySettings(mockConfig({ titleColor: 'chartreuse' }), container);
+
+    expect(
+      [...container.classList].some((cls) =>
+        cls.startsWith('dynamic-views-title-color-')
+      )
+    ).toBe(false);
+  });
+});
+
+describe('applyViewContainerStyles — embed wrapper writes', () => {
+  const settings = (overrides: Partial<ResolvedSettings> = {}) =>
+    ({ ...VIEW_DEFAULTS, ...overrides }) as ResolvedSettings;
+
+  function mount(): {
+    container: HTMLElement;
+    scrollEl: HTMLElement;
+    embedEl: HTMLElement;
+  } {
+    const embedEl = document.createElement('div');
+    embedEl.className = 'internal-embed bases-embed';
+    const scrollEl = document.createElement('div');
+    scrollEl.className = 'bases-view';
+    const container = document.createElement('div');
+    container.className = 'dynamic-views';
+    scrollEl.appendChild(container);
+    embedEl.appendChild(scrollEl);
+    return { container, scrollEl, embedEl };
+  }
+
+  // The wrapper carries nothing identifying the view type, and the drag-drop
+  // overlay painted on it needs the chrome height to stay off the toolbar.
+  it('marks the wrapper and writes the chrome offset', () => {
+    const { container, embedEl } = mount();
+
+    applyViewContainerStyles(container, settings({ embeddedHeight: 400 }));
+
+    expect(embedEl.classList.contains('dynamic-views-embed')).toBe(true);
+    expect(embedEl.style.getPropertyValue('--dynamic-views-embed-chrome')).toBe(
+      '0px'
+    );
+  });
+
+  // The wrapper is Obsidian-owned and outlives the view.
+  it('releases both wrapper writes at teardown', () => {
+    const { container, embedEl } = mount();
+    applyViewContainerStyles(container, settings({ embeddedHeight: 400 }));
+
+    clearViewContainerStyles(container);
+
+    expect(embedEl.classList.contains('dynamic-views-embed')).toBe(false);
+    expect(embedEl.style.getPropertyValue('--dynamic-views-embed-chrome')).toBe(
+      ''
+    );
+  });
+
+  // 0 is the "no cap" sentinel an empty field parses to, not a zero-height
+  // embed — an embed that drops back to it must lose the cap the previous
+  // render wrote.
+  it('clears the cap when an embedded view returns to the no-limit position', () => {
+    const { container, scrollEl } = mount();
+    applyViewContainerStyles(container, settings({ embeddedHeight: 400 }));
+    expect(scrollEl.style.maxHeight).toBe('400px');
+
+    applyViewContainerStyles(container, settings({ embeddedHeight: 0 }));
+
+    expect(scrollEl.style.maxHeight).toBe('');
+  });
+});
+
+describe('renderCard — open-on-title precise hover and click', () => {
+  const entry = { file: { basename: 'Note' } } as unknown as BasesEntry;
+  const openLinkText = vi.fn();
+  const trigger = vi.fn();
+  const app = {
+    isMobile: false,
+    workspace: { trigger, openLinkText },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  /** jsdom lays nothing out: hand both measurements one rect covering (10,10). */
+  const INK_RECT = {
+    left: 0,
+    top: 0,
+    right: 100,
+    bottom: 20,
+    width: 100,
+    height: 20,
+  };
+
+  let container: HTMLElement;
+  let realRangeRects: unknown;
+  let realElementRect: unknown;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+
+    realRangeRects = Range.prototype.getClientRects;
+    realElementRect = Element.prototype.getBoundingClientRect;
+    (Range.prototype as unknown as { getClientRects: unknown }).getClientRects =
+      () => [INK_RECT];
+    (
+      Element.prototype as unknown as { getBoundingClientRect: unknown }
+    ).getBoundingClientRect = () => INK_RECT;
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    app.isMobile = false;
+    openLinkText.mockClear();
+    trigger.mockClear();
+  });
+
+  afterEach(() => {
+    (Range.prototype as unknown as { getClientRects: unknown }).getClientRects =
+      realRangeRects;
+    (
+      Element.prototype as unknown as { getBoundingClientRect: unknown }
+    ).getBoundingClientRect = realElementRect;
+    container.remove();
+  });
+
+  function renderTitleLink(): HTMLElement {
+    const { el } = new SharedCardRenderer(app as never, {} as never, {
+      current: null,
+    }).renderCard(
+      container,
+      { path: 'Note.md', title: 'Some title', properties: [] } as never,
+      entry,
+      {
+        ...VIEW_DEFAULTS,
+        openOnTitle: true,
+        titleProperty: 'note.title',
+      } as ResolvedSettings
+    );
+    return el.querySelector<HTMLElement>('a.card-title-text')!;
+  }
+
+  function hoverThenClickTitle(): void {
+    const link = renderTitleLink();
+    link.dispatchEvent(
+      new MouseEvent('mouseenter', { clientX: 10, clientY: 10 })
+    );
+    link.dispatchEvent(
+      new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10,
+      })
+    );
+  }
+
+  const hoverLinkCount = (): number =>
+    trigger.mock.calls.filter((args) => args[0] === 'hover-link').length;
+
+  it('opens the note on an ink-rect click when the pointer can hover', () => {
+    vi.mocked(canHover).mockReturnValue(true);
+
+    hoverThenClickTitle();
+
+    expect(openLinkText).toHaveBeenCalledTimes(1);
+  });
+
+  // inkRects is filled only by the hover block's listeners, so a click gate that
+  // outlives the hover gate can never register a hit. That is a touch-only
+  // Windows or Linux desktop, where isMobile is false and canHover is not.
+  it('still opens the note on a machine with no hover-capable pointer', () => {
+    vi.mocked(canHover).mockReturnValue(false);
+
+    hoverThenClickTitle();
+
+    expect(openLinkText).toHaveBeenCalledTimes(1);
+  });
+
+  // An iPad with a trackpad is isMobile AND hover-capable. Gating the plain
+  // full-box preview listener on the device attached it alongside the precise
+  // one, so hovering the text fired the preview twice with two different hover
+  // parents — and hovering beside a short title fired it at all.
+  it('fires the page preview once on a hover-capable tablet', () => {
+    vi.mocked(canHover).mockReturnValue(true);
+    app.isMobile = true;
+
+    renderTitleLink().dispatchEvent(
+      new MouseEvent('mouseenter', { clientX: 10, clientY: 10 })
+    );
+
+    expect(hoverLinkCount()).toBe(1);
   });
 });

@@ -4,6 +4,16 @@
 // Storage types are used only at persistence and resolution boundaries.
 // ============================================================================
 
+// Type-only import: the arrays are read through `typeof` alone, so nothing is
+// emitted and this file stays import-free at runtime.
+import type {
+  TEXT_COLOR_PRESETS,
+  VIEW_BACKGROUND_PRESETS,
+  CARD_BACKGROUND_PRESETS,
+  SHADOW_DEPTH_PRESETS,
+  SHADOW_COLOR_PRESETS,
+} from './core/preset-values';
+
 /** Plugin-level settings (settings tab only, not per-view) */
 export interface PluginSettings {
   randomizeAction: string;
@@ -21,75 +31,19 @@ export interface PluginSettings {
 }
 
 /** Colour presets shared by every text element and by the card border */
-export type TextColorPreset =
-  | 'faint'
-  | 'muted'
-  | 'normal'
-  | 'accent'
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'cyan'
-  | 'blue'
-  | 'purple'
-  | 'pink'
-  | 'custom';
+export type TextColorPreset = (typeof TEXT_COLOR_PRESETS)[number];
 
 /** View background presets — theme colours plus the named colour schemes */
-export type ViewBackgroundPreset =
-  | 'default'
-  | 'accent'
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'cyan'
-  | 'blue'
-  | 'purple'
-  | 'pink'
-  | 'flexoki'
-  | 'ayu'
-  | 'catppuccin'
-  | 'everforest'
-  | 'gruvbox'
-  | 'nord'
-  | 'rose-pine'
-  | 'solarized'
-  | 'custom';
+export type ViewBackgroundPreset = (typeof VIEW_BACKGROUND_PRESETS)[number];
 
 /** Card background presets — surface tiers plus the theme colours */
-export type CardBackgroundPreset =
-  | 'flat'
-  | 'subtle'
-  | 'strong'
-  | 'accent'
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'cyan'
-  | 'blue'
-  | 'purple'
-  | 'pink'
-  | 'custom';
+export type CardBackgroundPreset = (typeof CARD_BACKGROUND_PRESETS)[number];
 
 /** Card shadow depth tiers */
-export type ShadowDepthPreset = 'none' | 'subtle' | 'soft' | 'dramatic';
+export type ShadowDepthPreset = (typeof SHADOW_DEPTH_PRESETS)[number];
 
 /** Card shadow colour presets */
-export type ShadowColorPreset =
-  | 'default'
-  | 'accent'
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'cyan'
-  | 'blue'
-  | 'purple'
-  | 'pink'
-  | 'custom';
+export type ShadowColorPreset = (typeof SHADOW_COLOR_PRESETS)[number];
 
 /** Per-view visual defaults */
 export interface ViewDefaults {

@@ -1,0 +1,127 @@
+/**
+ * Preset option lists — the single source for every string-preset view setting.
+ *
+ * Each family is spelled once here and reaches its three consumers by derivation:
+ * types.ts builds the union from it, view-validation.ts uses the array itself as
+ * the allowed-values list, and settings-schema.ts types its options map as
+ * Record<union, string>. A value added here therefore fails to compile until
+ * every consumer accounts for it, where three hand-maintained copies let one
+ * drift silently.
+ *
+ * Order is the order the dropdowns present, and nothing else reads it.
+ *
+ * This module imports nothing, which is what lets types.ts pull the arrays in
+ * without a cycle.
+ */
+
+/** Colour presets shared by every text element and by the card border */
+export const TEXT_COLOR_PRESETS = [
+  'faint',
+  'muted',
+  'normal',
+  'accent',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'purple',
+  'pink',
+  'custom',
+] as const;
+
+/** View background presets — theme colours plus the named colour schemes */
+export const VIEW_BACKGROUND_PRESETS = [
+  'default',
+  'accent',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'purple',
+  'pink',
+  'flexoki',
+  'ayu',
+  'catppuccin',
+  'everforest',
+  'gruvbox',
+  'nord',
+  'rose-pine',
+  'solarized',
+  'custom',
+] as const;
+
+/** Card background presets — surface tiers plus the theme colours */
+export const CARD_BACKGROUND_PRESETS = [
+  'flat',
+  'subtle',
+  'strong',
+  'accent',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'purple',
+  'pink',
+  'custom',
+] as const;
+
+/** Card shadow depth tiers */
+export const SHADOW_DEPTH_PRESETS = [
+  'none',
+  'subtle',
+  'soft',
+  'dramatic',
+] as const;
+
+/** Card shadow colour presets */
+export const SHADOW_COLOR_PRESETS = [
+  'default',
+  'accent',
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'purple',
+  'pink',
+  'custom',
+] as const;
+
+/**
+ * ViewDefaults keys whose value is one of the families above.
+ *
+ * Stated as a literal union rather than derived from ViewDefaults: every consumer
+ * indexes ViewDefaults with it, so a key that stops existing there fails to
+ * compile at the use site.
+ */
+export type PresetSettingKey =
+  | 'titleColor'
+  | 'subtitleColor'
+  | 'textPreviewColor'
+  | 'propertyNameColor'
+  | 'propertyValueColor'
+  | 'cardColor'
+  | 'cardBorderColor'
+  | 'cardShadowDepth'
+  | 'cardShadowDepthHover'
+  | 'cardShadowColor'
+  | 'viewBackground';
+
+/** ViewDefaults keys holding the free-text colour paired with a preset dropdown */
+export type CustomColorSettingKey =
+  | 'titleColorCustom'
+  | 'subtitleColorCustom'
+  | 'textPreviewColorCustom'
+  | 'propertyNameColorCustom'
+  | 'propertyValueColorCustom'
+  | 'cardColorCustom'
+  | 'cardBorderColorCustom'
+  | 'cardShadowColorCustom'
+  | 'viewBackgroundCustom';

@@ -84,6 +84,7 @@ import {
   loadContentForEntries,
   processGroups,
   renderGroupHeader,
+  setGroupHeadingCollapsed,
   hasGroupBy,
   serializeGroupKey,
   setGroupKeyDataset,
@@ -128,6 +129,7 @@ import {
   type ScrollAnchor,
 } from '../core/virtual-scroll';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
+import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import { isCorrectionBlocked } from './correction-guards';
 
 /** Masonry layout dimensions derived without reading a single card's DOM */
@@ -158,7 +160,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private scrollPreservation: ScrollPreservation | null = null;
   private cardRenderer: SharedCardRenderer;
   private _collapsedGroupsLoaded = false;
-  private _previousCustomClasses: string[] = [];
   // Consolidated state objects (shared patterns with grid-view)
   private contentCache: ContentCache = {
     textPreviews: {},
@@ -298,19 +299,15 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const wasCollapsed = this.collapsedGroups.has(collapseKey);
     if (wasCollapsed) {
       this.collapsedGroups.delete(collapseKey);
-      headerEl.removeClass('collapsed');
     } else {
       this.collapsedGroups.add(collapseKey);
-      headerEl.addClass('collapsed');
     }
+    setGroupHeadingCollapsed(headerEl, !wasCollapsed);
 
     // Persist collapse state (async — in-memory state is authoritative)
-    void this.plugin.persistenceManager.setBasesState(
-      this.viewId ?? undefined,
-      {
-        collapsedGroups: Array.from(this.collapsedGroups),
-      }
-    );
+    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
+      collapsedGroups: Array.from(this.collapsedGroups),
+    });
 
     const groupEl =
       headerEl
@@ -481,7 +478,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Observe newly expanded heading for sticky stuck detection
     const newHeading = groupEl
       .closest('.dynamic-views-group-section')
-      ?.querySelector<HTMLElement>('.bases-group-heading:not(.collapsed)');
+      ?.querySelector<HTMLElement>('.bases-group-heading:not(.is-collapsed)');
     if (newHeading) this.stickyHeaders?.observe(newHeading);
 
     // Invalidate render hash so next onDataUpdated() doesn't skip
@@ -608,9 +605,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     // Store scroll parent reference
     this.scrollEl = scrollEl;
-    // .bases-embed, not .internal-embed: core sets it on both embed wrappers,
-    // where .internal-embed misses the ```base code-block form.
-    this.isEmbedded = !!scrollEl.closest('.bases-embed');
+    this.isEmbedded = !!getBasesEmbedWrapper(scrollEl);
     // Find leaf by matching container (getLeaf() creates new leaf if pinned, activeLeaf is deprecated)
     this.leafId = '';
     this.app.workspace.iterateAllLeaves((leaf) => {
@@ -756,6 +751,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     // Handle template toggle changes (Obsidian calls onDataUpdated for config changes)
     this.handleTemplateToggleLocal();
+    this.normalizeEmbeddedHeightLocal();
 
     // CSS fast-path: apply CSS-only settings immediately (bypasses throttle)
     applyCssOnlySettings(this.config, this.containerEl);
@@ -810,7 +806,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // with stale persistence or wrong-file lookups, wiping the in-memory state.
       if (!this._collapsedGroupsLoaded) {
         const basesState = this.plugin.persistenceManager.getBasesState(
-          this.viewId ?? undefined
+          this.basesStateKey
         );
         this.collapsedGroups = new Set(basesState.collapsedGroups ?? []);
         this._collapsedGroupsLoaded = true;
@@ -863,11 +859,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       applyViewContainerStyles(this.containerEl, settings);
 
       // Apply custom CSS classes from settings (mimics cssclasses frontmatter)
-      this._previousCustomClasses = applyCustomClasses(
-        this.scrollEl,
-        this._previousCustomClasses,
-        settings.cssclasses
-      );
+      applyCustomClasses(this.scrollEl, settings.cssclasses);
 
       // Check if data or settings changed - skip re-render if not (prevents tab switch flash)
       const groupByProperty = hasGroupBy(this.config)
@@ -1463,12 +1455,19 @@ export class DynamicViewsMasonryView extends CardViewShared {
           });
         }
 
-        // Rebuild sticky header observer for all non-collapsed group headings
+        // Rebuild sticky header observer for all non-collapsed group headings.
+        // Skipped in embeds, where headings are not sticky: the observer would
+        // only toggle a .stuck class no rule there consumes.
         this.stickyHeaders?.disconnect();
-        this.stickyHeaders = setupStickyHeaderObserver(this.scrollEl);
-        this.masonryContainer
-          .querySelectorAll<HTMLElement>('.bases-group-heading:not(.collapsed)')
-          .forEach((h) => this.stickyHeaders!.observe(h));
+        this.stickyHeaders = null;
+        if (!this.isEmbedded) {
+          this.stickyHeaders = setupStickyHeaderObserver(this.scrollEl);
+          this.masonryContainer
+            .querySelectorAll<HTMLElement>(
+              '.bases-group-heading:not(.is-collapsed)'
+            )
+            .forEach((h) => this.stickyHeaders!.observe(h));
+        }
 
         // Cancel spurious cardResizeObserver RAF from initial card creation —
         // layout just measured all cards, no drift possible yet
@@ -4194,7 +4193,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.scrollThrottle.timeoutId = null;
     }
 
-    this.initEmbedScrollFade();
+    this.syncEmbedScrollFade();
 
     // Create scroll handler with throttling (scroll tracking is in constructor)
     // Uses leading+trailing pattern: runs immediately on first event, then again when throttle expires

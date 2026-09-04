@@ -1,5 +1,16 @@
 @use 'sass:list';
 @use 'sass:string';
+@use 'color-presets' as *;
+
+// Both mixins give accent its own arm, so they reuse $preset-colors without it
+// rather than restating the eight names. Dropped by name, not by position, so a
+// reordering of $preset-colors cannot silently exclude the wrong colour.
+$hue-presets: ();
+@each $preset in $preset-colors {
+  @if $preset != 'accent' {
+    $hue-presets: list.append($hue-presets, $preset, comma);
+  }
+}
 
 // Color setting mixin — generates semantic, preset, and custom color rules.
 // CSS variable for preset/custom values: --dynamic-views-{var-stem}-value.
@@ -21,12 +32,8 @@
   $selector: null,
   $fallback: --text-faint,
   $property: color,
-  $include-semantics: true,
-  $include-accent: true,
-  $include-custom: true,
   $scope: 'view'
 ) {
-  $colors: 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink';
   $gate: '.dynamic-views';
   $descend: '';
   @if $scope == 'body' {
@@ -35,7 +42,7 @@
   }
 
   // Semantic text variants — applied directly on target elements
-  @if $include-semantics and $selector {
+  @if $selector {
     @each $variant in faint, muted, normal {
       #{$gate}.dynamic-views-#{$class-stem}-#{$variant}#{$descend}
         #{$selector} {
@@ -45,14 +52,12 @@
   }
 
   // Accent preset — gate-level variable
-  @if $include-accent {
-    #{$gate}.dynamic-views-#{$class-stem}-accent {
-      --dynamic-views-#{$var-stem}-value: var(--dynamic-views-text-accent);
-    }
+  #{$gate}.dynamic-views-#{$class-stem}-accent {
+    --dynamic-views-#{$var-stem}-value: var(--dynamic-views-text-accent);
   }
 
   // Color presets — gate-level variable
-  @each $color in $colors {
+  @each $color in $hue-presets {
     #{$gate}.dynamic-views-#{$class-stem}-#{$color} {
       --dynamic-views-#{$var-stem}-value: var(--dynamic-views-color-#{$color});
     }
@@ -62,20 +67,18 @@
   $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
 
   // Custom picker — gate-level variable + direct element override with fallback
-  @if $include-custom {
-    #{$gate}.dynamic-views-#{$class-stem}-custom {
-      --dynamic-views-#{$var-stem}-value: var(
+  #{$gate}.dynamic-views-#{$class-stem}-custom {
+    --dynamic-views-#{$var-stem}-value: var(
+      --dynamic-views-#{$class-stem}-custom,
+      var(#{$namespaced-fallback})
+    );
+  }
+  @if $selector {
+    #{$gate}.dynamic-views-#{$class-stem}-custom#{$descend} #{$selector} {
+      #{$property}: var(
         --dynamic-views-#{$class-stem}-custom,
         var(#{$namespaced-fallback})
       );
-    }
-    @if $selector {
-      #{$gate}.dynamic-views-#{$class-stem}-custom#{$descend} #{$selector} {
-        #{$property}: var(
-          --dynamic-views-#{$class-stem}-custom,
-          var(#{$namespaced-fallback})
-        );
-      }
     }
   }
 }
@@ -134,8 +137,6 @@
   $var-stem: $class-stem,
   $custom-fallback: --dynamic-views-text-muted
 ) {
-  $colors: 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink';
-
   // Semantic: one step brighter. Normal maps to itself — no visible change, but
   // a declared value avoids IACVT on the consuming rule.
   // Scoped to the card, NOT the container: a custom property substitutes its
@@ -157,7 +158,7 @@
   // Named colors: 15% white mix. Literal colours, so the container is a safe
   // declaration site — nothing in the mix resolves per card.
   $color-list: ();
-  @each $c in $colors {
+  @each $c in $hue-presets {
     $color-list: list.append(
       $color-list,
       string.unquote('.dynamic-views-#{$class-stem}-#{$c}'),
@@ -185,19 +186,15 @@
   }
 }
 
-// No title-color include: nothing derives a title hover colour from the title
-// preset any more — open-on-title hover is a flat accent (below), and the
-// open-on-card title hover was removed with its setting.
+// No title-color include: the two rules below derive the title hover colour from
+// the title preset themselves — the neutral presets go to a flat accent, every
+// other one lightens its own colour in place — so the mixin's variables would
+// have no consumer. The open-on-card title hover was removed with its setting.
 @include hover-color-vars(
-  'subtitle-color',
   'subtitle-color',
   $custom-fallback: --dynamic-views-text-faint
 );
-@include hover-color-vars(
-  'property-value-color',
-  'property-value-color',
-  $custom-fallback: --dynamic-views-text-muted
-);
+@include hover-color-vars('property-value-color');
 
 /* Title hover, open-on-title: accent rather than an underline.
    .interact-hover, not .interact: .interact is set by a touch press too, while

@@ -62,8 +62,8 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   // Properties
   propertyNames: 'hide',
   propertyNameColor: 'faint',
-  propertyValueColor: 'muted',
   propertyNameColorCustom: '',
+  propertyValueColor: 'muted',
   propertyValueColorCustom: '',
   pairProperties: false,
   rightPropertyPosition: 'column',
@@ -83,7 +83,9 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   // Other
   minimumColumns: 1 as const,
   cardGapDesktop: 8,
-  // Matches obsidian-maps' DEFAULT_MAP_HEIGHT so both plugins cap embeds alike
+  // 0 means "no cap", matching a native Bases embed, which carries none: the
+  // field is left empty and the cap is cleared rather than written as 0px. A
+  // card list has no natural height, so a cap has to be asked for (#435).
   embeddedHeight: 0,
   viewBackground: 'default',
   viewBackgroundCustom: '',
@@ -104,14 +106,19 @@ export const DEFAULT_BASES_STATE = {
 // posterInteractToReveal excluded — toggling requires re-render to wire hover intent + tap handlers
 // embeddedHeight excluded — it resizes the pane, which Masonry's virtual scroll and
 // Grid's content-visibility gating both read, so it needs the normal render path
-export const CSS_ONLY_SETTINGS_KEYS = new Set([
+// Members are typed so a typo fails to compile rather than silently routing that
+// setting through the full render path; the annotation keeps .has() taking the
+// plain strings Object.entries() hands the caller.
+export const CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
+  keyof ViewDefaults
+>([
   'textPreviewLines',
   'imageRatio',
   'thumbnailSize',
   'posterDisplayMode',
   'tint',
   'imageFit',
-  // Colour never alters card geometry or content, so it stays out of the render hash
+  // Colour and shadow depth never alter card geometry or content, so they stay out of the render hash
   'titleColor',
   'titleColorCustom',
   'subtitleColor',

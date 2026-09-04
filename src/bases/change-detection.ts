@@ -177,13 +177,18 @@ export function scheduleLateConfigRechecks(
   }
 }
 
-/** Diff-apply comma-separated cssclasses to scrollEl. Returns the new class
- *  list for the caller to store. */
+/** Classes this plugin last wrote on a given scroller, so they can be released
+ *  without the view having to carry the list. Keyed on the element rather than
+ *  held per view because the element is what outlives the view — Obsidian reuses
+ *  one .bases-view for whatever view type replaces this one. */
+const appliedCustomClasses = new WeakMap<HTMLElement, string[]>();
+
+/** Diff-apply comma-separated cssclasses to scrollEl. */
 export function applyCustomClasses(
   scrollEl: HTMLElement,
-  previous: string[],
   cssclasses: string
-): string[] {
+): void {
+  const previous = appliedCustomClasses.get(scrollEl) ?? [];
   const customClasses = cssclasses
     .split(',')
     .map((cls) => cls.trim())
@@ -193,21 +198,19 @@ export function applyCustomClasses(
   const classesChanged =
     previous.length !== customClasses.length ||
     !previous.every((cls, i) => cls === customClasses[i]);
+  if (!classesChanged) return;
 
-  if (classesChanged) {
-    // Clear previous custom classes
-    if (previous.length > 0) {
-      previous.forEach((cls: string) => {
-        scrollEl.removeClass(cls);
-      });
-    }
+  for (const cls of previous) scrollEl.removeClass(cls);
+  for (const cls of customClasses) scrollEl.addClass(cls);
+  appliedCustomClasses.set(scrollEl, customClasses);
+}
 
-    // Apply new custom classes
-    customClasses.forEach((cls) => {
-      scrollEl.addClass(cls);
-    });
-
-    return customClasses;
-  }
-  return previous;
+/** Strip the custom classes this plugin wrote on scrollEl. Without it a Grid's
+ *  `cssclasses: wide-cards` keeps restyling the native Table that reuses the
+ *  same element. */
+export function releaseCustomClasses(scrollEl: HTMLElement): void {
+  const previous = appliedCustomClasses.get(scrollEl);
+  if (!previous) return;
+  for (const cls of previous) scrollEl.removeClass(cls);
+  appliedCustomClasses.delete(scrollEl);
 }

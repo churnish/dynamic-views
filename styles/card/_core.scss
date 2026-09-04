@@ -1,6 +1,18 @@
 @use 'sass:list';
 @use '../color-presets' as *;
 
+// Shadows are scoped to standalone Bases files — an embed's overflow: hidden clips
+// them — so every shadow rule below repeats this ancestor.
+$bases-leaf: ".workspace-leaf-content[data-type='bases']";
+
+// Depth tier to the shadow variable it reads. Drives both the resting and the
+// hover rules, so the two can only offer the same tiers.
+$shadow-tiers: (
+  'subtle': 'xs',
+  'soft': 's',
+  'dramatic': 'l',
+);
+
 /* Builds the :is() gate for the shadow tier rebuild from the same list that
    defines the preset rules, so the two cannot drift out of parity — a gate
    listing a class with no matching preset fires the rebuild with the colour
@@ -90,20 +102,10 @@
 
 /* Card shadow presets — scoped to Bases files only (embed overflow: hidden clips shadow) */
 /* Disable emits no rule at the resting tier — nothing is setting a shadow to unset. */
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views.dynamic-views-card-shadow-subtle
-  .card {
-  box-shadow: var(--dynamic-views-shadow-xs);
-}
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views.dynamic-views-card-shadow-soft
-  .card {
-  box-shadow: var(--dynamic-views-shadow-s);
-}
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views.dynamic-views-card-shadow-dramatic
-  .card {
-  box-shadow: var(--dynamic-views-shadow-l);
+@each $tier, $shadow in $shadow-tiers {
+  #{$bases-leaf} .dynamic-views.dynamic-views-card-shadow-#{$tier} .card {
+    box-shadow: var(--dynamic-views-shadow-#{$shadow});
+  }
 }
 
 /* Card shadow on hover presets. No no-class fallback arm: the default is Disable,
@@ -112,39 +114,27 @@
 /* Disable DOES need a rule here, unlike the resting tier: with no declaration the
    resting shadow simply keeps applying while hovered, so the shadow persists
    instead of disappearing. Outranks every resting tier rule by `.interact`. */
-.workspace-leaf-content[data-type='bases']
+#{$bases-leaf}
   .dynamic-views.dynamic-views-card-shadow-hover-none
   .card.interact {
   box-shadow: none;
 }
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views.dynamic-views-card-shadow-hover-subtle
-  .card.interact {
-  box-shadow: var(--dynamic-views-shadow-xs);
-}
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views.dynamic-views-card-shadow-hover-soft
-  .card.interact {
-  box-shadow: var(--dynamic-views-shadow-s);
-}
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views.dynamic-views-card-shadow-hover-dramatic
-  .card.interact {
-  box-shadow: var(--dynamic-views-shadow-l);
+@each $tier, $shadow in $shadow-tiers {
+  #{$bases-leaf}
+    .dynamic-views.dynamic-views-card-shadow-hover-#{$tier}
+    .card.interact {
+    box-shadow: var(--dynamic-views-shadow-#{$shadow});
+  }
 }
 
 /* Shadow color presets — set shared variable, consumed by tier override below */
 /* Default — no rule needed, shadow vars flow through from body unchanged */
 @each $c in $preset-colors {
-  .workspace-leaf-content[data-type='bases']
-    .dynamic-views.dynamic-views-card-shadow-color-#{$c}
-    .card {
+  #{$bases-leaf} .dynamic-views.dynamic-views-card-shadow-color-#{$c} .card {
     --card-shadow-color: var(--dynamic-views-color-#{$c});
   }
 }
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views.dynamic-views-card-shadow-color-custom
-  .card {
+#{$bases-leaf} .dynamic-views.dynamic-views-card-shadow-color-custom .card {
   --card-shadow-color: var(
     --dynamic-views-card-shadow-color-custom,
     var(--dynamic-views-color-accent)
@@ -182,16 +172,11 @@
 }
 
 // Light mode (3×)
-.workspace-leaf-content[data-type='bases']
-  .dynamic-views:is(#{shadow-color-gate()})
-  .card {
+#{$bases-leaf} .dynamic-views:is(#{shadow-color-gate()}) .card {
   @include shadow-color-tiers(3);
 }
 
 // Dark mode (6.5×)
-body.theme-dark
-  .workspace-leaf-content[data-type='bases']
-  .dynamic-views:is(#{shadow-color-gate()})
-  .card {
+body.theme-dark #{$bases-leaf} .dynamic-views:is(#{shadow-color-gate()}) .card {
   @include shadow-color-tiers(6.5);
 }

@@ -19,7 +19,9 @@
 /* Placeholder offset = hover card step + initial placeholder depth (-15 light,
    -10 dark, both set in _grid-masonry-shared.scss). Change one and the other must
    follow. Magnitudes: 8 light, 5 dark. */
-body.dynamic-views-open-on-card:not(.dynamic-views-card-hover-flat-background)
+body.dynamic-views-open-on-card:not(
+    .dynamic-views-card-hover-no-background-shift
+  )
   .dynamic-views
   .card.interact {
   background-color: rgb(
@@ -30,7 +32,7 @@ body.dynamic-views-open-on-card:not(.dynamic-views-card-hover-flat-background)
   );
 }
 body.theme-dark.dynamic-views-open-on-card:not(
-    .dynamic-views-card-hover-flat-background
+    .dynamic-views-card-hover-no-background-shift
   )
   .dynamic-views
   .card.interact {
@@ -43,7 +45,8 @@ body.theme-dark.dynamic-views-open-on-card:not(
 }
 
 /* Card hover effects — individual transform properties compose when both enabled.
-   Enlarge scoped to Bases files only (embed overflow: hidden clips scaled card).
+   Both scoped to Bases files only — an embed's overflow: hidden clips a scaled or
+   raised card, so neither effect is offered there.
    z-index 21: above sticky group headers (20) so lifted/enlarged cards paint over them. */
 body.dynamic-views-card-hover-enlarge
   .workspace-leaf-content[data-type='bases']

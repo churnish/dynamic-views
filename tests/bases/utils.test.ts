@@ -4,6 +4,7 @@ import {
   cleanUpBaseFile,
   serializeGroupKey,
   handleTemplateToggle,
+  normalizeEmbeddedHeightConfig,
   getSortMethod,
   setupBasesSwipePrevention,
   estimatePaneRange,
@@ -690,8 +691,8 @@ describe('cleanUpBaseFile — card gap keys', () => {
   // Colour enums live here rather than in cleanup.test.ts, which mocks
   // VIEW_DEFAULTS — ALLOWED_VIEW_KEYS there would strip a colour key as unknown
   // before the enum check ever ran.
-  // An invalid enum is reset to validValues[0], which IS the default, so the
-  // sparse pass then drops the key entirely — its absence is the reset.
+  // An invalid enum is reset to the field's default, so the sparse pass then
+  // drops the key entirely — its absence is the reset.
   it('resets an invalid colour enum to the default and drops it as sparse', async () => {
     const view = await cleanView({
       ...baseView,
@@ -732,9 +733,91 @@ describe('cleanUpBaseFile — card gap keys', () => {
     expect('titleColor' in view).toBe(false);
   });
 
-  it('preserves a non-default embedded height', async () => {
+  // Bases' text control ignores a non-string value, so a numeric cap would leave
+  // the field blank — cleanup rewrites it as the string the control can render
+  it('normalizes a numeric embedded height to text', async () => {
     const view = await cleanView({ ...baseView, embeddedHeight: 600 });
-    expect(view.embeddedHeight).toBe(600);
+    expect(view.embeddedHeight).toBe('600');
+  });
+
+  // The text control writes a string where VIEW_DEFAULTS holds a number, so the
+  // type check must not treat a valid cap as a mistyped value
+  it('preserves an embedded height written as text', async () => {
+    const view = await cleanView({ ...baseView, embeddedHeight: '300' });
+    expect(view.embeddedHeight).toBe('300');
+  });
+
+  it('rounds a fractional embedded height in the file', async () => {
+    const view = await cleanView({ ...baseView, embeddedHeight: '12.7' });
+    expect(view.embeddedHeight).toBe('13');
+  });
+
+  // Canonicalised on write, so a padded value cannot linger in the file. Done
+  // here rather than on config change: Bases writes the text control on every
+  // keystroke, so rewriting live config would clobber '0004' while it is still
+  // being typed towards '400'.
+  it.each([
+    ['leading zeroes', '00044', '44'],
+    ['surrounding whitespace', '  250  ', '250'],
+  ])('canonicalises %s in the file', async (_label, raw, expected) => {
+    const view = await cleanView({ ...baseView, embeddedHeight: raw });
+    expect(view.embeddedHeight).toBe(expected);
+  });
+
+  it.each([
+    ['an empty field', ''],
+    ['a typed zero', '0'],
+    ['a numeric zero', 0],
+    ['a negative', '-5'],
+    ['free text', 'abc'],
+  ])('strips %s from the persisted file', async (_label, raw) => {
+    const view = await cleanView({ ...baseView, embeddedHeight: raw });
+    expect('embeddedHeight' in view).toBe(false);
+  });
+});
+
+describe('normalizeEmbeddedHeightConfig', () => {
+  // The text control renders '' for a non-string, so a numeric cap is invisible
+  // while it is applied — the one state the field and the cap can disagree in
+  it('rewrites a live numeric cap as text', () => {
+    const config = createMockConfig({ embeddedHeight: 300 });
+    normalizeEmbeddedHeightConfig(config);
+    expect(config.set).toHaveBeenCalledWith('embeddedHeight', '300');
+  });
+
+  it('rounds a fractional numeric cap', () => {
+    const config = createMockConfig({ embeddedHeight: 12.7 });
+    normalizeEmbeddedHeightConfig(config);
+    expect(config.set).toHaveBeenCalledWith('embeddedHeight', '13');
+  });
+
+  it('leaves a value the control can already render alone', () => {
+    const config = createMockConfig({ embeddedHeight: '300' });
+    normalizeEmbeddedHeightConfig(config);
+    expect(config.set).not.toHaveBeenCalled();
+  });
+
+  // A blank field and a lifted cap already agree — writing would only churn
+  it.each([
+    ['absent', undefined],
+    ['a numeric zero', 0],
+    ['a negative', -5],
+    ['a fraction below one', 0.4],
+    ['a non-numeric type', true],
+  ])('writes nothing for %s', (_label, raw) => {
+    const config = createMockConfig(
+      raw === undefined ? {} : { embeddedHeight: raw }
+    );
+    normalizeEmbeddedHeightConfig(config);
+    expect(config.set).not.toHaveBeenCalled();
+  });
+
+  // Self-limiting: the repaired value is a string, which the guard rejects
+  it('does not write again after repairing the value', () => {
+    const config = createMockConfig({ embeddedHeight: 300 });
+    normalizeEmbeddedHeightConfig(config);
+    normalizeEmbeddedHeightConfig(config);
+    expect(config.set).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -6,7 +6,7 @@
  * horizontally, this drives opacity on a scroll container vertically —
  * different axis, element and mechanism.
  *
- * A scroll listener writing a custom property is the only approach that works.
+ * A scroll listener writing the opacity is the only approach that works.
  * CSS scroll-driven animations were tried and rejected on-device: an
  * `animation-timeline` on `.bases-view`, or on any ancestor of Masonry/Grid's
  * absolutely positioned cards, breaks card rendering outright on both engines,
@@ -15,24 +15,30 @@
  */
 
 import { getOwnerWindow } from '../utils/owner-window';
+import { hasBodyClass } from '../utils/style-settings';
 
 /** Fade distance in px. The strip height in _grid-masonry-shared.scss must match. */
 export const FADE_DISTANCE = 28;
 
 /**
- * The bottom strip is a real element, not `::after`.
+ * Both strips are real elements, never pseudo-elements.
  *
- * app.css paints its drag-drop tint on `.bases-view.is-being-dragged-over::after`
- * and an element has only one `::after`. A plugin rule there outranks it, so
- * either the drop target or the fade had to lose for the duration of a drag.
- * A child element sidesteps the collision entirely and both survive.
+ * The bottom one has no choice: app.css paints its drag-drop tint on
+ * `.bases-view.is-being-dragged-over::after` and an element has only one
+ * `::after`, so a plugin rule there would force either the drop target or the
+ * fade to lose for the duration of a drag.
  *
- * The top strip stays as `::before`, which nothing competes for.
+ * The top one could have stayed `::before`, but a pseudo-element's opacity can
+ * only be driven through a custom property on the scroller, and custom
+ * properties inherit — every write marked all mounted cards for style recalc
+ * (2.1ms forced recalc per in-zone scroll event on a 12-card embed, scaling
+ * with card count). Writing `style.opacity` on an element measured 0ms.
  */
+const TOP_FADE_CLASS = 'dynamic-views-embed-fade-top';
 const BOTTOM_FADE_CLASS = 'dynamic-views-embed-fade-bottom';
 
-const FADE_TOP_VAR = '--dynamic-views-fade-top';
-const FADE_BOTTOM_VAR = '--dynamic-views-fade-bottom';
+/** Style Settings opt-out. Every rule that sizes and paints the strips is gated on its absence. */
+const HIDE_FADE_CLASS = 'dynamic-views-hide-embed-scroll-fade';
 
 /** Opacity of each edge fade, 0–1. */
 export interface EdgeFadeProgress {
@@ -62,12 +68,12 @@ export function computeEdgeFade(
 export interface EmbedScrollFadeController {
   /** Recompute both edges from the current scroll position. */
   update(): void;
-  /** Stop observing and clear the variables. */
+  /** Stop observing and remove both strips. */
   destroy(): void;
 }
 
 /**
- * Drive the two fade variables on an embedded view's scroller.
+ * Drive the two fade strips on an embedded view's scroller.
  *
  * The ResizeObserver is required, not defensive: Masonry and Grid finish laying
  * out asynchronously after mount, so scrollHeight changes after any initial
@@ -83,12 +89,23 @@ export function createEmbedScrollFade(
   let lastTop = -1;
   let lastBottom = -1;
 
-  const bottomFade = createDiv(BOTTOM_FADE_CLASS);
+  // Derived from the element, never a bare global — this runs in popouts.
+  const win = getOwnerWindow(scrollEl);
+  // Window-level createDiv, because update() is what parents these.
+  const topFade = win.createDiv(TOP_FADE_CLASS);
+  const bottomFade = win.createDiv(BOTTOM_FADE_CLASS);
 
   const update = (): void => {
+    // Nothing to drive while the opt-out is set — the strips get no height,
+    // paint or sticky offset, so their opacity is unobservable.
+    if (hasBodyClass(HIDE_FADE_CLASS)) return;
     // Re-attach rather than assume: a re-render can empty the scroller, and a
-    // detached strip fails silently — the fade just stops appearing.
-    if (bottomFade.parentElement !== scrollEl) scrollEl.appendChild(bottomFade);
+    // detached strip fails silently — the fade just stops appearing. Position
+    // matters as much as presence: the sticky top/bottom offsets and the
+    // negative margins that keep the strips out of layout only resolve when the
+    // pair brackets the content, so first and last child is the contract.
+    if (scrollEl.firstElementChild !== topFade) scrollEl.prepend(topFade);
+    if (scrollEl.lastElementChild !== bottomFade) scrollEl.append(bottomFade);
     const { top, bottom } = computeEdgeFade(
       scrollEl.scrollTop,
       scrollEl.scrollHeight,
@@ -98,16 +115,14 @@ export function createEmbedScrollFade(
     // at rest and past the fade distance the values pin to 0 and 1.
     if (top !== lastTop) {
       lastTop = top;
-      scrollEl.style.setProperty(FADE_TOP_VAR, String(top));
+      topFade.style.opacity = String(top);
     }
     if (bottom !== lastBottom) {
       lastBottom = bottom;
-      scrollEl.style.setProperty(FADE_BOTTOM_VAR, String(bottom));
+      bottomFade.style.opacity = String(bottom);
     }
   };
 
-  // Derived from the element, never a bare global — this runs in popouts.
-  const win = getOwnerWindow(scrollEl);
   const observer = new win.ResizeObserver(update);
   observer.observe(scrollEl);
   if (contentEl !== scrollEl) observer.observe(contentEl);
@@ -118,9 +133,8 @@ export function createEmbedScrollFade(
     update,
     destroy(): void {
       observer.disconnect();
+      topFade.remove();
       bottomFade.remove();
-      scrollEl.style.removeProperty(FADE_TOP_VAR);
-      scrollEl.style.removeProperty(FADE_BOTTOM_VAR);
     },
   };
 }

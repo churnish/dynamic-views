@@ -480,15 +480,27 @@ describe('PersistenceManager', () => {
       expect(template).toBeUndefined();
     });
 
-    it('should reset invalid enum values to first valid value', async () => {
-      // imagePosition: first valid is "left", VIEW_DEFAULTS is "right" — reset is observable
+    it('should reset invalid enum values to the default', async () => {
+      // propertyNames: BASES_DEFAULTS overrides it, so the sparse pass keeps the
+      // repaired value instead of stripping it — the reset is observable.
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { propertyNames: 'invalid-mode' } },
+      });
+      await manager.load();
+
+      const template = manager.getSettingsTemplate('grid');
+      expect(template?.propertyNames).toBe('hide');
+    });
+
+    it('should drop an invalid enum value that repairs to a stripped default', async () => {
+      // The repair lands on the field's default, so the sparse pass then removes
+      // the only key in the template.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: { grid: { imagePosition: 'invalid-pos' } },
       });
       await manager.load();
 
-      const template = manager.getSettingsTemplate('grid');
-      expect(template?.imagePosition).toBe('left');
+      expect(manager.getSettingsTemplate('grid')).toBeUndefined();
     });
 
     it('should keep valid enum values', async () => {

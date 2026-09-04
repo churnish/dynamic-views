@@ -79,7 +79,7 @@ function cleanupTemplateSettings(
       continue;
     }
 
-    // Reset stale enum values to first valid value
+    // Reset stale enum values to the field's default
     // Skip minimumColumns — Bases uses string values ('one'/'two')
     const validValues = VALID_VIEW_VALUES[key as keyof ViewDefaults];
     if (
@@ -87,7 +87,7 @@ function cleanupTemplateSettings(
       validValues &&
       !validValues.includes(String(settings[key]))
     ) {
-      settings[key] = validValues[0];
+      settings[key] = VIEW_DEFAULTS[key as keyof ViewDefaults];
       changed = true;
     }
   }

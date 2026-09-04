@@ -141,3 +141,80 @@ describe('recordRenderedSettings', () => {
     expect(staleConfigFallback.call(s)).toBe(THUMBNAIL);
   });
 });
+
+// ---------------------------------------------------------------------------
+// basesStateKey — collapse state shared between a base view and its embeds
+// ---------------------------------------------------------------------------
+
+interface StateKeyStub {
+  viewId: string | null;
+  isEmbedded: boolean;
+  config: { name?: string; get?: (k: string) => unknown } | null;
+  currentFile: { path: string } | null;
+}
+
+const keyDescriptor = Object.getOwnPropertyDescriptor(
+  CardViewShared.prototype,
+  'basesStateKey'
+);
+const basesStateKey = keyDescriptor?.get as (
+  this: StateKeyStub
+) => string | undefined;
+
+function keyStub(overrides: Partial<StateKeyStub> = {}): StateKeyStub {
+  return {
+    viewId: null,
+    isEmbedded: false,
+    config: { name: 'Grid', get: () => undefined },
+    currentFile: { path: 'Notes/Host.md' },
+    ...overrides,
+  };
+}
+
+describe('basesStateKey', () => {
+  it('uses the assigned view id for a standalone view', () => {
+    const key = basesStateKey.call(keyStub({ viewId: 'ab12cd-Grid' }));
+    expect(key).toBe('ab12cd-Grid');
+  });
+
+  it('persists nothing for a standalone view with no id yet', () => {
+    expect(basesStateKey.call(keyStub())).toBeUndefined();
+  });
+
+  // The id lives in the same .base YAML the embed parses, so reading it back
+  // makes an embed fold in step with the view opened from the file itself
+  it('reuses the base file id so an embed shares folds with its own view', () => {
+    const key = basesStateKey.call(
+      keyStub({
+        isEmbedded: true,
+        config: {
+          name: 'Grid',
+          get: (k) => (k === 'id' ? 'ab12cd-Grid' : undefined),
+        },
+      })
+    );
+    expect(key).toBe('ab12cd-Grid');
+  });
+
+  // A code block has no .base file, so there is no id and nothing to share with
+  it('falls back to the host note for an embed with no id', () => {
+    const key = basesStateKey.call(keyStub({ isEmbedded: true }));
+    expect(key).toBe('embed:Notes/Host.md::Grid');
+  });
+
+  it('keeps two id-less embeds in different notes independent', () => {
+    const a = basesStateKey.call(keyStub({ isEmbedded: true }));
+    const b = basesStateKey.call(
+      keyStub({ isEmbedded: true, currentFile: { path: 'Notes/Other.md' } })
+    );
+    expect(a).not.toBe(b);
+  });
+
+  it.each([
+    ['no host file', { currentFile: null }],
+    ['no view name', { config: { get: () => undefined } }],
+  ])('writes nothing rather than half a key when there is %s', (_l, over) => {
+    const key = basesStateKey.call(keyStub({ isEmbedded: true, ...over }));
+    expect(key).toBeUndefined();
+  });
+});

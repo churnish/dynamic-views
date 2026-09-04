@@ -98,11 +98,11 @@ settings:
     -
         id: dynamic-views-card-hover-lift
         title: Lift
-        description: Raise cards slightly on hover.
+        description: Raise cards slightly on hover. Does not apply in embedded views.
         type: class-toggle
         default: false
     -
-        id: dynamic-views-card-hover-flat-background
+        id: dynamic-views-card-hover-no-background-shift
         title: Disable background shift
         description: Do not deepen the card background on hover. Applies when “Press title to open” is off.
         type: class-toggle
@@ -525,7 +525,7 @@ settings:
         description: Font size for group header property names.
         type: class-select
         allowEmpty: false
-        default: dynamic-views-group-property-size-small
+        default: dynamic-views-group-property-size-tiny
         options:
             -
                 label: Large

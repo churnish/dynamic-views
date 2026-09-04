@@ -6,6 +6,7 @@ import {
   detectEntryChanges,
   commitMtimes,
   applyCustomClasses,
+  releaseCustomClasses,
   scheduleLateConfigRechecks,
 } from '../../src/bases/change-detection';
 
@@ -272,35 +273,64 @@ describe('commitMtimes', () => {
 });
 
 describe('applyCustomClasses', () => {
-  it('applies new classes and returns the new list', () => {
+  it('applies new classes', () => {
     const el = document.createElement('div');
-    const result = applyCustomClasses(el, [], 'alpha, beta');
-    expect(result).toEqual(['alpha', 'beta']);
+    applyCustomClasses(el, 'alpha, beta');
     expect(el.classList.contains('alpha')).toBe(true);
     expect(el.classList.contains('beta')).toBe(true);
   });
 
   it('removes dropped classes when the list changes', () => {
     const el = document.createElement('div');
-    const first = applyCustomClasses(el, [], 'alpha, beta');
-    const second = applyCustomClasses(el, first, 'beta');
-    expect(second).toEqual(['beta']);
+    applyCustomClasses(el, 'alpha, beta');
+    applyCustomClasses(el, 'beta');
     expect(el.classList.contains('alpha')).toBe(false);
     expect(el.classList.contains('beta')).toBe(true);
   });
 
-  it('is a no-op returning the previous array when unchanged', () => {
+  it('leaves the element untouched when unchanged', () => {
     const el = document.createElement('div');
-    const first = applyCustomClasses(el, [], 'alpha');
-    const second = applyCustomClasses(el, first, 'alpha');
-    expect(second).toBe(first);
+    applyCustomClasses(el, 'alpha');
+    const before = el.className;
+    applyCustomClasses(el, 'alpha');
+    expect(el.className).toBe(before);
   });
 
   it('handles empty input without touching the DOM', () => {
     const el = document.createElement('div');
-    const result = applyCustomClasses(el, [], '');
-    expect(result).toEqual([]);
+    applyCustomClasses(el, '');
     expect(el.className).toBe('');
+  });
+
+  // .bases-view outlives the view and Obsidian hands it to whatever view type
+  // renders next, so a leftover class keeps restyling a native Table.
+  it('releases the applied classes and leaves foreign ones alone', () => {
+    const el = document.createElement('div');
+    el.className = 'bases-view';
+    applyCustomClasses(el, 'alpha, beta');
+
+    releaseCustomClasses(el);
+
+    expect(el.className).toBe('bases-view');
+  });
+
+  it('re-applies after a release rather than treating the list as unchanged', () => {
+    const el = document.createElement('div');
+    applyCustomClasses(el, 'alpha');
+    releaseCustomClasses(el);
+
+    applyCustomClasses(el, 'alpha');
+
+    expect(el.classList.contains('alpha')).toBe(true);
+  });
+
+  it('is a no-op on an element that was never written to', () => {
+    const el = document.createElement('div');
+    el.className = 'bases-view';
+
+    releaseCustomClasses(el);
+
+    expect(el.className).toBe('bases-view');
   });
 });
 

@@ -703,39 +703,49 @@ describe('readBasesSettings — colour settings', () => {
 });
 
 describe('readBasesSettings — embeddedHeight', () => {
-  it('clamps above the slider maximum', () => {
-    const config = createMockConfig({ embeddedHeight: 5000 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
-      1000
-    );
+  /** The text control writes strings; a hand-edited .base file can carry numbers. */
+  const read = (value: unknown): number =>
+    readBasesSettings(
+      createMockConfig({ embeddedHeight: value }, []),
+      MOCK_PLUGIN_SETTINGS
+    ).embeddedHeight;
+
+  it('caps at a whole number typed into the field', () => {
+    expect(read('300')).toBe(300);
   });
 
-  it('clamps below the slider minimum', () => {
-    const config = createMockConfig({ embeddedHeight: -50 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
-      0
-    );
+  it('caps at a hand-edited numeric value', () => {
+    expect(read(300)).toBe(300);
   });
 
-  it('preserves 0, the no-limit position', () => {
-    const config = createMockConfig({ embeddedHeight: 0 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
-      0
-    );
+  it('imposes no ceiling', () => {
+    expect(read('5000')).toBe(5000);
   });
 
   it('rounds a fractional value', () => {
-    const config = createMockConfig({ embeddedHeight: 420.6 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
-      421
-    );
+    expect(read('12.7')).toBe(13);
+    expect(read(420.6)).toBe(421);
   });
 
-  it('falls back to the default for a non-number', () => {
-    const config = createMockConfig({ embeddedHeight: 'tall' }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).embeddedHeight).toBe(
-      0
-    );
+  it.each([
+    ['empty', ''],
+    ['whitespace', '   '],
+    ['a typed zero', '0'],
+    ['a numeric zero', 0],
+    ['a negative', '-5'],
+    ['a fraction below one', '0.4'],
+    ['free text', 'abc'],
+  ])('lifts the cap for %s', (_label, value) => {
+    expect(read(value)).toBe(0);
+  });
+
+  it('falls back to the template default when the key is absent', () => {
+    const config = createMockConfig({}, []);
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', undefined, {
+        embeddedHeight: 500,
+      }).embeddedHeight
+    ).toBe(500);
   });
 });
 
@@ -830,6 +840,15 @@ describe('getBasesViewOptions — Embedded height row', () => {
     expect(item).toBeDefined();
     expect(item.shouldHide).toBeUndefined();
   });
+
+  it('renders as an empty text field showing the 400 placeholder', () => {
+    const item = findItem(getBasesViewOptions('grid'), 'embeddedHeight');
+    expect(item.type).toBe('text');
+    expect(item.default).toBe('');
+    expect(item.placeholder).toBe('400');
+    // No max: a tall pane can legitimately exceed any ceiling worth picking
+    expect(item.max).toBeUndefined();
+  });
 });
 
 describe('extractBasesTemplate — colour keys', () => {
@@ -858,4 +877,20 @@ describe('extractBasesTemplate — colour keys', () => {
     const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
     expect(result.embeddedHeight).toBe(600);
   });
+
+  // Templates store the parsed number, never the string the text control writes
+  it('parses an embedded height typed into the text field', () => {
+    const config = createMockConfig({ embeddedHeight: '5000' }, []);
+    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    expect(result.embeddedHeight).toBe(5000);
+  });
+
+  it.each(['', '0', '-5', 'abc'])(
+    'omits an embedded height of %j, which means no cap',
+    (raw) => {
+      const config = createMockConfig({ embeddedHeight: raw }, []);
+      const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+      expect(result.embeddedHeight).toBeUndefined();
+    }
+  );
 });
