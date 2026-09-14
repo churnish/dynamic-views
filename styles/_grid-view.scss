@@ -219,7 +219,12 @@ body:is(
   padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
 }
 
-/* Grid dynamic cover height: match tallest image in row via JS-set variable */
+/* Grid dynamic cover height: match tallest image in row via JS-set variable,
+   capped at the slider. The cap is what keeps trimming a SHRINK-only affordance:
+   the row ratio is the tallest ACTUAL image ratio in the row, so without it a
+   single image taller than the slider stretched its whole row past the height the
+   slider asked for — measured at 0.5625 against a slider of 0.25. Mirrors the
+   poster rule in card/_poster.scss, which has carried this cap all along. */
 body:not(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
@@ -238,12 +243,15 @@ body:not(
   .card-cover-placeholder {
   height: 0;
   padding-top: calc(
-    var(
-        --row-cover-aspect-ratio,
+    min(
         var(
-          --actual-aspect-ratio,
-          var(--dynamic-views-image-aspect-ratio, 0.55)
-        )
+          --row-cover-aspect-ratio,
+          var(
+            --actual-aspect-ratio,
+            var(--dynamic-views-image-aspect-ratio, 0.55)
+          )
+        ),
+        var(--dynamic-views-image-aspect-ratio, 0.55)
       ) *
       100%
   );

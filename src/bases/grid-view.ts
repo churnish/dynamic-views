@@ -80,6 +80,7 @@ import {
   scrollToGroupIndex,
 } from './utils';
 import {
+  holdsFocus,
   initializeContainerFocus,
   setupHoverKeyboardNavigation,
   type VirtualCardRect,
@@ -1515,7 +1516,8 @@ export class DynamicViewsGridView extends CardViewShared {
                   this.virtualItems,
                   this.cachedGroupOffsets,
                   this.scrollEl.scrollTop,
-                  this.scrollEl.clientHeight
+                  this.scrollEl.clientHeight,
+                  this.focusedCardPath()
                 );
                 this.lastColumnCount = cols;
                 this.committedRow = null;
@@ -1543,8 +1545,17 @@ export class DynamicViewsGridView extends CardViewShared {
 
                     // Unmount content-hidden cards: can't measure at new width
                     for (const item of this.virtualItems) {
-                      if (item.el?.classList.contains(CONTENT_HIDDEN_CLASS)) {
-                        this.unmountVirtualItem(item);
+                      if (!item.el?.classList.contains(CONTENT_HIDDEN_CLASS))
+                        continue;
+                      this.unmountVirtualItem(item);
+                      // The guard spared it. It must not reach the Phase 2 measurement below while
+                      // its contents are still skipped, or it records the new width against its
+                      // pre-resize height.
+                      if (item.el) {
+                        item.el.classList.remove(CONTENT_HIDDEN_CLASS);
+                        item.el.style.removeProperty(
+                          'contain-intrinsic-height'
+                        );
                       }
                     }
 
@@ -2622,6 +2633,11 @@ export class DynamicViewsGridView extends CardViewShared {
 
   private unmountVirtualItem(item: VirtualItem): void {
     if (!item.el) return;
+    // A focused card must survive the cull: unmounting it drops DOM focus to
+    // body, and the focusout handler then clears the ring. One extra mounted
+    // card is far cheaper than the state a post-hoc focus restore would need.
+    // holdsFocus covers a focused link inside the card, not just the card.
+    if (holdsFocus(item.el)) return;
     if (this.focusState.hoveredEl === item.el) {
       this.focusState.hoveredEl = null;
     }
@@ -3368,6 +3384,11 @@ export class DynamicViewsGridView extends CardViewShared {
   private recomputeYPositions(): void {
     const columns = this.lastColumnCount;
     const gap = getCardSpacing(this.containerEl);
+    // Column geometry for unmounted items, matching how the render path sizes
+    // the measure lane. An unmounted item has no element, so its x can never be
+    // measured from offsetLeft the way a mounted one is.
+    const containerWidth = this.containerEl.getBoundingClientRect().width;
+    const columnWidth = (containerWidth - (columns - 1) * gap) / columns;
 
     for (const [, groupItems] of this.virtualItemsByGroup) {
       let y = 0;
@@ -3380,6 +3401,14 @@ export class DynamicViewsGridView extends CardViewShared {
         for (let j = i; j < rowEnd; j++) {
           groupItems[j].y = y;
           groupItems[j].height = rowHeight; // Stretch normalization
+          // Mounted items keep their measured x — offsetLeft is authoritative
+          // and avoids subpixel drift. An unmounted one otherwise keeps the
+          // column it last mounted into, which a column-count change turns into
+          // a phantom position that keyboard navigation then reads.
+          if (!groupItems[j].el) {
+            groupItems[j].x = (j - i) * (columnWidth + gap);
+            groupItems[j].width = columnWidth;
+          }
         }
         y += rowHeight + gap;
       }

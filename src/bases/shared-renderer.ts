@@ -257,6 +257,9 @@ const IMAGE_FIT_CLASSES = modeClassGroup('imageFit', 'image-fit-');
 
 /** Obsidian's own inset variable — the plugin's SCSS seeds it, per-view gap overrides it */
 const VIEW_PADDING_VAR = '--bases-view-padding';
+/** Scroll-parking distance. Tracks the RAW gap, not the floored inset — see the
+ *  scroll-padding-block rule in _grid-masonry-shared.scss. */
+const SCROLL_PADDING_VAR = '--dynamic-views-scroll-padding';
 
 /** Fixed inset the view chrome is measured against; also the floor for the above */
 const CHROME_INSET_VAR = '--dynamic-views-chrome-inset';
@@ -528,6 +531,9 @@ export function applyViewContainerStyles(
   // and negative margins cancel the inset by reading the same variable — at gap
   // 64 that overflowed the heading 51px on each side.
   const gapPx = Platform.isPhone ? PHONE_CARD_GAP : settings.cardGapDesktop;
+  // Written for embeds too, unlike the inset below: it feeds only scroll-padding,
+  // so it cannot desync the embed chrome the way --bases-view-padding would.
+  if (scrollEl) scrollEl.style.setProperty(SCROLL_PADDING_VAR, `${gapPx}px`);
   if (scrollEl && !embedEl && scrollEl.dataset.dynamicViewsGap !== gapValue) {
     const chromeInset =
       parseFloat(
@@ -568,6 +574,7 @@ export function clearViewContainerStyles(container: HTMLElement): void {
   const scrollEl = container.closest<HTMLElement>('.bases-view');
   if (!scrollEl) return;
   scrollEl.style.removeProperty(VIEW_PADDING_VAR);
+  scrollEl.style.removeProperty(SCROLL_PADDING_VAR);
   delete scrollEl.dataset.dynamicViewsGap;
   clearColorSetting(scrollEl, VIEW_BACKGROUND_SETTING);
   scrollEl.style.removeProperty('max-height');

@@ -69,8 +69,20 @@ export function getScrollAnchor(
   virtualItems: VirtualItem[],
   cachedGroupOffsets: Map<string | undefined, number>,
   scrollTop: number,
-  paneHeight: number
+  paneHeight: number,
+  preferredPath?: string | null
 ): ScrollAnchor | null {
+  // A keyboard-focused card outranks the topmost visible one: a reflow moves it
+  // anywhere, and losing sight of the ring is worse than losing the scroll
+  // position. offset 0 puts it at the pane's own top edge — callers add their
+  // own gap so it does not sit flush against it.
+  if (preferredPath) {
+    for (const item of virtualItems) {
+      if (item.el === null || item.cardData.path !== preferredPath) continue;
+      return { path: item.cardData.path, offset: 0, index: item.index, item };
+    }
+  }
+
   const bottom = scrollTop + paneHeight;
   let bestY = Infinity;
   let bestX = Infinity;

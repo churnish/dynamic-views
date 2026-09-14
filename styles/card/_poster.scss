@@ -671,27 +671,18 @@ body:is(
   aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio, 1);
 }
 
-/* Grid dynamic poster height: without equalization, each card sizes to its own image, causing uneven row heights */
+/* Grid dynamic poster height: without equalization, each card sizes to its own
+   image, causing uneven row heights. Capped at the slider so trimming can only
+   ever shrink a row, never stretch it past the height the slider asked for — the
+   row ratio is the tallest ACTUAL ratio in the row and is otherwise unbounded.
+   The cap used to live on a second `.image-fit-contain` rule below this one,
+   which left crop uncapped for no reason anyone recorded; folding it in here
+   covers both fits with one rule. */
 body:not(
     .dynamic-views-trim-poster-bars-masonry,
     .dynamic-views-trim-poster-bars-none
   )
   .dynamic-views
-  .dynamic-views-grid
-  .card.image-format-poster {
-  aspect-ratio: 1 /
-    var(
-      --row-poster-aspect-ratio,
-      var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio, 1))
-    );
-}
-
-/* Grid dynamic poster height + contain: cap at slider to collapse bars without exceeding slider */
-body:not(
-    .dynamic-views-trim-poster-bars-masonry,
-    .dynamic-views-trim-poster-bars-none
-  )
-  .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.image-format-poster {
   aspect-ratio: 1 /

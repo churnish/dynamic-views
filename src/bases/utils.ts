@@ -42,6 +42,7 @@ import {
 } from '../core/view-validation';
 import { extractBasesTemplate } from '../core/settings-schema';
 import { getConfigBaseFile } from './base-file';
+import { getOwnerWindow } from '../utils/owner-window';
 import type DynamicViews from '../../main';
 
 /** Bases config interface — matches the config object on BasesView subclasses */
@@ -801,6 +802,22 @@ function renderGroupValue(
  * Render group header with property name and value (or "None" for empty keys)
  * Header is rendered as sibling to card group (matching vanilla Bases structure)
  */
+/** Whether a click landed past the heading's own content, in the empty strip
+ *  the stretched heading covers.
+ *
+ *  The chevron is the last child, so its inline-end edge is where the content
+ *  ends. Measured from the child rather than assumed, because the heading's
+ *  width is set in `cqw` to reach the pane edge and bears no relation to it.
+ *  Reads `direction` so a right-to-left layout compares the other edge. */
+function isBeyondHeadingContent(headerEl: HTMLElement, e: MouseEvent): boolean {
+  const last = headerEl.lastElementChild;
+  if (!last) return false;
+  const edge = last.getBoundingClientRect();
+  const rtl =
+    getOwnerWindow(headerEl).getComputedStyle(headerEl).direction === 'rtl';
+  return rtl ? e.clientX < edge.left : e.clientX > edge.right;
+}
+
 export function renderGroupHeader(
   containerEl: HTMLElement,
   group: { hasKey(): boolean; key?: unknown },
@@ -823,6 +840,7 @@ export function renderGroupHeader(
     const target = e.target as HTMLElement;
     if (target.closest('a') || target.classList.contains('path-separator'))
       return;
+    if (isBeyondHeadingContent(headerEl, e)) return;
     e.preventDefault();
     onToggleCollapse();
   });

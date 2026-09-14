@@ -73,7 +73,15 @@ $view-bg-schemes: (
   --dynamic-views-chrome-inset: var(--size-4-3);
   --bases-view-padding: var(--dynamic-views-chrome-inset);
   --dynamic-views-bases-view-padding: var(--bases-view-padding);
-  scroll-padding-block: var(--dynamic-views-bases-view-padding);
+  /* Where an arrow-navigated card parks, which is NOT the pane's edge inset.
+     Rows are one card gap apart, so parking a card `inset` px down leaves
+     `inset - gap` px of the row above still on screen — 4px at the default gap
+     of 8 against the 12px floored inset. Padding by the RAW gap instead puts the
+     previous row's bottom edge exactly at the pane top. applyViewContainerStyles()
+     overwrites this inline with the resolved gap; the inset is only the fallback
+     for a view that has not rendered yet. */
+  --dynamic-views-scroll-padding: var(--dynamic-views-bases-view-padding);
+  scroll-padding-block: var(--dynamic-views-scroll-padding);
   container-type: inline-size;
 }
 
@@ -128,11 +136,17 @@ $view-bg-schemes: (
   }
 }
 
-.bases-view.dynamic-views-view-background-custom {
-  --dynamic-views-view-bg-color: var(
-    --dynamic-views-view-background-custom,
-    transparent
-  );
+/* Gated on the marker class, which is written only when the Custom field parses
+   as a colour. An unparseable or empty field must leave this variable UNDEFINED
+   rather than set it to `transparent`: every other consumer reads it through a
+   var() fallback, and a fallback fires only for an undefined variable. Defining
+   it as `transparent` silently killed the stuck group heading's opaque backing —
+   cards scrolled straight through the header — and would do the same to the
+   phone full screen scrims. The view's own `background-color` still resolves to
+   nothing here, since an undefined variable makes that declaration invalid at
+   computed-value time, which is the wanted "no background". */
+.bases-view.dynamic-views-view-background-custom.has-view-background-custom {
+  --dynamic-views-view-bg-color: var(--dynamic-views-view-background-custom);
 }
 
 /* Dark mode overrides */
@@ -164,8 +178,55 @@ $view-bg-schemes: (
   @return $sel;
 }
 
+/* Same list as view-bg-gate(), except Custom must also carry the marker class
+   proving its field parsed as a colour. Used by the line tint, which cannot
+   derive anything usable from a transparent background. */
+@function view-bg-gate-tintable() {
+  $sel: ();
+  @each $c in list.join($preset-colors, map.keys($view-bg-schemes)) {
+    $sel: list.append($sel, '.dynamic-views-view-background-#{$c}', comma);
+  }
+  @return list.append(
+    $sel,
+    '.dynamic-views-view-background-custom.has-view-background-custom',
+    comma
+  );
+}
+
 @include plugin-view($bases-leaf, ':is(#{view-bg-gate()})') {
   background-color: var(--dynamic-views-view-bg-color);
+}
+
+/* Divider and end-of-view lines tint to the view background instead of the theme
+   border grey, so a coloured view does not carry a stray neutral line across it.
+   Consumed through a var() fallback at each line rule rather than declared with a
+   default here: these rules live on descendants of .bases-view, and a default
+   declared lower down would outrank the inherited value from this one.
+
+   The step flips sign per theme, exactly as the card border hover does. A literal
+   darkening is wrong on dark schemes — flexoki dark is #100f0f and rose-pine dark
+   #191724, where subtracting clamps to black and the line vanishes. Magnitudes
+   reproduce the contrast the untinted line already has in the default theme:
+   --background-modifier-border #e4e4e4 on #ffffff is -27, and #333333 on #1e1e1e
+   is +21.
+
+   Custom must prove it holds a colour. Its arm falls back to `transparent`, and a
+   line derived from that is itself transparent — the marker class is written only
+   when the field parses. */
+$view-line-gate: ':is(#{view-bg-gate-tintable()})';
+
+@include plugin-view($bases-leaf, $view-line-gate) {
+  --dynamic-views-view-line-color: rgb(
+    from var(--dynamic-views-view-bg-color) calc(r - 27) calc(g - 27)
+      calc(b - 27)
+  );
+}
+
+@include plugin-view('body.theme-dark #{$bases-leaf}', $view-line-gate) {
+  --dynamic-views-view-line-color: rgb(
+    from var(--dynamic-views-view-bg-color) calc(r + 21) calc(g + 21)
+      calc(b + 21)
+  );
 }
 
 /* Reset preset variable on non-standalone containers so group heading ::before
@@ -353,10 +414,31 @@ $embed-fade-distance: 28px;
 
   /* Hairline border when stuck — added to the existing background pseudo which
      already spans full pane width via negative offsets. Masonry's overflow: clip
-     + overflow-clip-margin: bases-view-padding accommodates the extension. */
-  &.stuck::before {
-    border-bottom: var(--dynamic-views-border-width) solid
-      var(--dynamic-views-bases-table-border-color);
+     + overflow-clip-margin: bases-view-padding accommodates the extension.
+
+     Driven by scroll-state for the same reason the backing above is, and it has
+     to be the SAME mechanism as the backing or the two disagree: the .stuck class
+     comes from an IntersectionObserver, which delivers on the main thread while a
+     smooth or momentum scroll runs on the compositor. Measured over 1160 frames of
+     compositor-driven scrolling, 150 of them (13%) painted a heading whose backing
+     had already turned opaque with no border under it, and the reverse case leaves
+     a bare hairline floating over the cards with nothing behind it. */
+  @container scroll-state(stuck: top) {
+    &::before {
+      border-bottom: var(--dynamic-views-border-width) solid
+        var(--dynamic-views-bases-table-border-color);
+    }
+  }
+
+  /* WebKit has no scroll-state queries and drops the block above entirely, so the
+     observer-driven class stays as its fallback. It lags there too, but a late
+     border is better than none, and the backing is unconditionally opaque on
+     WebKit anyway — the two cannot disagree the way they do in Chromium. */
+  @supports not (container-type: scroll-state) {
+    &.stuck::before {
+      border-bottom: var(--dynamic-views-border-width) solid
+        var(--dynamic-views-bases-table-border-color);
+    }
   }
 }
 
@@ -365,7 +447,10 @@ $embed-fade-distance: 28px;
    into a group's top row left the card's first ~30px behind the stuck heading. scroll-margin
    moves the alignment edge down instead, so the card lands below the heading with a gap.
    Built from the heading's own tokens rather than a measured pixel value, so a theme that
-   changes the row height stays correct: line box + its two paddings + one card gap.
+   changes the row height stays correct: line box + its two paddings, and NOTHING more.
+   The gap below the heading is scroll-padding-block's job — adding a gap term here as well
+   parked the card one gap further down than the heading's own bottom edge, which is exactly
+   where the previous row's last few pixels then showed through.
    Gated on the sticky rule's gate — with no stuck heading there is nothing to clear, and
    the offset would strand cards short of the top edge. That gate is two rules, not one:
    this selector matches the sticky rule's first two conditions, and the embed withdrawal
@@ -547,6 +632,17 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
      rule, and the section declares no gap, so `inherit` resolved to `normal` and
      killed the native item spacing. */
   &.is-grouped .bases-cards-container .bases-group-heading {
+    position: static;
+  }
+
+  /* Keep the fold chevron in flow. Obsidian's Reading view absolutely positions
+     every .collapse-indicator (app.css `.markdown-preview-view
+     .collapse-indicator`) to hang heading and list folds in the left gutter, and
+     it catches the group header chevron in an embed too. Out of flow it takes
+     the flex container's start position and lands on top of the property name.
+     Native Bases collides the same way in an embed — parity is not worth an
+     unreadable header, so this opts out. */
+  .bases-group-heading .collapse-indicator {
     position: static;
   }
 

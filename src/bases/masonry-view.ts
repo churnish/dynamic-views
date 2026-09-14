@@ -93,6 +93,7 @@ import {
   scrollToGroupIndex,
 } from './utils';
 import {
+  holdsFocus,
   initializeContainerFocus,
   setupHoverKeyboardNavigation,
 } from '../core/keyboard-nav';
@@ -1676,11 +1677,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
         // Anchor save for scroll restoration after layout change
         this.updateCachedGroupOffsets(true);
+        const focusedPath = this.focusedCardPath();
         const resizeAnchor = getScrollAnchor(
           this.virtualItems,
           this.cachedGroupOffsets,
           this.scrollEl.scrollTop,
-          this.scrollEl.clientHeight
+          this.scrollEl.clientHeight,
+          focusedPath
         );
         const savedColumns = this.lastLayoutColumnCount;
 
@@ -1800,11 +1803,18 @@ export class DynamicViewsMasonryView extends CardViewShared {
                   this.cachedGroupOffsets
                 );
             if (anchorTop !== null) {
-              const anchoredTop = this.computeAnchorScrollTop(
-                anchorTop,
-                savedColumns,
-                resizeAnchor.offset
-              );
+              // A focused anchor lands at the pane top with one gap above it,
+              // whether or not the column count changed. computeAnchorScrollTop
+              // preserves the saved offset on an unchanged count, which would
+              // put the card flush against the top edge instead.
+              const anchoredTop =
+                resizeAnchor.path === focusedPath
+                  ? anchorTop - getCardSpacing(this.containerEl)
+                  : this.computeAnchorScrollTop(
+                      anchorTop,
+                      savedColumns,
+                      resizeAnchor.offset
+                    );
               this.scrollEl.scrollTop = anchoredTop;
               scrollTop = anchoredTop;
             }
@@ -2947,6 +2957,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private unmountVirtualItem(item: VirtualItem): void {
     const el = item.el;
     if (!el) return;
+    if (holdsFocus(el)) return;
     if (this.focusState.hoveredEl === el) {
       this.focusState.hoveredEl = null;
     }

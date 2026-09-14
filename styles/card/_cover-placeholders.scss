@@ -55,8 +55,11 @@ body:not(.dynamic-views-show-cover-placeholder-masonry):not(
   width: 100%;
   height: 0;
   padding-top: calc(
-    var(
-        --row-cover-aspect-ratio,
+    min(
+        var(
+          --row-cover-aspect-ratio,
+          var(--dynamic-views-image-aspect-ratio, 0.55)
+        ),
         var(--dynamic-views-image-aspect-ratio, 0.55)
       ) *
       100%
@@ -107,8 +110,11 @@ body.dynamic-views-show-cover-placeholder-both
   width: 100%;
   height: 0;
   padding-top: calc(
-    var(
-        --row-cover-aspect-ratio,
+    min(
+        var(
+          --row-cover-aspect-ratio,
+          var(--dynamic-views-image-aspect-ratio, 0.55)
+        ),
         var(--dynamic-views-image-aspect-ratio, 0.55)
       ) *
       100%

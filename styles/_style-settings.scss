@@ -360,7 +360,7 @@ settings:
     -
         id: dynamic-views-disable-sticky-group-header
         title: Disable sticky group header
-        description: Do not freeze group headers when scrolling.
+        description: Do not freeze group headers at view top when scrolling.
         type: class-toggle
         default: false
     -

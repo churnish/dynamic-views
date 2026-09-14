@@ -173,6 +173,16 @@ export abstract class CardViewShared extends BasesView {
   /** Recalculate totalEntries excluding collapsed groups. Called on
    *  collapse/expand and during the data update pass to keep the end
    *  indicator and infinite scroll in sync with visible card count. */
+  /** Path of the card holding DOM focus in this view, or null. Used to anchor a
+   *  resize on the focused card so the ring stays on screen. */
+  protected focusedCardPath(): string | null {
+    const active = this.containerEl?.ownerDocument?.activeElement as
+      HTMLElement | null | undefined;
+    const card = active?.closest?.<HTMLElement>('.card');
+    if (!card || !this.containerEl.contains(card)) return null;
+    return card.dataset.path ?? null;
+  }
+
   protected recalculateTotalEntries(): void {
     if (!this.data) return;
     const isGrouped = hasGroupBy(this.config);

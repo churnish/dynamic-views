@@ -14,7 +14,7 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 
 | File | Role |
 |---|---|
-| [keyboard-nav.ts](../../src/core/keyboard-nav.ts) | Core module: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `initializeContainerFocus()` (focusout handler), `isArrowKey()`, `isImageViewerBlockingNav()`. |
+| [keyboard-nav.ts](../../src/core/keyboard-nav.ts) | Core module: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `initializeContainerFocus()` (focusout handler), `isArrowKey()`, `isImageViewerBlockingNav()`, `holdsFocus()` (virtual-scroll cull guard). |
 | [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS` removed from focus targets before `.focus()`. |
 | [styles/_focus.scss](../../styles/_focus.scss) | Card focus ring via `:focus-visible::after` box-shadow. |
 | [styles/_image-viewer.scss](../../styles/_image-viewer.scss) | Suppresses focus ring during image viewer zoom. |
@@ -70,6 +70,14 @@ One card has `tabindex="0"` (the "focusable" card), all others have `tabindex="-
 3. Score by weighted distance: `primaryAxisDist + crossAxisDist * 0.5`
 4. Focus nearest valid candidate, scroll into view
 
+### Vertical bypass cap
+
+A strict same-column match with no cap on distance can sit several rows below the nearest row — Down/Up would then leap over every row (or group) in between, since pure distance-minimisation always prefers a same-column card however far away over an off-column one nearby.
+
+So Up/Down in `findNavigationTarget()` always run both passes — the strict same-column one and a relaxed any-column one (weighted so row order dominates column alignment, via `ROW_PRIORITY` in `findBestTargetIndex()`) — rather than only falling back to the relaxed pass when the strict one finds nothing. The strict candidate wins only when its `reachFrom()` distance (how far past the current card it starts, clamped to zero so an overlapping neighbour never outranks a genuine candidate) does not exceed the relaxed candidate's by more than `gapBelow()`'s tolerance.
+
+That tolerance is derived, not tuned: the smallest positive reach among all candidates IS the gap to the nearest row, so the same formula holds at any card gap and any row heights. A fixed fraction of card height was rejected — a 200px card with the Card gap slider at its 64px maximum would give a tolerance of 50, below the actual gap, and bypass the very next row on a straight-down press.
+
 ### Two paths
 
 | Path | Data source | Virtual scrolling |
@@ -114,6 +122,16 @@ The capture-phase keydown listener binds to `ownerDocument` (not global `documen
 - **Constrained viewer** — blocks only if original embed is in same container
 - Prevents arrow keys from navigating cards while panning/zooming an image
 
+## Virtual scroll cull guard
+
+Grid and Masonry both unmount off-screen cards to placeholder divs as the user scrolls (see [grid-layout.md](grid-layout.md) and [masonry-layout.md](masonry-layout.md)). Unmounting a card that holds DOM focus drops focus to `body`, which fires the container's `focusout` handler and silently clears `_keyboardNavActive` — the focus ring vanishes with no user action, and there is no card left to Tab back into.
+
+`holdsFocus(el)` — `el.contains(el.ownerDocument.activeElement)`, after an `isConnected` guard. `contains()` covers the card itself and any focusable descendant (e.g. a link inside the card body), not just the card element.
+
+`unmountVirtualItem` in both `grid-view.ts` and `masonry-view.ts` calls `holdsFocus()` immediately after its null-`el` check and returns before any other side effect when it is true. The card stays mounted — one extra card is far cheaper than the state a post-hoc focus restore would need — until focus moves elsewhere, at which point the next `syncVirtualScroll` pass culls it normally.
+
+Grid's column-change remount-and-cull loop (`updateColumns()`) additionally strips `content-hidden` from any card the guard spared, so a focused card that was content-hidden does not reach the Phase 2 height measurement with its contents still suppressed.
+
 ## Key invariants
 
 1. **Capture phase intercepts before card handlers.** `setupHoverKeyboardNavigation` binds in capture phase so it can activate focus state before the card's own keydown handler fires (which checks `_keyboardNavActive`).
@@ -124,3 +142,5 @@ The capture-phase keydown listener binds to `ownerDocument` (not global `documen
 6. **Image viewer blocks arrow navigation.** When an image viewer is active, `isImageViewerBlockingNav()` prevents arrow keys from moving card focus.
 7. **One visible-focus container at a time.** Case 3 in `setupHoverKeyboardNavigation` only activates `_keyboardNavActive` when the focused card is in THIS container (`focusedCardContainer === getContainerRef()`), preventing cross-view focus activation when multiple views exist.
 8. **`content-hidden` is removed before focus.** `CONTENT_HIDDEN_CLASS` is removed from target cards before `.focus()` to ensure the focus target is visible (prevents focusing an invisible element in virtual-scrolled views).
+9. **A focused card is never culled by virtual scroll.** `unmountVirtualItem` checks `holdsFocus()` immediately after its null-`el` guard, in both grid-view.ts and masonry-view.ts, and returns before any other side effect when the card (or a focusable descendant) holds DOM focus.
+10. **Vertical bypass is capped, not unconditional.** For Up/Down, the relaxed any-column pass always runs alongside the strict same-column pass — see [Vertical bypass cap](#vertical-bypass-cap). The strict candidate wins only when its reach past the current card does not exceed the relaxed candidate's by more than the gap to that row, computed by `gapBelow()` rather than fixed or derived from card height.
