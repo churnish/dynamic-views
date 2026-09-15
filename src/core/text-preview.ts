@@ -37,6 +37,16 @@ const headingPattern = /^#{1,6}(?:[ \t].*)?$/gm;
  */
 const LINK_LABEL = String.raw`(?:[^[\]\n]|\[[^[\]\n]*])*`;
 
+/**
+ * Highlight colour markers (Obsidian 1.14). The first code point inside `==...==`
+ * selects the highlight's colour and is consumed by the parser rather than
+ * rendered, so a preview that keeps it shows a stray dot the reader never wrote.
+ * Both the circle and the square form of each colour are accepted, matching
+ * Obsidian's own lookup table.
+ */
+const HIGHLIGHT_COLOR_MARKERS =
+  '\u{1F534}|\u{1F7E5}|\u{1F7E0}|\u{1F7E7}|\u{1F7E1}|\u{1F7E8}|\u{1F7E2}|\u{1F7E9}|\u{1F535}|\u{1F7E6}|\u{1F7E3}|\u{1F7EA}';
+
 interface MarkdownPattern {
   pattern: RegExp;
   /** Replacement string — `''` drops the match, `'$1'` keeps a capture group */
@@ -51,7 +61,17 @@ const markdownPatterns: MarkdownPattern[] = [
   { pattern: /\*((?:(?!\*).)+)\*/g, replacement: '$1' }, // Italic asterisks
   { pattern: /_((?:(?!_).)+)_/g, replacement: '$1' }, // Italic underscores
   { pattern: /~~((?:(?!~~).)+)~~/g, replacement: '$1' }, // Strikethrough
-  { pattern: /==((?:(?!==).)+)==/g, replacement: '$1' }, // Highlight
+  {
+    // Highlight. A leading colour marker is syntax, not content — Obsidian strips
+    // it and turns it into the highlight's colour. The `u` flag is load-bearing:
+    // without it the alternation can match a lone surrogate, because the markers
+    // share high surrogates with unrelated emoji, and half a character survives.
+    pattern: new RegExp(
+      String.raw`==(?:${HIGHLIGHT_COLOR_MARKERS})?((?:(?!==).)+)==`,
+      'gu'
+    ),
+    replacement: '$1',
+  },
   // Wikilinks run before Markdown links: the bracket-balanced link label matches a
   // wikilink's inner brackets, so `[[Some Note]](url)` would otherwise be eaten as a
   // Markdown link and preview as literal `[Some Note]` with the URL dropped
