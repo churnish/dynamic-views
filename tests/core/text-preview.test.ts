@@ -154,10 +154,60 @@ Content here`;
       expect(result).toBe('A \u{1F534} dot and a \u{1F534} dot inside text');
     });
 
-    it('should keep a colour marker separated from the opening marks', () => {
+    it('should strip a highlight whose only content is a colour marker', () => {
+      const input = 'This has ==\u{1F534}== nothing';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('This has nothing');
+    });
+
+    it('should leave bare equals runs alone', () => {
+      const input = 'This has ==== nothing';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('This has ==== nothing');
+    });
+
+    it('should leave a highlight whose content opens with a space alone', () => {
       const input = 'This has == \u{1F534}spaced== text';
       const result = sanitizeForTextPreview(input);
-      expect(result).toBe('This has \u{1F534}spaced text');
+      expect(result).toBe('This has == \u{1F534}spaced== text');
+    });
+
+    it('should leave a highlight whose content ends with a space alone', () => {
+      const input = 'This has ==trailing == text';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('This has ==trailing == text');
+    });
+
+    it('should leave a highlight padded on both sides alone', () => {
+      const input = 'This has == padded == text';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('This has == padded == text');
+    });
+
+    it('should allow a space after a colour marker', () => {
+      const input = 'This has ==\u{1F534} spaced== text';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('This has spaced text');
+    });
+
+    it('should not run one marked highlight into the next on a line', () => {
+      const input = 'a ==\u{1F534}first== mid ==\u{1F7E2}second== b';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('a first mid second b');
+    });
+
+    it('should strip six marked highlights in a row', () => {
+      const input =
+        '==\u{1F534}red== ==\u{1F7E0}orange== ==\u{1F7E1}yellow== ' +
+        '==\u{1F7E2}green== ==\u{1F535}blue== ==\u{1F7E3}purple==';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('red orange yellow green blue purple');
+    });
+
+    it('should strip a single-character highlight', () => {
+      const input = 'This has ==x== text';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('This has x text');
     });
 
     it('should strip Markdown links', () => {

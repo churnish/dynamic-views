@@ -841,11 +841,11 @@ describe('getBasesViewOptions — Embedded height row', () => {
     expect(item.shouldHide).toBeUndefined();
   });
 
-  it('renders as an empty text field showing the 400 placeholder', () => {
+  it('renders as an empty text field showing the 600 placeholder', () => {
     const item = findItem(getBasesViewOptions('grid'), 'embeddedHeight');
     expect(item.type).toBe('text');
     expect(item.default).toBe('');
-    expect(item.placeholder).toBe('400');
+    expect(item.placeholder).toBe('600');
     // No max: a tall pane can legitimately exceed any ceiling worth picking
     expect(item.max).toBeUndefined();
   });

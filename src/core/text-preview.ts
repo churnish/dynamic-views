@@ -47,6 +47,19 @@ const LINK_LABEL = String.raw`(?:[^[\]\n]|\[[^[\]\n]*])*`;
 const HIGHLIGHT_COLOR_MARKERS =
   '\u{1F534}|\u{1F7E5}|\u{1F7E0}|\u{1F7E7}|\u{1F7E1}|\u{1F7E8}|\u{1F7E2}|\u{1F7E9}|\u{1F535}|\u{1F7E6}|\u{1F7E3}|\u{1F7EA}';
 
+/**
+ * Highlight content characters. Obsidian disqualifies a highlight when whitespace
+ * sits against either marker — `== x==`, `==x ==` and `== x ==` all render as
+ * literal text with the equals signs showing — so the content has to be expressed
+ * as solid-edged rather than as any run of characters.
+ *
+ * Each is a self-contained group because both are interpolated under a `*`: a
+ * bare `(?!==).` would bind the quantifier to the dot alone, and content would
+ * run through the closing marks into the next highlight on the line.
+ */
+const HIGHLIGHT_SOLID = String.raw`(?:(?!==)\S)`;
+const HIGHLIGHT_ANY = String.raw`(?:(?!==).)`;
+
 interface MarkdownPattern {
   pattern: RegExp;
   /** Replacement string — `''` drops the match, `'$1'` keeps a capture group */
@@ -62,15 +75,22 @@ const markdownPatterns: MarkdownPattern[] = [
   { pattern: /_((?:(?!_).)+)_/g, replacement: '$1' }, // Italic underscores
   { pattern: /~~((?:(?!~~).)+)~~/g, replacement: '$1' }, // Strikethrough
   {
-    // Highlight. A leading colour marker is syntax, not content — Obsidian strips
-    // it and turns it into the highlight's colour. The `u` flag is load-bearing:
-    // without it the alternation can match a lone surrogate, because the markers
-    // share high surrogates with unrelated emoji, and half a character survives.
+    // Highlight, in two arms because a colour marker changes what an empty
+    // highlight means. Marked: the marker is syntax, not content, and what
+    // follows may be nothing — Obsidian renders `==<marker>==` as an empty
+    // `<mark>`, which is invisible, so the whole run must go. Unmarked: content
+    // is required and must open with a solid character, because `====` and
+    // `== x==` are not highlights at all and have to survive as literal text.
+    // Only one arm ever participates, so `$1$2` yields whichever matched. The
+    // `u` flag is load-bearing: without it the marker alternation can match a
+    // lone surrogate, because the markers share high surrogates with unrelated
+    // emoji, and half a character survives into the preview.
     pattern: new RegExp(
-      String.raw`==(?:${HIGHLIGHT_COLOR_MARKERS})?((?:(?!==).)+)==`,
+      String.raw`==(?:${HIGHLIGHT_COLOR_MARKERS})((?:${HIGHLIGHT_ANY}*${HIGHLIGHT_SOLID})?)==` +
+        String.raw`|==(${HIGHLIGHT_SOLID}(?:${HIGHLIGHT_ANY}*${HIGHLIGHT_SOLID})?)==`,
       'gu'
     ),
-    replacement: '$1',
+    replacement: '$1$2',
   },
   // Wikilinks run before Markdown links: the bracket-balanced link label matches a
   // wikilink's inner brackets, so `[[Some Note]](url)` would otherwise be eaten as a

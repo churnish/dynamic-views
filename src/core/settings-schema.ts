@@ -740,7 +740,7 @@ export function getBasesViewOptions(
           type: 'text',
           displayName: 'Embedded height',
           key: 'embeddedHeight',
-          placeholder: '400',
+          placeholder: '600',
           // Only the defaults table and stored templates hold a number; the
           // YAML and this control both carry the string form, so the default
           // has to be converted here. The 0 default becomes an empty field so
