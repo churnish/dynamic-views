@@ -57,8 +57,7 @@ function getConfigBool(
 /**
  * Every example spells the SAME colour on purpose — three notations for red read
  * as "these are the accepted notations", where three different colours would read
- * as "pick one of these", the way the comma-separated placeholders on `Invert
- * pairing for property` and `CSS classes` do.
+ * as "pick one of these".
  */
 const CUSTOM_COLOR_PLACEHOLDER = '#ff0000, rgb(255 0 0), red';
 
@@ -655,7 +654,7 @@ export function getBasesViewOptions(
           type: 'text',
           displayName: 'Invert pairing for property',
           key: 'invertPropertyPairing',
-          placeholder: 'Comma-separated if multiple',
+          placeholder: 'Separate with commas',
           default: d.invertPropertyPairing,
           shouldHide: () => getDisplayablePropertyCount() <= 1,
         },
@@ -773,7 +772,7 @@ export function getBasesViewOptions(
           type: 'text',
           displayName: 'CSS classes',
           key: 'cssclasses',
-          placeholder: 'Comma-separated if multiple',
+          placeholder: 'Separate with commas',
           default: d.cssclasses,
         },
         {

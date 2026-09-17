@@ -3,13 +3,38 @@
 // its glyph, and the absolutely positioned variants that leave the header for a
 // cover's top-right corner. Header and body layout that exists because of the
 // URL button — the header's icon strip and the .card-body give-backs — stays in
-// card/_header.scss.
-// Loaded after card/header purely to keep the two files adjacent. No other partial
-// styles .card-title-url-icon, so no cascade currently depends on this position.
+// card/_title-area.scss.
+// Loaded after card/title-area purely to keep the two files adjacent. No other
+// partial sets `color` on .card-title-url-icon, which is what the cascade here
+// depends on; card/_poster.scss and _utilities.scss do style the button and its
+// svg, but only opacity, pointer-events, background and mask.
+//
+// PLANNED: the URL button is to be separated from .card-title-area entirely. Only
+// the poster-with-image variant is a real DOM move today (pinsUrlButtonToCard in
+// shared-renderer.ts); every other variant, the cover top-right ones included,
+// stays a title-area child and merely resolves its absolute position against
+// .card. Weigh any change here against that direction rather than entrenching the
+// button's place in the header.
+//
+// Two consequences worth knowing before touching either side.
+// It is the button that forces .card-title-area to exist on a titleless card --
+// createTitleArea() builds the area for a title, a subtitle OR an in-area button.
+// Once the button leaves, a titleless card has .card-body as .card-content's first
+// child, both padding-box tops coincide, and the .card-body.marker-host split in
+// card/_title-area.scss can collapse back to .card-content alone.
+// It does NOT make .card-title-area usable as the gutter glyph's containing block.
+// Poster declares overflow: clip on the area for its own reasons, which survives
+// the separation, so that host stays ruled out. See the host comment in
+// card/_title-area.scss for both measurements.
 
-// Shared with card/_header.scss, which styles the header and body layout the
+// Shared with card/_title-area.scss, which styles the header and body layout the
 // same cards need. See card/_url-button-selectors.scss for what each enumerates.
 @use 'url-button-selectors' as *;
+
+/* Direction for the glyph colour below, away from the card's own surface.
+   Interpolated twice per declaration and must stay identical in both, hence the
+   variable. File scope, not block scope: the .theme-dark rule is flat. */
+$glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
 
 .dynamic-views {
   .card-title-url-icon {
@@ -32,11 +57,44 @@
   .card-title-url-icon svg {
     width: 20px;
     height: 20px;
-    color: var(--dynamic-views-text-faint);
+    /* Glyph is the card's own surface pushed away from itself, so it tracks every
+       background preset instead of sitting at a fixed grey.
+       Magnitude is the separation between --text-faint and --background-primary in
+       the stock desktop palette (light #ffffff -> #ababab, dark #1C1C1C ->
+       #666666), which makes desktop Flat reproduce --text-faint exactly. A palette
+       change de-calibrates that; this is the number to recompute.
+       max() floors the LIFTING branch at --text-faint's own lightness. Mobile dark
+       sets --color-base-00 to #000 while --text-faint stays #666666, so an
+       unfloored lift lands near 1.5:1 on every default phone card; the floor
+       returns it to today's value. It also catches a `transparent` custom colour,
+       which isCssColor() accepts and which arrives as L 0. On the darkening branch
+       the floor term is negative and max() discards it.
+       Direction is keyed on the SURFACE, not the theme — unlike the theme-keyed
+       sign in card/_image-color.scss and _hover-and-touch.scss, which a later
+       "consistency" edit must not propagate here: a dark custom card under a light
+       theme would subtract into the clamp and render black.
+       clamp() not sign(): sign() is Chromium 138 while relative colour with l on
+       the 0-1 scale is 122, and Obsidian does not force installer updates, so
+       Electron 29 through 36 have one and not the other. A color-mix() origin
+       needs 125, so the nine hue presets fall back to the anchor's --text-muted on
+       Electron 30 — the same engines where the hover background already drops out
+       entirely. WebKit's rung is 16.4 for a literal origin and 18.0 for a
+       color-mix() one. Chromium 119-121 resolves l on a 0-100 scale, which
+       collapses the offset and renders the glyph in its own card colour;
+       @supports reports true there, so that band cannot be gated, and the loss is
+       accepted.
+       Pivot 0.5001 not 0.5, because the ramp returns 0 at its pivot and a zero
+       offset makes the glyph equal its own background; 0.5 is typeable in Custom.
+       `/ 1` because relative colour inherits the origin's alpha, so a translucent
+       custom colour would otherwise give a translucent glyph. */
+    color: oklch(
+      from var(--card-bg)
+        calc(max(l + #{$glyph-dir} * 0.259, #{$glyph-dir} * 0.741)) c h / 1
+    );
   }
 
   /* Gated on an image being present: inherit is only right over one, where the card re-points --text-muted at the tint. Without an image the card keeps the standard tokens, so inherit would resolve to Obsidian's .text-icon-button colour (--text-muted) and render the icon darker than the same imageless card in every other image format. */
-  /* Backdrop re-points the same tokens as poster, so it takes the same treatment. Leaving it on the base --text-faint made it the only over-image format at 60% alpha, which also weakened the hover background below — that mixes off currentColor, so a faint glyph produced a proportionally faint surface. */
+  /* Backdrop re-points the same tokens as poster, so it takes the same treatment. Leaving it on the base --text-faint made it the only over-image format at the faint alpha, which also weakened the hover background below — that mixes off currentColor, so a faint glyph produced a proportionally faint surface. */
   .card.image-format-poster.has-poster .card-title-url-icon svg,
   .card.image-format-backdrop.has-backdrop .card-title-url-icon svg {
     color: inherit;
@@ -53,6 +111,16 @@
        so the two layouts stay aligned at every setting. */
     margin: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
   }
+}
+
+/* Dark magnitude and floor for the derived glyph colour above. Flat, not nested,
+   matching the theme arms below. Both numbers are the dark palette's own: #1C1C1C
+   to #666666 is 0.284 of OKLCH lightness, and 0.5103 is where #666666 sits. */
+.theme-dark .dynamic-views .card-title-url-icon svg {
+  color: oklch(
+    from var(--card-bg)
+      calc(max(l + #{$glyph-dir} * 0.284, #{$glyph-dir} * 0.5103)) c h / 1
+  );
 }
 
 /* Colour goes on the anchor, NOT the svg: the hover background below mixes off
@@ -147,10 +215,10 @@
   #{$url-button-tr-image}.interact
   .card-title-url-icon:is(:hover, :active),
 .dynamic-views
-  .card.image-format-poster.has-poster.interact
-  .card-title-url-icon:is(:hover, :active),
-.dynamic-views
-  .card.image-format-backdrop.has-backdrop.interact
+  .card:is(
+    .image-format-poster.has-poster,
+    .image-format-backdrop.has-backdrop
+  ).interact
   .card-title-url-icon:is(:hover, :active) {
   background-color: color-mix(in srgb, currentColor 20%, transparent);
   /* Follows Obsidian's own button radius, so the background keeps whatever
@@ -171,34 +239,25 @@
    vanished. currentColor already follows the tint, so mixing off it is correct
    whether or not the two agree. Only `adapt` keeps them in step by construction.
 
-   Still split by poster mode, but only because Fade and Overlay keep separate
-   palette rule sets. One Tint setting now governs both, so there is no second
-   class family a dark Fade could match through — the earlier warning against
-   OR-ing the two families no longer applies. Each mode enumerates its `adapt`
-   arm under a theme gate, the same way card/_poster.scss does for the palette.
-
-   Backdrop takes no mode gate: it has no display-mode class and one palette rule
-   set, so the format class alone scopes it. */
-.dynamic-views.tint-light.poster-mode-fade
-  .card.image-format-poster.has-poster.interact
-  .card-title-url-icon:is(:hover, :active),
-body.theme-light
-  .dynamic-views.tint-adapt.poster-mode-fade
-  .card.image-format-poster.has-poster.interact
-  .card-title-url-icon:is(:hover, :active),
-.dynamic-views.tint-light.poster-mode-overlay
-  .card.image-format-poster.has-poster.interact
-  .card-title-url-icon:is(:hover, :active),
-body.theme-light
-  .dynamic-views.tint-adapt.poster-mode-overlay
-  .card.image-format-poster.has-poster.interact
-  .card-title-url-icon:is(:hover, :active),
+   Not split by poster display mode. Exactly one of .poster-mode-fade and
+   .poster-mode-overlay is ever written, so enumerating both selects the same
+   cards as naming neither — and this rule reads no palette, only currentColor,
+   so the separate Fade and Overlay palette rule sets give it nothing to key on.
+   Dropping the class costs one class of specificity, which still leaves this
+   above the 0.2 rule it overrides. Poster and backdrop are the same decision
+   here, so they share one arm per tint gate. */
 .dynamic-views.tint-light
-  .card.image-format-backdrop.has-backdrop.interact
+  .card:is(
+    .image-format-poster.has-poster,
+    .image-format-backdrop.has-backdrop
+  ).interact
   .card-title-url-icon:is(:hover, :active),
 body.theme-light
   .dynamic-views.tint-adapt
-  .card.image-format-backdrop.has-backdrop.interact
+  .card:is(
+    .image-format-poster.has-poster,
+    .image-format-backdrop.has-backdrop
+  ).interact
   .card-title-url-icon:is(:hover, :active) {
   background-color: color-mix(in srgb, currentColor 7%, transparent);
 }
@@ -300,7 +359,7 @@ body.theme-light
 
 .dynamic-views {
   /* When URL button is only child (no title/subtitle), push to right */
-  .card-header .card-title-url-icon:only-child {
+  .card-title-area .card-title-url-icon:only-child {
     margin-left: auto;
   }
 }
