@@ -229,9 +229,17 @@ export function invalidateCacheForFile(filePath: string): void {
  * reserving space at the fallback ratio would size the cover wrong and resize it
  * on load. Always set the two together: a card left without the class keeps its
  * cover collapsed forever.
+ *
+ * A string ratio is accepted so a caller with no image to measure can hand over
+ * a `var()` reference instead of a literal, keeping the card live as the slider
+ * behind it moves. Computed style resolves the substitution, so the JS readers
+ * of `--actual-aspect-ratio` see a number either way.
  */
-export function setKnownAspectRatio(cardEl: HTMLElement, ratio: number): void {
-  cardEl.style.setProperty('--actual-aspect-ratio', ratio.toString());
+export function setKnownAspectRatio(
+  cardEl: HTMLElement,
+  ratio: number | string
+): void {
+  cardEl.style.setProperty('--actual-aspect-ratio', String(ratio));
   cardEl.classList.add('image-ratio-known');
 }
 

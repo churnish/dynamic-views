@@ -429,7 +429,8 @@ describe('randomize', () => {
       expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
         'file.md',
         '',
-        false
+        false,
+        undefined
       );
     });
 
@@ -476,7 +477,8 @@ describe('randomize', () => {
       expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
         'file.md',
         '',
-        false
+        false,
+        undefined
       );
     });
 
@@ -519,7 +521,8 @@ describe('randomize', () => {
       expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
         'visible.md',
         '',
-        false
+        false,
+        undefined
       );
     });
 
@@ -540,7 +543,8 @@ describe('randomize', () => {
       expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
         'file.md',
         '',
-        false
+        false,
+        undefined
       );
     });
 
@@ -571,7 +575,8 @@ describe('randomize', () => {
       expect(mockApp.workspace.openLinkText).toHaveBeenCalledWith(
         'file.md',
         '',
-        false
+        false,
+        undefined
       );
     });
   });
@@ -623,17 +628,22 @@ describe('randomize', () => {
 
       expect(mockView.isShuffled).toBe(true);
       expect(mockView.shuffledOrder.length).toBe(3);
+      // Files, not paths — the shuffle survives a rename
+      expect(new Set(mockView.shuffledOrder)).toEqual(
+        new Set(mockEntries.map((e) => e.file))
+      );
       expect(mockOnDataUpdated).toHaveBeenCalled();
     });
 
     it('should reshuffle when toggling on already shuffled view', () => {
       const mockOnDataUpdated = vi.fn();
+      const existingFile = { path: 'a.md' };
       const mockView = {
         type: 'dynamic-views-masonry',
         data: { data: [{ file: { path: 'a.md' } }] },
         onDataUpdated: mockOnDataUpdated,
         isShuffled: true,
-        shuffledOrder: ['a.md'],
+        shuffledOrder: [existingFile],
       };
 
       const mockLeaf = {

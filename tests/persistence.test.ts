@@ -9,61 +9,6 @@ vi.mock('../src/utils/sanitize', () => ({
   sanitizeString: vi.fn((str) => str),
 }));
 
-vi.mock('../src/constants', () => ({
-  PLUGIN_SETTINGS_CHANGE: 'dynamic-views-plugin-settings',
-  PLUGIN_SETTINGS: {
-    randomizeAction: 'shuffle',
-    openOnTitle: false,
-    openRandomInNewTab: true,
-    smartTimestamp: true,
-    createdTimeProperty: 'created time',
-    modifiedTimeProperty: 'modified time',
-    preventSidebarSwipe: true,
-    revealInNotebookNavigator: 'disable',
-    showYoutubeThumbnails: true,
-    showCardLinkCovers: true,
-    folderCommands: true,
-    fullScreen: true,
-  },
-  VIEW_DEFAULTS: {
-    cardSize: 300,
-    titleProperty: 'file.name',
-    titleLines: 2,
-    subtitleProperty: 'file.folder',
-    textPreviewProperty: '',
-    fallbackToContent: true,
-    textPreviewLines: 5,
-    imageProperty: '',
-    showFileImages: 'always',
-    imageFormat: 'thumbnail',
-    posterDisplayMode: 'fade',
-    tint: 'adapt',
-    thumbnailSize: 80,
-    imagePosition: 'right',
-    imageFit: 'crop',
-    imageRatio: 1.0,
-    propertyNames: 'hide',
-    pairProperties: false,
-    rightPropertyPosition: 'column',
-    invertPropertyPairing: '',
-    showPropertiesAbove: false,
-    invertPropertyPosition: '',
-    urlProperty: '',
-    minimumColumns: 1,
-    cssclasses: '',
-    displayFirstAsTitle: false,
-    displaySecondAsSubtitle: false,
-  },
-  BASES_DEFAULTS: {
-    displayFirstAsTitle: true,
-    displaySecondAsSubtitle: false,
-    propertyNames: 'inline',
-  },
-  DEFAULT_BASES_STATE: {
-    collapsedGroups: [],
-  },
-}));
-
 describe('PersistenceManager', () => {
   let mockPlugin: Plugin;
   let manager: PersistenceManager;
@@ -90,7 +35,7 @@ describe('PersistenceManager', () => {
   describe('load', () => {
     it('should load data from plugin', async () => {
       const mockData = {
-        pluginSettings: { smartTimestamp: false },
+        pluginSettings: { smartTimestamp: true },
         templates: {},
         basesStates: {},
       };
@@ -99,7 +44,7 @@ describe('PersistenceManager', () => {
       await manager.load();
 
       const settings = manager.getPluginSettings();
-      expect(settings.smartTimestamp).toBe(false);
+      expect(settings.smartTimestamp).toBe(true);
     });
 
     it('should handle null loaded data', async () => {
@@ -121,7 +66,7 @@ describe('PersistenceManager', () => {
       const settings = manager.getPluginSettings();
       expect(settings.randomizeAction).toBe('random');
       // Default value preserved
-      expect(settings.smartTimestamp).toBe(true);
+      expect(settings.smartTimestamp).toBe(false);
     });
   });
 
@@ -221,7 +166,7 @@ describe('PersistenceManager', () => {
 
     it('should strip a key whose value equals its default but keep one that differs', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { smartTimestamp: true, folderCommands: false },
+        pluginSettings: { smartTimestamp: false, folderCommands: false },
       });
       await manager.load();
 
@@ -242,12 +187,12 @@ describe('PersistenceManager', () => {
 
   describe('save', () => {
     it('should save sparse data to plugin', async () => {
-      await manager.setPluginSettings({ smartTimestamp: false });
+      await manager.setPluginSettings({ smartTimestamp: true });
 
       expect(mockPlugin.saveData).toHaveBeenCalled();
       // Saves only non-default values
       const savedData = (mockPlugin.saveData as Mock).mock.calls[0][0];
-      expect(savedData.pluginSettings).toEqual({ smartTimestamp: false });
+      expect(savedData.pluginSettings).toEqual({ smartTimestamp: true });
     });
   });
 
@@ -260,18 +205,18 @@ describe('PersistenceManager', () => {
 
   describe('setPluginSettings', () => {
     it('should update plugin settings', async () => {
-      await manager.setPluginSettings({ smartTimestamp: false });
+      await manager.setPluginSettings({ smartTimestamp: true });
 
       const settings = manager.getPluginSettings();
-      expect(settings.smartTimestamp).toBe(false);
+      expect(settings.smartTimestamp).toBe(true);
     });
 
     it('should only store non-default values', async () => {
       // Set a default value - should not be stored
-      await manager.setPluginSettings({ smartTimestamp: true });
+      await manager.setPluginSettings({ smartTimestamp: false });
 
       const savedData = (mockPlugin.saveData as Mock).mock.calls[0][0];
-      // smartTimestamp: true is the default, so shouldn't be in sparse storage
+      // smartTimestamp: false is the default, so shouldn't be in sparse storage
       expect(savedData.pluginSettings?.smartTimestamp).toBeUndefined();
     });
 
@@ -460,12 +405,12 @@ describe('PersistenceManager', () => {
 
     it('should delete values with wrong type (string instead of boolean)', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { masonry: { fallbackToContent: 'yes', cardSize: 400 } },
+        templates: { masonry: { showNoteContent: 'yes', cardSize: 400 } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('masonry');
-      expect(template).not.toHaveProperty('fallbackToContent');
+      expect(template).not.toHaveProperty('showNoteContent');
       expect(template?.cardSize).toBe(400);
     });
 
@@ -560,18 +505,18 @@ describe('PersistenceManager', () => {
     });
 
     it('should skip sparse cleanup for BASES_DEFAULTS keys in grid/masonry', async () => {
-      // displayFirstAsTitle in BASES_DEFAULTS defaults to true, VIEW_DEFAULTS to false.
-      // For Bases (grid/masonry), false matching VIEW_DEFAULTS should NOT be removed
-      // because BASES_DEFAULTS overrides it.
+      // propertyNames in BASES_DEFAULTS defaults to "inline", VIEW_DEFAULTS to
+      // "hide". For Bases (grid/masonry), "hide" matching VIEW_DEFAULTS should
+      // NOT be removed because BASES_DEFAULTS overrides it.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { grid: { displayFirstAsTitle: false } },
+        templates: { grid: { propertyNames: 'hide' } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      // false matches VIEW_DEFAULTS but displayFirstAsTitle is in BASES_DEFAULTS,
+      // "hide" matches VIEW_DEFAULTS but propertyNames is in BASES_DEFAULTS,
       // so sparse cleanup skips it — value preserved
-      expect(template?.displayFirstAsTitle).toBe(false);
+      expect(template?.propertyNames).toBe('hide');
     });
 
     it('should not trigger save when no cleanup needed', async () => {

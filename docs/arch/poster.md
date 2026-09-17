@@ -64,7 +64,7 @@ clipPosterStaticOverflowBatch(cards)  — batched (2 reflows total, not 2 per ca
 │      ├── Reset --dynamic-views-text-preview-lines on .card-text-preview
 │      ├── clearParagraphClampState() → <p> children, if .has-paragraphs
 │      ├── No .card-content, or nothing clippable and no title → return null
-│      └── Returns { contentEl, titleEl, subtitleEl, clippable[],
+│      └── Returns { contentEl, titleEl, titleTextEl, subtitleEl, clippable[],
 │                    textPreviewEl, textPreviewWrapper, paragraphs[] }
 │
 ├── 2. measurePreparedParagraphClamp(prepared)                            [READ]
@@ -78,7 +78,7 @@ clipPosterStaticOverflowBatch(cards)  — batched (2 reflows total, not 2 per ca
 ├── 4. measurePosterClipGeometry(cardEl, prepared, caps)                  [READ]
 │      → PosterClipMeasured | null
 │      ├── scrollHeight <= clientHeight (no overflow) → return null
-│      ├── getBoundingClientRect() for all clippable elements + title
+│      ├── getBoundingClientRect() for all clippable elements + .card-title-text
 │      ├── getComputedStyle().lineHeight for text preview, subtitle, title
 │      └── caps from readPosterLineCaps() — one container read, not one per card
 │
@@ -107,8 +107,8 @@ clipPosterStaticOverflowBatch(cards)  — batched (2 reflows total, not 2 per ca
 
 ### Clippable elements (DOM order)
 
-1. `.card-subtitle` (from `.card-header`)
-2. `.card-title-url-icon` (from `.card-header`)
+1. `.card-subtitle` (from `.card-title-area`)
+2. `.card-title-url-icon` (from `.card-title-area`)
 3. Children of `.card-properties-top`
 4. `.card-text-preview-wrapper`
 5. Children of `.card-properties-bottom`
@@ -122,7 +122,9 @@ All three clampable text elements (title, subtitle, text preview) use CSS variab
 - `--dynamic-views-subtitle-lines`
 - `--dynamic-views-text-preview-lines`
 
-All three elements carry their own clamp in base CSS, so poster only overwrites the variable. The subtitle's clamp lives on its `.property-content-wrapper` rather than on `.card-subtitle` itself — the subtitle is a flex item and cannot host a `-webkit-box` — but the variable is written on `.card-subtitle` and inherits down.
+All three elements carry their own clamp in base CSS, so poster only overwrites the variable. Under `above` and `below` the subtitle's clamp lives on its `.property-content-wrapper` rather than on `.card-subtitle` itself — the subtitle is a flex item there and cannot host a `-webkit-box`; under `inline` it is an inline-level block container and carries the clamp directly. Either way the variable is written on `.card-subtitle` and inherits down.
+
+The **title** clamp variable goes on `.card-title`, but the rect it is fitted against comes from `.card-title-text`. Under `inline` placement `.card-title` also boxes the subtitle, so a subtitle that has moved to the line below would inflate the rect and make the title look taller than it is.
 
 `clampToFit()` never raises a line count: it caps its result at the container's value for that variable, read once per container during the measure phase. Poster reduces to fit, it does not override the per-view setting.
 

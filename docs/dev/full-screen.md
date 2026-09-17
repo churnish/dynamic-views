@@ -1029,7 +1029,7 @@ Two cases in `hideBarsUI()` Android branch:
 
 ### `[data-dynamic-views-show]` descendant combinator invariant
 
-Descendant combinator selectors after this attribute are prohibited (`_full-screen.scss:179-181`). Subtree-wide style invalidation exceeds single-threaded Android WebView compositor frame budget. Group header top during spacer show uses inline `top` on each heading+sentinel, NOT CSS rules.
+Descendant combinator selectors after this attribute are prohibited (`_full-screen.scss:179-181`). Subtree-wide style invalidation exceeds single-threaded Android WebView compositor frame budget. The invariant stands; the group header inline `top` that motivated it is gone with sticky headings.
 
 ### Static inline styles and Obsidian review
 
@@ -1112,6 +1112,8 @@ Earlier tests falsely concluded the pseudo wasn't rendering. The production CSS 
 
 ## Group header z-index + sticky top
 
+> **Superseded**: group headings are no longer sticky anywhere in the plugin. Everything below is kept as the record of why the mechanism looked the way it did.
+
 ### Sticky top during spacer show
 
 Changed from `totalShift - viewPadding` to `totalShift`. During spacer show, toolbar/search are absolute overlays — the group header must clear them entirely, not tuck behind them.
@@ -1150,9 +1152,13 @@ Only hide-mode scrims (ungrouped gradient, grouped opaque) should use `--dynamic
 
 ### Grouped scrim specificity override in show
 
+> **Superseded**: group headings are no longer sticky anywhere in the plugin. Everything below is kept as the record of why the mechanism looked the way it did.
+
 The grouped hide scrim (specificity 0,6,2 from `body:not(.x).is-android.is-phone ... .dynamic-views-grouped::before`) overrides the show scrim (0,5,1). During grouped show, the hide rule's `--dynamic-views-view-bg-color` wins. Fix: add explicit `background: var(--dynamic-views-background-primary)` to the grouped show rule (0,7,2).
 
 ### Grouped scrim + sticky gate
+
+> **Superseded**: group headings are no longer sticky anywhere in the plugin. Everything below is kept as the record of why the mechanism looked the way it did.
 
 The opaque `::before` scrim (z-index 25) hides sticky group headers scrolling under the status bar. When sticky is disabled via Style Settings, headers scroll normally — the ungrouped gradient scrim (z-index 10) is correct. All three grouped `::before` overrides in `_full-screen.scss` gated on `body:not(.dynamic-views-disable-sticky-group-header)`.
 

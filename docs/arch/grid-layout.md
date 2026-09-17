@@ -38,7 +38,6 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | ------------------------------ | ------------------------------------------------------------------------------- |
 | `src/bases/grid-view.ts`       | View class — orchestrates rendering, resize, infinite scroll, group collapse.   |
 | `src/bases/shared-renderer.ts` | `CardHandle` interface, `renderCard()` method, image-load callback integration. |
-| `src/bases/sticky-header.ts`   | Sentinel IO for sticky group header stuck state detection.                      |
 | `src/bases/utils.ts`           | Sort, group processing, content loading, context menus, Style Settings observer. |
 
 ## Core data structures
@@ -118,7 +117,6 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `resizeObserver`         | `ResizeObserver \| null`                  | Container ResizeObserver for column recalculation.                                                            |
 | `observerWindow`         | `(Window & typeof globalThis) \| null`    | Window reference for popout-safe observer construction.                                                       |
 | `feedContainerRef`       | `{ current: HTMLElement \| null }`        | Ref box for the feed/grid container element.                                                                  |
-| `stickyHeaders`          | `ReturnType<typeof setupStickyHeaderObserver> \| null`  | Sticky header observer cleanup handle.                                                      |
 | `viewId`                 | `string \| null`                          | Persistence key for per-view state (collapsed groups).                                                        |
 | `scrollPreservation`     | `ScrollPreservation \| null`              | Scroll position save/restore manager.                                                                         |
 | `currentDoc`             | `Document`                                | Current document reference for popout-safe DOM operations.                                                    |
@@ -258,8 +256,8 @@ Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped 
 4. `updateColumns()`:
    - Calculate new column count: `max(minColumns, floor((width + gap) / (cardSize + gap)))`.
    - Only update if column count changed.
-   - Save scroll position before CSS change, restore after (prevents reflow reset).
-   - Set `--dynamic-views-grid-columns` CSS variable.
+   - Set `--dynamic-views-grid-columns` CSS variable, then force layout (`void containerEl.offsetHeight`) so everything below measures at the new column count.
+   - No intermediate scroll restore — the forced layout lets the browser's own `overflow-anchor` hold the topmost card, and the anchor-based restore later in the same task is authoritative.
    - Re-initialize scroll gradients and responsive classes (card widths changed).
 5. Guard: `isUpdatingColumns` flag prevents reentrant calls.
 
@@ -268,10 +266,10 @@ Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped 
 1. Skip double-RAF debounce — calculate columns immediately.
 2. Prevents single-column flash on tab activation.
 
-**Key difference from masonry**: When column count changes, `updateColumns()` does mount-viewport-then-cull:
+**Key difference from masonry**: When column count changes, `updateColumns()` does mount-viewport-then-cull — all of it in ONE synchronous task, with no frame boundary between the column change and the remeasure. A deferred remeasure painted one frame of the new column count against old item heights, placeholder heights, group offsets and scroll anchor (measured at 1106px of anchor displacement in a popout, every time):
 
-- CSS variable update (before RAF).
-- Phase 1 (inside RAF): Refresh `cachedGroupOffsets`, unmount content-hidden cards (can't measure at new width), mount unmounted items in viewport + buffer range.
+- CSS variable update, then a forced layout so the new column count is applied before anything measures.
+- Phase 1: Refresh `cachedGroupOffsets`, unmount content-hidden cards (can't measure at new width), mount unmounted items in viewport + buffer range.
 - Phase 2: Remeasure all mounted card heights at new width. Estimate unmounted item heights.
 - Phase 3: `recomputeYPositions()`, update placeholder heights, refresh `cachedGroupOffsets`, cull items outside viewport.
 - After Phase 3 completes and `isLayoutBusy` is released, `syncVirtualScroll()` runs to reapply content-hidden tiers at the new positions.
@@ -489,10 +487,10 @@ The committed-row lock is the result of four prior approaches, each abandoned fo
 **Toggle** (`toggleGroupCollapse`):
 
 1. Toggle `collapseKey` in `collapsedGroups` Set.
-2. Update header DOM class (`collapsed`).
+2. Update header DOM class (`is-collapsed`).
 3. Persist to `basesState` (async — in-memory Set is authoritative).
 4. **Expanding**: call `expandGroup()` — surgically populate only this group's cards without full re-render.
-5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. Invalidate `lastRenderHash`. Scroll header to viewport top if it was stuck. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
+5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. Invalidate `lastRenderHash`. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
 
 **Expand** (`expandGroup`):
 
@@ -532,7 +530,7 @@ Title truncation is CSS-only (`-webkit-line-clamp` for both multi-line and singl
 | Initial render (full render path)        | All 4          | Container. Then: create VirtualItems, measure positions, setup card ResizeObserver.                              |
 | Batch append (`appendBatch`)             | All 4          | `*ForCards` — new cards only. Create VirtualItems, cull if scrolled.                                            |
 | Group expand (`expandGroup`)             | All 4          | Container — scoped to group. Create VirtualItems, cull if scrolled.                                             |
-| Resize (`updateColumns`)                 | 1, 2, 4       | Container (in RAF after column CSS variable update). Full remount-and-cull on column change. Deferred 2, 3 via `scheduleMountRemeasure` for newly mounted cards. |
+| Resize (`updateColumns`)                 | 1, 2, 4       | Container (synchronously after the column CSS variable update). Full remount-and-cull on column change. Deferred 2, 3 via `scheduleMountRemeasure` for newly mounted cards. |
 | Property reorder (`updatePropertyOrder`) | 2 only         | Container — title, subtitle, and properties updated (order-derived `displayFirstAsTitle` may change title/subtitle). |
 | Content update (`updateCardsInPlace`)    | 2 + per-card 3 | 2: container-level after loop. 3: per-card via `updateCardContent`. Image-change replacement: immediate 1, 4 + deferred 2, 3 via `scheduleMountRemeasure`. |
 | `onDataUpdated` CSS fast-path            | 3 only         | Container — re-measures clamps after CSS variable change.                                                        |
@@ -572,7 +570,7 @@ Step 6 runs last because every class it derives depends on the DOM the five step
 ### Resize debounce
 
 - **Pattern**: Double-RAF debounce (cancel-and-reschedule).
-- **Behavior**: Each ResizeObserver callback cancels any pending RAF and schedules `rAF → rAF → updateColumns()`. At most one column recalculation per two frames.
+- **Behavior**: Each ResizeObserver callback cancels any pending RAF and schedules `rAF → rAF → updateColumns()`. At most one column recalculation per two frames. Only the scheduling is deferred — once `updateColumns()` runs, the column change and its full remount-and-cull complete in that one synchronous task.
 - **Tab switch bypass**: When width transitions 0→positive, skip debounce for immediate column calculation.
 - **Cost**: Negligible — only updates a CSS variable. CSS Grid handles repositioning.
 
@@ -608,7 +606,7 @@ Cards use CSS Grid for automatic flow-based positioning:
 | `dynamic-views-grid`                 | Feed container  | CSS Grid layout with `repeat(var(--dynamic-views-grid-columns), 1fr)`.                                           |
 | `dynamic-views-group-section`        | Group wrapper   | `grid-column: 1 / -1` + `subgrid` — spans full width, inherits parent columns.                                  |
 | `dynamic-views-group`                | Group container | Nested subgrid for cards within a group.                                                                         |
-| `bases-group-heading`                | Group header    | Sticky header with `scroll-state(stuck: top)` container query for border.                                        |
+| `bases-group-heading`                | Group header    | In normal flow — `position: static` overrides app.css's `absolute`. Scrolls away with its group.                  |
 | `dynamic-views-grid-placeholder`     | Placeholder div | Lightweight spacer maintaining CSS Grid flow for unmounted cards. Height set via inline style.                   |
 | `dynamic-views-height-locked`        | Card            | During mount: explicit height + overflow hidden. Prevents row reflow until deferred passes complete.             |
 | `is-grouped`                         | View container  | Toggled when view has grouped data.                                                                              |
@@ -620,7 +618,7 @@ Cards use CSS Grid for automatic flow-based positioning:
 ```
 .card (flex-direction: column, height: 100%)
   ├── .card-content (flex-grow: 1)
-  │   ├── .card-header (title, subtitle)
+  │   ├── .card-title-area (title, subtitle)
   │   └── .card-body (flex-grow: 1)
   │       ├── .card-cover-wrapper / .card-previews
   │       ├── .card-properties-top
@@ -637,7 +635,7 @@ Cards use CSS Grid for automatic flow-based positioning:
   <div class="dynamic-views-group-section">
     <!-- grid-column: 1/-1, subgrid -->
     <div class="bases-group-heading">Title</div>
-    <!-- grid-column: 1/-1, sticky -->
+    <!-- grid-column: 1/-1 -->
     <div class="dynamic-views-group">
       <!-- grid-column: 1/-1, subgrid -->
       <div class="card">...</div>
@@ -704,6 +702,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 14. **Content-hidden tier preserves grid row geometry.** `contain-intrinsic-height` is set from `item.height` (stretched row height from `recomputeYPositions`). All cards in a row share the same `item.height`, so the grid auto row height is unchanged when cards transition to content-hidden. Unmounted items in the hidden zone stay unmounted — mounting just to apply content-hidden would waste the mount cost. Non-WebKit only (`!Platform.isIosApp`).
 15. **Committed-row lock guarantees row atomicity.** Phase 1 locks to a row until all items mount before advancing. Prevents blank cells in CSS Grid rows during virtual scroll.
 16. **Frame mount cap prevents recursive cascade.** `frameMountCount` shared across recursive `syncVirtualScroll` calls bounds total mounts per top-level sync to `GRID_ROW_BUDGET × columns`.
+17. **A focused card is never unmounted.** `unmountVirtualItem` returns immediately when `holdsFocus()` (`keyboard-nav.ts`) is true, before any other side effect — including the column-change remount-and-cull loop in `updateColumns()`. See [keyboard-nav.md](keyboard-nav.md#virtual-scroll-cull-guard).
 
 ## Grid vs. masonry comparison
 

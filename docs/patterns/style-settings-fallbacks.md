@@ -150,12 +150,10 @@ In JS, invert the check:
 
 ```typescript
 // Before
-const isFullscreen = body.classList.contains(
-  'dynamic-views-image-viewer-fullscreen'
-);
+const hoverZoom = body.classList.contains('dynamic-views-cover-hover-zoom');
 // After
-const isFullscreen = !body.classList.contains(
-  'dynamic-views-image-viewer-constrain-to-pane'
+const hoverZoom = !body.classList.contains(
+  'dynamic-views-cover-disable-hover-zoom'
 );
 ```
 
@@ -183,11 +181,11 @@ Without Style Settings, `.css-settings-manager` is absent, so the entire rule is
 
 ## `variable-number-slider` fallback (CSS)
 
-Style Settings `variable-number-slider` sets a CSS custom property (e.g., `--dynamic-views-card-border-thickness`) via the `.css-settings-manager` `<style>` element. Without Style Settings installed — or before the user changes the slider — the variable is undefined. Use the native CSS `var()` fallback:
+Style Settings `variable-number-slider` sets a CSS custom property (e.g., `--dynamic-views-card-padding`) via the `.css-settings-manager` `<style>` element. Without Style Settings installed — or before the user changes the slider — the variable is undefined. Use the native CSS `var()` fallback:
 
 ```scss
-/* 1px fallback used when Style Settings is not installed */
---card-border-thickness-fixed: var(--dynamic-views-card-border-thickness, 1px);
+/* 8px fallback used when Style Settings is not installed */
+--card-padding: var(--dynamic-views-card-padding, 8px);
 ```
 
 The `default:` field in the `@settings` YAML only controls the slider's initial UI position — it does NOT set the CSS variable.
@@ -287,7 +285,7 @@ Font *family* settings are still not covered: they are `variable-text`, so they 
 | Cover background          | dimmed         | [_cover-placeholders.scss](../../styles/card/_cover-placeholders.scss), [_cover-elements.scss](../../styles/card/_cover-elements.scss)               |
 | Poster background         | dimmed         | [_poster.scss](../../styles/card/_poster.scss)                                                   |
 | Show cover placeholder    | Grid           | [_cover-side.scss](../../styles/card/_cover-side.scss), [_cover-placeholders.scss](../../styles/card/_cover-placeholders.scss)                   |
-| File type indicator      | None           | [_header.scss](../../styles/card/_header.scss) — suffix visible by default, only Flair hides it  |
+| File type indicator      | None           | [_title-area.scss](../../styles/card/_title-area.scss) — suffix visible by default, only Flair hides it  |
 | Fixed cover height       | Grid (slider)  | [_grid-view.scss](../../styles/_grid-view.scss), [_cover-elements.scss](../../styles/card/_cover-elements.scss) — `:not(-masonry, -none)` exclusion (fires for `-grid`, `-both`, and no class) |
 | Fixed poster height      | Grid (slider)  | [_poster.scss](../../styles/card/_poster.scss) — `:not(-masonry, -none)` exclusion (fires for `-grid`, `-both`, and no class) |
 | Omit first line           | ifMatchesTitle | No CSS fallback needed — JS default via `getOmitFirstLineMode()` |
@@ -306,7 +304,6 @@ No Style Settings option uses this pattern any more. Every setting that did — 
 | ------------------------ | ----------------------------------------------- | -------------------- |
 | Embed scroll fade        | `dynamic-views-hide-embed-scroll-fade`          | [_grid-masonry-shared.scss](../../styles/_grid-masonry-shared.scss) |
 | Poster reveal zoom       | `dynamic-views-poster-disable-reveal-zoom`      | [_poster.scss](../../styles/card/_poster.scss)       |
-| Image viewer fullscreen  | `dynamic-views-image-viewer-constrain-to-pane` | [_image-viewer.scss](../../styles/_image-viewer.scss) |
 | Cover hover zoom         | `dynamic-views-cover-disable-hover-zoom`        | [_cover-elements.scss](../../styles/card/_cover-elements.scss) |
 
 ### `class-toggle` — `.css-settings-manager` gate (CSS)
@@ -317,4 +314,4 @@ No Style Settings option uses this pattern any more. Every setting that did — 
 
 ### `variable-number-slider` (CSS)
 
-All `variable-number-slider` settings use the native `var()` fallback pattern. The fallback value must match the `default:` in [_style-settings.scss](../../styles/_style-settings.scss). Examples: `var(--dynamic-views-card-border-thickness, 1px)`, `var(--dynamic-views-card-padding, 8px)`.
+All `variable-number-slider` settings use the native `var()` fallback pattern. The fallback value must match the `default:` in [_style-settings.scss](../../styles/_style-settings.scss). Examples: `var(--dynamic-views-card-padding, 8px)`, `var(--dynamic-views-cover-inset, 0px)`.

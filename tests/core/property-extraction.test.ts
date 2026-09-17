@@ -198,7 +198,10 @@ describe('property-extraction', () => {
       expect(result).toEqual(['img1.png', 'img2.jpg', 'img3.gif']);
     });
 
-    it('should collect from multiple properties', () => {
+    // One setting names one property. A comma can only reach here from a
+    // hand-edited file, and the names after the first are ignored rather than
+    // resolving as a list the pickers can neither write nor display.
+    it('reads the first name only from a comma value', () => {
       mockEntry.getValue = vi
         .fn()
         .mockReturnValueOnce({ data: 'img1.png' })
@@ -209,22 +212,28 @@ describe('property-extraction', () => {
         mockEntry,
         'prop1, prop2'
       );
-      expect(result).toEqual(['img1.png', 'img2.png']);
+      expect(result).toEqual(['img1.png']);
+      expect(mockEntry.getValue).toHaveBeenCalledTimes(1);
+      expect(mockEntry.getValue).toHaveBeenCalledWith('prop1');
     });
 
-    it('should skip null/empty values', () => {
+    // No fall-through: an empty first name is the answer, not a reason to try
+    // the next one.
+    it('returns nothing when the first name is empty', () => {
       mockEntry.getValue = vi
         .fn()
-        .mockReturnValueOnce({ data: null })
         .mockReturnValueOnce({ data: '' })
         .mockReturnValueOnce({ data: 'valid.png' });
 
-      const result = getAllBasesImagePropertyValues(
-        mockApp,
-        mockEntry,
-        'a, b, c'
-      );
-      expect(result).toEqual(['valid.png']);
+      const result = getAllBasesImagePropertyValues(mockApp, mockEntry, 'a, b');
+      expect(result).toEqual([]);
+    });
+
+    it('should skip null/empty values', () => {
+      mockEntry.getValue = vi.fn().mockReturnValue({ data: null });
+
+      const result = getAllBasesImagePropertyValues(mockApp, mockEntry, 'a');
+      expect(result).toEqual([]);
     });
 
     it('should convert numbers to strings', () => {

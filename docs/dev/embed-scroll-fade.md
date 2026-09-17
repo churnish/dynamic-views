@@ -46,7 +46,7 @@ So the implementation takes the *look*, not the implementation.
 
 ## Constraints the CSS encodes
 
-- **`z-index: 2`, not `1`.** `.bases-view` establishes no stacking context — `container-type: inline-size` does not create one (probed in Chromium 150); `contain: layout style` does. In a Grid embed the pseudo therefore shares a stacking context with `.card { position: relative; z-index: 1 }`, ties, and loses on tree order, painting the top fade *under* the cards. Masonry escapes only because `.masonry-container` carries `contain: layout style`. `2` puts the fade above resting cards and below a stuck group heading (20, `.stuck` 24), which is the right order.
+- **`z-index: 2`, not `1`.** `.bases-view` establishes no stacking context — `container-type: inline-size` does not create one (probed in Chromium 150); `contain: layout style` does. In a Grid embed the pseudo therefore shares a stacking context with `.card { position: relative; z-index: 1 }`, ties, and loses on tree order, painting the top fade *under* the cards. Masonry escapes only because `.masonry-container` carries `contain: layout style`. `2` puts the fade above resting cards, which is the right order. It was also ordered below a stuck group heading (20, `.stuck` 24) — headings no longer stick, and that half of the reasoning is dead.
 - **A plain `top: 0` / `bottom: 0`, never a negative offset.** `--bases-embed-padding` can resolve as a two-value shorthand, which makes `calc(-1 * var(--bases-embed-padding))` invalid and silently drops the sticky offset.
 - **The inset is zeroed by re-pointing core's own variables**, not by overriding `padding-block` / `border-block` on `.bases-embed > .bases-view`. The property override would strip a native Cards embed's padding and delete an embedded Table's top and bottom borders, which app.css draws via `--bases-embed-border-width`.
 - **`pointer-events: none`** — without it the two strips swallow clicks on the cards beneath.
@@ -54,6 +54,8 @@ So the implementation takes the *look*, not the implementation.
 - **Every rule is scoped to the two plugin view types.** An unqualified `.bases-embed .bases-view` hits embedded Table, Cards and List views too.
 
 ## Known pre-existing defect
+
+> **Resolved by removal**: group headings are no longer sticky anywhere, so nothing pins above the embed's edge. Kept for the variable-coupling note in the second paragraph, which still holds.
 
 A stuck group heading in a grouped embed is clipped above the edge. `--dynamic-views-bases-view-padding` is the full-tab chrome inset (12px) that the sticky heading offsets against, but an embed paints `--bases-embed-padding` — 4px before this feature, 0 after — so the clip widens from 8px to 12px.
 

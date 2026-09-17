@@ -209,10 +209,20 @@ export function estimateUnmountedHeight(
  *  average it replaces. */
 const MIN_ESTIMATE_SAMPLES = 3;
 
-/** A card counts as having an image when imageUrl holds at least one URL.
+/** A card counts as having an image when imageUrl holds at least one URL, or
+ *  when a colour, an icon or an emoji stands in for one — each occupies exactly
+ *  the box an image would, so they all belong in the same height group.
  *  Single definition — the profile builder and the deferred-mount caller must
  *  partition identically or the per-card estimate reads the wrong group. */
-export function hasCardImage(cardData: Pick<CardData, 'imageUrl'>): boolean {
+export function hasCardImage(
+  cardData: Pick<
+    CardData,
+    'imageUrl' | 'imageColor' | 'imageIcon' | 'imageEmoji'
+  >
+): boolean {
+  if (cardData.imageColor || cardData.imageIcon || cardData.imageEmoji) {
+    return true;
+  }
   const url = cardData.imageUrl;
   return Array.isArray(url) ? url.length > 0 : !!url;
 }

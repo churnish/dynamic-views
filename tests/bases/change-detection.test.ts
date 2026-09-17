@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { BasesEntry } from 'obsidian';
+import type { BasesEntry, TFile } from 'obsidian';
 import type { ResolvedSettings } from '../../src/types';
 import {
   computeRenderHashes,
@@ -12,6 +12,10 @@ import {
 
 function makeEntry(path: string, mtime: number): BasesEntry {
   return { file: { path, stat: { mtime } } } as BasesEntry;
+}
+
+function makeFile(path: string): TFile {
+  return { path } as TFile;
 }
 
 function makeSettings(overrides: Record<string, unknown> = {}) {
@@ -32,7 +36,7 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     groupedData: [{ hasKey: () => true, key: 'Group A' }],
     collapsedGroups: new Set<string>(),
     isShuffled: false,
-    shuffleOrder: [] as string[],
+    shuffleOrder: [] as TFile[],
     styleSettingsHash: 'ss',
     styleSettingsLayoutHash: 'ssl',
     ...overrides,
@@ -54,17 +58,32 @@ describe('computeRenderHashes', () => {
     expect(after).toEqual(before);
   });
 
-  it('changing an order-derived key changes settingsHash/renderHash but not settingsHashExcludingOrder', () => {
+  // The title is a stored property name now, not a position — so it moves BOTH
+  // hashes, which is what keeps a title change off the reorder fast path.
+  it('changing the title property moves every settings hash', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
       makeParams({ settings: makeSettings({ titleProperty: 'note.title' }) })
     );
     expect(after.settingsHash).not.toBe(before.settingsHash);
     expect(after.renderHash).not.toBe(before.renderHash);
-    expect(after.settingsHashExcludingOrder).toBe(
+    expect(after.settingsHashExcludingOrder).not.toBe(
       before.settingsHashExcludingOrder
     );
     expect(after.propertySetHash).toBe(before.propertySetHash);
+  });
+
+  // The one thing settingsHashExcludingOrder still omits: a pure reorder must
+  // leave it untouched or updatePropertyOrder never runs.
+  it('a property reorder leaves settingsHashExcludingOrder untouched', () => {
+    const before = computeRenderHashes(makeParams());
+    const after = computeRenderHashes(
+      makeParams({ visibleProperties: ['note.b', 'note.a'] })
+    );
+    expect(after.settingsHash).not.toBe(before.settingsHash);
+    expect(after.settingsHashExcludingOrder).toBe(
+      before.settingsHashExcludingOrder
+    );
   });
 
   it('collapse-set changes affect only renderHash', () => {
@@ -83,7 +102,10 @@ describe('computeRenderHashes', () => {
   it('shuffle-order changes affect only renderHash', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
-      makeParams({ isShuffled: true, shuffleOrder: ['b.md', 'a.md'] })
+      makeParams({
+        isShuffled: true,
+        shuffleOrder: [makeFile('b.md'), makeFile('a.md')],
+      })
     );
     expect(after.renderHash).not.toBe(before.renderHash);
     expect(after.settingsHash).toBe(before.settingsHash);
@@ -128,6 +150,88 @@ describe('computeRenderHashes', () => {
 
   it("never produces the empty string, so lastRenderHash = '' always invalidates", () => {
     expect(computeRenderHashes(makeParams()).renderHash).not.toBe('');
+  });
+});
+
+describe('computeRenderHashes — colour property mode', () => {
+  /** Both hashes must move: the views gate isPropertyReorderOnly on the second. */
+  function expectBothHashesDiffer(
+    before: Record<string, unknown>,
+    after: Record<string, unknown>
+  ): void {
+    const a = computeRenderHashes(
+      makeParams({ settings: makeSettings(before) })
+    );
+    const b = computeRenderHashes(
+      makeParams({ settings: makeSettings(after) })
+    );
+    expect(b.settingsHash).not.toBe(a.settingsHash);
+    expect(b.settingsHashExcludingOrder).not.toBe(a.settingsHashExcludingOrder);
+  }
+
+  it('entering property mode moves both hashes', () => {
+    expectBothHashesDiffer(
+      { titleColor: 'accent', titleColorProperty: 'note.swatch' },
+      { titleColor: 'property', titleColorProperty: 'note.swatch' }
+    );
+  });
+
+  it('leaving property mode moves both hashes', () => {
+    expectBothHashesDiffer(
+      { titleColor: 'property', titleColorProperty: 'note.swatch' },
+      { titleColor: 'accent', titleColorProperty: 'note.swatch' }
+    );
+  });
+
+  it('re-pointing the property moves both hashes', () => {
+    expectBothHashesDiffer(
+      {
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.swatch',
+      },
+      {
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.tint',
+      }
+    );
+  });
+
+  it('clearing the property moves both hashes', () => {
+    expectBothHashesDiffer(
+      { cardShadowColor: 'property', cardShadowColorProperty: 'note.swatch' },
+      { cardShadowColor: 'property', cardShadowColorProperty: '' }
+    );
+  });
+
+  it('an unrelated colour edit moves no hash', () => {
+    const before = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({
+          titleColor: 'accent',
+          subtitleColorProperty: 'note.swatch',
+        }),
+      })
+    );
+    const after = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({
+          titleColor: 'red',
+          subtitleColorProperty: 'note.swatch',
+        }),
+      })
+    );
+    expect(after).toEqual(before);
+  });
+
+  // Nothing to compute, so nothing to re-render for.
+  it('entering property mode with no property chosen moves no hash', () => {
+    const before = computeRenderHashes(
+      makeParams({ settings: makeSettings({ cardBorderColor: 'accent' }) })
+    );
+    const after = computeRenderHashes(
+      makeParams({ settings: makeSettings({ cardBorderColor: 'property' }) })
+    );
+    expect(after).toEqual(before);
   });
 });
 

@@ -1,11 +1,13 @@
 import {
   App,
+  Notice,
   Platform,
   PluginSettingTab,
   type SettingDefinitionItem,
 } from 'obsidian';
 import type DynamicViews from '../main';
 import type { PluginSettings } from './types';
+import { PLUGIN_SETTINGS } from './constants';
 import { applyOpenFileActionClass } from './core/open-file-action';
 import { getOwnerWindow } from './utils/owner-window';
 
@@ -18,9 +20,11 @@ const PLUGIN_NOTEBOOK_NAVIGATOR = 'Notebook Navigator';
 const PLUGIN_AUTO_CARD_LINK = 'Auto Card Link';
 const PLUGIN_LINK_EMBED = 'Link Embed';
 
-// Default property names (lowercase by Obsidian convention, not subject to sentence case)
-const DEFAULT_CREATED_TIME_PROPERTY = 'created time';
-const DEFAULT_MODIFIED_TIME_PROPERTY = 'modified time';
+// Default property names (lowercase by Obsidian convention, not subject to sentence case).
+// Read from PLUGIN_SETTINGS rather than spelled again — these are the values a fresh
+// vault starts with, and the placeholder exists to name them.
+const DEFAULT_CREATED_TIME_PROPERTY = PLUGIN_SETTINGS.createdTimeProperty;
+const DEFAULT_MODIFIED_TIME_PROPERTY = PLUGIN_SETTINGS.modifiedTimeProperty;
 
 // Description containing proper nouns (not subject to sentence case)
 const OPEN_RANDOM_DESC = Platform.isPhone
@@ -358,6 +362,42 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
           type: 'text',
           key: 'modifiedTimeProperty',
           placeholder: DEFAULT_MODIFIED_TIME_PROPERTY,
+        },
+      },
+      {
+        // `render` rather than `action` so the button keeps its label instead of
+        // turning the whole row into a click target — the Support rows below do
+        // the same. Deliberately outside the smart timestamp rows' visibility
+        // gate: saved defaults are unrelated to that setting.
+        name: 'Reset default view settings',
+        desc: 'Clear saved defaults for new plugin views.',
+        render: (setting) => {
+          setting.addButton((button) =>
+            button.setButtonText('Reset').onClick(async () => {
+              await this.plugin.persistenceManager.setSettingsTemplate(
+                'grid',
+                null
+              );
+              await this.plugin.persistenceManager.setSettingsTemplate(
+                'masonry',
+                null
+              );
+              // The action leaves nothing on screen to confirm it, and it is
+              // user-initiated, so a notice is the only feedback available.
+              const notice = new Notice(
+                'Cleared saved defaults for new plugin views.'
+              );
+              // Obsidian caches the notice container per window but does not clear
+              // the cache when the container is detached after the last notice
+              // fades, so the notice is created and never painted. Re-attach if
+              // stale — same fix as the template-save notice in bases/utils.ts.
+              const container = (notice as { containerEl?: HTMLElement })
+                .containerEl?.parentElement;
+              if (container && !container.isConnected) {
+                activeWindow.document.body.appendChild(container);
+              }
+            })
+          );
         },
       },
       {

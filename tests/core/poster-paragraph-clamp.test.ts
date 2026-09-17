@@ -92,7 +92,7 @@ function makePosterCard(
   mockRect(content, 0, 100);
 
   const header = doc.createElement('div');
-  header.className = 'card-header';
+  header.className = 'card-title-area';
   const titleEl = doc.createElement('div');
   titleEl.className = 'card-title';
   mockRect(titleEl, 0, 20);

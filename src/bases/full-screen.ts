@@ -153,10 +153,6 @@ export class FullScreenController {
   // Used in CSS calc() for toolbar positioning so it tracks CSS variable
   // changes at paint time instead of stale JS-measured pixels.
   private headerToContentGap = 0;
-  // Cached --dynamic-views-bases-view-padding (stable post-mount, default 12px).
-  // Chromium applies sticky top AFTER scroll container padding-top, so heading
-  // position must subtract viewPadding to land at the correct viewport offset.
-  private viewPadding = 12;
   private pendingLayout: (() => void) | null = null;
   private scrollIdleTimer: number | null = null;
   private spacerResolveTimer: number | null = null;
@@ -195,7 +191,7 @@ export class FullScreenController {
   private toolbarBgEl: HTMLElement | null = null;
   // Observes search row size changes — prevSearchRowHeight tracks previous
   // height for iOS scrollTop compensation; syncShowLayoutForSearch re-syncs
-  // spacer/heading/toolbarBg during Android show mode.
+  // spacer/toolbarBg during Android show mode.
   private searchRowRO: ResizeObserver | null = null;
   private prevSearchRowHeight = 0;
   // Cached toolbar height — populated by computeEffectiveShift() (runs at
@@ -356,7 +352,7 @@ export class FullScreenController {
     }
 
     // Observe search row size — when user opens/closes search during show
-    // mode, heading tops and spacer need re-syncing to clear the search bar.
+    // mode, the spacer needs re-syncing to clear the search bar.
     if (this.searchRowEl && !this.searchRowRO) {
       const win = this.scrollEl.ownerDocument.defaultView;
       if (win) {
@@ -474,7 +470,6 @@ export class FullScreenController {
       this.toolbarBgEl = null;
       this.clearBarInlines();
       this.applyShowOverlays();
-      this.applySpacerHeadingTops(effectiveShift);
     }
 
     // Re-queue cancelled settle if bars are hidden but not yet settled.
@@ -680,12 +675,9 @@ export class FullScreenController {
     this.toolbarBgEl?.remove();
     this.toolbarBgEl = null;
     this.leafContent.removeAttribute('data-dynamic-views-show');
-    // Heading tops are applied in applySpacerHeadingTops (show path) and
-    // must be rolled back atomically with the overlay cleanup.
-    this.clearSpacerHeadingTops();
   }
 
-  /** Clear temporary overlay bar positioning (toolbar/search absolute + header-show class). Does NOT touch the persistent spacer cover chrome (toolbarBgEl, data attributes, heading tops). */
+  /** Clear temporary overlay bar positioning (toolbar/search absolute + header-show class). Does NOT touch the persistent spacer cover chrome (toolbarBgEl, data attributes). */
   private clearOverlayBars(): void {
     this.clearBarInlines();
   }
@@ -707,7 +699,6 @@ export class FullScreenController {
     if (this.spacerEl) {
       this.spacerEl.classList.remove('dynamic-views-spacer-cover');
     }
-    this.clearSpacerHeadingTops();
   }
 
   /** Settle the Android spacer-preserved hide: cancel animations, drop temporary overlays, apply persistent hidden state (top cover + navbar inlines + tap shield). */
@@ -715,7 +706,6 @@ export class FullScreenController {
     this.cancelAnimations();
     this.clearOverlayBars();
     this.applyHideSpacerCover();
-    this.clearSpacerHeadingTops();
 
     // Persist navbar hidden state via inlines (WAAPI cancelled above).
     // Inline opacity: navbar-hidden class is added during WAAPI — !important CSS would override animation (invariant #10).
@@ -728,29 +718,6 @@ export class FullScreenController {
 
     this.clearHeaderInlines();
     this.viewHeaderEl?.classList.add('dynamic-views-tap-shield');
-  }
-
-  // ---------------------------------------------------------------------------
-  // Heading top inline styles for spacer show state — inline styles instead
-  // of CSS rules to avoid violating the [data-dynamic-views-show] descendant
-  // combinator invariant (see INVARIANT comment on [data-dynamic-views-show] in _full-screen.scss).
-  // ---------------------------------------------------------------------------
-
-  private applySpacerHeadingTops(effectiveShift?: number): void {
-    const headingTop = (effectiveShift ?? this.totalShift) - this.viewPadding;
-    const sentinelTop = headingTop + 1;
-    for (const el of this.container.querySelectorAll<HTMLElement>(
-      '.dynamic-views-group-section > :is(.bases-group-heading:not(.collapsed), .dynamic-views-sticky-sentinel)'
-    )) {
-      if (el.classList.contains('dynamic-views-sticky-sentinel')) {
-        setStyle(el, 'top', `${sentinelTop}px`, 'important');
-      } else {
-        setStyle(el, 'top', `${headingTop}px`, 'important');
-        // Must match .bases-group-heading.stuck z-index in _grid-masonry-shared.scss
-        // Inline: already iterating for dynamic top — class change per heading triggers selector matching.
-        setStyle(el, 'z-index', '24', 'important');
-      }
-    }
   }
 
   /** Compensate scrollTop when search row resizes during iOS idle or show state. Prevents content shift from flex reflow. Called by searchRowRO — ResizeObserver delivers after layout, before paint. */
@@ -791,7 +758,7 @@ export class FullScreenController {
     this.programmaticScroll = false;
   }
 
-  /** Re-sync spacer, heading tops, and toolbar background when search row visibility changes during active show mode. Called by the searchRowRO ResizeObserver. Coalesced via rAF — programmaticScroll set synchronously for immediate scroll suppression. */
+  /** Re-sync the spacer and toolbar background when search row visibility changes during active show mode. Called by the searchRowRO ResizeObserver. Coalesced via rAF — programmaticScroll set synchronously for immediate scroll suppression. */
   private syncShowLayoutForSearch(): void {
     if (!this.spacerActive || this.barsHidden) return;
 
@@ -815,22 +782,10 @@ export class FullScreenController {
         setStyle(this.spacerEl, 'height', `${effectiveShift}px`);
       }
       this.syncToolbarBgHeight(toolbarH, searchH);
-      this.applySpacerHeadingTops(effectiveShift);
 
       this.prevScrollTop = this.scrollEl.scrollTop;
       this.programmaticScroll = false;
     });
-  }
-
-  private clearSpacerHeadingTops(): void {
-    for (const el of this.container.querySelectorAll<HTMLElement>(
-      '.dynamic-views-group-section > :is(.bases-group-heading, .dynamic-views-sticky-sentinel)'
-    )) {
-      el.style.removeProperty('top');
-      if (!el.classList.contains('dynamic-views-sticky-sentinel')) {
-        el.style.removeProperty('z-index');
-      }
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1121,12 +1076,6 @@ export class FullScreenController {
       this.originalMarginTop +
       (this.toolbarEl?.offsetHeight ?? 0) +
       (this.searchRowEl?.offsetHeight ?? 0);
-    this.viewPadding =
-      parseFloat(
-        getComputedStyle(this.scrollEl).getPropertyValue(
-          '--dynamic-views-bases-view-padding'
-        )
-      ) || 12;
     if (this.totalShift > 0) this.totalShiftMeasured = true;
   }
 
@@ -1304,7 +1253,6 @@ export class FullScreenController {
       // vanish immediately, scrim becomes visible.
       this.clearOverlayBars();
       this.applyHideSpacerCover();
-      this.clearSpacerHeadingTops();
     });
 
     this.settled = true;
@@ -1360,7 +1308,7 @@ export class FullScreenController {
       // appears during the transition. Same overlay setup as show path.
       this.applyShowOverlays();
 
-      // Compute effective shift for heading tops + toolbarBg
+      // Compute effective shift for the spacer + toolbarBg
       const {
         shift: effectiveShift,
         toolbarH,
@@ -1432,7 +1380,6 @@ export class FullScreenController {
       // background cover. No WAAPI fade — they vanish immediately.
       this.clearOverlayBars();
       this.applyHideSpacerCover();
-      this.clearSpacerHeadingTops();
 
       this.pendingLayout = () => {
         this.settleAndroidSpacerHide();
@@ -1586,10 +1533,7 @@ export class FullScreenController {
         // Update toolbarBgEl to cover full bars area (toolbar + search).
         this.syncToolbarBgHeight(toolbarH, searchH);
 
-        // 4. Heading sticky top (inline styles, not CSS — invariant)
-        this.applySpacerHeadingTops(effectiveShift);
-
-        // 5. Restore mask-image gradient — gradient swap (opaque → cached)
+        // 4. Restore mask-image gradient — gradient swap (opaque → cached)
         // keeps the compositor render surface allocated, so only the mask
         // texture updates. No cross-subtree rasterization.
         this.restoreMaskImage();
@@ -1597,7 +1541,7 @@ export class FullScreenController {
         this.programmaticScroll = false;
         this.prevScrollTop = this.scrollEl.scrollTop;
 
-        // 6. WAAPI header/navbar/toolbar — same composite priority ordering
+        // 5. WAAPI header/navbar/toolbar — same composite priority ordering
         const oldAnims = [...this.barAnims];
         this.barAnims = [];
 
@@ -1841,8 +1785,8 @@ export class FullScreenController {
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
-    // Group collapse region: chevron + property + value trigger fold/unfold
-    if (target.closest('.bases-group-collapse-region')) return;
+    // The whole group heading triggers fold/unfold, so a tap anywhere in it is never a bar reveal
+    if (target.closest('.bases-group-heading')) return;
 
     const isCard = target.closest('.card') != null;
 
@@ -1897,27 +1841,14 @@ export class FullScreenController {
 
     // Suppress click synthesis — without this, the browser fires a click
     // ~300ms after touchend on the header child (title, triple-dot button).
-    // The heading-forward path returns early without the click-eater timeout,
-    // so preventDefault is the only reliable way to block it on all paths.
+    // Both paths below also install a click-eater, but neither covers the
+    // window before the timer they schedule.
+    //
+    // A tap in the shield zone always means "reveal the bars". It used to
+    // hit-test behind the header first and forward the tap to a group heading
+    // pinned under the status bar; headings scroll away with their cards now,
+    // so anything under the shield is merely passing through.
     e.preventDefault();
-
-    // The view-header acts as a tap shield when bars are hidden — it covers the status bar zone with pointer-events active to intercept reveals. Stuck group headings straddle this zone, so their collapse/tag/folder taps are swallowed. Temporarily lower pointer-events, hit-test the real target, and forward the click before the deferred reveal timer fires.
-    const touch = e.changedTouches[0];
-    if (touch && this.viewHeaderEl) {
-      // Temporarily disable pointer-events to hit-test behind the header.
-      // !important needed to override settle inline (also !important).
-      // Inline: transient hit-test — set and restored in 2 lines.
-      setStyle(this.viewHeaderEl, 'pointer-events', 'none', 'important');
-      const target = this.scrollEl.ownerDocument.elementFromPoint(
-        touch.clientX,
-        touch.clientY
-      );
-      setStyle(this.viewHeaderEl, 'pointer-events', 'auto', 'important');
-      if (target && target.closest('.bases-group-heading')) {
-        (target as HTMLElement).click();
-        return;
-      }
-    }
 
     // Mobile browsers kill fling momentum on touch contact, so the
     // deferred timer's scroll-delta check sees ~0 and can't detect the

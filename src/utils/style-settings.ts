@@ -64,13 +64,63 @@ export function syncStyleSettingsReadyFlag(doc: Document): void {
 }
 
 /**
- * Matches Style Settings classes that change text metrics, and therefore card
- * height: font size presets, bold, italic, small caps and case transforms.
+ * Matches Style Settings classes that change card geometry.
+ *
+ * Two kinds. Text metrics — font size presets, bold, italic, small caps and case
+ * transforms — change how tall a text element measures. The File type indicator
+ * decides whether a titleless card builds its promoted marker row at all, which
+ * changes the card's DOM, not just its paint.
+ *
  * Longer element stems precede their prefixes so `property-name` is not
  * consumed by `property`.
  */
-const TEXT_METRIC_CLASS_PATTERN =
-  /\bdynamic-views-(?:group-property|group-value|group-count|property-name|text-preview|subtitle|property|title|tag)-(?:size-\S+|case-\S+|bold|italic|small-caps)\b/g;
+const LAYOUT_HASH_CLASS_PATTERN =
+  /\bdynamic-views-(?:(?:group-property|group-value|group-count|property-name|text-preview|subtitle|property|title|tag)-(?:size-\S+|case-\S+|bold|italic|small-caps)|file-type-\S+)\b/g;
+
+/**
+ * Matches Style Settings classes that move the title's tail or the subtitle's first
+ * word without changing card DOM or text.
+ *
+ * Alignment and hyphenation are `class-select`/`class-toggle` and sit in neither
+ * hash, so nothing re-renders for them — deliberately, since a re-render is far
+ * more than they need. They do invalidate a measured indent.
+ */
+const CONTINUATION_CLASS_PATTERN =
+  /\bdynamic-views-(?:title|subtitle)-(?:align-\S+|hyphenate)\b/g;
+
+/**
+ * Style Settings variables with the same property, delivered through the
+ * stylesheet rather than a body class — the two fonts and the two custom sizes are
+ * `variable-text`, so they reach only the stylesheet observer.
+ */
+const CONTINUATION_VARIABLES = [
+  '--dynamic-views-title-font',
+  '--dynamic-views-subtitle-font',
+  '--dynamic-views-title-size-custom',
+  '--dynamic-views-subtitle-size-custom',
+];
+
+/**
+ * Snapshot of the four variables above, for a before/after comparison.
+ *
+ * Read from computed style directly and never through getCSSVariable or
+ * getCSSTextVariable: those memoise into cssTextCache, which only
+ * clearStyleSettingsCache() empties and which the stylesheet observer never calls
+ * — so a before/after pair taken through them returns the same cached value twice
+ * and can never fire.
+ */
+function readContinuationVariables(doc: Document): string {
+  const win = doc.defaultView ?? window;
+  const style = win.getComputedStyle(doc.body);
+  return CONTINUATION_VARIABLES.map((name) =>
+    style.getPropertyValue(name)
+  ).join('\0');
+}
+
+/** Sorted `dynamic-views-` classes a pattern matches, for comparing two class strings. */
+function matchClasses(className: string, pattern: RegExp): string {
+  return (className.match(pattern) ?? []).sort().join(' ');
+}
 
 /**
  * Clear the CSS variable cache.
@@ -346,6 +396,18 @@ export function preserveTextPreviewNewlines(): boolean {
   return hasBodyClass('dynamic-views-text-preview-preserve-line-breaks');
 }
 
+/**
+ * Which File type indicator mode is active.
+ *
+ * `none` covers both the explicit option and Style Settings being absent — the
+ * setting's default is None, and the plugin never adds the default class itself.
+ */
+export function getFileTypeIndicatorMode(): 'none' | 'flair' | 'icon' {
+  if (hasBodyClass('dynamic-views-file-type-flair')) return 'flair';
+  if (hasBodyClass('dynamic-views-file-type-icon')) return 'icon';
+  return 'none';
+}
+
 export type OmitFirstLineMode = 'always' | 'ifMatchesTitle' | 'never';
 
 /**
@@ -395,12 +457,13 @@ export function getStyleSettingsHash(): string {
 }
 
 /**
- * Hash of Style Settings that change card geometry but not card content.
+ * Hash of Style Settings that change card geometry but not card text content.
  * Kept separate from getStyleSettingsHash so a size change relayouts without
- * discarding cached text previews.
+ * discarding cached text previews. The File type indicator lives here for the
+ * same reason: it rebuilds card DOM, but no card's extracted text changes.
  */
 export function getStyleSettingsLayoutHash(): string {
-  return (document.body.className.match(TEXT_METRIC_CLASS_PATTERN) ?? [])
+  return (document.body.className.match(LAYOUT_HASH_CLASS_PATTERN) ?? [])
     .sort()
     .join(',');
 }
@@ -408,11 +471,14 @@ export function getStyleSettingsLayoutHash(): string {
 /**
  * Setup MutationObserver for Dynamic Views settings changes
  * Watches body class changes (plugin + Style Settings) and Style Settings stylesheet changes
+ * @param onMeasureOnlyChange - Fired for settings that move text metrics without
+ * changing card DOM, which need a re-measure but must never trigger a re-render.
  * @returns Cleanup function to disconnect observer
  */
 export function setupStyleSettingsObserver(
   onStyleChange: () => void,
-  containerEl: HTMLElement
+  containerEl: HTMLElement,
+  onMeasureOnlyChange?: () => void
 ): () => void {
   // Derive document/window from containerEl so popout windows observe their own body,
   // not the main window's body (which updates ~51ms earlier, causing layout glitches)
@@ -430,6 +496,7 @@ export function setupStyleSettingsObserver(
 
   // Hash of JS-relevant Style Settings — only fire callback when actual values change
   let prevHash = getStyleSettingsHash() + '\0' + getStyleSettingsLayoutHash();
+  let prevContinuationVars = readContinuationVariables(doc);
 
   // Observer for body class changes (Style Settings class-toggle settings)
   const bodyObserver = new MO((mutations) => {
@@ -470,6 +537,15 @@ export function setupStyleSettingsObserver(
           }
         });
 
+        // Alignment and hyphenation reach neither hash, so the block below never
+        // fires for them — they get a measure instead of a render.
+        if (
+          matchClasses(mutation.oldValue ?? '', CONTINUATION_CLASS_PATTERN) !==
+          matchClasses(doc.body.className, CONTINUATION_CLASS_PATTERN)
+        ) {
+          onMeasureOnlyChange?.();
+        }
+
         // Only fire if JS-relevant settings actually changed
         clearStyleSettingsCache(); // Must clear before re-hashing
         const newHash =
@@ -500,9 +576,16 @@ export function setupStyleSettingsObserver(
 
   if (styleEl) {
     styleObserver = new MO(() => {
-      if (styleEl.textContent?.includes('--dynamic-views-')) {
-        onStyleChange();
+      if (!styleEl.textContent?.includes('--dynamic-views-')) return;
+      // Compared rather than fired blind: this observer runs on any
+      // `--dynamic-views-` mutation, so an unconditional measure here would run on
+      // every slider tick of every setting.
+      const nextVars = readContinuationVariables(doc);
+      if (nextVars !== prevContinuationVars) {
+        prevContinuationVars = nextVars;
+        onMeasureOnlyChange?.();
       }
+      onStyleChange();
     });
 
     styleObserver.observe(styleEl, {

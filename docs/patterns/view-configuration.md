@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-09-02
+updated: 2026-09-14
 ---
 # View configuration
 
@@ -61,23 +61,27 @@ pm.setPluginSettings(settings);  // Merges sparse — only non-default values pe
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `titleProperty` | `string` | `'file.name'` | Position-derived when `displayFirstAsTitle` is ON |
+| `titleProperty` | `string` | `''` | Property rendered as the card title. Blanked when absent from the view's property order. A new view is seeded with `file.name`; existing views are not |
 | `titleLines` | `number` | `2` | 1–5 |
 | `titleColor` | `string` | `'normal'` | `faint`, `muted`, `normal`, `accent`, 8 colours, `custom` |
 | `titleColorCustom` | `string` | `''` | Any CSS colour. Shown only when `titleColor` is `custom` |
-| `subtitleProperty` | `string` | `'file.folder'` | Position-derived when `displaySecondAsSubtitle` is ON |
-| `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `displayFirstAsTitle` and `displaySecondAsSubtitle` are ON |
+| `subtitleProperty` | `string` | `''` | Property rendered as the card subtitle. Blanked when absent from the view's property order, and whenever `titleProperty` resolves to empty — a subtitle never renders without a title |
+| `subtitlePosition` | `string` | `'below'` | `above`, `inline`, `below`. Under `Inline` the subtitle follows the title on the same line — starting after the title's last word and wrapping onto the line below when it does not fit there whole, including when the title itself wrapped. Each keeps its own line limit. A subtitle beside a title that was cut short with "…" takes the next line instead. Row hidden unless both `titleProperty` and `subtitleProperty` are set |
+| `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `titleProperty` and `subtitleProperty` are set. Clamps the subtitle to its own N lines under every position, `inline` included — `titleLines` never lends it room and never takes any away |
 | `subtitleColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `subtitleColorCustom` | `string` | `''` | Shown only when `subtitleColor` is `custom` |
-| `displayFirstAsTitle` | `boolean` | `true` | Derives title from first property in order |
-| `displaySecondAsSubtitle` | `boolean` | `false` | Derives subtitle from second property |
+| `iconProperty` | `string` | `''` | Property naming a Lucide icon, or holding an emoji, rendered in place of the file-type icon. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
+| `iconPosition` | `string` | `'top'` | `left` (Left), `right` (Right), `top` (Top), `bottom` (Bottom), `title` (Title). Every position but `Title` moves the glyph out of the title line and enlarges it to `--icon-xl`. `top` and `bottom` are rows above and below the card's text; `left` and `right` are a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. The extension badge and the file-type icon never move — the setting governs the Icon property's glyph only. Row hidden unless `iconProperty` is set. A titleless card cannot honour `Title` and falls back to `top` |
+| `iconColor` | `string` | `'normal'` | Same options as `titleColor`. Hidden unless `iconProperty` holds a value |
+| `iconColorCustom` | `string` | `''` | Shown only when `iconColor` is `custom` |
+| `iconColorProperty` | `string` | `''` | Shown only when `iconColor` is `property` |
 
 ### Text preview
 
 | Key | Type | Default | Range | Notes |
 |---|---|---|---|---|
 | `textPreviewProperty` | `string` | `''` | — | Property for text preview content |
-| `fallbackToContent` | `boolean` | `true` | — | Fall back to file content when property is empty |
+| `showNoteContent` | `boolean` | `true` | — | Fall back to file content when property is empty |
 | `textPreviewLines` | `number` | `5` | 1–10 | CSS-only (no re-render) |
 | `textPreviewColor` | `string` | `'muted'` | — | Same options as `titleColor` |
 | `textPreviewColorCustom` | `string` | `''` | — | Shown only when `textPreviewColor` is `custom` |
@@ -86,7 +90,7 @@ pm.setPluginSettings(settings);  // Merges sparse — only non-default values pe
 
 | Key | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `imageProperty` | `string` | `''` | — | Property for card image |
+| `imageProperty` | `string` | `''` | — | Property for card image. Accepts a path, a CSS colour, a Lucide icon name or an emoji — see [Image property: path, colour, icon or emoji](#image-property-path-colour-icon-or-emoji). Must name a property the view displays, and choosing it hides that property's own row |
 | `showFileImages` | `string` | `'always'` | `'always'`, `'if-unavailable'`, `'never'` | |
 | `imageFormat` | `string` | `'thumbnail'` | `'thumbnail'`, `'cover'`, `'poster'`, `'backdrop'` | |
 | `posterDisplayMode` | `string` | `'fade'` | `'fade'`, `'overlay'` | Only when `imageFormat` is `'poster'` |
@@ -96,6 +100,33 @@ pm.setPluginSettings(settings);  // Merges sparse — only non-default values pe
 | `imagePosition` | `string` | `'right'` | `'left'`, `'right'`, `'top'`, `'bottom'` | Thumbnail/cover position relative to content |
 | `imageFit` | `string` | `'crop'` | `'crop'`, `'contain'` | CSS-only |
 | `imageRatio` | `number` | `1.0` | 0.25–2.5 | CSS-only |
+
+#### Image property: path, colour, icon or emoji
+
+The image property's first non-empty value decides what the image box holds. All four outcomes occupy exactly the box an image would, in every format.
+
+| Value | Renders |
+|---|---|
+| `[[photo.jpg]]`, `https://…/photo.png` | The image |
+| `#e63946`, `rebeccapurple`, `rgb(34 139 230)`, `color-mix(…)`, `var(--color-accent)` | A flat block of that colour |
+| `mails`, `lucide-star` | That Lucide glyph, in a darker shade of the card colour — lighter in dark themes |
+| `🎉`, `🎉🔥✨`, `🎉 🔥`, `👨‍👩‍👧‍👦`, `👋🏽`, `🇯🇵`, `1️⃣`, `❤` | The emoji, centred and scaled to the box's shorter edge |
+| Prose, a number, empty, absent | Nothing — the card falls back to its normal imageless layout |
+
+- **The first value decides for the whole list.** A list led by a colour, an icon name or an emoji ignores every path after it; a list led by a path is a multi-image list as before.
+- **A colour beats an icon of the same name.** `wheat` and `menu` are both CSS colour keywords and Lucide icons, and both render the colour. Write `lucide-wheat` or `lucide-menu` to force the glyph — the prefix is never a valid colour, so it always reaches the icon test.
+- **A bare name and its prefixed form are the same icon.** `star` and `lucide-star` render identically.
+- **The glyph colour is not configurable.** It is derived from the card colour, so it follows every card colour preset and custom value. The Icon section's `Color` setting governs the title-adjacent glyph only, not this one.
+- **A forced tint does not re-point text over an icon or emoji surface.** Such a card's surface is the plain card background rather than a tinted image, so `tint: dark` in a light theme (and the reverse) leaves its text at the theme's own colours. `adapt` — the default — is unaffected, and poster fade paints its own veil either way.
+
+#### Emoji values
+
+Both the image property and `iconProperty` accept emoji, and both apply the same rules.
+
+- **The whole value must be emoji.** Runs are fine, run together or separated by spaces; anything mixing text with an emoji renders nothing, and so does a bare number — `1` is a digit, `1️⃣` is a keycap.
+- **A text-presentation glyph is upgraded, not rejected.** `❤`, `⚠` and `✂` render as the emoji forms `❤️`, `⚠️` and `✂️`. The same upgrade is what makes bare `❤‍🔥` and bare `🏳‍🌈` work.
+- **Emoji never take a colour.** The upgrade above puts the glyph in emoji presentation, where CSS `color` has no effect, and neither arm declares one. The Icon section's `Color` setting leaves a title emoji unchanged.
+- **A title emoji is styled as text.** It inherits the title's font, size and line height, so it reads exactly like a character typed at the front of the title — including wrapping with it, which a Lucide icon escapes by floating.
 
 ### Properties
 
@@ -117,8 +148,8 @@ pm.setPluginSettings(settings);  // Merges sparse — only non-default values pe
 
 | Key | Type | Default | Values |
 |---|---|---|---|
-| `cardColor` | `string` | `'subtle'` | `flat`, `subtle`, `strong`, `accent`, 8 colours, `custom` |
-| `cardColorCustom` | `string` | `''` | Shown only when `cardColor` is `custom` |
+| `cardBackgroundColor` | `string` | `'flat'` | `flat`, `subtle`, `strong`, `accent`, 8 colours, `custom` |
+| `cardBackgroundColorCustom` | `string` | `''` | Shown only when `cardBackgroundColor` is `custom` |
 | `cardBorderColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `cardBorderColorCustom` | `string` | `''` | Shown only when `cardBorderColor` is `custom` |
 | `cardShadowDepth` | `string` | `'none'` | `none`, `subtle`, `soft`, `dramatic` |
@@ -133,19 +164,23 @@ Shadows apply in standalone `.base` files only — an embed's `overflow: hidden`
 | Key | Type | Default (Grid) | Default (Masonry) | Values | Notes |
 |---|---|---|---|---|---|
 | `minimumColumns` | `1 \| 2` | `1` | `2` | `1`, `2` | Bases YAML: `'one'`/`'two'` strings |
-| `cardGapDesktop` | `number` | `8` | `8` | 0–64 px | Gap between cards. Also sets the view edge inset, floored at 12px. Slider hidden on phone |
+| `cardGap` | `number` | `8` | `8` | 0–64 px | Gap between cards. Also sets the view edge inset, floored at 12px. Slider hidden on phone |
 | `embeddedHeight` | `number` | `0` | `0` | 0–1000 px, step 10 | **Not** CSS-only. Applies only inside `.bases-embed`, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. `0` is the no-limit position and the default: the cap is cleared rather than set to zero, matching native Bases embeds, which carry no cap at all |
 | `viewBackground` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colours, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
 | `viewBackgroundCustom` | `string` | `''` | `''` | — | Shown only when `viewBackground` is `custom` |
 | `cssclasses` | `string` | `''` | `''` | — | Comma-separated CSS classes |
 
-The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`PHONE_CARD_GAP` in `src/core/constants.ts`), and the slider is hidden there — a phone pane is too narrow for the gap to be worth tuning. `cardGapDesktop` still persists in the `.base` YAML on every platform, so a phone editing a synced view leaves the desktop value alone.
+The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`PHONE_CARD_GAP` in `src/core/constants.ts`), and the slider is hidden there — a phone pane is too narrow for the gap to be worth tuning. `cardGap` still persists in the `.base` YAML on every platform, so a phone editing a synced view leaves the desktop value alone.
 
 ## CSS-only settings
 
 These only affect CSS custom properties — changing them does NOT trigger a card re-render:
 
-`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, and all 20 colour keys (`titleColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowDepthHover`, `cardShadowColor`, `viewBackground`, and each one's `*Custom` partner).
+`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, and all colour keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowDepthHover`, `cardShadowColor`, `viewBackground`, and each one's `*Custom` and `*Property` partners).
+
+`iconProperty` and `iconPosition` are deliberately NOT in this set: both change card DOM, so they take the normal render path.
+
+`subtitlePosition` is deliberately NOT in this set either: `inline` reparents the subtitle into `.card-title`, so the whole setting takes the render path. Its container class (`dynamic-views-subtitle-position-{value}`) is written by `applyViewContainerStyles()` alone — `applyCssOnlySettings()` never writes it, so the class can never describe DOM that has not been rebuilt yet.
 
 `embeddedHeight` is deliberately NOT in this set: it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read, so it takes the normal render path like `cardSize`.
 
@@ -172,7 +207,7 @@ The `cssclasses` setting adds classes to the `.dynamic-views` container. A CSS s
 
 **Limitations**: Only `variable-number-slider` Style Settings options work with this pattern — they use CSS variables that inherit through the DOM. `class-toggle` and `class-select` options use body classes read via `document.body.classList`, which cannot be overridden per-container.
 
-**Card gap is no longer a `cssclasses` case**: `cardGapDesktop` is a per-view setting. `applyViewContainerStyles()` writes `--dynamic-views-card-spacing-desktop|-phone` as an inline style on the container, which beats any `cssclasses` helper class by specificity. Use the Card gap slider instead (desktop and tablet — the phone gap is fixed).
+**Card gap is no longer a `cssclasses` case**: `cardGap` is a per-view setting. `applyViewContainerStyles()` writes `--dynamic-views-card-spacing-desktop|-phone` as an inline style on the container, which beats any `cssclasses` helper class by specificity. Use the Card gap slider instead (desktop and tablet — the phone gap is fixed).
 
 ## Resolution order
 
@@ -196,8 +231,10 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 - **No `getGlobalSettings`/`setGlobalSettings`**: These methods do NOT exist on `persistenceManager`. Use `getPluginSettings`/`setPluginSettings` instead.
 - **Bases YAML re-parse**: Editing a `.base` file requires closing and reopening the leaf for changes to take effect. `openFile` on the same leaf does NOT re-parse.
 - **minimumColumns coercion**: Bases YAML stores `'one'`/`'two'` strings; internal types use `1`/`2` numbers. Set the string value when editing YAML directly.
-- **Qualified property ids**: `urlProperty` and `textPreviewProperty` are blanked unless their value appears in `config.getOrder()`, which reports frontmatter properties **qualified** (`note.url`). Write the qualified form when editing YAML directly — a bare `url` resolves to nothing, silently, and the property picker shows the row as empty. Obsidian normalizes `order` entries back to the bare form on save, so the file and the runtime disagree on purpose; the property must also be present in `order` at all.
+- **Qualified property ids**: `titleProperty`, `subtitleProperty`, `urlProperty`, `textPreviewProperty`, `imageProperty` and `iconProperty` are blanked unless their value appears in `config.getOrder()`, which reports frontmatter properties **qualified** (`note.url`). Write the qualified form when editing YAML directly — a bare `url` resolves to nothing, silently, and the property picker shows the row as empty. Obsidian normalizes `order` entries back to the bare form on save, so the file and the runtime disagree on purpose; the property must also be present in `order` at all.
 - **`urlProperty` pane targeting**: the URL button, and bare URLs rendered in property rows and subtitles, follow the same modifier keys as file opens — Mod for a new tab, Mod+Alt for a split, Mod+Alt+Shift for a new window — and land in the counterpart pane when the base's tab is pinned. Whether the click lands in an Obsidian pane at all, or falls through to the system browser, is decided by the Web viewer core plugin, not by this setting.
 - **Stale config guards**: Obsidian fires duplicate `onDataUpdated()` callbacks with stale values. `imageFormat` and `propertyNames` have guards — see [settings-resolution.md](../arch/settings-resolution.md).
 - **Hardcoded fields**: `showPropertiesAbove` and `invertPropertyPosition` bypass `config.get()` and always use static defaults. They have no schema entries, making them invisible to users.
-- **Position-derived title/subtitle**: When `displayFirstAsTitle` is ON, `titleProperty` and `subtitleProperty` are derived from property order — setting them directly in the YAML has no effect. They are also cleaned up (deleted) from the YAML by `cleanUpBaseFile()`.
+- **One setting, one property**: `imageProperty` and `iconProperty` each name a single property. A picker only ever writes one; a comma in a hand-edited `.base` resolves to the first name and the rest are ignored, with no fall-through when that first property is empty.
+- **One property, one text role**: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` each render the property's own text on the card, so the pickers are mutually exclusive — choosing a property for one removes it from the other three. A subtitle stored while the title is empty is inert and reserves nothing. A collision that reaches storage anyway — via that inert window, or a hand-edited `.base` — is resolved at read time in the fixed precedence title, subtitle, text preview, URL: the first role keeps the property, the later ones resolve to empty. The file is not rewritten.
+- **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `cleanUpBaseFile()` seeds `titleProperty: file.name` on a view's first standalone open and never again, so a cleared title stays cleared.

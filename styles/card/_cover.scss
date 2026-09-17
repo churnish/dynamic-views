@@ -89,10 +89,10 @@
   /* Cover-only cards: zero padding, reset wrapper margins */
   .card.image-format-cover:is(.card-cover-top, .card-cover-bottom):not(
       .has-card-content,
-      .has-header
+      .has-title-area
     ),
   /* A header holding only the URL button is painted over the cover instead of sitting
-     below it (see card/_header.scss), so the card is cover-only in every visual
+     below it (see card/_title-area.scss), so the card is cover-only in every visual
      sense and takes the same full-bleed treatment. */
   .card.image-format-cover:is(.card-cover-top, .card-cover-bottom).has-cover.has-url-icon:not(
       .has-card-content,
@@ -104,7 +104,7 @@
   /* Reset negative margins since padding is 0 */
   .card.image-format-cover:is(.card-cover-top, .card-cover-bottom):not(
       .has-card-content,
-      .has-header
+      .has-title-area
     )
     .card-cover-wrapper,
   .card.image-format-cover:is(

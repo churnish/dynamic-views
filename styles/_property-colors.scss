@@ -66,6 +66,22 @@ $hue-presets: ();
   // Namespaced fallback variable (e.g. --text-faint -> --dynamic-views-text-faint)
   $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
 
+  // Property picker — direct element override with fallback, no gate-level
+  // --...-value counterpart. The override is written per card by the renderer,
+  // so a declaration on the container could only ever resolve to the fallback:
+  // a custom property substitutes its var() references at the element that
+  // declares it, and the card sits below the gate.
+  // Gated on $scope == 'view' because only per-view settings offer Property —
+  // the three body-scoped group colours would emit dead CSS.
+  @if $scope == 'view' and $selector {
+    #{$gate}.dynamic-views-#{$class-stem}-property #{$selector} {
+      #{$property}: var(
+        --dynamic-views-#{$class-stem}-property,
+        var(#{$namespaced-fallback})
+      );
+    }
+  }
+
   // Custom picker — gate-level variable + direct element override with fallback
   #{$gate}.dynamic-views-#{$class-stem}-custom {
     --dynamic-views-#{$var-stem}-value: var(
@@ -127,6 +143,20 @@ $hue-presets: ();
   $property: --dynamic-views-title-color,
   $fallback: --text-normal
 );
+// Routed through a variable rather than a bare `color`, exactly like the title:
+// the icon's hover arm lightens the resting colour in place, and only a single
+// variable every arm writes gives it one thing to read. `color` on the span
+// reaches the glyph because `.card-title-icon svg` declares `color: inherit`
+// and Lucide paints with currentColor.
+// `title-icon`, not `icon`: --dynamic-views-icon-color is already taken, by the
+// body-level wrapper for Obsidian's --icon-color that the image viewer's close
+// button reads.
+@include color-setting(
+  'icon-color',
+  $selector: '.card-title-icon',
+  $property: --dynamic-views-title-icon-color,
+  $fallback: --text-normal
+);
 
 // Derives hover color for each color preset.
 // Sets --dynamic-views-{$var-stem}-hover-color on the card (semantic and custom
@@ -184,6 +214,18 @@ $hue-presets: ();
       white 15%
     );
   }
+
+  // Property mirrors Custom exactly — same mix, same card scope. Every value
+  // this setting can take MUST declare the hover variable: the consuming rules
+  // carry no preset gate, so a missing declaration resolves them to `inherit`
+  // and the hover feedback disappears.
+  .dynamic-views.dynamic-views-#{$class-stem}-property .card {
+    --dynamic-views-#{$var-stem}-hover-color: color-mix(
+      in hsl,
+      var(--dynamic-views-#{$class-stem}-property, var(#{$custom-fallback})),
+      white 15%
+    );
+  }
 }
 
 // No title-color include: the two rules below derive the title hover colour from
@@ -196,43 +238,26 @@ $hue-presets: ();
 );
 @include hover-color-vars('property-value-color');
 
-/* Title hover, open-on-title: accent rather than an underline.
+/* Title hover, open-on-title: fade the whole link to 50%.
+   `opacity` on the anchor, not alpha on `color`: everything the link contains has
+   to fade together — the text, the Lucide glyph whatever colour it carries, the
+   Flair badge, and an emoji, which ignores `color` outright and would otherwise
+   sit at full strength beside faded text. It is also the property the touch
+   press already uses on this same element (`a:active` in card/_title-area.scss), so
+   hover and press now speak the same language and the transition declared there
+   covers both.
+   One rule for every colour the setting can take, neutral presets included, and
+   no resolved-colour branch — fading is uniform where a lightening step was not:
+   that step was multiplicative and moved a Normal title about 5/255 while moving
+   Accent 94/255.
    .interact-hover, not .interact: .interact is set by a touch press too, while
    .interact-hover is published by setupHoverIntent only after isHoverPointer()
-   accepts the pointer type. Touch keeps its own feedback — the :active opacity
-   in card/_header.scss. */
-/* Neutral titles have no colour of their own to brighten, so they pick up the
-   accent — the same signal a link gives. */
+   accepts the pointer type. */
 body.dynamic-views-open-on-title
-  .dynamic-views:is(
-    .dynamic-views-title-color-faint,
-    .dynamic-views-title-color-muted,
-    .dynamic-views-title-color-normal
-  )
   .card.interact-hover
   .card-title
   a.is-title-hover-hit {
-  color: var(--dynamic-views-text-accent);
-}
-
-/* Every other preset already carries a colour, and moving it to accent would
-   discard the user's choice — lighten it in place instead, by the exact step
-   Obsidian applies to its own links: --link-color is hsl(258, 88%, 66%) and
-   --link-color-hover is hsl(calc(258 - 3), calc(88% * 1.02), calc(66% * 1.15)).
-   Applied to Accent this reproduces --text-accent-hover byte for byte. */
-body.dynamic-views-open-on-title
-  .dynamic-views:not(
-    .dynamic-views-title-color-faint,
-    .dynamic-views-title-color-muted,
-    .dynamic-views-title-color-normal
-  )
-  .card.interact-hover
-  .card-title
-  a.is-title-hover-hit {
-  color: hsl(
-    from var(--dynamic-views-title-color) calc(h - 3) calc(s * 1.02)
-      calc(l * 1.15)
-  );
+  opacity: 0.5;
 }
 
 /* Subtitle hover — exclude real links which keep default hover.
@@ -318,5 +343,36 @@ body.dynamic-views-open-on-title
       --dynamic-views-title-color-value,
       var(--dynamic-views-text-normal)
     );
+  }
+
+  /* Icon color application — the accent and hue presets only write the
+     container-level -value, so the variable the glyph reads is resolved here. */
+  .card-title-icon {
+    --dynamic-views-title-icon-color: var(
+      --dynamic-views-icon-color-value,
+      var(--dynamic-views-text-normal)
+    );
+    color: var(
+      --dynamic-views-title-icon-color,
+      var(--dynamic-views-text-normal)
+    );
+  }
+}
+
+/* The three semantic icon arms read the container-level glyph tokens rather than
+   the card-level text ones. Poster and backdrop re-point --dynamic-views-text-*
+   per card to push TEXT toward the contrast ceiling over a photograph, and a
+   glyph has no business inheriting that: it made Faint translucent, since the
+   faint arm of that re-point carries an alpha and a 2px stroke let the picture
+   through, and it collapsed Normal, Muted and Faint onto one another, since the
+   boost compresses the whole ladder.
+   Reading the body-level tokens escapes both, because a custom property
+   substitutes at the element that declares it — see _variables.scss.
+   Same specificity as the mixin's own semantic arms and declared after them,
+   which is what makes these win. Writes the variable rather than `color`, so the
+   hover arm still lightens the resting colour in place. */
+@each $variant in normal, muted, faint {
+  .dynamic-views.dynamic-views-icon-color-#{$variant} .card-title-icon {
+    --dynamic-views-title-icon-color: var(--dynamic-views-icon-#{$variant});
   }
 }

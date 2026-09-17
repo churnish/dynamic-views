@@ -1,11 +1,9 @@
 /** Shared render-pipeline change detection for Grid and Masonry views.
  *  Pure computation — fast-path dispatch stays in the views. */
-import type { BasesEntry } from 'obsidian';
+import type { BasesEntry, TFile } from 'obsidian';
 import type { ResolvedSettings } from '../types';
-import {
-  CSS_ONLY_SETTINGS_KEYS,
-  ORDER_DERIVED_SETTINGS_KEYS,
-} from '../constants';
+import { CSS_ONLY_SETTINGS_KEYS } from '../constants';
+import { VIEW_COLOR_SETTINGS } from '../core/view-colors';
 import { serializeGroupKey } from './utils';
 
 export interface RenderHashes {
@@ -25,7 +23,7 @@ export function computeRenderHashes(params: {
   groupedData: Array<{ hasKey(): boolean; key?: unknown }>;
   collapsedGroups: ReadonlySet<string>;
   isShuffled: boolean;
-  shuffleOrder: string[];
+  shuffleOrder: TFile[];
   styleSettingsHash: string;
   styleSettingsLayoutHash: string;
 }): RenderHashes {
@@ -47,6 +45,29 @@ export function computeRenderHashes(params: {
   const hashableSettings = Object.fromEntries(
     Object.entries(settings).filter(([k]) => !CSS_ONLY_SETTINGS_KEYS.has(k))
   );
+  // Colour dropdowns and their property keys are CSS-only, but the per-card
+  // overrides a Property dropdown produces are computed in data-transform, which
+  // only the full render path runs. Re-add one derived token per setting —
+  // the property name while that dropdown reads `property`, empty otherwise — so
+  // entering, leaving and re-pointing property mode each move a hash, and a
+  // colour edit that changes neither still moves none.
+  //
+  // Injected here, before settingsHash is built and before
+  // orderIndependentSettings is derived from this same object, so BOTH hashes
+  // carry the token. settingsHash alone would not do: both views gate
+  // isPropertyReorderOnly on settingsHashExcludingOrder being unchanged, and a
+  // property transition would then satisfy every condition and take
+  // updatePropertyOrder, which calls neither renderCard nor updateCardContent.
+  for (const setting of VIEW_COLOR_SETTINGS) {
+    if (!setting.propertyKey) continue;
+    // `?? ''` rather than the bare read: JSON.stringify drops an undefined
+    // value outright, so an absent key would hash differently from a cleared
+    // one even though both mean "no property chosen".
+    hashableSettings[setting.propertyKey] =
+      settings[setting.key] === 'property'
+        ? (settings[setting.propertyKey] ?? '')
+        : '';
+  }
   const settingsHash =
     JSON.stringify(hashableSettings) +
     '\0\0' +
@@ -56,16 +77,11 @@ export function computeRenderHashes(params: {
     '\0\0' +
     (groupByProperty ?? '');
   const propertySetHash = [...visibleProperties].sort().join('\0');
-  // Further exclude order-derived settings for reorder detection
-  // (titleProperty, subtitleProperty, _skipLeadingProperties change when
-  // displayFirstAsTitle derives them from property order positions)
-  const orderIndependentSettings = Object.fromEntries(
-    Object.entries(hashableSettings).filter(
-      ([k]) => !ORDER_DERIVED_SETTINGS_KEYS.has(k)
-    )
-  );
+  // No settings key is order-derived any more — title and subtitle are stored
+  // property names, not positions — so this differs from settingsHash only in
+  // omitting visibleProperties, which is what makes a pure reorder detectable.
   const settingsHashExcludingOrder =
-    JSON.stringify(orderIndependentSettings) +
+    JSON.stringify(hashableSettings) +
     '\0\0' +
     sortMethod +
     '\0\0' +
@@ -93,7 +109,10 @@ export function computeRenderHashes(params: {
     '\0\0' +
     String(isShuffled) +
     '\0\0' +
-    shuffleOrder.join('\0');
+    // Mapped to paths explicitly. TAbstractFile.toString() also returns the
+    // path, so a bare join would work by accident and break silently the day
+    // that changes.
+    shuffleOrder.map((file) => file.path).join('\0');
 
   return {
     settingsHash,

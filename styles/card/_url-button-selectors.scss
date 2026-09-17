@@ -1,6 +1,6 @@
 // Shared URL button selector list.
 //
-// Consumed by card/_header.scss, which owns the header and body layout these
+// Consumed by card/_title-area.scss, which owns the header and body layout these
 // cards need, and by card/_url-button.scss, which paints and positions the icon
 // itself. The two files describe the same set of cards from opposite sides, so
 // the selectors live here rather than being repeated — a change to what counts

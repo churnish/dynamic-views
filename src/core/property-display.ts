@@ -122,15 +122,32 @@ function normalizePropertyString(
     .join(',');
 }
 
-/** Settings fields that contain property names needing normalization */
+/**
+ * Settings fields that contain property names needing normalization.
+ *
+ * Every key naming a property belongs here, the colour pickers included: the
+ * setting stores whatever the user picked, which for a renamed property is its
+ * display name, and `entry.getValue()` only answers to the syntax name. A key
+ * left out resolves to nothing, silently.
+ */
 const PROPERTY_SETTINGS_KEYS = [
   'titleProperty',
   'subtitleProperty',
   'textPreviewProperty',
   'imageProperty',
+  'iconProperty',
   'urlProperty',
   'invertPropertyPairing',
   'invertPropertyPosition',
+  'titleColorProperty',
+  'iconColorProperty',
+  'subtitleColorProperty',
+  'textPreviewColorProperty',
+  'propertyNameColorProperty',
+  'propertyValueColorProperty',
+  'cardBackgroundColorProperty',
+  'cardBorderColorProperty',
+  'cardShadowColorProperty',
 ] as const;
 
 /**

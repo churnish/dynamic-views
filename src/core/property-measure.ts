@@ -2,6 +2,7 @@
  * Shared utility for measuring side-by-side property field widths
  */
 
+import type { TFile } from 'obsidian';
 import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { updateScrollGradient } from './scroll-gradient';
@@ -19,9 +20,30 @@ interface CachedCardMeasurement {
   pairs: CachedPairWidths[];
 }
 
-/** Persistent width cache keyed by file path — survives DOM element lifecycle.
- *  Applied on re-mount to skip forced reflows. */
-const persistentWidthCache = new Map<string, CachedCardMeasurement>();
+/** What a rendered card is measuring: which file, and which paired properties.
+ *  Registered at render time because the measurement path itself only ever
+ *  holds an element — its callers pass a bare `.card`. */
+interface CardMeasurementIdentity {
+  file: TFile;
+  pairKey: string;
+}
+
+const cardMeasurementIdentity = new WeakMap<
+  HTMLElement,
+  CardMeasurementIdentity
+>();
+
+/** Persistent width cache keyed by file identity — survives DOM element
+ *  lifecycle, and survives rename, which mutates `TFile.path` in place.
+ *  Applied on re-mount to skip forced reflows.
+ *
+ *  The inner key is the pair key, because the widths depend on which properties
+ *  are paired and in what order: two views showing the same file with different
+ *  visible properties would otherwise cross-serve each other's widths. */
+const persistentWidthCache = new Map<
+  TFile,
+  Map<string, CachedCardMeasurement>
+>();
 
 /** Cached gap values — Obsidian's --size-* vars are hardcoded constants,
  *  so these are read once on first use and never reset. */
@@ -31,6 +53,23 @@ let cachedLabelGap: number | undefined;
 /** Clear persistent width cache when settings change (label mode, pairing config) */
 export function resetPersistentWidthCache(): void {
   persistentWidthCache.clear();
+}
+
+/** Record which file and property pairing a card's widths belong to.
+ *  Called at render time, where the entry — and so the TFile — is in scope. */
+export function registerCardMeasurementIdentity(
+  cardEl: HTMLElement,
+  file: TFile,
+  pairKey: string
+): void {
+  cardMeasurementIdentity.set(cardEl, { file, pairKey });
+}
+
+/** Drop every cached width for a file. Called when the file's content changes
+ *  or it leaves the vault — a strong Map would otherwise both serve widths
+ *  measured from pre-edit values and hold a deleted file alive. */
+export function evictWidthCacheForFile(file: TFile): void {
+  persistentWidthCache.delete(file);
 }
 
 /** Event name for masonry relayout coordination */
@@ -80,8 +119,9 @@ function measureCardPairsSynchronous(
     // Card element reused (in-place update) with fresh DOM — persistent cache
     // may have stale widths from before the property value change.
     // Re-mount (virtual scroll) has lastWidth undefined — cache is trusted.
-    const stalePath = cardEl.getAttribute('data-path');
-    if (stalePath) persistentWidthCache.delete(stalePath);
+    const staleId = cardMeasurementIdentity.get(cardEl);
+    if (staleId)
+      persistentWidthCache.get(staleId.file)?.delete(staleId.pairKey);
   }
   cardWidthCache.set(cardEl, currentWidth);
 
@@ -96,9 +136,11 @@ function measureCardPairsSynchronous(
   }
 
   // Try persistent cache — zero forced reflows
-  const filePath = cardEl.getAttribute('data-path');
-  if (filePath) {
-    const cached = persistentWidthCache.get(filePath);
+  const identity = cardMeasurementIdentity.get(cardEl);
+  if (identity) {
+    const cached = persistentWidthCache
+      .get(identity.file)
+      ?.get(identity.pairKey);
     if (
       cached &&
       cached.pairs.length === sets.length &&
@@ -147,7 +189,7 @@ function measureCardPairsSynchronous(
   }
 
   // Store in persistent cache
-  if (filePath) {
+  if (identity) {
     const pairs: CachedPairWidths[] = [];
     for (const setEl of sets) {
       const set = setEl as HTMLElement;
@@ -156,7 +198,14 @@ function measureCardPairsSynchronous(
         field2: set.style.getPropertyValue('--field2-width') || '0px',
       });
     }
-    persistentWidthCache.set(filePath, { containerWidth: currentWidth, pairs });
+    const measurement = { containerWidth: currentWidth, pairs };
+    const byPairKey = persistentWidthCache.get(identity.file);
+    if (byPairKey) byPairKey.set(identity.pairKey, measurement);
+    else
+      persistentWidthCache.set(
+        identity.file,
+        new Map([[identity.pairKey, measurement]])
+      );
   }
 
   // Apply gradients synchronously (cheap — just class toggles)

@@ -20,18 +20,27 @@ export const VALID_VIEW_VALUES: Partial<
   showFileImages: ['always', 'if-unavailable', 'never'],
   imageFormat: ['thumbnail', 'cover', 'poster', 'backdrop'],
   posterDisplayMode: ['fade', 'overlay'],
+  // Deliberately default-first rather than in the type union's order
+  // ('dark' | 'light' | 'adapt'). Position carries NO meaning: repairEnumValue
+  // resets an invalid value to VIEW_DEFAULTS[key], and nothing reads index 0 —
+  // imagePosition, iconPosition, subtitlePosition and rightPropertyPosition all
+  // lead with something other than their default. Leading with 'adapt' is a
+  // readability choice only, so a reorder here is safe if a reader prefers one.
   tint: ['adapt', 'dark', 'light'],
   imagePosition: ['left', 'right', 'top', 'bottom'],
   imageFit: ['crop', 'contain'],
   propertyNames: ['hide', 'inline', 'above'],
   rightPropertyPosition: ['left', 'column', 'right'],
   minimumColumns: ['one', 'two'],
+  iconPosition: ['left', 'right', 'top', 'bottom', 'title'],
+  subtitlePosition: ['above', 'inline', 'below'],
   titleColor: TEXT_COLOR_PRESETS,
+  iconColor: TEXT_COLOR_PRESETS,
   subtitleColor: TEXT_COLOR_PRESETS,
   textPreviewColor: TEXT_COLOR_PRESETS,
   propertyNameColor: TEXT_COLOR_PRESETS,
   propertyValueColor: TEXT_COLOR_PRESETS,
-  cardColor: CARD_BACKGROUND_PRESETS,
+  cardBackgroundColor: CARD_BACKGROUND_PRESETS,
   cardBorderColor: TEXT_COLOR_PRESETS,
   cardShadowDepth: SHADOW_DEPTH_PRESETS,
   cardShadowDepthHover: SHADOW_DEPTH_PRESETS,
@@ -96,7 +105,8 @@ export const VIEW_DEFAULTS_RANGES: Record<string, [number, number]> = {
   titleLines: [1, 5],
   subtitleLines: [1, 5],
   textPreviewLines: [1, 10],
-  cardGapDesktop: [0, 64],
+  cardGap: [0, 64],
+  cardBorderThickness: [0, 16],
   thumbnailSize: [64, 128],
   imageRatio: [0.25, 2.5],
 };

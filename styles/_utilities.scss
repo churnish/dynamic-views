@@ -41,7 +41,13 @@
   margin-bottom: calc(
     var(--dynamic-views-chrome-inset) - var(--dynamic-views-bases-view-padding)
   );
-  border-top: 1px solid var(--dynamic-views-background-modifier-border);
+  /* Tinted to the view background when one is set; see the line-colour
+     derivation in _grid-masonry-shared.scss. */
+  border-top: 1px solid
+    var(
+      --dynamic-views-view-line-color,
+      var(--dynamic-views-background-modifier-border)
+    );
 }
 
 body:not(.is-mobile) .dynamic-views-end-indicator {
@@ -97,4 +103,47 @@ body.dynamic-views-dragging .tooltip {
   position: absolute;
   visibility: hidden;
   overflow: hidden;
+}
+
+/* Theme glyph-replacement defence.
+
+   Several themes swap Lucide's icon set for their own across the whole app by
+   painting an svg's box with `background-color: currentColor` and then masking
+   it with their own artwork. Primary does this for 95 icon names, three of
+   which this plugin uses for its own chrome: arrow-up-right on the URL button,
+   copy on the multi-image marks, and x on the viewer's close button.
+
+   The substitution is drawn for Obsidian's 24px clickable icons and fills the
+   whole mask box, where Lucide leaves padding and draws a thin stroke — so in a
+   card it lands visibly larger and heavier than the glyph it replaced, and at a
+   weight the surrounding text was not balanced against.
+
+   Scoped to this plugin's OWN chrome only. Icons the user chose — an Icon
+   property, or an icon name in the image property — are content rather than
+   chrome, and a theme restyling those is consistent with the rest of the vault,
+   so they are deliberately left alone. Obsidian's own menus are untouched too.
+
+   Specificity carries it at (0,2,1) against the themes' (0,1,1); no !important
+   is needed, and a theme that wants this surface back can still take it with one
+   more class. */
+.dynamic-views
+  :is(
+    .card-title-url-icon,
+    .slideshow-icon,
+    .thumbnail-indicator,
+    .slideshow-nav-left,
+    .slideshow-nav-right
+  )
+  svg,
+.dynamic-views-image-embed .dynamic-views-viewer-close svg {
+  background-color: transparent;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* Probe element for color-scale-probe.ts. Hidden rather than off-screen: custom
+   properties resolve during style, which runs for a display:none element, while
+   layout and paint do not — so reading a scale off one invalidates nothing. */
+.dynamic-views-scale-probe {
+  display: none;
 }

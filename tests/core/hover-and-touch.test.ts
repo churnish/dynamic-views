@@ -641,13 +641,13 @@ describe('deferContainerHoverDrop', () => {
     expect(container.classList.contains('has-hover-card')).toBe(false);
   });
 
-  it('does NOT remove has-hover-card when another card has interact', () => {
+  it('does NOT remove has-hover-card when another card is hovered', () => {
     const container = document.createElement('div');
     container.classList.add('bases-cards-group');
     const card1 = document.createElement('div');
     card1.classList.add('card');
     const card2 = document.createElement('div');
-    card2.classList.add('card', 'interact');
+    card2.classList.add('card', 'interact-hover');
     container.appendChild(card1);
     container.appendChild(card2);
     container.classList.add('has-hover-card');
@@ -656,6 +656,26 @@ describe('deferContainerHoverDrop', () => {
     vi.advanceTimersByTime(150);
 
     expect(container.classList.contains('has-hover-card')).toBe(true);
+  });
+
+  it('DOES remove has-hover-card when the only other card is merely pressed', () => {
+    // The container raise exists so an enlarged or lifted card can paint above
+    // its neighbours, and both effects are hover-only — a press must not hold
+    // the container up.
+    const container = document.createElement('div');
+    container.classList.add('bases-cards-group');
+    const card1 = document.createElement('div');
+    card1.classList.add('card');
+    const card2 = document.createElement('div');
+    card2.classList.add('card', 'interact', 'interact-press');
+    container.appendChild(card1);
+    container.appendChild(card2);
+    container.classList.add('has-hover-card');
+
+    deferContainerHoverDrop(card1);
+    vi.advanceTimersByTime(150);
+
+    expect(container.classList.contains('has-hover-card')).toBe(false);
   });
 
   it('is a no-op when card has no matching container ancestor', () => {

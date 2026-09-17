@@ -4,7 +4,7 @@ import type { ResolvedSettings } from '../types';
 /**
  * Notebook Navigator API interface (v2.0.0)
  * Minimal type definition for the methods we use.
- * Navigation methods internally ensure the view is open and ready.
+ * Navigation methods ready the view but do NOT expand a collapsed sidebar — see revealNotebookNavigatorLeaf.
  */
 interface NotebookNavigatorAPI {
   navigation: {
@@ -63,10 +63,25 @@ export function shouldUseNotebookNavigator(
   return false;
 }
 
+const NOTEBOOK_NAVIGATOR_VIEW_TYPE = 'notebook-navigator';
+
+/** Expand the sidebar holding Notebook Navigator, then run the navigation.
+ *  The API readies its view but leaves a collapsed sidebar collapsed, so a tag or path
+ *  press navigated a pane nobody could see and read as a dead click (#447). Revealing
+ *  first also loads the view when Obsidian has left it deferred. */
+async function revealThenNavigate(
+  app: App,
+  navigate: () => Promise<boolean>
+): Promise<void> {
+  const leaf = app.workspace.getLeavesOfType(NOTEBOOK_NAVIGATOR_VIEW_TYPE)[0];
+  if (leaf) await app.workspace.revealLeaf(leaf);
+  await navigate();
+}
+
 export function revealFileInNotebookNavigator(app: App, file: TFile): boolean {
   const api = getNotebookNavigatorAPI(app);
   if (!api) return false;
-  void api.navigation.reveal(file);
+  void revealThenNavigate(app, () => api.navigation.reveal(file));
   return true;
 }
 
@@ -76,7 +91,7 @@ export function navigateToFolderInNotebookNavigator(
 ): boolean {
   const api = getNotebookNavigatorAPI(app);
   if (!api) return false;
-  void api.navigation.navigateToFolder(folder);
+  void revealThenNavigate(app, () => api.navigation.navigateToFolder(folder));
   return true;
 }
 
@@ -86,6 +101,6 @@ export function navigateToTagInNotebookNavigator(
 ): boolean {
   const api = getNotebookNavigatorAPI(app);
   if (!api) return false;
-  void api.navigation.navigateToTag(tag);
+  void revealThenNavigate(app, () => api.navigation.navigateToTag(tag));
   return true;
 }

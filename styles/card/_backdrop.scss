@@ -1,20 +1,54 @@
 /* Shared mixin: overlay text color overrides for fullbleed image formats.
-   Light overlay → dark text, dark overlay → light text. */
+   Light overlay → dark text, dark overlay → light text.
+   The pairs sit close together on purpose: over a photograph every preset is
+   pushed toward the contrast ceiling, because legibility outranks separating one
+   preset from the next. Do NOT widen them to match the theme's scale — that was
+   tried and it dropped Faint from 18.4:1 to 2.3:1 against the veil. The ICON is
+   the deliberate exception and reads --dynamic-views-icon-* instead. */
+/* Normal and Muted are base-10 and base-30 of the OPPOSITE theme's
+   --color-base-* scale: a dark veil takes the light scale's light end, a light
+   veil the dark scale's dark end. Two rungs apart rather than one because the
+   scale is dense at its extremes — the previous pair sat 1.0 apart in CIEDE2000
+   on a dark tint, below the ~1.0 threshold where the eye separates two colours
+   at all, so Normal and Muted text read as one colour over an image. base-30 for
+   the light tint resolves to #333333, which is what overlay already shipped, so
+   this raises the other three surfaces to meet the one that already worked.
+   Faint is its own value, not a reference to Muted: overriding --text-muted in a
+   snippet must leave Faint alone.
+   The rungs arrive from color-scale-probe.ts, which captures both scales so a
+   theme redefining its palette is honoured. The hex fallbacks are the stock
+   values, and are what renders before the first probe runs. */
 @mixin overlay-text-colors($theme) {
   @if $theme == 'light' {
-    --text-normal: #222222;
-    --text-muted: #333333;
-    --text-faint: color-mix(in srgb, #333333 60%, transparent);
-    --dynamic-views-text-normal: #222222;
-    --dynamic-views-text-muted: #333333;
-    --dynamic-views-text-faint: color-mix(in srgb, #333333 60%, transparent);
+    --text-normal: var(--dynamic-views-scale-dark-10, #232323);
+    --text-muted: var(--dynamic-views-scale-dark-30, #333333);
+    --text-faint: color-mix(
+      in srgb,
+      var(--dynamic-views-scale-dark-30, #333333) 70%,
+      transparent
+    );
+    --dynamic-views-text-normal: var(--dynamic-views-scale-dark-10, #232323);
+    --dynamic-views-text-muted: var(--dynamic-views-scale-dark-30, #333333);
+    --dynamic-views-text-faint: color-mix(
+      in srgb,
+      var(--dynamic-views-scale-dark-30, #333333) 70%,
+      transparent
+    );
   } @else {
-    --text-normal: #fafafa;
-    --text-muted: #f5f5f5;
-    --text-faint: color-mix(in srgb, #f5f5f5 60%, transparent);
-    --dynamic-views-text-normal: #fafafa;
-    --dynamic-views-text-muted: #f5f5f5;
-    --dynamic-views-text-faint: color-mix(in srgb, #f5f5f5 60%, transparent);
+    --text-normal: var(--dynamic-views-scale-light-10, #fafafa);
+    --text-muted: var(--dynamic-views-scale-light-30, #e4e4e4);
+    --text-faint: color-mix(
+      in srgb,
+      var(--dynamic-views-scale-light-30, #e4e4e4) 70%,
+      transparent
+    );
+    --dynamic-views-text-normal: var(--dynamic-views-scale-light-10, #fafafa);
+    --dynamic-views-text-muted: var(--dynamic-views-scale-light-30, #e4e4e4);
+    --dynamic-views-text-faint: color-mix(
+      in srgb,
+      var(--dynamic-views-scale-light-30, #e4e4e4) 70%,
+      transparent
+    );
   }
 }
 
@@ -113,16 +147,30 @@ body.theme-light
     invert(1) blur(var(--dynamic-views-backdrop-overlay-blur, 0px));
 }
 
-/* Backdrop text color overrides (light overlay → dark text) */
-.dynamic-views.tint-light .card.image-format-backdrop.has-backdrop,
+/* Backdrop text color overrides (light overlay → dark text).
+
+   The forced arm excludes icon and emoji cards; the Adapt arm does not need to.
+   A colour or image backdrop earns the re-pointing by tinting its own surface,
+   but an icon or emoji backdrop's surface is the plain card background — so
+   forcing Light in a dark theme would put near-black text on a dark card.
+   Excluded, such a card keeps the theme's own text colours, which suit its
+   background by definition. */
+.dynamic-views.tint-light
+  .card.image-format-backdrop.has-backdrop:not(.has-image-icon):not(
+    .has-image-emoji
+  ),
 body.theme-light
   .dynamic-views.tint-adapt
   .card.image-format-backdrop.has-backdrop {
   @include overlay-text-colors('light');
 }
 
-/* Backdrop text color overrides (dark overlay → light text) */
-.dynamic-views.tint-dark .card.image-format-backdrop.has-backdrop,
+/* Backdrop text color overrides (dark overlay → light text). See the light arm
+   above for why the forced selector excludes icon and emoji cards. */
+.dynamic-views.tint-dark
+  .card.image-format-backdrop.has-backdrop:not(.has-image-icon):not(
+    .has-image-emoji
+  ),
 body.theme-dark
   .dynamic-views.tint-adapt
   .card.image-format-backdrop.has-backdrop {

@@ -34,7 +34,7 @@ Prevents concurrent requests for the same image with the same configuration acro
 | `inFlightTextPreviews` | `Map<compositeKey, Promise<string>>`          | Module | Entry deleted after Promise settles |
 
 **Composite key format** (image): `path|showFileImages|includeYoutube|includeCardLink|youtubeTargetWidth|maxImages`
-**Composite key format** (text): `path|fallbackToContent|omitFirstLine|hasTextPreview[|fileName|titleString]|preserveHeadings|preserveNewlines`
+**Composite key format** (text): `path|showNoteContent|omitFirstLine|hasTextPreview[|fileName|titleString]|preserveHeadings|preserveNewlines`
 
 Every parameter affecting output is encoded in the key. Same path with different config generates different entries.
 
@@ -58,9 +58,11 @@ loadImageForEntry(path, ...)
   2. Self-image check (sync) → return if image file with no property values
   3. Check in-flight map (compositeKey in inFlightImages?) → await if hit, assign to caller cache
   4. Create Promise, store in inFlightImages
-  5. Resolve property images, then embeds → assign to caller cache
+  5. Colour test, then icon test, then emoji test, then property images, then embeds → assign to caller cache
   6. Delete from inFlightImages
 ```
+
+Every outcome writes all four caller records — `imageCache`/`hasImageCache`, `imageColorCache`, `imageIconCache`, `imageEmojiCache` — clearing the ones it did not produce. Overwriting rather than only setting is what keeps `mails → photo.png → red` from leaving a stale entry behind.
 
 ## Image path resolution
 
@@ -76,9 +78,28 @@ loadImageForEntry(path, ...)
 
 ### Fallback chain
 
-Order in `loadImageForEntry()`: Per-caller cache check -> Self-image check (sync, short-circuits) -> Property image processing -> Embed extraction (async) -> Empty string.
+Order in `loadImageForEntry()`: Per-caller cache check -> Self-image check (sync, short-circuits) -> Colour test -> Icon test -> Emoji test -> Property image processing -> Embed extraction (async) -> Empty string.
 
 The self-image check runs BEFORE property processing. When `showFileImages !== 'never'`, no property values exist, and the file itself is an image, it returns the file's resource path immediately — skipping property processing and embed extraction entirely.
+
+### Four-way outcome: image, colour, icon, or emoji
+
+The image property does not have to name a path. `getFirstImageCandidate(values)` — the first non-empty string in the value list — is tested three times before anything is resolved as a path, and any of those tests short-circuits the whole pipeline: no path processing, no embed extraction, no aspect-ratio measurement, and `hasImage: false`.
+
+| Test | Detector | Result field | Carried on |
+| --- | --- | --- | --- |
+| CSS colour | `isCssColor()` ([css-color.ts](../../src/core/css-color.ts)) | `color` | `CardData.imageColor` |
+| Lucide icon name | `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) | `icon` | `CardData.imageIcon` |
+| Emoji | `resolveEmojiValue()` ([emoji-value.ts](../../src/utils/emoji-value.ts)) | `emoji` | `CardData.imageEmoji` |
+
+Four details are load-bearing:
+
+- **Colour is tested first, and that ordering is permanent.** Lucide gains icons steadily, so the overlap between icon names and CSS colour keywords only grows. Colour-first means a future addition can never change what an existing card renders; icon-first means shipping an icon named after a colour would silently flip existing cards from a swatch to a glyph. As of the bundled set the overlap is exactly `menu` and `wheat`.
+- **`lucide-` is the escape hatch, and it needs no list.** `CSS.supports('color', 'lucide-…')` is false for every input, so a prefixed name always reaches the icon test. This holds for collisions that do not exist yet.
+- **The decision lives here, not in `data-transform`.** Both caches already key on the joined value list; `data-transform` cannot see a comma-separated multi-property string.
+- **Emoji is tested last, and the ordering against the icon test is free.** `getIconIds()` returns Lucide keys plus the built-in set, and no id in either block is non-ASCII, so no value can satisfy both detectors. `addIcon` stores ids verbatim with no sanitising, so a plugin *could* register an emoji id and have the icon test claim it — recorded rather than coded around. The emoji detector returns the **normalised** string, so a bare `❤` is stored as `❤️`; see [emoji-value.ts](../../src/utils/emoji-value.ts) for the VS16 rules.
+
+The first candidate decides for the whole list — a list led by a colour or an icon name ignores every path after it, and a list led by a path takes the multi-image route unchanged.
 
 | `showFileImages` setting | Behavior                                             |
 | -------------------------- | ---------------------------------------------------- |
@@ -270,7 +291,7 @@ Called when all card images fail to load at runtime. First unconditionally adds 
 
 1. `hasImage` is always set (never `undefined`) -- differentiates "no images" from "not yet loaded"
 2. Composite key includes all output-affecting params -- immutable contract
-3. Self-image short-circuits before property processing; property images checked before embed fallback
+3. Self-image short-circuits before property processing; the colour test precedes the icon test, which precedes the emoji test, and all three precede property images; property images checked before embed fallback
 4. Embeds appended after property images, never prepended (in `'always'` mode)
 5. YouTube URLs in properties skipped as non-images (thumbnails only extracted from embeds)
 6. Frontmatter stripped before embed parsing

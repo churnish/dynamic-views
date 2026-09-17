@@ -165,12 +165,12 @@ export function markContainerHoverCard(cardEl: HTMLElement): void {
     ?.classList.add('has-hover-card');
 }
 
-/** Remove .has-hover-card from a card's container after the card's scale/translate out-transition completes. 150ms = 140ms transition (--dynamic-views-anim-duration-fast) + 10ms buffer. Checks that no other card in the container is still interacting before removing. */
+/** Remove .has-hover-card from a card's container after the card's scale/translate out-transition completes. 150ms = 140ms transition (--dynamic-views-anim-duration-fast) + 10ms buffer. Checks that no other card in the container is still hovered before removing — the hover class, since only hover raises the container. */
 export function deferContainerHoverDrop(cardEl: HTMLElement): void {
   const container = cardEl.closest<HTMLElement>(HOVER_CARD_CONTAINER_SELECTOR);
   if (!container) return;
   window.setTimeout(() => {
-    if (!container.querySelector('.card.interact')) {
+    if (!container.querySelector('.card.interact-hover')) {
       container.classList.remove('has-hover-card');
     }
   }, 150);

@@ -11,10 +11,12 @@ import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { URL_ICON_SELECTOR } from './constants';
 import { setInteractSource } from './hover-and-touch';
 
-const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
+/** Exported for the subtitle continuation measure, which must read a clipped subtitle in its unclipped state — `display: none !important` measures a zero-width first word. */
+export const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
 const HAS_PARAGRAPHS_CLASS = 'has-paragraphs';
 const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
-const TITLE_LINES_VAR = '--dynamic-views-title-lines';
+/** Exported for the same reason: a measure that leaves `clampToFit`'s override in place reads the previous clip's clamp. */
+export const TITLE_LINES_VAR = '--dynamic-views-title-lines';
 const SUBTITLE_LINES_VAR = '--dynamic-views-subtitle-lines';
 const INTERACTIVE_SELECTOR =
   'a, button, input, select, textarea, .tag, .path-segment, .path-separator, .clickable-icon, .multi-select-pill, .checkbox-container';
@@ -93,6 +95,8 @@ export function handlePosterTapReveal(
 interface PosterClipPrepared {
   contentEl: HTMLElement;
   titleEl: HTMLElement | null;
+  /** Measurement target for the title clip. `.card-title` also boxes an inline subtitle. */
+  titleTextEl: HTMLElement | null;
   subtitleEl: HTMLElement | null;
   clippable: HTMLElement[];
   textPreviewEl: HTMLElement | null;
@@ -155,22 +159,35 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
 
   const titleEl = contentEl.querySelector<HTMLElement>('.card-title');
   if (titleEl) titleEl.style.removeProperty(TITLE_LINES_VAR);
+  // The clamp variable still goes on .card-title — .card-title-text inherits it
+  // — but the rect must come from the text box: under inline placement
+  // .card-title also boxes the subtitle, and a dropped subtitle would inflate
+  // the rect the title clip is fitted against.
+  const titleTextEl =
+    titleEl?.querySelector<HTMLElement>('.card-title-text') ?? null;
 
   const clippable: HTMLElement[] = [];
 
   let subtitleEl: HTMLElement | null = null;
-  const header = contentEl.querySelector('.card-header');
-  if (header) {
-    subtitleEl = header.querySelector<HTMLElement>('.card-subtitle');
+  const titleArea = contentEl.querySelector('.card-title-area');
+  if (titleArea) {
+    // Every placement is clippable, inline included: an inline subtitle is
+    // atomic until a continuation measurement promotes it to a block-level clamp
+    // box pulled onto the title's last line, and in both states it carries its own
+    // -webkit-line-clamp reading SUBTITLE_LINES_VAR and reports a real rect — so
+    // clampToFit governs it exactly as it governs a block subtitle. Every
+    // continuation measure precedes the clip that follows it in the same flow,
+    // never the reverse.
+    subtitleEl = titleArea.querySelector<HTMLElement>('.card-subtitle');
     if (subtitleEl) {
       subtitleEl.style.removeProperty(SUBTITLE_LINES_VAR);
       clippable.push(subtitleEl);
     }
-    // Scoped to the header on purpose. A poster card with an image parents its
+    // Scoped to the title area on purpose. A poster card with an image parents its
     // URL button to .card instead, out of flow and pinned to the corner, so it
     // neither competes for content height nor can be clipped away — do NOT widen
     // this lookup to cardEl. Only an imageless poster card still has one here.
-    const urlIcon = header.querySelector<HTMLElement>(URL_ICON_SELECTOR);
+    const urlIcon = titleArea.querySelector<HTMLElement>(URL_ICON_SELECTOR);
     if (urlIcon) clippable.push(urlIcon);
   }
 
@@ -211,6 +228,7 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   return {
     contentEl,
     titleEl,
+    titleTextEl,
     subtitleEl,
     clippable,
     textPreviewEl,
@@ -234,7 +252,14 @@ function measurePosterClipGeometry(
   prepared: PosterClipPrepared,
   caps: PosterLineCaps
 ): PosterClipMeasured | null {
-  const { contentEl, titleEl, subtitleEl, clippable, textPreviewEl } = prepared;
+  const {
+    contentEl,
+    titleEl,
+    titleTextEl,
+    subtitleEl,
+    clippable,
+    textPreviewEl,
+  } = prepared;
 
   if (contentEl.scrollHeight <= contentEl.clientHeight) return null;
 
@@ -242,7 +267,7 @@ function measurePosterClipGeometry(
     contentEl.getBoundingClientRect().top + contentEl.clientHeight;
 
   const rects = clippable.map((el) => el.getBoundingClientRect());
-  const titleRect = titleEl?.getBoundingClientRect();
+  const titleRect = (titleTextEl ?? titleEl)?.getBoundingClientRect();
 
   const win = getOwnerWindow(cardEl);
   const textPreviewLineHeight = textPreviewEl

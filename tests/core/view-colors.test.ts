@@ -1,12 +1,36 @@
+import { beforeAll, afterAll } from 'vitest';
+
 import {
   applyColorSetting,
   VIEW_BACKGROUND_SETTING,
   VIEW_COLOR_SETTINGS,
   type ViewColorSetting,
 } from '../../src/core/view-colors';
+import { VALID_VIEW_VALUES } from '../../src/core/view-validation';
+
+// applyColorSetting screens custom values through isCssColor, and the shared
+// setup stub rejects everything. Recognise the shapes these tests use so the
+// screen passes what it should and still rejects prose.
+const realSupports = (globalThis as { CSS?: { supports?: unknown } }).CSS
+  ?.supports;
+beforeAll(() => {
+  (globalThis as unknown as { CSS: { supports: unknown } }).CSS.supports = (
+    _property: string,
+    value: string
+  ): boolean =>
+    /^(#[0-9a-f]{3,8}|red|blue|teal|transparent)$/i.test(value) ||
+    /^(rgb|hsl|color-mix|var|color)\(/i.test(value);
+});
+afterAll(() => {
+  (globalThis as unknown as { CSS: { supports: unknown } }).CSS.supports =
+    realSupports;
+});
 
 const titleColor = VIEW_COLOR_SETTINGS.find(
   (s) => s.key === 'titleColor'
+) as ViewColorSetting;
+const iconColor = VIEW_COLOR_SETTINGS.find(
+  (s) => s.key === 'iconColor'
 ) as ViewColorSetting;
 const shadowDepth = VIEW_COLOR_SETTINGS.find(
   (s) => s.key === 'cardShadowDepth'
@@ -108,6 +132,37 @@ describe('applyColorSetting — custom colour', () => {
     ).toBe('');
   });
 
+  it('rejects a value the engine cannot parse', () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'custom', 'banana');
+    expect(
+      el.style.getPropertyValue('--dynamic-views-title-color-custom')
+    ).toBe('');
+  });
+
+  it('clears a previously written value once the field turns unparseable', () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'custom', '#ff0000');
+    applyColorSetting(el, titleColor, 'custom', 'banana');
+    expect(
+      el.style.getPropertyValue('--dynamic-views-title-color-custom')
+    ).toBe('');
+  });
+
+  it('marks the container only while the shadow custom field holds a colour', () => {
+    const el = makeEl();
+    applyColorSetting(el, shadowColor, 'custom', '#ff0000');
+    expect(el.classList.contains('has-shadow-color-custom')).toBe(true);
+    applyColorSetting(el, shadowColor, 'custom', 'banana');
+    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+    applyColorSetting(el, shadowColor, 'custom', '   ');
+    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+    applyColorSetting(el, shadowColor, 'custom', 'red');
+    expect(el.classList.contains('has-shadow-color-custom')).toBe(true);
+    applyColorSetting(el, shadowColor, 'accent', 'red');
+    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+  });
+
   it('removes the property when the dropdown leaves Custom', () => {
     const el = makeEl();
     applyColorSetting(el, titleColor, 'custom', '#ff0000');
@@ -124,10 +179,48 @@ describe('applyColorSetting — custom colour', () => {
   });
 });
 
+describe('applyColorSetting — icon colour', () => {
+  it('swaps its own container class', () => {
+    const el = makeEl();
+    applyColorSetting(el, iconColor, 'accent', '');
+    applyColorSetting(el, iconColor, 'red', '');
+    expect(el.classList.contains('dynamic-views-icon-color-accent')).toBe(
+      false
+    );
+    expect(el.classList.contains('dynamic-views-icon-color-red')).toBe(true);
+  });
+
+  it('writes its own custom variable', () => {
+    const el = makeEl();
+    applyColorSetting(el, iconColor, 'custom', '#aabbcc');
+    expect(el.style.getPropertyValue('--dynamic-views-icon-color-custom')).toBe(
+      '#aabbcc'
+    );
+  });
+
+  it('leaves the title colour alone', () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'blue', '');
+    applyColorSetting(el, iconColor, 'green', '');
+    expect(el.classList.contains('dynamic-views-title-color-blue')).toBe(true);
+    expect(el.classList.contains('dynamic-views-icon-color-green')).toBe(true);
+  });
+});
+
 describe('VIEW_COLOR_SETTINGS table', () => {
   it('gives every custom-capable setting both a key and a variable', () => {
     for (const setting of [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING]) {
       expect(!!setting.customKey).toBe(!!setting.customVar);
+    }
+  });
+
+  // Without an entry the dropdown silently disables itself: getValidEnum returns
+  // the default for every stored value, classGroup returns [] so the swap
+  // accumulates classes instead of replacing them, and repairEnumValue stops
+  // repairing.
+  it('gives every setting an option list to validate against', () => {
+    for (const setting of [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING]) {
+      expect(VALID_VIEW_VALUES[setting.key]).toBeDefined();
     }
   });
 

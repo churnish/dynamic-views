@@ -5,8 +5,14 @@
 
 import { TFile, type App, type BasesEntry } from 'obsidian';
 import type { CardData } from './card-data';
-import type { ResolvedSettings } from '../types';
-import { getFirstBasesPropertyValue } from './property-extraction';
+import type { ImageOutcome, ResolvedSettings } from '../types';
+import {
+  getAllBasesImagePropertyValues,
+  getFirstBasesPropertyValue,
+} from './property-extraction';
+import { getFirstImageCandidate } from './content-loader';
+import { isCssColor } from './css-color';
+import { colorPropertyVar, VIEW_COLOR_SETTINGS } from './view-colors';
 import {
   isCheckboxProperty,
   isSameProperty,
@@ -14,6 +20,8 @@ import {
   toDisplayName,
   toSyntaxName,
 } from './property-display';
+import { resolveEmojiValue } from '../utils/emoji-value';
+import { resolveLucideIconName } from '../utils/icon-name';
 import { hasUriScheme } from '../utils/link-parser';
 import { formatTimestamp, extractTimestamp } from './render-utils';
 import { isTagProperty } from './property-helpers';
@@ -102,24 +110,34 @@ function isCustomTimestampProperty(
   );
 }
 
+/** The single substitution smart timestamps perform for one sort: every known
+ *  name form of the timestamp NOT being sorted by, plus the property name they
+ *  all collapse to. Held apart from both entry points so the row list and a
+ *  lone title or subtitle resolve it identically. */
+interface SmartTimestampSwap {
+  targetProperty: string;
+  replaceForms: Set<string>;
+  createdForms: Set<string>;
+  modifiedForms: Set<string>;
+}
+
 /**
- * Apply smart timestamp logic to properties
- * If sorting by created/modified time, automatically show that timestamp
- * (unless both are already shown)
+ * Resolve the swap smart timestamps would perform, or null when there is
+ * nothing to act on: the feature is off, either timestamp setting is empty, or
+ * the sort is by neither timestamp.
  */
-export function applySmartTimestamp(
-  props: string[],
+function resolveSmartTimestampSwap(
   sortMethod: string,
   settings: ResolvedSettings
-): string[] {
+): SmartTimestampSwap | null {
   // Only apply if smart timestamp is enabled
   if (!settings.smartTimestamp) {
-    return props;
+    return null;
   }
 
   // Prerequisite: both settings must be populated
   if (!settings.createdTimeProperty || !settings.modifiedTimeProperty) {
-    return props;
+    return null;
   }
 
   const createdProp = settings.createdTimeProperty;
@@ -156,23 +174,99 @@ export function applySmartTimestamp(
   );
 
   if (!sortingByCtime && !sortingByMtime) {
+    return null;
+  }
+
+  return {
+    // Replace the non-sort timestamp with the sort timestamp
+    targetProperty: sortingByCtime ? createdProp : modifiedProp,
+    replaceForms: sortingByCtime ? modifiedForms : createdForms,
+    createdForms,
+    modifiedForms,
+  };
+}
+
+/**
+ * Apply smart timestamp logic to a single property name — the title or the
+ * subtitle. Returns the property unchanged unless it names the timestamp that
+ * is NOT being sorted by, in which case it becomes the sorted one.
+ *
+ * Deliberately carries no "already shows both" check: that guard inspects the
+ * whole row list and has no meaning for a lone value.
+ */
+export function smartTimestampFor(
+  property: string,
+  sortMethod: string,
+  settings: ResolvedSettings
+): string {
+  if (!property) return property;
+
+  const swap = resolveSmartTimestampSwap(sortMethod, settings);
+  if (!swap) return property;
+
+  return swap.replaceForms.has(property) ? swap.targetProperty : property;
+}
+
+/**
+ * The title and subtitle properties after substitution, resolved together.
+ *
+ * The pair has to be resolved as a pair, not one at a time. Substituting either
+ * in isolation can land it on the property the other already holds — a title on
+ * created beside a subtitle on modified, sorted by modified, gives two rows
+ * showing the modified date. Role de-duplication cannot prevent it: that runs in
+ * `readBasesSettings` against the STORED values, and this substitution happens
+ * afterwards.
+ *
+ * The guard is `applySmartTimestamp`'s own rule, applied to the pair rather than
+ * to the row list: when the two between them already name both timestamps, the
+ * user can see both dates already and there is nothing for a substitution to
+ * reveal — so neither moves.
+ */
+export function smartTimestampForTitlePair(
+  titleProperty: string,
+  subtitleProperty: string,
+  sortMethod: string,
+  settings: ResolvedSettings
+): { titleProperty: string; subtitleProperty: string } {
+  const swap = resolveSmartTimestampSwap(sortMethod, settings);
+  if (!swap) return { titleProperty, subtitleProperty };
+
+  const namesBoth =
+    [titleProperty, subtitleProperty].some((p) => swap.createdForms.has(p)) &&
+    [titleProperty, subtitleProperty].some((p) => swap.modifiedForms.has(p));
+  if (namesBoth) return { titleProperty, subtitleProperty };
+
+  return {
+    titleProperty: smartTimestampFor(titleProperty, sortMethod, settings),
+    subtitleProperty: smartTimestampFor(subtitleProperty, sortMethod, settings),
+  };
+}
+
+/**
+ * Apply smart timestamp logic to properties
+ * If sorting by created/modified time, automatically show that timestamp
+ * (unless both are already shown)
+ */
+export function applySmartTimestamp(
+  props: string[],
+  sortMethod: string,
+  settings: ResolvedSettings
+): string[] {
+  const swap = resolveSmartTimestampSwap(sortMethod, settings);
+  if (!swap) {
     return props;
   }
 
-  const hasCreated = props.some((p) => createdForms.has(p));
-  const hasModified = props.some((p) => modifiedForms.has(p));
+  const hasCreated = props.some((p) => swap.createdForms.has(p));
+  const hasModified = props.some((p) => swap.modifiedForms.has(p));
 
   if (hasCreated && hasModified) {
     return props;
   }
 
-  // Replace the non-sort timestamp with the sort timestamp
-  const targetProperty = sortingByCtime ? createdProp : modifiedProp;
-  const replaceForms = sortingByCtime ? modifiedForms : createdForms;
-
   return props.map((prop) => {
-    if (replaceForms.has(prop)) {
-      return targetProperty;
+    if (swap.replaceForms.has(prop)) {
+      return swap.targetProperty;
     }
     return prop;
   });
@@ -204,6 +298,43 @@ export function resolveTimestampProperty(
 }
 
 /**
+ * Per-card colour overrides for every dropdown currently reading `property`.
+ *
+ * Deliberately the same chain the image path runs — `getAllBasesImagePropertyValues`
+ * for the raw values, `getFirstImageCandidate` for the one that decides, and
+ * `isCssColor` to judge it — so a value that paints a colour cover cannot fail
+ * to paint a colour title. A property holding anything else contributes nothing
+ * and the CSS fallback stands, with no JS branch.
+ *
+ * Returns undefined rather than an empty object so the common case allocates
+ * nothing: this runs once per card on every full render.
+ */
+function resolveColorOverrides(
+  app: App,
+  entry: BasesEntry,
+  settings: ResolvedSettings
+): Record<string, string> | undefined {
+  let overrides: Record<string, string> | undefined;
+
+  for (const setting of VIEW_COLOR_SETTINGS) {
+    if (!setting.propertyKey) continue;
+    if (settings[setting.key] !== 'property') continue;
+    const propertyName = settings[setting.propertyKey];
+    if (!propertyName) continue;
+
+    const candidate = getFirstImageCandidate(
+      getAllBasesImagePropertyValues(app, entry, propertyName)
+    );
+    if (!isCssColor(candidate)) continue;
+
+    overrides ??= {};
+    overrides[colorPropertyVar(setting)] = candidate;
+  }
+
+  return overrides;
+}
+
+/**
  * Transform Bases entry into CardData
  * Handles Bases-specific API (entry.getValue(), entry.file.path, etc.)
  */
@@ -215,7 +346,10 @@ export function basesEntryToCardData(
   isShuffled: boolean,
   visibleProperties: string[],
   textPreview?: string,
-  imageUrl?: string | string[]
+  imageUrl?: string | string[],
+  imageColor?: string,
+  imageIcon?: string,
+  imageEmoji?: string
 ): CardData {
   // Use file.basename directly (file name without extension)
   const fileName = entry.file.basename || entry.file.name;
@@ -333,14 +467,37 @@ export function basesEntryToCardData(
     folderPath,
     textPreview,
     imageUrl,
+    imageColor,
+    imageIcon,
+    imageEmoji,
     properties: [],
   };
 
-  // Resolve properties from config.getOrder() visible list
-  // Skip leading properties rendered as title/subtitle
-  const displayProperties = visibleProperties.slice(
-    settings._skipLeadingProperties ?? 0
-  );
+  // The same two-step the image and colour paths run, so a list yields its
+  // first non-empty entry and nothing else is tried — walking on to the first
+  // *valid* entry would make this disagree with the colour path on one value.
+  if (settings.iconProperty) {
+    const candidate = getFirstImageCandidate(
+      getAllBasesImagePropertyValues(app, entry, settings.iconProperty)
+    );
+    const icon = resolveLucideIconName(candidate);
+    if (icon) {
+      cardData.icon = icon;
+    } else {
+      // Icon-first, matching the image property. Free for everything Obsidian
+      // ships — no id in `getIconIds()` is non-ASCII — but `addIcon` stores ids
+      // verbatim, so a plugin registering an emoji id would win it here.
+      const emoji = resolveEmojiValue(candidate);
+      if (emoji) cardData.emoji = emoji;
+    }
+  }
+
+  const colorOverrides = resolveColorOverrides(app, entry, settings);
+  if (colorOverrides) cardData.colorOverrides = colorOverrides;
+
+  // Resolve properties from config.getOrder() visible list. No leading slice:
+  // the title and subtitle name their own properties now, and dropping their
+  // rows is getPropertiesRenderedElsewhere's job, downstream of here.
 
   // Include subtitle properties for smart timestamp check
   const subtitlePropsList =
@@ -349,14 +506,14 @@ export function basesEntryToCardData(
       .map((p) => p.trim())
       .filter((p) => p) || [];
 
-  let props = [...displayProperties, ...subtitlePropsList];
+  let props = [...visibleProperties, ...subtitlePropsList];
 
   // Apply smart timestamp logic (includes subtitle fallbacks)
   props = applySmartTimestamp(props, sortMethod, settings);
 
   // Extract processed subtitle props back out
-  const processedSubtitleProps = props.slice(displayProperties.length);
-  props = props.slice(0, displayProperties.length);
+  const processedSubtitleProps = props.slice(visibleProperties.length);
+  props = props.slice(0, visibleProperties.length);
 
   // Deduplicate (earlier properties take priority)
   const seen = new Set<string>();
@@ -438,11 +595,11 @@ export function transformBasesEntries(
   sortMethod: string,
   isShuffled: boolean,
   visibleProperties: string[],
-  textPreviews: Record<string, string>,
-  images: Record<string, string | string[]>,
-  hasImageAvailable: Record<string, boolean>
+  textPreviews: WeakMap<TFile, string>,
+  images: WeakMap<TFile, ImageOutcome>
 ): CardData[] {
   return entries.map((entry) => {
+    const outcome = images.get(entry.file);
     return basesEntryToCardData(
       app,
       entry,
@@ -450,8 +607,11 @@ export function transformBasesEntries(
       sortMethod,
       isShuffled,
       visibleProperties,
-      textPreviews[entry.file.path],
-      images[entry.file.path]
+      textPreviews.get(entry.file),
+      outcome?.images ?? undefined,
+      outcome?.color ?? undefined,
+      outcome?.icon ?? undefined,
+      outcome?.emoji ?? undefined
     );
   });
 }

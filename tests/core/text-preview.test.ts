@@ -210,6 +210,47 @@ Content here`;
       expect(result).toBe('This has x text');
     });
 
+    // The lone `=` is why both content atoms carry `(?!==)`: without it the
+    // negative lookahead would have nothing to reject and content could run
+    // through a closing pair.
+    it('should keep a lone equals sign inside a highlight', () => {
+      const input = 'x ==a=b== y';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('x a=b y');
+    });
+
+    // The unmarked arm requires solid edges, and the emphasis patterns run first,
+    // so a highlight wrapping bold reaches it already unwrapped.
+    it('should strip a highlight wrapping bold', () => {
+      const input = '==**bold**==';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('bold');
+    });
+
+    it('should strip bold wrapping a highlight', () => {
+      const input = '**==x==**';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('x');
+    });
+
+    // KNOWN DIVERGENCE from Obsidian's renderer, accepted deliberately. The
+    // solid-edge test runs after the comment cut and after the emphasis
+    // patterns, so an edge that is solid in the source can be whitespace by the
+    // time the highlight pattern sees it — and the run survives as literal text
+    // where Obsidian renders a highlight. Pinned so a regex change cannot move
+    // these silently.
+    it('should leave a highlight whose solid edge was a comment', () => {
+      const input = 'x ==a <!-- c -->== y';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('x ==a == y');
+    });
+
+    it('should leave a highlight whose solid edges were emphasis marks', () => {
+      const input = 'x ==**  b  **== y';
+      const result = sanitizeForTextPreview(input);
+      expect(result).toBe('x == b == y');
+    });
+
     it('should strip Markdown links', () => {
       const input = 'Visit [Google](https://google.com) for search';
       const result = sanitizeForTextPreview(input);
@@ -939,7 +980,7 @@ Tail text.`;
         mockFile,
         mockApp,
         'Property description',
-        { fallbackToContent: true, omitFirstLine: 'never' }
+        { showNoteContent: true, omitFirstLine: 'never' }
       );
 
       expect(result).toBe('Property description');
@@ -947,7 +988,7 @@ Tail text.`;
 
     it('should return property value if valid number', async () => {
       const result = await loadNotePreview(mockFile, mockApp, 42, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
       });
 
@@ -959,7 +1000,7 @@ Tail text.`;
         mockFile,
         mockApp,
         '  Property value  ',
-        { fallbackToContent: true, omitFirstLine: 'never' }
+        { showNoteContent: true, omitFirstLine: 'never' }
       );
 
       expect(result).toBe('Property value');
@@ -969,7 +1010,7 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
       });
 
@@ -981,7 +1022,7 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, undefined, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
       });
 
@@ -992,7 +1033,7 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, '', {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
       });
 
@@ -1003,7 +1044,7 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, '   ', {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
       });
 
@@ -1012,7 +1053,7 @@ Tail text.`;
 
     it('should return empty string when no property and fallback disabled', async () => {
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        fallbackToContent: false,
+        showNoteContent: false,
         omitFirstLine: 'never',
       });
 
@@ -1024,7 +1065,7 @@ Tail text.`;
 Second line`);
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'always',
       });
 
@@ -1039,7 +1080,7 @@ Content`);
         mockFile,
         mockApp,
         null,
-        { fallbackToContent: true, omitFirstLine: 'ifMatchesTitle' },
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
         'My File'
       );
 
@@ -1054,7 +1095,7 @@ Content`);
         mockFile,
         mockApp,
         null,
-        { fallbackToContent: true, omitFirstLine: 'ifMatchesTitle' },
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
         undefined,
         'Title Here'
       );
@@ -1072,7 +1113,7 @@ title: Test
 **Bold** and *italic* text`);
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
       });
 
@@ -1090,7 +1131,7 @@ title: Test
 
       await expect(
         loadNotePreview(mockFile, mockApp, null, {
-          fallbackToContent: true,
+          showNoteContent: true,
           omitFirstLine: 'never',
         })
       ).rejects.toThrow('Read failed');
@@ -1103,7 +1144,7 @@ title: Test
         mockFile,
         mockApp,
         'Property value',
-        { fallbackToContent: true, omitFirstLine: 'never' }
+        { showNoteContent: true, omitFirstLine: 'never' }
       );
 
       expect(result).toBe('Property value');
@@ -1112,7 +1153,7 @@ title: Test
 
     it('should handle number 0 as valid property value', async () => {
       const result = await loadNotePreview(mockFile, mockApp, 0, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
       });
 
@@ -1125,7 +1166,7 @@ title: Test
         .mockResolvedValue('# Heading\nContent');
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
         preserveHeadings: true,
       });
@@ -1140,7 +1181,7 @@ title: Test
         .mockResolvedValue('Line one\nLine two');
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        fallbackToContent: true,
+        showNoteContent: true,
         omitFirstLine: 'never',
         preserveNewlines: true,
       });

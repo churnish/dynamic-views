@@ -113,7 +113,6 @@ Additional cached references (constructor):
 | `headerShift` | `viewHeaderEl.offsetHeight` | Header height (~44px) — WAAPI transform target |
 | `navbarHeight` | `navbarEl.offsetHeight` | Navbar height (~52px) — WAAPI transform target |
 | `headerToContentGap` | `originalMarginTop - headerShift - safeAreaAtMount` | Constant 8px gap between header bottom and viewContent start — used in CSS `calc()` for toolbar positioning |
-| `viewPadding` | `--dynamic-views-bases-view-padding` CSS variable | Scroll container padding-top (12px) — subtracted from heading sticky tops |
 | `lockedScrollHeight` | `scrollEl.offsetHeight` | Locked scroll container height — prevents flex layout from resizing during transitions |
 
 **Bases view-header zero dimensions**: Unlike Markdown views, Bases `.view-header` children (header-left, title-container, view-actions) are empty and collapse to 0x0. Explicit `min-height: calc(safe-area-inset-top + view-header-height)` is required for the tap shield to have a layout box.
@@ -198,7 +197,7 @@ createFullScreenController(scrollEl, containerEl, plugin, register)
 ### Mount
 
 1. **Guard**: Requires `auto-full-screen` body class (Obsidian mobile full-screen setting). Idempotent — no-op if already mounted.
-2. **Measure**: Cache `originalMarginTop`, `navbarHeight`, `headerShift`, `headerToContentGap`. Measure `totalShift` via getBoundingClientRect delta (toggle `full-screen-active` temporarily). `viewPadding` is measured lazily inside `measureTotalShift()` on first hide if mount-time GBR returned 0.
+2. **Measure**: Cache `originalMarginTop`, `navbarHeight`, `headerShift`, `headerToContentGap`. Measure `totalShift` via getBoundingClientRect delta (toggle `full-screen-active` temporarily).
 3. **Lock height**: Set inline `height` on `scrollEl` to decouple `clientHeight` from flex layout changes. Set `--dynamic-views-scroll-past-end` CSS variable for scroll-past-end padding.
 4. **Pre-promote** (Android): Add `dynamic-views-navbar-animated` class on navbar (`will-change: transform, opacity`).
 5. **Attach listeners**: `scroll` (passive), `touchstart`/`touchend` (passive) on scrollEl, `touchend` (non-passive) on viewHeaderEl, `resize` on window, `drop` on viewHeaderEl (blocks Obsidian `handleDrop` from opening files when tap shield intercepts native drag events). Set up `ResizeObserver` on search row — serves two roles: `compensateSearchRowResize()` adjusts iOS scrollTop when search toggles during idle/show state, `syncShowLayoutForSearch()` re-syncs Android spacer layout (coalesced via `searchSyncRafId` rAF). `compensateSearchRowResize()` must run before `syncShowLayoutForSearch()` in the callback — the latter sets `programmaticScroll=true`, which would suppress the former.
@@ -239,7 +238,7 @@ Frame 2 (rAF):
   ├── Position overlays (applyShowOverlays, effectiveShift, toolbarBg)
   ├── Background + mask-image inlines
   ├── Hide WAAPI (header + navbar), cancel old show
-  └── Clean up overlays + heading tops, apply spacer cover
+  └── Clean up overlays, apply spacer cover
 
 Idle (500ms):
   └── settleAndroidSpacerHide() — cancel WAAPI, persist inlines, tap shield, relock
@@ -255,7 +254,7 @@ Synchronous:
 
 rAF:
   ├── Hide WAAPI (header + navbar), cancel old show
-  └── Clean up overlays + heading tops, apply spacer cover
+  └── Clean up overlays, apply spacer cover
 
 Idle (500ms):
   └── settleAndroidSpacerHide()
@@ -290,8 +289,8 @@ Synchronous:
   └── Read WAAPI "from" values (fill:forwards still active)
 
 rAF:
-  ├── Clear hide state (spacer cover, heading tops)
-  ├── Position overlays (applyShowOverlays, effectiveShift, toolbarBg, heading tops)
+  ├── Clear hide state (spacer cover)
+  ├── Position overlays (applyShowOverlays, effectiveShift, toolbarBg)
   ├── Restore mask-image gradient
   ├── Show WAAPI: header → cancel old hide → header-show class → navbar → toolbar/search fade
   └── Deferred: Capacitor status bar show (next rAF)
@@ -349,11 +348,11 @@ The spacer is an in-flow `<div>` inserted inside `scrollEl` before the container
 During show mode, toolbar and search row are positioned as `position: absolute` overlays on `leafContent` (which gets `position: relative` via `[data-dynamic-views-show]`). They cover the spacer area while fading in via WAAPI.
 
 - **`applyShowOverlays()`**: Adds the `.dynamic-views-show-overlay` CSS class to toolbar/search, which handles static properties (absolute positioning, z-index, pointer-events, padding, etc.) at specificity 0,6,0. Dynamic values — the `top` calc expression using live CSS variables (`--safe-area-inset-top`, `--view-header-height`, `headerToContentGap`) and WAAPI `opacity` fallback — remain inline. Creates `toolbarBgEl` — an opaque backing div (z-index 28) behind toolbar/search to prevent content showing through during the WAAPI opacity fade.
-- **`clearShowOverlays()`**: Removes absolute positioning, toolbarBgEl, `data-dynamic-views-show` attribute, and heading top inlines.
+- **`clearShowOverlays()`**: Removes absolute positioning, toolbarBgEl, and the `data-dynamic-views-show` attribute.
 
 ### Hide spacer cover
 
-During hide with spacer active, `applyHideSpacerCover()` adds the `.dynamic-views-spacer-cover` CSS class to the spacer, giving it a background color so content below isn't visible through it. The `::before` scrim (on `leafContent`, outside the scroll container) paints above the spacer naturally. `clearHideSpacerCover()` removes the class and calls `clearSpacerHeadingTops()` to remove stale heading inlines from the hide state.
+During hide with spacer active, `applyHideSpacerCover()` adds the `.dynamic-views-spacer-cover` CSS class to the spacer, giving it a background color so content below isn't visible through it. The `::before` scrim (on `leafContent`, outside the scroll container) paints above the spacer naturally. `clearHideSpacerCover()` removes the class.
 
 ### Spacer resolve
 
@@ -363,34 +362,11 @@ When the user scrolls to `scrollTop ≤ 1` during show mode (spacer active, bars
 
 Returns `{shift, toolbarH, searchH}` — one layout read. `shift = originalMarginTop + toolbarH + searchH`. Callers reuse the component heights to avoid redundant forced layouts (e.g., `syncToolbarBgHeight()` accepts pre-read heights).
 
-## Heading sticky tops
-
-When the spacer is active (Android show mode), sticky group headings need adjusted `top` values because the spacer pushes content down inside the scroll container.
-
-- **`applySpacerHeadingTops(effectiveShift)`**: Sets inline `top` on all `.bases-group-heading:not(.collapsed)` and `.dynamic-views-sticky-sentinel` elements. Heading top = `effectiveShift - viewPadding`. Sentinel top = heading top + 1px. Uses a `:is()` compound selector for a single `querySelectorAll` pass.
-- **`clearSpacerHeadingTops()`**: Removes inline `top` (and `z-index` on headings). Uses a broader selector WITHOUT `:not(.collapsed)` — clears ALL headings including collapsed ones, ensuring no stale inlines persist after collapse state changes during active spacer.
-
-Inline styles are used instead of CSS rules to avoid violating the `[data-dynamic-views-show]` descendant combinator invariant (attribute selectors matching real descendants trigger subtree-wide style recalc on Android's single-threaded compositor).
+## Pixel rounding
 
 ### Subpixel gap compensation
 
-`--safe-area-inset-top` is non-integer (e.g., 46.095238px on Pixel 8a). Browser rounds scrim height and sticky `top` independently, creating a 1px transparent stripe. Fix: subtract 1px from sticky `top` so heading tucks under the scrim.
-
-### Sentinel stuck delay compensation
-
-IO sentinel at `top: 0` exits viewport at scrollport top (0px), but heading sticks at `safe-area-inset-top` (~45px). 45px scroll gap before `.stuck` fires. CSS offsets sentinel to `top: calc(-1 * (safe-area-inset-top - 1px))` in full-screen mode so sentinel exit aligns with heading stick point.
-
-### Stuck heading z-index unconditional
-
-Between heading entering stuck position and IO callback firing, cards painted above heading (cards have `isolation: isolate`). Fix: unconditional `z-index: 20` on all non-collapsed sticky headings. When not stuck, heading is in normal flow above grid — z-index is inert.
-
-### Scrollbar gutter border shortfall
-
-`.bases-view` has a 5px non-overlay scrollbar on Android (`offsetWidth: 411, clientWidth: 406`). Heading `::before` extended by `bases-view-padding` (12px) from heading edge, but heading is 5px narrower than viewport due to scrollbar gutter. Extended by `bases-view-padding + 6px` (covers scrollbar + 1px safety). Masonry's `overflow-clip-margin` increased to match.
-
-### Stuck heading border clipping
-
-`overflow: clip` on `.dynamic-views-masonry.bases-cards-container` clips `::after` pseudo with negative left/right offsets. Replaced with `border-bottom` on `.bases-group-heading.stuck` — stays within heading bounds, no clipping.
+`--safe-area-inset-top` is non-integer (e.g., 46.095238px on Pixel 8a), so anything sized against it rounds independently of the scrim and can leave a 1px transparent stripe between the two.
 
 ### Obsidian hairline border
 
@@ -418,10 +394,9 @@ Chromium and WebKit hit-test `position: fixed` elements against their pre-transf
 `onHeaderTap()` listens for `touchend` (non-passive) on `.view-header`. Uses a two-layer momentum guard plus deferred reveal:
 
 1. **`preventDefault()`** — suppresses click synthesis on header children.
-2. **Heading forward** — temporarily lowers header `pointer-events`, hit-tests via `elementFromPoint`, forwards click to stuck group headings that straddle the tap shield zone.
-3. **Recency check** — if `Date.now() - lastFastScrollTime < FULL_SCREEN_REVEAL_RECENCY_MS` (200ms), the tap is rejected outright. `lastFastScrollTime` is updated in `onScroll()` whenever `delta > FULL_SCREEN_REVEAL_CANCEL_DELTA`. Needed because mobile browsers kill fling momentum on touch contact (`GestureFlingCancel` on Android), zeroing the delta that the deferred timer's scroll-delta check would see. On rejection, registers a `{ capture: true, once: true }` click listener on `viewHeaderEl` to suppress the synthesized click Android WebView fires ~300ms after `touchend` despite `preventDefault()` (see `odkb/android-chromium-quirks.md`).
-4. **Deferred timer** — starts a 100ms timer (`FULL_SCREEN_REVEAL_DEFER_MS`). If `onScroll` receives a delta > 3px (`FULL_SCREEN_REVEAL_CANCEL_DELTA`) during that window, the timer is cancelled (fast momentum suppresses reveal). If no significant scroll arrives, bars show.
-5. **Click-eater** — on successful reveal, registers a one-time capture click listener to suppress the synthesized click from the triggering touch.
+2. **Recency check** — if `Date.now() - lastFastScrollTime < FULL_SCREEN_REVEAL_RECENCY_MS` (200ms), the tap is rejected outright. `lastFastScrollTime` is updated in `onScroll()` whenever `delta > FULL_SCREEN_REVEAL_CANCEL_DELTA`. Needed because mobile browsers kill fling momentum on touch contact (`GestureFlingCancel` on Android), zeroing the delta that the deferred timer's scroll-delta check would see. On rejection, registers a `{ capture: true, once: true }` click listener on `viewHeaderEl` to suppress the synthesized click Android WebView fires ~300ms after `touchend` despite `preventDefault()` (see `odkb/android-chromium-quirks.md`).
+3. **Deferred timer** — starts a 100ms timer (`FULL_SCREEN_REVEAL_DEFER_MS`). If `onScroll` receives a delta > 3px (`FULL_SCREEN_REVEAL_CANCEL_DELTA`) during that window, the timer is cancelled (fast momentum suppresses reveal). If no significant scroll arrives, bars show.
+4. **Click-eater** — on successful reveal, registers a one-time capture click listener to suppress the synthesized click from the triggering touch.
 
 ## Resize handling
 
@@ -466,7 +441,6 @@ Without the gradient swap, removing mask-image (`none` → CSS gradient) destroy
 | `full-screen-active` | Both | `hideBarsUI()` | iOS: show idle. Android: `commitSpacerResolve()` or unmount | Hides header/toolbar/search, collapses margins |
 | `full-screen-showing` | iOS only | `showBarsUI()` | Show idle | Higher-specificity overrides to restore bars |
 | `data-dynamic-views-show` | Android only | `applyShowOverlays()` | `clearShowOverlays()` | Containing block for overlays, scrim/gradient CSS |
-| `dynamic-views-grouped` | Both | Grid/Masonry view (grouped) | View change | Grouped scrim variant (opaque, z-index 25) |
 
 ### On `.view-header`
 
@@ -505,20 +479,16 @@ Without the gradient swap, removing mask-image (`none` → CSS gradient) destroy
 
 | Variant | Z-index | Background | Pointer-events |
 |---|---|---|---|
-| Ungrouped hide | 10 | `linear-gradient(to bottom, bg 0, transparent safe-area)` | `none` |
-| Grouped hide | 25 | `var(--dynamic-views-view-bg-color, background-primary)` | `none` |
-| Android show (`[data-dynamic-views-show]`) | inherited (10/25) | `background-primary`, full margin-top height | Grouped: `auto` |
+| Hide | 10 | `linear-gradient(to bottom, bg 0, transparent safe-area)` | `none` |
+| Android show (`[data-dynamic-views-show]`) | inherited (10) | `background-primary`, full margin-top height | `none` |
 
-**Ungrouped scrim property ordering**: `applyShowInlines()` must set scrim background properties BEFORE `margin-top`. Setting margin-top first creates a gap; Chromium WebView renders intermediate layout within a single synchronous tick, exposing workspace background through the gradient scrim's transparent portion for one frame.
+**Scrim property ordering**: `applyShowInlines()` must set scrim background properties BEFORE `margin-top`. Setting margin-top first creates a gap; Chromium WebView renders intermediate layout within a single synchronous tick, exposing workspace background through the gradient scrim's transparent portion for one frame.
 
 ### Z-index stack (full-screen active)
 
 ```
-10  ungrouped ::before scrim
-20  sticky group headers
+10  ::before scrim
 21  hovered card enlarge/elevate
-24  headings during spacer show (inline z-index)
-25  grouped ::before scrim
 28  toolbarBgEl (opaque backing during show fade)
 29  toolbar/search overlays (absolute positioned during show)
 30  header during show animation / tap shield
@@ -576,7 +546,7 @@ When bars are hidden, tapping the scroll area reveals them. The `onTouchEnd` han
 | **Cover image** | `.card-cover` | Opens image viewer |
 | **Thumbnail** | `.card-thumbnail` | Opens image viewer |
 | **Poster card with image** | `.image-format-poster.has-poster` | Toggles poster-revealed |
-| **Group collapse region** | `.bases-group-collapse-region` | Triggers fold/unfold |
+| **Group heading** | `.bases-group-heading` | Triggers fold/unfold |
 
 Cover/thumbnail exemption has one exception: if image viewer is disabled AND open action is "press on title", the image tap is non-interactive, so bars reveal.
 
@@ -687,5 +657,5 @@ Android WebView uses a single-threaded (synchronous) compositor — the impl thr
 15. **Tap shield cleared before show WAAPI (Android)**: The class's `transform: translateY(0)` would be read as the animation start, producing a fade-only transition with no slide.
 16. **`full-screen-active` on leafContent, not body**: Scopes style invalidation to the leaf subtree (~360 elements) instead of the entire document (~3000+). Also prevents multi-controller races.
 17. **CSS `calc()` for toolbar positioning**: Uses `calc(var(--safe-area-inset-top) + var(--view-header-height) + headerToContentGap)` — resolves at paint time with live CSS variable values. Eliminates JS/CSS mismatch during Android orientation changes where `env(safe-area-inset-top)` oscillates.
-18. **Search row ResizeObserver dual role**: `compensateSearchRowResize()` adjusts iOS `scrollTop` when search toggles during idle (no full-screen classes) or show (`full-screen-active` + `full-screen-showing`) state — uses `borderBoxSize` from the RO entry to avoid `offsetHeight` read. `syncShowLayoutForSearch()` re-syncs Android spacer height, heading tops, and toolbarBg during active show mode. **Call order is load-bearing**: `compensateSearchRowResize()` must run first — `syncShowLayoutForSearch()` sets `programmaticScroll=true` synchronously, which would suppress the iOS compensation. Guards: `isAndroid` (skip iOS path), `barsHidden` (suppress during hide — CSS collapses search), `programmaticScroll` (suppress during settle — settle does its own compensation), `full-screen-active` without `full-screen-showing` (suppress during pure hide state).
+18. **Search row ResizeObserver dual role**: `compensateSearchRowResize()` adjusts iOS `scrollTop` when search toggles during idle (no full-screen classes) or show (`full-screen-active` + `full-screen-showing`) state — uses `borderBoxSize` from the RO entry to avoid `offsetHeight` read. `syncShowLayoutForSearch()` re-syncs Android spacer height and toolbarBg during active show mode. **Call order is load-bearing**: `compensateSearchRowResize()` must run first — `syncShowLayoutForSearch()` sets `programmaticScroll=true` synchronously, which would suppress the iOS compensation. Guards: `isAndroid` (skip iOS path), `barsHidden` (suppress during hide — CSS collapses search), `programmaticScroll` (suppress during settle — settle does its own compensation), `full-screen-active` without `full-screen-showing` (suppress during pure hide state).
 19. **Show bridge rapid show→hide safety**: Hide path clears container margin-top (bridge). `showBridgeActive` flag tells hide rAF to skip scrollTop reversal — scrollTop was never increased by show path, so no reversal needed.

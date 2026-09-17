@@ -28,6 +28,7 @@ export const TEXT_COLOR_PRESETS = [
   'blue',
   'purple',
   'pink',
+  'property',
   'custom',
 ] as const;
 
@@ -68,6 +69,7 @@ export const CARD_BACKGROUND_PRESETS = [
   'blue',
   'purple',
   'pink',
+  'property',
   'custom',
 ] as const;
 
@@ -91,6 +93,7 @@ export const SHADOW_COLOR_PRESETS = [
   'blue',
   'purple',
   'pink',
+  'property',
   'custom',
 ] as const;
 
@@ -103,11 +106,12 @@ export const SHADOW_COLOR_PRESETS = [
  */
 export type PresetSettingKey =
   | 'titleColor'
+  | 'iconColor'
   | 'subtitleColor'
   | 'textPreviewColor'
   | 'propertyNameColor'
   | 'propertyValueColor'
-  | 'cardColor'
+  | 'cardBackgroundColor'
   | 'cardBorderColor'
   | 'cardShadowDepth'
   | 'cardShadowDepthHover'
@@ -117,11 +121,36 @@ export type PresetSettingKey =
 /** ViewDefaults keys holding the free-text colour paired with a preset dropdown */
 export type CustomColorSettingKey =
   | 'titleColorCustom'
+  | 'iconColorCustom'
   | 'subtitleColorCustom'
   | 'textPreviewColorCustom'
   | 'propertyNameColorCustom'
   | 'propertyValueColorCustom'
-  | 'cardColorCustom'
+  | 'cardBackgroundColorCustom'
   | 'cardBorderColorCustom'
   | 'cardShadowColorCustom'
   | 'viewBackgroundCustom';
+
+/**
+ * ViewDefaults keys naming the property a per-card colour is read from.
+ *
+ * One per dropdown that offers `property` — view background is absent because it
+ * paints one element for the whole view, so a per-card value has nowhere to go.
+ *
+ * An array rather than a bare union, unlike the two key types above: the schema
+ * reader walks it to exclude every colour property from title derivation, and a
+ * union alone cannot be iterated.
+ */
+export const COLOR_PROPERTY_KEYS = [
+  'titleColorProperty',
+  'iconColorProperty',
+  'subtitleColorProperty',
+  'textPreviewColorProperty',
+  'propertyNameColorProperty',
+  'propertyValueColorProperty',
+  'cardBackgroundColorProperty',
+  'cardBorderColorProperty',
+  'cardShadowColorProperty',
+] as const;
+
+export type ColorPropertySettingKey = (typeof COLOR_PROPERTY_KEYS)[number];

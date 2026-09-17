@@ -2,13 +2,13 @@
 title: Settings resolution pipeline
 description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, and migration.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-02
+updated: 2026-09-14
 ---
 # Settings resolution pipeline
 
 See also: [`odkb/obsidian-api-quirks.md`](https://github.com/churnish/odkb/blob/main/obsidian-api-quirks.md)
 
-The settings resolution pipeline merges static defaults, template overrides, and per-view config into fully resolved settings objects for Bases. Covers the three-layer resolution chain, sparse storage pattern, position-based title/subtitle derivation, stale config guards, type coercion, template system, and migration. For the user-facing setting keys, defaults, ranges, and programmatic API, see [view-configuration.md](../patterns/view-configuration.md).
+The settings resolution pipeline merges static defaults, template overrides, and per-view config into fully resolved settings objects for Bases. Covers the three-layer resolution chain, sparse storage pattern, order-set blanking of property settings, stale config guards, type coercion, template system, and migration. For the user-facing setting keys, defaults, ranges, and programmatic API, see [view-configuration.md](../patterns/view-configuration.md).
 
 ## Files
 
@@ -51,10 +51,8 @@ Per-view visual settings. 50 fields covering card size, title, text preview, ima
 | Field                     | Type                            | Default         | Notes                                                                               |
 | ------------------------- | ------------------------------- | --------------- | ----------------------------------------------------------------------------------- |
 | `cardSize`                | `number`                        | `300`           | Card width in pixels                                                                |
-| `titleProperty`           | `string`                        | `'file.name'`   | Position-based derivation when `displayFirstAsTitle` is ON                          |
-| `subtitleProperty`        | `string`                        | `'file.folder'` | Position-based derivation when `displaySecondAsSubtitle` is ON                      |
-| `displayFirstAsTitle`     | `boolean`                       | `false`         | Overridden by `BASES_DEFAULTS` (`true`)                                             |
-| `displaySecondAsSubtitle` | `boolean`                       | `false`         | Overridden by `BASES_DEFAULTS` (`false`)                                            |
+| `titleProperty`           | `string`                        | `''`            | Blanked when absent from `getOrder()`. Seeded `file.name` on a new view only        |
+| `subtitleProperty`        | `string`                        | `''`            | Blanked when absent from `getOrder()`, and whenever `titleProperty` is empty        |
 | `propertyNames`           | `'hide' \| 'inline' \| 'above'` | `'hide'`        | Overridden by `BASES_DEFAULTS` (`'inline'`). Has stale config guard                 |
 | `minimumColumns`          | `1 \| 2`                        | `1`             | Masonry default is `2` (view-type-specific, not in `BASES_DEFAULTS`)                |
 | `imageFormat`             | enum                            | `'thumbnail'`   | Has stale config guard                                                              |
@@ -63,7 +61,7 @@ Per-view visual settings. 50 fields covering card size, title, text preview, ima
 | `textPreviewColor`        | enum                            | `'muted'`       | CSS-only                                                                            |
 | `propertyNameColor`       | enum                            | `'faint'`       | CSS-only                                                                            |
 | `propertyValueColor`      | enum                            | `'muted'`       | CSS-only. Replaced the with-names/without-names split                               |
-| `cardColor`               | enum                            | `'subtle'`      | CSS-only                                                                            |
+| `cardBackgroundColor`               | enum                            | `'subtle'`      | CSS-only                                                                            |
 | `cardBorderColor`         | enum                            | `'faint'`       | CSS-only                                                                            |
 | `cardShadowDepth`         | enum                            | `'none'`        | CSS-only                                                                            |
 | `cardShadowDepthHover`    | enum                            | `'none'`        | CSS-only                                                                            |
@@ -76,17 +74,15 @@ Per-view visual settings. 50 fields covering card size, title, text preview, ima
 
 Bases-only overrides that shadow `ViewDefaults` fields.
 
-| Field                     | Type                            | Default    | Shadows                                |
-| ------------------------- | ------------------------------- | ---------- | -------------------------------------- |
-| `displayFirstAsTitle`     | `boolean`                       | `true`     | `ViewDefaults.displayFirstAsTitle`     |
-| `displaySecondAsSubtitle` | `boolean`                       | `false`    | `ViewDefaults.displaySecondAsSubtitle` |
-| `propertyNames`           | `'hide' \| 'inline' \| 'above'` | `'inline'` | `ViewDefaults.propertyNames`           |
+| Field           | Type                            | Default    | Shadows                      |
+| --------------- | ------------------------------- | ---------- | ---------------------------- |
+| `propertyNames` | `'hide' \| 'inline' \| 'above'` | `'inline'` | `ViewDefaults.propertyNames` |
 
 ### Resolved types
 
 | Type                    | Definition                                                                       | Used by                     |
 | ----------------------- | -------------------------------------------------------------------------------- | --------------------------- |
-| `ResolvedSettings` | `PluginSettings & ViewDefaults` + `_displayNameMap?` + `_skipLeadingProperties?` | Bases rendering pipeline    |
+| `ResolvedSettings` | `PluginSettings & ViewDefaults` + `_displayNameMap?` | Bases rendering pipeline    |
 
 ### PluginData (`src/types.ts`)
 
@@ -115,7 +111,7 @@ Top-level persisted structure.
 
 Precedence (highest wins): `config.get()` -> `templateOverrides` -> `BASES_DEFAULTS` -> `VIEW_DEFAULTS`. Plugin-level fields come from `pluginSettings` without overlap (different key sets).
 
-Return type: `ResolvedSettings` (includes computed `_skipLeadingProperties`).
+Return type: `ResolvedSettings`.
 
 ### Schema defaults path
 
@@ -148,19 +144,23 @@ New view detection: `!config || config.get('id') == null`. The `id` field is ass
  │     (type-checked: getString, getBool, getNumber,           │
  │      or getValidEnum with stale config fallback)            │
  │                                                             │
- │  3. Derive position-based title/subtitle from getOrder()    │
- │     (overrides titleProperty / subtitleProperty)            │
- │                                                             │
- │  4. Filter hidden properties against getOrder()             │
- │     (textPreviewProperty / urlProperty cleared if not in    │
+ │  3. Filter hidden properties against getOrder()             │
+ │     (titleProperty / subtitleProperty /                     │
+ │      textPreviewProperty / urlProperty cleared if not in    │
  │      the visible order set)                                 │
  │                                                             │
- │  5. Hardcoded fields bypass config entirely:                │
+ │  4. Blank subtitleProperty when titleProperty is empty      │
+ │     (after step 3, so a hidden title takes its subtitle)    │
+ │                                                             │
+ │  5. De-duplicate the four text roles, in the precedence     │
+ │     title → subtitle → textPreview → url                    │
+ │     (a later role holding a claimed id resolves to '')      │
+ │                                                             │
+ │  6. Hardcoded fields bypass config entirely:                │
  │     showPropertiesAbove = defaults.showPropertiesAbove      │
  │     invertPropertyPosition = defaults.invertPropertyPosition│
  │                                                             │
- │  6. Merge: { ...pluginSettings, ...viewSettings,            │
- │              _skipLeadingProperties }                        │
+ │  7. Merge: { ...pluginSettings, ...viewSettings }           │
  │     → returns ResolvedSettings                              │
  └─────────────────────────────────────────────────────────────┘
 ```
@@ -209,13 +209,13 @@ It is intentionally skipped on subsequent renders to avoid `vault.process()` rac
 1. **Caller guard**: Aborts (returns `null`) if the calling view's name isn't in the on-disk YAML yet (Obsidian may not have flushed a newly created view).
 2. **ID pre-scan**: Counts ID occurrences across all view entries to detect duplicates. Used in step 3 to distinguish renames from duplicates.
 3. **ID management**: For each Dynamic Views view entry:
-   - If `id` is missing or the name portion doesn't match the current view name, generates a new `id` (`{hash}-{viewName}`).
+   - If `id` is missing or the name portion doesn't match the current view name, generates a new `id` (`{hash} {viewName}`; a hyphen in place of the space is the older form and still parses).
    - **Rename detection**: If an existing unique ID's name portion changed, it's a rename (not a new view). The old `basesState` is migrated to the new ID via `migrateBasesState()`.
    - **New view detection**: If a new ID is needed and it's NOT a rename, it's a new view. Template values are injected into the YAML (see [Template application](#template-system)).
 4. **Stale key removal**: Deletes any key not in `ALLOWED_VIEW_KEYS` (a union of Bases-native keys, `ViewDefaults` keys, `isTemplate`, and `id`).
 5. **Type validation**: Deletes values whose type doesn't match `VIEW_DEFAULTS_TYPES` (skipping `minimumColumns` — YAML stores strings, defaults store numbers).
 6. **Enum validation**: Resets invalid enum values to the first entry in `VALID_VIEW_VALUES`.
-7. **Legacy key deletion**: Explicitly deletes `titleProperty` and `subtitleProperty` — they are valid `ViewDefaults` keys but stale in Bases YAML (now position-derived).
+7. **Title seeding**: In the new-view branch only, writes `titleProperty: file.name` when the key holds no value — the VALUE is tested, not key presence, because Obsidian pre-populates the empty schema default. The template write that follows overwrites it, so a template naming a title wins.
 8. **Sparse cleanup**: Deletes YAML keys whose value matches `VIEW_DEFAULTS`, with two exceptions:
    - Keys in `BASES_DEFAULTS` are preserved (the `VIEW_DEFAULTS` value is a meaningful non-default choice in Bases context).
    - Keys present in the active template are preserved (the `VIEW_DEFAULTS` value is an explicit user choice that differs from the template-modified effective default).
@@ -263,34 +263,40 @@ Only non-default values are persisted. This keeps `data.json` minimal and ensure
 
 Empty templates after cleanup are deleted entirely.
 
-## Position-based title/subtitle derivation
+## Order-set blanking
 
-When `displayFirstAsTitle` is ON (Bases only), title and subtitle are derived from property order positions rather than stored as explicit property names.
+Four settings name a property whose **text** the card renders somewhere: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty`. All four are blanked when the property they name is absent from `config.getOrder()` — hiding a property from the view is therefore a second route to a titleless card, alongside clearing the picker.
 
-### Algorithm (`readBasesSettings()`)
+### Subtitle gating order
 
-1. Read `textPreviewProperty`, `urlProperty`, `imageProperty` as the "special" set.
-2. Get `config.getOrder()` — the ordered property list from the `.base` file.
-3. Filter out special properties to get `candidateOrder`.
-4. `titleProperty` = `candidateOrder[0]` (first non-special property).
-5. If `displaySecondAsSubtitle` is ON: `subtitleProperty` = `candidateOrder[1]`.
-6. `_skipLeadingProperties` = index of the last consumed property in the original `order` + 1.
+`readBasesSettings()` blanks `subtitleProperty` whenever `titleProperty` is empty, as the **last** step, after the order-set blanking above. The order is load-bearing: gating the subtitle at read time instead would let a title that is stored but hidden from the view blank itself afterwards while the subtitle survived, and `renderCard` would then build a subtitle-only header.
 
-### \_skipLeadingProperties
+### Role de-duplication
 
-Computed as `order.indexOf(candidateOrder[N]) + 1` — the index of the last consumed candidate in the **original** `config.getOrder()` array, plus one. Special properties (text preview, URL, image) that appear before the title candidate in `getOrder()` inflate the value beyond 1 even for title alone.
+The pickers cannot prevent every collision, so `readBasesSettings()` de-duplicates as well, immediately after the subtitle gate. Two paths reach a collision no filter sees:
 
-| Value | Meaning                                                                                |
-| ----- | -------------------------------------------------------------------------------------- |
-| `0`   | `displayFirstAsTitle` is OFF, or no candidate properties exist                         |
-| `≥1`  | Index of last consumed property in original `config.getOrder()` + 1 (title only)       |
-| `≥2`  | Index of last consumed property in original `config.getOrder()` + 1 (title + subtitle) |
+- **An inert subtitle reserves nothing**, so while the title is empty the title picker offers a property the subtitle already stores. Set it there and restore the title, and both roles hold the same id.
+- **A hand-edited `.base`** never passes through a picker at all.
 
-Computed on every render. Never persisted. Consumed by card rendering to skip rendering title/subtitle properties in the property row.
+The first role to claim an id keeps it; any later role holding the same id resolves to `''`. Precedence is fixed — `titleProperty`, `subtitleProperty`, `textPreviewProperty`, `urlProperty`, the order the rows are declared in the schema — because `readBasesSettings()` sees only stored values, never the order they were set in, so there is no "most recently chosen" to prefer.
 
-### Filter in schema
+**Resolution-time only.** The correction is never written back with `config.set()`: that would be a write to a user's file from a render path.
 
-`getPositionTitleProps()` in `getBasesViewOptions()` mirrors the same derivation to exclude title/subtitle properties from `textPreviewProperty` and `urlProperty` dropdowns.
+### Mutual exclusivity
+
+The four roles are mutually exclusive — one property can fill only one of them. `getBasesViewOptions()` enforces this with a single filter factory, `roleFilter(self)`, shared by all four pickers. It applies three rules:
+
+| Rule | Why |
+|---|---|
+| Property must be in `getOrder()` | Mirrors the blanking above — a hidden property is a setting with no effect |
+| Reject a property held by another **live** role | One property, one role |
+| Never reject `self`'s own current value | Obsidian seeds each control from `config.get(key) ?? default` and then runs that control's filter over the value; rejecting it renders the control blank |
+
+`isRoleInert(key)` decides "live": only `subtitleProperty` can be inert, and only while the title is empty. An inert role reserves nothing — a subtitle that cannot render must not lock its property away from the other three, nor out of the property rows.
+
+`getDisplayablePropertyCount()` excludes the same set (`getTextRoleProps()` with no `self`) under the same inertness rule, or the pairing gates open one property too early.
+
+`imageProperty`, `iconProperty` and the colour properties stay out of this: they take `freeTextPropertyFilter`, none renders the property's text, and the image property is deliberately outside the row-suppression set (#437).
 
 ## Stale config guards
 
@@ -382,10 +388,7 @@ delete this.data.basesStates[oldId];
 
 ### Legacy YAML cleanup (`cleanUpBaseFile()`)
 
-Two separate cleanup mechanisms:
-
-1. **ALLOWED_VIEW_KEYS filter**: Removes keys not in the allowed set. Covers stale keys from previous versions.
-2. **Explicit per-key deletion**: `titleProperty`/`subtitleProperty` are deleted by a dedicated deletion block — they ARE in `ALLOWED_VIEW_KEYS` (as `ViewDefaults` keys) but are no longer valid in Bases YAML (now position-derived via `displayFirstAsTitle`/`displaySecondAsSubtitle`).
+One cleanup mechanism: the **ALLOWED_VIEW_KEYS filter** removes keys not in the allowed set, which is spread from `Object.keys(VIEW_DEFAULTS)`. A retired setting therefore needs no per-key deletion block — dropping it from `VIEW_DEFAULTS` is what strips it from every `.base` file. This is how the `displayFirstAsTitle` / `displaySecondAsSubtitle` toggles left, with **no migration**: every pre-existing view loses its title on upgrade and recovers per view by setting `Title property`.
 
 Invalid enum values are reset to the first valid value from `VALID_VIEW_VALUES`.
 
@@ -397,14 +400,15 @@ Invalid enum values are reset to the first valid value from `VALID_VIEW_VALUES`.
 
 1. **Template is read-only until explicitly toggled.** The `isTemplate` toggle is the only way to snapshot current settings as a template. Templates are never auto-updated.
 2. **New view detection uses three functionally equivalent signals.** Schema defaults: `!config || config.get('id') == null`. YAML injection: `cleanUpBaseFile()` checks raw `viewObj.id` presence and name match, returns `isNew` flag. Config fallbacks: caller passes `templateOverrides` conditionally based on `isNew` from `cleanUpBaseFile()`.
-3. **`_skipLeadingProperties` is computed, never persisted.** Recalculated on every `readBasesSettings()` call from the current property order.
-4. **`BASES_DEFAULTS.displayFirstAsTitle = true`** overrides `VIEW_DEFAULTS.displayFirstAsTitle = false` — title is derived from property order by default.
-5. **Stale config guards prevent reverts from duplicate callbacks.** `imageFormat` and `propertyNames` fall back to `previousSettings` when config returns invalid values.
-6. **`minimumColumns` requires coercion at every boundary.** Bases YAML stores `"one"`/`"two"` strings; internal types use `1 | 2` numbers. Masonry defaults to `2`, Grid to `1`. All sites use `getMinimumColumnsDefault(viewType)` as single source of truth.
-7. **Sparse storage ensures new defaults propagate.** Only non-default values are persisted, so adding a new default or changing an existing one automatically applies to all users who haven't overridden it.
-8. **Template cleanup runs on every plugin load.** Stale keys, wrong types, and invalid enum values are removed from templates before use.
-9. **Obsidian pre-populates schema defaults into new `.base` YAML.** `cleanUpBaseFile()` runs AFTER this, so template injection must unconditionally overwrite — not guard with `if (!(key in viewObj))`.
-10. **`getBasesViewOptions()` is NOT called on view creation.** Only called when the settings panel is opened. Template injection for new views happens in `cleanUpBaseFile()`, not via schema defaults.
-11. **`cleanUpBaseFile()` runs only on first render or rename.** Subsequent renders skip it to avoid `vault.process()` racing with Obsidian's debounced config writes. The caller checks `!this.viewId || name mismatch`.
-12. **`VALID_VIEW_VALUES` and `VIEW_DEFAULTS_TYPES` are the single source of truth for validation.** `VALID_VIEW_VALUES` is shared by `cleanUpBaseFile()`, `cleanupTemplateSettings()`, and `getValidEnum()`. `VIEW_DEFAULTS_TYPES` is shared by `cleanUpBaseFile()` and `cleanupTemplateSettings()` (not used by `getValidEnum()`). Adding a new enum option or field type requires updating only `view-validation.ts` and `constants.ts`.
-13. **Templates participate at three resolution points.** Schema defaults (GUI), YAML injection (`cleanUpBaseFile`), and config fallbacks (`readBasesSettings`). All three use the same new-view detection and template source. The redundancy is a safety net — YAML injection is primary.
+3. **One property, one text role.** `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` are de-duplicated in that fixed precedence at resolution, so no id is ever held by two roles — `getPropertiesRenderedElsewhere()` would otherwise suppress one row against two claims.
+4. **A subtitle never renders without a title.** `readBasesSettings()` blanks `subtitleProperty` whenever `titleProperty` is empty, as the last step after order-set blanking, so `hasTitle === false` implies `hasSubtitle === false`.
+5. **Only a view with no `id` is seeded a title.** `cleanUpBaseFile()` stamps an `id` on first render, so a title the user clears is never re-seeded — and no pre-existing view can be seeded either.
+6. **Stale config guards prevent reverts from duplicate callbacks.** `imageFormat` and `propertyNames` fall back to `previousSettings` when config returns invalid values.
+7. **`minimumColumns` requires coercion at every boundary.** Bases YAML stores `"one"`/`"two"` strings; internal types use `1 | 2` numbers. Masonry defaults to `2`, Grid to `1`. All sites use `getMinimumColumnsDefault(viewType)` as single source of truth.
+8. **Sparse storage ensures new defaults propagate.** Only non-default values are persisted, so adding a new default or changing an existing one automatically applies to all users who haven't overridden it.
+9. **Template cleanup runs on every plugin load.** Stale keys, wrong types, and invalid enum values are removed from templates before use.
+10. **Obsidian pre-populates schema defaults into new `.base` YAML.** `cleanUpBaseFile()` runs AFTER this, so template injection must unconditionally overwrite — not guard with `if (!(key in viewObj))`.
+11. **`getBasesViewOptions()` is NOT called on view creation.** Only called when the settings panel is opened. Template injection for new views happens in `cleanUpBaseFile()`, not via schema defaults.
+12. **`cleanUpBaseFile()` runs only on first render or rename.** Subsequent renders skip it to avoid `vault.process()` racing with Obsidian's debounced config writes. The caller checks `!this.viewId || name mismatch`.
+13. **`VALID_VIEW_VALUES` and `VIEW_DEFAULTS_TYPES` are the single source of truth for validation.** `VALID_VIEW_VALUES` is shared by `cleanUpBaseFile()`, `cleanupTemplateSettings()`, and `getValidEnum()`. `VIEW_DEFAULTS_TYPES` is shared by `cleanUpBaseFile()` and `cleanupTemplateSettings()` (not used by `getValidEnum()`). Adding a new enum option or field type requires updating only `view-validation.ts` and `constants.ts`.
+14. **Templates participate at three resolution points.** Schema defaults (GUI), YAML injection (`cleanUpBaseFile`), and config fallbacks (`readBasesSettings`). All three use the same new-view detection and template source. The redundancy is a safety net — YAML injection is primary.

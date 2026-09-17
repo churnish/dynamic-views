@@ -89,9 +89,29 @@ export function getFirstBasesPropertyValue(
 }
 
 /**
- * Get ALL image values from ALL comma-separated properties (Bases)
- * Only accepts text and list property types containing image paths/URLs
- * Returns array of all image paths/URLs found across all properties
+ * The one property a setting names.
+ *
+ * Every picker that feeds these readers writes exactly one name, so a comma in a
+ * stored value can only come from a hand-edited `.base`. The first name wins and
+ * the rest are ignored, rather than the value resolving as a list the UI can
+ * neither produce nor show — one setting, one property, everywhere.
+ *
+ * NOT `parsePropertyList`, which stays a real list parser for
+ * `invertPropertyPairing`.
+ */
+export function getFirstPropertyName(propertyString: string): string {
+  return propertyString.split(',')[0]?.trim() ?? '';
+}
+
+/**
+ * Get ALL string values from the property a setting names (Bases)
+ *
+ * Named for its first caller, but generic: it stringifies text, number and list
+ * values without inspecting them, so the result is whatever the property holds
+ * — image paths, URLs, or a CSS colour. A list-valued property therefore still
+ * yields many strings; what it never does is read a second property. Unlike
+ * `getFirstBasesPropertyValue` it neither stops at a present-but-empty property
+ * nor returns raw `{data}`.
  */
 export function getAllBasesImagePropertyValues(
   app: App,
@@ -100,32 +120,37 @@ export function getAllBasesImagePropertyValues(
 ): string[] {
   if (!propertyString || !propertyString.trim()) return [];
 
-  const properties = propertyString
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p) => p);
+  const prop = getFirstPropertyName(propertyString);
+  if (!prop) return [];
   const allImages: string[] = [];
 
-  for (const prop of properties) {
-    const value = entry.getValue(prop as unknown as BasesPropertyId);
+  let value: unknown;
+  try {
+    value = entry.getValue(prop as unknown as BasesPropertyId);
+  } catch {
+    // Obsidian's getValue can throw when entry's internal property data is
+    // null. Callers run inside a per-entry map, so an uncaught throw here
+    // would abort the whole batch rather than cost this one property.
+    return allImages;
+  }
 
-    // Extract data from {data: value} structure (both regular and formula properties use this)
-    if (!value || !(typeof value === 'object' && 'data' in value)) continue;
-    const data = value.data;
-    if (data == null || data === '') continue;
+  // Extract data from {data: value} structure (both regular and formula properties use this)
+  if (!value || !(typeof value === 'object' && 'data' in value))
+    return allImages;
+  const data = value.data;
+  if (data == null || data === '') return allImages;
 
-    // Process data (array or single value)
-    if (Array.isArray(data)) {
-      for (const item of data) {
-        if (typeof item === 'string' || typeof item === 'number') {
-          const str = String(item);
-          if (str.trim()) allImages.push(str);
-        }
+  // Process data (array or single value)
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      if (typeof item === 'string' || typeof item === 'number') {
+        const str = String(item);
+        if (str.trim()) allImages.push(str);
       }
-    } else if (typeof data === 'string' || typeof data === 'number') {
-      const str = String(data);
-      if (str.trim()) allImages.push(str);
     }
+  } else if (typeof data === 'string' || typeof data === 'number') {
+    const str = String(data);
+    if (str.trim()) allImages.push(str);
   }
 
   return allImages;

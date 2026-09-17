@@ -541,7 +541,7 @@ describe('clipPosterStaticOverflow', () => {
     mockRect(content, { top: 0, bottom: 200, height: 200 });
 
     const header = document.createElement('div');
-    header.className = 'card-header';
+    header.className = 'card-title-area';
     const subtitle = document.createElement('div');
     subtitle.className = 'card-subtitle';
     // Fully below clipBottom
@@ -630,7 +630,7 @@ describe('clipPosterStaticOverflow', () => {
     mockRect(content, { top: 0, bottom: 200, height: 200 });
 
     const header = document.createElement('div');
-    header.className = 'card-header';
+    header.className = 'card-title-area';
     const subtitle = document.createElement('div');
     subtitle.className = 'card-subtitle';
     // Partially visible: top 160, bottom 220 (40px available)
@@ -670,7 +670,7 @@ describe('clipPosterStaticOverflow', () => {
     mockRect(content, { top: 0, bottom: 200, height: 200 });
 
     const header = document.createElement('div');
-    header.className = 'card-header';
+    header.className = 'card-title-area';
     const title = document.createElement('div');
     title.className = 'card-title';
     title.style.setProperty('--dynamic-views-title-lines', '1');
@@ -866,7 +866,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
     mockRect(content, { top: 0, bottom: 200, height: 200 });
 
     const header = document.createElement('div');
-    header.className = 'card-header';
+    header.className = 'card-title-area';
     const subtitle = document.createElement('div');
     subtitle.className = 'card-subtitle';
     mockRect(subtitle, { top: 160, bottom: 220 });

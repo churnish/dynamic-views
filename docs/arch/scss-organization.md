@@ -17,7 +17,7 @@ The plugin's styles are authored as SCSS partials compiled via Dart Sass (`npm r
  2. Foundation                 _variables, _focus, _container
  3. View layout                _grid-masonry-shared, _full-screen, _grid-view
  4. Overlays                   _image-viewer
- 5. Card internals             card/_core, card/_previews, card/_header,
+ 5. Card internals             card/_core, card/_previews, card/_title-area,
                                card/_url-button
  6. Image formats              card/_cover, card/_cover-elements, card/_cover-placeholders,
                                card/_cover-side, card/_images, card/_backdrop,
@@ -60,17 +60,17 @@ Plugin-wide CSS custom property declarations, focus ring normalization, and the 
 
 ### View layout (`_grid-masonry-shared`, `_full-screen`, `_grid-view`)
 
-Structural rules for view containers: container queries, view padding, group headings, sticky headers, phone full-screen bar hide/show, and CSS Grid column layout. `_grid-masonry-shared` handles rules common to both Grid and Masonry. `_grid-view` is Grid-specific. Masonry-specific overrides live in `_masonry-view` (loaded later in the override group).
+Structural rules for view containers: container queries, view padding, group headings, phone full-screen bar hide/show, and CSS Grid column layout. `_grid-masonry-shared` handles rules common to both Grid and Masonry. `_grid-view` is Grid-specific. Masonry-specific overrides live in `_masonry-view` (loaded later in the override group).
 
 ### Overlays (`_image-viewer`)
 
 The image viewer overlay — fixed-position, full-screen, appended to `body`. Loaded between view layout and card internals because it sits above the card layer but below Obsidian's notice layer.
 
-### Card internals (`card/_core`, `card/_previews`, `card/_header`, `card/_url-button`)
+### Card internals (`card/_core`, `card/_previews`, `card/_title-area`, `card/_url-button`)
 
 Card container structure: flexbox layout, padding, backgrounds, borders, border-color presets, fade-in animation, content spacing, thumbnail sizing, text preview truncation, and header layout. These are format-agnostic — they apply to all cards regardless of image format.
 
-`card/_url-button` carries everything that paints or positions the URL button, and must load immediately after `card/_header` — several of its rules tie with header rules on specificity, so the relative order of the two files is load-bearing. The header keeps the layout the URL button forces on it: the header's icon strip and the `.card-body` give-backs.
+`card/_url-button` carries everything that paints or positions the URL button, and must load immediately after `card/_title-area` — several of its rules tie with title-area rules on specificity, so the relative order of the two files is load-bearing. The title area keeps the layout the URL button forces on it: its icon strip and the `.card-body` give-backs.
 
 ### Image formats (`card/_cover*`, `card/_images`, `card/_backdrop`, `card/_poster`, `card/_slideshow`)
 

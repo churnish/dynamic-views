@@ -14,7 +14,7 @@
        The horizontal clip earns its place separately: it keeps a mispositioned
        card from giving .bases-view a horizontal scrollbar.
        The margin covers what the vertical axis previously needed `visible` for —
-       the press lift is 2px and sticky group header borders are thinner still.
+       the press lift is 2px.
        Sized to the shadow, NOT to the view padding: at the padding's 12px the
        shadow below the last row stopped dead at the end-of-view line instead of
        fading past it. Horizontally the extra reach costs nothing — .bases-view
@@ -155,10 +155,21 @@
 
 /* WebKit ships overflow-clip-margin behind a default-off flag, so there the margin
    computes to nothing and clipping the vertical axis would cut the first card's
-   press lift at the padding box. Left visible on iOS, which also leaves the
-   horizontal margin inert — the platform keeps exactly the shadow behaviour it has
-   always had, and the fix above is Chromium-only by construction. */
+   press lift at the padding box.
+   BOTH axes go visible on WebKit, not just the vertical one. With the margin inert
+   the horizontal clip lands exactly on the padding box, and the cards sit flush
+   against it — measured on iOS 27 as zero room against a 22px painted side reach,
+   so the whole side shadow of the outermost column was cut. Releasing it hands the
+   clipping to .bases-view, whose padding box is the pane edge, which restores the
+   same 12px the desktop gets.
+   Widening this element instead is NOT an option: ungrouped Masonry makes it both
+   the clipper and the containing block for the absolutely positioned cards, so
+   padding would move their origin and change the width the column maths reads.
+   Cost: on WebKit a mispositioned card can now reach .bases-view and raise a
+   horizontal scrollbar, which the clip used to swallow. Accepted — the clip bought
+   nothing else there, since the margin it was paired with never applied. */
 body.is-ios .dynamic-views .dynamic-views-masonry {
+  overflow-x: visible;
   overflow-y: visible;
 }
 

@@ -268,12 +268,8 @@ export interface ViewerGestureControls {
  * Setup zoom and pan gestures for an image in the viewer
  * @param imgEl - The image element
  * @param container - The container element (overlay or embed)
- * @param mode - 'mobile' for touch devices, 'desktop' otherwise. Touch devices run the
- *   mobile backend in both mount modes, so that backend applies the same zoom gate to
- *   `draggable` as the desktop one — tablets get drag-out constrained, at 1x.
- * @param allowDragOut - whether the image may be dragged out into the vault. Constrained only:
- *   fullscreen has nowhere to drop, so it stays inert. Even when allowed it is suppressed while
- *   zoomed, since panning owns the pointer.
+ * @param mode - 'mobile' for touch devices, 'desktop' otherwise. The mode decides which
+ *   backend attaches; they never coexist.
  * @param autoAttach - whether a backend may attach as soon as the image is ready. The viewer
  *   passes false so gestures land only once its open animation is done: a gesture writes
  *   `imgEl.style.transform`, which a running WAAPI animation outranks, so an early write would
@@ -288,7 +284,6 @@ export function setupImageViewerGestures(
   imgEl: HTMLImageElement,
   container: HTMLElement,
   mode: GestureMode,
-  allowDragOut: boolean,
   autoAttach = true,
   onDismiss?: () => void
 ): ViewerGestureControls {
@@ -296,10 +291,11 @@ export function setupImageViewerGestures(
   // Native's `openTime`, capturable here because this runs synchronously inside
   // the viewer's own open path. Only the desktop double-click guard reads it.
   const viewerOpenTime = Date.now();
-  // Images are draggable by default, so this must be set even when neither
-  // backend attaches (a broken first image). Phones never reach here with
-  // `allowDragOut` true — they are always fullscreen.
-  imgEl.draggable = allowDragOut;
+  // Images are draggable by default, so this has to be written even though the
+  // viewer never allows a drag: the overlay covers the whole window, leaving a
+  // drag started on it nowhere to land. Set here rather than per backend
+  // because neither attaches when the first image is broken.
+  imgEl.draggable = false;
   let errorHandler: (() => void) | null = null;
   let initialLoadHandler: (() => void) | null = null;
   // The desktop backend keeps its transform state in `attachDesktopGestures`'s
@@ -330,20 +326,14 @@ export function setupImageViewerGestures(
    * wakes the body-class MutationObserver in `style-settings.ts`, which then
    * bails.
    *
-   * Only constrained mode needs that reach — a captured pointer can leave the
-   * leaf mid-drag, and nothing but the app-wide rule follows it there. A
-   * fullscreen clone already covers the viewport, so scoping the same cursor to
-   * the clone is visually identical while the selector can only match the
-   * clone's handful of descendants.
+   * The clone covers the whole window, so scoping the same cursor to it is
+   * visually identical while the selector can only match the clone's handful of
+   * descendants.
    *
    * Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
    */
-  const usesAppWideGrabCursor = container.classList.contains(
-    'dynamic-views-viewer-constrained'
-  );
   const setGrabbingCursor = (grabbing: boolean): void => {
-    const target = usesAppWideGrabCursor ? gestureDoc.body : container;
-    target.classList.toggle('is-grabbing', grabbing);
+    container.classList.toggle('is-grabbing', grabbing);
   };
 
   /**
@@ -366,11 +356,10 @@ export function setupImageViewerGestures(
 
     /**
      * Clamp against live dimensions, as native's `getMaxPanBounds` does. Caching
-     * them would go stale: the container resizes without a `load` event on
-     * window resize (fullscreen) and via the `.workspace-leaf` ResizeObserver
-     * that rewrites the clone's inline size (constrained). It would also buy
-     * nothing — `imgEl.offsetWidth` is read in the same expression, and the
-     * clone's `contain: strict` keeps the read cheap.
+     * them would go stale: the container resizes on every window resize, which
+     * fires no `load`. It would also buy nothing — `imgEl.offsetWidth` is read
+     * in the same expression, and the clone's `contain: strict` keeps the read
+     * cheap.
      */
     const clampDesktopPan = () => {
       const maxPanX = Math.max(
@@ -395,9 +384,6 @@ export function setupImageViewerGestures(
       if (pannable !== wasPannable) {
         wasPannable = pannable;
         container.classList.toggle('is-pannable', pannable);
-        // Zoomed, the pointer belongs to panning, so the image must not also
-        // start a native drag
-        imgEl.draggable = allowDragOut && !pannable;
       }
     };
 
@@ -653,17 +639,12 @@ export function setupImageViewerGestures(
       if (pannable === wasPannable) return;
       wasPannable = pannable;
       container.classList.toggle('is-pannable', pannable);
-      // Zoomed, a one-finger drag is a pan, so the image must not also be
-      // draggable — same gate the desktop backend applies in its rAF
-      imgEl.draggable = allowDragOut && !pannable;
     };
 
     /**
      * Native's `clampPan` against its live `getMaxPanBounds`. The dimensions are
      * deliberately not cached: the container resizes without a `load` event on
-     * rotation, on split view, and via the `.workspace-leaf` ResizeObserver that
-     * rewrites the constrained clone's inline size, so a cached size would
-     * strand the pan.
+     * rotation and on split view, so a cached size would strand the pan.
      */
     const clampPan = () => {
       const maxPanX = Math.max(
@@ -1428,8 +1409,7 @@ export function setupImageViewerGestures(
     // Both handlers are hoisted so `cleanup()` can remove them: a detached
     // `<img>` still fires `load`, so a viewer closed before its image arrived
     // would otherwise attach gestures to a dead clone after teardown ran — a
-    // pending rAF and the app-wide `is-grabbing` class included, neither of
-    // which any later cleanup can reach
+    // pending rAF included, which no later cleanup can reach
     initialLoadHandler = () => {
       initialLoadHandler = null;
       if (errorHandler) {
@@ -1461,9 +1441,9 @@ export function setupImageViewerGestures(
         imgEl.removeEventListener('error', errorHandler);
       }
       // Never leave the grabbing cursor behind if the viewer is torn down
-      // mid-drag — pointerup would not fire. A viewer only ever writes its own
-      // branch, so clearing that one is complete; it matters only for the
-      // constrained branch, whose class outlives the clone.
+      // mid-drag — pointerup would not fire. The clone outlives this by the
+      // length of the close animation, so the class would otherwise be visible
+      // for those frames.
       setGrabbingCursor(false);
       if (mobileTouchHandler) {
         container.removeEventListener('touchstart', mobileTouchHandler);

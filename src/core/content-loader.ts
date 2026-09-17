@@ -1,29 +1,62 @@
 import type { App, TFile } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
+import { isCssColor } from './css-color';
+import { resolveEmojiValue } from '../utils/emoji-value';
+import { resolveLucideIconName } from '../utils/icon-name';
 import { processImagePaths, resolveInternalImagePaths } from './image';
 import { extractImageEmbeds } from './image-extraction';
 import { resourceUrlMatchesFile } from './image-loader';
 import { loadNotePreview } from './text-preview';
 import { MAX_MULTI_IMAGES } from './constants';
+import type { ImageOutcome } from '../types';
 
-// Track in-flight loads - Map to Promises so concurrent requests can await
-const inFlightTextPreviews = new Map<string, Promise<string>>();
+// Two-level keying throughout: the outer key is the TFile, because Obsidian
+// mutates `TFile.path` in place on rename and a path key would orphan its entry
+// and later serve it to whatever different file occupies the vacated path. The
+// inner key carries every setting and value that changes the result. Strong
+// Maps rather than WeakMaps because both invalidators below have to iterate.
+const inFlightTextPreviews = new Map<TFile, Map<string, Promise<string>>>();
 
-/**
- * Result of loading images for an entry
- * Returned by Promise so all callers can assign to their own caches
- */
-interface ImageLoadResult {
-  images: string | string[] | null;
-  hasImage: boolean;
-}
-
-const inFlightImages = new Map<string, Promise<ImageLoadResult>>();
+const inFlightImages = new Map<TFile, Map<string, Promise<ImageOutcome>>>();
 
 // Module-level result caches survive view instance destruction, so
 // back/forward navigation serves content from memory instead of disk.
-const cachedTextPreviews = new Map<string, string>();
-const cachedImageResults = new Map<string, ImageLoadResult>();
+const cachedTextPreviews = new Map<TFile, Map<string, string>>();
+const cachedImageResults = new Map<TFile, Map<string, ImageOutcome>>();
+
+/** Read a two-level cache, or undefined when either level misses. */
+function readNested<T>(
+  cache: Map<TFile, Map<string, T>>,
+  file: TFile,
+  key: string
+): T | undefined {
+  return cache.get(file)?.get(key);
+}
+
+/** Write a two-level cache, creating the inner map on first use. */
+function writeNested<T>(
+  cache: Map<TFile, Map<string, T>>,
+  file: TFile,
+  key: string,
+  value: T
+): void {
+  const inner = cache.get(file);
+  if (inner) inner.set(key, value);
+  else cache.set(file, new Map([[key, value]]));
+}
+
+/** Drop a two-level entry, and the file's inner map once it empties — a strong
+ *  Map never self-cleans, so the outer key has to be released by hand. */
+function deleteNested<T>(
+  cache: Map<TFile, Map<string, T>>,
+  file: TFile,
+  key: string
+): void {
+  const inner = cache.get(file);
+  if (!inner) return;
+  inner.delete(key);
+  if (inner.size === 0) cache.delete(file);
+}
 
 /**
  * Clear in-flight tracking and module caches (call on plugin unload)
@@ -36,45 +69,73 @@ export function clearInFlightLoads(): void {
 }
 
 /**
- * Invalidate module-level caches for a specific file path.
- * Call when a vault file is modified to ensure stale content isn't served.
+ * Invalidate module-level caches for a specific file.
+ * Call when a vault file is modified or deleted to ensure stale content isn't
+ * served, and because a strong Map holds a deleted file alive otherwise.
  */
-export function invalidateContentCacheForPath(path: string): void {
-  if (cachedTextPreviews.size === 0 && cachedImageResults.size === 0) return;
-  const prefix = `${path}|`;
-  for (const key of cachedTextPreviews.keys()) {
-    if (key.startsWith(prefix)) cachedTextPreviews.delete(key);
-  }
-  for (const key of cachedImageResults.keys()) {
-    if (key.startsWith(prefix)) cachedImageResults.delete(key);
-  }
+export function invalidateContentCacheForFile(file: TFile): void {
+  cachedTextPreviews.delete(file);
+  cachedImageResults.delete(file);
+}
+
+/**
+ * Invalidate a file's own cached image results, leaving its text preview alone.
+ *
+ * For rename: image embeds resolve through `getFirstLinkpathDest(link,
+ * sourcePath)`, so a move leaves the surviving entry holding URLs resolved
+ * against the old folder. Text previews carry the filename in their cache key
+ * wherever it changes the output, so they survive a rename intact and re-reading
+ * them off disk would be pure waste in a vault that renames notes constantly.
+ */
+export function invalidateImageResultsForFile(file: TFile): void {
+  cachedImageResults.delete(file);
 }
 
 /**
  * Invalidate cached image results that REFERENCE a modified image file.
  *
- * Image results are keyed by the embedding note's path but store resolved
- * resource URLs with mtime cache-busters. Editing the image file changes
- * neither the note's mtime nor any cache key, so without this value scan the
- * stale URL — and the browser's cached bytes behind it — survive every
- * re-render until an app restart.
+ * Image results are keyed by the embedding note but store resolved resource
+ * URLs with mtime cache-busters. Editing the image file changes neither the
+ * note's mtime nor any cache key, so without this value scan the stale URL —
+ * and the browser's cached bytes behind it — survive every re-render until an
+ * app restart.
  */
 export function invalidateImageResultsReferencing(filePath: string): void {
   if (cachedImageResults.size === 0) return;
-  for (const [key, result] of cachedImageResults) {
-    if (result.images === null) continue;
-    const urls = Array.isArray(result.images) ? result.images : [result.images];
-    if (urls.some((url) => resourceUrlMatchesFile(url, filePath))) {
-      cachedImageResults.delete(key);
+  for (const [file, inner] of cachedImageResults) {
+    for (const [key, result] of inner) {
+      if (result.images === null) continue;
+      const urls = Array.isArray(result.images)
+        ? result.images
+        : [result.images];
+      if (urls.some((url) => resourceUrlMatchesFile(url, filePath))) {
+        inner.delete(key);
+      }
     }
+    if (inner.size === 0) cachedImageResults.delete(file);
   }
+}
+
+/**
+ * First non-empty string in an image property value list — the entry that
+ * decides whether the list is a colour, an icon name, or image paths.
+ *
+ * Exported so every caller that has to answer "is this a colour?" or "is this
+ * an icon?" applies the same first-entry rule instead of re-deriving it.
+ */
+export function getFirstImageCandidate(values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return null;
 }
 
 /**
  * Entry with text preview loading data
  */
 export interface TextPreviewEntry {
-  path: string;
   file: TFile;
   textPreviewData: unknown;
   fileName?: string;
@@ -85,34 +146,33 @@ export interface TextPreviewEntry {
  * Loads images for an entry
  * Handles property images, fallback to embeds, and caching
  *
- * @param path - File path for the entry
- * @param file - TFile object
+ * @param file - TFile object — also the key every cache here is written under
  * @param app - Obsidian app instance
  * @param imagePropertyValues - Array of image property values
  * @param showFileImages - When images found in the file itself (self-image, in-note embeds) may be used
- * @param imageCache - Cache object to store loaded images
- * @param hasImageCache - Cache object to track image availability
+ * @param imageCache - Cache to store the resolved outcome (images, colour, icon or emoji)
  * @param embedOptions - Options for embed extraction (YouTube, cardlink)
  */
 export async function loadImageForEntry(
-  path: string,
   file: TFile,
   app: App,
   imagePropertyValues: unknown[],
   showFileImages: 'always' | 'if-unavailable' | 'never',
-  imageCache: Record<string, string | string[]>,
-  hasImageCache: Record<string, boolean>,
+  imageCache: WeakMap<TFile, ImageOutcome>,
   embedOptions?: {
     includeYoutube?: boolean;
     includeCardLink?: boolean;
     youtubeTargetWidth?: number;
   }
 ): Promise<void> {
-  // Skip if already in caller's cache (uses path, not composite key, because each
-  // caller passes their own cache objects - this prevents re-loading within a batch)
-  if (path in hasImageCache) {
+  // Skip if already in caller's cache (keyed by file, not by the composite key
+  // below, because each caller passes its own cache object - this prevents
+  // re-loading within a batch)
+  if (imageCache.has(file)) {
     return;
   }
+
+  const path = file.path;
 
   // Image files use themselves as card image when no property images exist
   // (gated on showFileImages — "never" suppresses self-image as embed fallback;
@@ -122,12 +182,17 @@ export async function loadImageForEntry(
     imagePropertyValues.length === 0 &&
     VALID_IMAGE_EXTENSIONS.includes(file.extension?.toLowerCase() ?? '')
   ) {
-    imageCache[path] = app.vault.getResourcePath(file);
-    hasImageCache[path] = true;
+    imageCache.set(file, {
+      images: app.vault.getResourcePath(file),
+      hasImage: true,
+      color: null,
+      icon: null,
+      emoji: null,
+    });
     return;
   }
 
-  // If another view is loading this path with same settings, await its result
+  // If another view is loading this file with same settings, await its result
   // Composite key includes all parameters that affect output:
   // - imagePropertyValues: the property images themselves are the primary
   //   output, so a view that points at a different image property — or none —
@@ -145,29 +210,69 @@ export async function loadImageForEntry(
   // two distinct value lists can collapse onto one key the way they would
   // with a space separator.
   const propertyKey = imagePropertyValues.map((v) => String(v)).join('\x00');
-  const cacheKey = `${path}|${propertyKey}|${showFileImages}|${embedKey}`;
-  const existing = inFlightImages.get(cacheKey);
+  const cacheKey = `${propertyKey}|${showFileImages}|${embedKey}`;
+  const existing = readNested(inFlightImages, file, cacheKey);
   if (existing) {
-    const result = await existing;
-    if (result.images !== null) {
-      imageCache[path] = result.images;
-    }
-    hasImageCache[path] = result.hasImage;
+    imageCache.set(file, await existing);
     return;
   }
 
-  const cached = cachedImageResults.get(cacheKey);
+  const cached = readNested(cachedImageResults, file, cacheKey);
   if (cached) {
-    if (cached.images !== null) {
-      imageCache[path] = cached.images;
-    }
-    hasImageCache[path] = cached.hasImage;
+    imageCache.set(file, cached);
     return;
   }
 
   // Create and store the loading promise - returns result so all callers can assign to their caches
-  const loadPromise = (async (): Promise<ImageLoadResult> => {
+  const loadPromise = (async (): Promise<ImageOutcome> => {
     try {
+      // A colour in the first slot makes the whole list a colour: nothing to
+      // resolve, no embeds to read, and no image whose ratio could be measured.
+      // Checked ahead of embed extraction in every showFileImages mode — an
+      // explicit colour outranks whatever the note happens to contain.
+      const firstCandidate = getFirstImageCandidate(imagePropertyValues);
+      if (isCssColor(firstCandidate)) {
+        return {
+          images: null,
+          hasImage: false,
+          color: firstCandidate,
+          icon: null,
+          emoji: null,
+        };
+      }
+
+      // Tested after the colour, never before: Lucide gains names steadily, so
+      // the overlap with CSS colour keywords only grows, and colour-first means
+      // a future addition can never change what an existing card already
+      // renders. `lucide-<name>` is the escape hatch for a value that is both —
+      // no colour syntax carries that prefix, so the colour test cannot claim it.
+      const iconName = resolveLucideIconName(firstCandidate);
+      if (iconName) {
+        return {
+          images: null,
+          hasImage: false,
+          color: null,
+          icon: iconName,
+          emoji: null,
+        };
+      }
+
+      // Last of the three non-path outcomes. Order against the icon test is free
+      // for everything Obsidian ships — `getIconIds()` returns Lucide keys plus
+      // the built-in set and neither block contains a non-ASCII key — but
+      // `addIcon` stores ids verbatim with no sanitising, so a plugin could
+      // register an emoji id and win it here. Pathological, and not coded around.
+      const emoji = resolveEmojiValue(firstCandidate);
+      if (emoji) {
+        return {
+          images: null,
+          hasImage: false,
+          color: null,
+          icon: null,
+          emoji,
+        };
+      }
+
       // Filter to only valid string paths before processing
       const validPaths = imagePropertyValues.filter(
         (v): v is string => typeof v === 'string' && v.length > 0
@@ -208,52 +313,61 @@ export async function loadImageForEntry(
         return {
           images: limitedImages.length > 1 ? limitedImages : limitedImages[0],
           hasImage: true,
+          color: null,
+          icon: null,
+          emoji: null,
         };
       } else {
         // No images available
-        return { images: null, hasImage: false };
+        return {
+          images: null,
+          hasImage: false,
+          color: null,
+          icon: null,
+          emoji: null,
+        };
       }
     } catch (error) {
       console.error(`Failed to load image for ${path}:`, error);
       // Return failure result to prevent infinite retry loops
-      return { images: null, hasImage: false };
+      return {
+        images: null,
+        hasImage: false,
+        color: null,
+        icon: null,
+        emoji: null,
+      };
     }
   })();
 
-  inFlightImages.set(cacheKey, loadPromise);
+  writeNested(inFlightImages, file, cacheKey, loadPromise);
 
   try {
     const result = await loadPromise;
-    if (result.images !== null) {
-      imageCache[path] = result.images;
-    }
-    hasImageCache[path] = result.hasImage;
-    cachedImageResults.set(cacheKey, result);
+    imageCache.set(file, result);
+    writeNested(cachedImageResults, file, cacheKey, result);
   } finally {
-    inFlightImages.delete(cacheKey);
+    deleteNested(inFlightImages, file, cacheKey);
   }
 }
 
 /**
  * Loads images for multiple entries in parallel
  *
- * @param entries - Array of entries with path, file, and imagePropertyValues
+ * @param entries - Array of entries with file and imagePropertyValues
  * @param showFileImages - When images found in the file itself (self-image, in-note embeds) may be used
  * @param app - Obsidian app instance
- * @param imageCache - Cache object to store loaded images
- * @param hasImageCache - Cache object to track image availability
+ * @param imageCache - Cache to store the resolved outcome (images, colour, icon or emoji)
  * @param embedOptions - Options for embed extraction (YouTube, cardlink)
  */
 export async function loadImagesForEntries(
   entries: Array<{
-    path: string;
     file: TFile;
     imagePropertyValues: unknown[];
   }>,
   showFileImages: 'always' | 'if-unavailable' | 'never',
   app: App,
-  imageCache: Record<string, string | string[]>,
-  hasImageCache: Record<string, boolean>,
+  imageCache: WeakMap<TFile, ImageOutcome>,
   embedOptions?: {
     includeYoutube?: boolean;
     includeCardLink?: boolean;
@@ -263,13 +377,11 @@ export async function loadImagesForEntries(
   await Promise.all(
     entries.map(async (entry) => {
       await loadImageForEntry(
-        entry.path,
         entry.file,
         app,
         entry.imagePropertyValues,
         showFileImages,
         imageCache,
-        hasImageCache,
         embedOptions
       );
     })
@@ -280,38 +392,37 @@ export async function loadImagesForEntries(
  * Loads text preview for an entry
  * Handles text preview property, fallback to content, and caching
  *
- * @param path - File path for the entry
- * @param file - TFile object
+ * @param file - TFile object — also the key every cache here is written under
  * @param app - Obsidian app instance
  * @param textPreviewData - Text preview property value
- * @param fallbackToContent - Whether to fall back to file content if no text preview
+ * @param showNoteContent - Whether to fall back to file content if no text preview
  * @param omitFirstLine - When to omit first line from text preview
  * @param textPreviewCache - Cache object to store loaded text previews
  * @param fileName - Optional file name for title comparison
  * @param titleString - Optional title string for first line comparison
  */
 export async function loadTextPreviewForEntry(
-  path: string,
   file: TFile,
   app: App,
   textPreviewData: unknown,
-  fallbackToContent: boolean,
+  showNoteContent: boolean,
   omitFirstLine: 'always' | 'ifMatchesTitle' | 'never',
-  textPreviewCache: Record<string, string>,
+  textPreviewCache: WeakMap<TFile, string>,
   fileName?: string,
   titleString?: string,
   preserveHeadings?: boolean,
   preserveNewlines?: boolean
 ): Promise<void> {
-  // Skip if already in caller's cache (uses path, not composite key, because each
-  // caller passes their own cache objects - this prevents re-loading within a batch)
-  if (path in textPreviewCache) {
+  // Skip if already in caller's cache (keyed by file, not by the composite key
+  // below, because each caller passes its own cache object - this prevents
+  // re-loading within a batch)
+  if (textPreviewCache.has(file)) {
     return;
   }
 
-  // If another view is loading this path with same settings, await its result
+  // If another view is loading this file with same settings, await its result
   // Composite key includes all parameters that affect output:
-  // - fallbackToContent: determines whether file content is used as fallback
+  // - showNoteContent: determines whether file content is used as fallback
   // - omitFirstLine: affects whether first line is stripped from text preview
   // - hasTextPreview: whether textPreviewData is provided (affects output source)
   // - fileName/titleString: included when omitFirstLine="ifMatchesTitle" (affects first-line comparison)
@@ -327,16 +438,16 @@ export async function loadTextPreviewForEntry(
     omitFirstLine === 'ifMatchesTitle'
       ? `|${fileName ?? ''}|${titleString ?? ''}`
       : '';
-  const cacheKey = `${path}|${fallbackToContent}|${omitFirstLine}|${hasTextPreview}${titleKey}|${preserveHeadings ?? false}|${preserveNewlines ?? false}`;
-  const existing = inFlightTextPreviews.get(cacheKey);
+  const cacheKey = `${showNoteContent}|${omitFirstLine}|${hasTextPreview}${titleKey}|${preserveHeadings ?? false}|${preserveNewlines ?? false}`;
+  const existing = readNested(inFlightTextPreviews, file, cacheKey);
   if (existing) {
-    textPreviewCache[path] = await existing;
+    textPreviewCache.set(file, await existing);
     return;
   }
 
-  const cachedResult = cachedTextPreviews.get(cacheKey);
+  const cachedResult = readNested(cachedTextPreviews, file, cacheKey);
   if (cachedResult !== undefined) {
-    textPreviewCache[path] = cachedResult;
+    textPreviewCache.set(file, cachedResult);
     return;
   }
 
@@ -349,7 +460,7 @@ export async function loadTextPreviewForEntry(
           app,
           textPreviewData,
           {
-            fallbackToContent,
+            showNoteContent,
             omitFirstLine,
             preserveHeadings,
             preserveNewlines,
@@ -361,48 +472,47 @@ export async function loadTextPreviewForEntry(
         return '';
       }
     } catch (error) {
-      console.error(`Failed to load text preview for ${path}:`, error);
+      console.error(`Failed to load text preview for ${file.path}:`, error);
       return '';
     }
   })();
 
-  inFlightTextPreviews.set(cacheKey, loadPromise);
+  writeNested(inFlightTextPreviews, file, cacheKey, loadPromise);
 
   try {
     const result = await loadPromise;
-    textPreviewCache[path] = result;
-    cachedTextPreviews.set(cacheKey, result);
+    textPreviewCache.set(file, result);
+    writeNested(cachedTextPreviews, file, cacheKey, result);
   } finally {
-    inFlightTextPreviews.delete(cacheKey);
+    deleteNested(inFlightTextPreviews, file, cacheKey);
   }
 }
 
 /**
  * Loads text previews for multiple entries in parallel
  *
- * @param entries - Array of entries with path, file, and textPreviewData
- * @param fallbackToContent - Whether to fall back to file content if no text preview
+ * @param entries - Array of entries with file and textPreviewData
+ * @param showNoteContent - Whether to fall back to file content if no text preview
  * @param omitFirstLine - When to omit first line from text preview
  * @param app - Obsidian app instance
  * @param textPreviewCache - Cache object to store loaded text previews
  */
 export async function loadTextPreviewsForEntries(
   entries: TextPreviewEntry[],
-  fallbackToContent: boolean,
+  showNoteContent: boolean,
   omitFirstLine: 'always' | 'ifMatchesTitle' | 'never',
   app: App,
-  textPreviewCache: Record<string, string>,
+  textPreviewCache: WeakMap<TFile, string>,
   preserveHeadings?: boolean,
   preserveNewlines?: boolean
 ): Promise<void> {
   await Promise.all(
     entries.map(async (entry) => {
       await loadTextPreviewForEntry(
-        entry.path,
         entry.file,
         app,
         entry.textPreviewData,
-        fallbackToContent,
+        showNoteContent,
         omitFirstLine,
         textPreviewCache,
         entry.fileName,

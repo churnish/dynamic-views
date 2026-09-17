@@ -1,8 +1,6 @@
-/* Image viewer clone. Descendant combinators throughout, not child: the
-   fullscreen clone is a child of `body`, the constrained one a child of
-   `.workspace-leaf`, and during a tab drag Obsidian deep-clones the drop target
-   so a third copy hangs off `body` under the fake-target wrapper chain. A `>`
-   rule would leave that preview copy unstyled. */
+/* Image viewer clone. Always a child of `body` and always full screen — there
+   is no in-pane mode, matching Obsidian's own lightbox. Descendant combinators
+   throughout rather than `>`, so the rules do not depend on the mount point. */
 .dynamic-views-image-embed.is-zoomed {
   cursor: default;
   display: flex;
@@ -24,18 +22,15 @@
   pointer-events: auto;
   /* Isolate from document: child transform changes won't trigger full-page style recalc */
   contain: strict;
-}
-
-/* Constrained mode pins the overlay to the leaf it was mounted in rather than
-   the viewport. The inset drives the box, so the fullscreen rule's fixed
-   `100%` sizing is released; JS writes only `top`, to clear the view header.
-   Specificity has to beat the rule above (0,2,0), which is why it repeats
-   `.is-zoomed` rather than matching on the constrained class alone. */
-.dynamic-views-image-embed.is-zoomed.dynamic-views-viewer-constrained {
-  position: absolute;
-  inset: 0;
-  width: auto;
-  height: auto;
+  /* Opt out of every default touch behaviour, as native does on
+     `.lightbox-media` (app.css:8624-8633). Both gesture backends own their pan
+     and zoom, so nothing here wants the browser's. Without it WebKit keeps its
+     long-press image affordance alive: the press starts a system drag, fires
+     the lift haptic, then aborts with no payload — a phantom native never has.
+     `draggable="false"` alone does not stop it (§7.131); native sets that too,
+     at element creation (app.js:95278-95282), and still needs this.
+     Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
+  touch-action: none;
 }
 
 /* The dim is painted by its own element rather than by the clone, so the open
@@ -50,6 +45,13 @@
   inset: 0;
   z-index: -1;
   pointer-events: none;
+  /* 0.9 alpha matches Obsidian's native lightbox backdrop opacity */
+  background: color-mix(
+    in srgb,
+    var(--dynamic-views-lightbox-background) 90%,
+    transparent
+  );
+  transition: background var(--dynamic-views-anim-duration-fast) ease;
 }
 
 /* Open animation start state, applied at clone-build time so the backdrop never
@@ -139,23 +141,6 @@ body.is-mobile
   transition: none;
 }
 
-/* Constrained mode chrome is theme-coloured, not lightbox-white.
-   The overlay is tinted with --background-primary rather than lightbox black, so
-   white text and a dark scrim are unreadable in a light theme. Constrained mode
-   has no native counterpart, so this diverges from the lightbox by design. */
-body:not(.is-phone).dynamic-views-image-viewer-constrain-to-pane
-  .dynamic-views-image-embed.is-zoomed
-  .dynamic-views-viewer-titlebar {
-  background: none;
-  color: var(--dynamic-views-text-normal);
-}
-
-body:not(.is-phone).dynamic-views-image-viewer-constrain-to-pane
-  .dynamic-views-image-embed.is-zoomed
-  .dynamic-views-viewer-close {
-  color: var(--dynamic-views-icon-color);
-}
-
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close {
   position: absolute;
   top: var(--size-2-3);
@@ -212,15 +197,11 @@ body.is-phone .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close {
   background: var(--dynamic-views-raised-background);
 }
 
-/* No drag-layer overrides here any more. Both the drop indicator and the drop
-   preview live outside `.workspace-leaf`, and the constrained overlay now lives
-   inside it — paint containment plus the leaf's own stacking isolation, both
-   from the `.workspace-leaf` rule (app.css:6394-6401), put every `body`-level
-   workspace element above it without help. The previous rules raised
+/* No drag-layer overrides here, deliberately. The previous rules raised
    `.workspace-drop-overlay` by redefining `--layer-dragged-item` as 51, which
    silently demoted Obsidian's drag ghost from the native 80 the `body` layer
    block gives it (app.css:2415) to below notices, menus and tooltips for as
-   long as any viewer was open — fullscreen included, where it bought nothing.
+   long as any viewer was open.
    Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
 
 /* Suppress card focus ring while viewer is open — keyboard events trigger
@@ -232,56 +213,6 @@ body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
       --card-border-color-rendered,
       var(--dynamic-views-background-modifier-border)
     );
-}
-
-/* Constrained mode: overlay styling (non-phone, fullscreen disabled).
-   Constrained mode has no native counterpart, so it keeps the pane-blended
-   --background-primary tint rather than the lightbox black — but it matches the
-   native lightbox's 0.9 alpha so the two modes dim by the same amount. */
-body:not(.is-phone).dynamic-views-image-viewer-constrain-to-pane
-  .dynamic-views-image-embed.is-zoomed
-  .dynamic-views-viewer-backdrop {
-  background: color-mix(
-    in srgb,
-    var(--dynamic-views-background-primary) 90%,
-    transparent
-  );
-  transition: background var(--dynamic-views-anim-duration-fast) ease;
-}
-
-/* Fullscreen backdrop: phone (always) or desktop/tablet with fullscreen enabled */
-body.is-phone
-  .dynamic-views-image-embed.is-zoomed
-  .dynamic-views-viewer-backdrop,
-body:not(.dynamic-views-image-viewer-constrain-to-pane):not(.is-phone)
-  .dynamic-views-image-embed.is-zoomed
-  .dynamic-views-viewer-backdrop {
-  /* 0.9 alpha matches Obsidian's native lightbox backdrop opacity */
-  background: color-mix(
-    in srgb,
-    var(--dynamic-views-lightbox-background) 90%,
-    transparent
-  );
-  transition: background var(--dynamic-views-anim-duration-fast) ease;
-}
-
-/* Fullscreen image viewer: phone (always) or desktop/tablet with fullscreen enabled */
-body.is-phone .dynamic-views-image-embed.is-zoomed,
-body:not(.dynamic-views-image-viewer-constrain-to-pane):not(.is-phone)
-  .dynamic-views-image-embed.is-zoomed {
-  position: fixed;
-  /* Opt out of every default touch behaviour, as native does on
-     `.lightbox-media` (app.css:8624-8633). Both gesture backends own their pan
-     and zoom, so nothing here wants the browser's. Without it WebKit keeps its
-     long-press image affordance alive: the press starts a system drag, fires
-     the lift haptic, then aborts with no payload — a phantom native never has.
-     `draggable="false"` alone does not stop it (§7.131); native sets that too,
-     at element creation (app.js:95278-95282), and still needs this.
-     Fullscreen only, deliberately: constrained mode is a plugin-only mode whose
-     whole point on tablets is that a long press *does* start a vault drag, so
-     opting it out there would delete that feature.
-     Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
-  touch-action: none;
 }
 
 .dynamic-views-image-embed.is-zoomed img {
@@ -303,23 +234,13 @@ body:not(.dynamic-views-image-viewer-constrain-to-pane):not(.is-phone)
   will-change: transform;
 }
 
-/* Constrained mode (non-phone, fullscreen disabled): limit to 90% of view */
-body:not(.is-phone).dynamic-views-image-viewer-constrain-to-pane
-  .dynamic-views-image-embed.is-zoomed
-  img {
-  max-height: 90%;
-  max-width: 90%;
-}
-
-/* Disable drag in fullscreen mode. Touch is excluded here because this property
-   is not what reaches it: WebKit's long-press image drag ignores both this and
-   the `draggable` attribute (§7.131), and is instead opted out by the
-   `touch-action: none` on the fullscreen overlay above — which is where native
-   suppresses it too. Native's own `.lightbox .media-wrapper img` sets no
-   `user-drag` on any platform. */
-body:not(.is-mobile):not(.dynamic-views-image-viewer-constrain-to-pane)
-  .dynamic-views-image-embed.is-zoomed
-  img {
+/* Drag is inert in the viewer. Touch is excluded here because this property is
+   not what reaches it: WebKit's long-press image drag ignores both this and the
+   `draggable` attribute (§7.131), and is instead opted out by the
+   `touch-action: none` on the overlay above — which is where native suppresses
+   it too. Native's own `.lightbox .media-wrapper img` sets no `user-drag` on
+   any platform. */
+body:not(.is-mobile) .dynamic-views-image-embed.is-zoomed img {
   -webkit-user-drag: none;
   -webkit-user-select: none;
   user-select: none;
@@ -328,23 +249,17 @@ body:not(.is-mobile):not(.dynamic-views-image-viewer-constrain-to-pane)
 /* Open-hand cursor only once zoomed in, matching native's
    `.lightbox.is-zoomed .media-wrapper img`. `.is-pannable` is added by JS from
    the gesture backends' scale; at 1x the img inherits `cursor: default` from the
-   overlay, so 1x never advertises a pan that cannot happen.
-   Dragging out is suppressed here for the same reason the cursor changes: once
-   zoomed the pointer belongs to panning. Fullscreen suppresses it unconditionally
-   in the rule above, so this only ever bites in constrained mode. */
+   overlay, so 1x never advertises a pan that cannot happen. */
 .dynamic-views-image-embed.is-zoomed.is-pannable img {
   cursor: grab;
-  -webkit-user-drag: none;
 }
 
-/* Closed fist while a drag is panning, fullscreen only. Native drives
-   Obsidian's app-wide `is-grabbing` body class instead (app.js:95706), whose
-   rule `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3244)
+/* Closed fist while a drag is panning. Native drives Obsidian's app-wide
+   `is-grabbing` body class instead (app.js:95706), whose rule
+   `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3244)
    restyles the whole document on every toggle — ~11ms per gesture at 60 cards.
-   A fullscreen clone covers the viewport, so scoping the identical cursor to it
-   costs a recalc over the clone's own handful of elements. Constrained viewers
-   keep the body class, set from JS: a captured pointer can leave the leaf
-   mid-drag and only the app-wide rule reaches it there.
+   The clone covers the viewport, so scoping the identical cursor to it costs a
+   recalc over the clone's own handful of elements.
    `!important` mirrors native's, and is needed to beat the `grab` above.
    Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
 .dynamic-views-image-embed.is-zoomed.is-grabbing,
@@ -442,15 +357,4 @@ body.dynamic-views-image-viewer-disabled
   .dynamic-views-image-embed
   img {
   cursor: inherit !important;
-}
-
-/* Obsidian deep-clones the drop target during a tab drag, so a second copy of
-   the viewer image exists for the duration — complete with `will-change:
-   transform`, which promotes it to its own compositing layer. The copy never
-   receives gestures, so the hint is pure GPU memory.
-   The fake-target class has to be in the selector for specificity, not just for
-   scoping: the sizing rule above is (0,2,1), so this at (0,3,1) is what lets it
-   win however late the preview copy appears. */
-.workspace-fake-target-container .dynamic-views-image-embed.is-zoomed img {
-  will-change: auto;
 }

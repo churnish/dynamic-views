@@ -57,16 +57,15 @@ leaf.view.containerEl
             └── div.dynamic-views-grid.bases-cards-container
                 ├── div.dynamic-views-group-section
                 │   ├── div.bases-group-heading      ← group header
-                │   ├── div.dynamic-views-group.bases-cards-group
-                │   │   ├── div.card
-                │   │   └── ...
-                │   └── div.dynamic-views-sticky-sentinel
+                │   └── div.dynamic-views-group.bases-cards-group
+                │       ├── div.card
+                │       └── ...
                 ├── div.dynamic-views-group-section
                 │   └── ...
                 └── ...
 ```
 
-When grouped: `.is-grouped` is added to both `.bases-view` and `.dynamic-views`, `.bases-cards-container` is added to `.dynamic-views-grid`, and each section gets a `.bases-group-heading` + `.dynamic-views-sticky-sentinel`.
+When grouped: `.is-grouped` is added to both `.bases-view` and `.dynamic-views`, `.bases-cards-container` is added to `.dynamic-views-grid`, and each section gets a `.bases-group-heading`.
 
 ### Bases Masonry (ungrouped)
 
@@ -92,10 +91,9 @@ leaf.view.containerEl
             └── div.dynamic-views-masonry.bases-cards-container
                 ├── div.dynamic-views-group-section
                 │   ├── div.bases-group-heading      ← group header
-                │   ├── div.dynamic-views-group.bases-cards-group.masonry-container
-                │   │   ├── div.card.masonry-positioned
-                │   │   └── ...
-                │   └── div.dynamic-views-sticky-sentinel
+                │   └── div.dynamic-views-group.bases-cards-group.masonry-container
+                │       ├── div.card.masonry-positioned
+                │       └── ...
                 └── ...
 ```
 
@@ -125,15 +123,16 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `clickable-card` | Card opens note on click |
 | `has-card-content` | Card has text preview or thumbnail |
 | `has-properties-bottom` | Properties rendered below content |
-| `has-header` | Card has a header (title/subtitle) |
-| `has-url-icon` | Card renders a URL button in its header |
-| `has-title-block` | Card header carries a title or subtitle, not just the URL button |
+| `has-title-area` | Card has a title area (title/subtitle) |
+| `has-url-icon` | Card renders a URL button in its title area |
+| `has-title-block` | Card title area carries a title or subtitle, not just the URL button |
 | `compact-mode` | Compact card layout |
 | `compact-stacked` | Compact with stacked layout |
 | `content-hidden` | Card content hidden (content-visibility) |
 | `card-fade-in` | Fade-in animation class |
 | `image-ready` | Cover/thumbnail image loaded |
 | `multi-image` | On `.card-cover`/`.card-thumbnail` — scrubbable multi-image surface |
+| `subtitle-continued` | On `.card-subtitle` — inline subtitle measured onto the title's last line, indented by `--dynamic-views-subtitle-indent` on the same element |
 | `masonry-positioned` | Absolutely positioned in masonry layout |
 
 ### Container modifier classes
@@ -149,6 +148,7 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `is-grouped` | View has groupBy enabled |
 | `title-single-line` | `titleLines` is 1 |
 | `subtitle-scroll` | `subtitleLines` is 1 AND the subtitle scroll body class is set — gates both the scroll rules and their wrap counterparts |
+| `dynamic-views-subtitle-position-{above\|inline\|below}` | Subtitle placement. `inline` also reparents `.card-subtitle` into `.card-title` |
 
 ## Toolbar structure
 
@@ -211,12 +211,25 @@ Inside the wrapper, `.bases-header`, `.bases-search-row`, `.bases-error`, `.base
 | Element | Selector | Notes |
 |---|---|---|
 | End indicator | `.dynamic-views-end-indicator` | Appended to container when all cards are loaded |
-| Sticky sentinel | `.dynamic-views-sticky-sentinel` | Created by `setupStickyHeaderObserver` for grouped views |
-| Group heading | `.bases-group-heading` | Only rendered when `groupBy` is set |
+| Group heading | `.bases-group-heading.mod-collapsible` | Only rendered when `groupBy` is set. Gains `.is-collapsed` when folded. Never sticky — it scrolls away with its group |
 | View header | `.view-header` | Obsidian native — sibling of `.view-content` inside `.workspace-leaf-content` |
 | Measure lane | `.dynamic-views-measure-lane` | Temporary element for column width measurement during re-render |
-| Viewer clone | `.dynamic-views-image-embed.is-zoomed` | The open image viewer. Child of `body` (fullscreen) or of `.workspace-leaf` (constrained) — never inside `.dynamic-views` |
+| Viewer clone | `.dynamic-views-image-embed.is-zoomed` | The open image viewer. Always a child of `body` — never inside `.dynamic-views` |
 | Viewer backdrop | `.dynamic-views-viewer-backdrop` | Child of the clone, paints the dim. `pointer-events: none`, so it is never an event target |
+
+### Group heading structure
+
+Matches native Bases minus the result count, which is the plugin's own. The whole heading is the click target, and the chevron is last:
+
+```
+div.bases-group-heading.mod-collapsible[.is-collapsed]
+├── div.bases-group-property
+├── div.bases-group-value
+├── div.bases-group-count                            ← plugin-only
+└── div.collapse-indicator.collapse-icon[.is-collapsed]
+```
+
+Both `.is-collapsed` classes move together — probe either, but never assume one without the other. `app.css` supplies the flex layout, padding, chevron size and rotation.
 
 **A clone carrying `data-closing` is on its way out.** The close animation keeps it mounted for ~200ms after every listener, gesture and keymap scope is gone, so during that window it looks open to a selector and answers nothing. Probe `.is-zoomed:not([data-closing])` when the question is "is a viewer open".
 

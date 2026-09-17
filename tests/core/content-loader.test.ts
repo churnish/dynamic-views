@@ -7,9 +7,10 @@ import {
   loadTextPreviewForEntry,
   loadTextPreviewsForEntries,
   clearInFlightLoads,
-  invalidateContentCacheForPath,
+  invalidateContentCacheForFile,
   invalidateImageResultsReferencing,
 } from '../../src/core/content-loader';
+import type { ImageOutcome } from '../../src/types';
 
 // Mock image utilities
 vi.mock('../../src/core/image', () => ({
@@ -68,28 +69,27 @@ describe('content-loader', () => {
   });
 
   describe('loadImageForEntry', () => {
-    it('should skip if path already in cache', async () => {
-      const imageCache: Record<string, string | string[]> = {
-        'test/file.md': 'cached-image.png',
-      };
-      const hasImageCache: Record<string, boolean> = { 'test/file.md': true };
+    it('should skip if the file is already in the cache', async () => {
+      const imageCache = new WeakMap<TFile, ImageOutcome>([
+        [
+          mockFile,
+          {
+            images: 'cached-image.png',
+            hasImage: true,
+            color: null,
+            icon: null,
+            emoji: null,
+          },
+        ],
+      ]);
 
-      await loadImageForEntry(
-        'test/file.md',
-        mockFile,
-        mockApp,
-        [],
-        'never',
-        imageCache,
-        hasImageCache
-      );
+      await loadImageForEntry(mockFile, mockApp, [], 'never', imageCache);
 
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
     });
 
     it('should store single image as string', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -97,22 +97,21 @@ describe('content-loader', () => {
       });
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['https://example.com/image.png'],
         'never',
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
-      expect(imageCache['test/file.md']).toBe('https://example.com/image.png');
-      expect(hasImageCache['test/file.md']).toBe(true);
+      expect(imageCache.get(mockFile)?.images).toBe(
+        'https://example.com/image.png'
+      );
+      expect(imageCache.get(mockFile)?.hasImage).toBe(true);
     });
 
     it('should store multiple images as array', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -120,22 +119,22 @@ describe('content-loader', () => {
       });
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['img1.png', 'img2.png'],
         'never',
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
-      expect(imageCache['test/file.md']).toEqual(['img1.png', 'img2.png']);
-      expect(hasImageCache['test/file.md']).toBe(true);
+      expect(imageCache.get(mockFile)?.images).toEqual([
+        'img1.png',
+        'img2.png',
+      ]);
+      expect(imageCache.get(mockFile)?.hasImage).toBe(true);
     });
 
     it('should resolve internal image paths', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: ['assets/image.png'],
@@ -146,13 +145,11 @@ describe('content-loader', () => {
       ]);
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['assets/image.png'],
         'never',
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
       expect(mockImageUtils.resolveInternalImagePaths).toHaveBeenCalledWith(
@@ -160,13 +157,14 @@ describe('content-loader', () => {
         'test/file.md',
         mockApp
       );
-      expect(imageCache['test/file.md']).toBe('app://vault/assets/image.png');
-      expect(hasImageCache['test/file.md']).toBe(true);
+      expect(imageCache.get(mockFile)?.images).toBe(
+        'app://vault/assets/image.png'
+      );
+      expect(imageCache.get(mockFile)?.hasImage).toBe(true);
     });
 
     it('should append embeds when showFileImages is "always"', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -175,16 +173,17 @@ describe('content-loader', () => {
       mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['property.png'],
         'always',
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
-      expect(imageCache['test/file.md']).toEqual(['property.png', 'embed.png']);
+      expect(imageCache.get(mockFile)?.images).toEqual([
+        'property.png',
+        'embed.png',
+      ]);
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
         mockFile,
         mockApp,
@@ -193,8 +192,7 @@ describe('content-loader', () => {
     });
 
     it('should use embeds only when unavailable with showFileImages "if-unavailable"', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -203,21 +201,18 @@ describe('content-loader', () => {
       mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         [],
         'if-unavailable',
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
-      expect(imageCache['test/file.md']).toBe('embed.png');
+      expect(imageCache.get(mockFile)?.images).toBe('embed.png');
     });
 
     it('should not use embeds when property images exist with "if-unavailable"', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -225,45 +220,33 @@ describe('content-loader', () => {
       });
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['property.png'],
         'if-unavailable',
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
       expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
-      expect(imageCache['test/file.md']).toBe('property.png');
+      expect(imageCache.get(mockFile)?.images).toBe('property.png');
     });
 
     it('should ignore embeds completely when showFileImages is "never"', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
         externalUrls: [],
       });
 
-      await loadImageForEntry(
-        'test/file.md',
-        mockFile,
-        mockApp,
-        [],
-        'never',
-        imageCache,
-        hasImageCache
-      );
+      await loadImageForEntry(mockFile, mockApp, [], 'never', imageCache);
 
       expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
-      expect(imageCache['test/file.md']).toBeUndefined();
+      expect(imageCache.get(mockFile)?.images).toBeNull();
     });
 
     it('should catch errors and not throw', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockImplementation(() => {
         throw new Error('Test error');
@@ -273,15 +256,7 @@ describe('content-loader', () => {
         .mockImplementation(() => {});
 
       await expect(
-        loadImageForEntry(
-          'test/file.md',
-          mockFile,
-          mockApp,
-          [],
-          'never',
-          imageCache,
-          hasImageCache
-        )
+        loadImageForEntry(mockFile, mockApp, [], 'never', imageCache)
       ).resolves.not.toThrow();
 
       expect(consoleSpy).toHaveBeenCalled();
@@ -289,8 +264,7 @@ describe('content-loader', () => {
     });
 
     it('should self-assign image file when showFileImages is not never', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       const imageFile = new TFile();
       imageFile.path = 'photos/sunset.png';
@@ -300,76 +274,56 @@ describe('content-loader', () => {
         .fn()
         .mockReturnValue('app://vault/photos/sunset.png');
 
-      await loadImageForEntry(
-        'photos/sunset.png',
-        imageFile,
-        mockApp,
-        [],
-        'always',
-        imageCache,
-        hasImageCache
-      );
+      await loadImageForEntry(imageFile, mockApp, [], 'always', imageCache);
 
-      expect(imageCache['photos/sunset.png']).toBe(
+      expect(imageCache.get(imageFile)?.images).toBe(
         'app://vault/photos/sunset.png'
       );
-      expect(hasImageCache['photos/sunset.png']).toBe(true);
+      expect(imageCache.get(imageFile)?.hasImage).toBe(true);
       // Should not proceed to property/embed loading
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
     });
 
     it('should not self-assign image file when showFileImages is never', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       const imageFile = new TFile();
       imageFile.path = 'photos/sunset.png';
       imageFile.extension = 'png';
 
-      await loadImageForEntry(
-        'photos/sunset.png',
-        imageFile,
-        mockApp,
-        [],
-        'never',
-        imageCache,
-        hasImageCache
-      );
+      await loadImageForEntry(imageFile, mockApp, [], 'never', imageCache);
 
       // Should proceed to normal loading (no self-assign)
       expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
     });
 
     it('should skip self-assign for image file already in cache', async () => {
-      const imageCache: Record<string, string | string[]> = {
-        'photos/sunset.png': 'pre-existing-url',
-      };
-      const hasImageCache: Record<string, boolean> = {
-        'photos/sunset.png': true,
-      };
-
       const imageFile = new TFile();
       imageFile.path = 'photos/sunset.png';
       imageFile.extension = 'png';
 
-      await loadImageForEntry(
-        'photos/sunset.png',
-        imageFile,
-        mockApp,
-        [],
-        'always',
-        imageCache,
-        hasImageCache
-      );
+      const imageCache = new WeakMap<TFile, ImageOutcome>([
+        [
+          imageFile,
+          {
+            images: 'pre-existing-url',
+            hasImage: true,
+            color: null,
+            icon: null,
+            emoji: null,
+          },
+        ],
+      ]);
 
-      // Should return early from the hasImageCache guard
-      expect(imageCache['photos/sunset.png']).toBe('pre-existing-url');
+      await loadImageForEntry(imageFile, mockApp, [], 'always', imageCache);
+
+      // Should return early from the caller-cache guard
+      expect(imageCache.get(imageFile)?.images).toBe('pre-existing-url');
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
     });
 
     it('should not self-assign image file when imagePropertyValues are present', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       const imageFile = new TFile();
       imageFile.path = 'photos/sunset.png';
@@ -377,13 +331,11 @@ describe('content-loader', () => {
 
       // Property image takes priority over self-image
       await loadImageForEntry(
-        'photos/sunset.png',
         imageFile,
         mockApp,
         ['[[other-cover.jpg]]'],
         'always',
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
       // Should proceed to property loading, not self-assign
@@ -393,19 +345,10 @@ describe('content-loader', () => {
     });
 
     it('should not self-assign for non-image files', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       // .md is not an image extension
-      await loadImageForEntry(
-        'test/file.md',
-        mockFile,
-        mockApp,
-        [],
-        'always',
-        imageCache,
-        hasImageCache
-      );
+      await loadImageForEntry(mockFile, mockApp, [], 'always', imageCache);
 
       // Should proceed to normal loading (no self-assign)
       expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
@@ -414,8 +357,7 @@ describe('content-loader', () => {
 
   describe('loadImagesForEntries', () => {
     it('should process multiple entries in parallel', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       const file1 = new TFile();
       file1.path = 'file1.md';
@@ -432,29 +374,315 @@ describe('content-loader', () => {
 
       await loadImagesForEntries(
         [
-          { path: 'file1.md', file: file1, imagePropertyValues: ['img1.png'] },
-          { path: 'file2.md', file: file2, imagePropertyValues: ['img2.png'] },
+          { file: file1, imagePropertyValues: ['img1.png'] },
+          { file: file2, imagePropertyValues: ['img2.png'] },
         ],
         'never',
         mockApp,
-        imageCache,
-        hasImageCache
+        imageCache
       );
 
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
-      expect(imageCache['file1.md']).toBe('image.png');
-      expect(imageCache['file2.md']).toBe('image.png');
+      expect(imageCache.get(file1)?.images).toBe('image.png');
+      expect(imageCache.get(file2)?.images).toBe('image.png');
+    });
+  });
+
+  describe('image property holding a CSS colour', () => {
+    // jsdom has no colour parser, so isCssColor's engine call is stubbed. Every
+    // value here is unique to this block: isCssColor memoises at module scope,
+    // and a value another test already ran through the file-wide reject-all stub
+    // would answer from that memo instead of this one.
+    const COLORS = new Set(['red', 'blue', '#ff0000']);
+    let originalSupports: unknown;
+
+    let imageCache: WeakMap<TFile, ImageOutcome>;
+
+    beforeEach(() => {
+      originalSupports = (globalThis as any).CSS.supports;
+      (globalThis as any).CSS.supports = (property: string, value: string) =>
+        property === 'color' && COLORS.has(value);
+      imageCache = new WeakMap();
+    });
+
+    afterEach(() => {
+      (globalThis as any).CSS.supports = originalSupports;
+    });
+
+    const load = (
+      values: unknown[],
+      showFileImages: 'always' | 'if-unavailable' | 'never' = 'never',
+      cache = imageCache
+    ) => loadImageForEntry(mockFile, mockApp, values, showFileImages, cache);
+
+    it('resolves to a colour instead of an image', async () => {
+      await load(['red']);
+
+      expect(imageCache.get(mockFile)?.color).toBe('red');
+      expect(imageCache.get(mockFile)?.images).toBeNull();
+      expect(imageCache.get(mockFile)?.hasImage).toBe(false);
+      expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
+    });
+
+    it.each(['always', 'if-unavailable'] as const)(
+      'suppresses embed extraction in %s mode',
+      async (showFileImages) => {
+        mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+
+        await load(['red'], showFileImages);
+
+        expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
+        expect(imageCache.get(mockFile)?.color).toBe('red');
+        expect(imageCache.get(mockFile)?.images).toBeNull();
+      }
+    );
+
+    it('lets the first entry decide the mode', async () => {
+      await load(['red', 'photo.png']);
+
+      expect(imageCache.get(mockFile)?.color).toBe('red');
+      expect(imageCache.get(mockFile)?.images).toBeNull();
+    });
+
+    it('leaves multi-image alone when the first entry is a path', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['photo.png', 'red'],
+      });
+
+      await load(['photo.png', 'red']);
+
+      expect(imageCache.get(mockFile)?.images).toEqual(['photo.png', 'red']);
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+    });
+
+    it('trims the value before storing it', async () => {
+      await load(['  red  ']);
+
+      expect(imageCache.get(mockFile)?.color).toBe('red');
+    });
+
+    it('clears a stale colour when the path later resolves to an image', async () => {
+      await load(['red']);
+      expect(imageCache.get(mockFile)?.color).toBe('red');
+
+      imageCache.delete(mockFile);
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['photo.png'],
+      });
+
+      await load(['photo.png']);
+
+      expect(imageCache.get(mockFile)?.images).toBe('photo.png');
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+    });
+
+    it('carries the colour to a caller served from the module cache', async () => {
+      await load(['blue']);
+
+      const second = new WeakMap<TFile, ImageOutcome>();
+      await load(['blue'], 'never', second);
+
+      expect(second.get(mockFile)?.color).toBe('blue');
+    });
+
+    it('carries the colour to a caller sharing the in-flight promise', async () => {
+      const second = new WeakMap<TFile, ImageOutcome>();
+
+      await Promise.all([
+        load(['#ff0000']),
+        load(['#ff0000'], 'never', second),
+      ]);
+
+      expect(imageCache.get(mockFile)?.color).toBe('#ff0000');
+      expect(second.get(mockFile)?.color).toBe('#ff0000');
+    });
+  });
+
+  describe('image property naming a Lucide icon', () => {
+    let imageCache: WeakMap<TFile, ImageOutcome>;
+
+    beforeEach(() => {
+      imageCache = new WeakMap();
+    });
+
+    const load = (
+      values: unknown[],
+      showFileImages: 'always' | 'if-unavailable' | 'never' = 'never'
+    ) =>
+      loadImageForEntry(mockFile, mockApp, values, showFileImages, imageCache);
+
+    it('resolves a bare name to its prefixed id', async () => {
+      await load(['mails']);
+
+      expect(imageCache.get(mockFile)?.icon).toBe('lucide-mails');
+      expect(imageCache.get(mockFile)?.images).toBeNull();
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+      expect(imageCache.get(mockFile)?.hasImage).toBe(false);
+      expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
+    });
+
+    it('accepts an already-prefixed name', async () => {
+      await load(['lucide-star']);
+
+      expect(imageCache.get(mockFile)?.icon).toBe('lucide-star');
+      expect(imageCache.get(mockFile)?.images).toBeNull();
+    });
+
+    // Colour is tested first so a future Lucide addition can never flip an
+    // existing card from a swatch to a glyph
+    it('lets a colour win over a name that is also an icon', async () => {
+      await load(['wheat']);
+
+      expect(imageCache.get(mockFile)?.color).toBe('wheat');
+      expect(imageCache.get(mockFile)?.icon).toBeNull();
+    });
+
+    it('forces the icon for a colliding name via the lucide- prefix', async () => {
+      await load(['lucide-wheat']);
+
+      expect(imageCache.get(mockFile)?.icon).toBe('lucide-wheat');
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+    });
+
+    it.each(['always', 'if-unavailable'] as const)(
+      'suppresses embed extraction in %s mode',
+      async (showFileImages) => {
+        mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+
+        await load(['mails'], showFileImages);
+
+        expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
+        expect(imageCache.get(mockFile)?.icon).toBe('lucide-mails');
+        expect(imageCache.get(mockFile)?.images).toBeNull();
+      }
+    );
+
+    it('clears a stale icon when the path later resolves to an image', async () => {
+      await load(['mails']);
+      expect(imageCache.get(mockFile)?.icon).toBe('lucide-mails');
+
+      // Only the two image caches are cleared, so the assertion below rests on
+      // the icon record being overwritten rather than on the caller's delete
+      imageCache.delete(mockFile);
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['photo.png'],
+      });
+
+      await load(['photo.png']);
+
+      expect(imageCache.get(mockFile)?.images).toBe('photo.png');
+      expect(imageCache.get(mockFile)?.icon).toBeNull();
+    });
+
+    it('clears a stale icon when the path later resolves to a colour', async () => {
+      await load(['mails']);
+      expect(imageCache.get(mockFile)?.icon).toBe('lucide-mails');
+
+      imageCache.delete(mockFile);
+
+      await load(['wheat']);
+
+      expect(imageCache.get(mockFile)?.color).toBe('wheat');
+      expect(imageCache.get(mockFile)?.icon).toBeNull();
+    });
+
+    it('leaves prose as neither icon nor colour', async () => {
+      await load(['not an icon at all']);
+
+      expect(imageCache.get(mockFile)?.icon).toBeNull();
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
+    });
+  });
+
+  describe('image property holding an emoji', () => {
+    let imageCache: WeakMap<TFile, ImageOutcome>;
+
+    beforeEach(() => {
+      imageCache = new WeakMap();
+    });
+
+    const load = (
+      values: unknown[],
+      showFileImages: 'always' | 'if-unavailable' | 'never' = 'never'
+    ) =>
+      loadImageForEntry(mockFile, mockApp, values, showFileImages, imageCache);
+
+    it('resolves an emoji instead of an image', async () => {
+      await load(['🎉']);
+
+      expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+      expect(imageCache.get(mockFile)?.images).toBeNull();
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+      expect(imageCache.get(mockFile)?.icon).toBeNull();
+      expect(imageCache.get(mockFile)?.hasImage).toBe(false);
+      expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
+    });
+
+    // The stored value is the normalised one, so the card renders an emoji
+    // heart rather than a monochrome text glyph
+    it('records the normalised form of a bare glyph', async () => {
+      await load(['❤']);
+
+      expect(imageCache.get(mockFile)?.emoji).toBe('❤️');
+    });
+
+    it.each(['always', 'if-unavailable'] as const)(
+      'suppresses embed extraction in %s mode',
+      async (showFileImages) => {
+        mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+
+        await load(['🎉'], showFileImages);
+
+        expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
+        expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+        expect(imageCache.get(mockFile)?.images).toBeNull();
+      }
+    );
+
+    it('clears a stale emoji when the path later resolves to an image', async () => {
+      await load(['🎉']);
+      expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+
+      imageCache.delete(mockFile);
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['photo.png'],
+      });
+
+      await load(['photo.png']);
+
+      expect(imageCache.get(mockFile)?.images).toBe('photo.png');
+      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+    });
+
+    it('judges a list on its first non-empty entry', async () => {
+      await load(['', '🎉', 'photo.png']);
+
+      expect(imageCache.get(mockFile)?.emoji).toBe('🎉');
+      expect(imageCache.get(mockFile)?.images).toBeNull();
+    });
+
+    it('leaves text mixed with an emoji as neither', async () => {
+      await load(['hi 🎉']);
+
+      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.icon).toBeNull();
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
     });
   });
 
   describe('loadTextPreviewForEntry', () => {
-    it('should skip if path already in cache', async () => {
-      const textPreviewCache: Record<string, string> = {
-        'test/file.md': 'cached text preview',
-      };
+    it('should skip if the file is already in the cache', async () => {
+      const textPreviewCache = new WeakMap<TFile, string>([
+        [mockFile, 'cached text preview'],
+      ]);
 
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -467,10 +695,9 @@ describe('content-loader', () => {
     });
 
     it('should load text preview via loadNotePreview for .md files', async () => {
-      const textPreviewCache: Record<string, string> = {};
+      const textPreviewCache = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         'preview property',
@@ -483,18 +710,17 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         'preview property',
-        { fallbackToContent: true, omitFirstLine: 'never' },
+        { showNoteContent: true, omitFirstLine: 'never' },
         undefined,
         undefined
       );
-      expect(textPreviewCache['test/file.md']).toBe('preview text');
+      expect(textPreviewCache.get(mockFile)).toBe('preview text');
     });
 
     it('should pass optional fileName and titleString parameters', async () => {
-      const textPreviewCache: Record<string, string> = {};
+      const textPreviewCache = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         'preview property',
@@ -509,21 +735,20 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         'preview property',
-        { fallbackToContent: true, omitFirstLine: 'always' },
+        { showNoteContent: true, omitFirstLine: 'always' },
         'myFile',
         'My Title'
       );
     });
 
     it('should return empty string for non-.md files', async () => {
-      const textPreviewCache: Record<string, string> = {};
+      const textPreviewCache = new WeakMap<TFile, string>();
 
       const pdfFile = new TFile();
       pdfFile.path = 'document.pdf';
       pdfFile.extension = 'pdf';
 
       await loadTextPreviewForEntry(
-        'document.pdf',
         pdfFile,
         mockApp,
         null,
@@ -533,11 +758,11 @@ describe('content-loader', () => {
       );
 
       expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
-      expect(textPreviewCache['document.pdf']).toBe('');
+      expect(textPreviewCache.get(pdfFile)).toBe('');
     });
 
     it('should catch errors and store empty string', async () => {
-      const textPreviewCache: Record<string, string> = {};
+      const textPreviewCache = new WeakMap<TFile, string>();
 
       mockPreviewUtils.loadNotePreview.mockRejectedValue(
         new Error('Test error')
@@ -547,7 +772,6 @@ describe('content-loader', () => {
         .mockImplementation(() => {});
 
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -556,7 +780,7 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(textPreviewCache['test/file.md']).toBe('');
+      expect(textPreviewCache.get(mockFile)).toBe('');
       expect(consoleSpy).toHaveBeenCalled();
       consoleSpy.mockRestore();
     });
@@ -564,7 +788,7 @@ describe('content-loader', () => {
 
   describe('loadTextPreviewsForEntries', () => {
     it('should process multiple entries in parallel', async () => {
-      const textPreviewCache: Record<string, string> = {};
+      const textPreviewCache = new WeakMap<TFile, string>();
 
       const file1 = new TFile();
       file1.path = 'file1.md';
@@ -576,8 +800,8 @@ describe('content-loader', () => {
 
       await loadTextPreviewsForEntries(
         [
-          { path: 'file1.md', file: file1, textPreviewData: 'preview1' },
-          { path: 'file2.md', file: file2, textPreviewData: 'preview2' },
+          { file: file1, textPreviewData: 'preview1' },
+          { file: file2, textPreviewData: 'preview2' },
         ],
         true,
         'never',
@@ -586,19 +810,19 @@ describe('content-loader', () => {
       );
 
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
-      expect(textPreviewCache['file1.md']).toBe('preview text');
-      expect(textPreviewCache['file2.md']).toBe('preview text');
+      expect(textPreviewCache.get(file1)).toBe('preview text');
+      expect(textPreviewCache.get(file2)).toBe('preview text');
     });
 
     it('should pass preserveHeadings and preserveNewlines to loadTextPreviewForEntry', async () => {
-      const textPreviewCache: Record<string, string> = {};
+      const textPreviewCache = new WeakMap<TFile, string>();
 
       const file1 = new TFile();
       file1.path = 'file1.md';
       file1.extension = 'md';
 
       await loadTextPreviewsForEntries(
-        [{ path: 'file1.md', file: file1, textPreviewData: null }],
+        [{ file: file1, textPreviewData: null }],
         true,
         'never',
         mockApp,
@@ -612,7 +836,7 @@ describe('content-loader', () => {
         mockApp,
         null,
         {
-          fallbackToContent: true,
+          showNoteContent: true,
           omitFirstLine: 'never',
           preserveHeadings: true,
           preserveNewlines: true,
@@ -632,9 +856,9 @@ describe('content-loader', () => {
         .mockResolvedValueOnce('preserved preview');
 
       // Load without preserve params
-      const cache1: Record<string, string> = {};
+      const cache1 = new WeakMap<TFile, string>();
       await loadTextPreviewsForEntries(
-        [{ path: 'file1.md', file: file1, textPreviewData: null }],
+        [{ file: file1, textPreviewData: null }],
         true,
         'never',
         mockApp,
@@ -643,9 +867,9 @@ describe('content-loader', () => {
 
       // Load with preserve params (fresh cache, cleared in-flight)
       clearInFlightLoads();
-      const cache2: Record<string, string> = {};
+      const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewsForEntries(
-        [{ path: 'file1.md', file: file1, textPreviewData: null }],
+        [{ file: file1, textPreviewData: null }],
         true,
         'never',
         mockApp,
@@ -655,17 +879,15 @@ describe('content-loader', () => {
       );
 
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
-      expect(cache1['file1.md']).toBe('plain preview');
-      expect(cache2['file1.md']).toBe('preserved preview');
+      expect(cache1.get(file1)).toBe('plain preview');
+      expect(cache2.get(file1)).toBe('preserved preview');
     });
   });
 
   describe('concurrent Promise sharing', () => {
     it('should share Promise for concurrent image loads with same settings', async () => {
-      const imageCache1: Record<string, string | string[]> = {};
-      const hasImageCache1: Record<string, boolean> = {};
-      const imageCache2: Record<string, string | string[]> = {};
-      const hasImageCache2: Record<string, boolean> = {};
+      const imageCache1 = new WeakMap<TFile, ImageOutcome>();
+      const imageCache2 = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -674,22 +896,18 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with same path and settings
       const promise1 = loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache1,
-        hasImageCache1
+        imageCache1
       );
       const promise2 = loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache2,
-        hasImageCache2
+        imageCache2
       );
 
       await Promise.all([promise1, promise2]);
@@ -697,15 +915,13 @@ describe('content-loader', () => {
       // processImagePaths should only be called once (shared Promise)
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
       // Both caches should have the result
-      expect(imageCache1['test/file.md']).toBe('image.png');
-      expect(imageCache2['test/file.md']).toBe('image.png');
+      expect(imageCache1.get(mockFile)?.images).toBe('image.png');
+      expect(imageCache2.get(mockFile)?.images).toBe('image.png');
     });
 
     it('should load independently for different showFileImages values', async () => {
-      const imageCache1: Record<string, string | string[]> = {};
-      const hasImageCache1: Record<string, boolean> = {};
-      const imageCache2: Record<string, string | string[]> = {};
-      const hasImageCache2: Record<string, boolean> = {};
+      const imageCache1 = new WeakMap<TFile, ImageOutcome>();
+      const imageCache2 = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -715,22 +931,18 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with same path but different showFileImages
       const promise1 = loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         [],
         'never',
-        imageCache1,
-        hasImageCache1
+        imageCache1
       );
       const promise2 = loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         [],
         'if-unavailable',
-        imageCache2,
-        hasImageCache2
+        imageCache2
       );
 
       await Promise.all([promise1, promise2]);
@@ -738,16 +950,14 @@ describe('content-loader', () => {
       // processImagePaths should be called twice (different settings)
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
       // "never" should have no images
-      expect(hasImageCache1['test/file.md']).toBe(false);
+      expect(imageCache1.get(mockFile)?.hasImage).toBe(false);
       // "if-unavailable" should have embed
-      expect(imageCache2['test/file.md']).toBe('embed.png');
+      expect(imageCache2.get(mockFile)?.images).toBe('embed.png');
     });
 
     it('should load independently for different embedOptions', async () => {
-      const imageCache1: Record<string, string | string[]> = {};
-      const hasImageCache1: Record<string, boolean> = {};
-      const imageCache2: Record<string, string | string[]> = {};
-      const hasImageCache2: Record<string, boolean> = {};
+      const imageCache1 = new WeakMap<TFile, ImageOutcome>();
+      const imageCache2 = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -757,23 +967,19 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with different embedOptions
       const promise1 = loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         [],
         'always',
         imageCache1,
-        hasImageCache1,
         { includeYoutube: true, includeCardLink: false }
       );
       const promise2 = loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         [],
         'always',
         imageCache2,
-        hasImageCache2,
         { includeYoutube: false, includeCardLink: true }
       );
 
@@ -794,8 +1000,7 @@ describe('content-loader', () => {
     });
 
     it('should handle extractImageEmbeds errors gracefully', async () => {
-      const imageCache: Record<string, string | string[]> = {};
-      const hasImageCache: Record<string, boolean> = {};
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -808,28 +1013,19 @@ describe('content-loader', () => {
         .spyOn(console, 'error')
         .mockImplementation(() => {});
 
-      await loadImageForEntry(
-        'test/file.md',
-        mockFile,
-        mockApp,
-        [],
-        'always',
-        imageCache,
-        hasImageCache
-      );
+      await loadImageForEntry(mockFile, mockApp, [], 'always', imageCache);
 
-      expect(hasImageCache['test/file.md']).toBe(false);
+      expect(imageCache.get(mockFile)?.hasImage).toBe(false);
       expect(consoleSpy).toHaveBeenCalled();
       consoleSpy.mockRestore();
     });
 
     it('should share Promise for concurrent text preview loads with same settings', async () => {
-      const textPreviewCache1: Record<string, string> = {};
-      const textPreviewCache2: Record<string, string> = {};
+      const textPreviewCache1 = new WeakMap<TFile, string>();
+      const textPreviewCache2 = new WeakMap<TFile, string>();
 
       // Launch concurrent loads with same path and settings
       const promise1 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -838,7 +1034,6 @@ describe('content-loader', () => {
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -852,13 +1047,13 @@ describe('content-loader', () => {
       // loadNotePreview should only be called once (shared Promise)
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
       // Both caches should have the result
-      expect(textPreviewCache1['test/file.md']).toBe('preview text');
-      expect(textPreviewCache2['test/file.md']).toBe('preview text');
+      expect(textPreviewCache1.get(mockFile)).toBe('preview text');
+      expect(textPreviewCache2.get(mockFile)).toBe('preview text');
     });
 
     it('should load independently for different omitFirstLine values', async () => {
-      const textPreviewCache1: Record<string, string> = {};
-      const textPreviewCache2: Record<string, string> = {};
+      const textPreviewCache1 = new WeakMap<TFile, string>();
+      const textPreviewCache2 = new WeakMap<TFile, string>();
 
       mockPreviewUtils.loadNotePreview
         .mockResolvedValueOnce('full preview')
@@ -866,7 +1061,6 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with different omitFirstLine
       const promise1 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -875,7 +1069,6 @@ describe('content-loader', () => {
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -888,13 +1081,13 @@ describe('content-loader', () => {
 
       // loadNotePreview should be called twice (different settings)
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
-      expect(textPreviewCache1['test/file.md']).toBe('full preview');
-      expect(textPreviewCache2['test/file.md']).toBe('omitted preview');
+      expect(textPreviewCache1.get(mockFile)).toBe('full preview');
+      expect(textPreviewCache2.get(mockFile)).toBe('omitted preview');
     });
 
     it('should load independently for different titleString with ifMatchesTitle', async () => {
-      const textPreviewCache1: Record<string, string> = {};
-      const textPreviewCache2: Record<string, string> = {};
+      const textPreviewCache1 = new WeakMap<TFile, string>();
+      const textPreviewCache2 = new WeakMap<TFile, string>();
 
       mockPreviewUtils.loadNotePreview
         .mockResolvedValueOnce('preview with title A comparison')
@@ -902,7 +1095,6 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with same omitFirstLine="ifMatchesTitle" but different titleStrings
       const promise1 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -913,7 +1105,6 @@ describe('content-loader', () => {
         'Title A'
       );
       const promise2 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -928,23 +1119,22 @@ describe('content-loader', () => {
 
       // loadNotePreview should be called twice (different titleStrings create different cache keys)
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
-      expect(textPreviewCache1['test/file.md']).toBe(
+      expect(textPreviewCache1.get(mockFile)).toBe(
         'preview with title A comparison'
       );
-      expect(textPreviewCache2['test/file.md']).toBe(
+      expect(textPreviewCache2.get(mockFile)).toBe(
         'preview with title B comparison'
       );
     });
 
     it('should share Promise when titleString same with ifMatchesTitle', async () => {
-      const textPreviewCache1: Record<string, string> = {};
-      const textPreviewCache2: Record<string, string> = {};
+      const textPreviewCache1 = new WeakMap<TFile, string>();
+      const textPreviewCache2 = new WeakMap<TFile, string>();
 
       mockPreviewUtils.loadNotePreview.mockResolvedValue('shared preview');
 
       // Launch concurrent loads with same omitFirstLine="ifMatchesTitle" and same titleString
       const promise1 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -955,7 +1145,6 @@ describe('content-loader', () => {
         'Same Title'
       );
       const promise2 = loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -970,13 +1159,12 @@ describe('content-loader', () => {
 
       // loadNotePreview should only be called once (same cache key, shared Promise)
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
-      expect(textPreviewCache1['test/file.md']).toBe('shared preview');
-      expect(textPreviewCache2['test/file.md']).toBe('shared preview');
+      expect(textPreviewCache1.get(mockFile)).toBe('shared preview');
+      expect(textPreviewCache2.get(mockFile)).toBe('shared preview');
     });
 
     it('should serve cached result for sequential loads with same settings', async () => {
-      const imageCache1: Record<string, string | string[]> = {};
-      const hasImageCache1: Record<string, boolean> = {};
+      const imageCache1 = new WeakMap<TFile, ImageOutcome>();
 
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -985,41 +1173,35 @@ describe('content-loader', () => {
 
       // First load completes and populates module cache
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache1,
-        hasImageCache1
+        imageCache1
       );
 
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
 
       // Second load with fresh caller caches — module cache serves it
-      const imageCache2: Record<string, string | string[]> = {};
-      const hasImageCache2: Record<string, boolean> = {};
+      const imageCache2 = new WeakMap<TFile, ImageOutcome>();
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache2,
-        hasImageCache2
+        imageCache2
       );
 
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
-      expect(imageCache2['test/file.md']).toBe('image.png');
+      expect(imageCache2.get(mockFile)?.images).toBe('image.png');
     });
 
     it('should serve cached result for sequential text preview loads with same settings', async () => {
-      const textPreviewCache1: Record<string, string> = {};
+      const textPreviewCache1 = new WeakMap<TFile, string>();
 
       // First load completes and populates module cache
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -1031,10 +1213,9 @@ describe('content-loader', () => {
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
 
       // Second load with fresh caller cache — module cache serves it
-      const textPreviewCache2: Record<string, string> = {};
+      const textPreviewCache2 = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -1044,40 +1225,34 @@ describe('content-loader', () => {
       );
 
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
-      expect(textPreviewCache2['test/file.md']).toBe('preview text');
+      expect(textPreviewCache2.get(mockFile)).toBe('preview text');
     });
 
-    it('should re-load after invalidateContentCacheForPath', async () => {
-      const imageCache1: Record<string, string | string[]> = {};
-      const hasImageCache1: Record<string, boolean> = {};
+    it('should re-load after invalidateContentCacheForFile', async () => {
+      const imageCache1 = new WeakMap<TFile, ImageOutcome>();
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
         externalUrls: ['image.png'],
       });
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache1,
-        hasImageCache1
+        imageCache1
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
 
-      invalidateContentCacheForPath('test/file.md');
+      invalidateContentCacheForFile(mockFile);
 
-      const imageCache2: Record<string, string | string[]> = {};
-      const hasImageCache2: Record<string, boolean> = {};
+      const imageCache2 = new WeakMap<TFile, ImageOutcome>();
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache2,
-        hasImageCache2
+        imageCache2
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
     });
@@ -1094,26 +1269,22 @@ describe('content-loader', () => {
       ]);
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['pic one.jpg'],
         'never',
-        {},
-        {}
+        new WeakMap()
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
 
       invalidateImageResultsReferencing('Utility/pic one.jpg');
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['pic one.jpg'],
         'never',
-        {},
-        {}
+        new WeakMap()
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
     });
@@ -1128,34 +1299,29 @@ describe('content-loader', () => {
       ]);
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['pic one.jpg'],
         'never',
-        {},
-        {}
+        new WeakMap()
       );
 
       invalidateImageResultsReferencing('Utility/other.jpg');
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['pic one.jpg'],
         'never',
-        {},
-        {}
+        new WeakMap()
       );
       // Second call served from cache — the loader never re-ran
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
     });
 
-    it('should re-load text preview after invalidateContentCacheForPath', async () => {
-      const cache1: Record<string, string> = {};
+    it('should re-load text preview after invalidateContentCacheForFile', async () => {
+      const cache1 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -1165,11 +1331,10 @@ describe('content-loader', () => {
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
 
-      invalidateContentCacheForPath('test/file.md');
+      invalidateContentCacheForFile(mockFile);
 
-      const cache2: Record<string, string> = {};
+      const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         null,
@@ -1180,7 +1345,7 @@ describe('content-loader', () => {
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
     });
 
-    it('should not evict cache for path with shared prefix', async () => {
+    it('should not evict the cache of a different file under the same prefix', async () => {
       // Load both notes/foo.md and notes/foobar.md into module cache
       const fooFile = new TFile();
       fooFile.path = 'notes/foo.md';
@@ -1191,35 +1356,32 @@ describe('content-loader', () => {
 
       mockPreviewUtils.loadNotePreview.mockResolvedValue('foo preview');
       await loadTextPreviewForEntry(
-        'notes/foo.md',
         fooFile,
         mockApp,
         null,
         true,
         'never',
-        {}
+        new WeakMap()
       );
 
       mockPreviewUtils.loadNotePreview.mockResolvedValue('foobar preview');
       await loadTextPreviewForEntry(
-        'notes/foobar.md',
         foobarFile,
         mockApp,
         null,
         true,
         'never',
-        {}
+        new WeakMap()
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
 
       // Invalidate only notes/foo.md — must not touch notes/foobar.md
-      invalidateContentCacheForPath('notes/foo.md');
+      invalidateContentCacheForFile(fooFile);
 
       // foo.md should re-load (cache miss)
       mockPreviewUtils.loadNotePreview.mockResolvedValue('foo updated');
-      const cache3: Record<string, string> = {};
+      const cache3 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        'notes/foo.md',
         fooFile,
         mockApp,
         null,
@@ -1230,9 +1392,8 @@ describe('content-loader', () => {
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
 
       // foobar.md should still be cached (no re-load)
-      const cache4: Record<string, string> = {};
+      const cache4 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        'notes/foobar.md',
         foobarFile,
         mockApp,
         null,
@@ -1245,36 +1406,30 @@ describe('content-loader', () => {
     });
 
     it('should re-load after clearInFlightLoads clears module caches', async () => {
-      const imageCache1: Record<string, string | string[]> = {};
-      const hasImageCache1: Record<string, boolean> = {};
+      const imageCache1 = new WeakMap<TFile, ImageOutcome>();
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
         externalUrls: ['image.png'],
       });
 
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache1,
-        hasImageCache1
+        imageCache1
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
 
       clearInFlightLoads();
 
-      const imageCache2: Record<string, string | string[]> = {};
-      const hasImageCache2: Record<string, boolean> = {};
+      const imageCache2 = new WeakMap<TFile, ImageOutcome>();
       await loadImageForEntry(
-        'test/file.md',
         mockFile,
         mockApp,
         ['image.png'],
         'never',
-        imageCache2,
-        hasImageCache2
+        imageCache2
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
     });

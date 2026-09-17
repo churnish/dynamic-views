@@ -15,6 +15,13 @@ vi.mock('../../src/core/image-loader', () => ({
   DEFAULT_ASPECT_RATIO: 1,
   filterBrokenUrls: vi.fn(),
   markImageBroken: vi.fn(),
+  // Reimplemented rather than stubbed: the colour-card suite asserts on the
+  // class and variable this writes, and importing the real module would pull in
+  // slideshow.ts and the whole blob cache with it.
+  setKnownAspectRatio: (cardEl: HTMLElement, ratio: number | string) => {
+    cardEl.style.setProperty('--actual-aspect-ratio', String(ratio));
+    cardEl.classList.add('image-ratio-known');
+  },
 }));
 vi.mock('../../src/core/context-menu', () => ({
   showFileContextMenu: vi.fn(),
@@ -43,10 +50,11 @@ vi.mock('../../src/utils/style-settings', () => ({
   isCoverScrubMode: vi.fn(),
   getCompactBreakpoint: vi.fn(),
   hasBodyClass: vi.fn(),
+  getFileTypeIndicatorMode: vi.fn(() => 'none'),
 }));
-vi.mock('../../src/core/property-display', () => ({
+vi.mock('../../src/core/property-display', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/property-display')>()),
   getPropertyDisplayName: vi.fn(),
-  parsePropertyList: vi.fn(),
   stripNotePrefix: vi.fn(),
 }));
 vi.mock('../../src/utils/link-parser', async (importOriginal) => ({
@@ -93,6 +101,8 @@ vi.mock('../../src/core/notebook-navigator', () => ({
 }));
 vi.mock('../../src/core/property-measure', () => ({
   measurePropertyFields: vi.fn(),
+  registerCardMeasurementIdentity: vi.fn(),
+  remeasureCardPairs: vi.fn(),
 }));
 vi.mock('../../src/core/content-visibility', () => ({
   CONTENT_HIDDEN_CLASS: 'content-hidden',
@@ -130,8 +140,13 @@ import { getOwnerWindow } from '../../src/utils/owner-window';
 import {
   clearStyleSettingsCache,
   getEmptyValueMarker,
+  getFileTypeIndicatorMode,
 } from '../../src/utils/style-settings';
 import { filterBrokenUrls } from '../../src/core/image-loader';
+import {
+  getFileExtInfo,
+  getFileTypeIcon,
+} from '../../src/utils/file-extension';
 import { clipPosterStaticOverflowBatch } from '../../src/core/poster';
 import { showFileContextMenu } from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
@@ -245,6 +260,126 @@ describe('SharedCardRenderer.hasImageChanged', () => {
       true
     );
   });
+
+  describe('colour', () => {
+    const colorCard = (imageColor?: string) =>
+      ({ imageColor }) as unknown as CardData;
+
+    it('returns false when both carry the same colour', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(colorCard('red'), colorCard('red'))
+      ).toBe(false);
+    });
+
+    // The surgical path never touches the cover, so a missed change here leaves
+    // the old colour on screen
+    it('returns true when the colour changes', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(colorCard('red'), colorCard('blue'))
+      ).toBe(true);
+    });
+
+    it('returns true when a colour appears', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(colorCard(), colorCard('red'))
+      ).toBe(true);
+    });
+
+    it('returns true when a colour is cleared', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(colorCard('red'), colorCard())
+      ).toBe(true);
+    });
+
+    it('returns true when a colour replaces an image', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(card('a.png'), colorCard('red'))
+      ).toBe(true);
+    });
+  });
+
+  describe('icon', () => {
+    const iconCard = (imageIcon?: string) =>
+      ({ imageIcon }) as unknown as CardData;
+
+    it('returns false when both carry the same icon', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(
+          iconCard('lucide-mails'),
+          iconCard('lucide-mails')
+        )
+      ).toBe(false);
+    });
+
+    // The surgical path never touches the cover, so a missed change here leaves
+    // the old glyph on screen
+    it('returns true when the icon changes', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(
+          iconCard('lucide-mails'),
+          iconCard('lucide-star')
+        )
+      ).toBe(true);
+    });
+
+    it('returns true when an icon appears', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(iconCard(), iconCard('lucide-mails'))
+      ).toBe(true);
+    });
+
+    it('returns true when an icon is cleared', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(iconCard('lucide-mails'), iconCard())
+      ).toBe(true);
+    });
+
+    it('returns true when an icon replaces an image', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(
+          card('a.png'),
+          iconCard('lucide-mails')
+        )
+      ).toBe(true);
+    });
+  });
+
+  describe('emoji', () => {
+    const emojiCard = (imageEmoji?: string) =>
+      ({ imageEmoji }) as unknown as CardData;
+
+    it('returns false when both carry the same emoji', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(emojiCard('🎉'), emojiCard('🎉'))
+      ).toBe(false);
+    });
+
+    // The surgical path never touches the cover, so a missed change here leaves
+    // the old emoji on screen
+    it('returns true when the emoji changes', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(emojiCard('🎉'), emojiCard('🔥'))
+      ).toBe(true);
+    });
+
+    it('returns true when an emoji appears', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(emojiCard(), emojiCard('🎉'))
+      ).toBe(true);
+    });
+
+    it('returns true when an emoji is cleared', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(emojiCard('🎉'), emojiCard())
+      ).toBe(true);
+    });
+
+    it('returns true when an emoji replaces an image', () => {
+      expect(
+        SharedCardRenderer.hasImageChanged(card('a.png'), emojiCard('🎉'))
+      ).toBe(true);
+    });
+  });
 });
 
 describe('Structural content classes', () => {
@@ -254,6 +389,8 @@ describe('Structural content classes', () => {
       hasHeader?: boolean;
       hasUrlIcon?: boolean;
       hasTitleBlock?: boolean;
+      hasTitle?: boolean;
+      hasMarkerRow?: boolean;
       hasPropertiesTop?: boolean;
       hasPropertiesBottom?: boolean;
       hasPreviews?: boolean;
@@ -263,12 +400,28 @@ describe('Structural content classes', () => {
     card.classList.add('card');
 
     // A URL button and a title block only ever live inside a header
-    if (options.hasHeader || options.hasUrlIcon || options.hasTitleBlock) {
+    if (
+      options.hasHeader ||
+      options.hasUrlIcon ||
+      options.hasTitleBlock ||
+      options.hasTitle ||
+      options.hasMarkerRow
+    ) {
       const header = document.createElement('div');
-      header.classList.add('card-header');
-      if (options.hasTitleBlock) {
+      header.classList.add('card-title-area');
+      if (options.hasTitleBlock || options.hasTitle || options.hasMarkerRow) {
         const titleBlock = document.createElement('div');
         titleBlock.classList.add('card-title-block');
+        if (options.hasTitle) {
+          const title = document.createElement('div');
+          title.classList.add('card-title');
+          titleBlock.appendChild(title);
+        }
+        if (options.hasMarkerRow) {
+          const markers = document.createElement('div');
+          markers.classList.add('card-title-markers');
+          titleBlock.appendChild(markers);
+        }
         header.appendChild(titleBlock);
       }
       if (options.hasUrlIcon) {
@@ -308,17 +461,17 @@ describe('Structural content classes', () => {
   const bodyOf = (card: HTMLElement): HTMLElement =>
     card.querySelector<HTMLElement>('.card-body')!;
 
-  describe('has-header', () => {
-    it('added when card-header exists', () => {
+  describe('has-title-area', () => {
+    it('added when card-title-area exists', () => {
       const card = buildCardDOM({ hasHeader: true });
       syncStructuralClasses(card, bodyOf(card));
-      expect(card.classList.contains('has-header')).toBe(true);
+      expect(card.classList.contains('has-title-area')).toBe(true);
     });
 
-    it('not added when card-header absent', () => {
+    it('not added when card-title-area absent', () => {
       const card = buildCardDOM({ hasHeader: false });
       syncStructuralClasses(card, bodyOf(card));
-      expect(card.classList.contains('has-header')).toBe(false);
+      expect(card.classList.contains('has-title-area')).toBe(false);
     });
   });
 
@@ -456,6 +609,47 @@ describe('Structural content classes', () => {
       expect(card.classList.contains('has-title-block')).toBe(false);
       expect(card.classList.contains('has-url-icon')).toBe(true);
     });
+
+    // A marker-only card carries the block, and that is what keeps its header in
+    // flow instead of collapsing onto a cover.
+    it('added for a header holding only a promoted marker row', () => {
+      const card = buildCardDOM({ hasMarkerRow: true });
+      syncStructuralClasses(card, bodyOf(card));
+      expect(card.classList.contains('has-title-block')).toBe(true);
+    });
+  });
+
+  describe('has-title', () => {
+    it('added when the title block holds a title', () => {
+      const card = buildCardDOM({ hasTitle: true });
+      syncStructuralClasses(card, bodyOf(card));
+      expect(card.classList.contains('has-title')).toBe(true);
+    });
+
+    it('not added for a marker-only title block', () => {
+      const card = buildCardDOM({ hasMarkerRow: true });
+      syncStructuralClasses(card, bodyOf(card));
+      expect(card.classList.contains('has-title')).toBe(false);
+    });
+
+    it('not added for a header holding only a URL button', () => {
+      const card = buildCardDOM({ hasUrlIcon: true });
+      syncStructuralClasses(card, bodyOf(card));
+      expect(card.classList.contains('has-title')).toBe(false);
+    });
+
+    it('comes off when the title goes', () => {
+      const card = buildCardDOM({ hasTitle: true });
+      const body = bodyOf(card);
+      syncStructuralClasses(card, body);
+      expect(card.classList.contains('has-title')).toBe(true);
+
+      card.querySelector('.card-title')!.remove();
+      syncStructuralClasses(card, body);
+
+      expect(card.classList.contains('has-title')).toBe(false);
+      expect(card.classList.contains('has-title-block')).toBe(true);
+    });
   });
 
   describe('idempotency', () => {
@@ -484,13 +678,13 @@ describe('Structural content classes', () => {
 
       body.querySelector('.card-properties-bottom')!.remove();
       card.querySelector('.card-title-url-icon')!.remove();
-      card.querySelector('.card-header')!.remove();
+      card.querySelector('.card-title-area')!.remove();
       syncStructuralClasses(card, body);
 
       expect(body.classList.contains('has-body-content')).toBe(false);
       expect(card.classList.contains('has-card-content')).toBe(false);
       expect(card.classList.contains('has-properties-bottom')).toBe(false);
-      expect(card.classList.contains('has-header')).toBe(false);
+      expect(card.classList.contains('has-title-area')).toBe(false);
       expect(card.classList.contains('has-url-icon')).toBe(false);
     });
   });
@@ -556,7 +750,7 @@ describe('updateCardContent — URL button', () => {
 
     if (options.header || options.urlValue || options.title) {
       const headerEl = document.createElement('div');
-      headerEl.className = 'card-header';
+      headerEl.className = 'card-title-area';
       contentEl.appendChild(headerEl);
 
       if (options.title) {
@@ -605,9 +799,9 @@ describe('updateCardContent — URL button', () => {
     makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
 
     expect(cardEl.querySelector('.card-title-url-icon')).toBeNull();
-    expect(cardEl.querySelector('.card-header')).toBeNull();
+    expect(cardEl.querySelector('.card-title-area')).toBeNull();
     expect(cardEl.classList.contains('has-url-icon')).toBe(false);
-    expect(cardEl.classList.contains('has-header')).toBe(false);
+    expect(cardEl.classList.contains('has-title-area')).toBe(false);
   });
 
   it('keeps a header that still holds a title block when the URL goes', () => {
@@ -619,11 +813,11 @@ describe('updateCardContent — URL button', () => {
     makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
 
     expect(cardEl.querySelector('.card-title-url-icon')).toBeNull();
-    expect(cardEl.querySelector('.card-header')).not.toBeNull();
-    expect(cardEl.classList.contains('has-header')).toBe(true);
+    expect(cardEl.querySelector('.card-title-area')).not.toBeNull();
+    expect(cardEl.classList.contains('has-title-area')).toBe(true);
   });
 
-  it('creates the header when the card has none (displayFirstAsTitle OFF)', () => {
+  it('creates the header when a titleless card has none', () => {
     const cardEl = buildCard();
 
     makeRenderer().updateCardContent(
@@ -633,13 +827,13 @@ describe('updateCardContent — URL button', () => {
       settings()
     );
 
-    const headerEl = cardEl.querySelector<HTMLElement>('.card-header');
+    const headerEl = cardEl.querySelector<HTMLElement>('.card-title-area');
     expect(headerEl).not.toBeNull();
     expect(headerEl!.parentElement!.className).toBe('card-content');
     // Header must be the first child of .card-content, ahead of .card-body
     expect(headerEl!.previousElementSibling).toBeNull();
     expect(headerEl!.querySelector('.card-title-url-icon')).not.toBeNull();
-    expect(cardEl.classList.contains('has-header')).toBe(true);
+    expect(cardEl.classList.contains('has-title-area')).toBe(true);
     expect(cardEl.classList.contains('has-url-icon')).toBe(true);
   });
 
@@ -817,11 +1011,35 @@ describe('updateCardContent — URL button', () => {
 });
 
 describe('getPropertiesRenderedElsewhere', () => {
-  const settings = (
-    over: Partial<ResolvedSettings> = {}
-  ): Pick<ResolvedSettings, 'textPreviewProperty' | 'urlProperty'> => ({
+  type Excludable = Pick<
+    ResolvedSettings,
+    | 'titleProperty'
+    | 'subtitleProperty'
+    | 'textPreviewProperty'
+    | 'urlProperty'
+    | 'imageProperty'
+    | 'iconProperty'
+  >;
+
+  const settings = (over: Partial<ResolvedSettings> = {}): Excludable => ({
     ...VIEW_DEFAULTS,
     ...over,
+  });
+
+  it('excludes the title property', () => {
+    const excluded = getPropertiesRenderedElsewhere(
+      settings({ titleProperty: 'note.name' })
+    );
+    expect(excluded.has('note.name')).toBe(true);
+  });
+
+  // readBasesSettings blanks the subtitle whenever the title is empty, so a
+  // subtitle reaching here always arrives with a title beside it.
+  it('excludes the subtitle property', () => {
+    const excluded = getPropertiesRenderedElsewhere(
+      settings({ titleProperty: 'note.name', subtitleProperty: 'note.author' })
+    );
+    expect([...excluded].sort()).toEqual(['note.author', 'note.name']);
   });
 
   it('excludes the text preview property', () => {
@@ -838,28 +1056,42 @@ describe('getPropertiesRenderedElsewhere', () => {
     expect(excluded.has('note.url')).toBe(true);
   });
 
-  // #437: an image is not a rendering of the property's text. Excluding it made
-  // the value invisible whenever no image resolved — a broken reference showed no
-  // image, no placeholder and no row.
-  it('does NOT exclude the image property', () => {
-    // imageProperty is deliberately absent from the parameter type, so the key is
-    // set at runtime and cast back — a caller cannot reintroduce the exclusion
-    // without also widening the signature.
-    const withImageProperty = {
-      ...settings(),
-      imageProperty: 'note.image',
-    } as Pick<ResolvedSettings, 'textPreviewProperty' | 'urlProperty'>;
+  // Supersedes #437, which kept this row on the narrower "renders the property's
+  // text" rule. The rule is now "the card consumes the value for something other
+  // than a row", which a picture meets.
+  it('excludes the image property', () => {
+    const excluded = getPropertiesRenderedElsewhere(
+      settings({ imageProperty: 'note.image' })
+    );
+    expect(excluded.has('note.image')).toBe(true);
+  });
 
-    const excluded = getPropertiesRenderedElsewhere(withImageProperty);
-    expect(excluded.has('note.image')).toBe(false);
-    expect(excluded.size).toBe(0);
+  it('excludes the icon property', () => {
+    const excluded = getPropertiesRenderedElsewhere(
+      settings({ iconProperty: 'note.icon' })
+    );
+    expect(excluded.has('note.icon')).toBe(true);
+  });
+
+  // One setting names one property. readBasesSettings reduces a hand-edited
+  // comma value to its first name, so only that name reaches here — and only
+  // that name loses its row, because only it was read.
+  it('excludes only the single name a reduced image value carries', () => {
+    const excluded = getPropertiesRenderedElsewhere(
+      settings({ imageProperty: 'note.swatch' })
+    );
+    expect([...excluded]).toEqual(['note.swatch']);
   });
 
   it('adds nothing for unset properties', () => {
     expect(
       getPropertiesRenderedElsewhere({
+        titleProperty: '',
+        subtitleProperty: '',
         textPreviewProperty: '',
         urlProperty: '',
+        imageProperty: '',
+        iconProperty: '',
       }).size
     ).toBe(0);
   });
@@ -872,6 +1104,24 @@ describe('getPropertiesRenderedElsewhere', () => {
       })
     );
     expect([...excluded].sort()).toEqual(['note.description', 'note.url']);
+  });
+
+  // Smart timestamps substitute the title onto the timestamp being sorted by in
+  // readNormalizedSettings, upstream of both this set and the row rewrite. The
+  // exclusion therefore has to carry the substituted name — matching the
+  // original would let the swapped row repeat the date the title already shows.
+  it('excludes a title substituted onto the sorted timestamp, dropping the swapped row', () => {
+    // Title configured as the created property, sorting by modified: the title
+    // and its matching row both arrive here already rewritten to note.modified.
+    const excluded = getPropertiesRenderedElsewhere(
+      settings({ titleProperty: 'note.modified' })
+    );
+    expect(excluded.has('note.modified')).toBe(true);
+
+    const rowsAfterSwap = ['note.modified', 'note.author'];
+    expect(rowsAfterSwap.filter((p) => !excluded.has(p))).toEqual([
+      'note.author',
+    ]);
   });
 });
 
@@ -1141,6 +1391,56 @@ describe('applyCssOnlySettings — class swap gating', () => {
     remove.mockRestore();
   });
 
+  it('swaps the tint class once across identical calls', () => {
+    const container = document.createElement('div');
+    const config = mockConfig({
+      tint: 'dark',
+      posterInteractToReveal: true,
+    });
+
+    applyCssOnlySettings(config, container);
+    const remove = vi.spyOn(container.classList, 'remove');
+    applyCssOnlySettings(config, container);
+
+    expect(remove).not.toHaveBeenCalled();
+    expect(container.classList.contains('tint-dark')).toBe(true);
+    remove.mockRestore();
+  });
+
+  it('still swaps the tint class when the value changes', () => {
+    const container = document.createElement('div');
+
+    applyCssOnlySettings(
+      mockConfig({ tint: 'dark', posterInteractToReveal: true }),
+      container
+    );
+    applyCssOnlySettings(
+      mockConfig({ tint: 'light', posterInteractToReveal: true }),
+      container
+    );
+
+    expect(container.classList.contains('tint-light')).toBe(true);
+    expect(container.classList.contains('tint-dark')).toBe(false);
+  });
+
+  // An unreadable or out-of-enum tint resolves to VIEW_DEFAULTS rather than
+  // sticking at whatever the container last carried.
+  it('falls back to the default tint class for an invalid value', () => {
+    const container = document.createElement('div');
+
+    applyCssOnlySettings(
+      mockConfig({ tint: 'dark', posterInteractToReveal: true }),
+      container
+    );
+    applyCssOnlySettings(
+      mockConfig({ tint: 'match', posterInteractToReveal: true }),
+      container
+    );
+
+    expect(container.classList.contains('tint-adapt')).toBe(true);
+    expect(container.classList.contains('tint-dark')).toBe(false);
+  });
+
   it('still swaps when the value changes', () => {
     const container = document.createElement('div');
 
@@ -1239,7 +1539,7 @@ describe('applyViewContainerStyles — card gap variable', () => {
   it('writes the desktop variable when not on a phone', () => {
     const container = document.createElement('div');
 
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
 
     expect(
       container.style.getPropertyValue('--dynamic-views-card-spacing-desktop')
@@ -1269,8 +1569,8 @@ describe('applyViewContainerStyles — card gap variable', () => {
     const container = document.createElement('div');
     const setProperty = vi.spyOn(container.style, 'setProperty');
 
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
 
     const gapWrites = setProperty.mock.calls.filter(
       ([name]) => name === '--dynamic-views-card-spacing-desktop'
@@ -1341,14 +1641,14 @@ describe('applyViewContainerStyles — subtitle scroll derivation', () => {
 
 describe('applyViewContainerStyles — view padding override', () => {
   // Must stay a PLAIN length: Masonry feeds it to overflow-clip-margin, which
-  // rejects calc()/max() and computes 0, clipping the sticky header background
-  // at the container edge. jsdom reports no value for the chrome inset token, so
+  // rejects calc()/max() and computes 0, clipping card shadows at the container
+  // edge. jsdom reports no value for the chrome inset token, so
   // these exercise the DEFAULT_CHROME_INSET fallback path — the runtime checks
   // cover resolution against the real token.
   it('writes the gap onto the scroll element as a plain length', () => {
     const { scrollEl, container } = mountView();
 
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
 
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe(
       '20px'
@@ -1360,7 +1660,7 @@ describe('applyViewContainerStyles — view padding override', () => {
   it.each([0, 6, 8])('floors a %ipx gap at the chrome inset', (gap) => {
     const { scrollEl, container } = mountView();
 
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: gap }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: gap }));
 
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe(
       '12px'
@@ -1371,10 +1671,7 @@ describe('applyViewContainerStyles — view padding override', () => {
     const { scrollEl, container } = mountView();
 
     for (const gap of [0, 8, 12, 64]) {
-      applyViewContainerStyles(
-        container,
-        viewSettings({ cardGapDesktop: gap })
-      );
+      applyViewContainerStyles(container, viewSettings({ cardGap: gap }));
       const written = scrollEl.style.getPropertyValue('--bases-view-padding');
       expect(written).toMatch(/^\d+(\.\d+)?px$/);
     }
@@ -1384,13 +1681,13 @@ describe('applyViewContainerStyles — view padding override', () => {
   // skip the write entirely and inherit whatever padding was left behind.
   it('clears the gap guard on teardown so a reused scroll element re-writes', () => {
     const { scrollEl, container } = mountView();
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
     expect(scrollEl.dataset.dynamicViewsGap).toBe('20px');
 
     clearViewContainerStyles(container);
     expect(scrollEl.dataset.dynamicViewsGap).toBeUndefined();
 
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe(
       '20px'
     );
@@ -1402,7 +1699,7 @@ describe('applyViewContainerStyles — view padding override', () => {
     const { scrollEl, container } = mountView();
     embed.appendChild(scrollEl);
 
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
 
     expect(scrollEl.style.getPropertyValue('--bases-view-padding')).toBe('');
   });
@@ -1411,7 +1708,7 @@ describe('applyViewContainerStyles — view padding override', () => {
   // type's padding, so teardown must release it.
   it('releases the override on teardown', () => {
     const { scrollEl, container } = mountView();
-    applyViewContainerStyles(container, viewSettings({ cardGapDesktop: 20 }));
+    applyViewContainerStyles(container, viewSettings({ cardGap: 20 }));
 
     clearViewContainerStyles(container);
 
@@ -1615,6 +1912,297 @@ describe('renderCard — titleless open-on-title fallback', () => {
     );
 
     expect(el.classList.contains('clickable-card')).toBe(true);
+  });
+});
+
+describe('per-card colour overrides', () => {
+  const TITLE_VAR = '--dynamic-views-title-color-property';
+  const CARD_VAR = '--dynamic-views-card-background-property';
+
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const makeRenderer = () =>
+    new SharedCardRenderer(app as never, {} as never, { current: null });
+
+  const cardData = (colorOverrides?: Record<string, string>): CardData =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [],
+      colorOverrides,
+    }) as unknown as CardData;
+
+  const settings = (): ResolvedSettings =>
+    ({ ...VIEW_DEFAULTS }) as ResolvedSettings;
+
+  /** Card shaped like the render path leaves it, for the surgical-update path. */
+  function buildCard(): HTMLElement {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'card';
+    const contentEl = document.createElement('div');
+    contentEl.className = 'card-content';
+    cardEl.appendChild(contentEl);
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'card-body';
+    contentEl.appendChild(bodyEl);
+    return cardEl;
+  }
+
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  it('renderCard writes every override it is given', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ [TITLE_VAR]: '#ff0000', [CARD_VAR]: 'rebeccapurple' }),
+      entry,
+      settings()
+    );
+
+    expect(el.style.getPropertyValue(TITLE_VAR)).toBe('#ff0000');
+    expect(el.style.getPropertyValue(CARD_VAR)).toBe('rebeccapurple');
+  });
+
+  it('renderCard writes nothing when the card carries no overrides', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData(),
+      entry,
+      settings()
+    );
+
+    expect(el.style.getPropertyValue(TITLE_VAR)).toBe('');
+    expect(el.style.getPropertyValue(CARD_VAR)).toBe('');
+  });
+
+  it('updateCardContent writes the override on a reused card', () => {
+    const cardEl = buildCard();
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData({ [TITLE_VAR]: '#00ff00' }),
+      entry,
+      settings()
+    );
+
+    expect(cardEl.style.getPropertyValue(TITLE_VAR)).toBe('#00ff00');
+  });
+
+  // The element outlives the data, so a variable the new data drops has to go.
+  it('updateCardContent clears an override the new data no longer carries', () => {
+    const cardEl = buildCard();
+    cardEl.style.setProperty(TITLE_VAR, '#00ff00');
+    cardEl.style.setProperty(CARD_VAR, '#0000ff');
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData({ [TITLE_VAR]: '#123456' }),
+      entry,
+      settings()
+    );
+
+    expect(cardEl.style.getPropertyValue(TITLE_VAR)).toBe('#123456');
+    expect(cardEl.style.getPropertyValue(CARD_VAR)).toBe('');
+  });
+
+  it('updateCardContent clears every override when the new data carries none', () => {
+    const cardEl = buildCard();
+    cardEl.style.setProperty(TITLE_VAR, '#00ff00');
+
+    makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
+
+    expect(cardEl.style.getPropertyValue(TITLE_VAR)).toBe('');
+  });
+});
+
+describe('renderCard — colour cover', () => {
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      imageColor: 'red',
+      properties: [],
+    }) as unknown as CardData;
+
+  const settings = () =>
+    ({
+      ...VIEW_DEFAULTS,
+      imageFormat: 'cover',
+      imagePosition: 'top',
+      imageProperty: 'note.swatch',
+    }) as ResolvedSettings;
+
+  let container: HTMLElement;
+  let cardEl: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+
+    cardEl = new SharedCardRenderer(app as never, {} as never, {
+      current: null,
+    }).renderCard(container, cardData(), entry, settings()).el;
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  // Without a known ratio the Grid cover-bottom and Masonry contain rules
+  // collapse the cover to zero height — nothing ever loads to measure it
+  it('declares the ratio up front', () => {
+    expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+    expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+      'var(--dynamic-views-image-aspect-ratio, 1)'
+    );
+  });
+
+  it('builds a marked cover carrying the colour', () => {
+    const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
+
+    expect(coverEl).not.toBeNull();
+    expect(coverEl!.classList.contains('image-color')).toBe(true);
+    expect(coverEl!.style.getPropertyValue('--dynamic-views-image-color')).toBe(
+      'red'
+    );
+    expect(cardEl.classList.contains('has-cover')).toBe(true);
+  });
+
+  it('builds no image and no placeholder', () => {
+    expect(cardEl.querySelector('img')).toBeNull();
+    expect(cardEl.querySelector('.dynamic-views-image-embed')).toBeNull();
+    expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
+    expect(cardEl.classList.contains('has-cover-placeholder')).toBe(false);
+  });
+});
+
+describe('renderCard — icon cover', () => {
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      imageIcon: 'lucide-mails',
+      properties: [],
+    }) as unknown as CardData;
+
+  const settings = () =>
+    ({
+      ...VIEW_DEFAULTS,
+      imageFormat: 'cover',
+      imagePosition: 'top',
+      imageProperty: 'note.swatch',
+    }) as ResolvedSettings;
+
+  let container: HTMLElement;
+  let cardEl: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+
+    cardEl = new SharedCardRenderer(app as never, {} as never, {
+      current: null,
+    }).renderCard(container, cardData(), entry, settings()).el;
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  // Same reason as the colour cover: nothing ever loads to measure the box
+  it('declares the ratio up front', () => {
+    expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+    expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+      'var(--dynamic-views-image-aspect-ratio, 1)'
+    );
+  });
+
+  it('builds a marked cover carrying the glyph', () => {
+    const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
+
+    expect(coverEl).not.toBeNull();
+    expect(coverEl!.classList.contains('image-icon')).toBe(true);
+    // The mock setIcon records the id it was handed rather than building an SVG
+    expect(coverEl!.getAttribute('data-icon')).toBe('lucide-mails');
+    expect(cardEl.classList.contains('has-cover')).toBe(true);
+  });
+
+  // The forced-tint text overrides key on the card, and :has() is barred here
+  it('marks the card so forced tints can exclude it', () => {
+    expect(cardEl.classList.contains('has-image-icon')).toBe(true);
+  });
+
+  it('builds no image and no placeholder', () => {
+    expect(cardEl.querySelector('img')).toBeNull();
+    expect(cardEl.querySelector('.dynamic-views-image-embed')).toBeNull();
+    expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
+    expect(cardEl.classList.contains('has-cover-placeholder')).toBe(false);
   });
 });
 
@@ -1952,5 +2540,986 @@ describe('renderCard — open-on-title precise hover and click', () => {
     );
 
     expect(hoverLinkCount()).toBe(1);
+  });
+});
+
+describe('title icon', () => {
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const makeRenderer = () =>
+    new SharedCardRenderer(app as never, {} as never, { current: null });
+
+  const cardData = (icon?: string, path = 'Note.md'): CardData =>
+    ({ path, title: 'Note', icon, properties: [] }) as unknown as CardData;
+
+  // Pinned rather than inherited from VIEW_DEFAULTS: this block is about the
+  // glyph that renders inside the title line, which is `title` alone. Every
+  // other position promotes it into a row and these assertions would be testing
+  // the wrong element.
+  const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
+    ({
+      ...VIEW_DEFAULTS,
+      openOnTitle: false,
+      titleProperty: 'note.title',
+      iconPosition: 'title',
+      ...over,
+    }) as ResolvedSettings;
+
+  /** Card shaped like the render path leaves it, for the surgical-update path. */
+  function buildCard(iconId?: string, isCustom = false): HTMLElement {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'card';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'card-title';
+    const textEl = document.createElement('span');
+    textEl.className = 'card-title-text';
+    if (iconId) {
+      const iconEl = document.createElement('span');
+      iconEl.className = isCustom
+        ? 'card-title-icon is-custom'
+        : 'card-title-icon';
+      iconEl.setAttribute('data-icon', iconId);
+      textEl.appendChild(iconEl);
+    }
+    textEl.appendChild(document.createTextNode('Note'));
+    titleEl.appendChild(textEl);
+    cardEl.appendChild(titleEl);
+    return cardEl;
+  }
+
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+    vi.mocked(getFileTypeIcon).mockReturnValue(null);
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  const iconOf = (el: HTMLElement) =>
+    el.querySelector<HTMLElement>('.card-title-icon');
+
+  it('renders the resolved icon in place of the file-type icon', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData('lucide-mails', 'Note.png'),
+      entry,
+      settings()
+    );
+
+    const icons = el.querySelectorAll('.card-title-icon');
+    expect(icons).toHaveLength(1);
+    expect(iconOf(el)!.getAttribute('data-icon')).toBe('lucide-mails');
+    expect(iconOf(el)!.classList.contains('is-custom')).toBe(true);
+  });
+
+  it('marks a file-type icon as not custom', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData(undefined, 'Note.png'),
+      entry,
+      settings()
+    );
+
+    expect(iconOf(el)!.getAttribute('data-icon')).toBe('image');
+    expect(iconOf(el)!.classList.contains('is-custom')).toBe(false);
+  });
+
+  // An unresolved name must leave no span: an empty one still carries its
+  // margin, showing as a phantom gap before the title.
+  it('builds no span when nothing resolves', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData(),
+      entry,
+      settings()
+    );
+
+    expect(iconOf(el)).toBeNull();
+  });
+
+  it('renders the icon inside the link when open-on-title is on', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData('lucide-mails'),
+      entry,
+      settings({ openOnTitle: true })
+    );
+
+    expect(
+      el.querySelector('a.card-title-text .card-title-icon')
+    ).not.toBeNull();
+  });
+
+  it('updateCardContent swaps the icon on a reused card', () => {
+    const cardEl = buildCard('lucide-mails', true);
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData('lucide-star'),
+      entry,
+      settings()
+    );
+
+    expect(iconOf(cardEl)!.getAttribute('data-icon')).toBe('lucide-star');
+    expect(iconOf(cardEl)!.classList.contains('is-custom')).toBe(true);
+  });
+
+  it('updateCardContent adds an icon the card did not have', () => {
+    const cardEl = buildCard();
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData('lucide-mails'),
+      entry,
+      settings()
+    );
+
+    // First child, not merely present: the build order is icon, ext, text.
+    const textEl = cardEl.querySelector('.card-title-text')!;
+    expect(
+      textEl.firstElementChild!.classList.contains('card-title-icon')
+    ).toBe(true);
+    expect(iconOf(cardEl)!.getAttribute('data-icon')).toBe('lucide-mails');
+  });
+
+  it('updateCardContent removes the icon when nothing resolves', () => {
+    const cardEl = buildCard('lucide-mails', true);
+
+    makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
+
+    expect(iconOf(cardEl)).toBeNull();
+  });
+
+  // Clearing the icon property of a non-Markdown file falls back to its
+  // file-type icon, not to no icon at all.
+  it('updateCardContent falls back to the file-type icon', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+    const cardEl = buildCard('lucide-mails', true);
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData(undefined, 'Note.png'),
+      entry,
+      settings()
+    );
+
+    expect(iconOf(cardEl)!.getAttribute('data-icon')).toBe('image');
+    expect(iconOf(cardEl)!.classList.contains('is-custom')).toBe(false);
+  });
+});
+
+describe('renderCard — promoted marker slot', () => {
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const makeRenderer = () =>
+    new SharedCardRenderer(app as never, {} as never, { current: null });
+
+  const cardData = (over: Partial<CardData> = {}): CardData =>
+    ({ path: 'Note.md', properties: [], ...over }) as unknown as CardData;
+
+  /** An empty title property is the titleless state the slot keys on. */
+  const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
+    ({
+      ...VIEW_DEFAULTS,
+      openOnTitle: false,
+      titleProperty: '',
+      ...over,
+    }) as ResolvedSettings;
+
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+    vi.mocked(getFileTypeIcon).mockReturnValue(null);
+    vi.mocked(getFileExtInfo).mockReturnValue(null);
+    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('none');
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  const rowOf = (el: HTMLElement) =>
+    el.querySelector<HTMLElement>(
+      '.card-title-area > .card-title-block > .card-title-markers'
+    );
+
+  it('promotes an Icon property glyph into a marker row', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails' }),
+      entry,
+      settings()
+    );
+
+    const row = rowOf(el);
+    expect(row).not.toBeNull();
+    expect(el.querySelector('.card-title')).toBeNull();
+    const iconEl = row!.querySelector('.card-title-icon');
+    expect(iconEl).not.toBeNull();
+    expect(iconEl!.classList.contains('is-custom')).toBe(true);
+  });
+
+  it('promotes an Icon property emoji instead of a glyph', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ emoji: '🎉' }),
+      entry,
+      settings()
+    );
+
+    const row = rowOf(el);
+    expect(row!.querySelector('.card-title-emoji')!.textContent).toBe('🎉');
+    expect(row!.querySelector('.card-title-icon')).toBeNull();
+  });
+
+  // No marker resolves, so a header here would be a phantom gap.
+  it('builds no header for a titleless Markdown card with nothing to show', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData(),
+      entry,
+      settings()
+    );
+
+    expect(el.querySelector('.card-title-area')).toBeNull();
+  });
+
+  // The position setting governs an Icon property glyph only. A file-type glyph
+  // never promotes, so a titleless card carrying nothing else must build no row
+  // — and no empty header to hold one, which is what has-title-block gates.
+  it('builds no row for a file-type glyph in Icon mode', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('icon');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ path: 'Note.png' }),
+      entry,
+      settings()
+    );
+
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+    expect(el.querySelector('.card-title-area')).toBeNull();
+    expect(el.classList.contains('has-title-block')).toBe(false);
+  });
+
+  // A property glyph on the same card still promotes — the two are decoupled.
+  it('promotes a property glyph while a file-type glyph is available', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('icon');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ path: 'Note.png', icon: 'lucide-mails' }),
+      entry,
+      settings()
+    );
+
+    const iconEl = rowOf(el)!.querySelector('.card-title-icon');
+    expect(iconEl).not.toBeNull();
+    expect(iconEl!.classList.contains('is-custom')).toBe(true);
+  });
+
+  // The badge never promotes: it annotates a filename, and a titleless card has
+  // no filename for it to annotate.
+  it('builds no header in Flair mode with no icon property', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+    vi.mocked(getFileExtInfo).mockReturnValue({ ext: '.png' });
+    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('flair');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ path: 'Note.png' }),
+      entry,
+      settings()
+    );
+
+    expect(el.querySelector('.card-title-area')).toBeNull();
+  });
+
+  it('builds no header for a non-Markdown card in None mode', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ path: 'Note.png' }),
+      entry,
+      settings()
+    );
+
+    expect(el.querySelector('.card-title-area')).toBeNull();
+  });
+
+  it.each([[false], [true]])(
+    'leaves a titled card building its markers in the title (openOnTitle %s)',
+    (openOnTitle) => {
+      const { el } = makeRenderer().renderCard(
+        container,
+        cardData({ title: 'Note', icon: 'lucide-mails' }),
+        entry,
+        settings({
+          openOnTitle,
+          titleProperty: 'note.title',
+          iconPosition: 'title',
+        })
+      );
+
+      expect(el.querySelector('.card-title-markers')).toBeNull();
+      expect(
+        el.querySelector('.card-title-text > .card-title-icon.is-custom')
+      ).not.toBeNull();
+    }
+  );
+
+  it('reuses a button-only header rather than building a second one', () => {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'card';
+    const contentEl = document.createElement('div');
+    contentEl.className = 'card-content';
+    cardEl.appendChild(contentEl);
+    const headerEl = document.createElement('div');
+    headerEl.className = 'card-title-area';
+    contentEl.appendChild(headerEl);
+    const buttonEl = document.createElement('a');
+    buttonEl.className = 'card-title-url-icon';
+    buttonEl.setAttribute('href', 'https://example.com');
+    buttonEl.dataset.dynamicViewsUrlValue = 'https://example.com';
+    headerEl.appendChild(buttonEl);
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'card-body';
+    contentEl.appendChild(bodyEl);
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData({
+        icon: 'lucide-mails',
+        hasValidUrl: true,
+        urlValue: 'https://example.com',
+      }),
+      entry,
+      settings()
+    );
+
+    expect(cardEl.querySelectorAll('.card-title-area')).toHaveLength(1);
+    // Markers left, button right — the header's space-between depends on order.
+    expect(headerEl.firstElementChild!.classList).toContain('card-title-block');
+    expect(
+      headerEl.querySelector('.card-title-markers .card-title-icon.is-custom')
+    ).not.toBeNull();
+    expect(headerEl.lastElementChild).toBe(buttonEl);
+  });
+
+  it('tears the row and its emptied header down when the marker goes', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails' }),
+      entry,
+      settings()
+    );
+    expect(rowOf(el)).not.toBeNull();
+
+    makeRenderer().updateCardContent(el, cardData(), entry, settings());
+
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+    expect(el.querySelector('.card-title-block')).toBeNull();
+    expect(el.querySelector('.card-title-area')).toBeNull();
+  });
+
+  it('swaps the glyph in the row without rebuilding it', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails' }),
+      entry,
+      settings()
+    );
+    const rowBefore = rowOf(el);
+
+    makeRenderer().updateCardContent(
+      el,
+      cardData({ icon: 'lucide-star' }),
+      entry,
+      settings()
+    );
+
+    expect(rowOf(el)).toBe(rowBefore);
+    expect(
+      rowOf(el)!.querySelector('.card-title-icon')!.getAttribute('data-icon')
+    ).toBe('lucide-star');
+  });
+});
+
+describe('renderCard — icon position', () => {
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const makeRenderer = () =>
+    new SharedCardRenderer(app as never, {} as never, { current: null });
+
+  const cardData = (over: Partial<CardData> = {}): CardData =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [],
+      ...over,
+    }) as unknown as CardData;
+
+  /** A titled card — the state that makes the position setting meaningful. */
+  const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
+    ({
+      ...VIEW_DEFAULTS,
+      openOnTitle: false,
+      titleProperty: 'note.title',
+      ...over,
+    }) as ResolvedSettings;
+
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+    vi.mocked(getFileTypeIcon).mockReturnValue(null);
+    vi.mocked(getFileExtInfo).mockReturnValue(null);
+    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('none');
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  it('puts the glyph in its own row above the title with Up top', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails' }),
+      entry,
+      settings({ iconPosition: 'top' })
+    );
+
+    const blockEl = el.querySelector('.card-title-area > .card-title-block')!;
+    expect(
+      blockEl.querySelector('.card-title-markers .card-title-icon.is-custom')
+    ).not.toBeNull();
+    expect(blockEl.querySelector('.card-title')).not.toBeNull();
+    // Above, not below: the block is a column flex, so DOM order is paint order.
+    expect(blockEl.firstElementChild!.className).toBe('card-title-markers');
+    expect(el.querySelector('.card-title .card-title-icon')).toBeNull();
+    expect(el.querySelector('.card-title .card-title-emoji')).toBeNull();
+  });
+
+  it('keeps the Flair badge beside the title when the glyph moves up', () => {
+    vi.mocked(getFileExtInfo).mockReturnValue({ ext: '.png' });
+    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('flair');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ path: 'Note.png', icon: 'lucide-mails' }),
+      entry,
+      settings({ iconPosition: 'top' })
+    );
+
+    expect(
+      el.querySelector('.card-title-text > .card-title-ext')
+    ).not.toBeNull();
+    expect(el.querySelector('.card-title-markers .card-title-ext')).toBeNull();
+    expect(
+      el.querySelector('.card-title-markers .card-title-icon.is-custom')
+    ).not.toBeNull();
+  });
+
+  // Left and Right pin the row against the box whose top the card's first text
+  // shares — the whole reason the glyph lands on that text rather than above it.
+  it('homes a Left row on the content box when the card has a title', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails', textPreview: 'Body text' }),
+      entry,
+      settings({ iconPosition: 'left' })
+    );
+
+    const host = el.querySelector('.card-title-markers')!.parentElement!;
+    expect(host.classList).toContain('card-content');
+    expect(host.classList).toContain('marker-host');
+    expect(el.classList).toContain('has-promoted-markers');
+  });
+
+  it('homes a Right row on the body when the card has no title', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails', textPreview: 'Body text', title: '' }),
+      entry,
+      settings({ iconPosition: 'right', titleProperty: '' })
+    );
+
+    const host = el.querySelector('.card-title-markers')!.parentElement!;
+    expect(host.classList).toContain('card-body');
+    expect(host.classList).toContain('marker-host');
+  });
+
+  // An empty body is display: none, which would take the glyph down with it.
+  it('falls back to the content box when the card has no text at all', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails', title: '' }),
+      entry,
+      settings({ iconPosition: 'left', titleProperty: '' })
+    );
+
+    const host = el.querySelector('.card-title-markers')!.parentElement!;
+    expect(host.classList).toContain('card-content');
+    expect(host.classList).toContain('marker-host');
+    expect(el.querySelectorAll('.marker-host')).toHaveLength(1);
+  });
+
+  // The host moves without a rebuild, so the in-place path re-homes the row
+  // rather than returning it where it is: a row left on a body that no longer
+  // holds anything would be hidden along with it.
+  it('re-homes a Left row when its host stops holding the first text', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails', title: '', textPreview: 'Body text' }),
+      entry,
+      settings({ iconPosition: 'left', titleProperty: '' })
+    );
+    expect(
+      el.querySelector('.card-title-markers')!.parentElement!.classList
+    ).toContain('card-body');
+
+    // The state an edit that clears every value leaves behind.
+    el.querySelector('.card-previews')!.remove();
+    makeRenderer().updateCardContent(
+      el,
+      cardData({ icon: 'lucide-mails', title: '' }),
+      entry,
+      settings({ iconPosition: 'left', titleProperty: '' })
+    );
+
+    const host = el.querySelector('.card-title-markers')!.parentElement!;
+    expect(host.classList).toContain('card-content');
+    expect(el.querySelectorAll('.marker-host')).toHaveLength(1);
+  });
+
+  it('leaves the glyph in the title line with Beside title', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails' }),
+      entry,
+      settings({ iconPosition: 'title' })
+    );
+
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+    expect(
+      el.querySelector('.card-title-text > .card-title-icon.is-custom')
+    ).not.toBeNull();
+  });
+
+  // The in-place path has to move the glyph too, or a card that gained an icon
+  // property keeps it beside the title until the view is reopened.
+  it('moves a newly set glyph into the row on an in-place update', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData(),
+      entry,
+      settings({ iconPosition: 'top' })
+    );
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+
+    makeRenderer().updateCardContent(
+      el,
+      cardData({ icon: 'lucide-mails' }),
+      entry,
+      settings({ iconPosition: 'top' })
+    );
+
+    expect(
+      el.querySelector('.card-title-markers .card-title-icon.is-custom')
+    ).not.toBeNull();
+    expect(el.querySelector('.card-title .card-title-icon')).toBeNull();
+    expect(el.querySelector('.card-title')).not.toBeNull();
+  });
+
+  // The teardown must spare the title: the block is shared now.
+  it('keeps the title when a cleared glyph removes the row', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ icon: 'lucide-mails' }),
+      entry,
+      settings({ iconPosition: 'top' })
+    );
+
+    makeRenderer().updateCardContent(
+      el,
+      cardData(),
+      entry,
+      settings({ iconPosition: 'top' })
+    );
+
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+    expect(el.querySelector('.card-title-block')).not.toBeNull();
+    expect(el.querySelector('.card-title')).not.toBeNull();
+  });
+});
+
+describe('title emoji', () => {
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const makeRenderer = () =>
+    new SharedCardRenderer(app as never, {} as never, { current: null });
+
+  const cardData = (over: Partial<CardData> = {}, path = 'Note.md'): CardData =>
+    ({ path, title: 'Note', properties: [], ...over }) as unknown as CardData;
+
+  // Pinned for the same reason the title icon block pins it: these assertions
+  // are about the emoji inside the title line, which only `title` produces.
+  const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
+    ({
+      ...VIEW_DEFAULTS,
+      openOnTitle: false,
+      titleProperty: 'note.title',
+      iconPosition: 'title',
+      ...over,
+    }) as ResolvedSettings;
+
+  /** Card shaped like the render path leaves it, for the surgical-update path. */
+  function buildCard(marker?: 'icon' | 'emoji'): HTMLElement {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'card';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'card-title';
+    const textEl = document.createElement('span');
+    textEl.className = 'card-title-text';
+    if (marker === 'icon') {
+      const iconEl = document.createElement('span');
+      iconEl.className = 'card-title-icon is-custom';
+      iconEl.setAttribute('data-icon', 'lucide-mails');
+      textEl.appendChild(iconEl);
+    } else if (marker === 'emoji') {
+      const emojiEl = document.createElement('span');
+      emojiEl.className = 'card-title-emoji';
+      emojiEl.textContent = '🎉 ';
+      textEl.appendChild(emojiEl);
+    }
+    textEl.appendChild(document.createTextNode('Note'));
+    titleEl.appendChild(textEl);
+    cardEl.appendChild(titleEl);
+    return cardEl;
+  }
+
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+    vi.mocked(getFileTypeIcon).mockReturnValue(null);
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  const emojiOf = (el: HTMLElement) =>
+    el.querySelector<HTMLElement>('.card-title-emoji');
+
+  it('builds an emoji span and no icon span', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ emoji: '🎉' }),
+      entry,
+      settings()
+    );
+
+    expect(emojiOf(el)).not.toBeNull();
+    expect(el.querySelector('.card-title-icon')).toBeNull();
+  });
+
+  // No trailing space: the span floats, and the gap comes from its own
+  // margin-right, matching the icon. A space on a float collapses away anyway.
+  it('holds the emoji alone, with no trailing space', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ emoji: '🎉' }),
+      entry,
+      settings()
+    );
+
+    expect(emojiOf(el)!.textContent).toBe('🎉');
+  });
+
+  // Without the gate on the icon chain, a non-Markdown file gets both markers.
+  it('suppresses the file-type icon', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ emoji: '🎉' }, 'Note.png'),
+      entry,
+      settings()
+    );
+
+    expect(el.querySelectorAll('.card-title-icon')).toHaveLength(0);
+    expect(el.querySelectorAll('.card-title-emoji')).toHaveLength(1);
+  });
+
+  it('renders the emoji inside the link when open-on-title is on', () => {
+    const { el } = makeRenderer().renderCard(
+      container,
+      cardData({ emoji: '🎉' }),
+      entry,
+      settings({ openOnTitle: true })
+    );
+
+    expect(
+      el.querySelector('a.card-title-text .card-title-emoji')
+    ).not.toBeNull();
+  });
+
+  it('updateCardContent replaces an icon span with an emoji span', () => {
+    const cardEl = buildCard('icon');
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData({ emoji: '🎉' }),
+      entry,
+      settings()
+    );
+
+    expect(cardEl.querySelector('.card-title-icon')).toBeNull();
+    // First child, not merely present: the build order is marker, ext, text.
+    const textEl = cardEl.querySelector('.card-title-text')!;
+    expect(
+      textEl.firstElementChild!.classList.contains('card-title-emoji')
+    ).toBe(true);
+    expect(emojiOf(cardEl)!.textContent).toBe('🎉');
+  });
+
+  it('updateCardContent replaces an emoji span with an icon span', () => {
+    const cardEl = buildCard('emoji');
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData({ icon: 'lucide-star' }),
+      entry,
+      settings()
+    );
+
+    expect(emojiOf(cardEl)).toBeNull();
+    expect(
+      cardEl
+        .querySelector<HTMLElement>('.card-title-icon')!
+        .getAttribute('data-icon')
+    ).toBe('lucide-star');
+  });
+
+  it('updateCardContent swaps one emoji for another', () => {
+    const cardEl = buildCard('emoji');
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData({ emoji: '🔥' }),
+      entry,
+      settings()
+    );
+
+    expect(cardEl.querySelectorAll('.card-title-emoji')).toHaveLength(1);
+    expect(emojiOf(cardEl)!.textContent).toBe('🔥');
+  });
+
+  it('updateCardContent removes the emoji when nothing resolves', () => {
+    const cardEl = buildCard('emoji');
+
+    makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
+
+    expect(emojiOf(cardEl)).toBeNull();
+    expect(cardEl.querySelector('.card-title-icon')).toBeNull();
+  });
+
+  // The title's own text node must survive the marker swap — updateTitleText
+  // rewrites the first DIRECT text node, which the span's space is not.
+  it('leaves the title text intact across a swap', () => {
+    const cardEl = buildCard('emoji');
+
+    makeRenderer().updateCardContent(
+      cardEl,
+      cardData({ emoji: '🔥' }),
+      entry,
+      settings()
+    );
+
+    // No space between them: the gap is the emoji span's margin, not a
+    // character, so the concatenated text content runs them together.
+    expect(cardEl.querySelector('.card-title-text')!.textContent).toBe(
+      '🔥Note'
+    );
+  });
+});
+
+describe('renderCard — emoji cover', () => {
+  const entry = {
+    file: { basename: 'Note' },
+  } as unknown as BasesEntry;
+
+  const app = {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      imageEmoji: '🎉',
+      properties: [],
+    }) as unknown as CardData;
+
+  const settings = () =>
+    ({
+      ...VIEW_DEFAULTS,
+      imageFormat: 'cover',
+      imagePosition: 'top',
+      imageProperty: 'note.swatch',
+    }) as ResolvedSettings;
+
+  let container: HTMLElement;
+  let cardEl: HTMLElement;
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+
+    cardEl = new SharedCardRenderer(app as never, {} as never, {
+      current: null,
+    }).renderCard(container, cardData(), entry, settings()).el;
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  // Same reason as the colour and icon covers: nothing ever loads to measure
+  it('declares the ratio up front', () => {
+    expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+    expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+      'var(--dynamic-views-image-aspect-ratio, 1)'
+    );
+  });
+
+  // Two levels are required: container-type: size on the padding-driven
+  // .card-cover resolves cqmin to 0px, so the abspos child is the container
+  it('builds the two-element emoji structure', () => {
+    const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
+
+    expect(coverEl).not.toBeNull();
+    expect(coverEl!.classList.contains('image-emoji')).toBe(true);
+
+    const box = coverEl!.querySelector<HTMLElement>(
+      '.dynamic-views-image-emoji'
+    );
+    expect(box).not.toBeNull();
+    expect(box!.children).toHaveLength(1);
+    expect(box!.firstElementChild!.tagName).toBe('SPAN');
+    expect(box!.firstElementChild!.textContent).toBe('🎉');
+    expect(cardEl.classList.contains('has-cover')).toBe(true);
+  });
+
+  // The forced-tint text overrides key on the card, and :has() is barred here
+  it('marks the card so forced tints can exclude it', () => {
+    expect(cardEl.classList.contains('has-image-emoji')).toBe(true);
+  });
+
+  it('builds no image and no placeholder', () => {
+    expect(cardEl.querySelector('img')).toBeNull();
+    expect(cardEl.querySelector('.dynamic-views-image-embed')).toBeNull();
+    expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
+    expect(cardEl.classList.contains('has-cover-placeholder')).toBe(false);
   });
 });

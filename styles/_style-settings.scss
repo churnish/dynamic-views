@@ -104,7 +104,7 @@ settings:
     -
         id: dynamic-views-card-hover-no-background-shift
         title: Disable background shift
-        description: Do not deepen the card background on hover. Applies when “Press title to open” is off.
+        description: Do not change the card background on interaction. Applies when “Press title to open” is off.
         type: class-toggle
         default: false
     -
@@ -112,26 +112,6 @@ settings:
         title: Hide scroll gradients
         description: Do not show gradient fade on scrollable card text elements.
         type: class-toggle
-    -
-        id: dynamic-views-card-border-thickness
-        title: Border thickness
-        description: Thickness of the card border. Set to 0 to hide.
-        type: variable-number-slider
-        default: 1
-        min: 0
-        max: 16
-        step: 1
-        format: px
-    -
-        id: dynamic-views-card-border-thickness-hover
-        title: Border thickness (hover)
-        description: Thickness of the card border on hover. Set to 0 to hide.
-        type: variable-number-slider
-        default: 1
-        min: 0
-        max: 16
-        step: 1
-        format: px
     -
         id: cover-heading
         title: Cover
@@ -357,12 +337,6 @@ settings:
         type: heading
         level: 2
         collapsed: true
-    -
-        id: dynamic-views-disable-sticky-group-header
-        title: Disable sticky group header
-        description: Do not freeze group headers at view top when scrolling.
-        type: class-toggle
-        default: false
     -
         id: dynamic-views-hide-group-divider-line
         title: Hide divider line
@@ -792,11 +766,6 @@ settings:
         description: Do not enlarge image when pressing on thumbnail or cover.
         type: class-toggle
     -
-        id: dynamic-views-image-viewer-constrain-to-pane
-        title: Constrain image viewer to pane
-        description: Keep image within pane bounds rather than open in full screen.
-        type: class-toggle
-    -
         id: dynamic-views-disable-image-hdr
         title: Disable HDR
         description: Show HDR card images in standard dynamic range instead of at full brightness.
@@ -810,7 +779,7 @@ settings:
     -
         id: dynamic-views-poster-disable-reveal-zoom
         title: Disable image zoom
-        description: Do not enlarge images when revealing poster details.
+        description: Do not enlarge poster images on hover.
         type: class-toggle
     -
         id: dynamic-views-poster-disable-scroll
@@ -1115,20 +1084,6 @@ settings:
         type: heading
         level: 2
         collapsed: true
-    -
-        id: dynamic-views-subtitle-position
-        title: Position
-        description: Subtitle placement relative to title.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-subtitle-below
-        options:
-            -
-                label: Above title
-                value: dynamic-views-subtitle-above
-            -
-                label: Below title
-                value: dynamic-views-subtitle-below
     -
         id: dynamic-views-subtitle-alignment
         title: Alignment
@@ -1579,7 +1534,7 @@ settings:
     -
         id: dynamic-views-file-type-indicator
         title: File type indicator
-        description: How file type is shown next to title.
+        description: How to show the file type in the title of non-Markdown files.
         type: class-select
         allowEmpty: false
         default: dynamic-views-file-type-none
@@ -1774,12 +1729,9 @@ body.dynamic-views-hide-group-property-names
     [data-id='dynamic-views-group-property-color'],
     [data-id='dynamic-views-group-property-color-custom']
   ),
-/* Named explicitly rather than `[data-id='…-image-viewer-disabled'] ~ .setting-item`:
-   the sibling sweep hid every row added after it, so "Disable HDR" — which has
-   nothing to do with the viewer — disappeared along with the constrain toggle. */
-body.dynamic-views-image-viewer-disabled
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-image-viewer-constrain-to-pane'],
+/* Every arm here names its row explicitly rather than reaching for
+   `[data-id='…'] ~ .setting-item`: a sibling sweep hides every row added after
+   the anchor, which once took out an unrelated row further down the group. */
 body:not(.dynamic-views-property-size-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-property-size-custom'],
@@ -1810,9 +1762,6 @@ body:not(.dynamic-views-text-preview-size-custom)
 body.dynamic-views-round-covers
   .style-settings-container
   .setting-item[data-id='dynamic-views-cover-border-radius'],
-body.is-phone
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-image-viewer-constrain-to-pane'],
 body.is-phone
   .style-settings-container
   .setting-item[data-id='dynamic-views-cover-navigation'],

@@ -1,23 +1,18 @@
 /**
  * Image viewer: the enlarged view opened from a card's cover or thumbnail.
  *
- * Owns the clone's lifecycle and its two mount modes — fullscreen appends to
- * `body`, constrained appends to the owning `.workspace-leaf` so the overlay
- * takes part in Obsidian's tab-drop preview — plus the open/close FLIP
- * animation, arrow navigation, drag-out, and the keymap `Scope` that carries
- * every viewer key. Both gesture backends live in `image-viewer-gestures.ts`.
+ * Owns the clone's lifecycle — it always mounts full screen, on `body` — plus
+ * the open/close FLIP animation, arrow navigation, and the keymap `Scope` that
+ * carries every viewer key. Both gesture backends live in
+ * `image-viewer-gestures.ts`.
  *
  * See docs/arch/image-viewer.md.
  */
 
-import { Platform, Scope, TFile, setIcon, type App } from 'obsidian';
+import { Platform, Scope, setIcon, type App } from 'obsidian';
 
 import { GESTURE_TIMEOUT_MS, VIEWER_DISMISS_SUPPRESS_MS } from './constants';
-import {
-  getImageDisplayName,
-  getVaultPathFromResourceUrl,
-  isExternalUrl,
-} from './image';
+import { getImageDisplayName, isExternalUrl } from './image';
 import { brokenImageUrls, markImageBroken } from './image-loader';
 import { getCachedBlobUrl } from './slideshow';
 import {
@@ -136,7 +131,7 @@ export function cleanupAllViewers(
   });
   viewerCleanupFns.clear();
 
-  // Listeners (keyboard, click, touch, ResizeObserver) and closers, pruned per
+  // Listeners (keyboard, click, touch) and closers, pruned per
   // clone. Both maps are module-scope while the two above are per-view fields,
   // so clearing them outright would tear down a viewer still open in another
   // view — popping its keymap scope and dropping its closer while its clone
@@ -180,18 +175,12 @@ export function hasOpenViewer(): boolean {
 /**
  * Drops the body zoom class once no viewer remains in this document.
  *
- * The fake-target exclusion is load-bearing now that the constrained clone
- * lives inside the leaf: during a tab drag Obsidian deep-clones the drop
- * target, so a copy of this very clone — `.is-zoomed` and all — exists in the
- * preview tree. Without it, closing mid-drag finds the copy and strands the
- * class.
+ * A plain query is enough because the clone always hangs off `body`. Obsidian's
+ * tab-drop preview deep-clones the dragged leaf's container, which no longer
+ * contains a viewer, so no `.is-zoomed` copy can exist for it to find.
  */
 function dropZoomedBodyClass(doc: Document): void {
-  if (
-    !doc.querySelector(
-      '.dynamic-views-image-embed.is-zoomed:not(.workspace-fake-target-container .dynamic-views-image-embed)'
-    )
-  ) {
+  if (!doc.querySelector('.dynamic-views-image-embed.is-zoomed')) {
     doc.body.classList.remove('dynamic-views-image-zoomed');
   }
 }
@@ -212,15 +201,6 @@ function abandonViewerOpen(embedEl: HTMLElement): void {
 
 /** Extended clone element type with original embed reference */
 type CloneElement = HTMLElement & { __originalEmbed?: HTMLElement };
-
-/**
- * The card embed a viewer clone was opened from, or undefined for any other
- * element. Exported so consumers read the expando through this module's own
- * type rather than re-declaring it behind a second cast.
- */
-export function getViewerSourceEmbed(el: Element): HTMLElement | undefined {
-  return (el as CloneElement).__originalEmbed;
-}
 
 /**
  * Restores the source card's hover state and thumbnail scrub position after a
@@ -636,29 +616,6 @@ export function handleImageViewerTrigger(
   }
 }
 
-/** Constrained viewer: returns true when the key event should be ignored (viewer's leaf is not active). */
-function isConstrainedViewerInactive(el: CloneElement, doc: Document): boolean {
-  if (!el.classList.contains('dynamic-views-viewer-constrained')) return false;
-  const orig = el.__originalEmbed;
-  const activeLeaf = doc.activeElement?.closest('.workspace-leaf');
-  if (
-    doc.activeElement !== el &&
-    !orig?.closest('.workspace-leaf.mod-active') &&
-    !!activeLeaf &&
-    activeLeaf !== orig?.closest('.workspace-leaf')
-  ) {
-    return true;
-  }
-  // A hidden viewer never owns keys. Read last, not first: this runs on every
-  // keydown while a viewer is open, and `offsetParent` forces style and layout
-  // up to date, whereas the focus tests above answer the same question from
-  // clean state. The two conditions OR into one result, so the order is free.
-  // Safe on this branch only: the clone is `position: absolute` here, so
-  // `offsetParent` is its leaf, whereas the fullscreen clone is
-  // `position: fixed` and would always report null.
-  return el.offsetParent === null;
-}
-
 /**
  * Opens image viewer with gesture support and close handlers
  */
@@ -677,7 +634,6 @@ function openImageViewer(
   }
 
   const viewerDoc = embedEl.ownerDocument;
-  const viewerWin = viewerDoc.defaultView ?? window;
 
   // Close other open viewers (clone array to avoid mutation during iteration)
   // Don't restore hover intent — mouse is on the new card, not the old one
@@ -817,84 +773,23 @@ function openImageViewer(
     imgEl.classList.remove(VIEWER_MEASURING_CLASS);
   };
 
-  // Append clone to appropriate container based on fullscreen setting
-  // Phone: always fullscreen. Desktop/tablet: fullscreen unless explicitly disabled
   const isPhone = Platform.isPhone;
   const isMobile = Platform.isMobile; // true for phone + tablet (touch devices)
-  const isFullscreen =
-    isPhone ||
-    !viewerDoc.body.classList.contains(
-      'dynamic-views-image-viewer-constrain-to-pane'
-    );
 
   // Wrap ALL setup in try-catch to prevent orphaned clone on error
-  let resizeObserver: ResizeObserver | null = null;
-
   try {
-    if (!isFullscreen) {
-      const workspaceLeaf = embedEl.closest<HTMLElement>('.workspace-leaf');
-      if (workspaceLeaf) {
-        // Mounted inside the leaf rather than on `body`, so the overlay takes
-        // part in Obsidian's tab-drop preview. A leaf drag has two halves, both
-        // inside `Workspace.onDragLeaf`: the drop target's container is set to
-        // `opacity: 0` in the real DOM (app.js:166503) and a `cloneNode(true)`
-        // of it is rendered at the squeezed rect inside
-        // `.workspace-fake-target-overlay` (app.js:166502, 166525-166529). A
-        // `body`-level overlay belongs to neither half, so it neither dims with
-        // the real pane nor squeezes with the preview; a descendant of the leaf
-        // gets both for free.
-        //
-        // It also removes the #230 divider collision outright. The `.workspace-leaf`
-        // rule makes it `position: relative` with `contain: strict` and
-        // `overflow: hidden` (app.css:6394-6401), so an absolutely positioned
-        // child matches the leaf box exactly and is paint-clipped to it. The
-        // split resize handles live outside the leaf, so no arrangement can put
-        // the overlay on top of one — previously they had to be measured and
-        // dodged every frame.
-        //
-        // Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
-        const updateHeaderInset = () => {
-          // The leaf's box starts at the tab title bar, so covering it outright
-          // would scrim the file name and the tab actions along with the
-          // content. Scoped to the leaf's own header — a bare `.view-header`
-          // lookup would match one belonging to an embedded or hover-preview
-          // leaf nested inside this one.
-          const viewHeader = workspaceLeaf.querySelector<HTMLElement>(
-            ':scope > .workspace-leaf-content > .view-header'
-          );
-          // Not a constant: the header collapses to `display: none` in the
-          // sidebars, via the `.workspace-split.mod-left-split .view-header`
-          // rule group (app.css:4320-4323 — line numbers read against Obsidian
-          // 1.13.6; re-resolve by symbol), where the inset must be zero.
-          // Guarded because this runs per ResizeObserver frame while the user
-          // drags a split divider, and the height does not change during a drag
-          const nextTop = `${viewHeader?.getBoundingClientRect().height ?? 0}px`;
-          if (cloneEl.style.top !== nextTop) cloneEl.style.top = nextTop;
-        };
-
-        cloneEl.addClass('dynamic-views-viewer-constrained');
-        updateHeaderInset();
-        workspaceLeaf.appendChild(cloneEl);
-
-        // The leaf resizing is the only thing that can change the header's
-        // height without reopening the viewer
-        resizeObserver = new viewerWin.ResizeObserver(updateHeaderInset);
-        resizeObserver.observe(workspaceLeaf);
-      } else {
-        viewerDoc.body.appendChild(cloneEl);
-      }
-    } else {
-      viewerDoc.body.appendChild(cloneEl);
-    }
+    // Always `body`, always full screen — Obsidian's own lightbox has no
+    // in-pane mode either, and a leaf-mounted overlay was the only reason the
+    // viewer ever needed leaf geometry, a header inset or a ResizeObserver.
+    viewerDoc.body.appendChild(cloneEl);
 
     // No modal handling: native's lightbox has no coupling to modals at all
     // (nothing in the renderer links the two), and none is needed. Obsidian's
     // `.modal-container` carries `z-index: var(--layer-modal)` — the same
-    // variable the viewer reads — and is appended to `body` after it, so a modal opened over an
-    // open viewer already paints on top by DOM order. The previous
-    // MutationObserver closed fullscreen viewers outright and left constrained
-    // ones permanently behind a `.dynamic-views-viewer-behind-modal` class it
-    // never removed, since it only watched `addedNodes`.
+    // variable the viewer reads — and is appended to `body` after it, so a
+    // modal opened over an open viewer already paints on top by DOM order. The
+    // previous MutationObserver closed viewers outright on modal open, a plugin
+    // invention with no native counterpart.
 
     const gestureMode: GestureMode = isMobile ? 'mobile' : 'desktop';
     // Attachment is deferred to the open animation's completion: a gesture
@@ -904,7 +799,6 @@ function openImageViewer(
       imgEl,
       cloneEl,
       gestureMode,
-      !isFullscreen,
       false,
       // A committed drag-down dismiss or pinch-to-close has already animated the
       // clone off screen by the time this runs, so the FLIP shrink-back must not
@@ -928,15 +822,11 @@ function openImageViewer(
       // hidden from the recogniser instead. Stopping propagation at the clone
       // keeps the gesture backend, whose listeners sit on this same element and
       // therefore still run, and blinds only what is above.
-      // Fullscreen only: constrained mode on tablets depends on a long press
-      // starting a vault drag-out, which this would kill.
-      if (isFullscreen) {
-        cloneEl.addEventListener(
-          'touchstart',
-          (e: TouchEvent) => e.stopPropagation(),
-          { passive: true, signal: swipeController.signal }
-        );
-      }
+      cloneEl.addEventListener(
+        'touchstart',
+        (e: TouchEvent) => e.stopPropagation(),
+        { passive: true, signal: swipeController.signal }
+      );
       viewerCleanupFns.set(cloneEl, () => {
         gestureControls.cleanup();
         swipeController.abort();
@@ -1330,8 +1220,9 @@ function openImageViewer(
     // the viewer. Registered as a catch-all, the shape Obsidian's own
     // `HotkeyManager` constructor uses (app.js:65672): in `Scope.handleKey` an
     // entry bound to a specific key swallows that key even when the callback
-    // declines (app.js:59471-59472), which would eat Escape for other panes
-    // when the leaf guard bails. Returning `false` makes `Keymap.onKeyEvent`
+    // declines (app.js:59471-59472), so a key the viewer only conditionally
+    // handles — the arrows, which fall through on a single-image card — would
+    // be eaten for the pane underneath. Returning `false` makes `Keymap.onKeyEvent`
     // preventDefault + stopPropagation at the window listener
     // (app.js:59570-59571), which also keeps the event off the card's own
     // handler — the job the mobile block list was hand-rolling.
@@ -1340,8 +1231,6 @@ function openImageViewer(
     const viewerScope = new Scope(app.scope);
 
     viewerScope.register(null, null, (e: KeyboardEvent): false | undefined => {
-      if (isConstrainedViewerInactive(cloneEl, viewerDoc)) return undefined;
-
       // Tested before the mobile block list, which would otherwise shadow arrow
       // navigation on keyboard-equipped tablets
       if (stepImage && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -1378,39 +1267,9 @@ function openImageViewer(
     };
     closeEl.addEventListener('click', onCloseClick);
 
-    // Dragging the image out into the vault. Constrained only: a fullscreen
-    // viewer covers everything droppable, so there is nowhere for a drag to
-    // land. Within constrained mode it is further gated on being at 1x —
-    // `imgEl.draggable` is toggled by the gesture backend as zoom changes, so
-    // panning keeps the pointer once zoomed. The listener re-checks rather than
-    // trusting `draggable` alone, since the attribute is only refreshed when
-    // the pannable state flips.
-    let onDragStart: ((e: DragEvent) => void) | null = null;
-
-    if (!isFullscreen) {
-      onDragStart = (e: DragEvent) => {
-        if (cloneEl.classList.contains('is-pannable')) {
-          e.preventDefault();
-          return;
-        }
-
-        const src = currentRawUrl;
-        const vaultPath = getVaultPathFromResourceUrl(src);
-
-        if (vaultPath) {
-          const file = app.vault.getAbstractFileByPath(vaultPath);
-          if (file instanceof TFile) {
-            const dragData = app.dragManager.dragFile(e, file);
-            app.dragManager.onDragStart(e, dragData);
-          }
-        } else if (isExternalUrl(src)) {
-          e.dataTransfer?.clearData();
-          e.dataTransfer?.setData('text/plain', `![](${src})`);
-        }
-      };
-
-      imgEl.addEventListener('dragstart', onDragStart);
-    }
+    // No drag-out listener. The overlay covers the whole window, so there is
+    // nowhere in the vault for a drag started on it to land; the image is held
+    // inert by `draggable = false` in the gesture backend instead.
 
     // Cleanup removes all listeners (removeEventListener is no-op if never added)
     viewerListenerCleanups.set(cloneEl, () => {
@@ -1426,15 +1285,9 @@ function openImageViewer(
         cloneEl.removeEventListener('touchstart', onTouchStart);
         cloneEl.removeEventListener('touchend', onTouchEnd);
       }
-      if (onDragStart) {
-        imgEl.removeEventListener('dragstart', onDragStart);
-      }
       // Clear pending gesture timeout to prevent dangling callbacks
       if (gestureTimeoutId !== null) {
         window.clearTimeout(gestureTimeoutId);
-      }
-      if (resizeObserver) {
-        resizeObserver.disconnect();
       }
     });
 
@@ -1492,13 +1345,10 @@ function openImageViewer(
     }
     viewerListenerCleanups.delete(cloneEl);
 
-    // 3. Disconnect observers (may be null if error was early)
-    resizeObserver?.disconnect();
-
-    // 4. Remove DOM element last
+    // 3. Remove DOM element last
     cloneEl.remove();
 
-    // 5. Roll back the two mutations made before the try block
+    // 4. Roll back the two mutations made before the try block
     abandonViewerOpen(embedEl);
   }
 }

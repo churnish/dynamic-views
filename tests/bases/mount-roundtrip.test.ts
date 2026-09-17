@@ -10,10 +10,11 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import type { TFile } from 'obsidian';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import type { VirtualItem } from '../../src/core/virtual-scroll';
 import type { CardHandle } from '../../src/bases/shared-renderer';
-import type { ResolvedSettings } from '../../src/types';
+import type { ImageOutcome, ResolvedSettings } from '../../src/types';
 import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
 
 // ---------------------------------------------------------------------------
@@ -38,9 +39,8 @@ const unmountVirtualItem = proto.unmountVirtualItem;
 
 interface MountStub {
   contentCache: {
-    textPreviews: Record<string, string>;
-    images: Record<string, string>;
-    hasImageAvailable: Record<string, boolean>;
+    textPreviews: WeakMap<TFile, string>;
+    images: WeakMap<TFile, ImageOutcome>;
   };
   hasExplicitScrollHeights: boolean;
   newlyMountedEls: HTMLElement[];
@@ -61,7 +61,10 @@ interface MountStub {
 
 function makeStub(): MountStub {
   const stub: MountStub = {
-    contentCache: { textPreviews: {}, images: {}, hasImageAvailable: {} },
+    contentCache: {
+      textPreviews: new WeakMap(),
+      images: new WeakMap(),
+    },
     hasExplicitScrollHeights: false,
     newlyMountedEls: [],
     focusState: { cardIndex: 0, hoveredEl: null },
@@ -104,7 +107,7 @@ function makeItem(overrides: Partial<VirtualItem> = {}): VirtualItem {
     fixedHeight: 0,
     col: 0,
     cardData: { path: 'note.md' } as unknown as VirtualItem['cardData'],
-    entry: null as unknown as VirtualItem['entry'],
+    entry: { file: NOTE_FILE } as unknown as VirtualItem['entry'],
     groupKey: undefined,
     hasBeenMounted: false,
     el: null,
@@ -114,6 +117,9 @@ function makeItem(overrides: Partial<VirtualItem> = {}): VirtualItem {
 }
 
 const SETTINGS = {} as ResolvedSettings;
+
+/** The cache back-fill reads `item.entry.file`, so the stub entry needs one. */
+const NOTE_FILE = { path: 'note.md' } as TFile;
 
 function mount(stub: MountStub, item: VirtualItem, container: HTMLElement) {
   mountVirtualItem.call(stub, item, container, SETTINGS);
@@ -208,7 +214,7 @@ describe('mount/unmount round trip', () => {
 
   it('only back-fills cached content on the first mount', () => {
     const stub = makeStub();
-    stub.contentCache.textPreviews['note.md'] = 'from cache';
+    stub.contentCache.textPreviews.set(NOTE_FILE, 'from cache');
     const container = document.createElement('div');
     const item = makeItem();
 
@@ -217,7 +223,7 @@ describe('mount/unmount round trip', () => {
 
     unmountVirtualItem.call(stub, item);
     item.cardData.textPreview = '';
-    stub.contentCache.textPreviews['note.md'] = 'newer cache';
+    stub.contentCache.textPreviews.set(NOTE_FILE, 'newer cache');
 
     mount(stub, item, container);
     // hasBeenMounted gates the back-fill — a remount trusts the existing CardData

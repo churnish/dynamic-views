@@ -153,17 +153,6 @@ body:not(.dynamic-views-poster-disable-reveal-zoom)
     filter var(--dynamic-views-anim-duration-moderate);
 }
 
-/* Poster: zoom on tap reveal (mobile) — will-change promotes to GPU layer
-   only when actively revealed, not during normal scrolling. */
-body:not(.dynamic-views-poster-disable-reveal-zoom)
-  .dynamic-views:not(.poster-static)
-  .card.image-format-poster.poster-revealed
-  .card-poster
-  img {
-  will-change: transform;
-  transform: scale(1.05);
-}
-
 /* Poster: will-change on desktop only (avoid compositor layer promotion on
    touch). Deliberately keyed on the wider interact rather than the zoom's own
    interact-hover — a promotion guard, not a trigger, and it must never be
@@ -181,8 +170,9 @@ body:not(.dynamic-views-poster-disable-reveal-zoom)
 /* Poster: zoom on hover intent — activates regardless of the
    posterInteractToReveal toggle (interact-hover, not poster-hover-active).
    interact-hover rather than interact so a finger press never zooms while a
-   trackpad or hovering pen on the same device still does. Tap-to-reveal keeps
-   its own zoom above, keyed on poster-revealed. */
+   trackpad or hovering pen on the same device still does. This is the ONLY
+   poster zoom: tap-to-reveal had a second one keyed on poster-revealed, removed
+   so the zoom is hover-driven on every platform, matching cover and backdrop. */
 body:not(.dynamic-views-poster-disable-reveal-zoom)
   .dynamic-views
   .card.image-format-poster.interact-hover
@@ -227,8 +217,15 @@ body.theme-dark
   --dynamic-views-poster-fade-rgb: 0 0 0;
   --dynamic-views-poster-fade-alpha-near: 85%;
   --dynamic-views-poster-fade-alpha-mid: 36.55%;
-  --dynamic-views-poster-fade-text: #fafafa;
-  --dynamic-views-poster-fade-text-secondary: #f5f5f5;
+  /* See the rule at overlay-text-colors() in _backdrop.scss. */
+  --dynamic-views-poster-fade-text: var(
+    --dynamic-views-scale-light-10,
+    #fafafa
+  );
+  --dynamic-views-poster-fade-text-secondary: var(
+    --dynamic-views-scale-light-30,
+    #e4e4e4
+  );
 }
 
 /* Light fade: white gradient with dark text for contrast. Alphas run higher
@@ -242,8 +239,11 @@ body.theme-light
   --dynamic-views-poster-fade-rgb: 255 255 255;
   --dynamic-views-poster-fade-alpha-near: 99%;
   --dynamic-views-poster-fade-alpha-mid: 88%;
-  --dynamic-views-poster-fade-text: #0a0a0a;
-  --dynamic-views-poster-fade-text-secondary: #141414;
+  --dynamic-views-poster-fade-text: var(--dynamic-views-scale-dark-10, #232323);
+  --dynamic-views-poster-fade-text-secondary: var(
+    --dynamic-views-scale-dark-30,
+    #333333
+  );
 }
 
 /* Fade gradient overlay (real DOM element, replaces ::after) */
@@ -272,34 +272,101 @@ body.theme-light
   transition: opacity var(--dynamic-views-anim-duration-moderate);
 }
 
+/* Light fade needs a CURVE where dark needs only a line.
+   The three-stop ramp above is near-collinear on dark — 85% to 36.55% to 0%
+   slopes -0.97 then -0.73, a 0.75x change the eye cannot find. The same three
+   stops on light run 99% to 88% to 0%: -0.22 then -1.76, an EIGHTFOLD break at
+   exactly half height, which paints a visible seam across the photograph. A
+   short card compresses that break into fewer pixels and sharpens it.
+   Light cannot simply borrow dark's straight line either. It has to hold a near
+   opaque veil across the bottom, where the bottom-aligned content sits and dark
+   text has to carry against the image; a linear 99% to 0% would leave the top of
+   a tall text block on roughly 60% white instead of 90%.
+   So: hold, then ease out. The stops below keep every slope change under 1.7x
+   once the veil drops below 80% — the band where the photograph actually shows
+   through. The two larger steps sit above 80%, where the veil is opaque enough
+   that a change in slope has nothing to reveal.
+   Its own rule at (0,6,0) rather than more variables in the ramp above: the two
+   tints differ in stop COUNT, not just in values, and a shared ramp cannot
+   express that. Overriding `background` whole also leaves dark's output
+   byte-identical. */
+.dynamic-views.tint-light.poster-mode-fade
+  .card.image-format-poster
+  .card-poster
+  .poster-gradient,
+body.theme-light
+  .dynamic-views.tint-adapt.poster-mode-fade
+  .card.image-format-poster
+  .card-poster
+  .poster-gradient {
+  background: linear-gradient(
+    to top,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 99%) 0%,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 96%) 22%,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 90%) 40%,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 80%) 53%,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 66%) 64%,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 46%) 76%,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 23%) 88%,
+    rgb(var(--dynamic-views-poster-fade-rgb, 255 255 255) / 0%) 100%
+  );
+}
+
 /* Fade: bottom-align content where tint provides contrast, with text colored to
-   contrast the fade tint */
+   contrast the fade tint. Every preset is pushed toward the contrast ceiling on
+   purpose — over a photograph legibility outranks preset separation, which is
+   why Normal and Muted sit close together here. The ICON deliberately escapes
+   this: it reads the container-level --dynamic-views-icon-* tokens instead, so a
+   glyph keeps the theme's ordinary three-step scale. */
 .dynamic-views.poster-mode-fade .card.image-format-poster.has-poster {
   justify-content: flex-end;
   --text-normal: var(--dynamic-views-poster-fade-text, #fafafa);
-  --text-muted: var(--dynamic-views-poster-fade-text-secondary, #f5f5f5);
+  --text-muted: var(--dynamic-views-poster-fade-text-secondary, #e4e4e4);
   --text-faint: color-mix(
     in srgb,
-    var(--dynamic-views-poster-fade-text-secondary, #f5f5f5) 60%,
+    var(--dynamic-views-poster-fade-text-secondary, #e4e4e4) 70%,
     transparent
   );
   --dynamic-views-text-normal: var(--dynamic-views-poster-fade-text, #fafafa);
   --dynamic-views-text-muted: var(
     --dynamic-views-poster-fade-text-secondary,
-    #f5f5f5
+    #e4e4e4
   );
   --dynamic-views-text-faint: color-mix(
     in srgb,
-    var(--dynamic-views-poster-fade-text-secondary, #f5f5f5) 60%,
+    var(--dynamic-views-poster-fade-text-secondary, #e4e4e4) 70%,
     transparent
   );
+}
+
+/* Overlay stacks from the top, so the two rules that push the last property row
+   to the bottom edge of an aspect-locked poster card both have to stand down.
+   Either one left in place keeps the row pinned — the space one gives up, the
+   other takes. Measured: overlay alone put the previews at 219-411 and the
+   bottom row at 419-461; both rules zeroed gives 219-270 and 278-320.
+   Unscoped to view type: Grid and Masonry declare the same pair, and both
+   aspect-lock poster cards. Unscoped to .has-poster: Grid imageless poster cards
+   aspect-lock too, and Masonry's size to content, where this is inert.
+   The .card-content .card-body chain is the card's real structure and is here to
+   buy specificity, not decoration: Grid's auto margin is (0,7,0), so anything
+   lighter loses to it outright. At (0,7,0) this ties Grid and wins on source
+   order — card/poster loads after grid-view — and outranks Masonry's (0,5,0),
+   which loads after this file and would otherwise win a tie. */
+.dynamic-views.poster-mode-overlay .card.image-format-poster {
+  .card-previews {
+    flex-grow: 0;
+  }
+
+  .card-content .card-body .card-properties-bottom {
+    margin-top: 0;
+  }
 }
 
 /* Both over-image formats share this whole block. Backdrop re-points the same text tokens as poster through `overlay-text-colors`, sits its text over a photograph, and takes the same Tint setting — so the reason the accent has to go is identical, and so is every hover consequence that follows from removing it. Enumerated once rather than duplicated per format: the two drifted apart before when the URL button split them.
    The `:is()` keeps specificity EXACTLY where the poster-only selectors had it — `:is()` scores its heaviest argument, and both arms carry two classes, so the (0,6,1) resting and (0,8,1) hover figures the comments below depend on are unchanged. */
 $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backdrop.has-backdrop)';
 
-/* Property links drop the accent colour on these cards: over an image it reads as low contrast against the light card text, and the accent is the one colour the fade tint cannot adapt to. The underline carries the link affordance instead. */
+/* Property links drop the accent colour on these cards: over an image it reads as low contrast against the light card text, and the accent is the one colour the tint cannot adapt to. The underline carries the link affordance instead. */
 /* text-decoration is set explicitly rather than through --link-decoration because themes that null that variable (Minimal) would otherwise leave links indistinguishable from plain property text once the colour matches. */
 /* color: inherit resolves through .property-content to the property colour presets, so per-preset property colours are honoured for free. */
 /* card/poster is @use'd BEFORE properties and property-colors in main.scss, so these must EXCEED the generic link rules, not tie them: (0,6,1) here beats the (0,3,1) resting rule, and the hover arm below needs (0,8,1) to beat the (0,6,1) .interact rule. */
@@ -311,7 +378,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   text-decoration: underline;
 }
 
-/* Poster interactive text dims on hover, inverting the brighten every other hover uses (--dynamic-views-link-color-hover raises lightness 66% -> 76%; tags mix toward white). Text on these cards is already near-white on a dark tint, so there is no headroom left to brighten into. */
+/* Interactive text on these cards dims on hover, inverting the brighten every other hover uses (--dynamic-views-link-color-hover raises lightness 66% -> 76%; tags mix toward white). Text on these cards is already near-white on a dark tint, so there is no headroom left to brighten into. */
 /* Mixing currentColor toward transparent rather than toward a named colour is what survives the tint flip: the tint sets text near-white when dark and near-black when light, and reducing alpha lowers contrast against the image in both directions where a fixed lighten or darken would only work for one. */
 /* currentColor stays unresolved inside the custom property and is substituted per element, so one declaration on the card dims each descendant from its OWN resting colour rather than from the card's. */
 /* Chosen over `opacity` because text-decoration-color follows currentColor, so the underline dims with the text, and because unresolved links already carry opacity 0.7 — a second opacity would multiply into a much heavier dim than intended. */
@@ -323,7 +390,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   );
 }
 
-/* The property and subtitle colour presets own the hover colour for links AND path segments, at a specificity a poster-scoped rule cannot reach without padding the selector (theirs lands around (0,11,2) against (0,7,0) here). Repointing the variables they read is what makes the dim stick: their rules keep winning, they just resolve to the dim. Each variable is consumed in exactly one hover rule, so nothing else moves. */
+/* The property and subtitle colour presets own the hover colour for links AND path segments, at a specificity an over-image-scoped rule cannot reach without padding the selector (theirs lands around (0,11,2) against (0,7,0) here). Repointing the variables they read is what makes the dim stick: their rules keep winning, they just resolve to the dim. Each variable is consumed in exactly one hover rule, so nothing else moves. */
 /* Without this a segment shifts 245 -> 250 on hover under the muted preset — a change too small to read as feedback at all. */
 .dynamic-views #{$over-image-card} {
   --dynamic-views-subtitle-color-hover-color: var(
@@ -332,7 +399,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   --dynamic-views-property-value-color-hover-color: var(
     --dynamic-views-tinted-hover-dim
   );
-  /* The generic property link hover reaches internal and external links that the three preset rules above deliberately exclude, and it is the one path back to the accent colour this format exists to avoid. Repointing it too makes the poster hover colour single-sourced: whichever of the five competing rules wins, it resolves through the same variable. */
+  /* The generic property link hover reaches internal and external links that the three preset rules above deliberately exclude, and it is the one path back to the accent colour this format exists to avoid. Repointing it too makes the over-image hover colour single-sourced: whichever of the five competing rules wins, it resolves through the same variable. */
   --dynamic-views-link-color-hover: var(--dynamic-views-tinted-hover-dim);
   --dynamic-views-link-external-color-hover: var(
     --dynamic-views-tinted-hover-dim
@@ -356,7 +423,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   transition: none;
 }
 
-/* Opacity is the ONLY unresolved signal left on a poster card: the rule above that flattens link colour to inherit outranks the accent colour `.internal-link.is-unresolved` would otherwise apply, so a hovered unresolved link is deliberately indistinguishable from a resolved one here. */
+/* Opacity is the ONLY unresolved signal left on these cards: the rule above that flattens link colour to inherit outranks the accent colour `.internal-link.is-unresolved` would otherwise apply, so a hovered unresolved link is deliberately indistinguishable from a resolved one here. */
 .dynamic-views
   #{$over-image-card}.interact
   .property
@@ -364,12 +431,16 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   opacity: 1;
 }
 
-/* Path segments take the same dim so every interactive target on a poster card answers a hover the same way. Kept separate from the link rule because the two differ in scope — links are confined to property rows, segments are interactive in the subtitle as well. */
+/* Path segments take the same dim so every interactive target on an over-image card answers a hover the same way. Kept separate from the link rule because the two differ in scope — links are confined to property rows, segments are interactive in the subtitle as well. */
 /* Their underline (_properties.scss) still carries its own weight here: unlike the links above, segments are NOT underlined at rest, so the underline remains the primary affordance and the dim only reinforces it. */
-.dynamic-views
-  #{$over-image-card}.interact
-  :is(.folder-segment, .filename-segment):is(:hover, :active) {
-  color: var(--dynamic-views-tinted-hover-dim);
+/* The two segment classes are nested as children rather than written as a trailing :is() list: Blink buckets a rule by its rightmost compound and only descends into :is() when the list is a single complex selector, so a bare multi-argument :is() with no class beside it lands the rule in the universal bucket, tested against every element of every style recalc. Specificity is unchanged — :is() scores its heaviest argument, and each arm is one class. */
+.dynamic-views #{$over-image-card}.interact {
+  .folder-segment,
+  .filename-segment {
+    &:is(:hover, :active) {
+      color: var(--dynamic-views-tinted-hover-dim);
+    }
+  }
 }
 
 .dynamic-views.poster-mode-fade
@@ -722,9 +793,17 @@ body.dynamic-views-open-on-card
   }
 }
 
-/* Overlay: text color overrides (light tint → dark text) */
+/* Overlay: text color overrides (light tint → dark text).
+
+   The forced arm excludes icon and emoji cards for the reason given in
+   card/_backdrop.scss — either surface is the plain card background, so a forced
+   tint would re-point the text over a surface nothing dimmed. Fade mode is
+   unaffected: it paints its own veil in .poster-gradient regardless of what is
+   underneath. */
 .dynamic-views.tint-light.poster-mode-overlay
-  .card.image-format-poster.has-poster,
+  .card.image-format-poster.has-poster:not(.has-image-icon):not(
+    .has-image-emoji
+  ),
 body.theme-light
   .dynamic-views.tint-adapt.poster-mode-overlay
   .card.image-format-poster.has-poster {
@@ -758,9 +837,12 @@ body.dynamic-views-poster-bg-custom
   );
 }
 
-/* Overlay: text color overrides (dark tint → light text) */
+/* Overlay: text color overrides (dark tint → light text). See the light arm
+   above for why the forced selector excludes icon and emoji cards. */
 .dynamic-views.tint-dark.poster-mode-overlay
-  .card.image-format-poster.has-poster,
+  .card.image-format-poster.has-poster:not(.has-image-icon):not(
+    .has-image-emoji
+  ),
 body.theme-dark
   .dynamic-views.tint-adapt.poster-mode-overlay
   .card.image-format-poster.has-poster {

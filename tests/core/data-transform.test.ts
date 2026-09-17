@@ -1,12 +1,16 @@
 import { vi } from 'vitest';
 import {
+  smartTimestampForTitlePair,
   basesEntryToCardData,
   transformBasesEntries,
   resolveBasesProperty,
   applySmartTimestamp,
+  smartTimestampFor,
 } from '../../src/core/data-transform';
 
 import { App, TFile } from 'obsidian';
+import type { ImageOutcome } from '../../src/types';
+import { getAllBasesImagePropertyValues } from '../../src/core/property-extraction';
 
 // Mock dependencies
 vi.mock('../../src/core/property-display', async () => {
@@ -21,6 +25,7 @@ vi.mock('../../src/core/property-display', async () => {
 vi.mock('../../src/core/property-extraction', async () => {
   return {
     getFirstBasesPropertyValue: vi.fn(),
+    getAllBasesImagePropertyValues: vi.fn(() => []),
   };
 });
 vi.mock('../../src/core/render-utils', () => ({
@@ -153,82 +158,6 @@ describe('data-transform', () => {
 
       expect(result.textPreview).toBe('test textPreview');
       expect(result.imageUrl).toEqual(['img1.png', 'img2.png']);
-    });
-
-    describe('_skipLeadingProperties slicing', () => {
-      const createEntry = (): any => ({
-        file: {
-          path: 'test/file.md',
-          basename: 'file',
-          stat: { ctime: 0, mtime: 0 },
-        },
-        getValue: vi.fn(),
-      });
-
-      it('should include all properties when _skipLeadingProperties is 0', () => {
-        const settings = { ...mockSettings, _skipLeadingProperties: 0 };
-        const result = basesEntryToCardData(
-          mockApp,
-          createEntry(),
-          settings,
-          'alphabetical',
-          false,
-          ['file.path', 'file.ctime']
-        );
-        expect(result.properties.map((p: any) => p.name)).toEqual([
-          'file.path',
-          'file.ctime',
-        ]);
-      });
-
-      it('should skip first property when _skipLeadingProperties is 1', () => {
-        const settings = { ...mockSettings, _skipLeadingProperties: 1 };
-        const result = basesEntryToCardData(
-          mockApp,
-          createEntry(),
-          settings,
-          'alphabetical',
-          false,
-          ['file.path', 'file.ctime']
-        );
-        expect(result.properties.map((p: any) => p.name)).toEqual([
-          'file.ctime',
-        ]);
-      });
-
-      it('should skip first two properties when _skipLeadingProperties is 2', () => {
-        const settings = { ...mockSettings, _skipLeadingProperties: 2 };
-        const result = basesEntryToCardData(
-          mockApp,
-          createEntry(),
-          settings,
-          'alphabetical',
-          false,
-          ['file.path', 'file.ctime', 'file.mtime']
-        );
-        expect(result.properties.map((p: any) => p.name)).toEqual([
-          'file.mtime',
-        ]);
-      });
-
-      it('should default to 0 when _skipLeadingProperties is undefined', () => {
-        const { _skipLeadingProperties, ...settings } = {
-          ...mockSettings,
-          _skipLeadingProperties: undefined,
-        };
-        const result = basesEntryToCardData(
-          mockApp,
-          createEntry(),
-          settings,
-          'alphabetical',
-          false,
-          ['file.path', 'file.ctime']
-        );
-        expect(result.properties.map((p: any) => p.name)).toEqual([
-          'file.path',
-          'file.ctime',
-        ]);
-      });
     });
   });
 
@@ -369,20 +298,35 @@ describe('data-transform', () => {
         },
       ];
 
-      const textPreviews = {
-        'file1.md': 'textPreview 1',
-        'file2.md': 'textPreview 2',
-      };
+      // Keyed by the entries' own TFile objects — the caches are identity-keyed,
+      // so a path string would find nothing.
+      const textPreviews = new WeakMap<TFile, string>([
+        [mockEntries[0].file, 'textPreview 1'],
+        [mockEntries[1].file, 'textPreview 2'],
+      ]);
 
-      const images = {
-        'file1.md': 'img1.png',
-        'file2.md': 'img2.png',
-      };
-
-      const hasImageAvailable = {
-        'file1.md': true,
-        'file2.md': false,
-      };
+      const images = new WeakMap<TFile, ImageOutcome>([
+        [
+          mockEntries[0].file,
+          {
+            images: 'img1.png',
+            hasImage: true,
+            color: null,
+            icon: null,
+            emoji: null,
+          },
+        ],
+        [
+          mockEntries[1].file,
+          {
+            images: 'img2.png',
+            hasImage: false,
+            color: null,
+            icon: null,
+            emoji: null,
+          },
+        ],
+      ]);
 
       const result = transformBasesEntries(
         mockApp,
@@ -392,8 +336,7 @@ describe('data-transform', () => {
         false,
         [],
         textPreviews,
-        images,
-        hasImageAvailable
+        images
       );
 
       expect(result).toHaveLength(2);
@@ -411,9 +354,8 @@ describe('data-transform', () => {
         'alphabetical',
         false,
         [],
-        {},
-        {},
-        {}
+        new WeakMap(),
+        new WeakMap()
       );
 
       expect(result).toEqual([]);
@@ -1177,5 +1119,424 @@ describe('data-transform', () => {
       );
       expect(result).toEqual(['ctd']);
     });
+  });
+
+  describe('smartTimestampFor', () => {
+    // Provide real implementations for pure helpers used by smartTimestampFor
+    beforeEach(async () => {
+      const { stripNotePrefix, toDisplayName, toSyntaxName } =
+        (await import('../../src/core/property-display')) as any;
+      stripNotePrefix.mockImplementation((name: string) =>
+        name.startsWith('note.') ? name.slice(5) : name
+      );
+      const displayMap: Record<string, string> = {
+        'file.ctime': 'created time',
+        'file.mtime': 'modified time',
+      };
+      toDisplayName.mockImplementation(
+        (name: string) => displayMap[name] ?? name
+      );
+      const syntaxMap: Record<string, string> = {
+        'created time': 'file.ctime',
+        'modified time': 'file.mtime',
+      };
+      toSyntaxName.mockImplementation(
+        (name: string) => syntaxMap[name] ?? name
+      );
+    });
+
+    function makeSettings(overrides: Record<string, unknown> = {}) {
+      return {
+        smartTimestamp: true,
+        createdTimeProperty: 'created time',
+        modifiedTimeProperty: 'modified time',
+        ...overrides,
+      } as any;
+    }
+
+    it('swaps a created property to modified when sorting by modified', () => {
+      expect(
+        smartTimestampFor('created time', 'modified time-desc', makeSettings())
+      ).toBe('modified time');
+    });
+
+    it('swaps a modified property to created when sorting by created', () => {
+      expect(
+        smartTimestampFor('modified time', 'created time-asc', makeSettings())
+      ).toBe('created time');
+    });
+
+    it('leaves the property alone when it already is the sorted timestamp', () => {
+      expect(
+        smartTimestampFor('modified time', 'modified time-desc', makeSettings())
+      ).toBe('modified time');
+    });
+
+    it('leaves a non-timestamp property alone', () => {
+      expect(
+        smartTimestampFor('author', 'modified time-desc', makeSettings())
+      ).toBe('author');
+    });
+
+    it('leaves an empty property alone', () => {
+      expect(smartTimestampFor('', 'modified time-desc', makeSettings())).toBe(
+        ''
+      );
+    });
+
+    it('leaves the property alone when smart timestamps are off', () => {
+      expect(
+        smartTimestampFor(
+          'created time',
+          'modified time-desc',
+          makeSettings({ smartTimestamp: false })
+        )
+      ).toBe('created time');
+    });
+
+    it('leaves the property alone when createdTimeProperty is empty', () => {
+      expect(
+        smartTimestampFor(
+          'created time',
+          'modified time-desc',
+          makeSettings({ createdTimeProperty: '' })
+        )
+      ).toBe('created time');
+    });
+
+    it('leaves the property alone when modifiedTimeProperty is empty', () => {
+      expect(
+        smartTimestampFor(
+          'created time',
+          'created time-asc',
+          makeSettings({ modifiedTimeProperty: '' })
+        )
+      ).toBe('created time');
+    });
+
+    it('leaves the property alone when sorting by neither timestamp', () => {
+      expect(
+        smartTimestampFor('created time', 'name-asc', makeSettings())
+      ).toBe('created time');
+      expect(smartTimestampFor('created time', 'none', makeSettings())).toBe(
+        'created time'
+      );
+    });
+
+    it('matches the property across name forms', () => {
+      // Settings use display names, the normalised property uses the internal name
+      expect(
+        smartTimestampFor('file.ctime', 'modified time-desc', makeSettings())
+      ).toBe('modified time');
+    });
+  });
+});
+
+describe('basesEntryToCardData — colour overrides', () => {
+  const entry: any = {
+    file: {
+      path: 'note.md',
+      name: 'note.md',
+      basename: 'note',
+      stat: { ctime: 1, mtime: 2 },
+    },
+    getValue: vi.fn(),
+  };
+
+  const app = new App();
+
+  /** Only the eight colour keys matter here; everything else stays inert. */
+  const settings = (over: Record<string, unknown> = {}): any => ({
+    titleProperty: '',
+    subtitleProperty: '',
+    titleColor: 'normal',
+    titleColorProperty: '',
+    cardBackgroundColor: 'flat',
+    cardBackgroundColorProperty: '',
+    smartTimestamp: false,
+    ...over,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([]);
+    // The default stub in tests/setup.ts rejects everything. Values are unique
+    // per test because isCssColor memoises its verdict per string.
+    (globalThis as any).CSS = {
+      supports: (_prop: string, value: string) => value.startsWith('#'),
+    };
+  });
+
+  it('carries the override when the dropdown reads property and the value is a colour', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['#111111']);
+
+    const card = basesEntryToCardData(
+      app,
+      entry,
+      settings({
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.swatch',
+      }),
+      '',
+      false,
+      []
+    );
+
+    expect(card.colorOverrides).toEqual({
+      '--dynamic-views-card-background-property': '#111111',
+    });
+  });
+
+  it('carries nothing when the property value is not a colour', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['not a colour']);
+
+    const card = basesEntryToCardData(
+      app,
+      entry,
+      settings({
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.swatch',
+      }),
+      '',
+      false,
+      []
+    );
+
+    expect(card.colorOverrides).toBeUndefined();
+  });
+
+  it('carries nothing while the dropdown reads a preset, property key or not', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['#222222']);
+
+    const card = basesEntryToCardData(
+      app,
+      entry,
+      settings({
+        cardBackgroundColor: 'accent',
+        cardBackgroundColorProperty: 'note.swatch',
+      }),
+      '',
+      false,
+      []
+    );
+
+    expect(card.colorOverrides).toBeUndefined();
+    expect(getAllBasesImagePropertyValues).not.toHaveBeenCalled();
+  });
+
+  it('carries nothing in property mode with no property chosen', () => {
+    const card = basesEntryToCardData(
+      app,
+      entry,
+      settings({
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: '',
+      }),
+      '',
+      false,
+      []
+    );
+
+    expect(card.colorOverrides).toBeUndefined();
+    expect(getAllBasesImagePropertyValues).not.toHaveBeenCalled();
+  });
+
+  it('reads each setting from its own property', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockImplementation(
+      (_app, _entry, propertyString) =>
+        propertyString === 'note.ink' ? ['#333333'] : ['#444444']
+    );
+
+    const card = basesEntryToCardData(
+      app,
+      entry,
+      settings({
+        titleColor: 'property',
+        titleColorProperty: 'note.ink',
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.swatch',
+      }),
+      '',
+      false,
+      []
+    );
+
+    expect(card.colorOverrides).toEqual({
+      '--dynamic-views-title-color-property': '#333333',
+      '--dynamic-views-card-background-property': '#444444',
+    });
+  });
+});
+
+describe('basesEntryToCardData — icon property', () => {
+  const entry: any = {
+    file: {
+      path: 'note.md',
+      name: 'note.md',
+      basename: 'note',
+      stat: { ctime: 1, mtime: 2 },
+    },
+    getValue: vi.fn(),
+  };
+
+  const app = new App();
+
+  const settings = (over: Record<string, unknown> = {}): any => ({
+    titleProperty: '',
+    subtitleProperty: '',
+    iconProperty: '',
+    smartTimestamp: false,
+    ...over,
+  });
+
+  const read = (over: Record<string, unknown>) =>
+    basesEntryToCardData(app, entry, settings(over), '', false, []);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([]);
+  });
+
+  it('resolves a bare name to the registered id', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['mails']);
+    expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-mails');
+  });
+
+  it('accepts the prefixed form', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['lucide-star']);
+    expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-star');
+  });
+
+  it('carries nothing when no property is chosen', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['mails']);
+    expect(read({ iconProperty: '' }).icon).toBeUndefined();
+    expect(getAllBasesImagePropertyValues).not.toHaveBeenCalled();
+  });
+
+  it('carries nothing when the value names no icon', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['prose']);
+    expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
+  });
+
+  it('carries nothing when the property is empty', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['', '  ']);
+    expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
+  });
+
+  it('judges a list on its first non-empty entry', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([
+      '',
+      'mails',
+      'star',
+    ]);
+    expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-mails');
+  });
+
+  // Matches the colour path exactly — walking on to the first VALID entry would
+  // make the two disagree on the same data.
+  it('carries nothing when the first non-empty entry is prose', () => {
+    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([
+      'prose',
+      'mails',
+    ]);
+    expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
+  });
+
+  describe('emoji', () => {
+    it('resolves an emoji to the emoji field', () => {
+      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['🎉']);
+      expect(read({ iconProperty: 'note.icon' }).emoji).toBe('🎉');
+    });
+
+    // The value stored is the normalised form, so the title shows an emoji
+    // heart rather than a monochrome text glyph
+    it('stores the normalised form of a bare glyph', () => {
+      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['❤']);
+      expect(read({ iconProperty: 'note.icon' }).emoji).toBe('❤️');
+    });
+
+    // The two markers are different elements, so a card carrying both would
+    // render two of them
+    it('never carries both an icon and an emoji', () => {
+      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['mails']);
+      const iconCard = read({ iconProperty: 'note.icon' });
+      expect(iconCard.icon).toBe('lucide-mails');
+      expect(iconCard.emoji).toBeUndefined();
+
+      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['🎉']);
+      const emojiCard = read({ iconProperty: 'note.icon' });
+      expect(emojiCard.emoji).toBe('🎉');
+      expect(emojiCard.icon).toBeUndefined();
+    });
+
+    it('carries nothing when text is mixed with an emoji', () => {
+      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['hi 🎉']);
+      const card = read({ iconProperty: 'note.icon' });
+      expect(card.emoji).toBeUndefined();
+      expect(card.icon).toBeUndefined();
+    });
+  });
+});
+
+describe('smartTimestampForTitlePair', () => {
+  const settings = {
+    smartTimestamp: true,
+    createdTimeProperty: 'created time',
+    modifiedTimeProperty: 'modified time',
+  } as never;
+
+  it('substitutes the title when only one timestamp is named', () => {
+    const r = smartTimestampForTitlePair(
+      'created time',
+      'note.author',
+      'modified time-desc',
+      settings
+    );
+    expect(r.titleProperty).toBe('modified time');
+    expect(r.subtitleProperty).toBe('note.author');
+  });
+
+  it('leaves BOTH alone when the pair already names both timestamps', () => {
+    const r = smartTimestampForTitlePair(
+      'created time',
+      'modified time',
+      'modified time-desc',
+      settings
+    );
+    expect(r.titleProperty).toBe('created time');
+    expect(r.subtitleProperty).toBe('modified time');
+  });
+
+  it('leaves both alone in the mirrored pairing too', () => {
+    const r = smartTimestampForTitlePair(
+      'modified time',
+      'created time',
+      'created time-asc',
+      settings
+    );
+    expect(r.titleProperty).toBe('modified time');
+    expect(r.subtitleProperty).toBe('created time');
+  });
+
+  it('substitutes the subtitle when the title is not a timestamp', () => {
+    const r = smartTimestampForTitlePair(
+      'file.name',
+      'created time',
+      'modified time-desc',
+      settings
+    );
+    expect(r.titleProperty).toBe('file.name');
+    expect(r.subtitleProperty).toBe('modified time');
+  });
+
+  it('never returns the same property for both', () => {
+    for (const [t, sub, sort] of [
+      ['created time', 'modified time', 'modified time-desc'],
+      ['modified time', 'created time', 'created time-desc'],
+      ['created time', 'modified time', 'created time-asc'],
+    ] as const) {
+      const r = smartTimestampForTitlePair(t, sub, sort, settings);
+      expect(r.titleProperty).not.toBe(r.subtitleProperty);
+    }
   });
 });

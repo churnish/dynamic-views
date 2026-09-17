@@ -13,6 +13,8 @@ import {
   preserveTextPreviewHeadings,
   preserveTextPreviewNewlines,
   getStyleSettingsLayoutHash,
+  getStyleSettingsHash,
+  getFileTypeIndicatorMode,
   getCompactBreakpoint,
   getDateFormat,
   getTimeFormat,
@@ -465,6 +467,39 @@ describe('style-settings', () => {
     });
   });
 
+  describe('getFileTypeIndicatorMode', () => {
+    it('should return flair when the flair class is present', () => {
+      mockClassList.add('dynamic-views-file-type-flair');
+      expect(getFileTypeIndicatorMode()).toBe('flair');
+    });
+
+    it('should return icon when the icon class is present', () => {
+      mockClassList.add('dynamic-views-file-type-icon');
+      expect(getFileTypeIndicatorMode()).toBe('icon');
+    });
+
+    it('should return none when the none class is present', () => {
+      mockClassList.add('dynamic-views-file-type-none');
+      expect(getFileTypeIndicatorMode()).toBe('none');
+    });
+
+    // Style Settings absent — the plugin never adds the default class itself
+    it('should default to none when no class is present', () => {
+      expect(getFileTypeIndicatorMode()).toBe('none');
+    });
+  });
+
+  // The mode changes card DOM but no card's extracted text, so it belongs to the
+  // layout hash only — the content hash gates the text preview cache wipe.
+  describe('getStyleSettingsHash', () => {
+    it('should not change when the file type indicator changes', () => {
+      const before = getStyleSettingsHash();
+      mockClassList.add('dynamic-views-file-type-icon');
+      clearStyleSettingsCache();
+      expect(getStyleSettingsHash()).toBe(before);
+    });
+  });
+
   // getStyleSettingsLayoutHash reads body.className directly, which the shared
   // classList mock does not cover — set and reset className per test
   describe('getStyleSettingsLayoutHash', () => {
@@ -568,6 +603,22 @@ describe('style-settings', () => {
       expect(getStyleSettingsLayoutHash()).toBe(
         'dynamic-views-subtitle-bold,dynamic-views-title-bold'
       );
+    });
+
+    it.each([
+      ['dynamic-views-file-type-none'],
+      ['dynamic-views-file-type-flair'],
+      ['dynamic-views-file-type-icon'],
+    ])('should match the file type indicator mode %s', (cls) => {
+      document.body.className = cls;
+      expect(getStyleSettingsLayoutHash()).toBe(cls);
+    });
+
+    it('should change when the file type indicator mode is switched', () => {
+      document.body.className = 'dynamic-views-file-type-icon';
+      const before = getStyleSettingsLayoutHash();
+      document.body.className = 'dynamic-views-file-type-flair';
+      expect(getStyleSettingsLayoutHash()).not.toBe(before);
     });
   });
 });

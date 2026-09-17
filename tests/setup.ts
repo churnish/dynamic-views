@@ -18,6 +18,19 @@
   }
 };
 
+// jsdom ships no CSS object at all, so `typeof CSS` is 'undefined' and every
+// production guard on it takes the missing branch — patching a property on CSS
+// is not enough, the object has to exist. Rejecting everything is the safe
+// default apart from `wheat`, which is both a CSS colour keyword and a Lucide
+// icon name and has to answer true here or the colour-wins-over-icon precedence
+// cannot be tested at all; a test that needs a wider recogniser installs its own
+// `supports`. isCssColor memoises per value at module scope, so `wheat` must not
+// be evaluated under a narrower stub anywhere in the same file.
+(global as any).CSS = {
+  supports: (property: string, value: string): boolean =>
+    property === 'color' && value === 'wheat',
+};
+
 // Polyfill Obsidian's DOM helpers, which jsdom has no equivalent of. Without
 // them any production path that builds DOM through createEl/createDiv/createSpan
 // throws, which is why renderer code was previously untestable.
@@ -29,8 +42,13 @@
 // Declared on Node.prototype because that is where obsidian.d.ts declares them
 // (DocumentFragment gets them too, and HTMLElement inherits).
 //
-// Deliberately partial: cls, text, href, attr, type, prepend, addClass and
-// removeClass only. empty() is not here — nothing under test reaches it yet.
+// Deliberately partial: cls, text, href, attr, type, prepend, addClass,
+// removeClass, toggleClass, hasClass and setText only. empty() is not here —
+// nothing under test reaches it yet.
+//
+// These five go on Element, not Node: obsidian.d.ts declares them on
+// `interface Element`, and only the create* trio on `interface Node`. Declaring
+// them on Node fails `tsc --noEmit` with TS2339, and tsconfig includes this file.
 
 // addClass/removeClass mirror Obsidian's Element extensions (variadic, class-list based)
 Element.prototype.addClass = function (
@@ -44,6 +62,28 @@ Element.prototype.removeClass = function (
   ...classes: string[]
 ): void {
   this.classList.remove(...classes);
+};
+Element.prototype.toggleClass = function (
+  this: Element,
+  classes: string | string[],
+  value: boolean
+): void {
+  const list = Array.isArray(classes) ? classes : [classes];
+  for (const cls of list) this.classList.toggle(cls, value);
+};
+Element.prototype.hasClass = function (this: Element, cls: string): boolean {
+  return this.classList.contains(cls);
+};
+Element.prototype.setText = function (
+  this: Element,
+  val: string | DocumentFragment
+): void {
+  if (typeof val === 'string') {
+    this.textContent = val;
+    return;
+  }
+  this.textContent = '';
+  this.appendChild(val);
 };
 
 function applyElementInfo(

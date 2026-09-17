@@ -74,7 +74,7 @@ updated: 2026-08-30
 | Content loading | [content-loader.ts](../src/core/content-loader.ts)<br>[image-loader.ts](../src/core/image-loader.ts) | Async image/text loading with in-flight dedup and two-tier caching. |
 | Virtual scroll | [virtual-scroll.ts](../src/core/virtual-scroll.ts) | Masonry-only card mount/unmount by viewport position. |
 | Content visibility | [content-visibility.ts](../src/core/content-visibility.ts) | IntersectionObserver-based render gating for Grid. |
-| Image viewer | [image-viewer.ts](../src/core/image-viewer.ts)<br>[image-viewer-gestures.ts](../src/core/image-viewer-gestures.ts) | Zoom/pan gestures in constrained and fullscreen modes. |
+| Image viewer | [image-viewer.ts](../src/core/image-viewer.ts)<br>[image-viewer-gestures.ts](../src/core/image-viewer-gestures.ts) | Full screen zoom/pan gestures, desktop and mobile backends. |
 | Slideshow | [slideshow.ts](../src/core/slideshow.ts) | Multi-image card navigation, gesture detection, external blob cache. |
 | Property layout | [property-measure.ts](../src/core/property-measure.ts)<br>[scroll-gradient.ts](../src/core/scroll-gradient.ts) | Property field width measurement, paired layout, horizontal scroll gradients. |
 | Context menus | [context-menu.ts](../src/core/context-menu.ts) | Right-click menus for cards and links. |

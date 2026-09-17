@@ -1,8 +1,9 @@
 import { vi } from 'vitest';
 import type { Mock } from 'vitest';
-import type { BasesViewConfig } from 'obsidian';
+import type { BasesEntry, BasesViewConfig } from 'obsidian';
 import {
   cleanUpBaseFile,
+  processGroups,
   serializeGroupKey,
   handleTemplateToggle,
   normalizeEmbeddedHeightConfig,
@@ -11,6 +12,9 @@ import {
   estimatePaneRange,
   getTopmostVisibleGroupIndex,
   scrollToGroupIndex,
+  getViewNameFromId,
+  viewIdNamePart,
+  isValidViewId,
 } from '../../src/bases/utils';
 import { Notice, TFile } from 'obsidian';
 
@@ -654,35 +658,35 @@ describe('cleanUpBaseFile — card gap keys', () => {
   it('preserves a non-default desktop gap and strips the retired phone gap', async () => {
     const view = await cleanView({
       ...baseView,
-      cardGapDesktop: 20,
+      cardGap: 20,
       cardGapPhone: 14,
     });
 
-    expect(view.cardGapDesktop).toBe(20);
+    expect(view.cardGap).toBe(20);
     expect('cardGapPhone' in view).toBe(false);
   });
 
   it('deletes a non-numeric gap value via the type check', async () => {
     const view = await cleanView({
       ...baseView,
-      cardGapDesktop: 'wide',
+      cardGap: 'wide',
       cardGapPhone: 14,
     });
 
-    expect('cardGapDesktop' in view).toBe(false);
+    expect('cardGap' in view).toBe(false);
     expect('cardGapPhone' in view).toBe(false);
   });
 
-  // cardGapDesktop is dropped as sparse (matches its default); cardGapPhone is
+  // cardGap is dropped as sparse (matches its default); cardGapPhone is
   // dropped as an unrecognised key, since the phone gap is no longer a setting.
   it('drops a default desktop gap and the retired phone gap', async () => {
     const view = await cleanView({
       ...baseView,
-      cardGapDesktop: 8,
+      cardGap: 8,
       cardGapPhone: 6,
     });
 
-    expect('cardGapDesktop' in view).toBe(false);
+    expect('cardGap' in view).toBe(false);
     expect('cardGapPhone' in view).toBe(false);
   });
 });
@@ -949,5 +953,164 @@ describe('scrollToGroupIndex', () => {
     scrollEl.scrollTop = 500;
     scrollToGroupIndex(scrollEl, container, 5);
     expect(scrollEl.scrollTop).toBe(500);
+  });
+});
+
+describe('getViewNameFromId', () => {
+  it('reads the name past a space separator', () => {
+    expect(getViewNameFromId('2tohs0 Grid')).toBe('Grid');
+  });
+
+  it('still reads ids written with the older hyphen separator', () => {
+    expect(getViewNameFromId('2tohs0-Grid')).toBe('Grid');
+  });
+
+  it('splits on the first separator only, so a name may contain more', () => {
+    expect(getViewNameFromId('2tohs0 Sub Grid')).toBe('Sub Grid');
+    expect(getViewNameFromId('2tohs0-Sub-Grid')).toBe('Sub-Grid');
+    expect(getViewNameFromId('2tohs0-Sub Grid')).toBe('Sub Grid');
+  });
+
+  it('returns undefined when the id carries no name', () => {
+    expect(getViewNameFromId('2tohs0')).toBeUndefined();
+    expect(getViewNameFromId('')).toBeUndefined();
+  });
+
+  it('returns undefined for a leading separator rather than an empty name', () => {
+    expect(getViewNameFromId(' Grid')).toBeUndefined();
+    expect(getViewNameFromId('-Grid')).toBeUndefined();
+  });
+});
+
+describe('viewIdNamePart', () => {
+  it('leaves an ordinary name alone', () => {
+    expect(viewIdNamePart('Grid cover')).toBe('Grid cover');
+  });
+
+  it('strips every character Obsidian forbids in a view name', () => {
+    expect(viewIdNamePart('a#b:c|d^e')).toBe('abcde');
+    expect(viewIdNamePart('a%%b[[c]]d')).toBe('abcd');
+  });
+
+  it('keeps single brackets and percent signs, which are allowed', () => {
+    expect(viewIdNamePart('a[b]c%d')).toBe('a[b]c%d');
+  });
+
+  it('collapses and trims whitespace left behind by stripping', () => {
+    expect(viewIdNamePart('  Grid   cover  ')).toBe('Grid cover');
+    expect(viewIdNamePart('Grid # cover')).toBe('Grid cover');
+  });
+});
+
+describe('isValidViewId', () => {
+  it('accepts the shape the generator mints', () => {
+    expect(isValidViewId('2tohs0 Grid', 'Grid')).toBe(true);
+  });
+
+  it('accepts the older hyphen separator', () => {
+    expect(isValidViewId('2tohs0-Grid', 'Grid')).toBe(true);
+  });
+
+  it('rejects a hash of the wrong length', () => {
+    expect(isValidViewId('2toh Grid', 'Grid')).toBe(false);
+    expect(isValidViewId('2tohs0x Grid', 'Grid')).toBe(false);
+  });
+
+  it('rejects a hash outside base36 lowercase', () => {
+    expect(isValidViewId('2TOHS0 Grid', 'Grid')).toBe(false);
+    expect(isValidViewId('2toh_0 Grid', 'Grid')).toBe(false);
+  });
+
+  it('rejects an id with no hash at all', () => {
+    expect(isValidViewId('Grid', 'Grid')).toBe(false);
+    expect(isValidViewId(undefined, 'Grid')).toBe(false);
+  });
+
+  it('rejects a stale name half', () => {
+    expect(isValidViewId('2tohs0 Old', 'New')).toBe(false);
+  });
+
+  it('accepts an id minted from a name carrying forbidden characters', () => {
+    expect(isValidViewId('2tohs0 Grid cover', 'Grid #cover')).toBe(true);
+  });
+});
+
+describe('processGroups', () => {
+  interface StubGroup {
+    entries: BasesEntry[];
+    hasKey(): boolean;
+    key?: unknown;
+  }
+
+  const makeFile = (path: string) => ({ path }) as TFile;
+  const makeEntry = (file: TFile) => ({ file }) as BasesEntry;
+  const makeGroup = (entries: BasesEntry[]): StubGroup => ({
+    entries,
+    hasKey: () => false,
+  });
+
+  const pathsOf = (result: Array<{ entries: BasesEntry[] }>) =>
+    result[0].entries.map((e) => e.file.path);
+
+  it('leaves entry order alone when the view is not shuffled', () => {
+    const [a, b, c] = ['a.md', 'b.md', 'c.md'].map(makeFile);
+    const group = makeGroup([a, b, c].map(makeEntry));
+
+    const result = processGroups([group], false, [c, b, a]);
+
+    expect(pathsOf(result)).toEqual(['a.md', 'b.md', 'c.md']);
+  });
+
+  it('orders entries by the position of their file in the shuffle', () => {
+    const [a, b, c] = ['a.md', 'b.md', 'c.md'].map(makeFile);
+    const group = makeGroup([a, b, c].map(makeEntry));
+
+    const result = processGroups([group], true, [c, a, b]);
+
+    expect(pathsOf(result)).toEqual(['c.md', 'a.md', 'b.md']);
+  });
+
+  it('keeps a file in its slot after a rename mutates its path', () => {
+    const [a, b] = ['a.md', 'b.md'].map(makeFile);
+    const group = makeGroup([a, b].map(makeEntry));
+    const order = [b, a];
+
+    // Obsidian mutates TFile.path in place rather than replacing the object
+    b.path = 'renamed.md';
+
+    const result = processGroups([group], true, order);
+
+    expect(pathsOf(result)).toEqual(['renamed.md', 'a.md']);
+  });
+
+  it('sorts a file missing from the shuffle to the end', () => {
+    const [a, b, c] = ['a.md', 'b.md', 'c.md'].map(makeFile);
+    const group = makeGroup([a, b, c].map(makeEntry));
+
+    const result = processGroups([group], true, [c, a]);
+
+    expect(pathsOf(result)).toEqual(['c.md', 'a.md', 'b.md']);
+  });
+
+  it('sorts a different file at a vacated path to the end rather than inheriting the slot', () => {
+    const original = makeFile('note.md');
+    const replacement = makeFile('note.md');
+    const other = makeFile('other.md');
+    const group = makeGroup([replacement, other].map(makeEntry));
+
+    // The shuffle still names the file that used to live at note.md
+    const result = processGroups([group], true, [original, other]);
+
+    expect(result[0].entries.map((e) => e.file)).toEqual([other, replacement]);
+  });
+
+  it('leaves the caller group entry array unmutated', () => {
+    const [a, b] = ['a.md', 'b.md'].map(makeFile);
+    const entries = [a, b].map(makeEntry);
+    const group = makeGroup(entries);
+
+    processGroups([group], true, [b, a]);
+
+    expect(entries.map((e) => e.file.path)).toEqual(['a.md', 'b.md']);
   });
 });

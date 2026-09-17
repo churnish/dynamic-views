@@ -19,6 +19,18 @@ export interface CardData {
   /** Subtitle value is a formatted date — mirrors the per-property `isDate` flag below */
   subtitleIsDate?: boolean;
   imageUrl?: string | string[];
+  /** CSS colour the image property resolved to — mutually exclusive with `imageUrl`. */
+  imageColor?: string;
+  /** Registered icon id the image property resolved to — mutually exclusive with `imageUrl` and `imageColor`. */
+  imageIcon?: string;
+  /** Emoji the image property resolved to — mutually exclusive with `imageUrl`, `imageColor` and `imageIcon`. Normalised to emoji presentation. */
+  imageEmoji?: string;
+  /** Registered icon id the Icon property resolved to. Absent when no property is set, or when its value names no icon. */
+  icon?: string;
+  /** Emoji the Icon property resolved to — mutually exclusive with `icon`. Rendered as text at the front of the title, not as an icon. */
+  emoji?: string;
+  /** Per-card colour overrides, keyed by the CSS variable each one is written to. Absent when no colour dropdown is in property mode, or when no property held a colour. */
+  colorOverrides?: Partial<Record<string, string>>;
   urlValue?: string | null;
   hasValidUrl?: boolean;
   properties: Array<{ name: string; value: unknown; isDate?: boolean }>;

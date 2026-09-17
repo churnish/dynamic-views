@@ -27,7 +27,13 @@ import {
   parseEmbeddedHeight,
 } from './view-validation';
 import { stripNotePrefix } from './property-display';
-import type { CustomColorSettingKey, PresetSettingKey } from './preset-values';
+import { getFirstPropertyName } from './property-extraction';
+import { COLOR_PROPERTY_KEYS } from './preset-values';
+import type {
+  ColorPropertySettingKey,
+  CustomColorSettingKey,
+  PresetSettingKey,
+} from './preset-values';
 
 /** Masonry defaults to 2 minimum columns; all other view types default to 1. */
 export function getMinimumColumnsDefault(viewType?: string): 1 | 2 {
@@ -41,9 +47,9 @@ interface BasesConfig {
 }
 
 /**
- * Read a boolean config value, falling back on anything non-boolean.
- * Shared by readBasesSettings and the schema's shouldHide closures so a
- * hand-edited YAML string like "true" hides the same rows it disables.
+ * Read a boolean config value, falling back on anything non-boolean, so a
+ * hand-edited YAML string like "true" resolves to the default rather than to
+ * JavaScript truthiness.
  */
 function getConfigBool(
   config: Pick<BasesConfig, 'get'> | undefined,
@@ -74,6 +80,7 @@ const TEXT_COLOR_OPTIONS: Record<TextColorPreset, string> = {
   blue: 'Blue',
   purple: 'Purple',
   pink: 'Pink',
+  property: 'Property',
   custom: 'Custom',
 };
 
@@ -112,6 +119,7 @@ const CARD_BACKGROUND_OPTIONS: Record<CardBackgroundPreset, string> = {
   blue: 'Blue',
   purple: 'Purple',
   pink: 'Pink',
+  property: 'Property',
   custom: 'Custom',
 };
 
@@ -133,6 +141,7 @@ const SHADOW_COLOR_OPTIONS: Record<ShadowColorPreset, string> = {
   blue: 'Blue',
   purple: 'Purple',
   pink: 'Pink',
+  property: 'Property',
   custom: 'Custom',
 };
 
@@ -185,36 +194,155 @@ export function getBasesViewOptions(
     }
   }
 
-  // Cache property registry once (used by imageProperty filter)
+  // Cache property registry once (used by the free-text property filter below)
   const propertyInfos = window.app?.metadataCache?.getAllPropertyInfos?.();
 
-  /** Raw config value for a colour dropdown. Type-check only — validation against VALID_VIEW_VALUES happens in readBasesSettings, not here. */
+  /**
+   * Properties that can hold a free-text value — an image path, a URL or a CSS
+   * colour. Shared by Image property and the eight colour property pickers, so
+   * a property offered for one is offered for all of them.
+   */
+  const freeTextPropertyFilter = (prop: BasesPropertyId): boolean => {
+    if (prop.startsWith('file.')) return false;
+    if (prop.startsWith('formula.')) return true;
+    if (!propertyInfos) return true;
+    const widget = propertyInfos[stripNotePrefix(prop)]?.widget;
+    return !widget || widget === 'text' || widget === 'multitext';
+  };
+
+  /** Whether the view displays this property at all. */
+  const inViewOrder = (prop: BasesPropertyId): boolean => {
+    if (!config) return true;
+    const id = String(prop);
+    return config.getOrder().some((o) => String(o) === id);
+  };
+
+  /**
+   * Image property and Icon property: free text, and displayed by the view.
+   *
+   * The order gate is about search, not rendering. Bases' search box matches only
+   * the properties a view displays, so `party-popper` or `photo.jpg` held by a
+   * hidden property is a value on screen that nothing can find. The eight colour
+   * pickers stay ungated for the same reason inverted — see colorPropertyRow.
+   */
+  const displayedFreeTextFilter = (prop: BasesPropertyId): boolean =>
+    freeTextPropertyFilter(prop) && inViewOrder(prop);
+
+  /**
+   * The four settings that render a property's own **text** somewhere on the
+   * card. One property can fill only one of these roles, so each picker withholds
+   * whatever the other three already hold.
+   *
+   * ORDER IS LOAD-BEARING. `readBasesSettings` de-duplicates along it, first
+   * claim winning, and that is only fair because the subtitle is the sole row
+   * carrying a `shouldHide` — so it is the only role that can hold a value the
+   * user can neither see nor edit, and the only one that should lose a
+   * collision. The pickers make a collision unreachable otherwise, leaving just
+   * the hidden-subtitle path and a hand-edited file.
+   *
+   * Adding `shouldHide` to any other row breaks that: a hideable role later in
+   * this list would start losing selections the user made in plain sight. Move
+   * it ahead of `titleProperty` here, or give de-duplication a real
+   * visible-wins rule, before doing so.
+   */
+  const TEXT_ROLE_KEYS = [
+    'titleProperty',
+    'subtitleProperty',
+    'textPreviewProperty',
+    'urlProperty',
+  ] as const;
+  type TextRoleKey = (typeof TEXT_ROLE_KEYS)[number];
+
+  /** Raw string config value, defaulted on anything non-string. The schema's only string reader — `getString` is a `createConfigGetters` closure and is not in this scope. Type-check only: validation against VALID_VIEW_VALUES happens in readBasesSettings, not here. */
+  const numberValue = (key: string, fallback: number): number => {
+    const v = config?.get(key);
+    return typeof v === 'number' ? v : fallback;
+  };
+
   const colorValue = (key: string, fallback: string): string => {
     const v = config?.get(key);
     return typeof v === 'string' ? v : fallback;
   };
 
-  /** Gate shared by the title rows — nothing renders a title without this toggle. */
-  const titleHidden = (): boolean =>
-    !getConfigBool(config, 'displayFirstAsTitle', d.displayFirstAsTitle);
+  /**
+   * Gate shared by the title rows — a title that does not render.
+   *
+   * Two ways to get there, and both must be tested. The property can be unset, and
+   * it can name a property the view no longer displays: `readBasesSettings` blanks
+   * the role in that case, so no title renders while `config` still holds the name.
+   * Testing emptiness alone left the gate disagreeing with the card — measured on a
+   * view storing `file.name` with it absent from `getOrder()`: 0 of 67 cards drew a
+   * title, no card carried `has-title`, and every title row stayed on offer,
+   * `Title` in the icon `Position` list included.
+   *
+   * Deliberately NOT memoised, unlike `getDisplayablePropertyCount()`: Obsidian
+   * re-runs `shouldHide` per control on every config change, and the order is one of
+   * the things that changes, so a cached set would answer for the previous order.
+   *
+   * `isDisplayedProperty` rather than `inViewOrder` so the tolerance for a bare vs
+   * qualified spelling matches `readBasesSettings` exactly — a gate that disagrees
+   * with the read path is the defect this fixes.
+   */
+  const titleHidden = (): boolean => {
+    const prop = colorValue('titleProperty', d.titleProperty).trim();
+    if (!prop) return true;
+    if (!config) return false;
+    return !isDisplayedProperty(prop, new Set(config.getOrder().map(String)));
+  };
 
-  /** Gate shared by the subtitle rows. displaySecondAsSubtitle can stay stored as true while displayFirstAsTitle is off, so both are tested. */
+  /**
+   * Gate shared by the three icon colour rows — an unset Icon property renders
+   * no custom icon, so its colour has nothing to tint.
+   *
+   * Deliberately NOT gated on `titleHidden()`, unlike the Title section's rows:
+   * the Icon section stays visible with no title property set, so the rows can
+   * be configured before the title that carries them exists.
+   *
+   * Reads through `colorValue`, not `getString`: the latter is a closure off
+   * `createConfigGetters` and is not in this scope, and `colorValue` type-checks
+   * the read so a hand-edited non-string cannot throw on `.trim()`.
+   */
+  const iconHidden = (): boolean =>
+    !colorValue('iconProperty', d.iconProperty).trim();
+
+  /** Gate shared by the subtitle rows. A subtitle never renders without a title, and a subtitle property can stay stored while the title one is cleared, so both are tested. */
   const subtitleHidden = (): boolean =>
-    titleHidden() ||
-    !getConfigBool(
-      config,
-      'displaySecondAsSubtitle',
-      d.displaySecondAsSubtitle
-    );
+    titleHidden() || !colorValue('subtitleProperty', d.subtitleProperty).trim();
+
+  /** Gate shared by the three border colour rows — a zero-thickness border draws nothing, so there is no colour to choose. */
+  const borderHidden = (): boolean =>
+    numberValue('cardBorderThickness', d.cardBorderThickness) === 0;
+
+  /** Gate shared by the three shadow colour rows — with no shadow at rest and none on hover there is nothing to colour. Both depths are tested because either alone still paints one. */
+  const shadowHidden = (): boolean =>
+    colorValue('cardShadowDepth', d.cardShadowDepth) === 'none' &&
+    colorValue('cardShadowDepthHover', d.cardShadowDepthHover) === 'none';
 
   /** Gate shared by the text preview rows — no source property and no content fallback means no preview. */
   const textPreviewHidden = (): boolean =>
     !(config?.get('textPreviewProperty') ?? d.textPreviewProperty) &&
-    (config?.get('fallbackToContent') ?? d.fallbackToContent) === false;
+    (config?.get('showNoteContent') ?? d.showNoteContent) === false;
 
   /** Gate shared by the property name rows — a hidden name has no colour to set. */
   const propertyNamesHidden = (): boolean =>
     (config?.get('propertyNames') ?? d.propertyNames) === 'hide';
+
+  /**
+   * The image format in force. `unknown` rather than the enum because that is
+   * what `config.get()` returns — a hand-edited .base file can carry anything,
+   * and every caller only ever compares it against a literal.
+   */
+  const currentImageFormat = (): unknown =>
+    config?.get('imageFormat') ?? d.imageFormat;
+
+  /**
+   * Gate shared by every row under Image property — with no image property set
+   * and file images off, no card can show an image, so nothing below has
+   * anything to act on.
+   */
+  const hasNoImageSource = (): boolean =>
+    !(config?.get('imageProperty') || d.imageProperty) &&
+    (config?.get('showFileImages') ?? d.showFileImages) === 'never';
 
   /**
    * One custom-colour text field, shown only while its partner dropdown reads
@@ -237,70 +365,90 @@ export function getBasesViewOptions(
       (hidden?.() ?? false) || colorValue(presetKey, d[presetKey]) !== 'custom',
   });
 
-  /** Count properties that render as property rows (excludes text preview, URL, and position-derived title/subtitle — none of these render as property rows). Memoized per getBasesViewOptions invocation. */
+  /**
+   * One colour property picker, shown only while its partner dropdown reads
+   * Property — the same shape as customColorRow, and gated by the same `hidden`
+   * closure where the partner itself is conditional.
+   *
+   * The eight colour pickers are now the only property rows with no `orderSet`
+   * gate — the four text roles, Image property and Icon property all require a
+   * displayed property. The distinguishing test is searchability, not rendering:
+   * those six put a readable value on the card (`photo.jpg`, `party-popper`, a
+   * title, a URL), and Bases' search box matches only displayed properties, so a
+   * hidden one makes that value unfindable. Nobody searches for `#e63946`.
+   * Gating a colour would also mean asking a user to keep a swatch property
+   * visible just to tint a card, for a setting whose failure mode is invisible.
+   */
+  const colorPropertyRow = (
+    displayName: string,
+    key: ColorPropertySettingKey,
+    presetKey: PresetSettingKey,
+    hidden?: () => boolean
+  ) => ({
+    type: 'property',
+    displayName,
+    key,
+    placeholder: 'Property',
+    default: d[key],
+    filter: freeTextPropertyFilter,
+    shouldHide: () =>
+      (hidden?.() ?? false) ||
+      colorValue(presetKey, d[presetKey]) !== 'property',
+  });
+
+  /** Count properties that render as property rows (excludes every live text role — none of those renders as a property row). Memoized per getBasesViewOptions invocation. */
   let _displayableCountCache: number | null = null;
   function getDisplayablePropertyCount(): number {
     if (_displayableCountCache !== null) return _displayableCountCache;
     if (!config) return 0;
     const order = config.getOrder();
-    const configStr = (key: string, fallback: string): string => {
-      const v = config.get(key);
-      return typeof v === 'string' ? v : fallback;
-    };
-    const excluded = new Set(
-      [
-        configStr('textPreviewProperty', d.textPreviewProperty),
-        configStr('urlProperty', d.urlProperty),
-      ].filter(Boolean)
-    );
-    for (const prop of getPositionTitleProps()) {
-      excluded.add(prop);
-    }
+    const excluded = getTextRoleProps();
     _displayableCountCache = excluded.size
       ? order.filter((id) => !excluded.has(String(id))).length
       : order.length;
     return _displayableCountCache;
   }
 
-  /** Properties currently displayed as title/subtitle (position-based). Memoized per getBasesViewOptions invocation. */
-  let _positionTitlePropsCache: Set<string> | null = null;
-  function getPositionTitleProps(): Set<string> {
-    if (_positionTitlePropsCache) return _positionTitlePropsCache;
-    if (!config) return new Set();
-    const rawFirst = config.get('displayFirstAsTitle');
-    const displayFirst =
-      typeof rawFirst === 'boolean' ? rawFirst : d.displayFirstAsTitle;
-    if (!displayFirst) return new Set();
+  /**
+   * A role that cannot render reserves nothing. Only the subtitle is ever inert:
+   * `readBasesSettings` blanks it whenever the title is empty, mirroring
+   * `subtitleHidden()`, and a subtitle that never renders must not lock its
+   * property away from the other three roles — or out of the property rows.
+   */
+  const isRoleInert = (key: TextRoleKey): boolean =>
+    key === 'subtitleProperty' && titleHidden();
 
-    const order = config.getOrder();
-    const configStr = (key: string, fallback: string): string => {
-      const v = config.get(key);
-      return typeof v === 'string' ? v : fallback;
-    };
-    const special = new Set(
-      [
-        configStr('textPreviewProperty', d.textPreviewProperty),
-        configStr('urlProperty', d.urlProperty),
-        configStr('imageProperty', d.imageProperty),
-      ].filter(Boolean)
-    );
-    const candidates = special.size
-      ? order.filter((id) => !special.has(String(id)))
-      : order;
-
-    const result = new Set<string>();
-    if (candidates[0]) {
-      result.add(String(candidates[0]));
-      const rawSecond = config.get('displaySecondAsSubtitle');
-      const displaySecond =
-        typeof rawSecond === 'boolean' ? rawSecond : d.displaySecondAsSubtitle;
-      if (displaySecond && candidates[1]) {
-        result.add(String(candidates[1]));
-      }
+  /**
+   * The properties the live text roles currently hold. Withheld from the other
+   * pickers, and counted out of the displayable property count, because a
+   * property already rendered as text is not also a row.
+   *
+   * `self` is never included: a picker must not reject its own current value, or
+   * Obsidian — which seeds the control from `config.get(key) ?? default` and then
+   * runs the filter over it — renders the control blank.
+   *
+   * Deliberately unmemoized: every read goes through `config.get`, so a title
+   * changed while the settings pane is open re-gates the other three pickers on
+   * the spot rather than at the next `getBasesViewOptions` call.
+   */
+  function getTextRoleProps(self?: TextRoleKey): Set<string> {
+    const held = new Set<string>();
+    for (const key of TEXT_ROLE_KEYS) {
+      if (key === self || isRoleInert(key)) continue;
+      const value = colorValue(key, d[key]);
+      if (value) held.add(value);
     }
-    _positionTitlePropsCache = result;
-    return result;
+    return held;
   }
+
+  /** One text-role picker's filter: a property the view shows, and that no other live role has claimed. */
+  const roleFilter =
+    (self: TextRoleKey) =>
+    (prop: BasesPropertyId): boolean => {
+      if (!config) return true;
+      if (!inViewOrder(prop)) return false;
+      return !getTextRoleProps(self).has(String(prop));
+    };
 
   const schema = [
     {
@@ -317,14 +465,16 @@ export function getBasesViewOptions(
       displayName: 'Title',
       items: [
         {
-          type: 'toggle',
-          displayName: 'Display first property as title',
-          key: 'displayFirstAsTitle',
-          default: d.displayFirstAsTitle,
+          type: 'property',
+          displayName: 'Title property',
+          key: 'titleProperty',
+          placeholder: 'Shown property',
+          default: d.titleProperty,
+          filter: roleFilter('titleProperty'),
         },
         {
           type: 'slider',
-          displayName: 'Title lines',
+          displayName: 'Lines',
           key: 'titleLines',
           min: 1,
           max: 5,
@@ -334,31 +484,56 @@ export function getBasesViewOptions(
         },
         {
           type: 'dropdown',
-          displayName: 'Title color',
+          displayName: 'Color',
           key: 'titleColor',
           options: TEXT_COLOR_OPTIONS,
           default: d.titleColor,
           shouldHide: titleHidden,
         },
         customColorRow(
-          'Custom title color',
+          'Custom color',
           'titleColorCustom',
           'titleColor',
           titleHidden
         ),
+        colorPropertyRow(
+          'Color property',
+          'titleColorProperty',
+          'titleColor',
+          titleHidden
+        ),
+      ],
+    },
+    {
+      type: 'group',
+      displayName: 'Subtitle',
+      // The group gate enforces the standing rule that a subtitle never renders
+      // without a title, so a row added here later cannot escape it. Obsidian
+      // would hide the heading anyway once every item is hidden — it re-checks
+      // `items.some(item => !item.shouldHide())` per group in
+      // `updateHiddenOptions` — but that is emergent, and this is the invariant.
+      shouldHide: titleHidden,
+      items: [
         {
-          type: 'toggle',
-          displayName: 'Display second property as subtitle',
-          key: 'displaySecondAsSubtitle',
-          default: d.displaySecondAsSubtitle,
+          type: 'property',
+          displayName: 'Subtitle property',
+          key: 'subtitleProperty',
+          placeholder: 'Shown property',
+          default: d.subtitleProperty,
+          filter: roleFilter('subtitleProperty'),
           shouldHide: titleHidden,
         },
         {
-          // Both toggles gate this: subtitleProperty is position-derived and only
-          // set when both are on, and displaySecondAsSubtitle can stay stored as
-          // true while displayFirstAsTitle is off (its own row is hidden then).
+          type: 'dropdown',
+          displayName: 'Position',
+          key: 'subtitlePosition',
+          options: { above: 'Above', inline: 'Inline', below: 'Below' },
+          default: d.subtitlePosition,
+          shouldHide: subtitleHidden,
+        },
+        {
           type: 'slider',
-          displayName: 'Subtitle lines',
+          displayName: 'Lines',
           key: 'subtitleLines',
           min: 1,
           max: 5,
@@ -368,15 +543,21 @@ export function getBasesViewOptions(
         },
         {
           type: 'dropdown',
-          displayName: 'Subtitle color',
+          displayName: 'Color',
           key: 'subtitleColor',
           options: TEXT_COLOR_OPTIONS,
           default: d.subtitleColor,
           shouldHide: subtitleHidden,
         },
         customColorRow(
-          'Custom subtitle color',
+          'Custom color',
           'subtitleColorCustom',
+          'subtitleColor',
+          subtitleHidden
+        ),
+        colorPropertyRow(
+          'Color property',
+          'subtitleColorProperty',
           'subtitleColor',
           subtitleHidden
         ),
@@ -390,19 +571,15 @@ export function getBasesViewOptions(
           type: 'property',
           displayName: 'Text preview property',
           key: 'textPreviewProperty',
-          placeholder: 'Visible property',
+          placeholder: 'Shown property',
           default: d.textPreviewProperty,
-          filter: (prop: BasesPropertyId) =>
-            config
-              ? config.getOrder().some((id) => String(id) === String(prop)) &&
-                !getPositionTitleProps().has(String(prop))
-              : true,
+          filter: roleFilter('textPreviewProperty'),
         },
         {
           type: 'toggle',
           displayName: 'Show note content if property unavailable',
-          key: 'fallbackToContent',
-          default: d.fallbackToContent,
+          key: 'showNoteContent',
+          default: d.showNoteContent,
         },
         {
           type: 'slider',
@@ -428,6 +605,12 @@ export function getBasesViewOptions(
           'textPreviewColor',
           textPreviewHidden
         ),
+        colorPropertyRow(
+          'Color property',
+          'textPreviewColorProperty',
+          'textPreviewColor',
+          textPreviewHidden
+        ),
       ],
     },
     {
@@ -438,15 +621,9 @@ export function getBasesViewOptions(
           type: 'property',
           displayName: 'Image property',
           key: 'imageProperty',
-          placeholder: 'Property',
+          placeholder: 'Shown property',
           default: d.imageProperty,
-          filter: (prop: BasesPropertyId) => {
-            if (prop.startsWith('file.')) return false;
-            if (prop.startsWith('formula.')) return true;
-            if (!propertyInfos) return true;
-            const widget = propertyInfos[stripNotePrefix(prop)]?.widget;
-            return !widget || widget === 'text' || widget === 'multitext';
-          },
+          filter: displayedFreeTextFilter,
         },
         {
           type: 'dropdown',
@@ -470,9 +647,7 @@ export function getBasesViewOptions(
             backdrop: 'Backdrop',
           },
           default: d.imageFormat,
-          shouldHide: () =>
-            !(config?.get('imageProperty') || d.imageProperty) &&
-            (config?.get('showFileImages') ?? d.showFileImages) === 'never',
+          shouldHide: hasNoImageSource,
         },
         {
           type: 'dropdown',
@@ -484,9 +659,7 @@ export function getBasesViewOptions(
           },
           default: d.posterDisplayMode,
           shouldHide: () =>
-            (config?.get('imageFormat') ?? d.imageFormat) !== 'poster' ||
-            (!(config?.get('imageProperty') || d.imageProperty) &&
-              (config?.get('showFileImages') ?? d.showFileImages) === 'never'),
+            currentImageFormat() !== 'poster' || hasNoImageSource(),
         },
         {
           type: 'dropdown',
@@ -498,14 +671,10 @@ export function getBasesViewOptions(
             adapt: 'Adapt to color scheme',
           },
           default: d.tint,
-          shouldHide: () => {
-            const format = config?.get('imageFormat') ?? d.imageFormat;
-            return (
-              (format !== 'poster' && format !== 'backdrop') ||
-              (!(config?.get('imageProperty') || d.imageProperty) &&
-                (config?.get('showFileImages') ?? d.showFileImages) === 'never')
-            );
-          },
+          shouldHide: () =>
+            (currentImageFormat() !== 'poster' &&
+              currentImageFormat() !== 'backdrop') ||
+            hasNoImageSource(),
         },
         {
           type: 'toggle',
@@ -513,9 +682,7 @@ export function getBasesViewOptions(
           key: 'posterInteractToReveal',
           default: d.posterInteractToReveal,
           shouldHide: () =>
-            (config?.get('imageFormat') ?? d.imageFormat) !== 'poster' ||
-            (!(config?.get('imageProperty') || d.imageProperty) &&
-              (config?.get('showFileImages') ?? d.showFileImages) === 'never'),
+            currentImageFormat() !== 'poster' || hasNoImageSource(),
         },
         {
           type: 'slider',
@@ -526,9 +693,7 @@ export function getBasesViewOptions(
           step: 1,
           default: d.thumbnailSize,
           shouldHide: () =>
-            (config?.get('imageFormat') ?? d.imageFormat) !== 'thumbnail' ||
-            (!(config?.get('imageProperty') || d.imageProperty) &&
-              (config?.get('showFileImages') ?? d.showFileImages) === 'never'),
+            currentImageFormat() !== 'thumbnail' || hasNoImageSource(),
         },
         {
           type: 'dropdown',
@@ -542,10 +707,9 @@ export function getBasesViewOptions(
           },
           default: d.imagePosition,
           shouldHide: () =>
-            (config?.get('imageFormat') ?? d.imageFormat) === 'poster' ||
-            (config?.get('imageFormat') ?? d.imageFormat) === 'backdrop' ||
-            (!(config?.get('imageProperty') || d.imageProperty) &&
-              (config?.get('showFileImages') ?? d.showFileImages) === 'never'),
+            currentImageFormat() === 'poster' ||
+            currentImageFormat() === 'backdrop' ||
+            hasNoImageSource(),
         },
         {
           type: 'dropdown',
@@ -557,9 +721,7 @@ export function getBasesViewOptions(
           },
           default: d.imageFit,
           shouldHide: () =>
-            (config?.get('imageFormat') ?? d.imageFormat) === 'backdrop' ||
-            (!(config?.get('imageProperty') || d.imageProperty) &&
-              (config?.get('showFileImages') ?? d.showFileImages) === 'never'),
+            currentImageFormat() === 'backdrop' || hasNoImageSource(),
         },
         {
           type: 'slider',
@@ -570,9 +732,7 @@ export function getBasesViewOptions(
           step: 0.05,
           default: d.imageRatio,
           shouldHide: () =>
-            (config?.get('imageFormat') ?? d.imageFormat) === 'backdrop' ||
-            (!(config?.get('imageProperty') || d.imageProperty) &&
-              (config?.get('showFileImages') ?? d.showFileImages) === 'never'),
+            currentImageFormat() === 'backdrop' || hasNoImageSource(),
         },
       ],
     },
@@ -605,6 +765,12 @@ export function getBasesViewOptions(
           'propertyNameColor',
           propertyNamesHidden
         ),
+        colorPropertyRow(
+          'Property name color property',
+          'propertyNameColorProperty',
+          'propertyNameColor',
+          propertyNamesHidden
+        ),
         {
           type: 'dropdown',
           displayName: 'Property value color',
@@ -617,17 +783,18 @@ export function getBasesViewOptions(
           'propertyValueColorCustom',
           'propertyValueColor'
         ),
+        colorPropertyRow(
+          'Property value color property',
+          'propertyValueColorProperty',
+          'propertyValueColor'
+        ),
         {
           type: 'property',
           displayName: 'URL property',
           key: 'urlProperty',
-          placeholder: 'Visible property',
+          placeholder: 'Shown property',
           default: d.urlProperty,
-          filter: (prop: BasesPropertyId) =>
-            config
-              ? config.getOrder().some((id) => String(id) === String(prop)) &&
-                !getPositionTitleProps().has(String(prop))
-              : true,
+          filter: roleFilter('urlProperty'),
         },
         {
           type: 'toggle',
@@ -638,7 +805,7 @@ export function getBasesViewOptions(
         },
         {
           type: 'dropdown',
-          displayName: 'Right property position',
+          displayName: 'Right-side position',
           key: 'rightPropertyPosition',
           options: {
             left: 'Left',
@@ -662,27 +829,126 @@ export function getBasesViewOptions(
     },
     {
       type: 'group',
+      displayName: 'Icon',
+      items: [
+        {
+          type: 'property',
+          displayName: 'Icon property',
+          key: 'iconProperty',
+          placeholder: 'Shown property',
+          default: d.iconProperty,
+          filter: displayedFreeTextFilter,
+        },
+        {
+          type: 'dropdown',
+          displayName: 'Position',
+          key: 'iconPosition',
+          // Ordered as `Image` > `Position` already is, with `Title` appended:
+          // two position dropdowns on one card should not disagree about how
+          // positions are listed. Nothing reads index position, so this is free.
+          // The four sides name positions on the card rather than relations to
+          // the title, and `Title` means "wherever the title is", so all five
+          // stay accurate once later work makes the title repositionable.
+          // `Title` is dropped when the view renders no title — the property unset,
+          // or naming one the view stopped displaying. It is the one option a
+          // titleless card cannot honour, and offering a choice that silently
+          // resolves to `Top` is worse than not offering it. The other four are
+          // card-relative and work without a title, which is why the row itself
+          // stays visible. Note this list is built once, when the options are
+          // requested — unlike `shouldHide`, which Obsidian re-evaluates — so
+          // clearing the title property while the settings pane is open leaves
+          // `Title` listed until the pane is reopened.
+          options: titleHidden()
+            ? { left: 'Left', right: 'Right', top: 'Top', bottom: 'Bottom' }
+            : {
+                left: 'Left',
+                right: 'Right',
+                top: 'Top',
+                bottom: 'Bottom',
+                title: 'Title',
+              },
+          default: d.iconPosition,
+          // Gated on the Icon property alone: the setting governs only the glyph
+          // that property supplies, never the file-type icon, which stays beside
+          // the title in every position.
+          // Deliberately NOT also gated on `titleHidden()`, which it was while
+          // only `Top` and `Title` existed and a titleless card therefore had one
+          // possible position. Four of the five now work without a title;
+          // `Title` is the only one that cannot, and it falls back to `Top`
+          // rather than needing the whole row hidden — see resolveIconPosition.
+          shouldHide: () => iconHidden(),
+        },
+        {
+          type: 'dropdown',
+          displayName: 'Color',
+          key: 'iconColor',
+          options: TEXT_COLOR_OPTIONS,
+          default: d.iconColor,
+          shouldHide: iconHidden,
+        },
+        customColorRow(
+          'Custom color',
+          'iconColorCustom',
+          'iconColor',
+          iconHidden
+        ),
+        colorPropertyRow(
+          'Color property',
+          'iconColorProperty',
+          'iconColor',
+          iconHidden
+        ),
+      ],
+    },
+    {
+      type: 'group',
       displayName: 'Card',
       items: [
         {
           type: 'dropdown',
-          displayName: 'Color',
-          key: 'cardColor',
+          displayName: 'Background color',
+          key: 'cardBackgroundColor',
           options: CARD_BACKGROUND_OPTIONS,
-          default: d.cardColor,
+          default: d.cardBackgroundColor,
         },
-        customColorRow('Custom color', 'cardColorCustom', 'cardColor'),
+        customColorRow(
+          'Custom background color',
+          'cardBackgroundColorCustom',
+          'cardBackgroundColor'
+        ),
+        colorPropertyRow(
+          'Background color property',
+          'cardBackgroundColorProperty',
+          'cardBackgroundColor'
+        ),
+        {
+          type: 'slider',
+          displayName: 'Border thickness',
+          key: 'cardBorderThickness',
+          min: 0,
+          max: 16,
+          step: 1,
+          default: d.cardBorderThickness,
+        },
         {
           type: 'dropdown',
           displayName: 'Border color',
           key: 'cardBorderColor',
           options: TEXT_COLOR_OPTIONS,
           default: d.cardBorderColor,
+          shouldHide: borderHidden,
         },
         customColorRow(
           'Custom border color',
           'cardBorderColorCustom',
-          'cardBorderColor'
+          'cardBorderColor',
+          borderHidden
+        ),
+        colorPropertyRow(
+          'Border color property',
+          'cardBorderColorProperty',
+          'cardBorderColor',
+          borderHidden
         ),
         {
           type: 'dropdown',
@@ -704,11 +970,19 @@ export function getBasesViewOptions(
           key: 'cardShadowColor',
           options: SHADOW_COLOR_OPTIONS,
           default: d.cardShadowColor,
+          shouldHide: shadowHidden,
         },
         customColorRow(
           'Custom shadow color',
           'cardShadowColorCustom',
-          'cardShadowColor'
+          'cardShadowColor',
+          shadowHidden
+        ),
+        colorPropertyRow(
+          'Shadow color property',
+          'cardShadowColorProperty',
+          'cardShadowColor',
+          shadowHidden
         ),
       ],
     },
@@ -722,11 +996,11 @@ export function getBasesViewOptions(
           // otherwise a phone would edit the desktop value.
           type: 'slider',
           displayName: 'Card gap',
-          key: 'cardGapDesktop',
+          key: 'cardGap',
           min: 0,
           max: 64,
           step: 1,
-          default: d.cardGapDesktop,
+          default: d.cardGap,
           shouldHide: () => Platform.isPhone,
         },
         {
@@ -858,6 +1132,28 @@ function getValidEnum<T extends string>(
  *   settings resolved for a different view leak their omitted keys across the
  *   switch. Callers go through `CardViewShared.staleConfigFallback()`.
  */
+/**
+ * Prefixes Bases puts on a property id in `getOrder()`.
+ *
+ * Frontmatter properties come back qualified (`note.swatch`), but a hand-written
+ * or pre-qualification `.base` may store the bare name, so a raw string compare
+ * blanks a setting whose property IS displayed and the cover or glyph silently
+ * vanishes.
+ */
+const BASES_PROPERTY_PREFIXES = ['note.', 'file.', 'formula.'] as const;
+
+/**
+ * Whether the view displays `prop`, tolerating the bare/qualified spelling split.
+ *
+ * Only the STORED value is expanded, never the order entry: stripping both sides
+ * would make a stored `note.name` match a displayed `file.name`, which are
+ * different properties.
+ */
+function isDisplayedProperty(prop: string, orderSet: Set<string>): boolean {
+  if (orderSet.has(prop)) return true;
+  return BASES_PROPERTY_PREFIXES.some((prefix) => orderSet.has(prefix + prop));
+}
+
 export function readBasesSettings(
   config: BasesConfig,
   pluginSettings: PluginSettings,
@@ -877,48 +1173,84 @@ export function readBasesSettings(
   const { getString, getBool, getNumber, getEmbeddedHeight } =
     createConfigGetters(config);
 
-  // Read special-purpose properties first (needed to exclude from title/subtitle)
+  // Every property setting is read up front so the order-set blanking below can
+  // treat them as one group.
   let textPreviewProperty = getString(
     'textPreviewProperty',
     defaults.textPreviewProperty
   );
   let urlProperty = getString('urlProperty', defaults.urlProperty);
-  const imageProperty = getString('imageProperty', defaults.imageProperty);
+  let imageProperty = getString('imageProperty', defaults.imageProperty);
+  let iconProperty = getString('iconProperty', defaults.iconProperty);
+  const colorProperties = Object.fromEntries(
+    COLOR_PROPERTY_KEYS.map((key) => [key, getString(key, defaults[key])])
+  ) as Record<ColorPropertySettingKey, string>;
 
-  // Position-based title/subtitle: derive from getOrder() positions
-  // Skip properties with special roles (text preview, URL button, image)
-  const displayFirstAsTitle = getBool(
-    'displayFirstAsTitle',
-    defaults.displayFirstAsTitle
-  );
-  const displaySecondAsSubtitle = getBool(
-    'displaySecondAsSubtitle',
-    defaults.displaySecondAsSubtitle
+  let titleProperty = getString('titleProperty', defaults.titleProperty);
+  let subtitleProperty = getString(
+    'subtitleProperty',
+    defaults.subtitleProperty
   );
   const order = config.getOrder();
-  const specialProps = new Set(
-    [textPreviewProperty, urlProperty, imageProperty].filter(Boolean)
-  );
-  const candidateOrder = specialProps.size
-    ? order.filter((id) => !specialProps.has(String(id)))
-    : order;
-  let titleProperty = '';
-  let subtitleProperty = '';
-  let _skipLeadingProperties = 0;
-  if (displayFirstAsTitle && candidateOrder[0]) {
-    titleProperty = String(candidateOrder[0]);
-    _skipLeadingProperties = order.indexOf(candidateOrder[0]) + 1;
-    if (displaySecondAsSubtitle && candidateOrder[1]) {
-      subtitleProperty = String(candidateOrder[1]);
-      _skipLeadingProperties = order.indexOf(candidateOrder[1]) + 1;
-    }
-  }
 
   // Properties hidden from the view remain in config but aren't resolved
   const orderSet = new Set(order.map(String));
-  if (textPreviewProperty && !orderSet.has(textPreviewProperty))
+  if (titleProperty && !isDisplayedProperty(titleProperty, orderSet))
+    titleProperty = '';
+  if (subtitleProperty && !isDisplayedProperty(subtitleProperty, orderSet))
+    subtitleProperty = '';
+  if (
+    textPreviewProperty &&
+    !isDisplayedProperty(textPreviewProperty, orderSet)
+  )
     textPreviewProperty = '';
-  if (urlProperty && !orderSet.has(urlProperty)) urlProperty = '';
+  if (urlProperty && !isDisplayedProperty(urlProperty, orderSet))
+    urlProperty = '';
+
+  // Reduced to one name before the gate, and the single place that happens:
+  // both pickers write exactly one, so a comma can only come from a hand-edited
+  // file, and resolving it as a list would be behaviour the UI can neither
+  // produce nor show. Every downstream reader then gets a single property name.
+  imageProperty = getFirstPropertyName(imageProperty);
+  iconProperty = getFirstPropertyName(iconProperty);
+
+  // Both gate on the same set as the text roles, for search rather than for
+  // rendering: Bases' search box matches only displayed properties, so an image
+  // path or an icon name held by a hidden one puts a value on the card that
+  // nothing can find.
+  if (imageProperty && !isDisplayedProperty(imageProperty, orderSet))
+    imageProperty = '';
+  if (iconProperty && !isDisplayedProperty(iconProperty, orderSet))
+    iconProperty = '';
+
+  // Last, and deliberately after the blanking above: a title that is stored but
+  // hidden from the view blanks itself there, and a subtitle gated at read time
+  // would outlive it. renderCard would then build a subtitle-only header, which
+  // breaks the invariant that no card has a subtitle without a title.
+  if (!titleProperty) subtitleProperty = '';
+
+  // The four text roles are mutually exclusive — each renders the property's own
+  // text, and getPropertiesRenderedElsewhere would suppress one row against two
+  // claims. The schema's roleFilter cannot catch every collision: an inert
+  // subtitle reserves nothing, so the title picker offers a property the subtitle
+  // already stores, and a hand-edited .base never passes through a filter at all.
+  //
+  // Precedence, not recency — the declaration order of the schema rows. Only the
+  // stored values are visible here, never the order they were set in, so there is
+  // no "most recently chosen" to prefer. Resolution-time only: writing the
+  // correction back through config.set would be a write to a user's file from a
+  // render path.
+  const claimedRoleProps = new Set<string>();
+  const claimRoleProp = (value: string): string => {
+    if (!value) return value;
+    if (claimedRoleProps.has(value)) return '';
+    claimedRoleProps.add(value);
+    return value;
+  };
+  titleProperty = claimRoleProp(titleProperty);
+  subtitleProperty = claimRoleProp(subtitleProperty);
+  textPreviewProperty = claimRoleProp(textPreviewProperty);
+  urlProperty = claimRoleProp(urlProperty);
 
   // Read ViewDefaults from Bases config
   // Note: propertyNames and imageFormat use previousSettings for stale config fallback
@@ -928,7 +1260,19 @@ export function readBasesSettings(
     titleLines: getNumber('titleLines', defaults.titleLines),
     titleColor: getValidEnum(config, 'titleColor', defaults.titleColor),
     titleColorCustom: getString('titleColorCustom', defaults.titleColorCustom),
+    iconProperty,
+    iconPosition: getValidEnum(config, 'iconPosition', defaults.iconPosition),
+    iconColor: getValidEnum(config, 'iconColor', defaults.iconColor),
+    iconColorCustom: getString('iconColorCustom', defaults.iconColorCustom),
+    // Spread rather than listed one by one: re-reading each key here would be a
+    // second source for one value.
+    ...colorProperties,
     subtitleProperty,
+    subtitlePosition: getValidEnum(
+      config,
+      'subtitlePosition',
+      defaults.subtitlePosition
+    ),
     subtitleLines: getNumber('subtitleLines', defaults.subtitleLines),
     subtitleColor: getValidEnum(
       config,
@@ -939,10 +1283,8 @@ export function readBasesSettings(
       'subtitleColorCustom',
       defaults.subtitleColorCustom
     ),
-    displayFirstAsTitle,
-    displaySecondAsSubtitle,
     textPreviewProperty,
-    fallbackToContent: getBool('fallbackToContent', defaults.fallbackToContent),
+    showNoteContent: getBool('showNoteContent', defaults.showNoteContent),
     textPreviewLines: getNumber('textPreviewLines', defaults.textPreviewLines),
     textPreviewColor: getValidEnum(
       config,
@@ -1020,8 +1362,15 @@ export function readBasesSettings(
     showPropertiesAbove: defaults.showPropertiesAbove,
     invertPropertyPosition: defaults.invertPropertyPosition,
     urlProperty,
-    cardColor: getValidEnum(config, 'cardColor', defaults.cardColor),
-    cardColorCustom: getString('cardColorCustom', defaults.cardColorCustom),
+    cardBackgroundColor: getValidEnum(
+      config,
+      'cardBackgroundColor',
+      defaults.cardBackgroundColor
+    ),
+    cardBackgroundColorCustom: getString(
+      'cardBackgroundColorCustom',
+      defaults.cardBackgroundColorCustom
+    ),
     cardBorderColor: getValidEnum(
       config,
       'cardBorderColor',
@@ -1030,6 +1379,10 @@ export function readBasesSettings(
     cardBorderColorCustom: getString(
       'cardBorderColorCustom',
       defaults.cardBorderColorCustom
+    ),
+    cardBorderThickness: getNumber(
+      'cardBorderThickness',
+      defaults.cardBorderThickness
     ),
     cardShadowDepth: getValidEnum(
       config,
@@ -1057,7 +1410,7 @@ export function readBasesSettings(
       // defaults already has template overrides merged — use it for both view types.
       return defaults.minimumColumns === 1 ? 1 : 2;
     })(),
-    cardGapDesktop: getNumber('cardGapDesktop', defaults.cardGapDesktop),
+    cardGap: getNumber('cardGap', defaults.cardGap),
     embeddedHeight: getEmbeddedHeight(defaults.embeddedHeight),
     viewBackground: getValidEnum(
       config,
@@ -1071,11 +1424,10 @@ export function readBasesSettings(
     cssclasses: getString('cssclasses', defaults.cssclasses),
   };
 
-  // Merge: pluginSettings + config-derived ViewDefaults + computed fields
+  // Merge: pluginSettings + config-derived ViewDefaults
   return {
     ...pluginSettings,
     ...viewSettings,
-    _skipLeadingProperties,
   };
 }
 
@@ -1100,14 +1452,39 @@ export function extractBasesTemplate(
   // Extract all values with type coercion
   const full: ViewDefaults = {
     cardSize: getNumber('cardSize', mergedDefaults.cardSize),
-    titleProperty: mergedDefaults.titleProperty,
+    titleProperty: getString('titleProperty', mergedDefaults.titleProperty),
     titleLines: getNumber('titleLines', mergedDefaults.titleLines),
     titleColor: getValidEnum(config, 'titleColor', mergedDefaults.titleColor),
     titleColorCustom: getString(
       'titleColorCustom',
       mergedDefaults.titleColorCustom
     ),
-    subtitleProperty: mergedDefaults.subtitleProperty,
+    iconProperty: getString('iconProperty', mergedDefaults.iconProperty),
+    iconPosition: getValidEnum(
+      config,
+      'iconPosition',
+      mergedDefaults.iconPosition
+    ),
+    iconColor: getValidEnum(config, 'iconColor', mergedDefaults.iconColor),
+    iconColorCustom: getString(
+      'iconColorCustom',
+      mergedDefaults.iconColorCustom
+    ),
+    ...(Object.fromEntries(
+      COLOR_PROPERTY_KEYS.map((key) => [
+        key,
+        getString(key, mergedDefaults[key]),
+      ])
+    ) as Record<ColorPropertySettingKey, string>),
+    subtitleProperty: getString(
+      'subtitleProperty',
+      mergedDefaults.subtitleProperty
+    ),
+    subtitlePosition: getValidEnum(
+      config,
+      'subtitlePosition',
+      mergedDefaults.subtitlePosition
+    ),
     subtitleLines: getNumber('subtitleLines', mergedDefaults.subtitleLines),
     subtitleColor: getValidEnum(
       config,
@@ -1118,22 +1495,11 @@ export function extractBasesTemplate(
       'subtitleColorCustom',
       mergedDefaults.subtitleColorCustom
     ),
-    displayFirstAsTitle: getBool(
-      'displayFirstAsTitle',
-      mergedDefaults.displayFirstAsTitle
-    ),
-    displaySecondAsSubtitle: getBool(
-      'displaySecondAsSubtitle',
-      mergedDefaults.displaySecondAsSubtitle
-    ),
     textPreviewProperty: getString(
       'textPreviewProperty',
       mergedDefaults.textPreviewProperty
     ),
-    fallbackToContent: getBool(
-      'fallbackToContent',
-      mergedDefaults.fallbackToContent
-    ),
+    showNoteContent: getBool('showNoteContent', mergedDefaults.showNoteContent),
     textPreviewLines: getNumber(
       'textPreviewLines',
       mergedDefaults.textPreviewLines
@@ -1212,10 +1578,14 @@ export function extractBasesTemplate(
     showPropertiesAbove: mergedDefaults.showPropertiesAbove,
     invertPropertyPosition: mergedDefaults.invertPropertyPosition,
     urlProperty: getString('urlProperty', mergedDefaults.urlProperty),
-    cardColor: getValidEnum(config, 'cardColor', mergedDefaults.cardColor),
-    cardColorCustom: getString(
-      'cardColorCustom',
-      mergedDefaults.cardColorCustom
+    cardBackgroundColor: getValidEnum(
+      config,
+      'cardBackgroundColor',
+      mergedDefaults.cardBackgroundColor
+    ),
+    cardBackgroundColorCustom: getString(
+      'cardBackgroundColorCustom',
+      mergedDefaults.cardBackgroundColorCustom
     ),
     cardBorderColor: getValidEnum(
       config,
@@ -1225,6 +1595,10 @@ export function extractBasesTemplate(
     cardBorderColorCustom: getString(
       'cardBorderColorCustom',
       mergedDefaults.cardBorderColorCustom
+    ),
+    cardBorderThickness: getNumber(
+      'cardBorderThickness',
+      mergedDefaults.cardBorderThickness
     ),
     cardShadowDepth: getValidEnum(
       config,
@@ -1251,7 +1625,7 @@ export function extractBasesTemplate(
       if (value === 'two' || value === 2) return 2;
       return mergedDefaults.minimumColumns;
     })(),
-    cardGapDesktop: getNumber('cardGapDesktop', mergedDefaults.cardGapDesktop),
+    cardGap: getNumber('cardGap', mergedDefaults.cardGap),
     embeddedHeight: getEmbeddedHeight(mergedDefaults.embeddedHeight),
     viewBackground: getValidEnum(
       config,

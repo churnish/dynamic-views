@@ -4,6 +4,15 @@
    NOT on :root. Wrappers must live on body so var() references to
    Obsidian variables resolve against the correct element. */
 body {
+  /* `(1lh - 1cap) / 2` drops an `(ascent - descent - capHeight) / 2` term that CSS
+     exposes no unit for, so on its own it lands the gutter glyph slightly ABOVE
+     the cap top instead of below it — measured -0.477px at 15px, -0.461px at
+     20px, -0.117px at 30px Georgia, +0.016px at 12px. This bias turns that
+     approximation into the guarantee the setting promises: never above cap
+     height. Flat rather than em-relative because the shortfall does not scale
+     with font size — 0.032em at 15px against 0.004em at 30px — so an em term
+     would overcorrect large text. Worst case is half a pixel low. */
+  --dynamic-views-cap-clamp-bias: 0.5px;
   /* Typography */
   --dynamic-views-line-height-tight: var(--line-height-tight, 1.3);
   --dynamic-views-font-ui-small: var(--font-ui-small, 13px);
@@ -30,6 +39,11 @@ body {
   --dynamic-views-icon-opacity-hover: var(--icon-opacity-hover, 1);
   --dynamic-views-icon-m: var(--icon-m, 18px);
   --dynamic-views-icon-s-stroke-width: var(--icon-s-stroke-width, 2px);
+  /* Wrapped verbatim, unlike every smaller rung: --icon-xl is the only size
+     Obsidian ships without a `calc(Npx * var(--preferred-text-scale))` arm, so
+     there is no mobile compensation to mirror here — and a glyph sized on it
+     does not follow the mobile text-scale slider. */
+  --dynamic-views-icon-xl: var(--icon-xl, 32px);
   --dynamic-views-icon-opacity: var(--icon-opacity, 0.85);
   --dynamic-views-clickable-icon-radius: var(--clickable-icon-radius, 4px);
   /* Plugin-owned: --shadow-xs/-s/-l are all multi-layer box-shadow values and
@@ -97,10 +111,6 @@ body {
     --safe-area-inset-top,
     env(safe-area-inset-top, 0px)
   );
-  --dynamic-views-bases-table-border-color: var(
-    --bases-table-border-color,
-    #e0e0e0
-  );
   --dynamic-views-touch-size-m: var(--touch-size-m, 44px);
   --dynamic-views-layer-modal: var(--layer-modal, 50);
   --dynamic-views-cursor: var(--cursor, default);
@@ -159,6 +169,17 @@ body {
 
   /* Text */
   --dynamic-views-text-faint: var(--text-faint, #ababab);
+  /* What a GLYPH reads, as opposed to text. Declared here on body, ABOVE the
+     card, which is the whole point: a custom property substitutes its var()
+     references at the element that declares it, so these resolve against the
+     theme's tokens and a card's over-image re-point can never reach them. The
+     contrast boost poster and backdrop apply is a treatment for TEXT over a
+     photograph; a glyph keeps the theme's ordinary three-step ladder in every
+     format, which is also what keeps Normal, Muted and Faint distinguishable
+     from one another on a glyph. */
+  --dynamic-views-icon-normal: var(--text-normal, #222222);
+  --dynamic-views-icon-muted: var(--text-muted, #5c5c5c);
+  --dynamic-views-icon-faint: var(--text-faint, #ababab);
   --dynamic-views-text-muted: var(--text-muted, #5c5c5c);
   --dynamic-views-text-normal: var(--text-normal, #222222);
   --dynamic-views-text-accent: var(--text-accent, hsl(258, 88%, 66%));

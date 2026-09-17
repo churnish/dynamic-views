@@ -150,7 +150,7 @@ export function showFileContextMenu(
         .setSection('danger')
         .onClick(async () => {
           try {
-            await app.fileManager.trashFile(file);
+            await app.fileManager.promptForDeletion(file);
           } catch {
             new Notice('Failed to delete file');
           }
@@ -379,7 +379,7 @@ export function showFileContextMenu(
               ICON_NAMES.trash,
               'danger',
               () => {
-                app.fileManager.trashFile(file).catch(() => {
+                app.fileManager.promptForDeletion(file).catch(() => {
                   new Notice('Failed to delete file');
                 });
               },

@@ -546,3 +546,4 @@ export function computeSyntheticGroupOffsets(
   }
   return updated;
 }
+

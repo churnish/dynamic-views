@@ -322,6 +322,20 @@ export function setIcon(parent: HTMLElement, iconId: string): void {
   parent.setAttribute('data-icon', iconId);
 }
 
+// Mock getIconIds — mirrors the real shape: Lucide names carry the prefix,
+// plugin-registered ones do not.
+export function getIconIds(): string[] {
+  return [
+    'lucide-mails',
+    'lucide-star',
+    'lucide-file',
+    'lucide-image',
+    // One of the two names that are both a Lucide icon and a CSS colour keyword
+    'lucide-wheat',
+    'plugin-registered-icon',
+  ];
+}
+
 // Mock Scope — handlers are stored so a test can invoke them directly, since
 // nothing here reproduces Obsidian's keymap dispatch.
 export class Scope {
@@ -389,4 +403,15 @@ export class Keymap {
     if (!mouseEvt.altKey) return 'tab';
     return mouseEvt.shiftKey ? 'window' : 'split';
   }
+}
+
+// Mock getIcon — models the one behaviour resolveLucideIconName depends on that
+// getIconIds() cannot express: the real getIcon falls back to Obsidian's legacy
+// alias map after the id list misses, so it draws names no list returns.
+const MOCK_ICON_ALIASES = ['gear', 'trash', 'pencil'];
+
+export function getIcon(iconId: string): object | null {
+  const ids = getIconIds();
+  if (ids.includes(iconId) || ids.includes(`lucide-${iconId}`)) return {};
+  return MOCK_ICON_ALIASES.includes(iconId) ? {} : null;
 }

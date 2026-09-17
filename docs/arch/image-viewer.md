@@ -1,14 +1,14 @@
 ---
 title: Image viewer
-description: Dual-mode image viewer architecture — gesture systems (hand-rolled desktop wheel/pointer, native mobile touch), keyboard handler map, arrow navigation, constrained vs fullscreen modes, touch and drag-out gating, the open/close animation, the three-stage close, cleanup lifecycle, and invariants.
+description: Full screen image viewer architecture — gesture systems (hand-rolled desktop wheel/pointer, native mobile touch), keyboard handler map, arrow navigation, touch gating, the open/close animation, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-30
+updated: 2026-09-17
 ---
 # Image viewer
 
 See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/blob/main/electron-popout-quirks.md)
 
-`src/core/image-viewer.ts` implements a zoom/pan image viewer overlay with two gesture backends, platform-aware keyboard handling, and drag-out support. Its public surface is six functions; everything else, including the `CloneElement` expando type, is private.
+`src/core/image-viewer.ts` implements a full screen zoom/pan image viewer overlay with two gesture backends and platform-aware keyboard handling. Its public surface is five functions; everything else, including the `CloneElement` expando type, is private.
 
 | Export | Role |
 |---|---|
@@ -17,7 +17,6 @@ See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/bl
 | `cleanupAllViewers()` | Force teardown on view destruction |
 | `closeAllViewers()` | Closes every open viewer, wherever its owning view lives |
 | `hasOpenViewer()` | O(1) "is any viewer open" test, for hot keyboard paths |
-| `getViewerSourceEmbed()` | Reads the clone's source-embed expando without re-declaring the type |
 
 ## Design principle: native parity takes priority
 
@@ -28,26 +27,21 @@ Two consequences worth stating outright:
 - **Verify native before claiming it.** Native's behaviour is frequently not where you expect: the drag cursor is a body class set from JS, not a rule in the lightbox CSS block; the titlebar name comes from `img.alt` for wikilink embeds rather than URL derivation; the close button's hover lightens via svg opacity while its colour stays fixed. Several claims in this session were wrong on first inspection because only one likely location was searched. Read the extracted renderer, and measure at runtime where possible.
 - **Reproduce native's asymmetries too.** The close button is touch-sized and gets a raised backing plate on `.is-phone` only, while the titlebar reserves `--touch-size-m` of height across all of `.is-mobile` — so on tablets the titlebar reserves space the button never fills. That is native's inconsistency and it is mirrored deliberately. An earlier change extended the touch target to `.is-mobile` on accessibility grounds and was reverted under this principle.
 
-Genuine divergences are limited to things native has no equivalent for — constrained-to-pane mode, the plugin's Style Settings toggles, and dragging the image out into the vault — plus arrow navigation on tablets with a hardware keyboard. Each is noted where it appears below.
+Genuine divergences are limited to things native has no equivalent for — the plugin's Style Settings toggles — plus arrow navigation on tablets with a hardware keyboard. Each is noted where it appears below.
 
-## Viewer modes
+## The single mount
 
-Two display modes, determined at open time:
+**There is one display mode: full screen, on every platform.** The clone carries `.is-zoomed`, is appended to `body`, and is `position: fixed` over the whole window.
 
-| Mode | CSS class | Mount point | Positioning | When |
-|---|---|---|---|---|
-| Fullscreen | `.is-zoomed` | `body` | `position: fixed` | Phone always; tablet/desktop when fullscreen not disabled |
-| Constrained | `.dynamic-views-viewer-constrained` + `.is-zoomed` | the owning `.workspace-leaf` | `position: absolute; inset: 0`, with a ResizeObserver adjusting only `top` for the tab header inset | Desktop/tablet with fullscreen disabled in Style Settings |
+A second, pane-constrained mode existed until it was removed. It mounted the clone inside the owning `.workspace-leaf` at `position: absolute` with a ResizeObserver tracking the tab header inset, and brought a leaf-activity keyboard guard, a leaf-scoped keyboard-nav block, its own theme-coloured chrome, a 90% size cap and the vault drag-out feature with it. Obsidian has no in-pane lightbox, so removing it closed a divergence rather than dropping parity — do not reintroduce any half of it piecemeal.
 
-Mounting the constrained clone inside its leaf rather than on `body` is what makes it participate in Obsidian's tab-drop preview and stops it painting over the split resize handle. The leaf is already `contain: strict` + `overflow: hidden` + `isolation: isolate`, so an absolutely positioned child reproduces the leaf rect exactly and is paint-clipped to it — no geometry tracking needed. The ResizeObserver exists only because the tab header collapses to `display: none` in the sidebars, where the inset must be zero.
+The backdrop uses `--lightbox-background` (Obsidian's native lightbox variable, wrapped as `--dynamic-views-lightbox-background`) at 0.9 alpha, matching the native lightbox in both themes. The native lightbox class itself is not exported from the `obsidian` module, so it cannot be used directly (see [#419](https://github.com/churnish/dynamic-views/issues/419)).
 
-The fullscreen backdrop uses `--lightbox-background` (Obsidian's native lightbox variable, wrapped as `--dynamic-views-lightbox-background`) at 0.9 alpha, matching the native lightbox in both themes. Constrained mode has no native counterpart, so it keeps the pane-blended `--background-primary` tint — but at the same 0.9 alpha, so both modes dim by the same amount. It previously derived its alpha from the theme's `--background-modifier-cover`, which made the two modes dim differently. The native lightbox class itself is not exported from the `obsidian` module, so it cannot be used directly (see [#419](https://github.com/churnish/dynamic-views/issues/419)).
-
-Both backdrops paint on a **child element**, not on the clone — see [Overlay chrome](#overlay-chrome).
+The backdrop paints on a **child element**, not on the clone — see [Overlay chrome](#overlay-chrome).
 
 Modals need no special handling, matching native — nothing in the renderer couples the lightbox to the modal system. Obsidian's `.modal-container` reads `z-index: var(--layer-modal)`, the same variable the viewer reads, and is appended to `body` afterwards, so it stacks on top by DOM order and the viewer stays open behind it. Keyboard precedence is handled separately, by the keymap scope — see [Keyboard handlers](#keyboard-handlers).
 
-Both modes also opt out of the browser's default touch behaviours, but only fullscreen does so wholesale (`touch-action: none`, matching native's `.lightbox-media`). See [Touch and drag-out](#touch-and-drag-out).
+The overlay also opts out of the browser's default touch behaviours wholesale (`touch-action: none`, matching native's `.lightbox-media`). See [Touch](#touch).
 
 ## Overlay chrome
 
@@ -82,7 +76,7 @@ The close button needs no interaction guards: `onOverlayClick` only fires when `
 
 The viewer image matches the native lightbox exactly: `max-width/max-height: 100%` of the overlay, `padding: var(--size-4-2)` with `box-sizing: border-box`, and `width/height: auto` so images smaller than the overlay stay at natural size rather than upscaling. Measured against native at a 1100×800 viewport, an 800×600 image renders at 816×616 border-box in both.
 
-There is no percentage cap. An earlier `90vh`/`90vw` desktop cap made large images visibly smaller than native and was removed, along with the `max-width`/`max-height` transition that existed only for the deleted maximize mode. Constrained mode keeps its own `90%` inset — it has no native counterpart.
+There is no percentage cap anywhere. An earlier `90vh`/`90vw` desktop cap made large images visibly smaller than native and was removed, along with the `max-width`/`max-height` transition that existed only for the deleted maximize mode.
 
 ## Dismissal
 
@@ -190,18 +184,18 @@ Implemented in `src/core/image-viewer-gestures.ts`, called from `openImageViewer
 GestureMode = 'mobile' | 'desktop'
 ```
 
-Mobile (phone or tablet, `Platform.isMobile`) always uses `'mobile'`. Desktop only uses `'desktop'`. The mode determines which gesture backend attaches — they never coexist.
+Mobile (phone or tablet, `Platform.isMobile`) always uses `'mobile'`. Desktop only uses `'desktop'`. The mode determines which gesture backend attaches — they never coexist. This is a **platform** split, unrelated to the deleted display mode.
 
 ### Desktop: hand-rolled wheel + pointer
 
 No library. `attachDesktopGestures()` owns three numbers — `scale`, `panX`, `panY` — and writes them as **native's transform order**: `translate(panXpx, panYpx) scale(scale)`. Translate applies after the scale, so the pan is in **screen pixels**. `@panzoom/panzoom` was removed once the wheel handler was ported; the workarounds it needed (container reparenting for its module-scope `isAttached`, four rebound pointer listeners for popouts, an `!important` cursor override, `is-grabbing` listeners, `{ animate: false }` on every reset) all disappeared with it.
 
 - **Transform writes are coalesced.** `applyDesktopTransform()` schedules a single-slot `requestAnimationFrame` (`if (rafId) return`), matching native's `applyZoom`. A burst of wheel or pointer events produces one style write per frame; the callback reads the live state, so a reset issued mid-frame is picked up by the pending callback rather than queuing a second one. Scheduled and cancelled through `gestureWin` — never a bare global, which in a popout would schedule on the main window and silently no-op the cancel.
-- **Clamping is against live dimensions**, exactly as native's `getMaxPanBounds`: `maxPanX = max(0, (imgEl.offsetWidth * scale - container.offsetWidth) / 2)`, same for Y. Deliberately not cached — the container resizes without a `load` event on window resize (fullscreen) and via the `.workspace-leaf` ResizeObserver that rewrites the clone's inline size (constrained). A cache would also buy nothing, since `imgEl.offsetWidth` is read in the same expression; the clone's `contain: strict` keeps the read cheap. At 1x the image never exceeds the container, so `maxPan` is 0 and pan is pinned — the same "no pan until zoomed" behaviour native has, with no separate flag.
+- **Clamping is against live dimensions**, exactly as native's `getMaxPanBounds`: `maxPanX = max(0, (imgEl.offsetWidth * scale - container.offsetWidth) / 2)`, same for Y. Deliberately not cached — the container resizes on every window resize, which fires no `load`. A cache would also buy nothing, since `imgEl.offsetWidth` is read in the same expression; the clone's `contain: strict` keeps the read cheap. At 1x the image never exceeds the container, so `maxPan` is 0 and pan is pinned — the same "no pan until zoomed" behaviour native has, with no separate flag.
 - **Pointer drag pan**: `pointerdown`/`pointermove`/`pointerup`/`pointercancel`, all four on `imgEl`. `setPointerCapture` retargets the stream to the capture element, so document-level listeners are unnecessary and container-level ones would never fire — which is also why popouts need no special handling. `pointerdown` bails unless `e.button === 0 && scale > 1` (native's `handleMouseDown`) and alt-drag is off; `pointermove` bails unless the pointer id matches the captured one, since the listeners are permanently attached and hovering a zoomed image would otherwise pan it. Movement is added in screen pixels with no scale division.
-- **Cursor**: `.is-pannable` is toggled on the container from inside the rAF, guarded by a `wasPannable` boolean so an unchanged state writes no class (the container has `contain: strict`, and this runs every gesture frame). SCSS gives `.is-zoomed.is-pannable img` `cursor: grab`, matching native's `.lightbox.is-zoomed .media-wrapper img`; at 1x the image inherits `cursor: default` from the overlay. `pointerdown`/`pointerup` add and remove Obsidian's own `is-grabbing` class on the owner document's body for the closed-fist drag cursor — `app.css` already carries `cursor: grabbing !important` for it, so the plugin adds no CSS. Because that class is app-wide, gesture cleanup removes it unconditionally: `pointerup` never fires if the viewer is torn down mid-drag.
+- **Cursor**: `.is-pannable` is toggled on the container from inside the rAF, guarded by a `wasPannable` boolean so an unchanged state writes no class (the container has `contain: strict`, and this runs every gesture frame). SCSS gives `.is-zoomed.is-pannable img` `cursor: grab`, matching native's `.lightbox.is-zoomed .media-wrapper img`; at 1x the image inherits `cursor: default` from the overlay. `pointerdown`/`pointerup` add and remove `is-grabbing` **on the clone**, not on `body` as native does: native's rule is `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3244), a universal descendant selector that restyles the whole document on every toggle — ~11ms per gesture at 60 cards. The clone covers the viewport, so a clone-scoped copy of the same declaration is visually identical over a handful of elements. Gesture cleanup removes the class unconditionally: `pointerup` never fires if the viewer is torn down mid-drag, and the clone stays mounted for the close animation.
 - **No maximize mode**: there is no fill-the-container state, no `.is-maximized` class, and no keyboard or right-click zoom reset. Space closes the viewer (see [Keyboard handlers](#keyboard-handlers)); right-click on the image is suppressed by `onContextMenu` in `openImageViewer`.
-- **Drag into the vault**: constrained mode only, and only at 1x. `imgEl.draggable` is toggled by the gesture backend in the same guarded block that toggles `.is-pannable`, so panning keeps the pointer once zoomed; the `dragstart` handler re-checks `.is-pannable` and builds the payload via `app.dragManager`. Full screen never attaches the listener at all — the overlay covers everything droppable — and is additionally held inert by `draggable = false` plus a `user-drag: none` rule.
+- **No drag into the vault**: the overlay covers everything droppable, so a drag started on it has nowhere to land. `setupImageViewerGestures` writes `imgEl.draggable = false` once, at setup rather than per backend, because neither backend attaches when the first image is broken and images are draggable by default. A `-webkit-user-drag: none` rule backs it up on non-mobile.
 
 #### Scope wiring
 
@@ -236,7 +230,7 @@ Direct `touchstart`/`touchmove`/`touchend` listeners on the container. Behavior 
 
 **The mobile backend uses native's transform order too** — `translate(panXpx, panYpx) scale(scale)`, so its pan is in screen pixels, exactly like the desktop backend. It previously wrote the opposite order (`scale(s) translate(x, y)`, pre-scale pan); that divergence blocked porting native's pinch and clamp formulas, and was removed rather than kept.
 
-- **Pinch zoom**: Two-finger gesture, **anchored to the state the pinch started from** rather than to the previous frame — native's `startPinch`/`handlePinchMove`. `initialPinchDistance`, `initialPinchZoom`, `initialPinchCenter` and `initialPinchPan` are captured on the first two-finger frame, then every later frame recomputes `zoom = clamp(initialPinchZoom * currentDistance / initialPinchDistance, 1, 10)` and re-pins the image point that sat under the starting centre. Accumulating a per-frame ratio instead let rounding drift the zoom over a long gesture and never returned to the starting zoom when the fingers did. The centre is `container.getBoundingClientRect()`'s, so both fullscreen and constrained modes work.
+- **Pinch zoom**: Two-finger gesture, **anchored to the state the pinch started from** rather than to the previous frame — native's `startPinch`/`handlePinchMove`. `initialPinchDistance`, `initialPinchZoom`, `initialPinchCenter` and `initialPinchPan` are captured on the first two-finger frame, then every later frame recomputes `zoom = clamp(initialPinchZoom * currentDistance / initialPinchDistance, 1, 10)` and re-pins the image point that sat under the starting centre. Accumulating a per-frame ratio instead let rounding drift the zoom over a long gesture and never returned to the starting zoom when the fingers did. The centre is `container.getBoundingClientRect()`'s rather than the window's.
 - **A zero `initialPinchDistance` bails.** Two coincident touches give `0/0 → NaN`, and a NaN in the transform string makes the write silently no-op, permanently stranding `panX`/`scale`. Native guards the same condition. The anchors stay at zero so the capture re-arms on the next frame, once the fingers separate, and they are cleared as soon as the gesture drops below two fingers so a second pinch never inherits the first one's anchors.
 - **Pan**: One-finger drag, in screen pixels with no scale division (native's `applyPanMove`). Clamped against live dimensions with the same `getMaxPanBounds` expression the desktop backend uses, read fresh every frame — a cached size would strand the pan after a rotation or split-view resize, neither of which fires `load`. The old `imgDim * (scale-1) / scale / 2` bound went with the pre-scale pan; it also over-permitted, allowing empty space whenever the image was narrower than the container.
 - **Zoom ceiling is a flat 1–10**, native's range on every path. The former ceiling scaled with the image's natural resolution (`2 * max(naturalW/w, naturalH/h)`); native has no such resolution awareness.
@@ -248,27 +242,25 @@ Direct `touchstart`/`touchmove`/`touchend` listeners on the container. Behavior 
 - **Snap-back**: Pinching below 1x snaps back to 1x. Native instead treats a pinch-in from 1x as a dismiss gesture; that is not ported.
 - **WebKit drag & drop**: Touch handler uses `{ passive: true }`. WebKit fires `touchcancel` when it takes over for drag, cleaning up handler state. At scale=1, maxPan=0 so microtremor during long-press hold is clamped.
 
-## Touch and drag-out
+## Touch
 
-Three separate mechanisms decide whether a press on the image starts a drag, and they do not overlap the way their names suggest.
+Three mechanisms suppress the browser's own image-drag affordances, all unconditional now that the viewer is always full screen.
 
 | Mechanism | Governs | Scope |
 |---|---|---|
-| `imgEl.draggable` | The desktop HTML5 drag-and-drop path | Set at gesture setup and re-gated on every zoom-state change |
-| `-webkit-user-drag: none` | The same desktop path, via CSS | Non-mobile fullscreen, plus any zoomed viewer |
-| `touch-action: none` | Every default touch behaviour, **including WebKit's long-press image drag** | Fullscreen only |
+| `imgEl.draggable = false` | The desktop HTML5 drag-and-drop path | Written once at gesture setup |
+| `-webkit-user-drag: none` | The same desktop path, via CSS | Non-mobile |
+| `touch-action: none` | Every default touch behaviour, **including WebKit's long-press image drag** | The overlay, every platform |
 
 **On WebKit, neither `draggable` nor `-webkit-user-drag` reaches the long-press affordance.** A press on an image with `draggable="false"` still starts a system drag, fires the drag-lift haptic, and then aborts with no payload. Only opting the region out with `touch-action: none` prevents it. Native does exactly this on `.lightbox-media` (`app.css:8624-8633`) and additionally sets `draggable="false"` at element creation (`app.js:95278-95282`) — the attribute alone is not what does the work there either. See `odkb/ios-webkit-quirks.md`.
 
-`touch-action: none` is scoped to fullscreen deliberately. Constrained mode is a plugin-only mode with no native counterpart, and its purpose on tablets is that a long press **does** start a vault drag — opting it out there would delete the feature.
+The mobile `touchstart` stopPropagation that hides the press from Obsidian's long-press recogniser is unconditional for the same reason: nothing in the viewer wants a long press any more.
 
-Drag-out itself is allowed only when `allowDragOut` is true (`!isFullscreen`) **and** the image is not pannable, so it is confined to constrained mode at 1x. Phones never qualify by construction: `isFullscreen` is `isPhone || fullscreen-not-disabled`.
-
-### The payload must not come from `imgEl.src`
+### The title must not come from `imgEl.src`
 
 External card images are blob-cached, and the viewer swaps its own `img.src` to the cached blob at open. A card that was scrubbed or slideshow-stepped before opening is *already* showing a blob. So `imgEl.src` is unreliable at every point in the viewer's life, and anything needing the image's real address must read `currentRawUrl` instead — tracked from open and updated on every navigation step.
 
-Both the drag payload and the titlebar name depend on this. Reading `imgEl.src` for the payload produces an embed carrying a session-scoped `blob:` URL, which resolves until the app restarts and then dies; reading it for the title produces the blob's UUID instead of a filename. `currentRawUrl` is derived from the matched entry in the navigable set, falling back to `imgEl.src` only for cards with no set, whose src is never swapped.
+The titlebar name depends on this: reading `imgEl.src` produces the blob's UUID instead of a filename. `currentRawUrl` is derived from the matched entry in the navigable set, falling back to `imgEl.src` only for cards with no set, whose src is never swapped. The YouTube upgrade reads and rewrites it too.
 
 ## YouTube resolution upgrade
 
@@ -280,7 +272,7 @@ Three things the obvious implementation gets wrong:
 - **Arrow navigation would revert it.** `showIndex` re-reads the card's raw URLs, so upgrading only at open lets a single `→` `←` round trip drop the image back to the card's rung permanently. The upgrade runs on **every index change**, not just at open.
 - **The open path is synchronous and the probe is not.** By the time the probe answers, the viewer may have closed, been torn down by `cleanupAllViewers`, or navigated elsewhere. The swap is guarded on `imgEl.isConnected`, on `currentIndex` not having moved since the probe started, and on `currentRawUrl` not having been superseded. None of the three subsumes the others.
 
-`currentRawUrl` is updated to the upgraded URL so drag-out hands over the image actually on screen. The titlebar deliberately keeps the name it opened with — it is a label, not an address, and rewriting it mid-view to a different rung is visible noise.
+`currentRawUrl` is updated to the upgraded URL so a later probe can tell whether it has been superseded. The titlebar deliberately keeps the name it opened with — it is a label, not an address, and rewriting it mid-view to a different rung is visible noise.
 
 ## Keyboard handlers
 
@@ -290,9 +282,9 @@ Keyboard input runs through **one catch-all `Scope`** pushed onto Obsidian's key
 
 **Observed**: 2026-08-10, Obsidian 1.13.6. All `app.js`/`app.css` line numbers in this doc are read against that version — re-resolve by symbol rather than trusting the number.
 
-Registration is a catch-all `(null, null)`, the shape Obsidian's own HotkeyManager uses (`app.js:65672`): an entry bound to a specific key swallows that key even when the callback declines (`app.js:59471-59472`), which would eat Escape for other panes when the leaf guard bails. Returning `false` makes Obsidian `preventDefault()` + `stopPropagation()` at the window listener (`app.js:59570-59571`), which also keeps the event off the card's own keydown handler.
+Registration is a catch-all `(null, null)`, the shape Obsidian's own HotkeyManager uses (`app.js:65672`): an entry bound to a specific key swallows that key even when the callback declines (`app.js:59471-59472`), which would eat the arrow keys for the pane underneath on a single-image card, where the viewer declines them. Returning `false` makes Obsidian `preventDefault()` + `stopPropagation()` at the window listener (`app.js:59570-59571`), which also keeps the event off the card's own keydown handler.
 
-The callback bails via `isConstrainedViewerInactive()` before anything else, then dispatches in this order:
+The callback dispatches in this order:
 
 | Order | Keys | Platform | Behaviour |
 |---|---|---|---|
@@ -302,13 +294,7 @@ The callback bails via `isConstrainedViewerInactive()` before anything else, the
 
 Anything else returns `undefined` and falls through to the parent scope.
 
-### Constrained viewer leaf guard
-
-`isConstrainedViewerInactive(el, doc)` — module-scope helper. Returns true when a constrained viewer's originating leaf is not active, causing keyboard handlers to return early. Prevents handlers in one pane from affecting a viewer in another pane.
-
-Checks: viewer has `.dynamic-views-viewer-constrained` class, `doc.activeElement` is not the viewer, originating leaf (via `__originalEmbed`) is not `.mod-active`, and a different leaf has focus.
-
-Checked once at the top of the scope callback, so it gates every key the viewer handles.
+**There is no leaf guard.** The clone covers the whole window and there is at most one open at a time, so "which pane owns these keys" cannot arise. The removed `isConstrainedViewerInactive()` existed solely because a leaf-mounted clone could sit in an inactive pane while another pane held focus.
 
 ## Arrow navigation
 
@@ -370,7 +356,7 @@ Titles after navigation use `getImageDisplayName(url)` only — not the `title |
 ### Two-level tracking
 
 1. **`viewerCleanupFns`** (passed in from caller): Gesture cleanup, returned by `setupImageViewerGestures()` in `image-viewer-gestures.ts` — desktop wheel/pointer listeners and pending rAF, mobile touch handlers, momentum `cancelAnimationFrame()` — composed with the mobile swipe abort, the `contextmenu` removal, and the open animation's schedulers (abort + both settle timers + the fallback timer + any pending rAF + the animation itself).
-2. **`viewerListenerCleanups`** (module-scope Map, owned by `image-viewer.ts`): Listener cleanup — all keyboard, click, pointer, touch, drag handlers. Timeout cleanup. Observer cleanup. A close animation composes its own cancel into this entry while it runs.
+2. **`viewerListenerCleanups`** (module-scope Map, owned by `image-viewer.ts`): Listener cleanup — all keyboard, click, pointer and touch handlers. Timeout cleanup. A close animation composes its own cancel into this entry while it runs.
 
 Both entries are **composed, never overwritten**, and every member is idempotent — the close runs them at stage 1 and may run them again on a second call.
 
@@ -400,7 +386,7 @@ Because these maps are module-scope, a probe that removes a clone with `el.remov
 
 | Stage | What runs | Why here |
 |---|---|---|
-| 1. Immediately | `data-closing` on the clone; the `viewerListenerCleanups` entry; the composed `viewerCleanupFns` entry (which cancels any open animation and, through the gesture cleanup, drops `is-grabbing`) | Keys, clicks and gestures must not survive the frame the close starts on. Map entries are **not** deleted yet |
+| 1. Immediately | `data-closing` on the clone; the `viewerListenerCleanups` entry; the composed `viewerCleanupFns` entry (which cancels any open animation and, through the gesture cleanup, drops `is-grabbing` from the clone) | Keys, clicks and gestures must not survive the frame the close starts on. Map entries are **not** deleted yet |
 | 2. Animate | The shrink back into the card, or nothing — see [Close skip conditions](#close-skip-conditions) | |
 | 3. `runTeardown()` | `cloneEl.remove()`; **then** `dropZoomedBodyClass()`; then `viewer-active` removal and the `data-viewer-dismissing` flag with its timer; then the map deletions; then `restoreViewerSource()` | |
 
@@ -449,7 +435,7 @@ The navigable set is a bare `string[]`, registered by `setViewerImageSet()` from
 4. **Image load must be awaited before gesture attachment.** Checks `imgEl.complete && imgEl.naturalWidth > 0` (catches broken images where `complete` is true but decode failed); otherwise waits for `load` event. In the viewer the wait is longer still — gestures attach only once the open animation ends.
 5. **Touch identifier matching is required.** Mobile handler tracks `prevTouch1/2` by `identifier` to distinguish finger lifts from new touches.
 6. **Momentum animation frame must be canceled on all paths.** `mobileAnimFrame` canceled on cleanup, on every `touchstart`, on `touchcancel`, from `mobileResetTransform`, and by the coast's own stop threshold.
-7. **Modals take keys, not the viewer's existence.** A modal's parentless keymap scope shadows the viewer's, so the viewer stays open behind it and the first Escape closes only the modal. There is no DOM observation and no coupling in either direction — the earlier MutationObserver that closed fullscreen viewers on modal open was a plugin invention with no native counterpart, and it left constrained viewers permanently behind a class it never removed.
+7. **Modals take keys, not the viewer's existence.** A modal's parentless keymap scope shadows the viewer's, so the viewer stays open behind it and the first Escape closes only the modal. There is no DOM observation and no coupling in either direction — the earlier MutationObserver that closed viewers on modal open was a plugin invention with no native counterpart.
 8. **Desktop focus management.** Clone gets `tabindex="-1"` and focus. Capture-phase pointerdown re-focuses on tab switch. No focus on mobile (prevents keyboard interference).
 9. **The viewer's image set is a snapshot.** Indices stay valid for the viewer's lifetime even as the card splices broken URLs out of its own arrays.
 10. **At most one pending navigation error listener.** Each step clears `pendingNavError` before arming the next; cleanup removes whatever remains.

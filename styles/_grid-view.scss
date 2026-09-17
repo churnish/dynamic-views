@@ -29,6 +29,19 @@
   container-type: inline-size;
 }
 
+/* Explicit, NOT the `normal` default. Poster cards carry an aspect-ratio, and for an
+   aspect-ratio grid item WebKit derives the INLINE size from the block size unless the
+   inline axis is stretched EXPLICITLY (RenderBox::shouldComputeLogicalWidthFromAspectRatio
+   returns early only for StretchingMode::Explicit). In a stretched auto row the block size
+   is 0 at the moment of that transfer, so the card collapses to its horizontal padding —
+   measured 16x40 in Safari 27, both in the measure lane and in a plain two-column grid,
+   against 178x445 in Chromium. Once a card is height-locked to such a bad measurement,
+   BOTH engines then derive 16px from the definite height, so this is not WebKit-only past
+   that point. No-op for cards without an aspect ratio. */
+.dynamic-views-grid .card {
+  justify-self: stretch;
+}
+
 /* height: 100% fills subgrid row → equal-height cards + margin-top: auto alignment. */
 :is(.workspace-leaf-content[data-type='bases'], .bases-embed)
   .dynamic-views-grid
@@ -51,11 +64,14 @@
   overflow: hidden;
 }
 
-/* WebKit: clip constrains sticky header stacking context so its z-index
-   doesn't paint above the native overlay scrollbar. Masonry has this on
-   .dynamic-views-masonry; Grid needs it scoped to iOS where the issue manifests.
-   Horizontal axis ONLY — the overlay scrollbar is a horizontal concern, while the
-   press lift (translate -2px) overflows vertically and must stay visible.
+/* WebKit: the horizontal clip was introduced to constrain the stuck group
+   heading's stacking context under the native overlay scrollbar. That heading is
+   no longer sticky, but the clip stays — the padding/width/margin trio below is
+   a stand-in for overflow-clip-margin and only holds a boundary while this axis
+   is clipped. Masonry has the same clip on .dynamic-views-masonry; Grid keeps it
+   scoped to iOS, where the missing margin makes the difference.
+   Horizontal axis ONLY — the press lift (translate -2px) overflows vertically and
+   must stay visible.
    overflow-clip-margin cannot carry that: WebKit ships it only behind a
    default-off flag, so on iOS it computes to nothing and the first card's lift is
    cut at the padding box. The margin is kept for Chromium, where it still gives
@@ -64,6 +80,34 @@ body.is-ios .dynamic-views .dynamic-views-grid {
   overflow-x: clip;
   overflow-y: visible;
   overflow-clip-margin: var(--dynamic-views-bases-view-padding);
+  /* Stand-in for the overflow-clip-margin above, which WebKit does not ship:
+     there the clip lands exactly on the padding box, and because the grid fills
+     its parent the cards sit flush against it. Measured on iOS 27 as L0/R0
+     against a 45px shadow reach, where desktop gets 12px from .bases-view and
+     never promotes the grid to clipper at all.
+     Padding pushes the clip boundary outwards; the equal negative margin and the
+     widened width put the CONTENT box back exactly where it was, so column
+     tracks and card widths are untouched. width must grow with it because the
+     base rule sets width: 100% with box-sizing: border-box, where padding alone
+     would eat into the content box; max-width has to be released for the same
+     reason.
+     Sized to the view padding rather than the shadow reach: .bases-view clips at
+     its own padding box regardless, so anything past that buys nothing. Harmless
+     on an engine that does support the margin — the two agree on the boundary. */
+  width: calc(100% + 2 * var(--dynamic-views-bases-view-padding));
+  max-width: none;
+  padding-inline: var(--dynamic-views-bases-view-padding);
+  margin-inline: calc(-1 * var(--dynamic-views-bases-view-padding));
+}
+
+/* The measure lane carries .dynamic-views-grid so cards measure under the real grid
+   rules, which also hands it the clip padding above. The compensating width there is
+   overridden by the lane's own inline style.width, so only the padding survives and the
+   content box shrinks by twice the view padding — every card measured ~24px narrower
+   than the column it is about to occupy, changing text wrapping and locked heights. */
+body.is-ios .dynamic-views .dynamic-views-grid.dynamic-views-measure-lane {
+  padding-inline: 0;
+  margin-inline: 0;
 }
 
 /* WebKit: contain:size prevents CSS Grid intrinsic sizing on placeholders
@@ -97,16 +141,16 @@ body.is-ios .dynamic-views-grid .card.dynamic-views-height-locked {
    and the grid row-gap). */
 .is-grouped .dynamic-views-group-section > .dynamic-views-group {
   padding: 0 0 var(--dynamic-views-card-gap-floored) 0;
-  /* Header-to-cards spacing lives here rather than on the heading's padding: the
-     heading is the sticky box, so padding there would stretch its background
-     pseudo and push the stuck border away from the text. Offset by the heading's
-     own fixed padding so the total tracks the gap. The floor keeps this positive
-     on its own; max(0px) survives only to guard an overridden chrome inset
-     smaller than that padding, which would otherwise pull the first card row
-     under the heading, which paints over it at z-index 20. */
+  /* Header-to-cards spacing lives here rather than on the heading's padding,
+     which app.css owns. The subtrahend must track app.css's heading
+     padding-bottom (--size-4-2), NOT a plugin token, or the two drift apart and
+     the gap stops matching the card gap. The floor keeps this positive on its
+     own; max(0px) survives only to guard an overridden chrome inset smaller than
+     that padding, which would otherwise overlap the first card row with the
+     heading. */
   margin-top: max(
     0px,
-    calc(var(--dynamic-views-card-gap-floored) - var(--size-2-2))
+    calc(var(--dynamic-views-card-gap-floored) - var(--size-4-2))
   );
   position: relative;
   /* The element also carries Obsidian's .bases-cards-group, which draws its own
@@ -130,7 +174,13 @@ body.is-ios .dynamic-views-grid .card.dynamic-views-height-locked {
   right: calc(
     var(--dynamic-views-chrome-inset) - var(--dynamic-views-bases-view-padding)
   );
-  border-top: 1px solid var(--dynamic-views-background-modifier-border);
+  /* Tinted to the view background when one is set; see the line-colour
+     derivation in _grid-masonry-shared.scss. */
+  border-top: 1px solid
+    var(
+      --dynamic-views-view-line-color,
+      var(--dynamic-views-background-modifier-border)
+    );
   pointer-events: none;
 }
 

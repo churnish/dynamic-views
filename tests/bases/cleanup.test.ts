@@ -2,73 +2,24 @@ import { vi } from 'vitest';
 import { App, TFile } from 'obsidian';
 import { cleanUpBaseFile } from '../../src/bases/utils';
 
-// Mock all constants used by utils.ts (imported transitively via view-validation)
-vi.mock('../../src/constants', () => ({
-  VALID_IMAGE_EXTENSIONS: [
-    'avif',
-    'bmp',
-    'gif',
-    'jpeg',
-    'jpg',
-    'png',
-    'svg',
-    'webp',
-  ],
-  VIEW_DEFAULTS: {
-    cardSize: 300,
-    titleProperty: 'file.name',
-    titleLines: 2,
-    subtitleProperty: 'file.folder',
-    textPreviewProperty: '',
-    fallbackToContent: true,
-    textPreviewLines: 5,
-    imageProperty: '',
-    showFileImages: 'always',
-    imageFormat: 'thumbnail',
-    tint: 'adapt',
-    thumbnailSize: 80,
-    imagePosition: 'right',
-    imageFit: 'crop',
-    imageRatio: 1.0,
-    propertyNames: 'hide',
-    pairProperties: false,
-    rightPropertyPosition: 'right',
-    invertPropertyPairing: '',
-    showPropertiesAbove: false,
-    invertPropertyPosition: '',
-    urlProperty: 'url',
-    minimumColumns: 1,
-    titleColor: 'normal',
-    titleColorCustom: '',
-    subtitleColor: 'faint',
-    subtitleColorCustom: '',
-    textPreviewColor: 'muted',
-    textPreviewColorCustom: '',
-    propertyNameColor: 'faint',
-    propertyNameColorCustom: '',
-    propertyValueColor: 'muted',
-    propertyValueColorCustom: '',
-    cardColor: 'subtle',
-    cardColorCustom: '',
-    cardBorderColor: 'faint',
-    cardBorderColorCustom: '',
-    cardShadowDepth: 'none',
-    cardShadowDepthHover: 'none',
-    cardShadowColor: 'default',
-    cardShadowColorCustom: '',
-    embeddedHeight: 0,
-    viewBackground: 'default',
-    viewBackgroundCustom: '',
-    cssclasses: '',
-    displayFirstAsTitle: false,
-    displaySecondAsSubtitle: false,
-  },
-  BASES_DEFAULTS: {
-    displayFirstAsTitle: true,
-    displaySecondAsSubtitle: false,
-    propertyNames: 'inline',
-  },
-}));
+// VIEW_DEFAULTS is derived from the real module rather than hand-copied:
+// ALLOWED_VIEW_KEYS and both sparse-cleanup passes are spread from
+// Object.keys(VIEW_DEFAULTS), so a key missing from a copied table reads as
+// unrecognised and cleanUpBaseFile silently deletes it from the .base file.
+vi.mock('../../src/constants', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/constants')>();
+  return {
+    ...actual,
+    VIEW_DEFAULTS: {
+      ...actual.VIEW_DEFAULTS,
+      // Two deliberate fixture deviations from the shipped defaults, so the
+      // repair and sparse passes are exercised against values a .base file
+      // under test does not already happen to match.
+      rightPropertyPosition: 'right',
+      urlProperty: 'url',
+    },
+  };
+});
 
 function createMockFile(path: string): TFile {
   const file = new TFile();
@@ -172,7 +123,7 @@ describe('cleanUpBaseFile', () => {
     expect(result.views[0].cardSize).toBe(400);
   });
 
-  it('should delete stale titleProperty/subtitleProperty keys', async () => {
+  it('should preserve stored titleProperty/subtitleProperty keys', async () => {
     const file = createMockFile('test.base');
     const getResult = setupVaultProcess(app, {
       views: [
@@ -190,9 +141,32 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0]).not.toHaveProperty('titleProperty');
-    expect(result.views[0]).not.toHaveProperty('subtitleProperty');
+    expect(result.views[0].titleProperty).toBe('file.name');
+    expect(result.views[0].subtitleProperty).toBe('note.author');
     expect(result.views[0].cardSize).toBe(400);
+  });
+
+  // Both left VIEW_DEFAULTS, so ALLOWED_VIEW_KEYS — spread from it — no longer
+  // admits them and the generic filter strips them with every other stale key.
+  it('should strip the retired display toggles', async () => {
+    const file = createMockFile('test.base');
+    const getResult = setupVaultProcess(app, {
+      views: [
+        {
+          type: 'dynamic-views-grid',
+          name: 'My View',
+          id: 'abc123-My View',
+          displayFirstAsTitle: true,
+          displaySecondAsSubtitle: true,
+        },
+      ],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0]).not.toHaveProperty('displayFirstAsTitle');
+    expect(result.views[0]).not.toHaveProperty('displaySecondAsSubtitle');
   });
 
   it('should delete values with wrong type', async () => {
@@ -309,9 +283,9 @@ describe('cleanUpBaseFile', () => {
           type: 'dynamic-views-grid',
           name: 'Test',
           id: 'abc-Test',
-          // VIEW_DEFAULTS.displayFirstAsTitle = false, but BASES_DEFAULTS overrides to true
-          // so this value should NOT be removed by sparse cleanup
-          displayFirstAsTitle: false,
+          // VIEW_DEFAULTS.propertyNames = "hide", but BASES_DEFAULTS overrides to
+          // "inline", so this value should NOT be removed by sparse cleanup
+          propertyNames: 'hide',
         },
       ],
     });
@@ -319,7 +293,7 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0].displayFirstAsTitle).toBe(false);
+    expect(result.views[0].propertyNames).toBe('hide');
   });
 
   it('should preserve BASES_DEFAULTS key even when matching VIEW_DEFAULTS, while removing non-BASES_DEFAULTS key', async () => {
@@ -382,7 +356,7 @@ describe('cleanUpBaseFile', () => {
     expect(viewIds?.get('New View')).toBeDefined();
     expect(viewIds?.get('New View')?.isNew).toBe(true);
     const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0].id).toMatch(/-New View$/);
+    expect(result.views[0].id).toMatch(/^[0-9a-z]{6} New View$/);
   });
 
   it('should migrate basesState when view is renamed', async () => {
@@ -401,7 +375,7 @@ describe('cleanUpBaseFile', () => {
 
     expect(plugin.persistenceManager.migrateBasesState).toHaveBeenCalledWith(
       'abc123-Old Name',
-      expect.stringContaining('-Renamed View')
+      expect.stringContaining(' Renamed View')
     );
   });
 
@@ -635,5 +609,79 @@ describe('cleanUpBaseFile', () => {
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('imageFormat');
     expect(result.views[0]).not.toHaveProperty('cardSize');
+  });
+
+  it('should seed titleProperty for a new view', async () => {
+    const file = createMockFile('test.base');
+    const getResult = setupVaultProcess(app, {
+      views: [{ type: 'dynamic-views-grid', name: 'New View' }],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].titleProperty).toBe('file.name');
+  });
+
+  // Obsidian pre-populates the schema default, which is the empty string, so the
+  // seed has to test the value rather than key presence.
+  it('should seed titleProperty over a pre-populated empty string', async () => {
+    const file = createMockFile('test.base');
+    const getResult = setupVaultProcess(app, {
+      views: [
+        { type: 'dynamic-views-grid', name: 'New View', titleProperty: '' },
+      ],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].titleProperty).toBe('file.name');
+  });
+
+  // The id is the discriminator: a view that has been through cleanup has one,
+  // so a title the user cleared stays cleared and a pre-existing view stays
+  // titleless.
+  it('should not seed titleProperty for a view that already has an id', async () => {
+    const file = createMockFile('test.base');
+    const getResult = setupVaultProcess(app, {
+      views: [
+        { type: 'dynamic-views-grid', name: 'Existing', id: 'abc123 Existing' },
+      ],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0]).not.toHaveProperty('titleProperty');
+  });
+
+  it('should let a template title win over the seed', async () => {
+    const file = createMockFile('test.base');
+    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+      titleProperty: 'note.heading',
+    });
+    const getResult = setupVaultProcess(app, {
+      views: [{ type: 'dynamic-views-grid', name: 'New View' }],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].titleProperty).toBe('note.heading');
+  });
+
+  it('should leave a seeded view unchanged on a second pass', async () => {
+    const file = createMockFile('test.base');
+    const getFirst = setupVaultProcess(app, {
+      views: [{ type: 'dynamic-views-grid', name: 'New View' }],
+    });
+    await cleanUpBaseFile(app, file, plugin);
+    const first = getFirst();
+
+    const getSecond = setupVaultProcess(app, first);
+    await cleanUpBaseFile(app, file, plugin);
+
+    expect(getSecond()).toEqual(first);
   });
 });

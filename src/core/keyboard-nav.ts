@@ -11,7 +11,7 @@
 
 import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
-import { getViewerSourceEmbed, hasOpenViewer } from './image-viewer';
+import { hasOpenViewer } from './image-viewer';
 
 const CARD_SELECTOR = '.card';
 
@@ -167,8 +167,11 @@ export function handleArrowNavigation(
   if (targetIdx >= 0) {
     const targetCard = cards[targetIdx];
     const block = planCardReveal(targetCard, e.key);
-    onNavigate?.(targetCard, targetIdx);
+    // Reveal before the callback, never after: under content-visibility: hidden
+    // the card measures clientWidth 0, so any measurement the callback runs finds
+    // nothing to measure.
     targetCard.classList.remove(CONTENT_HIDDEN_CLASS);
+    onNavigate?.(targetCard, targetIdx);
     targetCard.focus({ preventScroll: true });
     revealCard(targetCard, block);
   }
@@ -196,8 +199,6 @@ function findScrollPort(el: HTMLElement): HTMLElement | null {
  *
  *  A fully visible target always keeps the minimal `nearest` scroll. Otherwise
  *  the answer depends on the direction of travel — see the comments in the body.
- *  `start` honours the card's `scroll-margin-top`, which is where a grouped
- *  view's heading allowance already lives — the same offset a pane resize uses.
  *
  *  MUST be called before `focus()`, which scrolls the element itself unless
  *  passed `preventScroll` and would otherwise decide this question first. */
@@ -260,10 +261,8 @@ function planCardReveal(card: HTMLElement, key: string): ScrollLogicalPosition {
  *  cards apparently belonging to nothing. Aligning the whole group section puts
  *  the heading at the top and the card directly beneath it.
  *
- *  The SECTION rather than the heading itself, so this holds whether or not
- *  sticky headings are enabled: a stuck heading reports a rect at the port top
- *  rather than in flow, so both aligning to it and measuring from it would be
- *  wrong. Its section's rect never moves.
+ *  The SECTION rather than the heading itself: the section's top edge is the
+ *  heading's own, and aligning the wrapper takes the heading's margins with it.
  *
  *  "Starts its group" is the card's offset within the section rather than a row
  *  index, because on the virtualised path a group's earlier rows may be
@@ -673,8 +672,9 @@ function handleVirtualArrowNavigation(
   if (!targetEl) return;
 
   const block = planCardReveal(targetEl, e.key);
-  onNavigate?.(targetEl, targetVirt.index);
+  // Reveal before the callback — see handleArrowNavigation.
   targetEl.classList.remove(CONTENT_HIDDEN_CLASS);
+  onNavigate?.(targetEl, targetVirt.index);
   targetEl.focus({ preventScroll: true });
   revealCard(targetEl, block);
 }
@@ -717,18 +717,12 @@ export function isImageViewerBlockingNav(
   const doc = container?.ownerDocument ?? document;
   // A closing clone stays mounted, and keeps `.is-zoomed`, for the length of its
   // close animation — but its keys are already gone, so it must not keep
-  // blocking card navigation for those frames
-  const viewer = doc.querySelector(
+  // blocking card navigation for those frames.
+  // Any open viewer blocks every view in its document: it covers the whole
+  // window, so no card behind it is reachable whichever view owns it.
+  return !!doc.querySelector(
     '.dynamic-views-image-embed.is-zoomed:not([data-closing])'
   );
-  if (!viewer) return false;
-  // Fullscreen viewer → block all nav
-  if (!viewer.classList.contains('dynamic-views-viewer-constrained'))
-    return true;
-  // Constrained viewer → block only if original embed is in the same view
-  const originalEmbed = getViewerSourceEmbed(viewer);
-  if (!originalEmbed || !container) return false;
-  return container.contains(originalEmbed);
 }
 
 /**

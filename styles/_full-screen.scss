@@ -161,13 +161,12 @@
 }
 
 // Z-index stack (full-screen active):
-//   10  ungrouped ::before scrim (below headings)
-//   20  sticky group headers (_grid-masonry-shared.scss)
+//   10  ::before scrim
 //   21  hovered card enlarge/elevate + masonry has-hover-card (_hover-and-touch.scss)
-//   25  grouped ::before scrim (above headings, absorbs taps)
 //   30  header during show animation (full-screen.ts applyShowInlines + showBarsUI)
 //
-// Ungrouped: gradient scrim, passthrough taps, below sticky headers
+// Gradient scrim, passthrough taps. One variant for grouped and ungrouped alike:
+// group headings scroll with the cards, so nothing needs an opaque scrim over it.
 .is-android.is-phone [data-type='bases'].full-screen-active::before,
 .is-phone:not(.is-android) [data-type='bases'].full-screen-active::before {
   content: '' !important;
@@ -186,31 +185,6 @@
   pointer-events: none !important;
 }
 
-// Grouped: opaque scrim above sticky headers, absorbs taps.
-// Class toggled by grid-view/masonry-view on the leaf content — avoids :has()
-// which causes upward style invalidation that exceeds Android WebView's
-// single-threaded compositor frame budget (same root cause as 3e67321).
-// Gated on sticky enabled — when "disable sticky group header" Style Settings
-// is ON, headings scroll normally and the ungrouped gradient scrim applies.
-body:not(.dynamic-views-disable-sticky-group-header).is-android.is-phone
-  [data-type='bases'].full-screen-active.dynamic-views-grouped::before,
-body:not(.dynamic-views-disable-sticky-group-header).is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active.dynamic-views-grouped::before {
-  background: var(
-    --dynamic-views-view-bg-color,
-    var(--dynamic-views-background-primary)
-  ) !important;
-  // Above sticky headers (z-index: 20) so scrolling headers disappear
-  // beneath the scrim. Header WAAPI uses z-index: 30 to slide above.
-  // Fixed value — a custom property would inherit to all descendants,
-  // adding style recalc overhead that exceeds Android's frame budget.
-  z-index: 25 !important;
-  // Passthrough during bars-hidden — taps fall to scroll content where
-  // onTouchEnd handles tap-to-reveal. Restored to auto during show
-  // (full-screen-showing / data-dynamic-views-show).
-  pointer-events: none !important;
-}
-
 // Android show: expand scrim to cover full margin-top gap. Data attribute
 // instead of custom properties — attribute changes only trigger recalc
 // for selectors referencing [data-dynamic-views-show] (::before/::after pseudos),
@@ -224,20 +198,6 @@ body:not(.dynamic-views-disable-sticky-group-header).is-phone:not(.is-android)
   [data-type='bases'].full-screen-active[data-dynamic-views-show]::before {
   height: var(--dynamic-views-view-top-spacing) !important;
   background: var(--dynamic-views-background-primary) !important;
-}
-
-// Restore scrim tap absorption during show — prevents card/heading
-// interaction behind the animating scrim. Same sticky gate as above.
-body:not(.dynamic-views-disable-sticky-group-header).is-android.is-phone
-  [data-type='bases'].full-screen-active[data-dynamic-views-show].dynamic-views-grouped::before {
-  pointer-events: auto !important;
-  // Override grouped hide scrim's view-bg-color — show scrim matches app chrome.
-  background: var(--dynamic-views-background-primary) !important;
-}
-
-body:not(.dynamic-views-disable-sticky-group-header).is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active.full-screen-showing.dynamic-views-grouped::before {
-  pointer-events: auto !important;
 }
 
 // full-screen-showing: higher-specificity overrides to restore bars
@@ -298,50 +258,6 @@ body:not(.dynamic-views-disable-sticky-group-header).is-phone:not(.is-android)
   transition: none !important;
   // Containing block for search row absolute overlay
   position: relative;
-}
-
-// Sticky group headers: stop below status bar when bars are hidden.
-// The normal negative-inset top (grid-masonry-shared) sticks at viewport top —
-// behind the status bar when scroll container starts at screen edge. The -1px
-// tucks the heading under the ::before scrim to cover the subpixel gap
-// from non-integer safe-area-inset-top (e.g. 46.095px on Pixel 8a).
-// Reverts during show: iOS uses .full-screen-showing class, Android uses
-// data-dynamic-views-show attribute. Either disables the override so headings
-// revert to the normal top (grid-masonry-shared) when bars are visible.
-.is-android.is-phone
-  [data-type='bases'].full-screen-active:not([data-dynamic-views-show])
-  .dynamic-views.is-grouped
-  .bases-cards-container
-  .dynamic-views-group-section
-  > .bases-group-heading:not(.collapsed),
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active:not(.full-screen-showing)
-  .dynamic-views.is-grouped
-  .bases-cards-container
-  .dynamic-views-group-section
-  > .bases-group-heading:not(.collapsed) {
-  top: calc(
-    var(--dynamic-views-safe-area-inset-top) - var(
-        --dynamic-views-bases-view-padding
-      ) -
-      1px
-  );
-}
-
-// Sticky sentinel offset: match heading's stuck position so IO-based .stuck
-// class applies immediately when the heading starts sticking. Without this,
-// the sentinel exits the IO viewport at 0px (scroll container top) but the
-// heading sticks at safe-area-inset-top — creating a visible delay equal to
-// the safe area height before the border appears.
-.is-android.is-phone
-  [data-type='bases'].full-screen-active:not([data-dynamic-views-show])
-  .dynamic-views-group-section
-  > .dynamic-views-sticky-sentinel,
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active:not(.full-screen-showing)
-  .dynamic-views-group-section
-  > .dynamic-views-sticky-sentinel {
-  top: calc(-1 * (var(--dynamic-views-safe-area-inset-top) - 1px));
 }
 
 // iOS: expand ::before scrim to cover the full margin-top gap on show.

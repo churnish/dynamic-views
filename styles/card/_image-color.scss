@@ -1,0 +1,297 @@
+/* Image property holding something other than a path. A CSS colour paints the
+   cover, thumbnail, poster or backdrop as a flat block of that colour; a Lucide
+   icon name draws a glyph in the same box (second half of this file). Either way
+   the surface occupies exactly the box an image would.
+
+   Colour first: the cover, thumbnail, poster or backdrop is a flat block of that
+   colour.
+
+   JS writes --dynamic-views-image-color and the .image-color marker together on
+   the surface element, and builds no embed, no img and no multi-image wiring —
+   so the image-only affordances (the fade, hover zoom, the multi-image icon,
+   the viewer trigger) have nothing to attach to and need no suppression here.
+   The one that does is the dimmed placeholder background the surface paints
+   under an image, which the rule below replaces.
+
+   Loaded after card/_poster.scss on purpose: the poster background variants are
+   body-gated at (0,6,1) and this rule only ties with them, so source order is
+   what decides it. Moving this partial earlier silently un-paints every colour
+   poster. */
+
+/* Flat, not nested: the leading `body` is external context, and it is there to
+   reach the (0,5,1) cover and (0,6,1) poster background variants. */
+body .dynamic-views .card.image-format-cover .card-cover.image-color,
+body
+  .dynamic-views
+  .card.image-format-poster.has-poster
+  .card-poster.image-color,
+body
+  .dynamic-views
+  .card.image-format-backdrop.has-backdrop
+  .card-backdrop.image-color,
+body .dynamic-views .card.image-format-thumbnail .card-thumbnail.image-color {
+  background-color: var(
+    --image-color-rendered,
+    var(--dynamic-views-image-color)
+  );
+}
+
+/* Tint, reproduced rather than reused. The poster and backdrop tints are img
+   filters, and a filter on a block with no image has nothing to act on — so the
+   text re-pointing would fire (it keys on the card class) while the block
+   underneath stayed at full strength, putting near-white text on an undimmed
+   colour.
+
+   brightness(k) on a flat colour is a mix toward black at 1-k, and the light
+   arms' invert-brightness-invert is the same mix toward white, so color-mix in
+   srgb is the exact equivalent. The blur half of those filters is dropped: a
+   flat block has nothing to blur.
+
+   Applied as a variable rather than a second background-color declaration, so
+   the arms below never have to out-specify the rule above. */
+@mixin image-color-tint($strength, $fallback, $toward) {
+  --image-color-rendered: color-mix(
+    in srgb,
+    var(--dynamic-views-image-color)
+      #{'calc((100 - var(#{$strength}, #{$fallback})) * 1%)'},
+    #{$toward}
+  );
+}
+
+/* Backdrop dark: forced Dark tint, or Adapt under a dark theme */
+.dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop.image-color,
+body.theme-dark
+  .dynamic-views.tint-adapt
+  .card.image-format-backdrop
+  .card-backdrop.image-color {
+  @include image-color-tint(--dynamic-views-backdrop-overlay-dark, 60, black);
+}
+
+/* Backdrop light: forced Light tint, or Adapt under a light theme */
+.dynamic-views.tint-light
+  .card.image-format-backdrop
+  .card-backdrop.image-color,
+body.theme-light
+  .dynamic-views.tint-adapt
+  .card.image-format-backdrop
+  .card-backdrop.image-color {
+  @include image-color-tint(--dynamic-views-backdrop-overlay-light, 70, white);
+}
+
+/* Poster overlay is an identity filter until the card is revealed, so the arms
+   below enumerate exactly the states card/_poster.scss dims — revealed, static
+   and hover — and nothing else. Tinting an unrevealed colour poster where an
+   image poster is untinted would be a visible divergence, not a rounding. */
+
+/* Poster overlay dark — revealed and static */
+.dynamic-views.tint-dark.poster-mode-overlay
+  .card.image-format-poster.poster-revealed
+  .card-poster.image-color,
+body.theme-dark
+  .dynamic-views.tint-adapt.poster-mode-overlay
+  .card.image-format-poster.poster-revealed
+  .card-poster.image-color,
+.dynamic-views.tint-dark.poster-mode-overlay.poster-static
+  .card.image-format-poster
+  .card-poster.image-color,
+body.theme-dark
+  .dynamic-views.tint-adapt.poster-mode-overlay.poster-static
+  .card.image-format-poster
+  .card-poster.image-color {
+  @include image-color-tint(--dynamic-views-poster-overlay-dark, 70, black);
+}
+
+/* Poster overlay light — revealed and static */
+.dynamic-views.tint-light.poster-mode-overlay
+  .card.image-format-poster.poster-revealed
+  .card-poster.image-color,
+body.theme-light
+  .dynamic-views.tint-adapt.poster-mode-overlay
+  .card.image-format-poster.poster-revealed
+  .card-poster.image-color,
+.dynamic-views.tint-light.poster-mode-overlay.poster-static
+  .card.image-format-poster
+  .card-poster.image-color,
+body.theme-light
+  .dynamic-views.tint-adapt.poster-mode-overlay.poster-static
+  .card.image-format-poster
+  .card-poster.image-color {
+  @include image-color-tint(--dynamic-views-poster-overlay-light, 70, white);
+}
+
+/* Poster overlay — hover reveal (desktop) */
+@media (any-hover: hover) {
+  .dynamic-views.tint-dark.poster-mode-overlay:not(.poster-static)
+    .card.image-format-poster.poster-hover-active
+    .card-poster.image-color,
+  body.theme-dark
+    .dynamic-views.tint-adapt.poster-mode-overlay:not(.poster-static)
+    .card.image-format-poster.poster-hover-active
+    .card-poster.image-color {
+    @include image-color-tint(--dynamic-views-poster-overlay-dark, 70, black);
+  }
+
+  .dynamic-views.tint-light.poster-mode-overlay:not(.poster-static)
+    .card.image-format-poster.poster-hover-active
+    .card-poster.image-color,
+  body.theme-light
+    .dynamic-views.tint-adapt.poster-mode-overlay:not(.poster-static)
+    .card.image-format-poster.poster-hover-active
+    .card-poster.image-color {
+    @include image-color-tint(--dynamic-views-poster-overlay-light, 70, white);
+  }
+}
+
+/* ============================================
+   IMAGE PROPERTY HOLDING A LUCIDE ICON NAME
+   ============================================ */
+
+/* Same slot as the colour fill: the cover, thumbnail, poster or backdrop
+   occupies exactly the box an image would, with a glyph drawn in it instead of
+   a fill. Colour is tested first at load time, so a value that is both — `wheat`
+   and `menu` are the only two today — renders as a colour; `lucide-wheat` forces
+   the icon, since no colour syntax carries that prefix.
+
+   The surface keeps the dimmed placeholder background an image cover paints, so
+   the glyph reads as drawn on the image area rather than floating on the card —
+   which is why there is no background rule here at all. The fade, hover zoom,
+   multi-image icon and viewer trigger are all img-scoped and an SVG is not an
+   img, so none of them reach this either. */
+
+/* A darker shade of the surface the glyph actually sits on, sign-flipped per
+   theme so a dark surface lightens rather than disappearing into black.
+
+   That surface is not a single variable. The cover background is a three-way
+   Style Settings choice — Dimmed, Transparent, Custom — so deriving from
+   --dynamic-views-image-background-dimmed would strengthen against a colour that
+   is not on screen under the other two, and deriving from --card-bg would do the
+   same under Dimmed. --dynamic-views-image-surface-color resolves the choice
+   once, mirroring the three arms in _cover-elements.scss, and every other format
+   takes the dimmed default those arms do not cover.
+
+   Declared at .card, not at the container: --card-bg is declared on the container
+   by the Flat/Subtle/Strong/hue/Custom presets and at the card by the Property
+   arm, and only a card-level declaration reads both. */
+.dynamic-views .card {
+  --dynamic-views-image-surface-color: var(
+    --dynamic-views-image-background-dimmed
+  );
+}
+
+body.dynamic-views-cover-bg-transparent
+  .dynamic-views
+  .card.image-format-cover {
+  /* Nothing painted, so the card itself is what the glyph sits on. */
+  --dynamic-views-image-surface-color: var(--card-bg);
+}
+
+body.dynamic-views-cover-bg-custom .dynamic-views .card.image-format-cover {
+  --dynamic-views-image-surface-color: var(
+    --dynamic-views-cover-background-color-custom,
+    var(--dynamic-views-image-background-dimmed)
+  );
+}
+
+.dynamic-views {
+  .card {
+    --dynamic-views-image-icon-color: rgb(
+      from var(--dynamic-views-image-surface-color) calc(r - 60) calc(g - 60)
+        calc(b - 60)
+    );
+  }
+}
+
+.theme-dark .dynamic-views .card {
+  --dynamic-views-image-icon-color: rgb(
+    from var(--dynamic-views-image-surface-color) calc(r + 60) calc(g + 60)
+      calc(b + 60)
+  );
+}
+
+/* One layout rule for all four formats. Absolute is required, not stylistic:
+   .card-cover is padding-driven (height: 0 + padding-top) for cover-top, Grid
+   cover-bottom in both trim modes, and Masonry top/bottom, so a static or
+   flex-centred SVG gets zero height and vanishes — which is why the img there is
+   absolutely positioned too. Percentages resolve against the padding box, and
+   the SVG's default preserveAspectRatio scales the glyph to the shorter edge and
+   centres it. The width/height pair also overrides app.css's
+   `svg.svg-icon { width/height: var(--icon-size) }`, which applies to every
+   setIcon output. Lucide strokes with currentColor, hence the colour goes on
+   the glyph rather than on the surface. */
+.dynamic-views {
+  .card
+    :is(.card-cover, .card-thumbnail, .card-poster, .card-backdrop).image-icon
+    svg {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 55%;
+    height: 55%;
+    color: var(--dynamic-views-image-icon-color);
+  }
+}
+
+/* ============================================
+   IMAGE PROPERTY HOLDING AN EMOJI
+   ============================================ */
+
+/* Third arm, same slot as the colour fill and the Lucide glyph: the cover,
+   thumbnail, poster or backdrop occupies exactly the box an image would, with
+   an emoji drawn in it. Colour is tested first at load time, then the icon
+   name, so this arm only ever sees a value none of the others claimed.
+
+   No colour is declared here, deliberately. The detector stores the emoji in
+   emoji presentation (VS16 appended where it was missing), which makes a CSS
+   `color` inert for the glyph anyway — but relying on that would leave the
+   behaviour depending on the detector rather than on the stylesheet. The
+   --dynamic-views-image-icon-color rule above cannot reach this either: it
+   selects .image-icon svg, and this arm has neither.
+
+   Like the icon arm, the surface keeps the dimmed placeholder background an
+   image cover paints, so the emoji reads as drawn on the image area. The fade,
+   hover zoom, multi-image icon and viewer trigger are all img-scoped, and there
+   is no img here. */
+
+/* Two elements, not one, and that is measured. container-type: size on the
+   surface itself resolves cqmin to 0px: .card-cover is padding-driven
+   (height: 0 + padding-top), so its content box has no height for the query to
+   read. An absolutely positioned inset: 0 child does get the full box — 68px on
+   a cover measured at 67.67px padding-top — so it is that child which becomes
+   the container and the grandchild which sizes against it. The icon arm escapes
+   this by sizing an SVG on width/height percentages, which is why it needs only
+   one element. */
+.dynamic-views {
+  .dynamic-views-image-emoji {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    container-type: size;
+  }
+
+  .dynamic-views-image-emoji > span {
+    /* One glyph matches the 55% the icon arm sizes its to, on cqmin rather than
+       cqh or cqw so it scales to the shorter edge, as the SVG's default
+       preserveAspectRatio does.
+       A RUN divides that down instead. Emoji advance almost exactly 1em each
+       (measured: a 151px glyph occupies 151px, ZWJ families and keycaps
+       included), so N of them at 55cqmin are N times wider than the box: they
+       wrap, stack into a column, and sit left, because a wrapped line is not
+       what the parent's place-items: center centres. 72cqw over the advance
+       keeps the run one row wide with a clear margin either side, and cqw not
+       cqmin because a row grows along the width. The advance counts a space as
+       a quarter of a glyph — sizing a spaced pair as two left it 4px from the
+       edges. The min() leaves a single glyph untouched: the divided term only
+       ever wins once there is more than one glyph. */
+    font-size: min(
+      55cqmin,
+      calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))
+    );
+    line-height: 1;
+    /* nowrap so the division is the only thing deciding the size, never a
+       break; text-align for the case a count cannot fix — a run long enough to
+       overflow anyway spills evenly rather than off the right edge. */
+    white-space: nowrap;
+    text-align: center;
+  }
+}

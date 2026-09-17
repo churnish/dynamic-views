@@ -41,12 +41,12 @@
     var(--dynamic-views-background-modifier-border)
   );
 }
-
-.dynamic-views .card.interact {
-  /* Visual-only: changes ::after box-shadow without reflowing cover/poster/backdrop insets */
-  --card-border-thickness-rendered: var(
-    --dynamic-views-card-border-thickness-hover,
-    1px
+/* Property reads the per-card variable the renderer writes; --card-border-color
+   already declares on .card, so no relocation is needed. */
+.dynamic-views.dynamic-views-card-border-color-property .card {
+  --card-border-color: var(
+    --dynamic-views-card-border-color-property,
+    var(--dynamic-views-background-modifier-border)
   );
 }
 
@@ -54,9 +54,8 @@
    named colour, so a red border hovers to a stronger red instead of to grey.
    Written to --card-border-color-rendered rather than back into
    --card-border-color: a custom property may not reference itself. Every
-   consumer reads the -rendered variable, mirroring the
-   --card-border-thickness-fixed / -rendered split above, which also keeps the
-   title divider following the hover.
+   consumer reads the -rendered variable, which is what keeps the title divider
+   following the hover.
    The sign flips per theme exactly as the card background does: the anchor is
    the lightest surface in light themes and the darkest in dark ones.
    Magnitudes match Obsidian's own one-step border hover in the default theme —

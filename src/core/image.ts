@@ -16,24 +16,6 @@ export function isExternalUrl(url: string): boolean {
 }
 
 /**
- * Extract vault-relative file path from an Obsidian resource URL.
- * Handles both modern `app://random-id/path` and legacy `app://local/path` formats.
- * @returns Decoded vault path, or null for non-app:// URLs
- */
-export function getVaultPathFromResourceUrl(src: string): string | null {
-  try {
-    const url = new URL(src);
-    if (url.protocol !== 'app:') return null;
-    // pathname: /<id>/<vault-path> — skip empty first segment and vault id
-    const firstSlash = url.pathname.indexOf('/', 1);
-    if (firstSlash === -1) return null;
-    return decodeURIComponent(url.pathname.slice(firstSlash + 1));
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Extract the display name for an image, matching Obsidian's native lightbox titlebar:
  * the basename of the URL's decoded path. Works for both `app://` and external URLs.
  * @returns File name, or empty string for data URIs and unparseable input

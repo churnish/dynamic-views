@@ -105,7 +105,7 @@ The render hash is a 9-component string built from the **config-level** inputs t
 | 3 | `sortMethod` | Entry-level sort field/direction change |
 | 4 | `groupOrderHash` | Group sort order change (group key sequence) |
 | 5 | `styleSettingsHash` | Style Settings changes affecting rendering |
-| 6 | `styleSettingsLayoutHash` | Style Settings values that change layout geometry |
+| 6 | `styleSettingsLayoutHash` | Style Settings values that change layout geometry or card DOM structure |
 | 7 | `collapsedHash` | Group collapse/expand state |
 | 8 | `isShuffled` flag | Shuffle toggle |
 | 9 | `shuffledOrder` | Shuffle seed/sequence |
@@ -139,6 +139,13 @@ Computed by `getStyleSettingsHash()` in `style-settings.ts`. Captures JS-readabl
 - Slideshow (enabled, thumbnail scrubbing disabled, max images)
 - Layout (compact breakpoint, title/subtitle overflow scroll body classes)
 - Text preview content (keep headings, keep newlines, omit-first-line mode)
+
+### `styleSettingsLayoutHash`
+
+Computed by `getStyleSettingsLayoutHash()` in `style-settings.ts`, which regex-matches `document.body.className` against `LAYOUT_HASH_CLASS_PATTERN`. Two kinds of setting qualify:
+
+- **Text metrics** — font size presets and the Bold / Italic / Small caps / Case toggles on every text element. They change how tall a text element measures.
+- **File type indicator** (`dynamic-views-file-type-*`) — it decides whether a titleless card builds its promoted marker row at all, so a mode switch changes card DOM. It belongs here rather than in `getStyleSettingsHash()` because that hash gates the text preview cache wipe, and no card's extracted text changes with the mode.
 
 **Adding new body-class toggles**: Any `class-toggle` that affects rendering (JS behavior, not just CSS) MUST be added to `getStyleSettingsHash()` via `hasBodyClass()`. The body class observer detects the `dynamic-views-*` class change but uses hash-based deduplication — if the hash doesn't change, `onStyleChange()` never fires and the re-render pipeline is never triggered.
 

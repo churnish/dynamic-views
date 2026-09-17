@@ -43,9 +43,12 @@ const LINK_LABEL = String.raw`(?:[^[\]\n]|\[[^[\]\n]*])*`;
  * rendered, so a preview that keeps it shows a stray dot the reader never wrote.
  * Both the circle and the square form of each colour are accepted, matching
  * Obsidian's own lookup table.
+ *
+ * Self-grouped like the content atoms below, so an interpolation cannot leak the
+ * alternation into whatever surrounds it.
  */
 const HIGHLIGHT_COLOR_MARKERS =
-  '\u{1F534}|\u{1F7E5}|\u{1F7E0}|\u{1F7E7}|\u{1F7E1}|\u{1F7E8}|\u{1F7E2}|\u{1F7E9}|\u{1F535}|\u{1F7E6}|\u{1F7E3}|\u{1F7EA}';
+  '(?:\u{1F534}|\u{1F7E5}|\u{1F7E0}|\u{1F7E7}|\u{1F7E1}|\u{1F7E8}|\u{1F7E2}|\u{1F7E9}|\u{1F535}|\u{1F7E6}|\u{1F7E3}|\u{1F7EA})';
 
 /**
  * Highlight content characters. Obsidian disqualifies a highlight when whitespace
@@ -57,8 +60,8 @@ const HIGHLIGHT_COLOR_MARKERS =
  * bare `(?!==).` would bind the quantifier to the dot alone, and content would
  * run through the closing marks into the next highlight on the line.
  */
-const HIGHLIGHT_SOLID = String.raw`(?:(?!==)\S)`;
-const HIGHLIGHT_ANY = String.raw`(?:(?!==).)`;
+const HIGHLIGHT_CONTENT_SOLID_CHAR = String.raw`(?:(?!==)\S)`;
+const HIGHLIGHT_CONTENT_ANY_CHAR = String.raw`(?:(?!==).)`;
 
 interface MarkdownPattern {
   pattern: RegExp;
@@ -86,8 +89,8 @@ const markdownPatterns: MarkdownPattern[] = [
     // lone surrogate, because the markers share high surrogates with unrelated
     // emoji, and half a character survives into the preview.
     pattern: new RegExp(
-      String.raw`==(?:${HIGHLIGHT_COLOR_MARKERS})((?:${HIGHLIGHT_ANY}*${HIGHLIGHT_SOLID})?)==` +
-        String.raw`|==(${HIGHLIGHT_SOLID}(?:${HIGHLIGHT_ANY}*${HIGHLIGHT_SOLID})?)==`,
+      String.raw`==${HIGHLIGHT_COLOR_MARKERS}((?:${HIGHLIGHT_CONTENT_ANY_CHAR}*${HIGHLIGHT_CONTENT_SOLID_CHAR})?)==` +
+        String.raw`|==(${HIGHLIGHT_CONTENT_SOLID_CHAR}(?:${HIGHLIGHT_CONTENT_ANY_CHAR}*${HIGHLIGHT_CONTENT_SOLID_CHAR})?)==`,
       'gu'
     ),
     replacement: '$1$2',
@@ -501,7 +504,7 @@ export async function loadNotePreview(
   app: App,
   propertyValue: unknown,
   settings: {
-    fallbackToContent: boolean;
+    showNoteContent: boolean;
     omitFirstLine: 'always' | 'ifMatchesTitle' | 'never';
     preserveHeadings?: boolean;
     preserveNewlines?: boolean;
@@ -520,7 +523,7 @@ export async function loadNotePreview(
   }
 
   // Fallback to content if enabled
-  if (settings.fallbackToContent) {
+  if (settings.showNoteContent) {
     const content = await app.vault.cachedRead(file);
     return sanitizeForTextPreview(
       content,

@@ -4,8 +4,10 @@
 // Storage types are used only at persistence and resolution boundaries.
 // ============================================================================
 
-// Type-only import: the arrays are read through `typeof` alone, so nothing is
-// emitted and this file stays import-free at runtime.
+// Type-only imports: the arrays are read through `typeof` alone and TFile is
+// only ever a key type, so nothing is emitted and this file stays import-free
+// at runtime.
+import type { TFile } from 'obsidian';
 import type {
   TEXT_COLOR_PRESETS,
   VIEW_BACKGROUND_PRESETS,
@@ -54,19 +56,25 @@ export interface ViewDefaults {
   titleLines: number;
   titleColor: TextColorPreset;
   titleColorCustom: string;
+  titleColorProperty: string;
+  iconProperty: string;
+  iconPosition: 'left' | 'right' | 'top' | 'bottom' | 'title';
+  iconColor: TextColorPreset;
+  iconColorCustom: string;
+  iconColorProperty: string;
   subtitleProperty: string;
+  subtitlePosition: 'above' | 'inline' | 'below';
   subtitleLines: number;
   subtitleColor: TextColorPreset;
   subtitleColorCustom: string;
-  // Position-based title/subtitle
-  displayFirstAsTitle: boolean;
-  displaySecondAsSubtitle: boolean;
+  subtitleColorProperty: string;
   // Text preview
   textPreviewProperty: string;
-  fallbackToContent: boolean;
+  showNoteContent: boolean;
   textPreviewLines: number;
   textPreviewColor: TextColorPreset;
   textPreviewColorCustom: string;
+  textPreviewColorProperty: string;
   // Image
   imageProperty: string;
   showFileImages: 'always' | 'if-unavailable' | 'never';
@@ -82,8 +90,10 @@ export interface ViewDefaults {
   propertyNames: 'hide' | 'inline' | 'above';
   propertyNameColor: TextColorPreset;
   propertyNameColorCustom: string;
+  propertyNameColorProperty: string;
   propertyValueColor: TextColorPreset;
   propertyValueColorCustom: string;
+  propertyValueColorProperty: string;
   pairProperties: boolean;
   rightPropertyPosition: 'left' | 'column' | 'right';
   invertPropertyPairing: string;
@@ -91,17 +101,21 @@ export interface ViewDefaults {
   invertPropertyPosition: string;
   urlProperty: string;
   // Card
-  cardColor: CardBackgroundPreset;
-  cardColorCustom: string;
+  cardBackgroundColor: CardBackgroundPreset;
+  cardBackgroundColorCustom: string;
+  cardBackgroundColorProperty: string;
   cardBorderColor: TextColorPreset;
   cardBorderColorCustom: string;
+  cardBorderColorProperty: string;
+  cardBorderThickness: number;
   cardShadowDepth: ShadowDepthPreset;
   cardShadowDepthHover: ShadowDepthPreset;
   cardShadowColor: ShadowColorPreset;
   cardShadowColorCustom: string;
+  cardShadowColorProperty: string;
   // Other
   minimumColumns: 1 | 2;
-  cardGapDesktop: number;
+  cardGap: number;
   embeddedHeight: number;
   viewBackground: ViewBackgroundPreset;
   viewBackgroundCustom: string;
@@ -110,8 +124,6 @@ export interface ViewDefaults {
 
 /** Bases-only defaults (overrides VIEW_DEFAULTS for Bases views) */
 export interface BasesDefaults {
-  displayFirstAsTitle: boolean;
-  displaySecondAsSubtitle: boolean;
   propertyNames: 'hide' | 'inline' | 'above';
 }
 
@@ -120,8 +132,6 @@ export type ResolvedSettings = PluginSettings &
   ViewDefaults & {
     /** syntaxName → displayName map from Bases config (set at normalization point, not persisted) */
     _displayNameMap?: Record<string, string>;
-    /** Count of leading getOrder() properties rendered as title/subtitle (0–2) */
-    _skipLeadingProperties?: number;
   };
 
 /** Bases-only UI state (persisted per .base file by view ID) */
@@ -179,11 +189,31 @@ export type LayoutSource =
 // View State Interfaces (shared between grid-view.ts and masonry-view.ts)
 // ============================================================================
 
-/** Content text preview/image cache */
+/** What a file's image property resolved to. Written as one unit, because the
+ *  five fields are decided together and any split lets a card read a colour
+ *  that belongs to a different outcome. */
+export interface ImageOutcome {
+  images: string | string[] | null;
+  hasImage: boolean;
+  /** CSS colour the image property resolved to, or null when it named images. */
+  color: string | null;
+  /** Registered icon id the image property resolved to, or null. Never set alongside `color`. */
+  icon: string | null;
+  /** Emoji the image property resolved to, or null. Never set alongside `color` or `icon`. */
+  emoji: string | null;
+}
+
+/** Content text preview/image cache.
+ *
+ *  Keyed by TFile, not by path: Obsidian mutates `TFile.path` in place on
+ *  rename, so a path key orphans its entry and can later be served to whatever
+ *  different file moves into the vacated path.
+ *
+ *  Two maps rather than one, because the Style Settings invalidation drops text
+ *  previews alone and must leave the image outcomes standing. */
 export interface ContentCache {
-  textPreviews: Record<string, string>;
-  images: Record<string, string | string[]>;
-  hasImageAvailable: Record<string, boolean>;
+  textPreviews: WeakMap<TFile, string>;
+  images: WeakMap<TFile, ImageOutcome>;
 }
 
 /** Render version and abort control */
@@ -213,7 +243,8 @@ export interface ScrollThrottleState {
 /** Sort/shuffle state */
 export interface SortState {
   isShuffled: boolean;
-  order: string[];
+  /** Files, not paths: a rename must not drop a card to the end of the shuffle. */
+  order: TFile[];
   lastMethod: string | null;
 }
 

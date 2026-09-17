@@ -1,7 +1,6 @@
 import { vi } from 'vitest';
 import {
   isExternalUrl,
-  getVaultPathFromResourceUrl,
   getImageDisplayName,
   stripWikilinkSyntax,
   processImagePaths,
@@ -326,52 +325,6 @@ describe('image', () => {
 
         expect(result.length).toBe(1);
       });
-    });
-  });
-
-  describe('getVaultPathFromResourceUrl', () => {
-    // Pathname format: /<vault-id-segment>/<vault-path>
-    // The function skips the leading slash and the first path segment (vault ID)
-    it('should extract vault path from modern app:// URL', () => {
-      expect(
-        getVaultPathFromResourceUrl('app://abc123/vault-id/path/to/image.png')
-      ).toBe('path/to/image.png');
-    });
-
-    it('should extract vault path from legacy app://local/ URL', () => {
-      expect(
-        getVaultPathFromResourceUrl('app://local/vault-id/path/to/image.png')
-      ).toBe('path/to/image.png');
-    });
-
-    it('should decode URL-encoded characters', () => {
-      expect(
-        getVaultPathFromResourceUrl(
-          'app://id/vault-id/path%20with%20spaces/img.png'
-        )
-      ).toBe('path with spaces/img.png');
-    });
-
-    it('should handle deep paths', () => {
-      expect(getVaultPathFromResourceUrl('app://id/vault-id/a/b/c/d.png')).toBe(
-        'a/b/c/d.png'
-      );
-    });
-
-    it('should return null for non-app protocol', () => {
-      expect(getVaultPathFromResourceUrl('https://example.com')).toBeNull();
-    });
-
-    it('should return null when no path after ID', () => {
-      expect(getVaultPathFromResourceUrl('app://id')).toBeNull();
-    });
-
-    it('should return null for malformed input', () => {
-      expect(getVaultPathFromResourceUrl('not-a-url')).toBeNull();
-    });
-
-    it('should return null for empty string', () => {
-      expect(getVaultPathFromResourceUrl('')).toBeNull();
     });
   });
 

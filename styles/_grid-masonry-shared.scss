@@ -3,22 +3,6 @@
 @use 'color-presets' as *;
 @use 'selectors' as *;
 
-// The sticky group-heading chain, emitted once. $prefix inserts `.bases-embed`
-// for the rules that withdraw the affordance inside an embed, and $state selects
-// the heading. Three rules mirrored it by hand, and the withdrawal only wins by
-// carrying every condition the sticky rule carries — a chain that drifts shorter
-// loses to it silently, no matter how specific it looks.
-@mixin sticky-group-heading($state, $prefix: '') {
-  body:not(.dynamic-views-disable-sticky-group-header)
-    #{$prefix}
-    .dynamic-views.is-grouped
-    .bases-cards-container
-    .dynamic-views-group-section
-    > .bases-group-heading#{$state} {
-    @content;
-  }
-}
-
 // Named colour-scheme backgrounds: light value, then dark. One map feeds the two
 // theme blocks and the consumption gate, so a scheme can no longer reach one
 // without the others — half-listed it either loses its dark value or sets the
@@ -62,7 +46,7 @@ $view-bg-schemes: (
    (Obsidian only sets --bases-view-padding for its own types: cards, list, table) */
 .bases-view[data-view-type='dynamic-views-grid'],
 .bases-view[data-view-type='dynamic-views-masonry'] {
-  /* Fixed inset for view chrome — the sticky group header, the group divider and
+  /* Fixed inset for view chrome — the group heading, the group divider and
      the end-of-view line. Unlike --bases-view-padding below it never tracks the
      card gap: each of those elements cancels the gap-driven container inset with
      calc(chrome-inset - bases-view-padding), so both must be named, and a bare
@@ -140,9 +124,8 @@ $view-bg-schemes: (
    as a colour. An unparseable or empty field must leave this variable UNDEFINED
    rather than set it to `transparent`: every other consumer reads it through a
    var() fallback, and a fallback fires only for an undefined variable. Defining
-   it as `transparent` silently killed the stuck group heading's opaque backing —
-   cards scrolled straight through the header — and would do the same to the
-   phone full screen scrims. The view's own `background-color` still resolves to
+   it as `transparent` silently kills the phone full screen scrims, which then
+   show the content they exist to hide. The view's own `background-color` still resolves to
    nothing here, since an undefined variable makes that declaration invalid at
    computed-value time, which is the wanted "no background". */
 .bases-view.dynamic-views-view-background-custom.has-view-background-custom {
@@ -229,12 +212,6 @@ $view-line-gate: ':is(#{view-bg-gate-tintable()})';
   );
 }
 
-/* Reset preset variable on non-standalone containers so group heading ::before
-   falls back to --dynamic-views-background-primary in embedded views. */
-.workspace-leaf-content:not([data-type='bases']) .dynamic-views {
-  --dynamic-views-view-bg-color: initial;
-}
-
 // The gate the three fade selectors share; they differ only in what precedes it.
 $fade-enabled: ':not(.dynamic-views-hide-embed-scroll-fade)';
 
@@ -287,12 +264,11 @@ $embed-fade-distance: 28px;
     pointer-events: none;
     /* Resting value — embed-scroll-fade.ts writes the live one inline. */
     opacity: 0;
-    /* Above resting cards (z-index 1) but below a stuck group heading (20/24),
-       which is opaque chrome and should occlude the fade. 1 would not do: in a
-       Grid embed .bases-view establishes no stacking context — container-type:
-       inline-size does not create one — so the strip would tie with .card and
-       lose on tree order. Masonry escapes only via .masonry-container's
-       contain: layout style. */
+    /* Above resting cards (z-index 1). 1 would not do: in a Grid embed
+       .bases-view establishes no stacking context — container-type: inline-size
+       does not create one — so the strip would tie with .card and lose on tree
+       order. Masonry escapes only via .masonry-container's contain: layout
+       style. */
     z-index: 2;
   }
 
@@ -355,163 +331,13 @@ $embed-fade-distance: 28px;
   top: var(--dynamic-views-embed-chrome, 0px);
 }
 
-/* Sticky group headers (default: on) — collapsed headers should not stick.
-   Headers are inside .dynamic-views-group-section wrappers so sticky
-   scopes to each group's content height, not the entire feed. */
-@include sticky-group-heading(':not(.is-collapsed)') {
-  position: sticky;
-  /* Cancels the scroll port's own inset so the stuck heading sits flush with the
-     pane top. Tracks the inset because it scales with the per-view card gap. */
-  top: calc(-1 * var(--dynamic-views-bases-view-padding));
-  overflow: visible;
-  /* app.css owns the padding and it must stay fixed rather than gap-driven: it sits
-     inside the sticky box, so the background pseudo and its stuck border stretch with
-     it. Gap-driven header-to-cards spacing lives on .dynamic-views-group's margin-top
-     instead, outside the sticky box. */
-
-  /* Background pseudo-element — spans full pane width behind heading content.
-     On the heading, NOT an inner flex item: such an item is sized to its own
-     content, so negative offsets there only reach a few hundred px and the stuck
-     border stopped well short of the right edge. */
-  &::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: calc(-1 * var(--dynamic-views-chrome-inset));
-    right: calc(-1 * var(--dynamic-views-chrome-inset));
-    background: var(
-      --dynamic-views-view-bg-color,
-      var(--dynamic-views-background-primary)
-    );
-    z-index: -1;
-    pointer-events: none; /* Background only — don't expand the heading's click target */
-  }
-
-  /* Query container for the stuck state below. Not a size container, so it adds
-     no containment and does not affect layout. */
-  container-type: scroll-state;
-
-  /* Only a stuck heading needs to hide what scrolls under it. Unstuck it sits in
-     normal flow with nothing behind it, and the opaque backing cut the shadow of
-     the group's first card dead at the heading's bottom edge.
-     Driven by scroll-state rather than the .stuck class: that class comes from an
-     IntersectionObserver and lands a frame or two after the heading sticks, which
-     would flash card content through the heading on the way in — the same gap the
-     z-index note below describes. The negative form degrades safely: WebKit has no
-     scroll-state queries, drops this block, and keeps the background it has today. */
-  @container not scroll-state(stuck: top) {
-    &::before {
-      background: transparent;
-    }
-  }
-
-  /* Always above cards — z-index only matters when stuck (overlapping cards).
-     When not stuck, heading is in normal flow above the grid, so z-index is
-     inert. Unconditional avoids the IO timing gap where cards briefly paint
-     above the heading between stuck position and .stuck class application. */
-  z-index: 20;
-
-  /* Hairline border when stuck — added to the existing background pseudo which
-     already spans full pane width via negative offsets. Masonry's overflow: clip
-     + overflow-clip-margin: bases-view-padding accommodates the extension.
-
-     Driven by scroll-state for the same reason the backing above is, and it has
-     to be the SAME mechanism as the backing or the two disagree: the .stuck class
-     comes from an IntersectionObserver, which delivers on the main thread while a
-     smooth or momentum scroll runs on the compositor. Measured over 1160 frames of
-     compositor-driven scrolling, 150 of them (13%) painted a heading whose backing
-     had already turned opaque with no border under it, and the reverse case leaves
-     a bare hairline floating over the cards with nothing behind it. */
-  @container scroll-state(stuck: top) {
-    &::before {
-      border-bottom: var(--dynamic-views-border-width) solid
-        var(--dynamic-views-bases-table-border-color);
-    }
-  }
-
-  /* WebKit has no scroll-state queries and drops the block above entirely, so the
-     observer-driven class stays as its fallback. It lags there too, but a late
-     border is better than none, and the backing is unconditionally opaque on
-     WebKit anyway — the two cannot disagree the way they do in Chromium. */
-  @supports not (container-type: scroll-state) {
-    &.stuck::before {
-      border-bottom: var(--dynamic-views-border-width) solid
-        var(--dynamic-views-bases-table-border-color);
-    }
-  }
-}
-
-/* Keyboard navigation scrolls with scrollIntoView({ block: 'nearest' }), which aligns to
-   the scroll port's own edge and cannot see the heading painted over it — arrow-navigating
-   into a group's top row left the card's first ~30px behind the stuck heading. scroll-margin
-   moves the alignment edge down instead, so the card lands below the heading with a gap.
-   Built from the heading's own tokens rather than a measured pixel value, so a theme that
-   changes the row height stays correct: line box + its two paddings, and NOTHING more.
-   The gap below the heading is scroll-padding-block's job — adding a gap term here as well
-   parked the card one gap further down than the heading's own bottom edge, which is exactly
-   where the previous row's last few pixels then showed through.
-   Gated on the sticky rule's gate — with no stuck heading there is nothing to clear, and
-   the offset would strand cards short of the top edge. That gate is two rules, not one:
-   this selector matches the sticky rule's first two conditions, and the embed withdrawal
-   below matches the third. Any further condition added to the sticky affordance has to be
-   mirrored in both places or the two drift apart again. */
-body:not(.dynamic-views-disable-sticky-group-header)
-  .dynamic-views.is-grouped
-  .card {
-  scroll-margin-top: calc(
-    var(--bases-table-row-height, 30px) + var(--size-4-1) + var(--size-4-2) +
-      var(--dynamic-views-card-gap-floored)
-  );
-}
-
-/* Never sticky inside an embed. A stuck heading needs a scroll port whose top
-   it can pin to, and an embed's is the note's scroller, not the view's — the
-   heading would pin against the wrong inset and clip above the visible edge.
-   An embed is a fixed-height excerpt rather than a feed to scan, so the heading
-   has nothing to stay visible for. Native Bases sets no sticky heading at all,
-   so this is the plugin's own affordance to withdraw.
-   Takes the sticky rule's whole chain from the mixin and adds .bases-embed, which
-   is the only way it outranks it: that rule carries `body:not(...)` and
-   `:not(.is-collapsed)` as well as its five classes.
-   `setupStickyHeaderObserver` is skipped in embeds too, so no sentinel is
-   created and `.stuck` is never applied here in the first place. */
-@include sticky-group-heading(':not(.is-collapsed)', '.bases-embed') {
-  position: static;
-}
-
-/* Withdraws the scroll-margin with the sticky rule above: an embed's heading stays in
-   flow, so reserving a heading's worth of space above every card only lands arrow-navigated
-   cards short of the top edge — the exact miss the scroll-margin exists to fix.
-   Mirrors that rule's chain plus .bases-embed for the same specificity reason: the base
-   rule scores (0,4,1) because its `:not()` counts as a class, so only the full chain wins. */
-body:not(.dynamic-views-disable-sticky-group-header)
-  .bases-embed
-  .dynamic-views.is-grouped
-  .card {
-  scroll-margin-top: 0;
-}
-
-/* Stuck: above card interact elevation (.has-hover-card z-index 21) so headings
-   stay visible during hover grow/elevate. Only when stuck — in normal flow,
-   top-row cards should grow/elevate over the heading. */
-@include sticky-group-heading('.stuck') {
-  z-index: 24;
-}
-
-/* Section wrapper: positioning context for sticky sentinel */
+/* Offset parent for Grid's card position measurement: measureAllCardPositions()
+   subtracts the group container's offsetTop from each card's, which is only a
+   position within the group while BOTH resolve against this same element.
+   Dropping it would hand the cards .dynamic-views-group as their offsetParent
+   while the group keeps a higher one, and the subtraction would return garbage. */
 .dynamic-views-group-section {
   position: relative;
-}
-
-/* Zero-height sentinel for sticky header IO detection */
-.dynamic-views-sticky-sentinel {
-  position: absolute;
-  top: 0;
-  height: 0;
-  width: 0;
-  visibility: hidden;
-  pointer-events: none;
 }
 
 /* Group headings span full grid width.
@@ -523,15 +349,16 @@ body:not(.dynamic-views-disable-sticky-group-header)
   grid-column: 1 / -1;
   /* Content height, not row height. As a grid item the heading defaults to
      align-self: stretch, and the first heading's negative margin-top distorts its
-     row sizing — it rendered 12px taller than the rest, pushing the stuck border
-     that far below the text. */
+     row sizing — it rendered 12px taller than the rest, spacing the heading away
+     from its own group by that much. */
   align-self: start;
   margin-inline: calc(
     var(--dynamic-views-chrome-inset) - var(--dynamic-views-bases-view-padding)
   );
   /* The negative margins reposition the heading but do not stretch it, leaving it
-     short on the right by both margins. Restore the width so the background pseudo
-     reaches the pane edge. Basis is cqw (the scroll container sets
+     short on the right by both margins. Restore the width so the heading's box
+     still reaches the pane edge — app.css truncates the group value against that
+     edge, which would otherwise move with the card gap. Basis is cqw (the scroll container sets
      container-type: inline-size), NOT a percentage: for a grid item a percentage
      resolves against the area reduced by its margins, which cancels the addition.
      max-width comes from Obsidian and clamps the result back to the track span. */
@@ -628,7 +455,11 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
     gap: inherit;
   }
 
-  /* No `gap: inherit` here: at (0,4,0) this rule outranks app.css's own heading
+  /* Headings scroll away with their content — nothing pins them, so they carry
+     no backing, no stacking order and no stuck state. This rule is what puts
+     them in normal flow: app.css positions a grouped cards container's heading
+     absolutely, which its own layout places by script and this one does not.
+     No `gap: inherit` here: at (0,4,0) this rule outranks app.css's own heading
      rule, and the section declares no gap, so `inherit` resolved to `normal` and
      killed the native item spacing. */
   &.is-grouped .bases-cards-container .bases-group-heading {
@@ -729,8 +560,7 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
        stacking context, which Masonry gives it via contain and Grid does not —
        there the pseudo escapes and disappears behind .view-content's background.
        Costs no new stacking context: `contain: content` below already makes every
-       card one. Stays below the group heading at 20 so the resting order is
-       unchanged, and below the hover elevation at 21. */
+       card one. Stays below the hover elevation at 21. */
     z-index: 1;
     box-sizing: border-box;
     border: none;
@@ -758,22 +588,21 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
       background-color var(--dynamic-views-anim-duration-fast) ease,
       scale var(--dynamic-views-anim-duration-fast) ease,
       translate var(--dynamic-views-anim-duration-fast) ease;
-    /* Border thickness: layout (insets, dividers) vs visual (::after).
-       Hover only changes --card-border-thickness-rendered to avoid layout reflow. */
+    /* One thickness for every consumer — the frame, the insets and the dividers.
+       The per-view setting is written on the container by
+       applyViewContainerStyles(), so the fallback only covers first paint. */
     --card-border-thickness-fixed: var(
       --dynamic-views-card-border-thickness,
       1px
     );
-    --card-border-thickness-rendered: var(--card-border-thickness-fixed);
     --cover-inset-computed: calc(
       var(--dynamic-views-cover-inset, 0px) + var(--card-border-thickness-fixed)
     );
     /* Resolved card border color — shared by ::after and cover-content divider */
     --card-border-color: var(--dynamic-views-background-modifier-border);
-    /* What every consumer actually reads. Split from --card-border-color for the
-       same reason as the thickness pair: the hover step in card/_border-colors.scss
-       derives from the resting colour, and a custom property cannot reference
-       itself. */
+    /* What every consumer actually reads. Split from --card-border-color because
+       the hover step in card/_border-colors.scss derives from the resting colour,
+       and a custom property cannot reference itself. */
     --card-border-color-rendered: var(--card-border-color);
 
     /* Border as pseudo-element so it appears on top of covers and card content */
@@ -783,7 +612,7 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
       inset: 0;
       z-index: 5;
       border-radius: inherit;
-      box-shadow: inset 0 0 0 var(--card-border-thickness-rendered)
+      box-shadow: inset 0 0 0 var(--card-border-thickness-fixed)
         var(--card-border-color-rendered);
       pointer-events: none;
       transition: box-shadow var(--dynamic-views-anim-duration-fast) ease-in-out;

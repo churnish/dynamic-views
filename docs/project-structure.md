@@ -24,15 +24,16 @@ dynamic-views/
 │   │   ├── full-screen.ts              # Full screen mobile scrolling + createFullScreenController() factory
 │   │   ├── masonry-view.ts           # Masonry layout view
 │   │   ├── shared-renderer.ts        # Shared card rendering (deduplicates grid/masonry)
-│   │   ├── sticky-header.ts           # Sentinel IO for sticky group header stuck state
 │   │   └── utils.ts                  # Context menus, toolbar, property management
 │   │
 │   ├── core/                         # Core logic (shared across views)
 │   │   ├── card-data.ts              # CardData + CardHandle type definitions
+│   │   ├── color-scale-probe.ts      # Captures both --color-base-* scales from hidden probes; publishes the rungs the over-image text colours read
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
 │   │   ├── content-loader.ts         # Async image/text loading with dedup
 │   │   ├── content-visibility.ts     # IntersectionObserver-based visibility management
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
+│   │   ├── css-color.ts              # CSS colour detection for property values that may hold a colour (memoised CSS.supports)
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
@@ -61,6 +62,7 @@ dynamic-views/
 │   │   ├── scroll-preservation.ts    # Scroll position save/restore
 │   │   ├── settings-schema.ts        # Universal settings schema parser
 │   │   ├── slideshow.ts              # Card image slideshow (animation + swipe)
+│   │   ├── subtitle-continuation.ts  # Inline subtitle ragged continuation: title tail selection, batched three-phase measure, indent write
 │   │   ├── text-preview-dom.ts       # DOM updates for card text previews
 │   │   ├── text-preview.ts           # Markdown stripping for card previews
 │   │   ├── text-selection.ts         # Confines drag text selection to the card it started in
@@ -72,7 +74,9 @@ dynamic-views/
 │   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
 │   │
 │   ├── utils/                        # Pure utility functions
+│   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
+│   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
 │   │   ├── owner-window.ts           # Popout-safe window reference from DOM element
@@ -93,7 +97,8 @@ dynamic-views/
 │   │   ├── _cover-placeholders.scss  # Placeholder/skeleton styles and visibility
 │   │   ├── _cover-side.scss          # Side cover layout adjustments
 │   │   ├── _cover.scss               # Cover flexbox system, wrapper positioning, masonry cover height overrides
-│   │   ├── _header.scss              # Title, subtitle, file type indicators
+│   │   ├── _title-area.scss          # Title, subtitle, file type indicators
+│   │   ├── _image-color.scss         # Colour-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph colour, one absolute layout rule
 │   │   ├── _image.scss               # Shared image styles across all formats (skip-cover-fade, fullbleed img)
 │   │   ├── _poster.scss              # Poster image format
 │   │   ├── _previews.scss            # Thumbnail sizing, text preview, position layouts
@@ -104,7 +109,7 @@ dynamic-views/
 │   ├── _compact.scss                 # Narrow pane breakpoints, compact toolbar
 │   ├── _container.scss               # Container queries, width system, scroll fade
 │   ├── _focus.scss                   # Focus rings, focus-visible
-│   ├── _grid-masonry-shared.scss     # Shared card views layout: groups, sticky headers, card foundation, content-visibility
+│   ├── _grid-masonry-shared.scss     # Shared card views layout: groups, group headings, card foundation, content-visibility
 │   ├── _grid-view.scss               # Grid: CSS Grid columns, subgrid, grid spacing
 │   ├── _hover-and-touch.scss          # Hover and touch visual feedback, cursor gating
 │   ├── _image-viewer.scss            # Image viewer overlay, chrome, cursor rules
@@ -130,6 +135,7 @@ dynamic-views/
 │   │   ├── full-screen-factory.test.ts
 │   │   ├── grid-equalize.test.ts
 │   │   ├── grid-scroll.test.ts
+│   │   ├── group-heading.test.ts
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── proportional-layout.test.ts
 │   │   ├── shared-renderer.test.ts
@@ -139,6 +145,7 @@ dynamic-views/
 │   │   ├── constants.test.ts
 │   │   ├── content-loader.test.ts
 │   │   ├── content-visibility.test.ts
+│   │   ├── css-color.test.ts
 │   │   ├── data-transform.test.ts
 │   │   ├── drag.test.ts
 │   │   ├── embed-scroll-fade.test.ts
@@ -149,6 +156,7 @@ dynamic-views/
 │   │   ├── image-loader.test.ts
 │   │   ├── image-viewer-hover.test.ts
 │   │   ├── image.test.ts
+│   │   ├── keyboard-nav-cull-guard.test.ts
 │   │   ├── keyboard-nav-ring.test.ts
 │   │   ├── multi-image-icon.test.ts
 │   │   ├── multi-image-nav.test.ts
@@ -164,6 +172,7 @@ dynamic-views/
 │   │   ├── scroll-gradient.test.ts
 │   │   ├── settings-schema.test.ts
 │   │   ├── slideshow-wheel-guard.test.ts
+│   │   ├── subtitle-continuation.test.ts
 │   │   ├── text-preview-dom.test.ts
 │   │   ├── text-preview.test.ts
 │   │   ├── text-selection.test.ts
@@ -172,7 +181,9 @@ dynamic-views/
 │   │   ├── virtual-scroll.test.ts
 │   │   └── youtube-preview.test.ts
 │   ├── utils/
+│   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts
+│   │   ├── icon-name.test.ts
 │   │   ├── link-parser.test.ts
 │   │   ├── masonry-layout.test.ts
 │   │   ├── sanitize.test.ts

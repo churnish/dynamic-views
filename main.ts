@@ -26,6 +26,10 @@ import {
   setDocumentProvider,
 } from './src/core/slideshow';
 import {
+  publishColorScales,
+  clearColorScales,
+} from './src/core/color-scale-probe';
+import {
   openRandomFile,
   toggleShuffleActiveView,
   getActiveBasesView,
@@ -33,9 +37,11 @@ import {
 import { getPaneType } from './src/core/pane-target';
 import {
   clearInFlightLoads,
-  invalidateContentCacheForPath,
+  invalidateContentCacheForFile,
+  invalidateImageResultsForFile,
   invalidateImageResultsReferencing,
 } from './src/core/content-loader';
+import { evictWidthCacheForFile } from './src/core/property-measure';
 import { installDropTextPatch } from './src/core/drag';
 import {
   invalidateCacheForFile,
@@ -87,6 +93,19 @@ export default class DynamicViews extends Plugin {
     this.register(installDropTextPatch(this.app));
     this.persistenceManager = new PersistenceManager(this);
     await this.persistenceManager.load();
+
+    // Both --color-base-* scales, captured for the over-image text colours. A
+    // dark veil wants light ink whichever mode the app is in, so the rungs it
+    // reads belong to whichever scale is not currently live.
+    publishColorScales([document, ...this.getAllPopoutDocuments()]);
+    // Fires after the new stylesheet is applied, so the re-read sees the incoming
+    // theme's scale — measured across a real theme switch. It also fires twice
+    // per switch, which is why this stays a four-property write and nothing more.
+    this.registerEvent(
+      this.app.workspace.on('css-change', () => {
+        publishColorScales([document, ...this.getAllPopoutDocuments()]);
+      })
+    );
 
     // Set initial body classes for settings
     const settings = this.persistenceManager.getPluginSettings();
@@ -267,14 +286,37 @@ export default class DynamicViews extends Plugin {
     this.registerEvent(
       this.app.vault.on('modify', (file) => {
         if (file instanceof TFile) {
-          invalidateContentCacheForPath(file.path);
+          invalidateContentCacheForFile(file);
+          // Property values moved, so the widths measured from them are stale
+          evictWidthCacheForFile(file);
           const ext = file.extension.toLowerCase();
           if (IMAGE_EXTENSIONS.has(ext)) {
             invalidateCacheForFile(file.path);
-            // Notes embedding this image cache its resource URL under THEIR paths — the line above cannot reach those entries
+            // Notes embedding this image cache its resource URL under THEIR files — the line above cannot reach those entries
             invalidateImageResultsReferencing(file.path);
           }
         }
+      })
+    );
+
+    // The content and width caches are keyed by TFile and held in strong Maps,
+    // so a deleted file stays resident — and its entries stay servable — until
+    // something drops them by hand.
+    this.registerEvent(
+      this.app.vault.on('delete', (file) => {
+        if (file instanceof TFile) {
+          invalidateContentCacheForFile(file);
+          evictWidthCacheForFile(file);
+        }
+      })
+    );
+
+    // Not redundant with identity keying: image embeds resolve through
+    // getFirstLinkpathDest(link, sourcePath), so a MOVE leaves the note's own
+    // surviving cache entry holding URLs resolved against the old folder.
+    this.registerEvent(
+      this.app.vault.on('rename', (file) => {
+        if (file instanceof TFile) invalidateImageResultsForFile(file);
       })
     );
 
@@ -389,8 +431,15 @@ export default class DynamicViews extends Plugin {
         ).path;
       }
       const filePath = getAvailableBasePath(this.app, folderPath, 'Untitled');
-      const minCol = viewType === 'dynamic-views-masonry' ? 'two' : 'one';
-      const content = `views:\n  - type: ${viewType}\n    name: ${viewName}\n    minimumColumns: ${minCol}\n`;
+      // minimumColumns is deliberately absent: getMinimumColumnsDefault() gives
+      // Grid 1 and Masonry 2, and an absent key re-resolves that on every view
+      // type switch. Writing it pinned the creating type's value across a later
+      // switch — a Grid base turned Masonry stayed at one column, overriding
+      // Masonry's own default. Persisting across the switch was the stated point
+      // of e847688; the reverse case is why it was given up.
+      // Templates are unaffected either way: cleanUpBaseFile overwrites a new
+      // view's keys from the template, converting minimumColumns 1|2 to one|two.
+      const content = `views:\n  - type: ${viewType}\n    name: ${viewName}\n`;
 
       await this.app.vault.create(filePath, content);
 
@@ -572,6 +621,7 @@ export default class DynamicViews extends Plugin {
 
     // Remove body classes added during load
     removeOpenFileActionClasses([document, ...this.getAllPopoutDocuments()]);
+    clearColorScales([document, ...this.getAllPopoutDocuments()]);
     document.body.classList.remove(
       'dynamic-views-file-type-flair',
       'dynamic-views-file-type-icon',

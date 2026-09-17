@@ -21,7 +21,7 @@
 @use 'card/core';
 @use 'card/border-colors';
 @use 'card/previews';
-@use 'card/header';
+@use 'card/title-area';
 @use 'card/url-button';
 
 // Image formats
@@ -32,6 +32,9 @@
 @use 'card/image';
 @use 'card/backdrop';
 @use 'card/poster';
+// After poster: the colour-fill rule only ties with the poster background
+// variants on specificity, so source order is what decides it.
+@use 'card/image-color';
 @use 'card/slideshow';
 
 // Data display

@@ -33,8 +33,17 @@ import {
   navigateToTagInNotebookNavigator,
   navigateToFolderInNotebookNavigator,
 } from '../core/notebook-navigator';
-import type { PluginSettings, ResolvedSettings, ViewDefaults } from '../types';
-import { BASES_DEFAULTS, VIEW_DEFAULTS } from '../constants';
+import type {
+  ImageOutcome,
+  PluginSettings,
+  ResolvedSettings,
+  ViewDefaults,
+} from '../types';
+import {
+  BASES_DEFAULTS,
+  SEEDED_TITLE_PROPERTY,
+  VIEW_DEFAULTS,
+} from '../constants';
 import {
   hasExpectedValueType,
   parseEmbeddedHeight,
@@ -73,9 +82,74 @@ const ALLOWED_VIEW_KEYS = new Set<string>([
   ...(Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]),
   // Internal markers
   'isTemplate',
-  // Persistence ID ({hash}-{viewName})
+  // Persistence ID ({hash} {viewName})
   'id',
 ]);
+
+/**
+ * The view-name half of a persistence id, or undefined when the id carries none.
+ *
+ * Ids are `{hash} {viewName}`. Both separators are accepted because ids written
+ * before the space was adopted use a hyphen, and they must keep parsing: an id
+ * that fails to yield a name reads as a name mismatch, which regenerates the id
+ * on every cleanup pass and migrates the view's stored state along with it.
+ *
+ * The FIRST separator, never the last: the hash is `[0-9a-z]{6}` and can hold
+ * neither character, so everything past the first one is the name — which may
+ * itself contain hyphens or spaces. Matching the last would truncate `Sub Grid`
+ * to `Grid`.
+ */
+export function getViewNameFromId(id: string): string | undefined {
+  const sep = id.search(/[- ]/);
+  return sep > 0 ? id.slice(sep + 1) : undefined;
+}
+
+/**
+ * Characters Obsidian rejects in a view name — "View name cannot contain:
+ * # : | ^ %% [[ ]]". A name reaching us with any of them was hand-written into
+ * the YAML, since the rename field blocks them.
+ *
+ * `#` is the one that corrupts rather than merely looks wrong: ids are emitted
+ * unquoted, and a ` #` inside one opens a YAML comment that swallows the rest of
+ * the line, so the next write persists a truncated id.
+ */
+const FORBIDDEN_IN_VIEW_NAME = /%%|\[\[|\]\]|[#:|^]/g;
+
+/** How many base36 characters the generator mints before the separator. */
+const VIEW_ID_HASH_LENGTH = 6;
+
+/** The six base36 characters the generator mints, then a separator. */
+const VIEW_ID_HASH = /^[0-9a-z]{6}[- ]/;
+
+/**
+ * The view name as it is spelled inside an id.
+ *
+ * Every comparison against an id's name half must go through this, never the raw
+ * view name: an id minted from the stripped form would never equal the unstripped
+ * one, and the mismatch reads as a rename, regenerating the id on every pass.
+ *
+ * Whitespace is collapsed and trimmed for the same reason it is stripped — a
+ * leading space would sit where the separator goes and leave the parse returning
+ * an empty name forever.
+ */
+export function viewIdNamePart(viewName: string): string {
+  return viewName
+    .replace(FORBIDDEN_IN_VIEW_NAME, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Whether an id carries the shape the generator mints: hash, separator, name. */
+export function isValidViewId(
+  id: string | undefined,
+  viewName: string
+): id is string {
+  return (
+    id !== undefined &&
+    VIEW_ID_HASH.test(id) &&
+    getViewNameFromId(id) === viewIdNamePart(viewName)
+  );
+}
 
 /**
  * Clean ALL Dynamic Views view entries in a .base file at once.
@@ -144,29 +218,25 @@ export async function cleanUpBaseFile(
       // Validate id matches current view name
       if (viewName) {
         const idField = viewObj.id as string | undefined;
-        let storedName: string | undefined;
+        const safeName = viewIdNamePart(viewName);
 
-        if (idField) {
-          const dashIndex = idField.indexOf('-');
-          if (dashIndex > 0) storedName = idField.slice(dashIndex + 1);
-        }
+        // Both halves are checked, not just the name: a hand-written id can
+        // carry a hash of the wrong length or charset, or none at all, and an
+        // id that is merely unique is not thereby well formed.
+        const needsNewId = !isValidViewId(idField, viewName);
 
-        const nameMismatch = storedName !== viewName;
-
-        let needsNewId = false;
-        let isRename = false;
-
-        if (nameMismatch) {
-          needsNewId = true;
-          // Rename = had an existing unique ID whose name portion changed
-          isRename = idField !== undefined && idCounts.get(idField) === 1;
-        }
+        // A unique existing id being replaced is the same view under a new key,
+        // whatever prompted the replacement — so its stored state moves with it,
+        // and it must NOT be treated as new, which would stamp the saved
+        // template over settings the view already has.
+        const isRename =
+          needsNewId && idField !== undefined && idCounts.get(idField) === 1;
 
         const isNew = needsNewId && !isRename;
 
         if (needsNewId) {
           const hash = Math.random().toString(36).substring(2, 8);
-          const newId = `${hash}-${viewName}`;
+          const newId = `${hash} ${safeName}`;
           viewObj.id = newId;
           changeCount++;
 
@@ -179,6 +249,15 @@ export async function cleanUpBaseFile(
           // defaults before cleanUpBaseFile runs, so keys already exist —
           // must overwrite, not just fill missing.
           if (isNew) {
+            // Seed the title only a brand-new view gets. VIEW_DEFAULTS.titleProperty
+            // is empty, so without this a new view would render titleless; and
+            // because a view keeps its id ever after, a title the user later clears
+            // is never re-seeded. Tests the VALUE, not key presence: Obsidian
+            // pre-populates the schema default, which is the empty string.
+            if (!viewObj.titleProperty) {
+              viewObj.titleProperty = SEEDED_TITLE_PROPERTY;
+              changeCount++;
+            }
             const vt = viewType === 'dynamic-views-grid' ? 'grid' : 'masonry';
             const template = plugin.persistenceManager.getSettingsTemplate(vt);
             if (template) {
@@ -197,6 +276,22 @@ export async function cleanUpBaseFile(
                 }
               }
             }
+          }
+        } else if (idField.charAt(VIEW_ID_HASH_LENGTH) === '-') {
+          // Separator migration for ids minted before the space was adopted.
+          // The id is already valid, so only the separator moves and the hash is
+          // kept — the key changes but the identity does not, which is why the
+          // fold state simply follows rather than being rebuilt.
+          // charAt at the hash offset, never includes('-'): the name half may
+          // hold hyphens of its own, and a valid id puts the separator here.
+          const newId = `${idField.slice(0, VIEW_ID_HASH_LENGTH)} ${idField.slice(VIEW_ID_HASH_LENGTH + 1)}`;
+          viewObj.id = newId;
+          changeCount++;
+          // Duplicated ids already share a single state entry, so migrating the
+          // first would leave the second finding nothing. They keep the old key
+          // until the duplication itself is resolved.
+          if (idCounts.get(idField) === 1) {
+            migrations.push({ oldId: idField, newId });
           }
         }
 
@@ -224,15 +319,6 @@ export async function cleanUpBaseFile(
         const repaired = repairEnumValue(key, viewObj[key]);
         if (repaired !== viewObj[key]) {
           viewObj[key] = repaired;
-          changeCount++;
-        }
-      }
-
-      // Delete stale titleProperty/subtitleProperty — Bases views now use
-      // position-based displayFirstAsTitle/displaySecondAsSubtitle toggles
-      for (const staleKey of ['titleProperty', 'subtitleProperty']) {
-        if (staleKey in viewObj) {
-          delete viewObj[staleKey];
           changeCount++;
         }
       }
@@ -599,18 +685,26 @@ interface GroupData {
 export function processGroups<T extends GroupData>(
   groupedData: T[],
   isShuffled: boolean,
-  shuffledOrder: string[]
+  shuffledOrder: TFile[]
 ): Array<{ group: T; entries: BasesEntry[] }> {
+  // Built once per call rather than scanned per comparison: indexOf ran twice
+  // inside the comparator, which made the sort O(n^2 log n).
+  const orderIndex =
+    isShuffled && shuffledOrder.length > 0
+      ? new Map(shuffledOrder.map((file, index) => [file, index]))
+      : null;
+
   return groupedData.map((group) => {
     let groupEntries = [...group.entries];
-    if (isShuffled && shuffledOrder.length > 0) {
+    if (orderIndex) {
       groupEntries = groupEntries.sort((a, b) => {
-        const indexA = shuffledOrder.indexOf(a.file.path);
-        const indexB = shuffledOrder.indexOf(b.file.path);
-        // Missing entries (indexOf returns -1) sort to end
-        const adjustedA = indexA === -1 ? Infinity : indexA;
-        const adjustedB = indexB === -1 ? Infinity : indexB;
-        return adjustedA - adjustedB;
+        // Identity, not path: a rename mutates TFile.path in place, so a path
+        // lookup would both lose the renamed file's slot and hand it to
+        // whatever different file later occupies the vacated path.
+        // Files absent from the shuffle sort to the end.
+        const indexA = orderIndex.get(a.file) ?? Infinity;
+        const indexB = orderIndex.get(b.file) ?? Infinity;
+        return indexA - indexB;
       });
     }
     return { group, entries: groupEntries };
@@ -832,7 +926,14 @@ export function renderGroupHeader(
 
   const headerEl = containerEl.createDiv('bases-group-heading mod-collapsible');
 
-  // The whole heading is the click target, matching native.
+  // The heading is the click target, matching native's own listener — but only
+  // as far as its content reaches.
+  //
+  // Native's cards heading is `position: absolute`, so it shrinks to fit and
+  // the empty space beside it is simply not part of the element. This plugin
+  // overrides that to `position: static` and stretches the heading to the pane
+  // edge so the group value truncates against it — which would otherwise make
+  // that whole empty strip fold the group on click.
   // Folder segment handlers call stopPropagation(), so they never reach this listener; tag clicks do reach it but arrive with defaultPrevented already set by the delegated .value-list-container handler.
   headerEl.addEventListener('click', (e) => {
     if (e.defaultPrevented) return;
@@ -916,18 +1017,25 @@ export async function loadContentForEntries(
   entries: BasesEntry[],
   settings: ResolvedSettings,
   app: App,
-  textPreviews: Record<string, string>,
-  images: Record<string, string | string[]>,
-  hasImageAvailable: Record<string, boolean>,
+  textPreviews: WeakMap<TFile, string>,
+  images: WeakMap<TFile, ImageOutcome>,
   devicePixelRatio: number
 ): Promise<void> {
   // Load text previews
-  if (settings.textPreviewProperty || settings.fallbackToContent) {
+  if (settings.textPreviewProperty || settings.showNoteContent) {
     const textPreviewEntries = entries
-      .filter((entry) => !(entry.file.path in textPreviews))
+      // The primary corruption gate: an entry already in the cache never reaches
+      // the loaders at all, so keying this on the file rather than the path is
+      // what stops a renamed note being served its predecessor's content.
+      .filter((entry) => !textPreviews.has(entry.file))
       .map((entry) => {
-        const file = app.vault.getAbstractFileByPath(entry.file.path);
-        if (!(file instanceof TFile)) return null;
+        // Existence guard only. `entry.file` stays the cache key, because it is
+        // the object every read site holds; Obsidian keeps one TFile per path,
+        // so the resolved file is that same object.
+        if (
+          !(app.vault.getAbstractFileByPath(entry.file.path) instanceof TFile)
+        )
+          return null;
 
         // Resolve text preview property - check timestamps first
         let textPreviewData: unknown = null;
@@ -991,8 +1099,7 @@ export async function loadContentForEntries(
         }
 
         return {
-          path: entry.file.path,
-          file,
+          file: entry.file,
           textPreviewData,
           fileName: entry.file.basename,
           titleString,
@@ -1002,7 +1109,7 @@ export async function loadContentForEntries(
 
     await loadTextPreviewsForEntries(
       textPreviewEntries,
-      settings.fallbackToContent,
+      settings.showNoteContent,
       getOmitFirstLineMode(),
       app,
       textPreviews,
@@ -1014,10 +1121,17 @@ export async function loadContentForEntries(
   // Load images for thumbnails
   {
     const imageEntries = entries
-      .filter((entry) => !(entry.file.path in images))
+      // One outcome per file covers images, colour, icon and emoji alike, so a
+      // single presence test skips every already-resolved card and its property
+      // extraction with it. Also the primary corruption gate — see the text
+      // preview filter above.
+      .filter((entry) => !images.has(entry.file))
       .map((entry) => {
-        const file = app.vault.getAbstractFileByPath(entry.file.path);
-        if (!(file instanceof TFile)) return null;
+        // Existence guard only — see the text preview branch above.
+        if (
+          !(app.vault.getAbstractFileByPath(entry.file.path) instanceof TFile)
+        )
+          return null;
 
         const imagePropertyValues = getAllBasesImagePropertyValues(
           app,
@@ -1025,8 +1139,7 @@ export async function loadContentForEntries(
           settings.imageProperty
         );
         return {
-          path: entry.file.path,
-          file,
+          file: entry.file,
           imagePropertyValues: imagePropertyValues,
         };
       })
@@ -1037,7 +1150,6 @@ export async function loadContentForEntries(
       settings.showFileImages,
       app,
       images,
-      hasImageAvailable,
       {
         includeYoutube: settings.showYoutubeThumbnails,
         includeCardLink: settings.showCardLinkCovers,

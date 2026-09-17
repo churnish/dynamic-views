@@ -116,10 +116,10 @@ The capture-phase keydown listener binds to `ownerDocument` (not global `documen
 
 ## Image viewer blocking
 
-`isImageViewerBlockingNav()` checks for `.dynamic-views-image-embed.is-zoomed`:
+`isImageViewerBlockingNav()` checks for `.dynamic-views-image-embed.is-zoomed:not([data-closing])`:
 
-- **Fullscreen viewer** — blocks all navigation
-- **Constrained viewer** — blocks only if original embed is in same container
+- An open viewer blocks navigation in **every** view in its document — it covers the whole window, so no card behind it is reachable whichever view owns it
+- A closing clone does not block: it keeps `.is-zoomed` for the length of its close animation, but its keys are already gone
 - Prevents arrow keys from navigating cards while panning/zooming an image
 
 ## Virtual scroll cull guard

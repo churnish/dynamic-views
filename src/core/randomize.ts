@@ -1,4 +1,5 @@
 import { App, Notice, View, BasesEntry, WorkspaceLeaf } from 'obsidian';
+import type { TFile } from 'obsidian';
 import type { DynamicViewsGridView } from '../bases/grid-view';
 import type { DynamicViewsMasonryView } from '../bases/masonry-view';
 import { getTopmostVisibleGroupIndex } from '../bases/utils';
@@ -21,7 +22,7 @@ interface BasesViewWrapper extends View {
     };
     onDataUpdated?: () => void;
     isShuffled?: boolean;
-    shuffledOrder?: string[];
+    shuffledOrder?: TFile[];
   };
 }
 
@@ -187,9 +188,12 @@ export function toggleShuffleActiveView(app: App): void {
     const dynamicView = basesView as BasesCardView;
     const entries = basesView.data?.data;
     if (entries && entries.length > 0) {
-      const paths = entries.map((e) => e.file.path);
+      // Files, not paths: Obsidian mutates TFile.path in place on rename, so a
+      // path list would drop the renamed card to the end of the shuffle and
+      // hand its slot to whatever different file takes the vacated path.
+      const files = entries.map((e) => e.file);
       dynamicView.isShuffled = true;
-      dynamicView.shuffledOrder = shuffleArray([...paths]);
+      dynamicView.shuffledOrder = shuffleArray([...files]);
 
       // Capture the scroll target before the re-render wipes the DOM. Group index
       // survives a shuffle — processGroups reorders only within each group.

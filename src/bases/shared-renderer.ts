@@ -91,6 +91,7 @@ import {
 } from '../core/image-viewer';
 import { applyIconOpticalOffset } from '../core/icon-alignment';
 import {
+  applyCardColorOverrides,
   applyColorSetting,
   clearColorSetting,
   VIEW_BACKGROUND_SETTING,
@@ -101,8 +102,10 @@ import { VALID_VIEW_VALUES } from '../core/view-validation';
 import { releaseCustomClasses } from './change-detection';
 import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
+import { emojiAdvanceUnits } from '../utils/emoji-value';
 import type DynamicViews from '../../main';
-import type { ResolvedSettings, LayoutSource } from '../types';
+import { VIEW_DEFAULTS } from '../constants';
+import type { ResolvedSettings, LayoutSource, ViewDefaults } from '../types';
 import {
   cancelHoverZoom,
   createPreloadBrokenHandler,
@@ -155,6 +158,7 @@ import {
 } from '../core/notebook-navigator';
 import {
   measurePropertyFields,
+  registerCardMeasurementIdentity,
   remeasureCardPairs,
 } from '../core/property-measure';
 import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
@@ -174,6 +178,10 @@ import {
   resetPosterClipping,
   resetPosterScroll,
 } from '../core/poster';
+import {
+  measureSubtitleContinuation,
+  measureSubtitleContinuationForCards,
+} from '../core/subtitle-continuation';
 
 type InkRect = { left: number; top: number; right: number; bottom: number };
 
@@ -254,6 +262,14 @@ function modeClassGroup(
 const POSTER_MODE_CLASSES = modeClassGroup('posterDisplayMode', 'poster-mode-');
 const TINT_CLASSES = modeClassGroup('tint', 'tint-');
 const IMAGE_FIT_CLASSES = modeClassGroup('imageFit', 'image-fit-');
+const SUBTITLE_POSITION_CLASSES = modeClassGroup(
+  'subtitlePosition',
+  'dynamic-views-subtitle-position-'
+);
+const ICON_POSITION_CLASSES = modeClassGroup(
+  'iconPosition',
+  'dynamic-views-icon-position-'
+);
 
 /** Obsidian's own inset variable — the plugin's SCSS seeds it, per-view gap overrides it */
 const VIEW_PADDING_VAR = '--bases-view-padding';
@@ -281,6 +297,16 @@ const EMBED_CHROME_VAR = '--dynamic-views-embed-chrome';
 const EMBED_HOST_CLASS = 'dynamic-views-embed';
 
 /**
+ * The image ratio, written on the view container and read by every cover, poster
+ * and backdrop height rule.
+ *
+ * Exported because Grid diffs it across `applyCssOnlySettings` to decide whether
+ * its row equalization has to re-run — a reader that spelled the name itself
+ * would silently stop matching if this one ever moved.
+ */
+export const IMAGE_ASPECT_RATIO_VAR = '--dynamic-views-image-aspect-ratio';
+
+/**
  * Line-count and display-mode values for the view container.
  *
  * Every field is optional: an absent field skips BOTH its variable write and its
@@ -293,9 +319,18 @@ interface LineAndModeValues {
   textPreviewLines?: number;
   imageRatio?: number;
   thumbnailSize?: number;
+  cardBorderThickness?: number;
   posterDisplayMode?: 'fade' | 'overlay';
   tint?: 'dark' | 'light' | 'adapt';
   imageFit?: 'crop' | 'contain';
+  /* Written by the full-render path only. `inline` moves the subtitle inside
+     .card-title, so the setting is not CSS-only and applyCssOnlySettings must
+     never write the class ahead of the DOM it describes. */
+  subtitlePosition?: 'above' | 'inline' | 'below';
+  /* Full-render path only, for the same reason: each position parents the marker
+     row differently, so a class written ahead of the rebuild would describe DOM
+     that does not exist yet. */
+  iconPosition?: ResolvedSettings['iconPosition'];
 }
 
 /**
@@ -344,16 +379,22 @@ function applyLineAndModeVariables(
   }
 
   if (values.imageRatio !== undefined) {
-    el.style.setProperty(
-      '--dynamic-views-image-aspect-ratio',
-      String(values.imageRatio)
-    );
+    el.style.setProperty(IMAGE_ASPECT_RATIO_VAR, String(values.imageRatio));
   }
 
   if (values.thumbnailSize !== undefined) {
     el.style.setProperty(
       '--dynamic-views-thumbnail-size',
       `${values.thumbnailSize}px`
+    );
+  }
+
+  // Feeds --card-border-thickness-fixed, which every border consumer resolves
+  // from: the frame, the cover/poster/backdrop insets and the title divider.
+  if (values.cardBorderThickness !== undefined) {
+    el.style.setProperty(
+      '--dynamic-views-card-border-thickness',
+      `${values.cardBorderThickness}px`
     );
   }
 
@@ -375,6 +416,22 @@ function applyLineAndModeVariables(
   if (values.imageFit !== undefined) {
     swapExclusiveClass(el, IMAGE_FIT_CLASSES, `image-fit-${values.imageFit}`);
   }
+
+  if (values.subtitlePosition !== undefined) {
+    swapExclusiveClass(
+      el,
+      SUBTITLE_POSITION_CLASSES,
+      `dynamic-views-subtitle-position-${values.subtitlePosition}`
+    );
+  }
+
+  if (values.iconPosition !== undefined) {
+    swapExclusiveClass(
+      el,
+      ICON_POSITION_CLASSES,
+      `dynamic-views-icon-position-${values.iconPosition}`
+    );
+  }
 }
 
 /** Append a formatted date with its separator runs wrapped for dimming */
@@ -392,6 +449,30 @@ function appendDateSegments(parent: HTMLElement, formatted: string): void {
       wrapper.appendText(segment.text);
     }
   }
+}
+
+/**
+ * Fill an image surface — cover, thumbnail, poster or backdrop — with an emoji.
+ *
+ * Two elements, not one, and that is measured rather than stylistic:
+ * `container-type: size` on the surface itself resolves `cqmin` to `0px`,
+ * because `.card-cover` is padding-driven and its content box has no height. An
+ * absolutely-positioned `inset: 0` child does get the full box, so it is that
+ * child that becomes the query container and the grandchild that carries the
+ * font size. The icon arm needs only one element because an SVG sizes on
+ * width/height percentages instead.
+ */
+function buildImageEmoji(surfaceEl: HTMLElement, emoji: string): void {
+  const box = surfaceEl.createSpan('dynamic-views-image-emoji');
+  // The glyph is sized to fill the box, so a run has to be divided down or it
+  // is N times too wide: it wraps, stacks into a column, and sits left because
+  // a wrapped line is not what `place-items: center` centres. A count rather
+  // than a class — the value can hold any number of glyphs.
+  box.style.setProperty(
+    '--dynamic-views-image-emoji-advance',
+    String(Math.max(1, emojiAdvanceUnits(emoji)))
+  );
+  box.createSpan({ text: emoji });
 }
 
 /** Current poster display mode from container classes. `null` means neither class is set yet (first call). */
@@ -426,9 +507,21 @@ export function applyViewContainerStyles(
     textPreviewLines: settings.textPreviewLines,
     imageRatio: settings.imageRatio,
     thumbnailSize: settings.thumbnailSize,
+    cardBorderThickness: settings.cardBorderThickness,
     posterDisplayMode: settings.posterDisplayMode,
     tint: settings.tint,
     imageFit: settings.imageFit,
+    subtitlePosition: settings.subtitlePosition,
+    // Through the same resolver the cards use, so the class never says `title`
+    // over a view whose cards all stacked their glyph instead. titleProperty is
+    // the view-level stand-in for the per-card hasTitle: readBasesSettings blanks
+    // it whenever no title can render, and an empty value still renders its
+    // marker, so the two only ever diverge onto `top`, whose arms are the same
+    // ones `title` leaves in place.
+    iconPosition: resolveIconPosition(
+      settings.iconPosition,
+      !!settings.titleProperty
+    ),
   });
 
   // Declared here rather than in the edge-inset block below: the colour, height
@@ -498,7 +591,7 @@ export function applyViewContainerStyles(
   const gapVar = Platform.isPhone
     ? '--dynamic-views-card-spacing-phone'
     : '--dynamic-views-card-spacing-desktop';
-  const gapValue = `${Platform.isPhone ? PHONE_CARD_GAP : settings.cardGapDesktop}px`;
+  const gapValue = `${Platform.isPhone ? PHONE_CARD_GAP : settings.cardGap}px`;
   if (container.style.getPropertyValue(gapVar) !== gapValue) {
     container.style.setProperty(gapVar, gapValue);
     clearStyleSettingsCache();
@@ -518,9 +611,8 @@ export function applyViewContainerStyles(
   // The floor is resolved to a plain length HERE rather than written as a CSS
   // `max()`: Masonry feeds this variable to overflow-clip-margin, which accepts
   // only a plain length and rejects calc()/max() outright — computing 0 and
-  // clipping the sticky group header's background at the container edge instead
-  // of letting it reach the pane edge. Verified in Chromium: even calc(12px) is
-  // rejected. The floor is read from the token rather than hardcoded so it stays
+  // clipping card shadows at the container edge instead of letting them reach
+  // past the pane edge. Verified in Chromium: even calc(12px) is rejected. The floor is read from the token rather than hardcoded so it stays
   // tied to --size-4-3, and the dataset guard keeps that to one computed-style
   // read per gap change rather than one per render.
   //
@@ -530,7 +622,7 @@ export function applyViewContainerStyles(
   // fade, so writing the gap would desync it from the group heading, whose width
   // and negative margins cancel the inset by reading the same variable — at gap
   // 64 that overflowed the heading 51px on each side.
-  const gapPx = Platform.isPhone ? PHONE_CARD_GAP : settings.cardGapDesktop;
+  const gapPx = Platform.isPhone ? PHONE_CARD_GAP : settings.cardGap;
   // Written for embeds too, unlike the inset below: it feeds only scroll-padding,
   // so it cannot desync the embed chrome the way --bases-view-padding would.
   if (scrollEl) scrollEl.style.setProperty(SCROLL_PADDING_VAR, `${gapPx}px`);
@@ -644,19 +736,19 @@ export function applyCssOnlySettings(
   const bgScrollEl = containerEl.closest<HTMLElement>('.bases-view');
   if (bgScrollEl) applyColorFromConfig(bgScrollEl, VIEW_BACKGROUND_SETTING);
 
-  const rawPosterMode = config.get('posterDisplayMode');
-  const posterDisplayMode =
-    rawPosterMode === 'fade' || rawPosterMode === 'overlay'
-      ? rawPosterMode
-      : 'fade';
-  const rawTint = config.get('tint');
-  const tint =
-    rawTint === 'dark' || rawTint === 'light' || rawTint === 'adapt'
-      ? rawTint
-      : 'adapt';
-  const rawImageFit = config.get('imageFit');
-  const imageFit =
-    rawImageFit === 'crop' || rawImageFit === 'contain' ? rawImageFit : 'crop';
+  // Validated against the same table the cleanup path repairs from, and falling
+  // back to VIEW_DEFAULTS rather than a repeated literal so the fallback here
+  // can never drift from the declared default.
+  const readEnum = <K extends keyof ViewDefaults>(key: K): ViewDefaults[K] => {
+    const value = config.get(key);
+    return VALID_VIEW_VALUES[key]?.includes(String(value))
+      ? (value as ViewDefaults[K])
+      : VIEW_DEFAULTS[key];
+  };
+
+  const posterDisplayMode = readEnum('posterDisplayMode');
+  const tint = readEnum('tint');
+  const imageFit = readEnum('imageFit');
 
   // Read before the swap — the re-clip decision below needs the outgoing mode.
   const prevMode = readPosterDisplayMode(containerEl);
@@ -668,6 +760,7 @@ export function applyCssOnlySettings(
     textPreviewLines,
     imageRatio: readNumber('imageRatio'),
     thumbnailSize: readNumber('thumbnailSize'),
+    cardBorderThickness: readNumber('cardBorderThickness'),
     posterDisplayMode,
     tint,
     imageFit,
@@ -728,11 +821,20 @@ export function applyCssOnlySettings(
   // re-renders, so without this pass the button keeps whichever side it was
   // rendered on when the mode changes.
   if (prevMode !== null && posterDisplayMode !== prevMode) {
-    for (const cardEl of containerEl.querySelectorAll<HTMLElement>(
-      '.card.image-format-poster.has-poster'
-    )) {
+    const posterCards = [
+      ...containerEl.querySelectorAll<HTMLElement>(
+        '.card.image-format-poster.has-poster'
+      ),
+    ];
+    for (const cardEl of posterCards) {
       syncPosterUrlButtonPlacement(cardEl, posterDisplayMode === 'fade');
     }
+    // Re-homing the URL button changes the title's width, and a poster card is
+    // aspect-locked, so its ResizeObserver never fires to catch it. Forced, and
+    // scoped to this branch and to the cards the loop touched: over the whole
+    // container it would run on every onDataUpdated, including every Style
+    // Settings slider tick, which reaches here through the stylesheet observer.
+    measureSubtitleContinuationForCards(posterCards, true);
   }
 }
 
@@ -823,13 +925,20 @@ export function syncResponsiveClasses(cards: HTMLElement[]): boolean {
 }
 
 /**
+ * Marks the element a promoted marker row hangs off. Under `Left` and `Right` the
+ * row is positioned against it, so it carries the containing block and the
+ * reservation for the glyph's height — see card/_header.scss.
+ */
+const MARKER_HOST_CLASS = 'marker-host';
+
+/**
  * Derive the card's structural classes from its current DOM (replaces CSS
  * `:has()` selectors, which invalidate upward across every card).
  *
- * Runs at render time and again after every in-place content update, so all
- * five classes stay truthful when properties, previews, the header or the URL
- * icon come and go. `toggle(name, condition)` throughout — the function must be
- * idempotent and must clear a class as readily as it sets one.
+ * Runs at render time and again after every in-place content update, so every
+ * class stays truthful when properties, previews, the header, the title or the
+ * URL icon come and go. `toggle(name, condition)` throughout — the function must
+ * be idempotent and must clear a class as readily as it sets one.
  *
  * `bodyEl` is nullable only for cards whose body never existed; callers that
  * have a card in hand must look it up rather than pass `null`, or
@@ -855,7 +964,10 @@ export function syncStructuralClasses(
     !!cardEl.querySelector('.card-properties-bottom')
   );
   // Prevents cover-only padding reset from zeroing padding on title-only cards.
-  cardEl.classList.toggle('has-header', !!cardEl.querySelector('.card-header'));
+  cardEl.classList.toggle(
+    'has-title-area',
+    !!cardEl.querySelector('.card-title-area')
+  );
   // Gates the poster header's icon containment strips and the give-backs that pay
   // them back — see _header.scss.
   // Derived from the DOM rather than from hasValidUrl: a valid URL on a card with
@@ -873,30 +985,57 @@ export function syncStructuralClasses(
     'has-pinned-url-button',
     urlIcon?.parentElement === cardEl
   );
-  // Distinguishes a header holding only the URL button from one that also carries
+  // Distinguishes a title area holding only the URL button from one that also carries
   // text. The icon alone is the case that collapses onto the cover; a title or
   // subtitle must keep the content area in flow or it would be hidden with it.
   cardEl.classList.toggle(
     'has-title-block',
     !!cardEl.querySelector('.card-title-block')
   );
+  // Distinct from has-title-block, which a marker-only card also sets: the title
+  // divider must follow the title element itself. A marker-only card has no title
+  // to draw a line under; a card whose glyph is promoted above a title still has
+  // one, so the two classes are independent rather than opposed.
+  cardEl.classList.toggle('has-title', !!cardEl.querySelector('.card-title'));
+  // The card carries a promoted marker row at all — which is what the gutter arms
+  // need: reserving inline padding on the view would give every icon-less card a
+  // phantom gutter, and narrowing it back with :has() is banned at card scale.
+  // Says nothing about WHERE the row hangs; the container's position class decides
+  // which arms read this, so Top and Bottom set it and read nothing from it.
+  const markerRowEl = cardEl.querySelector<HTMLElement>('.card-title-markers');
+  cardEl.classList.toggle('has-promoted-markers', !!markerRowEl);
+  // The host: the element the row is positioned against under Left and Right.
+  // Only .card-body reads the class — .card-content carries its arms whenever the
+  // card has a gutter row at all — but it is written wherever the row actually
+  // hangs, so the DOM states which box is acting as the host rather than leaving a
+  // reader to infer it. Toggled across both candidates because a card element is
+  // reused between updates, and a body the row has since left would go on
+  // reserving height for a glyph it no longer holds. The title block is not a
+  // candidate: `Top` parents the row there, but that position never positions it.
+  const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
+  for (const candidate of [bodyEl, contentEl]) {
+    candidate?.classList.toggle(
+      MARKER_HOST_CLASS,
+      candidate === markerRowEl?.parentElement
+    );
+  }
 }
 
 /**
- * Insert an empty `.card-header` as the first child of `.card-content`.
+ * Insert an empty `.card-title-area` as the first child of `.card-content`.
  *
- * Needed when a URL appears on a card that rendered without a header — the case
- * whenever `displayFirstAsTitle` is OFF, since `readBasesSettings` then blanks
- * the title and subtitle properties and `createHeader` has nothing to render. A
- * bare header is complete there: `.card-title-block` only exists when a title or
+ * Needed when a URL appears on a card that rendered without a title area — the
+ * case whenever the Title property is unset, since `readBasesSettings` then blanks
+ * the subtitle property too and `createTitleArea` has nothing to render. A bare
+ * title area is complete there: `.card-title-block` only exists when a title or
  * subtitle does.
  *
  * Returns null when the card has no `.card-content`. Unreachable in practice —
  * every card renders one unconditionally — so this is defence, not a live case.
  */
-/** Move a poster card's URL button between the header and the card itself.
- *  Fade bottom-aligns the header, so the button is pinned to the card to reach
- *  its top-right; overlay's header already sits at the card's top edge and keeps
+/** Move a poster card's URL button between the title area and the card itself.
+ *  Fade bottom-aligns the title area, so the button is pinned to the card to reach
+ *  its top-right; overlay's title area already sits at the card's top edge and keeps
  *  it. posterDisplayMode is CSS-only, so this runs on the mode switch too — the
  *  render path alone would strand the button on the side it started. */
 export function syncPosterUrlButtonPlacement(
@@ -909,17 +1048,18 @@ export function syncPosterUrlButtonPlacement(
   if (isPinned === pinned) return;
 
   if (pinned) {
-    const headerEl = icon.closest<HTMLElement>('.card-header');
+    const titleAreaEl = icon.closest<HTMLElement>('.card-title-area');
     cardEl.appendChild(icon);
-    // Mirrors updateUrlButton's removal path: a header the button was the sole
+    // Mirrors updateUrlButton's removal path: a title area the button was the sole
     // occupant of would otherwise keep holding its gap open.
-    if (headerEl && headerEl.childElementCount === 0) headerEl.remove();
+    if (titleAreaEl && titleAreaEl.childElementCount === 0)
+      titleAreaEl.remove();
   } else {
-    const headerEl =
-      cardEl.querySelector<HTMLElement>('.card-header') ??
-      prependHeader(cardEl);
-    if (!headerEl) return;
-    headerEl.appendChild(icon);
+    const titleAreaEl =
+      cardEl.querySelector<HTMLElement>('.card-title-area') ??
+      prependTitleArea(cardEl);
+    if (!titleAreaEl) return;
+    titleAreaEl.appendChild(icon);
   }
   syncStructuralClasses(
     cardEl,
@@ -927,41 +1067,266 @@ export function syncPosterUrlButtonPlacement(
   );
 }
 
-function prependHeader(cardEl: HTMLElement): HTMLElement | null {
+function prependTitleArea(cardEl: HTMLElement): HTMLElement | null {
   const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
   if (!contentEl) return null;
-  const headerEl = contentEl.createDiv('card-header');
-  contentEl.prepend(headerEl);
-  return headerEl;
+  const titleAreaEl = contentEl.createDiv('card-title-area');
+  contentEl.prepend(titleAreaEl);
+  return titleAreaEl;
+}
+
+/**
+ * Append the title's leading markers to `parent`: the emoji, else the icon, then
+ * the extension badge.
+ *
+ * The custom icon REPLACES the file-type icon rather than sitting beside it, so a
+ * collision is impossible by construction — a file property or a formula resolves
+ * for non-Markdown files too, which "only Markdown files carry properties" would
+ * not survive. An emoji replaces the whole icon chain, not just the custom icon:
+ * without that gate a non-Markdown file carrying an emoji would render its
+ * file-type icon AND the emoji.
+ *
+ * Shared by the title's two build sites and by the promoted marker slot, so all
+ * three carry the same elements in the same order and the File type indicator's
+ * three modes gate them through the rules they already have. Mode-agnostic on
+ * purpose: it builds what the title builds, and CSS decides what shows.
+ *
+ * `includeGlyph` is what splits the two markers apart when the glyph is promoted:
+ * the row takes the emoji or icon and no badge, and the title keeps its Flair
+ * badge and no glyph. The badge never promotes — a text badge annotating a
+ * filename reads as debris on a row of its own.
+ */
+function appendTitleMarkers(
+  parent: HTMLElement,
+  card: CardData,
+  extInfo: { ext: string } | null,
+  includeGlyph: boolean
+): void {
+  if (includeGlyph) {
+    if (card.emoji) {
+      parent.createSpan({ cls: 'card-title-emoji', text: card.emoji });
+    } else {
+      const icon = card.icon ?? getFileTypeIcon(card.path);
+      if (icon) {
+        const iconEl = parent.createSpan({
+          cls: card.icon ? 'card-title-icon is-custom' : 'card-title-icon',
+        });
+        setIcon(iconEl, icon);
+      }
+    }
+  }
+  if (extInfo) {
+    parent.createSpan({
+      cls: 'card-title-ext',
+      attr: { 'data-ext': extInfo.ext.slice(1) },
+    });
+  }
+}
+
+/**
+ * The position a card's glyph actually takes, which is the stored one except when
+ * the card cannot honour it.
+ *
+ * `Title` is the only value with a precondition: it needs a title to sit beside.
+ * A titleless card falls back to `Top`, the default and the position `Title` most
+ * resembles — the alternative is a glyph that renders nowhere. The other four name
+ * a side of the card and are meaningful with or without a title, which is why the
+ * setting's row is no longer hidden on a titleless view.
+ *
+ * The one authority for that fallback. Both the container's position class and the
+ * marker row's ancestry derive from this, so neither can describe a placement the
+ * other did not take.
+ */
+function resolveIconPosition(
+  iconPosition: ResolvedSettings['iconPosition'],
+  hasTitle: boolean
+): ResolvedSettings['iconPosition'] {
+  return iconPosition === 'title' && !hasTitle ? 'top' : iconPosition;
+}
+
+/**
+ * Whether a card promotes its title glyph out of the title line into a row of its
+ * own, and the position it resolved to. WHERE that row then hangs is
+ * `ensureMarkerRow`'s business, not this function's.
+ *
+ * One authority for the render path and the in-place update path, so the two
+ * cannot disagree about whether the row exists.
+ *
+ * Every position but `Title` promotes, and `Title` on a titleless card has already
+ * become `Top` by the time the test runs — so the single comparison below covers
+ * both ways in.
+ *
+ * Only an Icon property glyph promotes. The Flair badge annotates a filename and
+ * stays beside the title, which is why no `extInfo` comes back — and so does the
+ * file-type icon, which the setting does not govern at all: `Position` places the
+ * glyph a user chose, not the one the file extension implies. That also keeps a
+ * card whose only marker is a file-type glyph out of the promoted path entirely,
+ * so it can never hold a row that the File type indicator mode then hides.
+ */
+function resolvePromotedMarkers(
+  card: CardData,
+  hasTitle: boolean,
+  settings: Pick<ResolvedSettings, 'iconPosition'>
+): { show: boolean; position: ResolvedSettings['iconPosition'] } {
+  const position = resolveIconPosition(settings.iconPosition, hasTitle);
+  return {
+    position,
+    show: position !== 'title' && !!(card.emoji || card.icon),
+  };
+}
+
+/**
+ * The element a `Left` or `Right` marker row hangs off: the box whose padding box
+ * starts where the card's first text does.
+ *
+ * That is the whole point of the choice. The row is pinned one cap clamp below
+ * its host's padding box, so a host whose top the first text does not share makes
+ * the offset a sum of the boxes stacked above it instead — which is what left a
+ * titleless card's glyph 23px above its text, floating in the row of a
+ * button-only header.
+ *
+ * `.card-content` whenever the card has a title. Its first child is the title
+ * area, which carries no margin and no block padding outside poster mode, so the
+ * two tops coincide and the clamp lands on the title. `.card-body` takes over when
+ * there is no title, because a title area holding only the URL button is header
+ * the content box's top no longer describes.
+ *
+ * Neither the title area nor the title block can host, both measured: the area is
+ * the containing block a cover card's absolutely positioned URL button resolves
+ * against, and positioning it drops that button out of the card's corner; the
+ * block sits inside the area, which poster clips, and a one-line poster title
+ * cuts the glyph's bottom 17px off.
+ *
+ * `.card-body` only when it has visible content. An empty body is `display: none`
+ * (see card/_previews.scss), which would take the glyph with it — so a card whose
+ * only content is the glyph falls back to `.card-content`, where the row sits at
+ * the gutter's own edge and aligns to nothing, there being no text to align to.
+ */
+function resolveMarkerHost(contentEl: HTMLElement): HTMLElement {
+  if (contentEl.querySelector('.card-title-block')) return contentEl;
+  const bodyEl = contentEl.querySelector<HTMLElement>('.card-body');
+  if (bodyEl?.querySelector(VISIBLE_BODY_SELECTOR)) return bodyEl;
+  return contentEl;
+}
+
+/**
+ * The card's promoted marker row, built if it does not exist yet and re-homed if
+ * the element that should hold it has changed.
+ *
+ * The one authority for which parent the row hangs off, so the render path and
+ * the in-place update path cannot place it differently.
+ *
+ * `Bottom` lands in `.card-content`, appended last: it needs to be there in flow,
+ * after `.card-body`, which is exactly what appending to `.card-content` gives —
+ * the title block cannot reach past it.
+ *
+ * `Left` and `Right` are taken out of flow by the CSS and pinned against the box
+ * whose top the card's first text shares — see `resolveMarkerHost`. That is
+ * `.card-content` for most cards, so those two share `Bottom`'s parent, and
+ * `.card-body` on a titleless one.
+ *
+ * `Top` is the deliberate asymmetry: it stays inside `.card-title-block`, where
+ * its spacing was tuned against a container that declares no gap. Moving it to
+ * `.card-content` alongside `Bottom` would silently add that box's
+ * `--size-2-3` gap under the glyph. It prepends at two levels — first child of
+ * the block so the glyph renders above the title rather than under it, and the
+ * block precedes the URL button so the markers stay left of it.
+ * `prependTitleArea` creates unconditionally — the reuse lives in the `??` at
+ * each call site — and without it a titleless card that already carries a
+ * button-only header would gain a second one: two flex gaps, with the button
+ * stranded in the second.
+ *
+ * Switching position rebuilds the card (`iconPosition` is in the render hash), so
+ * the re-home below never crosses positions. It is there for the boundary that
+ * moves without a rebuild: an edit that empties a card's body hands the host back
+ * from `.card-body` to `.card-content`, and a row left behind would be hidden
+ * along with the body.
+ *
+ * Returns null only when the card has no `.card-content` to hang the row off.
+ */
+function ensureMarkerRow(
+  cardEl: HTMLElement,
+  iconPosition: ResolvedSettings['iconPosition']
+): HTMLElement | null {
+  const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
+  if (!contentEl) return null;
+  const existing = cardEl.querySelector<HTMLElement>('.card-title-markers');
+  // `title` reaches here only on a titleless card, which has no title line to
+  // sit in and so takes the stacked position's ancestry.
+  const stacked = iconPosition === 'top' || iconPosition === 'title';
+  if (iconPosition === 'bottom') {
+    if (existing) return existing;
+    return contentEl.createDiv({ cls: 'card-title-markers' });
+  }
+  if (!stacked) {
+    const hostEl = resolveMarkerHost(contentEl);
+    if (existing) {
+      if (existing.parentElement !== hostEl) hostEl.appendChild(existing);
+      return existing;
+    }
+    return hostEl.createDiv({ cls: 'card-title-markers' });
+  }
+  if (existing) return existing;
+  const titleAreaEl =
+    cardEl.querySelector<HTMLElement>('.card-title-area') ??
+    prependTitleArea(cardEl);
+  if (!titleAreaEl) return null;
+  const blockEl =
+    titleAreaEl.querySelector<HTMLElement>('.card-title-block') ??
+    titleAreaEl.createDiv({ cls: 'card-title-block', prepend: true });
+  return blockEl.createDiv({ cls: 'card-title-markers', prepend: true });
 }
 
 /**
  * Property ids whose text is already rendered elsewhere on the card, and so must
  * not also appear as a property row.
  *
- * Membership is limited to settings that render the property's **text**: the text
- * preview shows it as prose, the URL button shows it as a link. Membership is also
- * unconditional — setting one of those declares the property's role, so the row is
- * dropped whether or not the value actually renders. Making it conditional on the
- * other rendering having failed would tie the row's presence to async load state
- * and change card height after render, which is layout shift for a corner case.
+ * Membership rule: the card already consumes this property's value for something
+ * other than a property row. The title and subtitle show it as the card's heading,
+ * the text preview as prose, the URL button as a link, the image property as a
+ * picture, the icon property as a glyph. Membership is also unconditional —
+ * setting one of those declares the property's role, so the row is dropped whether
+ * or not the value actually renders. Making it conditional on the other rendering
+ * having failed would tie the row's presence to async load state and change card
+ * height after render, which is layout shift for a corner case.
  *
- * The image property is deliberately absent (#437) — an image is not a rendering
- * of the property's text, and excluding it made the value invisible whenever no
- * image resolved: a broken reference produced no image, no placeholder and no row.
- * Users who do not want the row simply leave the property out of the view's
- * property order, which is how visibility is controlled for every other property.
+ * That rule SUPERSEDES #437, which kept the image property's row on the narrower
+ * "renders the property's **text**" boundary and on the argument that a broken
+ * reference would otherwise leave the value invisible. Both pickers now offer only
+ * properties the view displays, so choosing one is a deliberate act on a visible
+ * row, and the row it leaves behind would print `#8a3324` or `party-popper` beside
+ * the very swatch or glyph it produced. Do not restore the old behaviour from that
+ * issue.
+ *
+ * The subtitle needs no title test of its own: `readBasesSettings` blanks it
+ * whenever the title is empty, so an inert subtitle never reaches here.
+ *
+ * Every member is a single property name, the image and icon ones included:
+ * `readBasesSettings` reduces a hand-edited comma value to its first name before
+ * it gets here, matching what the card actually read.
  *
  * Ids are compared against `CardData.properties[].name`, which comes straight from
  * `config.getOrder()` — so both sides are the qualified form (`note.image`), never
  * the bare one.
  */
 export function getPropertiesRenderedElsewhere(
-  settings: Pick<ResolvedSettings, 'textPreviewProperty' | 'urlProperty'>
+  settings: Pick<
+    ResolvedSettings,
+    | 'titleProperty'
+    | 'subtitleProperty'
+    | 'textPreviewProperty'
+    | 'urlProperty'
+    | 'imageProperty'
+    | 'iconProperty'
+  >
 ): Set<string> {
   const excluded = new Set<string>();
+  if (settings.titleProperty) excluded.add(settings.titleProperty);
+  if (settings.subtitleProperty) excluded.add(settings.subtitleProperty);
   if (settings.textPreviewProperty) excluded.add(settings.textPreviewProperty);
   if (settings.urlProperty) excluded.add(settings.urlProperty);
+  if (settings.imageProperty) excluded.add(settings.imageProperty);
+  if (settings.iconProperty) excluded.add(settings.iconProperty);
   return excluded;
 }
 
@@ -1338,10 +1703,19 @@ export class SharedCardRenderer {
 
     cardEl.setAttribute('data-path', card.path);
 
+    // Guarded rather than called unconditionally: the element was created three
+    // statements ago, so there is never anything to clear here, and the clearing
+    // walk would otherwise run per card on every render for nothing.
+    if (card.colorOverrides) {
+      applyCardColorOverrides(cardEl, card.colorOverrides);
+    }
+
+    // A colour, icon or emoji poster is a poster: it hides its content behind
+    // the same reveal an image poster does.
     const isPosterClickReveal =
       isPoster &&
       hasImageSource &&
-      card.imageUrl &&
+      (card.imageUrl || card.imageColor || card.imageIcon || card.imageEmoji) &&
       settings.posterInteractToReveal &&
       this.app.isMobile;
 
@@ -1456,6 +1830,12 @@ export class SharedCardRenderer {
                   if (keyboardNav.onFocusChange) {
                     keyboardNav.onFocusChange(targetIndex);
                   }
+                  // The reveal's measure. handleArrowNavigation drops
+                  // content-hidden before calling this, so the card has a real
+                  // clientWidth by now — under the class it measures 0 and the
+                  // measure skips. Unforced: nothing touched the card while it
+                  // was hidden.
+                  measureSubtitleContinuation(targetCard);
                   // Mod held while arrowing opens whatever focus lands on, mirroring
                   // the file explorer's own Mod+Arrow. The arrow event is deliberately
                   // NOT passed to resolveFileOpenTarget: there Mod means "new tab", and
@@ -1592,12 +1972,13 @@ export class SharedCardRenderer {
     setupTouchPress(
       cardEl,
       () => {
+        // No container raise on press: .has-hover-card exists only so an enlarged
+        // or lifted card can paint above its neighbours, and both effects are
+        // hover-only, so a press has nothing to raise the container for.
         setInteractSource(cardEl, 'press', true);
-        markContainerHoverCard(cardEl);
       },
       () => {
         setInteractSource(cardEl, 'press', false);
-        deferContainerHoverDrop(cardEl);
       },
       signal,
       // Open-on-title on mobile: only the title opens the file, so a tap on the
@@ -1700,9 +2081,15 @@ export class SharedCardRenderer {
     // Drag handler — use dragLink (not dragFile) to match vanilla Bases ghost icon
     const handleDrag = createCardDragHandler(this.app, card.path);
 
+    const hasTitle = !!displayTitle;
+    // Whether the glyph moves out of the title line and into a row of its own.
+    // Resolved above renderTitleContent, not beside createTitleArea, because the
+    // title's two build sites read it to decide whether to emit a glyph at all —
+    // exactly one container may hold it.
+    const promoted = resolvePromotedMarkers(card, hasTitle, settings);
+
     // Helper to render title content into a container
     const renderTitleContent = (titleEl: HTMLElement) => {
-      const icon = getFileTypeIcon(card.path);
       const isFullname = settings.titleProperty === 'file.fullname';
       const extInfo = getFileExtInfo(card.path, isFullname);
       const extNoDot = extInfo?.ext.slice(1) || '';
@@ -1722,16 +2109,7 @@ export class SharedCardRenderer {
         });
 
         // Icon and badge inside link (before text)
-        if (icon) {
-          const iconEl = link.createSpan({ cls: 'card-title-icon' });
-          setIcon(iconEl, icon);
-        }
-        if (extInfo) {
-          link.createSpan({
-            cls: 'card-title-ext',
-            attr: { 'data-ext': extNoDot },
-          });
-        }
+        appendTitleMarkers(link, card, extInfo, !promoted.show);
         link.append(displayTitle);
         if (isTitleEmpty) link.classList.add('empty-value-marker');
 
@@ -1973,16 +2351,7 @@ export class SharedCardRenderer {
           cls: 'card-title-text',
           attr: { 'data-ext': extNoDot },
         });
-        if (icon) {
-          const iconEl = titleSpan.createSpan({ cls: 'card-title-icon' });
-          setIcon(iconEl, icon);
-        }
-        if (extInfo) {
-          titleSpan.createSpan({
-            cls: 'card-title-ext',
-            attr: { 'data-ext': extNoDot },
-          });
-        }
+        appendTitleMarkers(titleSpan, card, extInfo, !promoted.show);
         titleSpan.append(displayTitle);
         if (isTitleEmpty) titleSpan.classList.add('empty-value-marker');
         if (extInfo) {
@@ -2065,14 +2434,56 @@ export class SharedCardRenderer {
     );
     const hasImage = imageUrls.length > 0;
 
-    // Check if title or subtitle will be rendered
-    const hasTitle = !!displayTitle;
+    // Validated at load time (content-loader.ts) — the renderer only paints it.
+    const imageColor = card.imageColor;
+    const hasImageColor = !!imageColor && !hasImage;
+
+    // Validated at load time too. The colour test runs first there, so the two
+    // are already mutually exclusive; restated here so the render order cannot
+    // drift from the resolution order.
+    const imageIcon = card.imageIcon;
+    const hasImageIcon = !!imageIcon && !hasImage && !hasImageColor;
+
+    // Validated at load time too, and last of the three stand-ins — the loader
+    // tests colour, then icon, then emoji.
+    const imageEmoji = card.imageEmoji;
+    const hasImageEmoji =
+      !!imageEmoji && !hasImage && !hasImageColor && !hasImageIcon;
+
+    // A colour, icon or emoji block reserves exactly the box an image would, but
+    // nothing ever loads to measure, so the ratio has to be declared up front or
+    // the two dynamic-height rules — Grid cover-bottom and Masonry contain —
+    // collapse the card to zero. Written as a var() reference rather than a
+    // literal: imageRatio is CSS-only, so a number frozen here would stop
+    // tracking the slider. The `1` is unreachable, applyViewContainerStyles
+    // always writes the variable on the container.
+    if (
+      (hasImageColor || hasImageIcon || hasImageEmoji) &&
+      (format === 'cover' || format === 'poster')
+    ) {
+      setKnownAspectRatio(cardEl, 'var(--dynamic-views-image-aspect-ratio, 1)');
+    }
+
+    // Card-level twins of the .image-icon and .image-emoji surface markers. The
+    // forced-tint text overrides in card/_poster.scss and card/_backdrop.scss
+    // key on the card class alone, and neither surface is a tinted one — so they
+    // have to be able to exclude both, and :has() is barred on card-quantity
+    // selectors.
+    cardEl.classList.toggle('has-image-icon', hasImageIcon);
+    cardEl.classList.toggle('has-image-emoji', hasImageEmoji);
+
+    // Check if a subtitle will be rendered — hasTitle is resolved further up,
+    // where renderTitleContent needs it.
     const hasSubtitle = settings.subtitleProperty && card.subtitle;
 
     // Covers: create wrapper BEFORE .card-content for top/left position
     if (
       format === 'cover' &&
-      (hasImage || hasImageSource) &&
+      (hasImage ||
+        hasImageColor ||
+        hasImageIcon ||
+        hasImageEmoji ||
+        hasImageSource) &&
       (position === 'top' || position === 'left')
     ) {
       this.renderCoverWrapper(
@@ -2082,7 +2493,10 @@ export class SharedCardRenderer {
         settings,
         effectiveOpenOnTitle,
         card,
-        signal
+        signal,
+        hasImageColor ? imageColor : undefined,
+        hasImageIcon ? imageIcon : undefined,
+        hasImageEmoji ? imageEmoji : undefined
       );
     }
 
@@ -2096,50 +2510,78 @@ export class SharedCardRenderer {
     // block for its absolutely positioned descendants, so nothing inside it can
     // reach the card corner. See card/_url-button.scss.
     const pinsUrlButtonToCard =
-      format === 'poster' && hasImage && settings.posterDisplayMode === 'fade';
+      format === 'poster' &&
+      (hasImage || hasImageColor || hasImageIcon || hasImageEmoji) &&
+      settings.posterDisplayMode === 'fade';
     const urlButtonValue =
       card.hasValidUrl && card.urlValue ? card.urlValue : null;
     // Exactly one of these is ever non-null, so each createUrlIcon() call site
     // below carries its whole condition in the value it reads.
-    const inHeaderUrlValue = pinsUrlButtonToCard ? null : urlButtonValue;
+    const inTitleAreaUrlValue = pinsUrlButtonToCard ? null : urlButtonValue;
     const pinnedUrlValue = pinsUrlButtonToCard ? urlButtonValue : null;
 
-    // Title, Subtitle, and URL button — always wrapped in card-header.
-    // Header always placed in card-content — poster header scrolls with
-    // content since card-content is the scroll container.
-    const createHeader = (parent: HTMLElement): void => {
-      if (!(hasTitle || hasSubtitle || inHeaderUrlValue)) return;
+    // Title, Subtitle, and URL button — always wrapped in card-title-area, and
+    // it always goes in card-content: poster scrolls the title area with the
+    // content, since card-content is the scroll container.
+    // PLANNED: the URL button is to leave .card-title-area entirely. The third arm
+    // below is the only reason a titleless card has a title area at all, and that
+    // area is what puts the gutter glyph's host on .card-body instead of
+    // .card-content — see resolveMarkerHost() and card/_url-button.scss.
+    const createTitleArea = (parent: HTMLElement): void => {
+      if (!(hasTitle || hasSubtitle || inTitleAreaUrlValue)) return;
 
-      const headerEl = parent.createDiv('card-header');
+      const titleAreaEl = parent.createDiv('card-title-area');
 
+      // A real .card-title-block, not a modifier on the title area: its column
+      // flex stacks the marker row, the title and the subtitle without a spacing
+      // rule of its own. It also precedes the URL button, so the title area's
+      // space-between puts the markers left and the button right.
       if (hasTitle || hasSubtitle) {
-        const groupEl = headerEl.createDiv('card-title-block');
+        const groupEl = titleAreaEl.createDiv('card-title-block');
 
+        let titleEl: HTMLElement | null = null;
         if (hasTitle) {
-          const titleEl = groupEl.createDiv('card-title');
+          titleEl = groupEl.createDiv('card-title');
           titleEl.tabIndex = -1;
           renderTitleContent(titleEl);
         }
 
         if (hasSubtitle) {
-          const subtitleEl = groupEl.createDiv('card-subtitle');
+          // Inline placement parents the subtitle to the title so both share one
+          // inline formatting context — a sibling block can only ever start its
+          // own line, whatever the display value. It lands AFTER
+          // .card-title-text, never inside it: that element IS the anchor under
+          // open-on-title, so a subtitle within it would inherit the link's
+          // hover fade, click target and drag handle.
+          const subtitleParent =
+            settings.subtitlePosition === 'inline' && titleEl
+              ? titleEl
+              : groupEl;
+          // Inline: a collapsible space between the two boxes. Renders as the
+          // gap on a shared line, is dropped at a line end so a subtitle that
+          // drops sits flush rather than indented, and is the soft-wrap
+          // opportunity the margin it replaces could never be — without one the
+          // title's last word is dragged down with the subtitle.
+          if (subtitleParent === titleEl) subtitleParent.appendText(' ');
+          const subtitleEl = subtitleParent.createDiv('card-subtitle');
           subtitleEl.tabIndex = -1;
           renderSubtitleContent(subtitleEl, settings.subtitleProperty);
         }
       }
 
-      if (inHeaderUrlValue) {
-        this.createUrlIcon(headerEl, inHeaderUrlValue, card.path, signal);
+      if (inTitleAreaUrlValue) {
+        this.createUrlIcon(titleAreaEl, inTitleAreaUrlValue, card.path, signal);
       }
     };
 
-    // Header in card-content (before body) — all formats
-    createHeader(cardContent);
+    // Title area in card-content (before body) — all formats
+    createTitleArea(cardContent);
 
-    // Pinned button, parented to .card rather than to the header. Created outside
-    // createHeader() on purpose: a poster card with a URL but no title or subtitle
-    // has nothing to put in a header, and building an empty one just to hold the
-    // button would leave a flex gap and, with the divider on, a line under nothing.
+    // Pinned button, parented to .card rather than to the title area. Created
+    // outside createTitleArea() on purpose: a poster card with a URL but no title
+    // or subtitle has nothing to put in one, and building an empty one just to
+    // hold the button would leave a flex gap and, with the divider on, a line
+    // under nothing.
     if (pinnedUrlValue) {
       this.createUrlIcon(cardEl, pinnedUrlValue, card.path, signal);
     }
@@ -2172,6 +2614,38 @@ export class SharedCardRenderer {
       );
     }
 
+    // POSTER, colour: its own branch rather than a widened `hasImage`, which is
+    // read from the URL list — forcing it true would emit an img with an
+    // undefined src and run the backdrop loader over an empty list. The
+    // gradient child is built here too: the fade mode's veil lives in it.
+    if (format === 'poster' && hasImageColor) {
+      const bgWrapper = cardEl.createDiv('card-poster image-color');
+      cardEl.classList.add('has-poster');
+      bgWrapper.style.setProperty('--dynamic-views-image-color', imageColor);
+      bgWrapper.createDiv('poster-gradient');
+    }
+
+    // POSTER, icon — its own branch for the same reason as the colour one. The
+    // setIcon call comes BEFORE the gradient: setIcon clears the parent's first
+    // child when it is not already the wanted SVG, so building the gradient
+    // first would delete it.
+    if (format === 'poster' && hasImageIcon) {
+      const bgWrapper = cardEl.createDiv('card-poster image-icon');
+      cardEl.classList.add('has-poster');
+      setIcon(bgWrapper, imageIcon);
+      bgWrapper.createDiv('poster-gradient');
+    }
+
+    // POSTER, emoji — its own branch for the same reason as the colour one, and
+    // it builds the gradient child for the same reason: the fade veil lives in
+    // it. Order is free here, unlike the icon branch — nothing clears children.
+    if (format === 'poster' && hasImageEmoji) {
+      const bgWrapper = cardEl.createDiv('card-poster image-emoji');
+      cardEl.classList.add('has-poster');
+      buildImageEmoji(bgWrapper, imageEmoji);
+      bgWrapper.createDiv('poster-gradient');
+    }
+
     // BACKDROP: absolute-positioned image fills entire card
     if (format === 'backdrop' && hasImage) {
       const bgWrapper = cardEl.createDiv('card-backdrop');
@@ -2190,6 +2664,27 @@ export class SharedCardRenderer {
       );
     }
 
+    // BACKDROP, colour — see the poster colour branch for why it is separate
+    if (format === 'backdrop' && hasImageColor) {
+      const bgWrapper = cardEl.createDiv('card-backdrop image-color');
+      cardEl.classList.add('has-backdrop');
+      bgWrapper.style.setProperty('--dynamic-views-image-color', imageColor);
+    }
+
+    // BACKDROP, icon — see the poster icon branch
+    if (format === 'backdrop' && hasImageIcon) {
+      const bgWrapper = cardEl.createDiv('card-backdrop image-icon');
+      cardEl.classList.add('has-backdrop');
+      setIcon(bgWrapper, imageIcon);
+    }
+
+    // BACKDROP, emoji — see the poster emoji branch
+    if (format === 'backdrop' && hasImageEmoji) {
+      const bgWrapper = cardEl.createDiv('card-backdrop image-emoji');
+      cardEl.classList.add('has-backdrop');
+      buildImageEmoji(bgWrapper, imageEmoji);
+    }
+
     // Universal card-body: contains properties and previews
     const bodyEl = cardContent.createDiv('card-body');
 
@@ -2205,7 +2700,13 @@ export class SharedCardRenderer {
     const hasTextPreview = card.textPreview;
     const isThumbnailFormat = format === 'thumbnail';
     // Only show thumbnail placeholder when an image source is configured
-    const showThumbnail = isThumbnailFormat && (hasImage || hasImageSource);
+    const showThumbnail =
+      isThumbnailFormat &&
+      (hasImage ||
+        hasImageColor ||
+        hasImageIcon ||
+        hasImageEmoji ||
+        hasImageSource);
 
     // Only create card-previews if it will have children
     let previewsEl: HTMLElement | null = null;
@@ -2256,6 +2757,15 @@ export class SharedCardRenderer {
             const indicator = imageEl.createDiv('thumbnail-indicator');
             setIcon(indicator, 'lucide-copy');
           }
+        } else if (hasImageColor) {
+          const imageEl = previewsEl.createDiv('card-thumbnail image-color');
+          imageEl.style.setProperty('--dynamic-views-image-color', imageColor);
+        } else if (hasImageIcon) {
+          const imageEl = previewsEl.createDiv('card-thumbnail image-icon');
+          setIcon(imageEl, imageIcon);
+        } else if (hasImageEmoji) {
+          const imageEl = previewsEl.createDiv('card-thumbnail image-emoji');
+          buildImageEmoji(imageEl, imageEmoji);
         } else {
           previewsEl.createDiv('card-thumbnail-placeholder');
           // Only a placeholder child — mark for CSS targeting
@@ -2274,7 +2784,11 @@ export class SharedCardRenderer {
     // Covers: create wrapper AFTER .card-content for bottom/right position
     if (
       format === 'cover' &&
-      (hasImage || hasImageSource) &&
+      (hasImage ||
+        hasImageColor ||
+        hasImageIcon ||
+        hasImageEmoji ||
+        hasImageSource) &&
       (position === 'bottom' || position === 'right')
     ) {
       this.renderCoverWrapper(
@@ -2284,8 +2798,25 @@ export class SharedCardRenderer {
         settings,
         effectiveOpenOnTitle,
         card,
-        signal
+        signal,
+        hasImageColor ? imageColor : undefined,
+        hasImageIcon ? imageIcon : undefined,
+        hasImageEmoji ? imageEmoji : undefined
       );
+    }
+
+    // Built here rather than inside createTitleArea, for two reasons that both
+    // point this way. It has to run after .card-body is populated: `Bottom`
+    // parents the row to .card-content and relies on being appended last, and
+    // `Left` and `Right` pick their host from whether that body holds anything.
+    // And routing it through ensureMarkerRow keeps createTitleArea from becoming a
+    // second authority on placement — the helper raises only the ancestry its
+    // position needs, so a glyph-only card never gains the empty title area and
+    // block that an unconditional build would leave holding a flex gap open.
+    // Before syncStructuralClasses, which derives the row's classes from it.
+    if (promoted.show) {
+      const markerRowEl = ensureMarkerRow(cardEl, promoted.position);
+      if (markerRowEl) appendTitleMarkers(markerRowEl, card, null, true);
     }
 
     syncStructuralClasses(cardEl, bodyEl);
@@ -2327,6 +2858,8 @@ export class SharedCardRenderer {
 
     let lastClipWidth = 0;
     let lastClipHeight = 0;
+    // -1 means "this callback has never run", which counts as unchanged below.
+    let lastContinuationWidth = -1;
     const RO = getOwnerWindow(cardEl).ResizeObserver;
     const cardObserver = new RO((entries) => {
       // Guard against race with cleanup or element removal
@@ -2373,6 +2906,26 @@ export class SharedCardRenderer {
 
           cardEl.classList.toggle('thumbnail-stack', shouldStack);
         }
+
+        // Only at an unchanged width, where "never ran" counts as unchanged. That
+        // first-run case is load-bearing: the observer's initial notification is
+        // the only synchronous measure a same-width Masonry remount gets, since
+        // onMountRemeasure is gated on mountedNeverMeasured and a remounted card
+        // has measuredAtWidth > 0 — skip it and the card paints un-continued under
+        // its pinned height, then repositions. Width changes belong to the batched
+        // sites, which run on every width-changing path; without this condition
+        // Grid's same-column resize would give every visible card a cold-cache
+        // measure inside the resize frame, which is the interleaving the batched
+        // read phase exists to avoid.
+        // Before the clip below, not after: the clip reads the subtitle's rect,
+        // and the indent decides whether that rect starts on the title's last line.
+        if (
+          lastContinuationWidth === -1 ||
+          lastContinuationWidth === cardWidth
+        ) {
+          measureSubtitleContinuation(cardEl);
+        }
+        lastContinuationWidth = cardWidth;
 
         // Re-clip poster content on resize (card dimensions changed).
         // Imageless cards clip in Grid only — that is where aspect-ratio
@@ -2434,13 +2987,43 @@ export class SharedCardRenderer {
      */
     effectiveOpenOnTitle: boolean,
     card: CardData,
-    signal: AbortSignal
+    signal: AbortSignal,
+    /** Set when the image property resolved to a CSS colour — the cover is a
+     *  flat block with no embed, no img and none of the affordances those carry. */
+    imageColor?: string,
+    /** Set when the image property named a registered icon — same shape as the
+     *  colour cover, with a glyph in place of the fill. */
+    imageIcon?: string,
+    /** Set when the image property held an emoji — same shape again, with the
+     *  glyph drawn as text rather than as an SVG. */
+    imageEmoji?: string
   ): void {
     const coverWrapper = cardEl.createDiv(
-      hasImage
+      hasImage || imageColor || imageIcon || imageEmoji
         ? 'card-cover-wrapper'
         : 'card-cover-wrapper card-cover-wrapper-placeholder'
     );
+
+    if (imageColor) {
+      cardEl.classList.add('has-cover');
+      const colorEl = coverWrapper.createDiv('card-cover image-color');
+      colorEl.style.setProperty('--dynamic-views-image-color', imageColor);
+      return;
+    }
+
+    if (imageIcon) {
+      cardEl.classList.add('has-cover');
+      const iconEl = coverWrapper.createDiv('card-cover image-icon');
+      setIcon(iconEl, imageIcon);
+      return;
+    }
+
+    if (imageEmoji) {
+      cardEl.classList.add('has-cover');
+      const emojiEl = coverWrapper.createDiv('card-cover image-emoji');
+      buildImageEmoji(emojiEl, imageEmoji);
+      return;
+    }
 
     if (hasImage) {
       cardEl.classList.add('has-cover');
@@ -3093,6 +3676,112 @@ export class SharedCardRenderer {
   }
 
   /**
+   * Refresh the leading icon or emoji in place, whether it sits in the title or
+   * in the promoted marker row above it.
+   *
+   * updateTitleText rewrites only the title's first text node, so without this
+   * an edit to a note's icon property would leave the old marker on screen
+   * until the view was reopened. A titleless card has no title text at all, so
+   * the row is the only thing that could carry the change.
+   *
+   * Resolved against the full chain rather than card.icon alone: clearing the
+   * icon property of a non-Markdown file has to fall back to its file-type
+   * icon, not to no icon at all.
+   *
+   * The two markers are different elements, not one element with a modifier, so
+   * switching between them is a replace rather than a class toggle.
+   */
+  private updateTitleIcon(
+    cardEl: HTMLElement,
+    card: CardData,
+    settings: ResolvedSettings
+  ): void {
+    // hasTitle from the DOM rather than from settings: the title element is
+    // exactly what the render path promoted against.
+    const hasTitle = !!cardEl.querySelector('.card-title');
+    const promoted = resolvePromotedMarkers(card, hasTitle, settings);
+    const titleTextEl = cardEl.querySelector<HTMLElement>('.card-title-text');
+    let markerRowEl = cardEl.querySelector<HTMLElement>('.card-title-markers');
+
+    if (markerRowEl && !promoted.show) {
+      // Same teardown syncPosterUrlButtonPlacement and updateUrlButton perform:
+      // a header left holding nothing would keep its gap open. The block may
+      // still hold a title, so it only goes when the row was its sole occupant.
+      // Covers a `Left` row too, without a branch: homed on the title block it
+      // leaves a title behind, and homed on .card-body or .card-content it has
+      // neither ancestor, so both lookups answer null and both guards skip.
+      const titleAreaEl = markerRowEl.closest<HTMLElement>('.card-title-area');
+      const blockEl = markerRowEl.closest<HTMLElement>('.card-title-block');
+      markerRowEl.remove();
+      markerRowEl = null;
+      if (blockEl && blockEl.childElementCount === 0) blockEl.remove();
+      if (titleAreaEl && titleAreaEl.childElementCount === 0)
+        titleAreaEl.remove();
+    }
+
+    if (promoted.show) {
+      // Unconditional, not gated on the row being absent: a glyph gained by a
+      // card that had none would otherwise wait for a full re-render, and an
+      // existing row needs re-homing whenever the element holding the card's
+      // first text has changed under it.
+      markerRowEl = ensureMarkerRow(cardEl, promoted.position);
+      if (!markerRowEl) return;
+    }
+
+    // The row when the glyph is promoted, the title's text span otherwise. Both
+    // hold the same marker elements, so every branch below is shared.
+    const containerEl = markerRowEl ?? titleTextEl;
+    if (!containerEl) return;
+
+    // Exactly one container may hold the glyph. A title built while the glyph
+    // was still beside it keeps a hidden file-type span, which `icon` mode would
+    // then show twice once the row takes over.
+    if (markerRowEl && titleTextEl) {
+      titleTextEl.querySelector('.card-title-emoji')?.remove();
+      titleTextEl.querySelector('.card-title-icon')?.remove();
+    }
+
+    let emojiEl = containerEl.querySelector<HTMLElement>('.card-title-emoji');
+
+    if (card.emoji) {
+      containerEl.querySelector('.card-title-icon')?.remove();
+      // Prepended for the same reason the icon is — see below.
+      emojiEl ??= containerEl.createSpan({
+        cls: 'card-title-emoji',
+        prepend: true,
+      });
+      // Kept inside the span, never a bare text node: updateTitleText overwrites
+      // the first direct text node of .card-title-text, so a loose node before
+      // the title would be replaced by the title and duplicate it. The gap comes
+      // from the span's own margin, not from a space.
+      emojiEl.textContent = card.emoji;
+      return;
+    }
+
+    emojiEl?.remove();
+
+    const icon = card.icon ?? getFileTypeIcon(card.path);
+    let iconEl = containerEl.querySelector<HTMLElement>('.card-title-icon');
+
+    if (!icon) {
+      iconEl?.remove();
+      return;
+    }
+
+    // prepend rather than insert before the text node: the build order is icon,
+    // ext, text, so inserting before the text would land the icon after
+    // .card-title-ext and show it on the wrong side under Flair.
+    iconEl ??= containerEl.createSpan({
+      cls: 'card-title-icon',
+      prepend: true,
+    });
+    iconEl.classList.toggle('is-custom', !!card.icon);
+    // Unconditional: setIcon leaves the span alone when it already holds this
+    // id, so it is its own diff.
+    setIcon(iconEl, icon);
+  }
+
+  /**
    * Surgically update title, subtitle, properties, and text preview DOM
    * for an existing card. Callers MUST rebuild CardData via
    * basesEntryToCardData() BEFORE calling this — passing stale CardData
@@ -3104,6 +3793,9 @@ export class SharedCardRenderer {
     entry: BasesEntry,
     settings: ResolvedSettings
   ): void {
+    // Unguarded, unlike the render path: this card element is being reused, so
+    // an override the new data no longer carries has to be taken off it.
+    applyCardColorOverrides(cardEl, card.colorOverrides);
     this.updateTitleText(cardEl, card, entry, settings);
     this.rerenderSubtitle(cardEl, card, entry, settings);
     this.rerenderProperties(cardEl, card, entry, settings);
@@ -3111,6 +3803,13 @@ export class SharedCardRenderer {
     const previewEl = cardEl.querySelector<HTMLElement>('.card-text-preview');
     if (previewEl) applyPerParagraphClamp(previewEl);
     this.updateUrlButton(cardEl, card);
+    // After every call that can change what the card holds, not beside
+    // updateTitleText where it used to sit. A `Left` or `Right` row is homed on
+    // the element holding the card's first text, so the row has to be placed
+    // against the body these calls just rewrote — an edit that empties the body
+    // moves that host, and a row placed against the old one would be hidden with
+    // it.
+    this.updateTitleIcon(cardEl, card, settings);
     // Last — updateUrlButton() is the final body mutation, and every class here
     // is derived from the DOM the calls above just rewrote.
     syncStructuralClasses(
@@ -3124,6 +3823,15 @@ export class SharedCardRenderer {
     oldCard: CardData | undefined,
     newCard: CardData
   ): boolean {
+    // A colour occupies the same slot as an image, so editing `red` to `blue`
+    // is an image change — without this it would take the surgical path, which
+    // never touches the cover, and the card would keep the old colour.
+    if (oldCard?.imageColor !== newCard.imageColor) return true;
+    // Same slot again: editing `mails` to `star` changes no URL, so without this
+    // the patch path would leave the old glyph in place.
+    if (oldCard?.imageIcon !== newCard.imageIcon) return true;
+    // And once more for the emoji, which occupies the same slot as all three.
+    if (oldCard?.imageEmoji !== newCard.imageEmoji) return true;
     const oldUrl = oldCard?.imageUrl;
     const newUrl = newCard.imageUrl;
     if (!oldUrl && !newUrl) return false;
@@ -3180,7 +3888,7 @@ export class SharedCardRenderer {
     iconEl.dataset.dynamicViewsUrlValue = urlValue;
   }
 
-  /** Shared click behavior for the property-text external link and the card header URL button. */
+  /** Shared click behavior for the property-text external link and the card's URL button. */
   private openWebUrlFromClick(
     e: MouseEvent,
     url: string,
@@ -3199,7 +3907,7 @@ export class SharedCardRenderer {
   }
 
   /**
-   * Build the URL button anchor inside a card header.
+   * Build the URL button anchor inside a card's title area.
    *
    * Shared by the render path and updateUrlButton(). The caller owns the
    * listener lifecycle and passes its own signal — the per-render controller at
@@ -3207,12 +3915,12 @@ export class SharedCardRenderer {
    * lifecycles stay distinct without branching in here.
    */
   private createUrlIcon(
-    headerEl: HTMLElement,
+    titleAreaEl: HTMLElement,
     urlValue: string,
     cardPath: string,
     signal: AbortSignal
   ): HTMLAnchorElement {
-    const iconEl = headerEl.createEl('a', {
+    const iconEl = titleAreaEl.createEl('a', {
       cls: 'card-title-url-icon text-icon-button svg-icon',
     });
     setIcon(iconEl, 'arrow-up-right');
@@ -3297,9 +4005,9 @@ export class SharedCardRenderer {
     return iconEl;
   }
 
-  /** Surgically update URL button in card header */
+  /** Surgically update URL button in the card's title area */
   private updateUrlButton(cardEl: HTMLElement, card: CardData): void {
-    const headerEl = cardEl.querySelector<HTMLElement>('.card-header');
+    const titleAreaEl = cardEl.querySelector<HTMLElement>('.card-title-area');
     const existingIcon =
       cardEl.querySelector<HTMLAnchorElement>(URL_ICON_SELECTOR);
 
@@ -3319,13 +4027,13 @@ export class SharedCardRenderer {
           cardEl.classList.contains('image-format-poster') &&
           !!cardEl.querySelector('.card-poster') &&
           !!cardEl.closest('.dynamic-views.poster-mode-fade');
-        // A card with no header is the displayFirstAsTitle-OFF case: nothing was
-        // renderable at render time, so the header has to be created now or the
-        // URL button never appears until a full re-render. A pinned button needs
-        // no header at all — it is parented to the card.
+        // A card with no title area is the titleless case: nothing was renderable
+        // at render time, so it has to be created now or the URL button never
+        // appears until a full re-render. A pinned button needs no title area at
+        // all — it is parented to the card.
         const targetEl = pinsUrlButtonToCard
           ? cardEl
-          : (headerEl ?? prependHeader(cardEl));
+          : (titleAreaEl ?? prependTitleArea(cardEl));
         if (targetEl) {
           this.urlButtonRerenderController.get(cardEl)?.abort();
           const urlButtonAbort = new AbortController();
@@ -3342,12 +4050,13 @@ export class SharedCardRenderer {
       this.urlButtonRerenderController.get(cardEl)?.abort();
       this.urlButtonRerenderController.delete(cardEl);
       existingIcon.remove();
-      // Mirror of the creation path: a header the URL button was the sole
+      // Mirror of the creation path: a title area the URL button was the sole
       // occupant of would otherwise keep holding its --size-2-3 gap open forever.
-      if (headerEl && headerEl.childElementCount === 0) headerEl.remove();
+      if (titleAreaEl && titleAreaEl.childElementCount === 0)
+        titleAreaEl.remove();
     }
 
-    // has-url-icon / has-header are re-derived by syncStructuralClasses(),
+    // has-url-icon / has-title-area are re-derived by syncStructuralClasses(),
     // which updateCardContent() runs after this call.
   }
 
@@ -3406,6 +4115,10 @@ export class SharedCardRenderer {
     if (subtitleEl && !hasSubtitle) {
       this.subtitleRerenderController.get(cardEl)?.abort();
       this.subtitleRerenderController.delete(cardEl);
+      // Inline placement precedes the subtitle with a space text node; left
+      // behind it would keep a trailing space inside the title's line box.
+      const spacer = subtitleEl.previousSibling;
+      if (spacer?.nodeType === Node.TEXT_NODE) spacer.remove();
       subtitleEl.remove();
       return;
     }
@@ -3413,12 +4126,20 @@ export class SharedCardRenderer {
     // No subtitle before or after: nothing to do
     if (!hasSubtitle) return;
 
-    // Subtitle appeared: create element inside .card-title-block
+    // Subtitle appeared: create element wherever the placement puts it. The
+    // lookup above is card-wide, so an existing subtitle is found in either
+    // position and only this branch has to know which one to build into.
     let targetEl = subtitleEl;
     if (!targetEl) {
-      const titleBlock = cardEl.querySelector<HTMLElement>('.card-title-block');
-      if (!titleBlock) return;
-      targetEl = titleBlock.createDiv('card-subtitle');
+      const titleEl = cardEl.querySelector<HTMLElement>('.card-title');
+      const parentEl =
+        settings.subtitlePosition === 'inline' && titleEl
+          ? titleEl
+          : cardEl.querySelector<HTMLElement>('.card-title-block');
+      if (!parentEl) return;
+      // Same collapsible space the initial render inserts — see createTitleArea.
+      if (parentEl === titleEl) parentEl.appendText(' ');
+      targetEl = parentEl.createDiv('card-subtitle');
       targetEl.tabIndex = -1;
     } else {
       // Subtitle changed: clear old content
@@ -3467,7 +4188,7 @@ export class SharedCardRenderer {
    * Renders property fields for a card using dynamic property array
    */
   private renderProperties(
-    cardEl: HTMLElement,
+    bodyEl: HTMLElement,
     card: CardData,
     entry: BasesEntry,
     settings: ResolvedSettings,
@@ -3590,13 +4311,13 @@ export class SharedCardRenderer {
     const namesAbove = settings.propertyNames === 'above';
     const topPropertiesEl =
       topSets.length > 0
-        ? cardEl.createDiv(
+        ? bodyEl.createDiv(
             `card-properties card-properties-top${namesAbove ? ' names-above' : ''}`
           )
         : null;
     const bottomPropertiesEl =
       bottomSets.length > 0
-        ? cardEl.createDiv(
+        ? bodyEl.createDiv(
             `card-properties card-properties-bottom${namesAbove ? ' names-above' : ''}`
           )
         : null;
@@ -3758,10 +4479,24 @@ export class SharedCardRenderer {
       (topPropertiesEl && topPropertiesEl.children.length > 0) ||
       (bottomPropertiesEl && bottomPropertiesEl.children.length > 0)
     ) {
-      // Measure paired field widths
-      this.measurePropertyFieldsForCard(cardEl);
+      // Measure paired field widths. The measurement path runs on the `.card`,
+      // not the body: its compact-mode and content-hidden guards, its width
+      // cache and its identity registry all key off the card element, and
+      // handing it the body silently disabled every one of them.
+      const cardEl = bodyEl.closest<HTMLElement>('.card');
+      if (cardEl) {
+        // Pair key: the paired property names in render order, which is exactly
+        // what the measured widths depend on. DOM order is top sets then bottom
+        // sets, matching the `.property-pair` order the measurement reads.
+        const pairKey = [...topSets, ...bottomSets]
+          .filter((set) => set.paired)
+          .map((set) => set.items.map((item) => item.name).join('\x00'))
+          .join('\x01');
+        registerCardMeasurementIdentity(cardEl, entry.file, pairKey);
+        this.measurePropertyFieldsForCard(cardEl);
+      }
       // Setup scroll gradients for tags and paths
-      setupScrollGradients(cardEl, updateScrollGradient, signal);
+      setupScrollGradients(bodyEl, updateScrollGradient, signal);
     }
   }
 
