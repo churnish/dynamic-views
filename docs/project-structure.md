@@ -17,7 +17,7 @@ dynamic-views/
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
-│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change
+│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, per-view-name YAML cleanup gate
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-view.ts              # Grid layout view
@@ -38,6 +38,7 @@ dynamic-views/
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
 │   │   ├── file.ts                   # File timestamps + path resolution
+│   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
 │   │   ├── hover-and-touch.ts        # Shared hover and touch interaction utilities
 │   │   ├── icon-alignment.ts         # Timestamp icon optical vertical alignment (live DOM measurement + boost ratio)
 │   │   ├── image.ts                  # Image path processing, wikilink stripping, URL validation
@@ -150,6 +151,7 @@ dynamic-views/
 │   │   ├── drag.test.ts
 │   │   ├── embed-scroll-fade.test.ts
 │   │   ├── file.test.ts
+│   │   ├── group-fold-store.test.ts
 │   │   ├── hover-and-touch.test.ts
 │   │   ├── hover-zoom-eligibility.test.ts
 │   │   ├── image-extraction.test.ts

@@ -79,7 +79,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 ### Key maps and collections on `DynamicViewsGridView`
 
 - **`cardDataByPath: Map<string, { cardData: CardData; entry: BasesEntry }>`** — Per-card cache for surgical property reorder. Stores the last `CardData` and source `BasesEntry` per file path. Updated on full render and batch append.
-- **`collapsedGroups: Set<string>`** — Persisted group collapse state. Keyed by serialized group key (or `UNDEFINED_GROUP_KEY_SENTINEL` for ungrouped). Loaded once from persistence on first render; in-memory Set is authoritative thereafter.
+- **`collapsedGroups: Set<string>`** — Persisted group collapse state. Keyed by serialized group key (or `UNDEFINED_GROUP_KEY_SENTINEL` for ungrouped). Loaded once from the per-device group fold store ([group-fold-store.ts](../../src/core/group-fold-store.ts)) on first render; in-memory Set is authoritative thereafter.
 - **`contentCache: ContentCache`** — Shared text preview and image cache. Cleared on settings change; selectively cleared on content-only updates.
 
 ### Grid-specific state fields
@@ -117,7 +117,6 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `resizeObserver`         | `ResizeObserver \| null`                  | Container ResizeObserver for column recalculation.                                                            |
 | `observerWindow`         | `(Window & typeof globalThis) \| null`    | Window reference for popout-safe observer construction.                                                       |
 | `feedContainerRef`       | `{ current: HTMLElement \| null }`        | Ref box for the feed/grid container element.                                                                  |
-| `viewId`                 | `string \| null`                          | Persistence key for per-view state (collapsed groups).                                                        |
 | `scrollPreservation`     | `ScrollPreservation \| null`              | Scroll position save/restore manager.                                                                         |
 | `currentDoc`             | `Document`                                | Current document reference for popout-safe DOM operations.                                                    |
 | `updateLayoutRef`        | `{ current: (() => void) \| null }`       | Ref box for layout update callback.                                                                           |
@@ -488,7 +487,7 @@ The committed-row lock is the result of four prior approaches, each abandoned fo
 
 1. Toggle `collapseKey` in `collapsedGroups` Set.
 2. Update header DOM class (`is-collapsed`).
-3. Persist to `basesState` (async — in-memory Set is authoritative).
+3. Persist to the group fold store (in-memory Set stays authoritative).
 4. **Expanding**: call `expandGroup()` — surgically populate only this group's cards without full re-render.
 5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. Invalidate `lastRenderHash`. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
 
@@ -503,8 +502,8 @@ The committed-row lock is the result of four prior approaches, each abandoned fo
 
 **Fold/unfold all** (`foldAllGroups`, `unfoldAllGroups`):
 
-- Fold: add all group keys to `collapsedGroups`, persist, trigger re-render.
-- Unfold: clear `collapsedGroups`, persist, trigger re-render.
+- Fold: add all group keys to `collapsedGroups`, persist to the group fold store, trigger re-render.
+- Unfold: clear `collapsedGroups`, persist to the group fold store, trigger re-render.
 
 ## Post-insert measurement passes
 
@@ -690,7 +689,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 2. **`renderHash` prevents redundant re-renders.** The hash includes data paths, mtimes, settings, style settings, sort, shuffle, collapse state, and visible properties. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
 3. **`isLoading` prevents concurrent renders during batch append.** `processDataUpdate()` returns early while a batch is in flight. The batch owns `renderState.version` to cancel stale operations.
 4. **`previousVirtualItemCount` ensures incremental append correctness.** Batch append renders only cards from `previousVirtualItemCount` to `virtualItemCount`, never re-rendering existing cards.
-5. **`collapsedGroups` is loaded once from persistence.** First render loads from `basesState`; thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to style-settings-triggered callbacks with stale persistence.
+5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to style-settings-triggered callbacks with stale persistence.
 6. **Container height is preserved during DOM wipe.** `--dynamic-views-preserve-height` sets `min-height` before clearing the container, preventing the scroll parent from resetting scroll position.
 7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on non-WebKit platforms. WebKit skips the content-hidden tier entirely (IO-toggled `content-visibility: hidden` causes infinite reflow loops — see `ios-webkit-quirks.md`), relying on single-tier mount/unmount only, enforced by the `!Platform.isIosApp` guard in `syncVirtualScroll`. The `content-hidden` class and `contain-intrinsic-height` inline style are removed from keyboard navigation targets before focusing.
 8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, and `imageFit` changes.

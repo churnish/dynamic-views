@@ -3,7 +3,6 @@ import type {
   PluginData,
   PluginSettings,
   ViewDefaults,
-  BasesUIState,
   SettingsTemplate,
 } from './types';
 import {
@@ -11,9 +10,8 @@ import {
   PLUGIN_SETTINGS,
   PLUGIN_SETTINGS_CHANGE,
   VIEW_DEFAULTS,
-  DEFAULT_BASES_STATE,
 } from './constants';
-import { sanitizeObject, sanitizeString } from './utils/sanitize';
+import { sanitizeObject } from './utils/sanitize';
 import { hasExpectedValueType, repairEnumValue } from './core/view-validation';
 import { getMinimumColumnsDefault } from './core/settings-schema';
 
@@ -119,7 +117,6 @@ export class PersistenceManager {
     this.data = {
       pluginSettings: {},
       templates: {},
-      basesStates: {},
     };
   }
 
@@ -131,7 +128,6 @@ export class PersistenceManager {
       this.data = {
         pluginSettings: loadedData.pluginSettings || {},
         templates: loadedData.templates || {},
-        basesStates: loadedData.basesStates || {},
       };
     }
 
@@ -184,8 +180,6 @@ export class PersistenceManager {
       sparse.pluginSettings = this.data.pluginSettings;
     if (Object.keys(this.data.templates).length > 0)
       sparse.templates = this.data.templates;
-    if (Object.keys(this.data.basesStates).length > 0)
-      sparse.basesStates = this.data.basesStates;
     await this.plugin.saveData(sparse);
   }
 
@@ -210,49 +204,6 @@ export class PersistenceManager {
     this.data.pluginSettings = sparse;
     await this.save();
     this.plugin.app.workspace.trigger(PLUGIN_SETTINGS_CHANGE);
-  }
-
-  // ============================================================================
-  // Bases State (collapsedGroups only, keyed by view ID)
-  // ============================================================================
-
-  getBasesState(viewId?: string): BasesUIState {
-    if (!viewId) return { ...DEFAULT_BASES_STATE };
-    const state = this.data.basesStates[viewId];
-    return state ? { ...state } : { ...DEFAULT_BASES_STATE };
-  }
-
-  async setBasesState(
-    viewId: string | undefined,
-    state: Partial<BasesUIState>
-  ): Promise<void> {
-    if (!viewId) return;
-
-    // Sanitize collapsedGroups array
-    const collapsedGroups = (state.collapsedGroups ?? [])
-      .map((item) => (typeof item === 'string' ? sanitizeString(item) : item))
-      .filter((s): s is string => s !== null);
-
-    // Sparse: delete entry if empty, otherwise store
-    if (collapsedGroups.length === 0) {
-      delete this.data.basesStates[viewId];
-    } else {
-      this.data.basesStates[viewId] = { collapsedGroups };
-    }
-    await this.save();
-  }
-
-  /**
-   * Migrate basesState from old view ID to new ID (used for view renames).
-   * Moves the state and deletes the old key.
-   */
-  async migrateBasesState(oldId: string, newId: string): Promise<void> {
-    const oldState = this.data.basesStates[oldId];
-    if (!oldState) return;
-
-    this.data.basesStates[newId] = oldState;
-    delete this.data.basesStates[oldId];
-    await this.save();
   }
 
   getSettingsTemplate(

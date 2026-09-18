@@ -121,11 +121,6 @@ export const BASES_DEFAULTS: BasesDefaults = {
   propertyNames: 'inline',
 };
 
-/** Default Bases UI state (collapsedGroups only) */
-export const DEFAULT_BASES_STATE = {
-  collapsedGroups: [] as string[],
-};
-
 // posterInteractToReveal excluded — toggling requires re-render to wire hover intent + tap handlers
 // embeddedHeight excluded — it resizes the pane, which Masonry's virtual scroll and
 // Grid's content-visibility gating both read, so it needs the normal render path

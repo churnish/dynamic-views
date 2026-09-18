@@ -82,92 +82,26 @@ const ALLOWED_VIEW_KEYS = new Set<string>([
   ...(Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]),
   // Internal markers
   'isTemplate',
-  // Persistence ID ({hash} {viewName})
-  'id',
+  'newView',
 ]);
 
 /**
- * The view-name half of a persistence id, or undefined when the id carries none.
- *
- * Ids are `{hash} {viewName}`. Both separators are accepted because ids written
- * before the space was adopted use a hyphen, and they must keep parsing: an id
- * that fails to yield a name reads as a name mismatch, which regenerates the id
- * on every cleanup pass and migrates the view's stored state along with it.
- *
- * The FIRST separator, never the last: the hash is `[0-9a-z]{6}` and can hold
- * neither character, so everything past the first one is the name — which may
- * itself contain hyphens or spaces. Matching the last would truncate `Sub Grid`
- * to `Grid`.
- */
-export function getViewNameFromId(id: string): string | undefined {
-  const sep = id.search(/[- ]/);
-  return sep > 0 ? id.slice(sep + 1) : undefined;
-}
-
-/**
- * Characters Obsidian rejects in a view name — "View name cannot contain:
- * # : | ^ %% [[ ]]". A name reaching us with any of them was hand-written into
- * the YAML, since the rename field blocks them.
- *
- * `#` is the one that corrupts rather than merely looks wrong: ids are emitted
- * unquoted, and a ` #` inside one opens a YAML comment that swallows the rest of
- * the line, so the next write persists a truncated id.
- */
-const FORBIDDEN_IN_VIEW_NAME = /%%|\[\[|\]\]|[#:|^]/g;
-
-/** How many base36 characters the generator mints before the separator. */
-const VIEW_ID_HASH_LENGTH = 6;
-
-/** The six base36 characters the generator mints, then a separator. */
-const VIEW_ID_HASH = /^[0-9a-z]{6}[- ]/;
-
-/**
- * The view name as it is spelled inside an id.
- *
- * Every comparison against an id's name half must go through this, never the raw
- * view name: an id minted from the stripped form would never equal the unstripped
- * one, and the mismatch reads as a rename, regenerating the id on every pass.
- *
- * Whitespace is collapsed and trimmed for the same reason it is stripped — a
- * leading space would sit where the separator goes and leave the parse returning
- * an empty name forever.
- */
-export function viewIdNamePart(viewName: string): string {
-  return viewName
-    .replace(FORBIDDEN_IN_VIEW_NAME, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/** Whether an id carries the shape the generator mints: hash, separator, name. */
-export function isValidViewId(
-  id: string | undefined,
-  viewName: string
-): id is string {
-  return (
-    id !== undefined &&
-    VIEW_ID_HASH.test(id) &&
-    getViewNameFromId(id) === viewIdNamePart(viewName)
-  );
-}
-
-/**
  * Clean ALL Dynamic Views view entries in a .base file at once.
- * Removes stale keys and resets invalid enum values.
- * Called when any view in the file renders — handles all views, returns viewName → viewId map.
- * Also migrates basesState when a view is renamed (not duplicated).
+ * Removes stale keys, resets invalid enum values, and initializes views that have
+ * never rendered — seeding the title and stamping the saved template onto them.
+ * Called when any view in the file renders — handles all views, and returns
+ * viewName → isNew for every Dynamic Views view it processed.
  */
 export async function cleanUpBaseFile(
   app: App,
   file: TFile | null,
   plugin: DynamicViews,
   callerViewName?: string
-): Promise<Map<string, { id: string; isNew: boolean }> | null> {
+): Promise<Map<string, boolean> | null> {
   if (!file || !file.path.endsWith('.base')) return null;
 
   let changeCount = 0;
-  const migrations: Array<{ oldId: string; newId: string }> = [];
-  const viewIds = new Map<string, { id: string; isNew: boolean }>();
+  const viewIds = new Map<string, boolean>();
 
   await app.vault.process(file, (content) => {
     let parsed: Record<string, unknown>;
@@ -195,14 +129,6 @@ export async function cleanUpBaseFile(
       return content;
     }
 
-    // Pre-scan: count occurrences of each ID for duplicate detection
-    const idCounts = new Map<string, number>();
-    for (const v of views) {
-      if (typeof v !== 'object' || v === null) continue;
-      const id = (v as Record<string, unknown>).id;
-      if (typeof id === 'string') idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
-    }
-
     for (const view of views) {
       if (typeof view !== 'object' || view === null) continue;
       const viewObj = view as Record<string, unknown>;
@@ -215,87 +141,51 @@ export async function cleanUpBaseFile(
 
       const viewName = viewObj.name as string | undefined;
 
-      // Validate id matches current view name
+      // Initialize views that have never rendered
       if (viewName) {
-        const idField = viewObj.id as string | undefined;
-        const safeName = viewIdNamePart(viewName);
+        // Transitional: a view written before `newView` carries the retired id, and that is the only evidence it was already initialized — without this every existing view reads as new after upgrade, re-seeding cleared titles and stamping the template over chosen settings. Remove once no .base file in the wild carries an id.
+        if (typeof viewObj.id === 'string') viewObj.newView = false;
 
-        // Both halves are checked, not just the name: a hand-written id can
-        // carry a hash of the wrong length or charset, or none at all, and an
-        // id that is merely unique is not thereby well formed.
-        const needsNewId = !isValidViewId(idField, viewName);
+        const isNew = viewObj.newView !== false;
 
-        // A unique existing id being replaced is the same view under a new key,
-        // whatever prompted the replacement — so its stored state moves with it,
-        // and it must NOT be treated as new, which would stamp the saved
-        // template over settings the view already has.
-        const isRename =
-          needsNewId && idField !== undefined && idCounts.get(idField) === 1;
-
-        const isNew = needsNewId && !isRename;
-
-        if (needsNewId) {
-          const hash = Math.random().toString(36).substring(2, 8);
-          const newId = `${hash} ${safeName}`;
-          viewObj.id = newId;
-          changeCount++;
-
-          if (isRename && idField) {
-            migrations.push({ oldId: idField, newId });
+        if (isNew) {
+          // Runs once per view, ever: a property picker clears by deleting its key, so no default can express "already seeded".
+          // Seed the title only a brand-new view gets. VIEW_DEFAULTS.titleProperty
+          // is empty, so without this a new view would render titleless; and
+          // because the marker is stamped below and never cleared, a title the
+          // user later clears is never re-seeded. Tests the VALUE, not key
+          // presence: an empty titleProperty that reached the file — hand-written,
+          // or left by an older build — still renders titleless, which is never
+          // what a brand-new view wants.
+          if (!viewObj.titleProperty) {
+            viewObj.titleProperty = SEEDED_TITLE_PROPERTY;
+            changeCount++;
           }
-
-          // New view (not rename) — override schema defaults with template.
-          // Obsidian pre-populates config from getBasesViewOptions() schema
-          // defaults before cleanUpBaseFile runs, so keys already exist —
-          // must overwrite, not just fill missing.
-          if (isNew) {
-            // Seed the title only a brand-new view gets. VIEW_DEFAULTS.titleProperty
-            // is empty, so without this a new view would render titleless; and
-            // because a view keeps its id ever after, a title the user later clears
-            // is never re-seeded. Tests the VALUE, not key presence: Obsidian
-            // pre-populates the schema default, which is the empty string.
-            if (!viewObj.titleProperty) {
-              viewObj.titleProperty = SEEDED_TITLE_PROPERTY;
-              changeCount++;
-            }
-            const vt = viewType === 'dynamic-views-grid' ? 'grid' : 'masonry';
-            const template = plugin.persistenceManager.getSettingsTemplate(vt);
-            if (template) {
-              for (const [key, value] of Object.entries(template)) {
-                // Templates store minimumColumns as number (1|2) but
-                // Bases YAML uses dropdown keys ('one'|'two')
-                const yamlValue =
-                  key === 'minimumColumns' && typeof value === 'number'
-                    ? value === 1
-                      ? 'one'
-                      : 'two'
-                    : value;
-                if (viewObj[key] !== yamlValue) {
-                  viewObj[key] = yamlValue;
-                  changeCount++;
-                }
+          // Overwrites rather than fills: a value already in the YAML belongs to
+          // Obsidian's own defaults, not to a choice this view's user made.
+          const vt = viewType === 'dynamic-views-grid' ? 'grid' : 'masonry';
+          const template = plugin.persistenceManager.getSettingsTemplate(vt);
+          if (template) {
+            for (const [key, value] of Object.entries(template)) {
+              // Templates store minimumColumns as number (1|2) but
+              // Bases YAML uses dropdown keys ('one'|'two')
+              const yamlValue =
+                key === 'minimumColumns' && typeof value === 'number'
+                  ? value === 1
+                    ? 'one'
+                    : 'two'
+                  : value;
+              if (viewObj[key] !== yamlValue) {
+                viewObj[key] = yamlValue;
+                changeCount++;
               }
             }
           }
-        } else if (idField.charAt(VIEW_ID_HASH_LENGTH) === '-') {
-          // Separator migration for ids minted before the space was adopted.
-          // The id is already valid, so only the separator moves and the hash is
-          // kept — the key changes but the identity does not, which is why the
-          // fold state simply follows rather than being rebuilt.
-          // charAt at the hash offset, never includes('-'): the name half may
-          // hold hyphens of its own, and a valid id puts the separator here.
-          const newId = `${idField.slice(0, VIEW_ID_HASH_LENGTH)} ${idField.slice(VIEW_ID_HASH_LENGTH + 1)}`;
-          viewObj.id = newId;
+          viewObj.newView = false;
           changeCount++;
-          // Duplicated ids already share a single state entry, so migrating the
-          // first would leave the second finding nothing. They keep the old key
-          // until the duplication itself is resolved.
-          if (idCounts.get(idField) === 1) {
-            migrations.push({ oldId: idField, newId });
-          }
         }
 
-        viewIds.set(viewName, { id: viewObj.id as string, isNew });
+        viewIds.set(viewName, isNew);
       }
 
       for (const key of Object.keys(viewObj)) {
@@ -366,11 +256,6 @@ export async function cleanUpBaseFile(
     if (changeCount === 0) return content;
     return stringifyYaml(parsed);
   });
-
-  // Run migrations after file processing completes (async allowed here)
-  for (const { oldId, newId } of migrations) {
-    await plugin.persistenceManager.migrateBasesState(oldId, newId);
-  }
 
   return viewIds;
 }

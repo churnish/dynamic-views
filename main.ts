@@ -439,7 +439,7 @@ export default class DynamicViews extends Plugin {
       // of e847688; the reverse case is why it was given up.
       // Templates are unaffected either way: cleanUpBaseFile overwrites a new
       // view's keys from the template, converting minimumColumns 1|2 to one|two.
-      const content = `views:\n  - type: ${viewType}\n    name: ${viewName}\n`;
+      const content = `views:\n  - type: ${viewType}\n    name: ${viewName}\n    newView: true\n`;
 
       await this.app.vault.create(filePath, content);
 

@@ -134,18 +134,12 @@ export type ResolvedSettings = PluginSettings &
     _displayNameMap?: Record<string, string>;
   };
 
-/** Bases-only UI state (persisted per .base file by view ID) */
-export interface BasesUIState {
-  collapsedGroups: string[];
-}
-
 /** Saved settings snapshot applied as defaults to new views of the same type */
 export type SettingsTemplate = Partial<ViewDefaults>;
 
 export interface PluginData {
   pluginSettings: Partial<PluginSettings>;
   templates: Partial<Record<'grid' | 'masonry', SettingsTemplate>>;
-  basesStates: Record<string, BasesUIState>;
 }
 
 /** Median card-height profile split by image presence, captured at teardown so

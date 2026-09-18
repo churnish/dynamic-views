@@ -12,9 +12,6 @@ import {
   estimatePaneRange,
   getTopmostVisibleGroupIndex,
   scrollToGroupIndex,
-  getViewNameFromId,
-  viewIdNamePart,
-  isValidViewId,
 } from '../../src/bases/utils';
 import { Notice, TFile } from 'obsidian';
 
@@ -640,7 +637,6 @@ async function cleanView(
   const plugin = {
     persistenceManager: {
       getSettingsTemplate: vi.fn(() => template),
-      migrateBasesState: vi.fn().mockResolvedValue(undefined),
     },
   } as any;
 
@@ -651,7 +647,7 @@ async function cleanView(
 const baseView = {
   type: 'dynamic-views-grid',
   name: 'Cards',
-  id: 'abc123-Cards',
+  newView: false,
 };
 
 describe('cleanUpBaseFile — card gap keys', () => {
@@ -781,7 +777,7 @@ describe('cleanUpBaseFile — embedded height', () => {
     expect('embeddedHeight' in view).toBe(false);
   });
 
-  /** A view with no id has never been rendered, which is how cleanUpBaseFile recognises a new one. */
+  /** A view with no `newView` key has never been rendered, which is how cleanUpBaseFile recognises a new one. */
   const newView = { type: 'dynamic-views-grid', name: 'Cards' };
 
   // Templates store the cap as a number, so injection writes the one type the
@@ -953,85 +949,6 @@ describe('scrollToGroupIndex', () => {
     scrollEl.scrollTop = 500;
     scrollToGroupIndex(scrollEl, container, 5);
     expect(scrollEl.scrollTop).toBe(500);
-  });
-});
-
-describe('getViewNameFromId', () => {
-  it('reads the name past a space separator', () => {
-    expect(getViewNameFromId('2tohs0 Grid')).toBe('Grid');
-  });
-
-  it('still reads ids written with the older hyphen separator', () => {
-    expect(getViewNameFromId('2tohs0-Grid')).toBe('Grid');
-  });
-
-  it('splits on the first separator only, so a name may contain more', () => {
-    expect(getViewNameFromId('2tohs0 Sub Grid')).toBe('Sub Grid');
-    expect(getViewNameFromId('2tohs0-Sub-Grid')).toBe('Sub-Grid');
-    expect(getViewNameFromId('2tohs0-Sub Grid')).toBe('Sub Grid');
-  });
-
-  it('returns undefined when the id carries no name', () => {
-    expect(getViewNameFromId('2tohs0')).toBeUndefined();
-    expect(getViewNameFromId('')).toBeUndefined();
-  });
-
-  it('returns undefined for a leading separator rather than an empty name', () => {
-    expect(getViewNameFromId(' Grid')).toBeUndefined();
-    expect(getViewNameFromId('-Grid')).toBeUndefined();
-  });
-});
-
-describe('viewIdNamePart', () => {
-  it('leaves an ordinary name alone', () => {
-    expect(viewIdNamePart('Grid cover')).toBe('Grid cover');
-  });
-
-  it('strips every character Obsidian forbids in a view name', () => {
-    expect(viewIdNamePart('a#b:c|d^e')).toBe('abcde');
-    expect(viewIdNamePart('a%%b[[c]]d')).toBe('abcd');
-  });
-
-  it('keeps single brackets and percent signs, which are allowed', () => {
-    expect(viewIdNamePart('a[b]c%d')).toBe('a[b]c%d');
-  });
-
-  it('collapses and trims whitespace left behind by stripping', () => {
-    expect(viewIdNamePart('  Grid   cover  ')).toBe('Grid cover');
-    expect(viewIdNamePart('Grid # cover')).toBe('Grid cover');
-  });
-});
-
-describe('isValidViewId', () => {
-  it('accepts the shape the generator mints', () => {
-    expect(isValidViewId('2tohs0 Grid', 'Grid')).toBe(true);
-  });
-
-  it('accepts the older hyphen separator', () => {
-    expect(isValidViewId('2tohs0-Grid', 'Grid')).toBe(true);
-  });
-
-  it('rejects a hash of the wrong length', () => {
-    expect(isValidViewId('2toh Grid', 'Grid')).toBe(false);
-    expect(isValidViewId('2tohs0x Grid', 'Grid')).toBe(false);
-  });
-
-  it('rejects a hash outside base36 lowercase', () => {
-    expect(isValidViewId('2TOHS0 Grid', 'Grid')).toBe(false);
-    expect(isValidViewId('2toh_0 Grid', 'Grid')).toBe(false);
-  });
-
-  it('rejects an id with no hash at all', () => {
-    expect(isValidViewId('Grid', 'Grid')).toBe(false);
-    expect(isValidViewId(undefined, 'Grid')).toBe(false);
-  });
-
-  it('rejects a stale name half', () => {
-    expect(isValidViewId('2tohs0 Old', 'New')).toBe(false);
-  });
-
-  it('accepts an id minted from a name carrying forbidden characters', () => {
-    expect(isValidViewId('2tohs0 Grid cover', 'Grid #cover')).toBe(true);
   });
 });
 

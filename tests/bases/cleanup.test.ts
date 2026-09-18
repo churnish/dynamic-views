@@ -34,7 +34,6 @@ function createMockFile(path: string): TFile {
 function createMockPlugin() {
   return {
     persistenceManager: {
-      migrateBasesState: vi.fn().mockResolvedValue(undefined),
       getSettingsTemplate: vi.fn().mockReturnValue(undefined),
     },
   } as any;
@@ -100,6 +99,19 @@ describe('cleanUpBaseFile', () => {
     expect(result).toEqual(new Map());
   });
 
+  // Empty rather than null: the guard returns from inside vault.process before the
+  // view loop, so the Map is built but never filled. The caller tells the two apart
+  // to know whether the view it asked about was actually processed.
+  it('should return an empty map when the calling view is absent from the file', async () => {
+    const file = createMockFile('test.base');
+    setupVaultProcess(app, {
+      views: [{ type: 'dynamic-views-grid', name: 'Existing', newView: false }],
+    });
+
+    const result = await cleanUpBaseFile(app, file, plugin, 'Not Yet Saved');
+    expect(result).toEqual(new Map());
+  });
+
   it('should remove stale keys not in ALLOWED_VIEW_KEYS', async () => {
     const file = createMockFile('test.base');
     const getResult = setupVaultProcess(app, {
@@ -107,7 +119,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'My View',
-          id: 'abc123-My View',
+          newView: false,
           cardSize: 400,
           deletedSetting: 'stale',
           listMarker: 'bullet', // Not in allowed keys
@@ -130,7 +142,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'My View',
-          id: 'abc123-My View',
+          newView: false,
           cardSize: 400,
           titleProperty: 'file.name',
           subtitleProperty: 'note.author',
@@ -155,7 +167,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'My View',
-          id: 'abc123-My View',
+          newView: false,
           displayFirstAsTitle: true,
           displaySecondAsSubtitle: true,
         },
@@ -176,7 +188,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           thumbnailSize: 'compact', // string instead of number
           cardSize: 400,
         },
@@ -202,7 +214,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           propertyNames: 'invalid-mode',
         },
       ],
@@ -223,7 +235,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           imagePosition: 'invalid-pos',
         },
       ],
@@ -242,7 +254,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           imagePosition: 'top',
         },
       ],
@@ -261,7 +273,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           cardSize: 300, // matches VIEW_DEFAULTS
           imageFormat: 'cover', // doesn't match
         },
@@ -282,7 +294,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           // VIEW_DEFAULTS.propertyNames = "hide", but BASES_DEFAULTS overrides to
           // "inline", so this value should NOT be removed by sparse cleanup
           propertyNames: 'hide',
@@ -303,7 +315,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           // propertyNames: "hide" matches VIEW_DEFAULTS, but it's in BASES_DEFAULTS — preserve
           propertyNames: 'hide',
           // cardSize: 300 matches VIEW_DEFAULTS and is NOT in BASES_DEFAULTS — remove
@@ -326,7 +338,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           minimumColumns: 'two',
         },
       ],
@@ -338,68 +350,6 @@ describe('cleanUpBaseFile', () => {
     // minimumColumns skipped for type check, "two" is valid enum, and
     // YAML "two" !== VIEW_DEFAULTS number 1, so preserved by sparse cleanup
     expect(result.views[0].minimumColumns).toBe('two');
-  });
-
-  it('should generate view IDs for named views without IDs', async () => {
-    const file = createMockFile('test.base');
-    const getResult = setupVaultProcess(app, {
-      views: [
-        {
-          type: 'dynamic-views-grid',
-          name: 'New View',
-        },
-      ],
-    });
-
-    const viewIds = await cleanUpBaseFile(app, file, plugin);
-
-    expect(viewIds?.get('New View')).toBeDefined();
-    expect(viewIds?.get('New View')?.isNew).toBe(true);
-    const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0].id).toMatch(/^[0-9a-z]{6} New View$/);
-  });
-
-  it('should migrate basesState when view is renamed', async () => {
-    const file = createMockFile('test.base');
-    setupVaultProcess(app, {
-      views: [
-        {
-          type: 'dynamic-views-grid',
-          name: 'Renamed View',
-          id: 'abc123-Old Name', // name in ID doesn't match current name
-        },
-      ],
-    });
-
-    await cleanUpBaseFile(app, file, plugin);
-
-    expect(plugin.persistenceManager.migrateBasesState).toHaveBeenCalledWith(
-      'abc123-Old Name',
-      expect.stringContaining(' Renamed View')
-    );
-  });
-
-  it('should not migrate when view ID is duplicated', async () => {
-    const file = createMockFile('test.base');
-    setupVaultProcess(app, {
-      views: [
-        {
-          type: 'dynamic-views-grid',
-          name: 'View A',
-          id: 'abc123-Original',
-        },
-        {
-          type: 'dynamic-views-grid',
-          name: 'View B',
-          id: 'abc123-Original', // duplicate ID — indicates copy, not rename
-        },
-      ],
-    });
-
-    await cleanUpBaseFile(app, file, plugin);
-
-    // No migration for duplicated IDs (it's a copy, not a rename)
-    expect(plugin.persistenceManager.migrateBasesState).not.toHaveBeenCalled();
   });
 
   it('should handle invalid YAML gracefully', async () => {
@@ -430,7 +380,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           imageFormat: 'cover',
         },
       ],
@@ -455,7 +405,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           imageFormat: 'thumbnail', // matches VIEW_DEFAULTS but conflicts with template
         },
       ],
@@ -477,7 +427,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Test',
-          id: 'abc-Test',
+          newView: false,
           cardSize: 300, // matches VIEW_DEFAULTS, NOT in template
           imageFormat: 'thumbnail', // matches VIEW_DEFAULTS, IS in template
         },
@@ -489,36 +439,6 @@ describe('cleanUpBaseFile', () => {
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('cardSize'); // stripped
     expect(result.views[0].imageFormat).toBe('thumbnail'); // preserved
-  });
-
-  it('should return isNew=true for new views and isNew=false for existing', async () => {
-    const file = createMockFile('test.base');
-    setupVaultProcess(app, {
-      views: [
-        { type: 'dynamic-views-grid', name: 'New View' },
-        { type: 'dynamic-views-grid', name: 'Old View', id: 'abc-Old View' },
-      ],
-    });
-
-    const viewIds = await cleanUpBaseFile(app, file, plugin);
-    expect(viewIds?.get('New View')?.isNew).toBe(true);
-    expect(viewIds?.get('Old View')?.isNew).toBe(false);
-  });
-
-  it('should return isNew=false for renamed views', async () => {
-    const file = createMockFile('test.base');
-    setupVaultProcess(app, {
-      views: [
-        {
-          type: 'dynamic-views-grid',
-          name: 'Renamed View',
-          id: 'abc123-Old Name',
-        },
-      ],
-    });
-
-    const viewIds = await cleanUpBaseFile(app, file, plugin);
-    expect(viewIds?.get('Renamed View')?.isNew).toBe(false);
   });
 
   it('should convert numeric minimumColumns in template to YAML string for new views', async () => {
@@ -533,7 +453,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'New View',
-          // No id — treated as new view
+          // No newView marker — treated as new view
         },
       ],
     });
@@ -562,15 +482,17 @@ describe('cleanUpBaseFile', () => {
     expect(result2.views[0].minimumColumns).toBe('one');
   });
 
-  it('should overwrite pre-existing schema default keys with template values for new views', async () => {
+  it('should overwrite a value already in the YAML with the template value for new views', async () => {
     const file = createMockFile('test.base');
 
     // Template overrides imageFormat to 'poster'
     plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
-    // New view (no id) already has imageFormat: 'thumbnail' — Obsidian pre-populates
-    // schema defaults in the YAML before cleanUpBaseFile runs
+    // Obsidian does NOT pre-populate schema defaults: addView constructs the view
+    // with no data, and display() only reads `config.get(key) ?? default`. A value
+    // present at initialization is therefore hand-written or left by an older
+    // build — never a choice this view's user made, so the template overwrites it.
     const getResult = setupVaultProcess(app, {
       views: [
         {
@@ -599,7 +521,7 @@ describe('cleanUpBaseFile', () => {
         {
           type: 'dynamic-views-grid',
           name: 'Existing',
-          id: 'abc-Existing',
+          newView: false,
         },
       ],
     });
@@ -623,9 +545,10 @@ describe('cleanUpBaseFile', () => {
     expect(result.views[0].titleProperty).toBe('file.name');
   });
 
-  // Obsidian pre-populates the schema default, which is the empty string, so the
-  // seed has to test the value rather than key presence.
-  it('should seed titleProperty over a pre-populated empty string', async () => {
+  // The seed tests the VALUE, not key presence: an empty titleProperty that
+  // reached the file — hand-written, or left by an older build — still renders
+  // the view titleless, which is never what a brand-new view wants.
+  it('should seed titleProperty over an empty string already in the file', async () => {
     const file = createMockFile('test.base');
     const getResult = setupVaultProcess(app, {
       views: [
@@ -637,23 +560,6 @@ describe('cleanUpBaseFile', () => {
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].titleProperty).toBe('file.name');
-  });
-
-  // The id is the discriminator: a view that has been through cleanup has one,
-  // so a title the user cleared stays cleared and a pre-existing view stays
-  // titleless.
-  it('should not seed titleProperty for a view that already has an id', async () => {
-    const file = createMockFile('test.base');
-    const getResult = setupVaultProcess(app, {
-      views: [
-        { type: 'dynamic-views-grid', name: 'Existing', id: 'abc123 Existing' },
-      ],
-    });
-
-    await cleanUpBaseFile(app, file, plugin);
-
-    const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0]).not.toHaveProperty('titleProperty');
   });
 
   it('should let a template title win over the seed', async () => {
@@ -671,6 +577,8 @@ describe('cleanUpBaseFile', () => {
     expect(result.views[0].titleProperty).toBe('note.heading');
   });
 
+  // The only idempotency coverage: pass one seeds and stamps the marker, pass two
+  // must find nothing left to do.
   it('should leave a seeded view unchanged on a second pass', async () => {
     const file = createMockFile('test.base');
     const getFirst = setupVaultProcess(app, {
@@ -683,5 +591,98 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     expect(getSecond()).toEqual(first);
+  });
+  // The retired id is the only evidence an upgraded view was already initialized.
+  // Run with a template present so a stamp would be visible.
+  it('should map a legacy id to newView: false without seeding or stamping', async () => {
+    const file = createMockFile('test.base');
+    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+      imageFormat: 'poster',
+    });
+    const getResult = setupVaultProcess(app, {
+      views: [
+        {
+          type: 'dynamic-views-grid',
+          name: 'Legacy',
+          id: 'abc123 Legacy',
+          cardSize: 500,
+        },
+      ],
+    });
+
+    const viewIds = await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].newView).toBe(false);
+    expect(result.views[0]).not.toHaveProperty('id');
+    expect(result.views[0]).not.toHaveProperty('imageFormat');
+    expect(result.views[0].cardSize).toBe(500);
+    expect(result.views[0]).not.toHaveProperty('titleProperty');
+    expect(viewIds?.get('Legacy')).toBe(false);
+  });
+
+  it('should seed a view with neither marker and stamp it initialized', async () => {
+    const file = createMockFile('test.base');
+    const getResult = setupVaultProcess(app, {
+      views: [{ type: 'dynamic-views-grid', name: 'Fresh' }],
+    });
+
+    const viewIds = await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].titleProperty).toBe('file.name');
+    expect(result.views[0].newView).toBe(false);
+    expect(viewIds?.get('Fresh')).toBe(true);
+  });
+
+  it('should leave a view marked newView: false alone', async () => {
+    const file = createMockFile('test.base');
+    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+      imageFormat: 'poster',
+    });
+    const getResult = setupVaultProcess(app, {
+      views: [{ type: 'dynamic-views-grid', name: 'Existing', newView: false }],
+    });
+
+    const viewIds = await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0]).not.toHaveProperty('titleProperty');
+    expect(result.views[0]).not.toHaveProperty('imageFormat');
+    expect(viewIds?.get('Existing')).toBe(false);
+  });
+
+  // Duplicating a view copies the whole entry, marker included — so the copy is an
+  // existing view under a new name, and stamping it would overwrite settings the
+  // user chose on the original.
+  it('should carry newView: false into a duplicated view without re-stamping', async () => {
+    const file = createMockFile('test.base');
+    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+      imageFormat: 'poster',
+    });
+    const getResult = setupVaultProcess(app, {
+      views: [
+        {
+          type: 'dynamic-views-grid',
+          name: 'Original',
+          newView: false,
+          imageFormat: 'cover',
+        },
+        {
+          type: 'dynamic-views-grid',
+          name: 'Original copy',
+          newView: false,
+          imageFormat: 'cover',
+        },
+      ],
+    });
+
+    const viewIds = await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].imageFormat).toBe('cover');
+    expect(result.views[1].imageFormat).toBe('cover');
+    expect(viewIds?.get('Original')).toBe(false);
+    expect(viewIds?.get('Original copy')).toBe(false);
   });
 });

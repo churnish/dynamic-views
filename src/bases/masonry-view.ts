@@ -11,6 +11,7 @@ import {
   transformBasesEntries,
 } from '../core/data-transform';
 import { getMasonryViewOptions } from '../core/settings-schema';
+import { loadGroupFolds } from '../core/group-fold-store';
 import {
   getCardSpacing,
   getCompactBreakpoint,
@@ -89,9 +90,6 @@ import {
   serializeGroupKey,
   setGroupKeyDataset,
   getGroupKeyDataset,
-  cleanUpBaseFile,
-  getViewNameFromId,
-  viewIdNamePart,
   shouldProcessDataUpdate,
   scrollToGroupIndex,
 } from './utils';
@@ -769,43 +767,20 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }
 
     void (async () => {
-      // Only run cleanup on first render or when view is renamed.
-      // Skipping on subsequent renders avoids vault.process() racing with
-      // Obsidian's debounced config.set() file writes (overwrites pending settings).
       const viewName = this.config?.name;
-      let isNewView = false;
-      // getViewNameFromId, not an endsWith test: that matches whenever the stored name merely ENDS with the incoming one ('abc123 Sub Grid' vs 'Grid'), skipping the refresh and leaving viewId pointing at the view just left.
-      // Compared against viewIdNamePart, not the raw name — cleanUpBaseFile mints ids from the stripped form, so the raw name would never match one whose view name held a character Obsidian forbids, and every render would re-enter the cleanup path.
-      const storedViewName = this.viewId
-        ? getViewNameFromId(this.viewId)
-        : undefined;
-      if (
-        !this.viewId ||
-        (viewName && storedViewName !== viewIdNamePart(viewName))
-      ) {
-        const viewIds = await cleanUpBaseFile(
-          this.app,
-          this.currentFile,
-          this.plugin,
-          viewName
-        );
-        const viewInfo = viewName ? viewIds?.get(viewName) : undefined;
-        this.viewId = viewInfo?.id ?? null;
-        isNewView = viewInfo?.isNew ?? false;
-      }
+      const isNewView = await this.cleanUpForView(viewName);
 
       // Load collapsed groups from persisted UI state on the first render, and again whenever the view name changes.
       // In between, the in-memory Set is authoritative (toggleGroupCollapse persists changes). Reloading on every onDataUpdated is unsafe: style-settings triggers onDataUpdated with stale persistence or wrong-file lookups, wiping the in-memory state.
       // Switching between two views of one base reuses this instance and swaps config, so without the name check the second view renders the first's folds and the next toggle persists them under the second's key.
-      // Keyed on the name rather than on basesStateKey, which is deliberately allowed to move: a wikilink embed's key flips from the host-note fallback to the shared id once the base is opened standalone, and the in-memory folds are what carry across on the next write.
+      // Keyed on the name rather than on the store's own key, which a ```base code block does not have at all: its folds live only in this Set, so a reload that re-read the store would clear them on every render instead of once.
       if (
         !this._collapsedGroupsLoaded ||
         (viewName && this._collapsedGroupsViewName !== viewName)
       ) {
-        const basesState = this.plugin.persistenceManager.getBasesState(
-          this.basesStateKey
+        this.collapsedGroups = new Set(
+          loadGroupFolds(this.app, this.baseFilePath, viewName)
         );
-        this.collapsedGroups = new Set(basesState.collapsedGroups ?? []);
         this._collapsedGroupsLoaded = true;
         this._collapsedGroupsViewName = viewName ?? null;
       }

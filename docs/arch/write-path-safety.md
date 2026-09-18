@@ -17,6 +17,7 @@ All file write operations in Dynamic Views, the APIs they use, and the invariant
 | `vault.process()`                              | Atomic read-modify-write for `.base` and `.md` files | Atomic, serialized                    |
 | `processFrontMatter()`                         | YAML property changes in `.md` files                 | Atomic, Obsidian-managed YAML         |
 | `Plugin.saveData()`                            | Plugin config (`data.json`)                          | Obsidian-managed                      |
+| `app.saveLocalStorage()`                       | Per-device UI state and caches (no file touched)     | Obsidian-managed, vault-scoped        |
 | `vault.create()`                               | New file creation only                               | Collision-safe via `getAvailablePath` |
 | `config.set()`                                 | Bases-native YAML keys in `.base` files              | Delegates to Obsidian's writer        |
 | `editor.replaceRange()` / `replaceSelection()` | Cursor-position insertions                           | Reversible via undo                   |
@@ -45,8 +46,8 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 ### 1. `.base` file cleanup — `vault.process()` + `stringifyYaml()`
 
 - **Location**: [src/bases/utils.ts](../../src/bases/utils.ts), `cleanUpBaseFile()`
-- **Trigger**: Automatic on first render of any Dynamic Views view
-- **Scope**: Parses `.base` YAML, removes stale Dynamic Views keys, resets invalid enums, assigns persistence IDs, applies template defaults, re-serializes
+- **Trigger**: Automatic on the first render of each view name a view instance serves (`cleanUpForView()` in `card-view-shared.ts`)
+- **Scope**: Parses `.base` YAML, removes stale Dynamic Views keys, resets invalid enums, and — for a view not yet marked initialized — seeds `titleProperty`, applies template defaults, and stamps `newView: false`, then re-serializes
 - **Guards**: `try/catch` on `parseYaml` returns original content; `changeCount === 0` skips rewrite; caller-view guard prevents race with `config.set()`
 - **Accepted risk**: `ALLOWED_VIEW_KEYS` allowlist strips unrecognized keys — forward-compatibility risk if Obsidian adds new Bases-native view keys, accepted to prevent stale key accumulation
 
@@ -61,8 +62,8 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 ### 3. Plugin data — `Plugin.saveData()`
 
 - **Location**: [src/persistence.ts](../../src/persistence.ts), `PersistenceManager.save()`
-- **Trigger**: Any settings/state change
-- **Scope**: Writes sparse plugin config to `data.json`
+- **Trigger**: Any plugin settings or template change
+- **Scope**: Writes sparse plugin config to `data.json` — `pluginSettings` and `templates` only. Per-view UI state moved out to localStorage (path 6)
 - **Guards**: Input sanitization via `sanitizeObject`; `searchQuery` truncated to 500 chars
 
 ### 4. New file creation — `vault.create()`
@@ -77,6 +78,18 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 - **Location**: [src/bases/utils.ts](../../src/bases/utils.ts)
 - **Trigger**: Template toggle reset on render, user toggle
 - **Scope**: Sets `isTemplate` key in `.base` YAML
+
+### 6. Per-device state — `app.saveLocalStorage()`
+
+Two stores, neither of which touches a file. Both are vault-scoped by Obsidian and never sync.
+
+| Store | Key | Location | Trigger | Scope |
+|---|---|---|---|---|
+| Group folds | `dynamic-views-group-fold-<base path>` | [src/core/group-fold-store.ts](../../src/core/group-fold-store.ts), `saveGroupFolds()` | Group collapse toggle, fold all, unfold all | `{ [viewName]: string[] }` — the collapsed group keys of every view in one `.base` file |
+| Image aspect ratios | `dynamic-views-aspect-ratios` | [main.ts](../../main.ts) wires the IO; [src/core/image-loader.ts](../../src/core/image-loader.ts) owns the store | Debounced after an image resolves, and after eviction | `{ [src]: ratio }`, capped at `MAX_PERSISTED_RATIOS` newest entries |
+
+- **Guards**: both stores validate the loaded shape and fall back to empty rather than throwing — `loadLocalStorage()` is typed `any` and the data is user-editable. `saveGroupFolds()` is a no-op without a base path, so a ` ```base ` code block persists nothing.
+- **Native key isolation**: native Bases keeps its own folds under `bases-group-fold-<path>`. The plugin's prefix differs, so the two stores never read or overwrite each other.
 
 ### 7. Editor insertion — `editor.replaceRange()` / `replaceSelection()`
 

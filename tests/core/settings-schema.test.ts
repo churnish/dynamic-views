@@ -405,7 +405,7 @@ describe('getBasesViewOptions — title and subtitle rows', () => {
   it('offers a Title property and a Subtitle property picker', () => {
     const options = getBasesViewOptions(
       'grid',
-      createMockConfig({ id: 'x-grid' }, []) as any
+      createMockConfig({}, []) as any
     );
     expect(findItem(options, 'titleProperty')).toBeDefined();
     expect(findItem(options, 'subtitleProperty')).toBeDefined();
@@ -414,7 +414,7 @@ describe('getBasesViewOptions — title and subtitle rows', () => {
   it('shows the Title property picker unconditionally', () => {
     const options = getBasesViewOptions(
       'grid',
-      createMockConfig({ id: 'x-grid' }, []) as any
+      createMockConfig({}, []) as any
     );
     expect(findItem(options, 'titleProperty').shouldHide).toBeUndefined();
   });
@@ -422,7 +422,7 @@ describe('getBasesViewOptions — title and subtitle rows', () => {
   it('hides the Subtitle property picker while no title property is set', () => {
     const options = getBasesViewOptions(
       'grid',
-      createMockConfig({ id: 'x-grid' }, []) as any
+      createMockConfig({}, []) as any
     );
     expect(findItem(options, 'subtitleProperty').shouldHide()).toBe(true);
   });
@@ -430,7 +430,7 @@ describe('getBasesViewOptions — title and subtitle rows', () => {
   it('offers only properties present in the view order', () => {
     const options = getBasesViewOptions(
       'grid',
-      createMockConfig({ id: 'x-grid' }, ['note.title']) as any
+      createMockConfig({}, ['note.title']) as any
     );
     for (const key of ['titleProperty', 'subtitleProperty']) {
       const { filter } = findItem(options, key);
@@ -442,20 +442,14 @@ describe('getBasesViewOptions — title and subtitle rows', () => {
   // The gate reads through the schema's type-checked string reader, so a
   // hand-edited non-string falls back to the default rather than to truthiness.
   it('hides the title rows when titleProperty is a non-string', () => {
-    const config = createMockConfig(
-      { id: 'x-grid', titleProperty: 42 },
-      []
-    ) as any;
+    const config = createMockConfig({ titleProperty: 42 }, []) as any;
     expect(
       findItem(getBasesViewOptions('grid', config), 'titleLines').shouldHide()
     ).toBe(true);
   });
 
   it('treats a whitespace-only title property as unset', () => {
-    const config = createMockConfig(
-      { id: 'x-grid', titleProperty: '   ' },
-      []
-    ) as any;
+    const config = createMockConfig({ titleProperty: '   ' }, []) as any;
     expect(
       findItem(getBasesViewOptions('grid', config), 'titleLines').shouldHide()
     ).toBe(true);
@@ -477,7 +471,7 @@ describe('getBasesViewOptions — text role exclusivity', () => {
   ): Record<string, (prop: string) => boolean> => {
     const options = getBasesViewOptions(
       'grid',
-      createMockConfig({ id: 'x-grid', ...over }, ORDER) as any
+      createMockConfig({ ...over }, ORDER) as any
     );
     return Object.fromEntries(
       ROLE_KEYS.map((key) => [key, findItem(options, key).filter])
@@ -554,7 +548,7 @@ describe('getBasesViewOptions — subtitleLines gate', () => {
     const verb = hidden ? 'hides' : 'shows';
     it(`${verb} Subtitle lines for title="${titleProperty}", subtitle="${subtitleProperty}"`, () => {
       const config = createMockConfig(
-        { id: 'x-grid', titleProperty, subtitleProperty },
+        { titleProperty, subtitleProperty },
         [titleProperty, subtitleProperty].filter(Boolean)
       ) as any;
       const item = findItem(
@@ -570,10 +564,7 @@ describe('getBasesViewOptions — tint gate', () => {
   const options = (over: Record<string, unknown> = {}) =>
     getBasesViewOptions(
       'grid',
-      createMockConfig(
-        { id: 'x-grid', imageProperty: 'note.cover', ...over },
-        []
-      ) as any
+      createMockConfig({ imageProperty: 'note.cover', ...over }, []) as any
     );
 
   // Only the two formats that paint over the image have anything to tint.
@@ -951,7 +942,7 @@ describe('getBasesViewOptions — custom colour row gates', () => {
 
   for (const [customKey, dropdownKey, extraKey, extraConfig] of cases) {
     it(`hides ${customKey} unless ${dropdownKey} reads custom`, () => {
-      const base: Record<string, unknown> = { id: 'x-grid', ...extraConfig };
+      const base: Record<string, unknown> = { ...extraConfig };
       if (extraKey) setSectionProperty(base, extraKey);
       const hidden = findItem(
         getBasesViewOptions(
@@ -979,7 +970,6 @@ describe('getBasesViewOptions — custom colour row gates', () => {
   it('keeps Custom subtitle color hidden when the subtitle is off', () => {
     const config = createMockConfig(
       {
-        id: 'x-grid',
         titleProperty: 'note.title',
         subtitleProperty: '',
         subtitleColor: 'custom',
@@ -995,7 +985,7 @@ describe('getBasesViewOptions — custom colour row gates', () => {
 
   it('hides the property name colour rows when names are hidden', () => {
     const config = createMockConfig(
-      { id: 'x-grid', propertyNames: 'hide', propertyNameColor: 'custom' },
+      { propertyNames: 'hide', propertyNameColor: 'custom' },
       []
     ) as any;
     const options = getBasesViewOptions('grid', config);
@@ -1006,10 +996,7 @@ describe('getBasesViewOptions — custom colour row gates', () => {
   });
 
   it('shows the property value colour dropdown unconditionally', () => {
-    const config = createMockConfig(
-      { id: 'x-grid', propertyNames: 'hide' },
-      []
-    ) as any;
+    const config = createMockConfig({ propertyNames: 'hide' }, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
       'propertyValueColor'
@@ -1055,10 +1042,7 @@ describe('readBasesSettings — icon property', () => {
 
 describe('getBasesViewOptions — icon rows', () => {
   const options = (over: Record<string, unknown> = {}) =>
-    getBasesViewOptions(
-      'grid',
-      createMockConfig({ id: 'x-grid', ...over }, []) as any
-    );
+    getBasesViewOptions('grid', createMockConfig({ ...over }, []) as any);
 
   // Carries no gate at all: the Icon section stays visible with no title
   // property set, so it can be configured before the title that renders it.
@@ -1168,7 +1152,7 @@ describe('getBasesViewOptions — icon rows', () => {
     const opts = getBasesViewOptions(
       'grid',
       createMockConfig(
-        { id: 'x-grid', titleProperty, iconProperty: 'note.icon' },
+        { titleProperty, iconProperty: 'note.icon' },
         order
       ) as any
     );
@@ -1180,7 +1164,7 @@ describe('getBasesViewOptions — subtitle placement row', () => {
   const options = (over: Record<string, unknown> = {}) =>
     getBasesViewOptions(
       'grid',
-      createMockConfig({ id: 'x-grid', ...over }, SECTION_ORDER) as any
+      createMockConfig({ ...over }, SECTION_ORDER) as any
     );
 
   it('shows the placement row with both a title and a subtitle property', () => {
@@ -1248,7 +1232,7 @@ describe('getBasesViewOptions — colour property row gates', () => {
 
   for (const [propertyKey, dropdownKey, extraKey, extraConfig] of cases) {
     it(`hides ${propertyKey} unless ${dropdownKey} reads property`, () => {
-      const base: Record<string, unknown> = { id: 'x-grid', ...extraConfig };
+      const base: Record<string, unknown> = { ...extraConfig };
       if (extraKey) setSectionProperty(base, extraKey);
       const hidden = findItem(
         getBasesViewOptions(
@@ -1276,7 +1260,6 @@ describe('getBasesViewOptions — colour property row gates', () => {
   it('keeps the title colour property row hidden when titles are off', () => {
     const config = createMockConfig(
       {
-        id: 'x-grid',
         titleProperty: '',
         titleColor: 'property',
       },
@@ -1292,7 +1275,6 @@ describe('getBasesViewOptions — colour property row gates', () => {
   it('keeps the subtitle colour property row hidden when the subtitle is off', () => {
     const config = createMockConfig(
       {
-        id: 'x-grid',
         titleProperty: 'note.title',
         subtitleProperty: '',
         subtitleColor: 'property',
@@ -1309,7 +1291,6 @@ describe('getBasesViewOptions — colour property row gates', () => {
   it('keeps the text preview colour property row hidden with its section', () => {
     const config = createMockConfig(
       {
-        id: 'x-grid',
         textPreviewProperty: '',
         showNoteContent: false,
         textPreviewColor: 'property',
@@ -1325,7 +1306,7 @@ describe('getBasesViewOptions — colour property row gates', () => {
 
   it('keeps the property name colour property row hidden when names are hidden', () => {
     const config = createMockConfig(
-      { id: 'x-grid', propertyNames: 'hide', propertyNameColor: 'property' },
+      { propertyNames: 'hide', propertyNameColor: 'property' },
       []
     ) as any;
     const item = findItem(
@@ -1419,4 +1400,53 @@ describe('extractBasesTemplate — embedded height', () => {
       expect(result.embeddedHeight).toBeUndefined();
     }
   );
+});
+
+// ---------------------------------------------------------------------------
+// Title property default — what the picker shows before the seed reaches config
+// ---------------------------------------------------------------------------
+
+/**
+ * cleanUpBaseFile seeds `titleProperty` into the `.base` file, but that write lands
+ * up to a save debounce later. Without a matching schema default the picker reads
+ * empty while the card already shows a title, which is what the user sees as
+ * "Title property stays blank until I reopen the view".
+ *
+ * These run with no `window.app`, so the persistence manager never resolves — which
+ * is the point: seeding a title must not depend on a template being reachable.
+ */
+describe('getBasesViewOptions title default', () => {
+  const titleDefault = (config?: ReturnType<typeof createMockConfig>) => {
+    const flat: { key?: string; default?: unknown }[] = [];
+    const walk = (rows: unknown[]) =>
+      rows.forEach((r) => {
+        const row = r as { items?: unknown[] };
+        if (row?.items) walk(row.items);
+        else flat.push(r as { key?: string; default?: unknown });
+      });
+    walk(getBasesViewOptions('grid', config as never));
+    return flat.find((r) => r.key === 'titleProperty')?.default;
+  };
+
+  it('offers file.name to a view with neither marker', () => {
+    expect(titleDefault(createMockConfig({}, ['file.name']))).toBe('file.name');
+  });
+
+  it('offers file.name when there is no config at all', () => {
+    expect(titleDefault(undefined)).toBe('file.name');
+  });
+
+  it('offers nothing to an initialized view, whose own value applies', () => {
+    expect(
+      titleDefault(createMockConfig({ newView: false }, ['file.name']))
+    ).toBe('');
+  });
+
+  // Re-seeding a view written before `newView` existed would overwrite a title the
+  // user had cleared.
+  it('offers nothing to a view carrying the retired id', () => {
+    expect(
+      titleDefault(createMockConfig({ id: 'oebzbo Masonry' }, ['file.name']))
+    ).toBe('');
+  });
 });

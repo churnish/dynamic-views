@@ -22,12 +22,20 @@ const pm = app.plugins.plugins['dynamic-views'].persistenceManager;
 
 Edit the `.base` file YAML via filesystem tools (Edit tool, `app.vault.adapter.write()`), then close the leaf and reopen it. `openFile` on the same leaf does NOT re-parse the YAML.
 
-Bases UI state (collapsed groups):
+Bases UI state (collapsed groups) is **not** part of `pm`. Group folds live in per-device localStorage, one key per `.base` file, one entry per view name:
 
 ```js
-pm.getBasesState(viewId);   // { collapsedGroups: [...] }
-pm.setBasesState(viewId, { collapsedGroups: ['Group A'] });
+app.loadLocalStorage('dynamic-views-group-fold-Folder/Books.base');
+// { 'Grid': ['Fiction'], 'Masonry': [] }
+app.saveLocalStorage('dynamic-views-group-fold-Folder/Books.base', {
+  Grid: ['Fiction'],
+});
 ```
+
+- **Per device, never synced.** The store sits in localStorage rather than `data.json`, matching native Bases — folds survive reopening the view and restarting the app, but do not travel between devices.
+- **Isolated from native Bases.** Native uses `bases-group-fold-<path>`; the plugin's own prefix keeps the two stores from ever mixing.
+- **A renamed view starts unfolded.** Entries are keyed by view name, so a rename orphans the old one. Native behaves identically.
+- **A code block persists nothing.** A ` ```base ` code block has no file path to key on, so its folds last only as long as the view stays open — again matching native.
 
 ### Templates
 
@@ -237,4 +245,4 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 - **Hardcoded fields**: `showPropertiesAbove` and `invertPropertyPosition` bypass `config.get()` and always use static defaults. They have no schema entries, making them invisible to users.
 - **One setting, one property**: `imageProperty` and `iconProperty` each name a single property. A picker only ever writes one; a comma in a hand-edited `.base` resolves to the first name and the rest are ignored, with no fall-through when that first property is empty.
 - **One property, one text role**: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` each render the property's own text on the card, so the pickers are mutually exclusive — choosing a property for one removes it from the other three. A subtitle stored while the title is empty is inert and reserves nothing. A collision that reaches storage anyway — via that inert window, or a hand-edited `.base` — is resolved at read time in the fixed precedence title, subtitle, text preview, URL: the first role keeps the property, the later ones resolve to empty. The file is not rewritten.
-- **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `cleanUpBaseFile()` seeds `titleProperty: file.name` on a view's first standalone open and never again, so a cleared title stays cleared.
+- **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `cleanUpBaseFile()` seeds `titleProperty: file.name` on the standalone open that initializes a view, marks it initialized in the same pass, and never seeds it again — so a cleared title stays cleared.

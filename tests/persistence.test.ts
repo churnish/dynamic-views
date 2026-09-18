@@ -37,7 +37,6 @@ describe('PersistenceManager', () => {
       const mockData = {
         pluginSettings: { smartTimestamp: true },
         templates: {},
-        basesStates: {},
       };
 
       mockPlugin.loadData = vi.fn().mockResolvedValue(mockData);
@@ -235,89 +234,6 @@ describe('PersistenceManager', () => {
     });
   });
 
-  describe('getBasesState', () => {
-    it('should return default state when no viewId', () => {
-      const state = manager.getBasesState();
-      expect(state).toEqual({ collapsedGroups: [] });
-    });
-
-    it('should return default state for unknown viewId', () => {
-      const state = manager.getBasesState('unknown-view');
-      expect(state).toEqual({ collapsedGroups: [] });
-    });
-
-    it('should return stored state for known viewId', async () => {
-      await manager.setBasesState('view-1', {
-        collapsedGroups: ['group1', 'group2'],
-      });
-
-      const state = manager.getBasesState('view-1');
-      expect(state.collapsedGroups).toEqual(['group1', 'group2']);
-    });
-  });
-
-  describe('setBasesState', () => {
-    it('should store collapsed groups', async () => {
-      await manager.setBasesState('view-1', {
-        collapsedGroups: ['group1'],
-      });
-
-      const state = manager.getBasesState('view-1');
-      expect(state.collapsedGroups).toEqual(['group1']);
-    });
-
-    it('should delete entry when collapsedGroups empty', async () => {
-      await manager.setBasesState('view-1', {
-        collapsedGroups: ['group1'],
-      });
-      await manager.setBasesState('view-1', { collapsedGroups: [] });
-
-      // After clearing, should return default
-      const state = manager.getBasesState('view-1');
-      expect(state).toEqual({ collapsedGroups: [] });
-    });
-
-    it('should not store when no viewId', async () => {
-      await manager.setBasesState(undefined, { collapsedGroups: ['group1'] });
-
-      // Should not have saved
-      expect(mockPlugin.saveData).not.toHaveBeenCalled();
-    });
-
-    it('should sanitize collapsedGroups', async () => {
-      const { sanitizeString } = (await import('../src/utils/sanitize')) as any;
-
-      await manager.setBasesState('view-1', {
-        collapsedGroups: ['group1', 'group2'],
-      });
-
-      expect(sanitizeString).toHaveBeenCalled();
-    });
-  });
-
-  describe('migrateBasesState', () => {
-    it('should move state from old to new ID', async () => {
-      await manager.setBasesState('abc123-Old Name', {
-        collapsedGroups: ['group1'],
-      });
-
-      await manager.migrateBasesState('abc123-Old Name', 'abc123-New Name');
-
-      const oldState = manager.getBasesState('abc123-Old Name');
-      const newState = manager.getBasesState('abc123-New Name');
-
-      expect(oldState).toEqual({ collapsedGroups: [] }); // Cleared
-      expect(newState.collapsedGroups).toEqual(['group1']);
-    });
-
-    it("should do nothing if old state doesn't exist", async () => {
-      await manager.migrateBasesState('abc123-Nonexistent', 'abc123-New Name');
-
-      const state = manager.getBasesState('abc123-New Name');
-      expect(state).toEqual({ collapsedGroups: [] });
-    });
-  });
-
   describe('getSettingsTemplate', () => {
     it('should return undefined for non-existent template', () => {
       const template = manager.getSettingsTemplate('grid');
@@ -352,19 +268,6 @@ describe('PersistenceManager', () => {
       await manager.setSettingsTemplate('grid', { cardSize: 300 });
 
       expect(mockPlugin.saveData).toHaveBeenCalled();
-    });
-  });
-
-  describe('viewId-based isolation', () => {
-    it('should keep separate states for different viewIds', async () => {
-      await manager.setBasesState('view-1', { collapsedGroups: ['g1'] });
-      await manager.setBasesState('view-2', { collapsedGroups: ['g2', 'g3'] });
-
-      const state1 = manager.getBasesState('view-1');
-      const state2 = manager.getBasesState('view-2');
-
-      expect(state1.collapsedGroups).toEqual(['g1']);
-      expect(state2.collapsedGroups).toEqual(['g2', 'g3']);
     });
   });
 

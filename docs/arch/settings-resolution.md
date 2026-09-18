@@ -1,6 +1,6 @@
 ---
 title: Settings resolution pipeline
-description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, and migration.
+description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, and the new-view gate.
 author: 🤖 Generated with Claude Code
 updated: 2026-09-14
 ---
@@ -8,7 +8,7 @@ updated: 2026-09-14
 
 See also: [`odkb/obsidian-api-quirks.md`](https://github.com/churnish/odkb/blob/main/obsidian-api-quirks.md)
 
-The settings resolution pipeline merges static defaults, template overrides, and per-view config into fully resolved settings objects for Bases. Covers the three-layer resolution chain, sparse storage pattern, order-set blanking of property settings, stale config guards, type coercion, template system, and migration. For the user-facing setting keys, defaults, ranges, and programmatic API, see [view-configuration.md](../patterns/view-configuration.md).
+The settings resolution pipeline merges static defaults, template overrides, and per-view config into fully resolved settings objects for Bases. Covers the three-layer resolution chain, sparse storage pattern, order-set blanking of property settings, stale config guards, type coercion, the template system, and the one-shot new-view gate. For the user-facing setting keys, defaults, ranges, and programmatic API, see [view-configuration.md](../patterns/view-configuration.md).
 
 ## Files
 
@@ -16,10 +16,11 @@ The settings resolution pipeline merges static defaults, template overrides, and
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `src/constants.ts`              | Static defaults (`VIEW_DEFAULTS`, `BASES_DEFAULTS`, `PLUGIN_SETTINGS`)                                             |
 | `src/types.ts`                  | `ViewDefaults`, `PluginSettings`, `ResolvedSettings`, `BasesDefaults`                                         |
-| `src/persistence.ts`            | `PersistenceManager` — sparse storage, sanitization, template CRUD, migration                                      |
+| `src/persistence.ts`            | `PersistenceManager` — sparse storage, sanitization, template CRUD                                      |
 | `src/core/settings-schema.ts` | `readBasesSettings()`, `extractBasesTemplate()`, `getBasesViewOptions()` schema builder                            |
 | `src/core/view-validation.ts` | `VALID_VIEW_VALUES`, `VIEW_DEFAULTS_TYPES` — shared validation constants for YAML cleanup, template cleanup, and runtime enum validation |
-| `src/bases/utils.ts`            | `cleanUpBaseFile()` — YAML cleanup, template injection, ID management                                              |
+| `src/bases/utils.ts`            | `cleanUpBaseFile()` — YAML cleanup, template injection, new-view initialization                                    |
+| `src/bases/card-view-shared.ts` | `cleanUpForView()` — the per-view-name gate that decides when `cleanUpBaseFile()` runs                             |
 
 ## Core data structures
 
@@ -91,8 +92,9 @@ Top-level persisted structure.
 | Field            | Type                                                          | Purpose                                      |
 | ---------------- | ------------------------------------------------------------- | -------------------------------------------- |
 | `pluginSettings` | `Partial<PluginSettings>`                                     | Sparse plugin-level settings                 |
-| `templates`      | `Partial<Record<'grid' \| 'masonry', SettingsTemplate>>`      | Settings snapshots for new views             |
-| `basesStates`    | `Record<string, BasesUIState>`                                | Per-view collapsed groups (keyed by view ID) |
+| `templates`      | `Partial<Record<'grid' \| 'masonry', SettingsTemplate>>`      | Settings snapshots stamped into a view when it is initialized |
+
+`data.json` holds settings only. Group fold state is per-device and lives in localStorage — see [group-fold-store.ts](../../src/core/group-fold-store.ts) and write path 6 in [write-path-safety.md](write-path-safety.md).
 
 ## Resolution chains
 
@@ -120,10 +122,10 @@ Return type: `ResolvedSettings`.
 ```
 1. VIEW_DEFAULTS + BASES_DEFAULTS              (static merge)
 2. getMinimumColumnsDefault(viewType)          (view-type-specific: masonry=2, grid=1)
-3. template (if new view)                      (Object.assign onto merged defaults)
+3. template (if uninitialized view)            (Object.assign onto merged defaults)
 ```
 
-New view detection: `!config || config.get('id') == null`. The `id` field is assigned by `cleanUpBaseFile()` on first render — absence means never rendered.
+New view detection: `!config || config.get('newView') !== false`. `cleanUpBaseFile()` writes `newView: false` the first time it initializes a view, so any other value — absent or `true` — means the view has never been initialized.
 
 ## Resolution algorithm
 
@@ -184,13 +186,13 @@ Enum fields (`imageFormat`, `propertyNames`, `showFileImages`, etc.) use `getVal
 | `VIEW_DEFAULTS` | Always | Always | Always | Always |
 | `BASES_DEFAULTS` | Always (overrides `VIEW_DEFAULTS`) | Always | Always | Always |
 | `templateOverrides` | Only if `isNewView` | Never | Merged into defaults | Skipped |
-| `config.get()` | Always (may return pre-populated schema defaults) | Always (authoritative) | Reads schema defaults (pre-populated by Obsidian) | Reads user-set values |
+| `config.get()` | Always (returns `undefined` for every key the YAML does not carry) | Always (authoritative) | Reads template-injected values, or nothing | Reads user-set values |
 | `pluginSettings` | Always (separate key namespace) | Always | Always | Always |
 | `previousSettings` | Not available (no prior render) | Stale enum fallback only | Not available | Passed from `lastRenderedSettings` |
 
-On first render of a **new view**, Obsidian pre-populates the `.base` YAML with schema defaults from `getBasesViewOptions()`. Then `cleanUpBaseFile()` overwrites those with template values. So `config.get()` returns template-injected values, and `templateOverrides` in `readBasesSettings()` serves as a belt-and-suspenders fallback for any keys that `cleanUpBaseFile()` missed.
+On first render of a **new view**, the `.base` YAML carries only what the user set — Obsidian does not seed schema defaults into it (see [Obsidian does not pre-populate schema defaults](#obsidian-does-not-pre-populate-schema-defaults)). `cleanUpBaseFile()` then writes the template into the YAML, so `config.get()` returns template-injected values, and `templateOverrides` in `readBasesSettings()` serves as a belt-and-suspenders fallback for any keys that `cleanUpBaseFile()` missed.
 
-On first render of an **existing view** (app restart), `config.get()` returns the user's saved YAML values directly. No template overrides are applied — `isNewView` is `false` because the view already has an `id`.
+On first render of an **existing view** (app restart), `config.get()` returns the user's saved YAML values directly. No template overrides are applied — `isNew` is `false` because the view already carries `newView: false`.
 
 ## Cleanup lifecycle
 
@@ -198,31 +200,38 @@ On first render of an **existing view** (app restart), `config.get()` returns th
 
 ### When it runs
 
-Called from `processDataUpdate()` (inside `onDataUpdated()`) only when:
-- **First render**: `this.viewId` is not set yet.
-- **View rename**: `this.viewId` doesn't end with the current view name.
+Called from `processDataUpdate()` (inside `onDataUpdated()`) through `cleanUpForView(viewName)` on `CardViewShared`, which gates on a single field, `cleanedUpForViewName`: the cleanup runs when the name it holds differs from the view name being rendered, and the field is then set to that name.
 
-It is intentionally skipped on subsequent renders to avoid `vault.process()` racing with Obsidian's debounced `config.set()` file writes.
+The gate is **name-keyed, not once-per-instance**. Three consequences follow:
+
+| Situation | Behavior |
+|---|---|
+| Same view re-renders | Skipped — the field already holds that name |
+| User switches view within one base | Runs again — Obsidian reuses the instance and swaps the config, so the new name has not been cleaned up yet |
+| View added to an already-open base | Runs again, which is the only reason the new view gets seeded and stamped at all |
+| View renamed | Runs again — a rename is indistinguishable from a different name. Nothing beyond ordinary key cleanup happens, because the view already carries `newView: false` |
+
+It is intentionally skipped on subsequent renders to avoid `vault.process()` racing with Obsidian's debounced `config.set()` file writes. Re-running it for a name is harmless in any case: seeding and template injection are gated on `newView`, not on the cleanup itself.
 
 ### What it does (in order)
 
-1. **Caller guard**: Aborts (returns `null`) if the calling view's name isn't in the on-disk YAML yet (Obsidian may not have flushed a newly created view).
-2. **ID pre-scan**: Counts ID occurrences across all view entries to detect duplicates. Used in step 3 to distinguish renames from duplicates.
-3. **ID management**: For each Dynamic Views view entry:
-   - If `id` is missing or the name portion doesn't match the current view name, generates a new `id` (`{hash} {viewName}`; a hyphen in place of the space is the older form and still parses).
-   - **Rename detection**: If an existing unique ID's name portion changed, it's a rename (not a new view). The old `basesState` is migrated to the new ID via `migrateBasesState()`.
-   - **New view detection**: If a new ID is needed and it's NOT a rename, it's a new view. Template values are injected into the YAML (see [Template application](#template-system)).
-4. **Stale key removal**: Deletes any key not in `ALLOWED_VIEW_KEYS` (a union of Bases-native keys, `ViewDefaults` keys, `isTemplate`, and `id`).
+1. **Caller guard**: Returns the file content unchanged — from **inside** `vault.process()` — if the calling view's name isn't in the on-disk YAML yet (Obsidian may not have flushed a newly created view). The function itself still resolves with a Map; it is simply empty, so the caller finds no entry for its view name and passes no template overrides.
+2. **Legacy `id` strip**: A view still carrying an `id` from the retired scheme is mapped to `newView: false` in the same pass that deletes the key, so an existing view is never re-seeded or re-stamped. This is the only transitional line, and it is deletable once no `.base` in the wild carries an `id`.
+3. **Initialization check**: For each Dynamic Views view entry, `newView` decides everything:
+   - **`newView: false`** — initialized. Nothing further happens, ever.
+   - **Absent or `true`** — uninitialized. Template values are injected into the YAML (see [Template application](#template-system)), the title is seeded (step 7), and `newView: false` is written.
+   - A **duplicated view** carries `newView: false` forward with the rest of the copied YAML, so it keeps the settings it was duplicated from instead of being re-detected as new and stamped over.
+4. **Stale key removal**: Deletes any key not in `ALLOWED_VIEW_KEYS` (a union of Bases-native keys, `ViewDefaults` keys, `isTemplate`, and `newView`).
 5. **Type validation**: Deletes values whose type doesn't match `VIEW_DEFAULTS_TYPES` (skipping `minimumColumns` — YAML stores strings, defaults store numbers).
 6. **Enum validation**: Resets invalid enum values to the first entry in `VALID_VIEW_VALUES`.
-7. **Title seeding**: In the new-view branch only, writes `titleProperty: file.name` when the key holds no value — the VALUE is tested, not key presence, because Obsidian pre-populates the empty schema default. The template write that follows overwrites it, so a template naming a title wins.
+7. **Title seeding**: In the uninitialized branch only, writes `titleProperty: file.name` when the key holds no value — the VALUE is tested, not key presence, so a key written as `''` before the view was ever initialized is still seeded. The template write that follows overwrites it, so a template naming a title wins.
 8. **Sparse cleanup**: Deletes YAML keys whose value matches `VIEW_DEFAULTS`, with two exceptions:
    - Keys in `BASES_DEFAULTS` are preserved (the `VIEW_DEFAULTS` value is a meaningful non-default choice in Bases context).
    - Keys present in the active template are preserved (the `VIEW_DEFAULTS` value is an explicit user choice that differs from the template-modified effective default).
 
 ### Return value
 
-Returns `Promise<Map<string, { id: string; isNew: boolean }> | null>`. Returns `null` on early abort (no file, not a `.base` file, caller view not found in YAML). Callers use optional chaining (`viewIds?.get(viewName)`) and check `isNew` to decide whether to pass `templateOverrides` to `readBasesSettings()`.
+Returns `Promise<Map<string, boolean> | null>` — view name to `isNew`. `null` means the function never opened a file at all (no file, or not a `.base` file). The caller guard is NOT a `null`: it returns from inside `vault.process()`, so the Map resolves normally but is empty. Callers use optional chaining (`result?.get(viewName)`) and pass `templateOverrides` to `readBasesSettings()` only when it reads `true`; `cleanUpForView()` additionally uses `result?.has(viewName)` to tell "processed, not new" from "not processed at all".
 
 ## Role of view-validation.ts
 
@@ -245,10 +254,11 @@ Only non-default values are persisted. This keeps `data.json` minimal and ensure
 
 ### Where sparse filtering occurs
 
+Group folds are absent from this table: they no longer live in `data.json` at all. `saveGroupFolds()` applies the same sparse discipline to its localStorage record — an unfolded view drops its entry, and a file whose every view is unfolded drops the whole key.
+
 | Location                 | What it filters        | Comparison target                            | Special handling                                                                                               |
 | ------------------------ | ---------------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `setPluginSettings()`    | Plugin settings        | `PLUGIN_SETTINGS`                            | Shallow sanitize before compare; dispatches `PLUGIN_SETTINGS_CHANGE` via `app.workspace.trigger()` after saving     |
-| `setBasesState()`        | Collapsed groups       | Empty array                                  | Empty -> delete key                                                                                            |
 | `extractBasesTemplate()` | Template values        | `VIEW_DEFAULTS` merged with `BASES_DEFAULTS` | Only non-default pairs retained                                                                                |
 | `save()`                 | Top-level keys         | Empty object check                           | Skips empty sub-objects entirely                                                                               |
 
@@ -334,9 +344,9 @@ Bases YAML stores dropdown values as strings (`"one"`, `"two"`), but `ViewDefaul
 
 ### Applying a template to new views
 
-**Schema defaults** (GUI population): `getBasesViewOptions()` applies template values via `Object.assign(d, template)` before building the schema. Only applies when `isNewView` (`!config || config.get('id') == null`).
+**Schema defaults** (GUI population): `getBasesViewOptions()` applies template values via `Object.assign(d, template)` before building the schema. Only applies when `isNewView` (`!config || config.get('newView') !== false`).
 
-**YAML injection** (`cleanUpBaseFile()`): When a new view is detected (needs new ID and is not a rename), template values are injected directly into the YAML object, **unconditionally overwriting** existing values:
+**YAML injection** (`cleanUpBaseFile()`): When an uninitialized view is detected (`newView` absent or `true`), template values are injected directly into the YAML object, **unconditionally overwriting** existing values:
 
 ```ts
 for (const [key, value] of Object.entries(template)) {
@@ -351,7 +361,11 @@ for (const [key, value] of Object.entries(template)) {
 }
 ```
 
-Unconditional override is required because Obsidian pre-populates ALL schema defaults into the `.base` YAML config when creating a new view through the UI — `cleanUpBaseFile` runs AFTER this pre-population, so all keys already exist. A `if (!(key in viewObj))` guard would silently skip every template value.
+### Obsidian does not pre-populate schema defaults
+
+Verified against Obsidian 1.14.2: `addView` constructs the view with no data, and `display()` only reads `config.get(key) ?? default`. The schema's defaults therefore live in the settings GUI, never in the `.base` YAML — a new view's file carries only what was written into it.
+
+Template injection still overwrites unconditionally rather than filling gaps. A key that IS present on an uninitialized view was hand-written or left by an older build, not chosen by this view's user, so a `if (!(key in viewObj))` guard would silently skip the template value it was meant to place.
 
 **Config fallbacks** (`readBasesSettings()`): `templateOverrides` are spread into `defaults` so config reads fall back to template values before static defaults.
 
@@ -369,22 +383,19 @@ Templates participate in the resolution chain at three points, each serving a di
 | YAML injection | `cleanUpBaseFile()` | Writes template values directly into the `.base` file YAML |
 | Config fallback | `readBasesSettings()` | Ensures `config.get()` falls back to template values before static defaults |
 
-All three use the same new-view detection (`id` field absence) and the same template source (`persistenceManager.getSettingsTemplate()`). The redundancy is intentional — YAML injection is the primary mechanism, but config fallbacks cover any keys that `cleanUpBaseFile()` didn't write (e.g., if `vault.process()` failed silently).
+All three use the same new-view detection (`newView` not `false`) and the same template source (`persistenceManager.getSettingsTemplate()`). The redundancy is intentional — YAML injection is the primary mechanism, but config fallbacks cover any keys that `cleanUpBaseFile()` didn't write (e.g., if `vault.process()` failed silently).
 
 ### New view detection
 
-`!config || config.get('id') == null` — the `id` field is assigned by `cleanUpBaseFile()` on first render. Absence of `id` means the view has never been rendered. The `!config` guard handles the case where Obsidian doesn't pass config.
+`!config || config.get('newView') !== false` — `cleanUpBaseFile()` writes `newView: false` the first time it initializes a view, so any other value means the view has never been initialized. The `!config` guard handles the case where Obsidian doesn't pass config.
 
 ## Migration
 
-### basesState migration (`migrateBasesState()`)
+### Legacy `id` mapping (`cleanUpBaseFile()`)
 
-When a view is renamed (detected in `cleanUpBaseFile()` as an existing unique ID whose name portion changed), the old basesState key is moved to the new ID:
+A view written before `newView` carries the retired `id` field, and that is the only evidence it was already initialized. It is mapped to `newView: false` in the same pass that strips the key, so no existing view is re-seeded or re-stamped on upgrade. This is the only transitional code, and it is deletable once no `.base` file in the wild carries an `id`.
 
-```ts
-this.data.basesStates[newId] = oldState;
-delete this.data.basesStates[oldId];
-```
+There is no migration for the collapsed-group state the `id` used to key. It moved from synced `data.json` to per-device localStorage, and a stale `basesStates` key in `data.json` is simply never read again and drops on the next save.
 
 ### Legacy YAML cleanup (`cleanUpBaseFile()`)
 
@@ -399,16 +410,16 @@ Invalid enum values are reset to the first valid value from `VALID_VIEW_VALUES`.
 ## Key invariants
 
 1. **Template is read-only until explicitly toggled.** The `isTemplate` toggle is the only way to snapshot current settings as a template. Templates are never auto-updated.
-2. **New view detection uses three functionally equivalent signals.** Schema defaults: `!config || config.get('id') == null`. YAML injection: `cleanUpBaseFile()` checks raw `viewObj.id` presence and name match, returns `isNew` flag. Config fallbacks: caller passes `templateOverrides` conditionally based on `isNew` from `cleanUpBaseFile()`.
+2. **New view detection uses three functionally equivalent signals.** Schema defaults: `!config || config.get('newView') !== false`. YAML injection: `cleanUpBaseFile()` checks raw `viewObj.newView`, returns the `isNew` flag. Config fallbacks: caller passes `templateOverrides` conditionally based on `isNew` from `cleanUpBaseFile()`.
 3. **One property, one text role.** `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` are de-duplicated in that fixed precedence at resolution, so no id is ever held by two roles — `getPropertiesRenderedElsewhere()` would otherwise suppress one row against two claims.
 4. **A subtitle never renders without a title.** `readBasesSettings()` blanks `subtitleProperty` whenever `titleProperty` is empty, as the last step after order-set blanking, so `hasTitle === false` implies `hasSubtitle === false`.
-5. **Only a view with no `id` is seeded a title.** `cleanUpBaseFile()` stamps an `id` on first render, so a title the user clears is never re-seeded — and no pre-existing view can be seeded either.
+5. **Only an uninitialized view is seeded a title.** `cleanUpBaseFile()` stamps `newView: false` on first render, so a title the user clears is never re-seeded — and no pre-existing view can be seeded either.
 6. **Stale config guards prevent reverts from duplicate callbacks.** `imageFormat` and `propertyNames` fall back to `previousSettings` when config returns invalid values.
 7. **`minimumColumns` requires coercion at every boundary.** Bases YAML stores `"one"`/`"two"` strings; internal types use `1 | 2` numbers. Masonry defaults to `2`, Grid to `1`. All sites use `getMinimumColumnsDefault(viewType)` as single source of truth.
 8. **Sparse storage ensures new defaults propagate.** Only non-default values are persisted, so adding a new default or changing an existing one automatically applies to all users who haven't overridden it.
 9. **Template cleanup runs on every plugin load.** Stale keys, wrong types, and invalid enum values are removed from templates before use.
-10. **Obsidian pre-populates schema defaults into new `.base` YAML.** `cleanUpBaseFile()` runs AFTER this, so template injection must unconditionally overwrite — not guard with `if (!(key in viewObj))`.
+10. **Obsidian does NOT pre-populate schema defaults into new `.base` YAML.** A key already present on an uninitialized view was hand-written or left by an older build, so template injection must still unconditionally overwrite — not guard with `if (!(key in viewObj))`.
 11. **`getBasesViewOptions()` is NOT called on view creation.** Only called when the settings panel is opened. Template injection for new views happens in `cleanUpBaseFile()`, not via schema defaults.
-12. **`cleanUpBaseFile()` runs only on first render or rename.** Subsequent renders skip it to avoid `vault.process()` racing with Obsidian's debounced config writes. The caller checks `!this.viewId || name mismatch`.
+12. **`cleanUpBaseFile()` runs once per view name an instance has served.** Subsequent renders of that name skip it to avoid `vault.process()` racing with Obsidian's debounced config writes. `cleanUpForView()` compares the incoming name against `cleanedUpForViewName`, and latches only on a pass that actually processed the view.
 13. **`VALID_VIEW_VALUES` and `VIEW_DEFAULTS_TYPES` are the single source of truth for validation.** `VALID_VIEW_VALUES` is shared by `cleanUpBaseFile()`, `cleanupTemplateSettings()`, and `getValidEnum()`. `VIEW_DEFAULTS_TYPES` is shared by `cleanUpBaseFile()` and `cleanupTemplateSettings()` (not used by `getValidEnum()`). Adding a new enum option or field type requires updating only `view-validation.ts` and `constants.ts`.
 14. **Templates participate at three resolution points.** Schema defaults (GUI), YAML injection (`cleanUpBaseFile`), and config fallbacks (`readBasesSettings`). All three use the same new-view detection and template source. The redundancy is a safety net — YAML injection is primary.

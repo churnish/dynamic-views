@@ -19,7 +19,11 @@ import type {
   ShadowDepthPreset,
   ShadowColorPreset,
 } from '../types';
-import { VIEW_DEFAULTS, BASES_DEFAULTS } from '../constants';
+import {
+  VIEW_DEFAULTS,
+  BASES_DEFAULTS,
+  SEEDED_TITLE_PROPERTY,
+} from '../constants';
 import {
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_RANGES,
@@ -161,11 +165,27 @@ export function getBasesViewOptions(
   config?: BasesViewConfig
 ): BasesAllOptions[] {
   // Merge settings template into defaults for NEW views only.
-  // Existing views (have an id from cleanUpBaseFile) use plain defaults —
-  // otherwise template-polluted defaults override user-cleared settings.
+  // Existing views (stamped `newView: false` by cleanUpBaseFile) use plain
+  // defaults — otherwise template-polluted defaults override user-cleared settings.
   const d = { ...VIEW_DEFAULTS, ...BASES_DEFAULTS };
   // Apply view-type-specific defaults before template merge so template can override them
   d.minimumColumns = getMinimumColumnsDefault(viewType);
+
+  // Must agree with CardViewShared.isUninitializedView() and cleanUpBaseFile()'s
+  // own predicate, legacy `id` included — a view written before `newView` existed
+  // must not read as new here either, or the GUI offers template values over
+  // settings it already has.
+  const isNewView =
+    !config ||
+    (config.get('newView') !== false && typeof config.get('id') !== 'string');
+
+  // cleanUpBaseFile seeds the title, but its `.base` write lands up to a save
+  // debounce later, so the picker would read empty while the card already shows a
+  // title. Outside the persistence-manager guard below: seeding a title does not
+  // depend on a template being resolvable, and before the template merge so a
+  // template that names a title still wins.
+  if (isNewView) d.titleProperty = SEEDED_TITLE_PROPERTY;
+
   if (viewType) {
     try {
       const plugin = window.app?.plugins?.plugins?.['dynamic-views'];
@@ -178,15 +198,10 @@ export function getBasesViewOptions(
           };
         }
       )?.persistenceManager;
-      if (pm) {
-        // Must agree with readBasesSettings(templateOverrides) and
-        // cleanUpBaseFile()'s YAML template injection on "new view" detection.
-        const isNewView = !config || config.get('id') == null;
-        if (isNewView) {
-          const template = pm.getSettingsTemplate(viewType);
-          if (template) {
-            Object.assign(d, template);
-          }
+      if (pm && isNewView) {
+        const template = pm.getSettingsTemplate(viewType);
+        if (template) {
+          Object.assign(d, template);
         }
       }
     } catch {
@@ -742,7 +757,7 @@ export function getBasesViewOptions(
       items: [
         {
           type: 'dropdown',
-          displayName: 'Property names',
+          displayName: 'Property name position',
           key: 'propertyNames',
           options: {
             above: 'Above',
@@ -1161,7 +1176,9 @@ export function readBasesSettings(
   previousSettings?: Partial<ResolvedSettings>,
   templateOverrides?: Partial<ViewDefaults>
 ): ResolvedSettings {
-  // Template overrides serve as fallbacks for new views whose config isn't populated yet.
+  // Template overrides serve as fallbacks for a new view, whose config holds none
+  // of these keys yet: Obsidian creates the view with no data, and the values
+  // cleanUpBaseFile writes reach `config` only on a later update.
   // View-type-specific defaults applied before template so template can override them.
   const defaults = {
     ...VIEW_DEFAULTS,

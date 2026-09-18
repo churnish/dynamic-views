@@ -22,7 +22,7 @@ Obsidian fires onDataUpdated()
        │
        ├─ shouldProcessDataUpdate()  ← hybrid throttle (may reject)
        ├─ guards: !data, isLoading   ← bail if no data yet
-       ├─ cleanUpBaseFile()          ← first render or view rename only
+       ├─ cleanUpBaseFile()          ← first render of each view name only
        ├─ readBasesSettings()        ← 3-layer merge + stale guards
        ├─ build renderHash           ← 9-component config composite
        ├─ detectEntryChanges()       ← entry adds/removes/reorders/edits

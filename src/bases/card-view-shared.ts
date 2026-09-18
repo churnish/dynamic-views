@@ -13,6 +13,7 @@ import {
   createFullScreenController,
 } from './full-screen';
 import {
+  cleanUpBaseFile,
   getSortMethod,
   hasGroupBy,
   serializeGroupKey,
@@ -22,6 +23,8 @@ import {
   setupStyleSettingsObserver,
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
+import { getConfigBaseFile } from './base-file';
+import { saveGroupFolds } from '../core/group-fold-store';
 import { getCardSpacing } from '../utils/style-settings';
 import { getOwnerWindow } from '../utils/owner-window';
 
@@ -54,9 +57,6 @@ import type {
   ViewDefaults,
 } from '../types';
 
-/** Namespace for embed UI-state keys, kept clear of the `{hash} {viewName}` ids cleanUpBaseFile mints. */
-const EMBED_STATE_KEY_PREFIX = 'embed:';
-
 export abstract class CardViewShared extends BasesView {
   /** Which view registration this instance is — passed to settings/template
    *  helpers that key off the view type. */
@@ -69,8 +69,7 @@ export abstract class CardViewShared extends BasesView {
   /** Whether this view sits inside a `.bases-embed` wrapper — both the
    *  `![[file.base]]` form and the ```base code block, since core sets that
    *  class on both. An embed skips the end indicator; it alone gets the edge
-   *  fade, the `embeddedHeight` config repair, and a UI-state key that falls
-   *  back to the host note. */
+   *  fade and the `embeddedHeight` config repair. */
   protected isEmbedded: boolean;
 
   /** Resolves from registry each time — survives hot-reload / plugin re-enable */
@@ -82,10 +81,10 @@ export abstract class CardViewShared extends BasesView {
   protected collapsedGroups: Set<string> = new Set();
   /** A render was skipped because the pane was collapsed; the reveal replays it. */
   protected pendingHiddenRender = false;
-  protected viewId: string | null = null;
-  /** Settings the last completed render resolved, and the two keys identifying the view they were resolved for. Written only by recordRenderedSettings so they can never drift apart. */
+  /** View name the last COMPLETED cleanUpBaseFile pass ran for. Cleanup runs on the first render of each view name this instance has served — a view switch within one base reuses the instance and swaps config, and a view added to an open base is seeded only because this is name-keyed rather than a boolean. Keeping it to that cadence is what stops vault.process() racing Obsidian's debounced config writes. */
+  protected cleanedUpForViewName: string | undefined = undefined;
+  /** Settings the last completed render resolved, and the config identifying the view they were resolved for. Written only by recordRenderedSettings so they can never drift apart. */
   protected lastRenderedSettings: ResolvedSettings | null = null;
-  private lastRenderedViewId: string | null = null;
   private lastRenderedConfig: unknown = null;
   protected totalEntries: number = 0;
   protected fullScreen: FullScreenController | null = null;
@@ -142,34 +141,65 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * The key this view's UI state (collapsed groups) persists under, or
-   * undefined when no stable key exists and nothing should be written.
+   * Path of the `.base` file this view's config is saved into, or undefined when
+   * there is none — the fold store keys off it.
    *
-   * A standalone view keys off the `{hash} {viewName}` id cleanUpBaseFile
-   * stamps into the `.base` YAML. `this.viewId` is null for an embed, because
-   * cleanUpBaseFile resolves the owning leaf's file — the host note — and bails
-   * on the `.base` extension check. But the id itself lives in the YAML the
-   * embed parses too, so reading it back off the config gives an embed the SAME
-   * key its standalone view uses, and the two share folds.
-   *
-   * The host-note fallback covers the cases with no id to share: a ```base code
-   * block, which has no `.base` file at all, and a base not yet opened
-   * standalone. Both converge on the id once one exists, at the cost of the
-   * folds recorded before that — self-healing, and only once.
-   *
-   * The `embed:` namespace cannot collide with a real id — the hash before an
-   * id's first separator is base36, so it never contains a colon.
+   * Read off the config, never `currentFile`: the latter resolves the owning
+   * leaf's file, which for an embed is the HOST note, so a `![[file.base]]` embed
+   * would key its folds separately from the same view opened standalone. A
+   * ```base code block genuinely has no file, and stores no folds at all.
    */
-  protected get basesStateKey(): string | undefined {
-    if (this.viewId) return this.viewId;
-    if (!this.isEmbedded) return undefined;
-    const sharedId = this.config?.get('id');
-    if (typeof sharedId === 'string' && sharedId) return sharedId;
-    const hostPath = this.currentFile?.path;
-    const viewName = this.config?.name;
-    // Half a key would alias across notes or across views in one note; losing the fold is the cheaper miss.
-    if (!hostPath || !viewName) return undefined;
-    return `${EMBED_STATE_KEY_PREFIX}${hostPath}::${viewName}`;
+  protected get baseFilePath(): string | undefined {
+    return getConfigBaseFile(this.config)?.path;
+  }
+
+  /**
+   * Run the `.base` YAML cleanup for this view once, and report whether the view
+   * had never been initialized — the caller turns that into template overrides.
+   */
+  protected async cleanUpForView(
+    viewName: string | undefined
+  ): Promise<boolean> {
+    // Read the marker before the cleanup pass, so the answer describes the view as this render found it rather than as the pass left it.
+    const isNewView = this.isUninitializedView();
+    if (this.cleanedUpForViewName !== viewName) {
+      const result = await cleanUpBaseFile(
+        this.app,
+        this.currentFile,
+        this.plugin,
+        viewName
+      );
+      // Latch only on a pass that actually processed THIS view. The callerViewName guard returns the file unchanged from inside vault.process, so cleanUpBaseFile still returns a Map — an empty one, which is truthy.
+      // A view is also absent from the Map while it is still typed `table` on disk, since the type filter skips it. Both windows last up to the 2s save debounce and must be retried on the next update.
+      if (viewName && result?.has(viewName))
+        this.cleanedUpForViewName = viewName;
+    }
+    return isNewView;
+  }
+
+  /**
+   * Whether this view still needs its title seed and template stamp, read from
+   * the in-memory config rather than from the `.base` file.
+   *
+   * Asking the file instead costs a visible flash. A new Bases view is always
+   * created as `type: table` — the default layout, which the user then changes to
+   * Grid or Masonry — and that change reaches disk only after Obsidian's save
+   * debounce, like any other config edit. Until it lands the file still reads
+   * `table`, so `cleanUpBaseFile`'s type filter skips the view. Measured on that
+   * path: 2058ms with no title, during which `file.name` holds no title role and
+   * renders as an ordinary property row instead.
+   *
+   * Mirrors `cleanUpBaseFile`'s own predicate, legacy `id` included, so a view
+   * written before `newView` existed is not re-seeded here either.
+   */
+  private isUninitializedView(): boolean {
+    // A ```base code block has no file to carry the marker, so it would read as
+    // new on every render. It keeps whatever its own YAML declares instead.
+    if (!getConfigBaseFile(this.config)) return false;
+    return (
+      this.config?.get('newView') !== false &&
+      typeof this.config?.get('id') !== 'string'
+    );
   }
 
   /** Get the collapse key for a group (sentinel for undefined keys) */
@@ -393,10 +423,13 @@ export abstract class CardViewShared extends BasesView {
     }
     setGroupHeadingCollapsed(headerEl, !wasCollapsed);
 
-    // Persist collapse state (async — in-memory state is authoritative)
-    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
-      collapsedGroups: Array.from(this.collapsedGroups),
-    });
+    // Persist collapse state (in-memory state is authoritative)
+    saveGroupFolds(
+      this.app,
+      this.baseFilePath,
+      this.config?.name,
+      Array.from(this.collapsedGroups)
+    );
 
     return wasCollapsed;
   }
@@ -409,9 +442,12 @@ export abstract class CardViewShared extends BasesView {
       const groupKey = g.hasKey() ? serializeGroupKey(g.key) : undefined;
       this.collapsedGroups.add(this.getCollapseKey(groupKey));
     }
-    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
-      collapsedGroups: Array.from(this.collapsedGroups),
-    });
+    saveGroupFolds(
+      this.app,
+      this.baseFilePath,
+      this.config?.name,
+      Array.from(this.collapsedGroups)
+    );
     this.renderState.lastRenderHash = '';
     this.onDataUpdated();
   }
@@ -419,9 +455,7 @@ export abstract class CardViewShared extends BasesView {
   /** Unfold all groups — called by command palette */
   public unfoldAllGroups(): void {
     this.collapsedGroups.clear();
-    void this.plugin.persistenceManager.setBasesState(this.basesStateKey, {
-      collapsedGroups: [],
-    });
+    saveGroupFolds(this.app, this.baseFilePath, this.config?.name, []);
     this.onDataUpdated();
   }
 
@@ -653,22 +687,17 @@ export abstract class CardViewShared extends BasesView {
     return settings;
   }
 
-  /** Record a completed render's settings. The only writer of the pair — an unpaired assignment would silently restore the cross-view leak staleConfigFallback exists to prevent. */
+  /** Record a completed render's settings, paired with the config they came from — an unpaired assignment would silently restore the cross-view leak staleConfigFallback exists to prevent. */
   protected recordRenderedSettings(settings: ResolvedSettings): void {
     this.lastRenderedSettings = settings;
-    this.lastRenderedViewId = this.viewId;
     this.lastRenderedConfig = this.config;
   }
 
   /** Previous settings to hand `readBasesSettings` as its stale-config fallback, or undefined when the last render belonged to a different view.
    *  The fallback exists because Obsidian fires duplicate `onDataUpdated()` calls whose config reads come back empty, and `getValidEnum` cannot tell those from a view that legitimately omits the key. Switching views inside one base reuses this instance and swaps `config` to a different view, so its omitted keys must resolve to their defaults instead of inheriting the view just left — otherwise a thumbnail view opened after a backdrop view keeps rendering backdrops until the base is reopened. */
   protected staleConfigFallback(): ResolvedSettings | undefined {
-    // Both keys, because neither alone covers every view: `viewId` is null for an embedded base (cleanUpBaseFile resolves the HOST note and bails), so two views of one embed would compare null to null and inherit each other's settings. The config object is swapped per view and its identity is stable across repeat updates within a view — measured across direct duplicate calls, config.set round trips and body-class changes — so it discriminates where the id cannot.
-    if (
-      this.lastRenderedViewId !== this.viewId ||
-      this.lastRenderedConfig !== this.config
-    )
-      return undefined;
+    // Config identity is the sole discriminator: `controller.query.views` holds one distinct config object per view and `controller.view.config` is one of them — verified live — so a view switch always swaps identity, standalone and embedded alike. Identity is stable across repeat updates within a view, measured across direct duplicate calls, config.set round trips and body-class changes.
+    if (this.lastRenderedConfig !== this.config) return undefined;
     return this.lastRenderedSettings ?? undefined;
   }
 
