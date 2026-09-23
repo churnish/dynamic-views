@@ -112,10 +112,16 @@ interface PosterLineCaps {
   textPreviewLinesCap: number;
 }
 
+/** Vertical extent in layout px, measured from contentEl's border-box top. */
+interface ClipSpan {
+  top: number;
+  bottom: number;
+}
+
 interface PosterClipMeasured extends PosterLineCaps {
   clipBottom: number;
-  rects: DOMRect[];
-  titleRect: DOMRect | undefined;
+  rects: ClipSpan[];
+  titleRect: ClipSpan | undefined;
   textPreviewLineHeight: number;
   subtitleLineHeight: number;
   titleLineHeight: number;
@@ -263,11 +269,24 @@ function measurePosterClipGeometry(
 
   if (contentEl.scrollHeight <= contentEl.clientHeight) return null;
 
-  const clipBottom =
-    contentEl.getBoundingClientRect().top + contentEl.clientHeight;
+  // Rects are visual space and carry every ancestor transform (the Enlarge scale), while clientHeight and the computed line heights are layout space, so rects are re-expressed in layout px from contentEl's top. offsetHeight rather than the computed height, which is box-sizing-dependent; it rounds to a whole pixel, so a difference within that rounding means no transform and the scale stays exactly 1 rather than picking up rounding noise.
+  const contentRect = contentEl.getBoundingClientRect();
+  const layoutHeight = contentEl.offsetHeight;
+  const scaleY =
+    layoutHeight > 0 && Math.abs(contentRect.height - layoutHeight) > 0.5
+      ? contentRect.height / layoutHeight
+      : 1;
+  const toSpan = (r: DOMRect): ClipSpan => ({
+    top: (r.top - contentRect.top) / scaleY,
+    bottom: (r.bottom - contentRect.top) / scaleY,
+  });
+  const clipBottom = contentEl.clientTop + contentEl.clientHeight;
 
-  const rects = clippable.map((el) => el.getBoundingClientRect());
-  const titleRect = (titleTextEl ?? titleEl)?.getBoundingClientRect();
+  const rects = clippable.map((el) => toSpan(el.getBoundingClientRect()));
+  const titleBox = titleTextEl ?? titleEl;
+  const titleRect = titleBox
+    ? toSpan(titleBox.getBoundingClientRect())
+    : undefined;
 
   const win = getOwnerWindow(cardEl);
   const textPreviewLineHeight = textPreviewEl

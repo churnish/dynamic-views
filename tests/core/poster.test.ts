@@ -756,6 +756,73 @@ describe('clipPosterStaticOverflow', () => {
       '4'
     );
   });
+
+  it('clips identically under an ancestor scale', () => {
+    function buildFixture(applyScale: boolean): {
+      card: HTMLElement;
+      textPreview: HTMLElement;
+      textWrapper: HTMLElement;
+    } {
+      const scale = applyScale ? 1.5 : 1;
+      const card = document.createElement('div');
+      card.classList.add('has-poster');
+      const content = document.createElement('div');
+      content.className = 'card-content';
+      Object.defineProperty(content, 'scrollHeight', {
+        value: 500,
+        configurable: true,
+      });
+      Object.defineProperty(content, 'clientHeight', {
+        value: 200,
+        configurable: true,
+      });
+      if (applyScale) {
+        Object.defineProperty(content, 'offsetHeight', {
+          value: 200,
+          configurable: true,
+        });
+      }
+      // clipBottom = 0 + 200 = 200; content rect scaled ×1.5 in the scaled fixture
+      mockRect(content, { top: 0, bottom: 200 * scale, height: 200 * scale });
+
+      const textWrapper = document.createElement('div');
+      textWrapper.className = 'card-text-preview-wrapper';
+      // Partially visible: top 150, bottom 250 (50px available), scaled ×1.5 in the scaled fixture
+      mockRect(textWrapper, { top: 150 * scale, bottom: 250 * scale });
+
+      const textPreview = document.createElement('div');
+      textPreview.className = 'card-text-preview';
+      textWrapper.appendChild(textPreview);
+      content.appendChild(textWrapper);
+      card.appendChild(content);
+
+      return { card, textPreview, textWrapper };
+    }
+
+    mockComputedStyle({
+      lineHeight: '20px',
+      transitionDuration: '0.3s',
+    });
+
+    const unscaled = buildFixture(false);
+    clipPosterStaticOverflow(unscaled.card);
+
+    const scaled = buildFixture(true);
+    clipPosterStaticOverflow(scaled.card);
+
+    expect(
+      scaled.textPreview.style.getPropertyValue(
+        '--dynamic-views-text-preview-lines'
+      )
+    ).toBe(
+      unscaled.textPreview.style.getPropertyValue(
+        '--dynamic-views-text-preview-lines'
+      )
+    );
+    expect(scaled.textWrapper.classList.contains('poster-clip-hidden')).toBe(
+      unscaled.textWrapper.classList.contains('poster-clip-hidden')
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------

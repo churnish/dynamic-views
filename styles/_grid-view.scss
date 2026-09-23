@@ -64,52 +64,6 @@
   overflow: hidden;
 }
 
-/* WebKit: the horizontal clip was introduced to constrain the stuck group
-   heading's stacking context under the native overlay scrollbar. That heading is
-   no longer sticky, but the clip stays — the padding/width/margin trio below is
-   a stand-in for overflow-clip-margin and only holds a boundary while this axis
-   is clipped. Masonry has the same clip on .dynamic-views-masonry; Grid keeps it
-   scoped to iOS, where the missing margin makes the difference.
-   Horizontal axis ONLY — the press lift (translate -2px) overflows vertically and
-   must stay visible.
-   overflow-clip-margin cannot carry that: WebKit ships it only behind a
-   default-off flag, so on iOS it computes to nothing and the first card's lift is
-   cut at the padding box. The margin is kept for Chromium, where it still gives
-   the horizontal axis room for hover scale on edge columns. */
-body.is-ios .dynamic-views .dynamic-views-grid {
-  overflow-x: clip;
-  overflow-y: visible;
-  overflow-clip-margin: var(--dynamic-views-bases-view-padding);
-  /* Stand-in for the overflow-clip-margin above, which WebKit does not ship:
-     there the clip lands exactly on the padding box, and because the grid fills
-     its parent the cards sit flush against it. Measured on iOS 27 as L0/R0
-     against a 45px shadow reach, where desktop gets 12px from .bases-view and
-     never promotes the grid to clipper at all.
-     Padding pushes the clip boundary outwards; the equal negative margin and the
-     widened width put the CONTENT box back exactly where it was, so column
-     tracks and card widths are untouched. width must grow with it because the
-     base rule sets width: 100% with box-sizing: border-box, where padding alone
-     would eat into the content box; max-width has to be released for the same
-     reason.
-     Sized to the view padding rather than the shadow reach: .bases-view clips at
-     its own padding box regardless, so anything past that buys nothing. Harmless
-     on an engine that does support the margin — the two agree on the boundary. */
-  width: calc(100% + 2 * var(--dynamic-views-bases-view-padding));
-  max-width: none;
-  padding-inline: var(--dynamic-views-bases-view-padding);
-  margin-inline: calc(-1 * var(--dynamic-views-bases-view-padding));
-}
-
-/* The measure lane carries .dynamic-views-grid so cards measure under the real grid
-   rules, which also hands it the clip padding above. The compensating width there is
-   overridden by the lane's own inline style.width, so only the padding survives and the
-   content box shrinks by twice the view padding — every card measured ~24px narrower
-   than the column it is about to occupy, changing text wrapping and locked heights. */
-body.is-ios .dynamic-views .dynamic-views-grid.dynamic-views-measure-lane {
-  padding-inline: 0;
-  margin-inline: 0;
-}
-
 /* WebKit: contain:size prevents CSS Grid intrinsic sizing on placeholders
    and height-locked cards. Desktop excluded — contain:size breaks
    align-items:stretch causing height oscillation on lock release. */

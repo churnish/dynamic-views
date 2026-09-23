@@ -358,6 +358,7 @@ function applyLineAndModeVariables(
       '--dynamic-views-subtitle-lines',
       String(values.subtitleLines)
     );
+    el.classList.toggle('subtitle-single-line', values.subtitleLines === 1);
     // Scroll mode only applies to single-line subtitles — a wrapped subtitle has
     // nothing to scroll, so the wrap rules must stay live in that state.
     // Body-class read is the sanctioned popout exception (Style Settings syncs
@@ -927,7 +928,7 @@ export function syncResponsiveClasses(cards: HTMLElement[]): boolean {
 /**
  * Marks the element a promoted marker row hangs off. Under `Left` and `Right` the
  * row is positioned against it, so it carries the containing block and the
- * reservation for the glyph's height — see card/_header.scss.
+ * reservation for the glyph's height — see card/_title-area.scss.
  */
 const MARKER_HOST_CLASS = 'marker-host';
 
@@ -969,7 +970,7 @@ export function syncStructuralClasses(
     !!cardEl.querySelector('.card-title-area')
   );
   // Gates the poster header's icon containment strips and the give-backs that pay
-  // them back — see _header.scss.
+  // them back — see card/_title-area.scss.
   // Derived from the DOM rather than from hasValidUrl: a valid URL on a card with
   // neither a header nor a pinned slot renders no icon, and the class must track
   // the icon. The query is card-wide because the icon does not always sit in the

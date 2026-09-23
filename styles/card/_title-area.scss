@@ -792,7 +792,10 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
 
 /* Line clamp sits on the wrapper rather than on .card-subtitle, which is a flex
    item and cannot host a -webkit-box — it would collapse to zero height. */
-.dynamic-views:not(.subtitle-scroll) .card-subtitle .property-content-wrapper {
+/* The one-line case is excluded: it gets a plain block below instead of the clamp. */
+.dynamic-views:not(.subtitle-scroll):not(.subtitle-single-line)
+  .card-subtitle
+  .property-content-wrapper {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--dynamic-views-subtitle-lines, 2);
@@ -834,6 +837,44 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   .text-wrapper
   > span:not(.internal-link):not(.external-link):not(.tag) {
   white-space: pre-line;
+}
+
+/* A one-line subtitle truncates rather than wraps. With a one-line clamp any
+   wrapped remainder is deleted outright — no ellipsis, and the visible remnant
+   stops at the wrap point instead of the edge, which reads as truncating early.
+   Wrapping is still correct at two lines or more, so this is gated on the
+   one-line case. Repeats the three :not()s so it outranks the pre-line wrap rule
+   above, which is otherwise more specific. Scroll mode is excluded — it already
+   sets nowrap and scrolls the overflow instead. */
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
+  .card-subtitle
+  .text-wrapper
+  > span:not(.internal-link):not(.external-link):not(.tag) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Repeated on the subtitle box so the marker is available on whichever box
+   resolves the overflow — the span rule above covers plain text only, and its
+   three :not()s exclude a link, a tag and a timestamp wrapper. */
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll) .card-subtitle {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* WebKit paints no text-overflow ellipsis for text inside a -webkit-box line-clamp container — the span above is clipped mid-letter instead, on every Apple device, while Chromium computes -webkit-box plus a clamp as flow-root and paints it. The one-line case needs no clamp, because nowrap already holds it to one line, so the wrapper is a plain block here. Block, not the wrapper's default flex, which would size the text to its full width and leave nothing to truncate. */
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
+  .card-subtitle
+  .property-content-wrapper {
+  display: block;
+}
+
+/* The wrap-mode path rules above re-enable wrapping so the multi-line clamp can count path segments as lines. With no clamp in the one-line case, a path would wrap freely, so it is held to one line here. */
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
+  .card-subtitle
+  :is(.path-wrapper, .path-segment) {
+  white-space: nowrap;
 }
 
 /* Disable fade gradient in wrap mode */

@@ -110,7 +110,7 @@ All reads go through a per-render-cycle cache (`cssTextCache` / `containerSpacin
 
 A few variables are set on individual elements rather than the container:
 
-- `--hover-scale-x`, `--hover-scale-y` — set per-card in `grid-view.ts` and `masonry-view.ts` for hover enlarge transforms.
+- `--hover-scale-x`, `--hover-scale-y` — set per-card in `grid-view.ts` and `masonry-view.ts` for hover enlarge transforms. Written only where the enlarge rule can read them — skipped when the body carries `is-mobile` and for a base in a note (embedded or code block), both of which the rule is scoped out of (`cardReadsHoverScale` in `src/core/hover-and-touch.ts`).
 - `--field1-width`, `--field2-width` — set per property-set in `property-measure.ts` for paired property column widths.
 
 These are exempt from the wrapping convention because they are scoped to individual DOM elements, not inherited from `body`.

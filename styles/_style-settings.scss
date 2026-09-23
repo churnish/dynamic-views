@@ -1765,6 +1765,13 @@ body.dynamic-views-round-covers
 body.is-phone
   .style-settings-container
   .setting-item[data-id='dynamic-views-cover-navigation'],
+/* Enlarge and Lift are desktop-only (see _hover-and-touch.scss). Neither can become visually first or last: they sit between Corner roundness and Disable background shift, which are never hidden. */
+body.is-mobile
+  .style-settings-container
+  .setting-item:is(
+    [data-id='dynamic-views-card-hover-enlarge'],
+    [data-id='dynamic-views-card-hover-lift']
+  ),
 body.dynamic-views-thumbnail-disable-navigation
   .style-settings-container
   .setting-item[data-id='dynamic-views-hide-thumbnail-icon'],

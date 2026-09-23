@@ -19,6 +19,7 @@ import {
   getStyleSettingsLayoutHash,
   isFixedHeightForMasonry,
 } from '../utils/style-settings';
+import { cardReadsHoverScale } from '../core/hover-and-touch';
 import { SEEDED_TITLE_PROPERTY, PLUGIN_SETTINGS_CHANGE } from '../constants';
 import {
   computeRenderHashes,
@@ -145,6 +146,7 @@ interface DeferredLayoutDimensions {
 
 /** Write hover scale factors derived from the card's laid-out box */
 function applyHoverScale(el: HTMLElement, width: number, height: number): void {
+  if (!cardReadsHoverScale(el)) return;
   el.style.setProperty('--hover-scale-x', computeHoverScale(width));
   el.style.setProperty('--hover-scale-y', computeHoverScale(height));
 }

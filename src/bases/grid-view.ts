@@ -20,6 +20,7 @@ import {
   clearStyleSettingsCache,
   getStyleSettingsLayoutHash,
 } from '../utils/style-settings';
+import { cardReadsHoverScale } from '../core/hover-and-touch';
 import { SEEDED_TITLE_PROPERTY, PLUGIN_SETTINGS_CHANGE } from '../constants';
 import {
   computeRenderHashes,
@@ -118,7 +119,8 @@ import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
 export const GRID_VIEW_TYPE = 'dynamic-views-grid';
 
 function setHoverScaleForCards(cards: HTMLElement[]): void {
-  if (cards.length === 0) return;
+  // Every card in a batch shares one view, so the first answers for all; skipping also skips the layout reads below.
+  if (cards.length === 0 || !cardReadsHoverScale(cards[0])) return;
   const scaleX = computeHoverScale(cards[0].offsetWidth);
   const heights = cards.map((c) => c.offsetHeight);
   for (let i = 0; i < cards.length; i++) {
@@ -2787,14 +2789,16 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Hover scale from cached dimensions (masonry parity) — avoids
       // offsetWidth/Height reads that force CSS Grid layout recalculation
-      handle.el.style.setProperty(
-        '--hover-scale-x',
-        computeHoverScale(item.width)
-      );
-      handle.el.style.setProperty(
-        '--hover-scale-y',
-        computeHoverScale(item.height)
-      );
+      if (cardReadsHoverScale(handle.el)) {
+        handle.el.style.setProperty(
+          '--hover-scale-x',
+          computeHoverScale(item.width)
+        );
+        handle.el.style.setProperty(
+          '--hover-scale-y',
+          computeHoverScale(item.height)
+        );
+      }
 
       // Compact-mode from cached card width — avoids offsetWidth read
       const compactBreakpoint = getCompactBreakpoint();

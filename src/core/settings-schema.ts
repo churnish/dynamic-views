@@ -539,14 +539,6 @@ export function getBasesViewOptions(
           shouldHide: titleHidden,
         },
         {
-          type: 'dropdown',
-          displayName: 'Position',
-          key: 'subtitlePosition',
-          options: { above: 'Above', inline: 'Inline', below: 'Below' },
-          default: d.subtitlePosition,
-          shouldHide: subtitleHidden,
-        },
-        {
           type: 'slider',
           displayName: 'Lines',
           key: 'subtitleLines',
@@ -576,6 +568,15 @@ export function getBasesViewOptions(
           'subtitleColor',
           subtitleHidden
         ),
+        // Last, after the colour cluster: Custom color and Color property are conditional children of Color, so nothing may sit between them.
+        {
+          type: 'dropdown',
+          displayName: 'Position',
+          key: 'subtitlePosition',
+          options: { above: 'Above', inline: 'Inline', below: 'Below' },
+          default: d.subtitlePosition,
+          shouldHide: subtitleHidden,
+        },
       ],
     },
     {

@@ -8,6 +8,7 @@
  * - setupHoverIntent(): requires pointermove after pointerenter to activate
  * - setupTouchPress(): activates on pointerdown, deactivates on pointerup with min duration.
  *   Optional shouldActivate() narrows activation to part of the element.
+ * - cardReadsHoverScale(): whether the Enlarge rule can ever read a card's --hover-scale-x/y
  */
 
 import {
@@ -16,6 +17,17 @@ import {
   TOUCH_PRESS_MIN_VISIBLE_MS,
 } from './constants';
 import { getOwnerWindow } from '../utils/owner-window';
+import { hasBodyClass } from '../utils/style-settings';
+
+/** The Enlarge rule's scope in styles/_hover-and-touch.scss (`$bases-leaf` in styles/_selectors.scss). */
+const BASES_LEAF_SELECTOR = ".workspace-leaf-content[data-type='bases']";
+
+/** Whether the Enlarge rule can ever read this card's --hover-scale-x/y, so callers skip the writes (and Grid its layout reads) where nothing will. Mirrors the rule's own gate: body:not(.is-mobile) — the body class, not Platform.isMobile, so emulated mobile agrees with the CSS — and a Bases leaf ancestor, which a card in a note — embedded or code block base — never has. */
+export function cardReadsHoverScale(cardEl: HTMLElement): boolean {
+  return (
+    !hasBodyClass('is-mobile') && cardEl.closest(BASES_LEAF_SELECTOR) !== null
+  );
+}
 
 /**
  * Surfaces where touch navigates images instead of pressing the card.

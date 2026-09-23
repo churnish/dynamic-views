@@ -82,25 +82,20 @@ body.theme-dark.dynamic-views-open-on-card:not(
 
 /* Card hover effects — enlarge and lift still compose: `translate` is an individual
    transform property, and those are applied before `transform`, so the two stack.
-   Keyed on .interact-hover, NOT .interact: .interact is set by a finger press too,
-   and both effects are hover-only on every platform. setupHoverIntent publishes
-   .interact-hover only after isHoverPointer(), so a trackpad or pen on a tablet
-   still enlarges while a finger on that same tablet does not.
+   Desktop only, behind the same `body:not(.is-mobile)` gate as the image hover
+   zooms: a trackpad or pen on a tablet publishes .interact-hover too, and neither
+   effect is offered there. Their Style Settings rows are hidden on mobile to match.
+   Keyed on .interact-hover, NOT .interact: .interact is set by a mouse press too,
+   and both effects are hover-only.
    Both scoped to Bases files only — an embed's overflow: hidden clips a scaled or
    raised card, so neither effect is offered there.
    z-index 21: above resting cards (1) so a lifted or enlarged card paints over its neighbours.
 
    `transform: scale()` rather than the `scale` property: on iPhone, scaling a card
-   through `scale` leaves WebKit unable to rasterise the card's text, which vanishes
-   for as long as the card is enlarged while its boxes, opacity and visibility all
-   still measure correct — only the separately composited property scrollers survive.
-   The identical `transform: scale()` paints correctly. Measured on iOS 27 against an
-   A/B of seven overrides; iPadOS 27 never reproduced it, because the scale is
-   inversely proportional to card size and only cards ≤200px tall reach the 1.04 cap.
-   Promoting .card-content with will-change or translateZ also fixes it, and is
-   rejected: that pre-promotes every poster card to its own layer, which the poster
-   styles avoid deliberately for memory on older phones. */
-body.dynamic-views-card-hover-enlarge
+   through `scale` left WebKit unable to rasterise the card's text. The desktop gate
+   now keeps the iPhone from ever enlarging a card, but the two are equivalent in
+   Chromium, so the form that is safe on WebKit stays. */
+body.dynamic-views-card-hover-enlarge:not(.is-mobile)
   #{$bases-leaf}
   .dynamic-views
   .card.interact-hover {
@@ -108,7 +103,7 @@ body.dynamic-views-card-hover-enlarge
   z-index: 21;
 }
 
-body.dynamic-views-card-hover-lift
+body.dynamic-views-card-hover-lift:not(.is-mobile)
   #{$bases-leaf}
   .dynamic-views
   .card.interact-hover {
@@ -119,7 +114,9 @@ body.dynamic-views-card-hover-lift
 /* Lift the card container while a card is hovered.
    Masonry: contain: layout on .masonry-container traps card z-index.
    Grid: defensive — prevents overlap clipping with small card spacing. */
-body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift)
+body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift):not(
+    .is-mobile
+  )
   #{$bases-leaf}
   :is(.dynamic-views-masonry, .dynamic-views-grid)
   :is(.masonry-container, .bases-cards-group).has-hover-card {

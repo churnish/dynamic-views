@@ -80,6 +80,7 @@ clipPosterStaticOverflowBatch(cards)  — batched (2 reflows total, not 2 per ca
 │      ├── scrollHeight <= clientHeight (no overflow) → return null
 │      ├── getBoundingClientRect() for all clippable elements + .card-title-text
 │      ├── getComputedStyle().lineHeight for text preview, subtitle, title
+│      ├── Rects are re-expressed in layout px from .card-content's top, so an ancestor transform such as the Enlarge scale does not change clip decisions
 │      └── caps from readPosterLineCaps() — one container read, not one per card
 │
 └── 5. applyPosterClipDecisions(prepared, measured, paragraphClamp)       [WRITE]
