@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-30
+updated: 2026-09-23
 ---
 # Project structure
 
@@ -16,15 +16,18 @@ dynamic-views/
 │   └── ...
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
+│   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
-│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, per-view-name YAML cleanup gate
+│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, per-view-name YAML cleanup gate, group fold load, new-view template overrides, embed-context record
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-view.ts              # Grid layout view
 │   │   ├── full-screen.ts              # Full screen mobile scrolling + createFullScreenController() factory
 │   │   ├── masonry-view.ts           # Masonry layout view
 │   │   ├── shared-renderer.ts        # Shared card rendering (deduplicates grid/masonry)
-│   │   └── utils.ts                  # Context menus, toolbar, property management
+│   │   ├── stale-card-views.ts       # Rebuilds card views a previous module load created, on the first plugin reload after
+│   │   ├── utils.ts                  # Context menus, toolbar, property management
+│   │   └── view-context.ts           # Per-config record of whether a view last rendered in an embed — the one thing the settings schema cannot see for itself
 │   │
 │   ├── core/                         # Core logic (shared across views)
 │   │   ├── card-data.ts              # CardData + CardHandle type definitions
@@ -63,18 +66,19 @@ dynamic-views/
 │   │   ├── scroll-preservation.ts    # Scroll position save/restore
 │   │   ├── settings-schema.ts        # Universal settings schema parser
 │   │   ├── slideshow.ts              # Card image slideshow (animation + swipe)
-│   │   ├── subtitle-continuation.ts  # Inline subtitle ragged continuation: title tail selection, batched three-phase measure, indent write
 │   │   ├── text-preview-dom.ts       # DOM updates for card text previews
 │   │   ├── text-preview.ts           # Markdown stripping for card previews
 │   │   ├── text-selection.ts         # Confines drag text selection to the card it started in
+│   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
 │   │   ├── view-colors.ts            # Per-view colour settings: preset class swap + custom colour write
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
 │   │   ├── image-viewer-gestures.ts        # Image viewer gesture backends: hand-rolled desktop wheel/pointer zoom-pan, native-style mobile touch handler
-│   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation
+│   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
 │   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
 │   │
 │   ├── utils/                        # Pure utility functions
+│   │   ├── bases-embed.ts            # The `.bases-embed` wrapper an element sits inside, covering both embed forms
 │   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
@@ -140,6 +144,7 @@ dynamic-views/
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── proportional-layout.test.ts
 │   │   ├── shared-renderer.test.ts
+│   │   ├── stale-card-views.test.ts
 │   │   ├── sync-responsive-classes.test.ts
 │   │   └── utils.test.ts
 │   ├── core/
@@ -157,9 +162,12 @@ dynamic-views/
 │   │   ├── image-extraction.test.ts
 │   │   ├── image-loader.test.ts
 │   │   ├── image-viewer-hover.test.ts
+│   │   ├── image-viewer-preload.test.ts
 │   │   ├── image.test.ts
 │   │   ├── keyboard-nav-cull-guard.test.ts
+│   │   ├── keyboard-nav-delete-focus.test.ts
 │   │   ├── keyboard-nav-ring.test.ts
+│   │   ├── keyboard-nav-scroll-cancel.test.ts
 │   │   ├── multi-image-icon.test.ts
 │   │   ├── multi-image-nav.test.ts
 │   │   ├── opaque-scan.test.ts
@@ -173,11 +181,12 @@ dynamic-views/
 │   │   ├── render-utils.test.ts
 │   │   ├── scroll-gradient.test.ts
 │   │   ├── settings-schema.test.ts
+│   │   ├── slideshow-blob-cache.test.ts
 │   │   ├── slideshow-wheel-guard.test.ts
-│   │   ├── subtitle-continuation.test.ts
 │   │   ├── text-preview-dom.test.ts
 │   │   ├── text-preview.test.ts
 │   │   ├── text-selection.test.ts
+│   │   ├── user-scroll-intent.test.ts
 │   │   ├── viewer-navigation.test.ts
 │   │   ├── view-colors.test.ts
 │   │   ├── virtual-scroll.test.ts
@@ -190,6 +199,7 @@ dynamic-views/
 │   │   ├── masonry-layout.test.ts
 │   │   ├── sanitize.test.ts
 │   │   └── style-settings.test.ts
+│   ├── main.test.ts
 │   ├── persistence.test.ts
 │   ├── setup.ts
 │   └── version-bump.test.ts

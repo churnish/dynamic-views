@@ -67,6 +67,11 @@ export const POST_RESIZE_IDLE_REARM_MS = 250;
 /** Throttle interval for post-mount remeasure during scroll. */
 export const MOUNT_REMEASURE_MS = 200;
 
+/** How long a settled delete's focus record survives without a render to consume
+ *  it. Generous on purpose: the record is cheap, and expiring it early would cost
+ *  the successor focus the feature exists to provide. */
+export const PENDING_DELETE_FOCUS_TTL_MS = 2000;
+
 /** Masonry mount budget fallback before first layout (card width unknown).
  * After layout, Masonry derives its budget from GRID_ROW_BUDGET × columns. */
 export const SCROLL_MOUNT_BUDGET = 3;

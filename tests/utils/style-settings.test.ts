@@ -19,7 +19,22 @@ import {
   getDateFormat,
   getTimeFormat,
   getDatetimeFormat,
+  isFixedHeightForMasonry,
+  isCoverScrubMode,
+  setupStyleSettingsObserver,
+  syncStyleSettingsReadyFlag,
+  STYLE_SETTINGS_READY_CLASS,
 } from '../../src/utils/style-settings';
+import {
+  TRIM_COVER_BARS_GRID,
+  TRIM_COVER_BARS_MASONRY,
+  TRIM_COVER_BARS_BOTH,
+  TRIM_COVER_BARS_NONE,
+  TRIM_POSTER_BARS_GRID,
+  TRIM_POSTER_BARS_MASONRY,
+  TRIM_POSTER_BARS_BOTH,
+  TRIM_POSTER_BARS_NONE,
+} from '../../src/core/constants';
 
 describe('style-settings', () => {
   let mockGetComputedStyle: MockInstance;
@@ -489,6 +504,74 @@ describe('style-settings', () => {
     });
   });
 
+  describe('isFixedHeightForMasonry', () => {
+    it.each(['cover', 'poster'] as const)(
+      'should return true for crop regardless of trim classes (%s)',
+      (prefix) => {
+        expect(isFixedHeightForMasonry(document.body, prefix, 'crop')).toBe(
+          true
+        );
+        mockClassList.add(
+          prefix === 'cover'
+            ? TRIM_COVER_BARS_MASONRY
+            : TRIM_POSTER_BARS_MASONRY
+        );
+        expect(isFixedHeightForMasonry(document.body, prefix, 'crop')).toBe(
+          true
+        );
+      }
+    );
+
+    it.each([
+      ['cover', TRIM_COVER_BARS_GRID],
+      ['cover', TRIM_COVER_BARS_NONE],
+      ['poster', TRIM_POSTER_BARS_GRID],
+      ['poster', TRIM_POSTER_BARS_NONE],
+    ] as const)(
+      'should return true for contain when trimming is off for Masonry (%s, %s)',
+      (prefix, cls) => {
+        mockClassList.add(cls);
+        expect(isFixedHeightForMasonry(document.body, prefix, 'contain')).toBe(
+          true
+        );
+      }
+    );
+
+    it.each([
+      ['cover', TRIM_COVER_BARS_MASONRY],
+      ['cover', TRIM_COVER_BARS_BOTH],
+      ['poster', TRIM_POSTER_BARS_MASONRY],
+      ['poster', TRIM_POSTER_BARS_BOTH],
+    ] as const)(
+      'should return false for contain when trimming is on for Masonry (%s, %s)',
+      (prefix, cls) => {
+        mockClassList.add(cls);
+        expect(isFixedHeightForMasonry(document.body, prefix, 'contain')).toBe(
+          false
+        );
+      }
+    );
+
+    // No class present means Style Settings has not named any view for
+    // trimming, which leaves trimming on — same as -masonry/-both.
+    it.each(['cover', 'poster'] as const)(
+      'should return false for contain when no trim class is present (%s)',
+      (prefix) => {
+        expect(isFixedHeightForMasonry(document.body, prefix, 'contain')).toBe(
+          false
+        );
+      }
+    );
+  });
+
+  describe('isCoverScrubMode', () => {
+    it('should be true on mobile even when the slide class is set', () => {
+      mockClassList.add('is-mobile');
+      mockClassList.add('dynamic-views-cover-navigation-slide');
+      expect(isCoverScrubMode()).toBe(true);
+    });
+  });
+
   // The mode changes card DOM but no card's extracted text, so it belongs to the
   // layout hash only — the content hash gates the text preview cache wipe.
   describe('getStyleSettingsHash', () => {
@@ -620,5 +703,201 @@ describe('style-settings', () => {
       document.body.className = 'dynamic-views-file-type-flair';
       expect(getStyleSettingsLayoutHash()).not.toBe(before);
     });
+  });
+});
+
+// Outside the suite above: setupStyleSettingsObserver() calls
+// syncStyleSettingsReadyFlag(), which needs a real classList.toggle() — the
+// shared beforeEach's classList mock only implements contains/add/remove.
+describe('setupStyleSettingsObserver — stylesheet observer', () => {
+  let mockGetComputedStyle: MockInstance;
+
+  beforeEach(() => {
+    // The suite above installs a classList stub (contains/add/remove only, no
+    // toggle) as an own property on the single shared document.body and never
+    // restores it — delete the shadow so the real prototype classList (with a
+    // working toggle(), which syncStyleSettingsReadyFlag needs) answers again.
+    delete (document.body as unknown as Record<string, unknown>).classList;
+    clearStyleSettingsCache();
+    mockGetComputedStyle = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockReturnValue({
+        getPropertyValue: (name: string) => '',
+      } as CSSStyleDeclaration);
+  });
+
+  afterEach(() => {
+    mockGetComputedStyle.mockRestore();
+    document.getElementById('css-settings-manager')?.remove();
+    document.body.className = '';
+  });
+
+  function makeStyleManager(text: string): HTMLStyleElement {
+    const styleEl = document.createElement('style');
+    styleEl.id = 'css-settings-manager';
+    styleEl.textContent = text;
+    document.head.appendChild(styleEl);
+    return styleEl;
+  }
+
+  function flushMutations(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  it('ignores a stylesheet rewrite that leaves Dynamic Views declarations unchanged', async () => {
+    const styleEl = makeStyleManager(
+      'body{--dynamic-views-card-padding: 8px;--other-plugin-var: 1;}'
+    );
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    const onStyleChange = vi.fn();
+    const teardown = setupStyleSettingsObserver(onStyleChange, containerEl);
+
+    // Style Settings rewrites the whole element on every write, even for an
+    // unrelated plugin/theme — Dynamic Views' own declarations are unchanged.
+    styleEl.textContent =
+      'body{--dynamic-views-card-padding: 8px;--other-plugin-var: 2;}';
+    await flushMutations();
+
+    expect(onStyleChange).not.toHaveBeenCalled();
+
+    teardown();
+    containerEl.remove();
+  });
+
+  it('fires when a Dynamic Views declaration actually changes', async () => {
+    const styleEl = makeStyleManager(
+      'body{--dynamic-views-card-padding: 8px;}'
+    );
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    const onStyleChange = vi.fn();
+    const teardown = setupStyleSettingsObserver(onStyleChange, containerEl);
+
+    styleEl.textContent = 'body{--dynamic-views-card-padding: 12px;}';
+    await flushMutations();
+
+    expect(onStyleChange).toHaveBeenCalledTimes(1);
+
+    teardown();
+    containerEl.remove();
+  });
+
+  it('fires when the stylesheet element is replaced, as a popout copy is on every write', async () => {
+    const oldEl = makeStyleManager('body{--dynamic-views-card-padding: 8px;}');
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    const onStyleChange = vi.fn();
+    const teardown = setupStyleSettingsObserver(onStyleChange, containerEl);
+
+    oldEl.remove();
+    makeStyleManager('body{--dynamic-views-card-padding: 12px;}');
+    await flushMutations();
+    expect(onStyleChange).toHaveBeenCalledTimes(1);
+
+    // A second write reaches the observer too: it watches <head>, not the detached element.
+    document.getElementById('css-settings-manager')?.remove();
+    makeStyleManager('body{--dynamic-views-card-padding: 16px;}');
+    await flushMutations();
+    expect(onStyleChange).toHaveBeenCalledTimes(2);
+
+    teardown();
+    containerEl.remove();
+  });
+
+  it('picks up a stylesheet created after setup', async () => {
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    const onStyleChange = vi.fn();
+    const teardown = setupStyleSettingsObserver(onStyleChange, containerEl);
+
+    makeStyleManager('body{--dynamic-views-card-padding: 12px;}');
+    await flushMutations();
+    expect(onStyleChange).toHaveBeenCalledTimes(1);
+
+    teardown();
+    containerEl.remove();
+  });
+
+  it('ignores other <head> changes', async () => {
+    makeStyleManager('body{--dynamic-views-card-padding: 8px;}');
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    const onStyleChange = vi.fn();
+    const teardown = setupStyleSettingsObserver(onStyleChange, containerEl);
+
+    const other = document.createElement('style');
+    other.textContent = 'body{--dynamic-views-card-padding: 99px;}';
+    document.head.appendChild(other);
+    await flushMutations();
+    expect(onStyleChange).not.toHaveBeenCalled();
+
+    other.remove();
+    teardown();
+    containerEl.remove();
+  });
+
+  it('clears the CSS variable cache before firing, so a getter reads the fresh value', async () => {
+    const styleEl = makeStyleManager(
+      'body{--dynamic-views-list-separator: " ";}'
+    );
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+
+    mockGetComputedStyle.mockReturnValue({
+      getPropertyValue: (name: string) =>
+        name === '--dynamic-views-list-separator' ? '" "' : '',
+    });
+    expect(getListSeparator()).toBe(' '); // primes cssTextCache
+
+    const teardown = setupStyleSettingsObserver(() => {}, containerEl);
+
+    mockGetComputedStyle.mockReturnValue({
+      getPropertyValue: (name: string) =>
+        name === '--dynamic-views-list-separator' ? '","' : '',
+    });
+    styleEl.textContent = 'body{--dynamic-views-list-separator: ",";}';
+    await flushMutations();
+
+    expect(getListSeparator()).toBe(',');
+
+    teardown();
+    containerEl.remove();
+  });
+});
+
+describe('syncStyleSettingsReadyFlag', () => {
+  beforeEach(() => {
+    // See the comment in the suite above — restore the real classList shadowed
+    // by an earlier suite's un-restored mock.
+    delete (document.body as unknown as Record<string, unknown>).classList;
+  });
+
+  afterEach(() => {
+    document.body.className = '';
+  });
+
+  it('adds the ready class once an initialization sentinel is present', () => {
+    document.body.className = 'dynamic-views-title-case-preserve';
+    syncStyleSettingsReadyFlag(document);
+    expect(document.body.classList.contains(STYLE_SETTINGS_READY_CLASS)).toBe(
+      true
+    );
+  });
+
+  it('leaves the ready class off with no sentinel present', () => {
+    document.body.className = 'theme-dark';
+    syncStyleSettingsReadyFlag(document);
+    expect(document.body.classList.contains(STYLE_SETTINGS_READY_CLASS)).toBe(
+      false
+    );
+  });
+
+  it('removes a stale ready class once every sentinel is gone', () => {
+    document.body.className = `theme-dark ${STYLE_SETTINGS_READY_CLASS}`;
+    syncStyleSettingsReadyFlag(document);
+    expect(document.body.classList.contains(STYLE_SETTINGS_READY_CLASS)).toBe(
+      false
+    );
   });
 });

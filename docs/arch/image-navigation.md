@@ -2,7 +2,7 @@
 title: Image navigation
 description: Card cover image slideshow — navigation, gesture detection, animation, preloading, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-28
+updated: 2026-09-23
 ---
 # Image navigation
 
@@ -14,10 +14,10 @@ The slideshow system enables multi-image navigation on card covers in Grid and M
 
 ### Relationship to the image viewer
 
-The image viewer has its own desktop-only arrow navigation over the same image sets — see [Arrow navigation](image-viewer.md#arrow-navigation). Two boundaries matter:
+The image viewer has its own navigation over the same image sets — arrow keys on every platform, plus swipes on phones and tablets — see [Navigation](image-viewer.md#navigation). Two boundaries matter:
 
 - **Indices are independent.** The viewer tracks its own index; stepping in the viewer never advances the card's navigator, and closing the viewer leaves the card where it was.
-- **The viewer holds a snapshot, not the card's live array.** `setViewerImageSet()` copies the array at render time, so the in-place splices this document's failed image handling performs cannot shift the viewer's indices mid-session.
+- **The viewer holds a snapshot, not the card's live array.** `setViewerImageSet()` registers the card's live `PreloadState` at render time; the copy of its `imageUrls` is taken later, in `openImageViewer`, so the in-place splices this document's failed image handling performs cannot shift the viewer's indices mid-session.
 
 The two share the global `brokenImageUrls` skip set, but not the navigator's closure-private `failedIndices`.
 
@@ -42,11 +42,11 @@ Multi-image covers navigate in one of two modes, chosen by the `Navigation` styl
 | Scrub (default) | `dynamic-views-cover-navigation-scrub` | Pointer X position across the cover picks the frame; touch swipes advance one image | `multi-image-nav.ts`, shared with thumbnails |
 | Slide | `dynamic-views-cover-navigation-slide` | Hover arrows, wheel/trackpad gestures, touch swipe | `slideshow.ts`, described by the rest of this document |
 
-`isCoverScrubMode()` in `style-settings.ts` reads the mode by elimination — it returns `true` unless the `-slide` class is present, so the default holds with Style Settings absent. The mode is part of `getStyleSettingsHash()`, so switching it re-renders cards.
+`isCoverScrubMode()` in `style-settings.ts` reads the mode by elimination — it returns `true` unless the `-slide` class is present, so the default holds with Style Settings absent — and unconditionally on mobile, regardless of the class: Slide's hover arrows and wheel/trackpad gestures have no mobile equivalent, so the setting is desktop-only there too. The mode is part of `getStyleSettingsHash()`, so switching it re-renders cards.
 
 Scrub mode reuses the thumbnail path wholesale: `renderCoverWrapper` creates a plain `.card-cover` and hands `renderImage` the capped URL array, which builds the dual `slideshow-img` pair, wires hover scrub and `setupTouchSwipeNavigation`, and calls `setViewerImageSet`. The cover gets `.multi-image` and, unless the icon is hidden, a `.slideshow-icon`. It does NOT get nav arrows or wheel gestures. It does get the hover zoom, applied as `scale` rather than `transform` so it cannot fight the frame slide animation, and only on the frame the hover started on — the first frame change cancels it.
 
-The `Disable navigation` toggle (`dynamic-views-cover-disable-navigation`) still kills both modes, on every platform. The mode dropdown itself is hidden on phones, where hover does not exist and the two modes reduce to the same touch swipe.
+The `Disable navigation` toggle (`dynamic-views-cover-disable-navigation`) still kills both modes, on every platform. The mode dropdown itself is hidden on every mobile device, not just phones, since the setting it controls no longer has any effect there — Scrub is what mobile always renders.
 
 ### URL button dead zone
 
@@ -202,15 +202,13 @@ Secondary: JS direction detection as fallback guard (see table below).
 | Direction mapping   | Swipe right = prev, swipe left = next | OPPOSITE of trackpad (natural scrolling)                                         |
 | One per swipe       | `touchNavigated` flag                 | Reset on `touchstart`                                                            |
 
-Touch events use `capture: true` and call `stopPropagation()` + `stopImmediatePropagation()` on `touchstart` (blocks sidebar swipe detection) and `preventDefault()` + `stopPropagation()` + `stopImmediatePropagation()` on horizontal `touchmove`.
-
-Mobile icon is hidden during horizontal swipe (`.dynamic-views-icon-hidden`) and shown again on vertical scroll of the view container (throttled to `SCROLL_THROTTLE_MS`).
+Slide only renders on desktop, so these touch listeners serve a desktop touchscreen alone. They call `preventDefault()` on a horizontal `touchmove` to hold the page still, and stop nothing: Obsidian's sidebar swipe reader is registered only on mobile, so there is no drawer gesture to keep out.
 
 ### Indicator exclusivity and restore
 
-`multi-image-icon.ts` holds the hidden indicator in one module-scope `activeIndicator`. `claimIndicator()` sets it and restores the previously hidden one, so at most one indicator is hidden at a time across every card, every mode, and every open view. `restoreActiveIndicator()` is the argument-free counterpart — safe to call when nothing is hidden. `releaseIndicator(el)` is the targeted form used by the scroll trigger: it always removes the class from the element passed, and clears the slot only if that element still holds it.
+`multi-image-icon.ts` holds the hidden indicator in one module-scope `activeIndicator`. `claimIndicator()` sets it and restores the previously hidden one, so at most one indicator is hidden at a time across every card and every open view. `restoreActiveIndicator()` is the argument-free counterpart — safe to call when nothing is hidden. `releaseIndicator(el)` is the targeted form used by the scroll trigger: it always removes the class from the element passed, and clears the slot only if that element still holds it.
 
-The state lives in its own module because both engines need it and `multi-image-nav.ts` already imports `getCachedBlobUrl` and `preloadImageBatch` from `slideshow.ts` — putting the state in either would make a cycle. `multi-image-icon.ts` imports from neither.
+Only Scrub's touch swipe (`multi-image-nav.ts`) claims the slot now — Slide's own claim became unreachable once Slide moved to desktop-only, and `slideshow.ts` no longer imports from this module.
 
 Four triggers bring the icon back:
 
@@ -229,9 +227,9 @@ Two details are load-bearing. The tap listener uses **capture phase** — card h
 
 Only the wiring is platform-gated — a touch swipe is the only thing that hides the icon. `restoreActiveIndicator()` itself is platform-agnostic, so the existing paths can share it.
 
-Both modes go through the same slot. `setupTouchSwipeNavigation` (scrub) and `setupSwipeGestures` (slide) each call `claimIndicator()` immediately before adding `dynamic-views-icon-hidden`, which are the only two places in `src/` that add the class. Each also registers its restore through `addScrollIndicatorRestore()`, so a view with covers in both modes still carries one throttled scroll listener, not one per cover. Exclusivity therefore holds across modes: a swipe in Slide mode restores an icon a swipe in Scrub mode hid, and the reverse. Note that Scrub is both a mode name and the name of the hover mechanism — here it is the mode.
+`setupTouchSwipeNavigation` calls `claimIndicator()` immediately before adding `dynamic-views-icon-hidden`, the only place in `src/` that adds the class now that Slide is desktop-only — its own claim in `setupSwipeGestures` was always gated on the `is-mobile` body class, so it never had one to lose. It also registers its restore through `addScrollIndicatorRestore()`.
 
-The gates stay at the call sites, and they are not the same gate. Slide checks the `is-mobile` body class before hiding and before registering its scroll restore; scrub reaches the hide only through `isTouchPointer(e)` and registers its scroll restore unconditionally. The shared module is deliberately platform-agnostic and imposes neither.
+The gate lives at that one call site: scrub reaches the hide only through `isTouchPointer(e)`, and registers its scroll restore unconditionally. The shared module is deliberately platform-agnostic and imposes no gate of its own.
 
 ## Undo window (First-to-Last-to-First)
 
@@ -276,14 +274,28 @@ User rapidly navigates backward past the first image (First-to-Last wrap), then 
 
 When broken images are detected and only 1 valid image remains, `.slideshow-single` is added to the slideshow wrapper. CSS hides the slideshow icon and both nav arrows.
 
-## Preload guard
+## Preload scheduling
 
-Shared `{ done: boolean }` object (`preloadGuard`) deduplicates preload between:
+Each mounted multi-image card owns one `PreloadState` (`src/core/slideshow.ts`), created once by `createPreloadState()` alongside its navigator or scrub handlers. The state holds a lazily built `queue` (the image set minus index 0, built on first claim), a `pending` snapshot of the frames cold when the latest claim began, the `loaded` and `inFlight` sets, and a `running` count of in-flight workers.
 
-1. **Hover intent preload** (`setupImagePreload`) — fires on desktop hover
-2. **First navigation preload** (inside `navigate()`) — fires on mobile where hover never occurs
+Only one card's state may pull new downloads at a time, tracked by the module-scope `activePreload` reference. `claimPreload(state)` takes that slot unconditionally — even for a card with nothing left to fetch — because the interaction that calls it is itself the signal that the user has moved on to this card:
 
-Both paths splice broken URLs from the image array via the `onBroken` callback. Without the guard, double splice corrupts indices. Whichever fires first sets `guard.done = true`; the other returns early.
+- **Preemption.** A card that loses the slot is not interrupted mid-fetch — `requestUrl` and `Image` loads have no cancel — but each worker checks `activePreload === state` between dequeues, so it stops pulling the *next* URL once preempted.
+- **Resume.** Each claim snapshots the frames cold at that moment — skipping warm, broken and in-flight ones — and fetches each once, nearest first. A frame evicted, or failed without an HTTP status, during a claim is fetched on the next claim.
+- **Concurrency cap.** `claimPreload` spawns at most `PRELOAD_CONCURRENCY - state.running` new workers, so a re-claim while a preempted worker is still finishing its current fetch never exceeds the cap.
+- **Idempotent.** `claimPreload` returns whether it actually started new work. Claiming an already-saturated active card, or a state whose queue is drained, returns `false` — but the claim still takes the slot, so it still bumps the previous holder.
+
+### What triggers a claim
+
+| Trigger | Where |
+|---|---|
+| Hover session starts | `setupImagePreload()`'s `onActivate`, via `setupHoverIntent` |
+| Arrow click, wheel gesture, or touch swipe (slide mode) | `userNavigate()` in `shared-renderer.ts`, which wraps the navigator's `navigate` |
+| Committed scrub frame change (touch) | `setupTouchSwipeNavigation()`'s `pointermove` handler in `multi-image-nav.ts` |
+| Opening the image viewer | `openImageViewer()` in `image-viewer.ts`, immediately after snapshotting the card's registered `PreloadState` |
+| Each arrow step or swipe inside the viewer | `stepImage()` in `image-viewer.ts`, before computing the next index — mirrors `userNavigate()` |
+
+Automatic recovery navigation never claims — the first-image-fails auto-advance and the mid-animation failure retry both call the navigator's plain `navigate()` directly, not `userNavigate()`. A card whose first image fails at render time must not take the slot from the card the user is actively swiping. The viewer's own recovery path is the same: its navigation-error retry calls `showIndex()` directly, not `stepImage()`, so it never claims either.
 
 ## Navigation methods
 
@@ -303,7 +315,7 @@ Both paths splice broken URLs from the image array via the `onBroken` callback. 
 
 - **Wheel gesture guard**: On hover-capable devices (`(hover: hover)`), wheel events in `setupSwipeGestures` require `.interact` on the card before processing. Touch-primary devices bypass the guard (hover intent is never set up there). When the guard blocks an event, all gesture state is reset to prevent stale accumulation.
 - **Arrow visibility**: Hover-only, with no style setting to change it — gated by the `.interact` class on the card (set by the shared hover intent system in both renderers)
-- **Image preload**: Fires on hover intent activation (deduped with `preloadGuard`)
+- **Image preload**: Claims the card's preload slot on hover intent activation — see [Preload scheduling](#preload-scheduling)
 - **Hover zoom eligibility**: `.hover-zoom-eligible` set on `mouseenter` to the current image, cleared from all images on `mouseleave` — unless the card carries `viewer-active`, since the open viewer overlay fires `mouseleave` on a card the pointer never left, and dropping eligibility there replays the zoom-in when the viewer closes — cleared from old image (now `.slideshow-img-next`) after animation completes via the callback returned by `setupHoverZoomEligibility()`. Covers only — thumbnails do not zoom — and the card, not the image, is the session boundary.
 - **Zoom cancel**: a frame change drops the zoom outright instead of easing out of it. `cancelHoverZoom()` adds `.zoom-cancel` — which suppresses the scale transition — before removing `.hover-zoom-eligible`, so the scale lands back at 1 within a single recalc rather than animating a zoom-out over the frame the pointer just moved to. The next `mouseenter` strips `.zoom-cancel` from every frame in the same recalc that marks the current one eligible, so a fresh hover animates normally.
 
@@ -323,16 +335,23 @@ The renderer uses `getOwnerWindow(slideshowEl).IntersectionObserver` to construc
 
 ## External blob cache
 
-Obsidian's Electron sends `Cache-Control: no-cache` on cross-origin requests, making browser HTTP caching ineffective for external images. The blob cache uses `requestUrl` (Obsidian API, bypasses CORS) to fetch once and serve as same-origin `blob:` URLs.
+The blob cache uses `requestUrl` (Obsidian API, bypasses CORS) to fetch external images once and serve them as same-origin `blob:` URLs. This is not about avoiding re-downloads — a repeat `<img>` load of the same cross-origin URL completes in ~0ms with no network request at all, so the browser already caches it; the once-claimed `Cache-Control: no-cache` behavior does not hold up under measurement. What the cache actually buys is a decoded, same-origin source ready before it is needed, so a scrub or slideshow step swaps frames without a fetch-and-decode happening mid-gesture.
 
-| State                  | Type                                 | Purpose                                            |
-| ---------------------- | ------------------------------------ | -------------------------------------------------- |
-| `externalBlobCache`    | `Map<string, string>`                | Original URL to blob URL mapping                   |
-| `pendingFetches`       | `Map<string, Promise<string\|null>>` | Deduplicates concurrent fetch requests             |
-| `failedValidationUrls` | `Set<string>`                        | URLs that failed image validation (no retry)       |
-| `isCleanedUp`          | `boolean`                            | Prevents orphaned blob URLs from in-flight fetches |
+| State                  | Type                                        | Purpose                                            |
+| ---------------------- | -------------------------------------------- | -------------------------------------------------- |
+| `externalBlobCache`    | `Map<string, CachedBlob>`                    | Original URL to blob URL mapping; entries carry byte size for eviction |
+| `pendingFetches`       | `Map<string, Promise<ExternalBlobResult>>`   | Deduplicates concurrent fetch requests             |
+| `failedValidationUrls` | `Set<string>`                                | URLs that failed image validation (no retry)       |
+| `isCleanedUp`          | `boolean`                                    | Prevents orphaned blob URLs from in-flight fetches |
 
-Cache eviction at `BLOB_CACHE_LIMIT` (150): iterates entries, revokes first blob URL not currently displayed by any `<img>` element. If all entries are in-use, allows temporary overflow.
+`getExternalBlobUrl` returns a discriminated `ExternalBlobResult` rather than a bare blob URL: `{ kind: 'cached', blobUrl }` for a hit or a non-external URL, `{ kind: 'broken' }` when the image itself is unusable, and `{ kind: 'transient' }` for a failure worth retrying on the next preload claim.
+
+Only preload scheduling fills the cache, so it holds frames 1 onward — never the image a card is already displaying. Copying that image too, on every card image load, was measured and removed:
+
+- **It duplicated what the engine already does.** Navigating back to the displayed image re-serves it from the engine's own cache: instant on iPhone, and on the Mac a scrub back to it cleared its loading state before the next painted frame.
+- **On iOS it was a second full download.** `requestUrl` is a native request outside WKWebView's HTTP cache. Opening a 40-card view queued 40 such downloads, served about one at a time, and a swipe's preload waited behind them — none of its frames arrived within 33s, and in an earlier run they hit the 60s request timeout. Without the copy, the same swipe warmed a 9-image card in 11s.
+
+Eviction runs when the cache would pass `BLOB_CACHE_LIMIT` (150) entries or its byte ceiling (64MB mobile, 256MB desktop): it revokes the first blob URL not currently displayed by any `<img>` element. If every entry is in use, the cache overshoots rather than blank a card.
 
 ## Cleanup
 
@@ -378,7 +397,7 @@ Abort behavior:
 1. **Single animation at a time.** `isAnimating` is a boolean, not a counter. `finishAnimation()` is idempotent (returns early if `!isAnimating`).
 2. **`failedIndices` checked before navigation.** The skip loop stops if `skipped >= imageUrls.length` (iterated through all indices) or `newIndex === currentIndex` (wrapped back to start).
 3. **Undo window cleared on any non-wrap navigation.** `lastWrapFromFirstTimestamp` is set only on First-to-Last wrap, nulled on all other navigations.
-4. **`preloadGuard.done` prevents duplicate array splices.** Whichever path (hover or first-navigate) fires first claims the guard; the other is a no-op.
+4. **A prefetch failure removes a frame only when the image is unusable** — failed decoding or an HTTP error status. A timeout or dropped connection leaves it in place; the navigators' own `<img>` error handlers still remove a cold frame that fails to load when navigated to.
 5. **Current image always has higher z-index.** Role classes (and thus z-index) are swapped only in `finishAnimation()`, never mid-animation.
 6. **Gesture accumulation reset on direction change.** `sign(deltaX)` change triggers immediate full reset — always intentional.
 7. **Decay phase recovery requires both 5+ events AND meaningful acceleration.** Both `WHEEL_DECAY_MIN_EVENTS` and `WHEEL_RESUME_RATIO`/`WHEEL_RESUME_DELTA` must be satisfied to detect a new gesture.
@@ -388,4 +407,4 @@ Abort behavior:
 11. **Wheel gesture guard matches hover intent gate.** The renderer gates `setupHoverIntent` behind `matchMedia('(hover: hover)')`. The wheel guard in `setupSwipeGestures` uses the same media query — if one is skipped, both are.
 12. **Gesture state reset on hover intent guard.** When the wheel handler's hover intent guard blocks an event, `accumulatedDeltaX`, `navigatedThisGesture`, `lastDeltaX`, `gestureResetTimeout`, and decay state are all reset. Without this, stale state from blocked events would leak into the next accepted gesture.
 13. **At most one indicator hidden at a time.** `activeIndicator` is a single module-scope reference, not a set — `claimIndicator()` restores the previous one before taking it. Calling `restoreActiveIndicator()` when nothing is hidden is a no-op.
-14. **One `activeIndicator` in the codebase.** It lives only in `multi-image-icon.ts`; scrub and slide both mutate it through that module's exports. A second copy in either engine would silently break exclusivity between the modes.
+14. **One `activeIndicator` in the codebase.** It lives only in `multi-image-icon.ts`; only Scrub mutates it now that Slide is desktop-only. A second copy would silently break exclusivity across cards.

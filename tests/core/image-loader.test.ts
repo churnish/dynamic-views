@@ -1,4 +1,7 @@
 import {
+  brokenImageUrls,
+  filterBrokenUrls,
+  markImageBroken,
   invalidateCacheForFile,
   handleImageLoad,
   handleAllImagesFailed,
@@ -7,12 +10,54 @@ import {
   flushAspectRatioPersistence,
 } from '../../src/core/image-loader';
 
-// Mock slideshow module to prevent fetch calls during tests
-vi.mock('../../src/core/slideshow', () => ({
-  cacheExternalImage: vi.fn(),
-}));
-
 describe('image-loader', () => {
+  describe('markImageBroken and filterBrokenUrls', () => {
+    // The set is module-scoped and shared with the slideshow and the viewer, so each test starts and ends with it empty.
+    beforeEach(() => brokenImageUrls.clear());
+    afterEach(() => brokenImageUrls.clear());
+
+    it('records the URL in the set the slideshow and the viewer read', () => {
+      markImageBroken('app://x/a.png?1');
+
+      expect(brokenImageUrls.has('app://x/a.png?1')).toBe(true);
+    });
+
+    // The common case on every render: no copy is made while nothing has failed.
+    it('hands back the same array while no URL is marked', () => {
+      const urls = ['app://x/a.png', 'app://x/b.png'];
+
+      expect(filterBrokenUrls(urls)).toBe(urls);
+    });
+
+    it('drops a marked URL and keeps the rest in order', () => {
+      markImageBroken('app://x/b.png');
+
+      expect(
+        filterBrokenUrls(['app://x/a.png', 'app://x/b.png', 'app://x/c.png'])
+      ).toEqual(['app://x/a.png', 'app://x/c.png']);
+    });
+
+    // Matching is exact: a vault src carries its mtime query, so the same image under a new query — after an edit — is not filtered.
+    it('matches the whole URL, query included', () => {
+      markImageBroken('app://x/a.png?1');
+
+      expect(
+        filterBrokenUrls([
+          'app://x/a.png',
+          'app://x/a.png?2',
+          'app://x/a.png?1',
+        ])
+      ).toEqual(['app://x/a.png', 'app://x/a.png?2']);
+    });
+
+    it('returns an empty array when every URL is marked', () => {
+      markImageBroken('app://x/a.png');
+      markImageBroken('app://x/b.png');
+
+      expect(filterBrokenUrls(['app://x/a.png', 'app://x/b.png'])).toEqual([]);
+    });
+  });
+
   describe('invalidateCacheForFile', () => {
     // Note: invalidateCacheForFile operates on an internal cache that we can't directly access
     // These tests verify the function doesn't throw and handles various inputs correctly
@@ -111,6 +156,51 @@ describe('image-loader', () => {
 
       expect(cardEl.querySelector('.card-backdrop')).toBeNull();
       expect(cardEl.classList.contains('has-backdrop')).toBe(false);
+      cardEl.remove();
+    });
+
+    it('marks previews thumbnail-placeholder-only when the failed thumbnail has no text preview sibling', () => {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-thumbnail';
+      const previewsEl = document.createElement('div');
+      previewsEl.className = 'card-previews';
+      const thumbEl = document.createElement('div');
+      thumbEl.className = 'card-thumbnail';
+      previewsEl.appendChild(thumbEl);
+      cardEl.appendChild(previewsEl);
+      document.body.appendChild(cardEl);
+
+      handleAllImagesFailed(cardEl);
+
+      expect(previewsEl.querySelector('.card-thumbnail')).toBeNull();
+      expect(
+        previewsEl.querySelector('.card-thumbnail-placeholder')
+      ).not.toBeNull();
+      expect(previewsEl.classList.contains('thumbnail-placeholder-only')).toBe(
+        true
+      );
+      cardEl.remove();
+    });
+
+    it('leaves previews in flow when a text preview sits beside the failed thumbnail', () => {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-thumbnail';
+      const previewsEl = document.createElement('div');
+      previewsEl.className = 'card-previews has-text-preview';
+      const textWrapper = document.createElement('div');
+      textWrapper.className = 'card-text-preview-wrapper';
+      previewsEl.appendChild(textWrapper);
+      const thumbEl = document.createElement('div');
+      thumbEl.className = 'card-thumbnail';
+      previewsEl.appendChild(thumbEl);
+      cardEl.appendChild(previewsEl);
+      document.body.appendChild(cardEl);
+
+      handleAllImagesFailed(cardEl);
+
+      expect(previewsEl.classList.contains('thumbnail-placeholder-only')).toBe(
+        false
+      );
       cardEl.remove();
     });
   });

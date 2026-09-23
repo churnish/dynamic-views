@@ -801,6 +801,21 @@ Regular text`;
       expect(sanitizeForTextPreview(input, 'never')).toBe('Lead prose.');
     });
 
+    it('should not treat an indented closer within the cut window as leaving the fence open', () => {
+      // A closer indented to match a fence nested in a list item must still
+      // close the fence for the input-cap check, not just for removeCodeBlocks
+      // — otherwise the cap logic wrongly treats it as unclosed and trims
+      // everything after the opener, including content that fits within the cap
+      const input =
+        'Lead prose.\n' +
+        '- item:\n' +
+        '    ```js\n' +
+        '    const secret = 1;\n' +
+        '    ```\n' +
+        'padding line\n'.repeat(2000);
+      expect(sanitizeForTextPreview(input, 'never')).toContain('padding line');
+    });
+
     it('should omit first line when omitFirstLine is always', () => {
       const input = `First line
 Second line
@@ -1210,15 +1225,7 @@ title: Test
     it('should remove empty headings (## alone)', () => {
       const input = '##\nContent here';
       const result = stripMarkdownSyntax(input, { preserveHeadings: true });
-      // ## with no space/content after it matches headingPattern and is removed
-      // (preserveHeadings strips markers with space; bare ## is handled by headingPattern)
-      // Actually: headingPattern is skipped. ## alone has no space after, so the
-      // marker-strip regex /^#{1,6}[ \t]+/gm won't match. headingPattern
-      // /^#{1,6}(?:[ \t].*)?$/gm WILL match (the [ \t] group is optional).
-      // But we skip headingPattern. So ## stays as text.
-      // Wait — ## without content: headingPattern matches it (/^#{1,6}(?:[ \t].*)?$/gm)
-      // but we skip headingPattern. The marker strip /^#{1,6}[ \t]+/gm requires space.
-      // So bare ## survives. That's acceptable — it's edge-case text.
+      // Bare ## survives as literal text: preserveHeadings skips headingPattern, and the marker-strip regex requires a space after the hashes.
       expect(result).toContain('Content here');
     });
 

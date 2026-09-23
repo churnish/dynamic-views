@@ -6,7 +6,6 @@
 import type { EventRef } from 'obsidian';
 import {
   BasesEntry,
-  type BasesViewConfig,
   TFile,
   TFolder,
   Menu,
@@ -15,18 +14,25 @@ import {
   setIcon,
   parseYaml,
   stringifyYaml,
-  Notice,
 } from 'obsidian';
-import { resolveTimestampProperty } from '../core/data-transform';
+import {
+  resolveCardTitle,
+  resolveTimestampProperty,
+} from '../core/data-transform';
 import { restoreActiveIndicator } from '../core/multi-image-icon';
 import {
   getFirstBasesPropertyValue,
-  getAllBasesImagePropertyValues,
+  getAllPropertyValueStrings,
 } from '../core/property-extraction';
 import {
   loadTextPreviewsForEntries,
   loadImagesForEntries,
 } from '../core/content-loader';
+import {
+  extractTimestamp,
+  formatTimestamp,
+  isTimestampProperty,
+} from '../core/render-utils';
 import { getYouTubeTargetWidth } from '../core/youtube-preview';
 import {
   shouldUseNotebookNavigator,
@@ -43,23 +49,16 @@ import {
   BASES_DEFAULTS,
   SEEDED_TITLE_PROPERTY,
   VIEW_DEFAULTS,
+  GRID_VIEW_TYPE,
 } from '../constants';
 import {
   hasExpectedValueType,
   parseEmbeddedHeight,
   repairEnumValue,
 } from '../core/view-validation';
-import { extractBasesTemplate } from '../core/settings-schema';
-import { getConfigBaseFile } from './base-file';
+import { isUninitializedViewRecord } from './base-file';
 import { getOwnerWindow } from '../utils/owner-window';
 import type DynamicViews from '../../main';
-
-/** Bases config interface — matches the config object on BasesView subclasses */
-interface BasesConfigInit {
-  get(key: string): unknown;
-  set(key: string, value: unknown): void;
-  getOrder(): string[];
-}
 
 /**
  * Keys allowed in Dynamic Views .base view entries.
@@ -88,7 +87,8 @@ const ALLOWED_VIEW_KEYS = new Set<string>([
 /**
  * Clean ALL Dynamic Views view entries in a .base file at once.
  * Removes stale keys, resets invalid enum values, and initializes views that have
- * never rendered — seeding the title and stamping the saved template onto them.
+ * never been through this pass — filling their gaps from the saved template and
+ * seeding the title.
  * Called when any view in the file renders — handles all views, and returns
  * viewName → isNew for every Dynamic Views view it processed.
  */
@@ -101,7 +101,7 @@ export async function cleanUpBaseFile(
   if (!file || !file.path.endsWith('.base')) return null;
 
   let changeCount = 0;
-  const viewIds = new Map<string, boolean>();
+  const newViewByName = new Map<string, boolean>();
 
   await app.vault.process(file, (content) => {
     let parsed: Record<string, unknown>;
@@ -140,31 +140,32 @@ export async function cleanUpBaseFile(
         continue;
 
       const viewName = viewObj.name as string | undefined;
+      const vt = viewType === GRID_VIEW_TYPE ? 'grid' : 'masonry';
+      const template = plugin.persistenceManager.getSettingsTemplate(vt);
 
-      // Initialize views that have never rendered
+      // Initialize views that have never been through this pass
       if (viewName) {
-        // Transitional: a view written before `newView` carries the retired id, and that is the only evidence it was already initialized — without this every existing view reads as new after upgrade, re-seeding cleared titles and stamping the template over chosen settings. Remove once no .base file in the wild carries an id.
+        // Persist what the legacy `id` clause in isUninitializedViewRecord infers, so the view survives the day that clause is deleted.
+        // No changeCount: the `id` strip in the allowlist loop below always
+        // rewrites the file, so this stamp rides along with it.
         if (typeof viewObj.id === 'string') viewObj.newView = false;
+        // The marker `newView` replaced, mapped the same way. Gap-fill already
+        // protects such a view's settings, but not a title its user cleared by
+        // deleting the key — without this the seed below puts file.name back.
+        // Stripped by the same allowlist loop, so again no changeCount.
+        if (viewObj['_dynamic-views-initialized'] === true) {
+          viewObj.newView = false;
+        }
 
-        const isNew = viewObj.newView !== false;
+        const isNew = isUninitializedViewRecord((key) => viewObj[key]);
 
         if (isNew) {
-          // Runs once per view, ever: a property picker clears by deleting its key, so no default can express "already seeded".
-          // Seed the title only a brand-new view gets. VIEW_DEFAULTS.titleProperty
-          // is empty, so without this a new view would render titleless; and
-          // because the marker is stamped below and never cleared, a title the
-          // user later clears is never re-seeded. Tests the VALUE, not key
-          // presence: an empty titleProperty that reached the file — hand-written,
-          // or left by an older build — still renders titleless, which is never
-          // what a brand-new view wants.
-          if (!viewObj.titleProperty) {
-            viewObj.titleProperty = SEEDED_TITLE_PROPERTY;
-            changeCount++;
-          }
-          // Overwrites rather than fills: a value already in the YAML belongs to
-          // Obsidian's own defaults, not to a choice this view's user made.
-          const vt = viewType === 'dynamic-views-grid' ? 'grid' : 'masonry';
-          const template = plugin.persistenceManager.getSettingsTemplate(vt);
+          // Fills gaps rather than overwriting. A view reaching here need not be
+          // brand new: an embed-only view is uninitialized for as long as it is
+          // never opened standalone, and the keys it carries are its user's own
+          // choices, made through the embed toolbar. Identical to overwriting for
+          // a genuinely new view, whose every template key is absent. Matches the
+          // reader, which has always been `config.get(key) ?? defaults`.
           if (template) {
             for (const [key, value] of Object.entries(template)) {
               // Templates store minimumColumns as number (1|2) but
@@ -175,17 +176,29 @@ export async function cleanUpBaseFile(
                     ? 'one'
                     : 'two'
                   : value;
-              if (viewObj[key] !== yamlValue) {
+              if (!(key in viewObj)) {
                 viewObj[key] = yamlValue;
                 changeCount++;
               }
             }
           }
+          // After the template, not before it: gap-fill leaves the template
+          // unable to overwrite a seed, so a template naming a title wins only by
+          // getting there first.
+          // Runs once per view, ever: a property picker clears by deleting its key, so no default can express "already seeded".
+          // Tests key presence, not the value. The picker clears by deletion, so a
+          // stored '' never came from it — it reaches a file only by hand edit or
+          // an older build, and leaving such a view titleless is the safer reading
+          // now that this branch also sees views of any age.
+          if (!('titleProperty' in viewObj)) {
+            viewObj.titleProperty = SEEDED_TITLE_PROPERTY;
+            changeCount++;
+          }
           viewObj.newView = false;
           changeCount++;
         }
 
-        viewIds.set(viewName, isNew);
+        newViewByName.set(viewName, isNew);
       }
 
       for (const key of Object.keys(viewObj)) {
@@ -218,8 +231,6 @@ export async function cleanUpBaseFile(
       // the VIEW_DEFAULTS value is a meaningful non-default choice in Bases context.
       // Also skip keys where a template has a different value — the VIEW_DEFAULTS
       // value is an explicit user choice that differs from the effective default.
-      const vt = viewType === 'dynamic-views-grid' ? 'grid' : 'masonry';
-      const template = plugin.persistenceManager.getSettingsTemplate(vt);
       for (const key of Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]) {
         if (key in BASES_DEFAULTS) continue;
         const value = viewObj[key];
@@ -257,7 +268,7 @@ export async function cleanUpBaseFile(
     return stringifyYaml(parsed);
   });
 
-  return viewIds;
+  return newViewByName;
 }
 
 /** Estimate pane entry indices from ephemeral scroll state.
@@ -444,9 +455,10 @@ import {
 /** Interface for Bases config groupBy property */
 export interface BasesGroupBy {
   property?: string;
+  direction?: string;
 }
 
-/** Interface for Bases config with sort and groupBy methods */
+/** Interface for Bases config with sort and groupBy methods. Hand-declared rather than a Pick<BasesViewConfig>: getDisplayName() must take a plain string because renderGroupHeader passes groupBy.property, which Obsidian's typings lack, and getSort() admits null and plain-string entries. */
 interface BasesConfigWithSort {
   getSort(): Array<{ property: string; direction: string }> | null;
   getDisplayName(property: string): string;
@@ -945,6 +957,18 @@ export async function loadContentForEntries(
               entry,
               prop
             ) as { data?: unknown } | null;
+            // Bases DateValue objects carry .date/.time and no .data, so a
+            // date-typed text preview property must be read here or it falls
+            // through to the note-content fallback instead of showing the date.
+            const timestampData = extractTimestamp(textPreviewValue);
+            if (timestampData) {
+              textPreviewData = formatTimestamp(
+                timestampData.timestamp,
+                timestampData.isDateOnly,
+                isTimestampProperty(prop, settings)
+              );
+              break;
+            }
             const data = textPreviewValue?.data;
             if (Array.isArray(data) && data.length > 0) {
               textPreviewData = data.map(String).join(', ');
@@ -961,27 +985,18 @@ export async function loadContentForEntries(
           }
         }
 
-        // Get title for first line comparison
-        let titleString: string | undefined;
-        if (settings.titleProperty) {
-          const titleProps = settings.titleProperty
-            .split(',')
-            .map((p) => p.trim());
-          for (const prop of titleProps) {
-            const titleValue = getFirstBasesPropertyValue(app, entry, prop) as {
-              data?: unknown;
-            } | null;
-            if (
-              titleValue?.data != null &&
-              titleValue.data !== '' &&
-              (typeof titleValue.data === 'string' ||
-                typeof titleValue.data === 'number')
-            ) {
-              titleString = String(titleValue.data);
-              break;
-            }
-          }
-        }
+        // Get title for first-line comparison — the same resolution
+        // basesEntryToCardData uses for the rendered title, so a timestamp or
+        // array title compares against it correctly instead of against nothing
+        const resolvedTitle = resolveCardTitle(
+          app,
+          entry,
+          settings.titleProperty,
+          entry.file.stat.ctime,
+          entry.file.stat.mtime,
+          settings
+        );
+        const titleString = resolvedTitle || undefined;
 
         return {
           file: entry.file,
@@ -1018,7 +1033,7 @@ export async function loadContentForEntries(
         )
           return null;
 
-        const imagePropertyValues = getAllBasesImagePropertyValues(
+        const imagePropertyValues = getAllPropertyValueStrings(
           app,
           entry,
           settings.imageProperty
@@ -1101,98 +1116,4 @@ export function shouldProcessDataUpdate(
 
   lastTimeRef.value = now;
   return true;
-}
-
-/**
- * Rewrite a numeric `embeddedHeight` as the string its text control can render.
- *
- * Bases builds the control with `config.get(key) ?? schemaDefault` and then
- * `setValue(String.isString(v) ? v : '')`, so a value of the wrong type is
- * neither shown nor replaced by the default — a numeric cap leaves the field
- * blank while the cap stays live, and the user sees no value on a capped embed.
- *
- * cleanUpBaseFile repairs the standalone case, but it resolves the leaf's file
- * and bails on the host note of an embed — which is the only place the cap does
- * anything. Writing through config covers the `![[file.base]]` embed, whose
- * config still lives in a `.base` file.
- *
- * A ```base code block is deliberately left alone, and the check that enforces
- * it lives here rather than in the caller: `config.set` writes wherever the
- * config lives, and for a code block that is the host note — Obsidian's saveFn
- * re-serialises the whole block through a CM6 transaction, an automatic edit to
- * a user's note, in their undo stack, discarding comments and hand formatting.
- * A blank field is the lesser evil there, since the value it cannot show is the
- * text above it.
- *
- * Self-limiting: the write makes the value a string, which the guard rejects.
- * A value that parses to no cap is left alone — a blank field and a lifted cap
- * already agree, so only a live cap the field cannot show is worth a write.
- */
-export function normalizeEmbeddedHeightConfig(config: BasesViewConfig): void {
-  if (!getConfigBaseFile(config)) return;
-  const raw = config.get('embeddedHeight');
-  if (raw === undefined || raw === null || typeof raw === 'string') return;
-  const cap = parseEmbeddedHeight(raw);
-  if (cap <= 0) return;
-  config.set('embeddedHeight', String(cap));
-}
-
-/**
- * One-shot template snapshot — saves current settings as defaults for new views.
- * On first render, resets stale toggles from previous sessions or duplicated files.
- * User toggles OFF→ON to re-save. No auto-update between saves.
- *
- * A 3s cooldown after each transition prevents phantom flicker from Bases'
- * debounced config writes racing with file-watcher-triggered config reloads.
- */
-export function handleTemplateToggle(
-  config: BasesConfigInit,
-  viewType: 'grid' | 'masonry',
-  plugin: DynamicViews,
-  initializedRef: { value: boolean },
-  // Timers must be main-window timers, so the handle is always a number
-  cooldownTimerRef: { value: number | null }
-): void {
-  const isTemplate = config.get('isTemplate') === true;
-
-  // First call: reset stale toggles from previous sessions or duplicated files.
-  // Start cooldown to suppress phantom re-fires from the debounced-write/file-reload race.
-  if (!initializedRef.value) {
-    initializedRef.value = true;
-    if (isTemplate) {
-      config.set('isTemplate', undefined);
-      cooldownTimerRef.value = window.setTimeout(() => {
-        cooldownTimerRef.value = null;
-      }, 3000);
-    }
-    return;
-  }
-
-  // Only act when the toggle is ON
-  if (!isTemplate) return;
-
-  // One-shot: immediately reset (transient action, not persistent state)
-  config.set('isTemplate', undefined);
-
-  // During cooldown, skip — phantom re-fires from debounced-write/file-reload race
-  if (cooldownTimerRef.value !== null) return;
-
-  cooldownTimerRef.value = window.setTimeout(() => {
-    cooldownTimerRef.value = null;
-  }, 3000);
-
-  const extracted = extractBasesTemplate(config, VIEW_DEFAULTS, viewType);
-  void plugin.persistenceManager.setSettingsTemplate(viewType, extracted);
-  const label = viewType === 'grid' ? 'Grid' : 'Masonry';
-  const notice = new Notice(
-    `Saved as default settings for new ${label} views. Enable again to update.`
-  );
-
-  // Obsidian caches the notice-container per window but doesn't clear the cache
-  // when the container is detached (after the last notice fades). Re-attach if stale.
-  const nc = (notice as { containerEl?: HTMLElement }).containerEl
-    ?.parentElement;
-  if (nc && !nc.isConnected) {
-    activeWindow.document.body.appendChild(nc);
-  }
 }

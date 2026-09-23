@@ -25,6 +25,17 @@ export function hasUriScheme(url: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(url);
 }
 
+/** Schemes whose navigation runs code or smuggles content. */
+const DANGEROUS_SCHEME = /^(?:javascript|data|vbscript):/i;
+
+/** Whether navigating to this URL could run script or load smuggled content. The URL parser drops ASCII tab and newline anywhere and C0 controls or spaces at the start, so this does too — `java\nscript:` navigates exactly like `javascript:`. */
+export function isDangerousUrl(url: string): boolean {
+  const stripped = url.replace(/[\t\n\r]/g, '');
+  let start = 0;
+  while (start < stripped.length && stripped.charCodeAt(start) <= 0x20) start++;
+  return DANGEROUS_SCHEME.test(stripped.slice(start));
+}
+
 /**
  * Decode URL-encoded path and remove angle brackets if present
  */
@@ -165,12 +176,17 @@ export function findLinksInText(text: string): TextSegment[] {
       };
       actualRaw = cleanUrl;
       // Add trailing punctuation as text after link
-      if (trailing) {
+      if (trailing && !isDangerousUrl(cleanUrl)) {
         segments.push({ type: 'link', link: parsed, raw: actualRaw });
         segments.push({ type: 'text', content: trailing });
         lastIndex = match.index + rawMatch.length;
         continue;
       }
+    }
+
+    // A dangerous link renders as its literal text: an anchor carrying the URL would run it on activation. Embeds stay — an <img> never executes its src.
+    if (parsed && !parsed.isEmbed && isDangerousUrl(parsed.url)) {
+      parsed = null;
     }
 
     if (parsed) {

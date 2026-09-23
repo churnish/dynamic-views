@@ -16,6 +16,9 @@ import type {
   SHADOW_COLOR_PRESETS,
 } from './core/preset-values';
 
+/** The two Bases view types Dynamic Views registers. */
+export type ViewKind = 'grid' | 'masonry';
+
 /** Plugin-level settings (settings tab only, not per-view) */
 export interface PluginSettings {
   randomizeAction: string;
@@ -63,7 +66,7 @@ export interface ViewDefaults {
   iconColorCustom: string;
   iconColorProperty: string;
   subtitleProperty: string;
-  subtitlePosition: 'above' | 'inline' | 'below';
+  subtitlePosition: 'above' | 'below';
   subtitleLines: number;
   subtitleColor: TextColorPreset;
   subtitleColorCustom: string;
@@ -81,21 +84,21 @@ export interface ViewDefaults {
   imageFormat: 'thumbnail' | 'cover' | 'poster' | 'backdrop';
   posterDisplayMode: 'fade' | 'overlay';
   tint: 'dark' | 'light' | 'adapt';
-  posterInteractToReveal: boolean;
+  posterInteractToShowDetails: boolean;
   thumbnailSize: number;
   imagePosition: 'left' | 'right' | 'top' | 'bottom';
   imageFit: 'crop' | 'contain';
   imageRatio: number;
   // Properties
-  propertyNames: 'hide' | 'inline' | 'above';
+  propertyNamePosition: 'hide' | 'inline' | 'above';
   propertyNameColor: TextColorPreset;
   propertyNameColorCustom: string;
   propertyNameColorProperty: string;
   propertyValueColor: TextColorPreset;
   propertyValueColorCustom: string;
   propertyValueColorProperty: string;
-  pairProperties: boolean;
-  rightPropertyPosition: 'left' | 'column' | 'right';
+  showPropertiesSideBySide: boolean;
+  rightSidePropertyPosition: 'left' | 'column' | 'right';
   invertPropertyPairing: string;
   showPropertiesAbove: boolean;
   invertPropertyPosition: string;
@@ -117,15 +120,13 @@ export interface ViewDefaults {
   minimumColumns: 1 | 2;
   cardGap: number;
   embeddedHeight: number;
-  viewBackground: ViewBackgroundPreset;
-  viewBackgroundCustom: string;
+  viewBackgroundColor: ViewBackgroundPreset;
+  viewBackgroundColorCustom: string;
   cssclasses: string;
 }
 
 /** Bases-only defaults (overrides VIEW_DEFAULTS for Bases views) */
-export interface BasesDefaults {
-  propertyNames: 'hide' | 'inline' | 'above';
-}
+export type BasesDefaults = Pick<ViewDefaults, 'propertyNamePosition'>;
 
 /** Fully resolved settings — the merge of PluginSettings + ViewDefaults */
 export type ResolvedSettings = PluginSettings &
@@ -139,7 +140,7 @@ export type SettingsTemplate = Partial<ViewDefaults>;
 
 export interface PluginData {
   pluginSettings: Partial<PluginSettings>;
-  templates: Partial<Record<'grid' | 'masonry', SettingsTemplate>>;
+  templates: Partial<Record<ViewKind, SettingsTemplate>>;
 }
 
 /** Median card-height profile split by image presence, captured at teardown so
@@ -246,4 +247,29 @@ export interface SortState {
 export interface FocusState {
   cardIndex: number;
   hoveredEl: HTMLElement | null;
+}
+
+/** What a card view remembers about a card being deleted, so the render that
+ *  follows can put the ring on whichever card takes its place.
+ *
+ *  Captured before the delete reaches the vault, because afterwards the card is
+ *  gone from both the DOM and the entry list. */
+export interface PendingDeleteFocus {
+  /** Identity of the deleted card. An index captured here would not survive the
+   *  render, which renumbers items from scratch. */
+  path: string;
+  /** The deleted card's pre-render index, for Grid's successor-by-order rule. */
+  index: number;
+  /** The search starts in this group and leaves it only when the delete emptied it. */
+  groupKey: string | undefined;
+  /** Keys of the groups below and above `groupKey`, nearest first. An emptied group is gone from the render that follows, so its neighbors can only be found from here. */
+  groupsBelow: (string | undefined)[];
+  groupsAbove: (string | undefined)[];
+  /** Group-LOCAL position, for Masonry's nearest-card rule. Candidates are
+   *  compared in the same space, since the absolute group offsets are stale at
+   *  the render tail. */
+  x: number;
+  y: number;
+  /** Where the pane sat before the delete — a delete must not move it. */
+  scrollTop: number;
 }

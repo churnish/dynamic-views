@@ -12,6 +12,18 @@ export const VALID_IMAGE_EXTENSIONS: string[] = [
   'webp',
 ];
 
+/** Bases view type strings the plugin registers. Single source of truth —
+ *  grid-view.ts and masonry-view.ts import these rather than declaring their own. */
+export const GRID_VIEW_TYPE = 'dynamic-views-grid';
+export const MASONRY_VIEW_TYPE = 'dynamic-views-masonry';
+
+/** Whether `type` is one of Dynamic Views' two Bases card view types. */
+export function isCardViewType(
+  type: string
+): type is typeof GRID_VIEW_TYPE | typeof MASONRY_VIEW_TYPE {
+  return type === GRID_VIEW_TYPE || type === MASONRY_VIEW_TYPE;
+}
+
 export const PLUGIN_SETTINGS: PluginSettings = {
   randomizeAction: 'shuffle',
   openOnTitle: false,
@@ -37,6 +49,22 @@ export const PLUGIN_SETTINGS: PluginSettings = {
  * the first paint is already titled rather than titleless.
  */
 export const SEEDED_TITLE_PROPERTY = 'file.name';
+
+/**
+ * The overrides a genuinely new view renders with: the title seed, then a
+ * resolvable saved template layered on top so a template naming its own title
+ * wins. Shared by the settings-panel schema defaults (`getBasesViewOptions`)
+ * and the render path's own template fallback (`CardViewShared.newViewTemplateOverrides`)
+ * so the seed-then-template order is written once rather than twice.
+ */
+export function newViewOverrides(
+  template?: Partial<ViewDefaults>
+): Partial<ViewDefaults> {
+  return {
+    titleProperty: SEEDED_TITLE_PROPERTY,
+    ...template,
+  };
+}
 
 export const VIEW_DEFAULTS: ViewDefaults = {
   // Card size
@@ -73,21 +101,21 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   imageFormat: 'thumbnail',
   posterDisplayMode: 'fade',
   tint: 'adapt',
-  posterInteractToReveal: false,
+  posterInteractToShowDetails: false,
   thumbnailSize: 80,
   imagePosition: 'right',
   imageFit: 'crop',
   imageRatio: 1.0,
   // Properties
-  propertyNames: 'hide',
+  propertyNamePosition: 'hide',
   propertyNameColor: 'faint',
   propertyNameColorCustom: '',
   propertyNameColorProperty: '',
   propertyValueColor: 'muted',
   propertyValueColorCustom: '',
   propertyValueColorProperty: '',
-  pairProperties: false,
-  rightPropertyPosition: 'column',
+  showPropertiesSideBySide: false,
+  rightSidePropertyPosition: 'column',
   invertPropertyPairing: '',
   showPropertiesAbove: false,
   invertPropertyPosition: '',
@@ -105,23 +133,23 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   cardShadowColor: 'default',
   cardShadowColorCustom: '',
   cardShadowColorProperty: '',
-  // Other
+  // View
   minimumColumns: 1 as const,
   cardGap: 8,
   // 0 means "no cap", matching a native Bases embed, which carries none: the
   // field is left empty and the cap is cleared rather than written as 0px. A
   // card list has no natural height, so a cap has to be asked for (#435).
   embeddedHeight: 0,
-  viewBackground: 'default',
-  viewBackgroundCustom: '',
+  viewBackgroundColor: 'default',
+  viewBackgroundColorCustom: '',
   cssclasses: '',
 };
 
 export const BASES_DEFAULTS: BasesDefaults = {
-  propertyNames: 'inline',
+  propertyNamePosition: 'inline',
 };
 
-// posterInteractToReveal excluded — toggling requires re-render to wire hover intent + tap handlers
+// posterInteractToShowDetails excluded — toggling requires re-render to wire hover intent + tap handlers
 // embeddedHeight excluded — it resizes the pane, which Masonry's virtual scroll and
 // Grid's content-visibility gating both read, so it needs the normal render path
 // cardBorderThickness excluded for the same reason one level down: it resizes the
@@ -131,7 +159,14 @@ export const BASES_DEFAULTS: BasesDefaults = {
 // Members are typed so a typo fails to compile rather than silently routing that
 // setting through the full render path; the annotation keeps .has() taking the
 // plain strings Object.entries() hands the caller.
-export const CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
+//
+// Colour and shadow-depth keys are NOT spelled here — they never alter card
+// geometry or content either, but re-spelling the same ~30 keys view-colors.ts
+// already tables risked exactly the drift this comment used to warn about.
+// change-detection.ts derives them from VIEW_COLOR_SETTINGS / VIEW_BACKGROUND_SETTING
+// (key, customKey, propertyKey) and unions them with this set into the
+// CSS_ONLY_SETTINGS_KEYS it exports.
+export const NON_COLOR_CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
   keyof ViewDefaults
 >([
   'textPreviewLines',
@@ -140,45 +175,10 @@ export const CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
   'posterDisplayMode',
   'tint',
   'imageFit',
-  // Colour and shadow depth never alter card geometry or content, so they stay out of the render hash
-  // The *Property keys are listed for the same reason, but they are NOT inert:
-  // computeRenderHashes re-adds a derived token per setting so that entering,
-  // leaving and re-pointing property mode still take the full render path, where
-  // data-transform computes the per-card overrides. Listing them here is what
-  // keeps a stored-but-unused property key from triggering a render on its own.
-  'titleColor',
-  'titleColorCustom',
-  'titleColorProperty',
-  // iconProperty is deliberately absent — it changes card DOM, so it takes the
-  // normal render path
-  'iconColor',
-  'iconColorCustom',
-  'iconColorProperty',
-  'subtitleColor',
-  'subtitleColorCustom',
-  'subtitleColorProperty',
-  'textPreviewColor',
-  'textPreviewColorCustom',
-  'textPreviewColorProperty',
-  'propertyNameColor',
-  'propertyNameColorCustom',
-  'propertyNameColorProperty',
-  'propertyValueColor',
-  'propertyValueColorCustom',
-  'propertyValueColorProperty',
-  'cardBackgroundColor',
-  'cardBackgroundColorCustom',
-  'cardBackgroundColorProperty',
-  'cardBorderColor',
-  'cardBorderColorCustom',
-  'cardBorderColorProperty',
-  'cardShadowDepth',
-  'cardShadowDepthHover',
-  'cardShadowColor',
-  'cardShadowColorCustom',
-  'cardShadowColorProperty',
-  'viewBackground',
-  'viewBackgroundCustom',
+  // Both surviving values leave the subtitle a sibling of .card-title inside
+  // .card-title-block and differ only by flex `order`, so the class swap alone
+  // moves it — no card DOM changes.
+  'subtitlePosition',
 ]);
 
 /** Custom event dispatched when plugin-level settings change */

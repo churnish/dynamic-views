@@ -2,17 +2,13 @@
 
 /* Match Obsidian's native --bases-embed-padding for card views.
    Obsidian defines this per data-view-type; plugin views need their own. */
-.bases-view[data-view-type='dynamic-views-grid'],
-.bases-view[data-view-type='dynamic-views-masonry'] {
+@include plugin-view('') {
   --bases-embed-padding: var(--size-2-2) 1px;
 }
 
-.is-phone .bases-view[data-view-type='dynamic-views-grid'],
-.is-phone .bases-view[data-view-type='dynamic-views-masonry'] {
+@include plugin-view('.is-phone') {
   --bases-embed-padding: var(--size-4-2);
 }
-
-/* Width system: JS applies inline styles per-query for wide/max modes */
 
 .dynamic-views {
   width: 100%;

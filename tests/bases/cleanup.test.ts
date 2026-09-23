@@ -15,7 +15,7 @@ vi.mock('../../src/constants', async (importOriginal) => {
       // Two deliberate fixture deviations from the shipped defaults, so the
       // repair and sparse passes are exercised against values a .base file
       // under test does not already happen to match.
-      rightPropertyPosition: 'right',
+      rightSidePropertyPosition: 'right',
       urlProperty: 'url',
     },
   };
@@ -205,7 +205,7 @@ describe('cleanUpBaseFile', () => {
   // The reset reads VIEW_DEFAULTS directly, not the head of the option list —
   // titleColor's list leads with 'faint' while its default is 'normal', so a
   // head-of-list reset would silently repaint every invalid colour.
-  // propertyNames shows the repair in the file: BASES_DEFAULTS overrides it, so
+  // propertyNamePosition shows the repair in the file: BASES_DEFAULTS overrides it, so
   // the sparse pass leaves the repaired value behind instead of stripping it.
   it('should reset invalid enum values to the default', async () => {
     const file = createMockFile('test.base');
@@ -215,7 +215,7 @@ describe('cleanUpBaseFile', () => {
           type: 'dynamic-views-grid',
           name: 'Test',
           newView: false,
-          propertyNames: 'invalid-mode',
+          propertyNamePosition: 'invalid-mode',
         },
       ],
     });
@@ -223,7 +223,7 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0].propertyNames).toBe('hide');
+    expect(result.views[0].propertyNamePosition).toBe('hide');
   });
 
   // Same repair on a key the sparse pass does strip: the invalid value becomes
@@ -295,9 +295,9 @@ describe('cleanUpBaseFile', () => {
           type: 'dynamic-views-grid',
           name: 'Test',
           newView: false,
-          // VIEW_DEFAULTS.propertyNames = "hide", but BASES_DEFAULTS overrides to
+          // VIEW_DEFAULTS.propertyNamePosition = "hide", but BASES_DEFAULTS overrides to
           // "inline", so this value should NOT be removed by sparse cleanup
-          propertyNames: 'hide',
+          propertyNamePosition: 'hide',
         },
       ],
     });
@@ -305,7 +305,7 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0].propertyNames).toBe('hide');
+    expect(result.views[0].propertyNamePosition).toBe('hide');
   });
 
   it('should preserve BASES_DEFAULTS key even when matching VIEW_DEFAULTS, while removing non-BASES_DEFAULTS key', async () => {
@@ -316,8 +316,8 @@ describe('cleanUpBaseFile', () => {
           type: 'dynamic-views-grid',
           name: 'Test',
           newView: false,
-          // propertyNames: "hide" matches VIEW_DEFAULTS, but it's in BASES_DEFAULTS — preserve
-          propertyNames: 'hide',
+          // propertyNamePosition: "hide" matches VIEW_DEFAULTS, but it's in BASES_DEFAULTS — preserve
+          propertyNamePosition: 'hide',
           // cardSize: 300 matches VIEW_DEFAULTS and is NOT in BASES_DEFAULTS — remove
           cardSize: 300,
         },
@@ -327,7 +327,7 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0].propertyNames).toBe('hide');
+    expect(result.views[0].propertyNamePosition).toBe('hide');
     expect(result.views[0]).not.toHaveProperty('cardSize');
   });
 
@@ -482,23 +482,21 @@ describe('cleanUpBaseFile', () => {
     expect(result2.views[0].minimumColumns).toBe('one');
   });
 
-  it('should overwrite a value already in the YAML with the template value for new views', async () => {
+  // Obsidian does NOT pre-populate schema defaults: addView constructs the view
+  // with no data, and display() only reads `config.get(key) ?? default`. Every
+  // template key is therefore absent on a genuinely new view, and gap-fill writes
+  // all of them.
+  it('should write a template value into a key the new view does not carry', async () => {
     const file = createMockFile('test.base');
 
-    // Template overrides imageFormat to 'poster'
     plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
-    // Obsidian does NOT pre-populate schema defaults: addView constructs the view
-    // with no data, and display() only reads `config.get(key) ?? default`. A value
-    // present at initialization is therefore hand-written or left by an older
-    // build — never a choice this view's user made, so the template overwrites it.
     const getResult = setupVaultProcess(app, {
       views: [
         {
           type: 'dynamic-views-grid',
           name: 'New View',
-          imageFormat: 'thumbnail',
         },
       ],
     });
@@ -506,8 +504,32 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    // Template must unconditionally overwrite the pre-existing schema default
     expect(result.views[0].imageFormat).toBe('poster');
+  });
+
+  // An uninitialized view is not necessarily a new one: a view only ever rendered
+  // inside a note stays uninitialized until it is opened standalone, and the keys
+  // it carries by then are its user's own, set through the embed toolbar.
+  it('should leave a key the uninitialized view already carries alone', async () => {
+    const file = createMockFile('test.base');
+
+    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+      imageFormat: 'poster',
+    });
+    const getResult = setupVaultProcess(app, {
+      views: [
+        {
+          type: 'dynamic-views-grid',
+          name: 'Embed-configured View',
+          imageFormat: 'cover',
+        },
+      ],
+    });
+
+    await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].imageFormat).toBe('cover');
   });
 
   it('should not inject template values into existing view YAML', async () => {
@@ -545,10 +567,12 @@ describe('cleanUpBaseFile', () => {
     expect(result.views[0].titleProperty).toBe('file.name');
   });
 
-  // The seed tests the VALUE, not key presence: an empty titleProperty that
-  // reached the file — hand-written, or left by an older build — still renders
-  // the view titleless, which is never what a brand-new view wants.
-  it('should seed titleProperty over an empty string already in the file', async () => {
+  // The seed tests key PRESENCE, not the value: a Bases property picker clears by
+  // deleting the key, so a stored '' never came from the picker and a view that
+  // carries one is left titleless. The key then goes too — '' matches
+  // VIEW_DEFAULTS.titleProperty, which is not a BASES_DEFAULTS key, so the sparse
+  // pass drops it. Absent resolves to '' at read time, the same outcome.
+  it('should leave a view carrying an empty titleProperty titleless', async () => {
     const file = createMockFile('test.base');
     const getResult = setupVaultProcess(app, {
       views: [
@@ -559,7 +583,7 @@ describe('cleanUpBaseFile', () => {
     await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
-    expect(result.views[0].titleProperty).toBe('file.name');
+    expect(result.views[0]).not.toHaveProperty('titleProperty');
   });
 
   it('should let a template title win over the seed', async () => {
@@ -610,7 +634,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    const viewIds = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].newView).toBe(false);
@@ -618,7 +642,37 @@ describe('cleanUpBaseFile', () => {
     expect(result.views[0]).not.toHaveProperty('imageFormat');
     expect(result.views[0].cardSize).toBe(500);
     expect(result.views[0]).not.toHaveProperty('titleProperty');
-    expect(viewIds?.get('Legacy')).toBe(false);
+    expect(newViewByName?.get('Legacy')).toBe(false);
+  });
+
+  // The marker `newView` replaced, removed without a mapping. Gap-fill would
+  // already protect this view's settings, but not a title its user cleared by
+  // deleting the key — the mapping is what stops the seed putting it back.
+  it('should map the retired initialized marker to newView: false without seeding or stamping', async () => {
+    const file = createMockFile('test.base');
+    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+      imageFormat: 'poster',
+    });
+    const getResult = setupVaultProcess(app, {
+      views: [
+        {
+          type: 'dynamic-views-grid',
+          name: 'Upgraded',
+          '_dynamic-views-initialized': true,
+          cardSize: 500,
+        },
+      ],
+    });
+
+    const newViewByName = await cleanUpBaseFile(app, file, plugin);
+
+    const result = getResult() as { views: Record<string, unknown>[] };
+    expect(result.views[0].newView).toBe(false);
+    expect(result.views[0]).not.toHaveProperty('_dynamic-views-initialized');
+    expect(result.views[0]).not.toHaveProperty('imageFormat');
+    expect(result.views[0]).not.toHaveProperty('titleProperty');
+    expect(result.views[0].cardSize).toBe(500);
+    expect(newViewByName?.get('Upgraded')).toBe(false);
   });
 
   it('should seed a view with neither marker and stamp it initialized', async () => {
@@ -627,12 +681,12 @@ describe('cleanUpBaseFile', () => {
       views: [{ type: 'dynamic-views-grid', name: 'Fresh' }],
     });
 
-    const viewIds = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].titleProperty).toBe('file.name');
     expect(result.views[0].newView).toBe(false);
-    expect(viewIds?.get('Fresh')).toBe(true);
+    expect(newViewByName?.get('Fresh')).toBe(true);
   });
 
   it('should leave a view marked newView: false alone', async () => {
@@ -644,12 +698,12 @@ describe('cleanUpBaseFile', () => {
       views: [{ type: 'dynamic-views-grid', name: 'Existing', newView: false }],
     });
 
-    const viewIds = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('titleProperty');
     expect(result.views[0]).not.toHaveProperty('imageFormat');
-    expect(viewIds?.get('Existing')).toBe(false);
+    expect(newViewByName?.get('Existing')).toBe(false);
   });
 
   // Duplicating a view copies the whole entry, marker included — so the copy is an
@@ -677,12 +731,12 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    const viewIds = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, plugin);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].imageFormat).toBe('cover');
     expect(result.views[1].imageFormat).toBe('cover');
-    expect(viewIds?.get('Original')).toBe(false);
-    expect(viewIds?.get('Original copy')).toBe(false);
+    expect(newViewByName?.get('Original')).toBe(false);
+    expect(newViewByName?.get('Original copy')).toBe(false);
   });
 });

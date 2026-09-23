@@ -9,6 +9,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { App } from 'obsidian';
 import {
   loadGroupFolds,
+  pruneGroupFolds,
   saveGroupFolds,
 } from '../../src/core/group-fold-store';
 
@@ -125,5 +126,71 @@ describe('group fold store', () => {
       expect.anything()
     );
     expect(store.get(nativeKey)).toEqual({ Grid: ['Native'] });
+  });
+});
+
+describe('pruneGroupFolds', () => {
+  const APP_ID = 'abc123';
+  const PREFIX = `${APP_ID}-dynamic-views-group-fold-`;
+
+  /**
+   * The sweep enumerates own properties, as a real `Storage` exposes its keys,
+   * so the fake carries them the same way rather than behind `length`/`key(i)`.
+   */
+  function createPruneApp(livePaths: string[], storedKeys: string[]) {
+    const removed: string[] = [];
+    const fake: Record<string, unknown> = {};
+    for (const k of storedKeys) fake[k] = '{}';
+    Object.defineProperty(fake, 'removeItem', {
+      value: (k: string) => {
+        removed.push(k);
+        delete fake[k];
+      },
+      enumerable: false,
+    });
+    vi.stubGlobal('localStorage', fake);
+    const app = {
+      appId: APP_ID,
+      vault: {
+        getFileByPath: (p: string) => (livePaths.includes(p) ? {} : null),
+      },
+    } as unknown as App;
+    return { app, removed };
+  }
+
+  it('removes a record whose base file no longer resolves', () => {
+    const { app, removed } = createPruneApp(
+      ['Bases/Books.base'],
+      [`${PREFIX}Bases/Books.base`, `${PREFIX}Bases/Gone.base`]
+    );
+
+    pruneGroupFolds(app);
+
+    expect(removed).toEqual([`${PREFIX}Bases/Gone.base`]);
+  });
+
+  it('leaves keys belonging to other prefixes alone', () => {
+    const { app, removed } = createPruneApp(
+      [],
+      [
+        `${APP_ID}-bases-group-fold-Bases/Native.base`,
+        `${APP_ID}-some-other-key`,
+      ]
+    );
+
+    pruneGroupFolds(app);
+
+    expect(removed).toEqual([]);
+  });
+
+  it('keeps every record when all their files resolve', () => {
+    const { app, removed } = createPruneApp(
+      ['Bases/A.base', 'Bases/B.base'],
+      [`${PREFIX}Bases/A.base`, `${PREFIX}Bases/B.base`]
+    );
+
+    pruneGroupFolds(app);
+
+    expect(removed).toEqual([]);
   });
 });

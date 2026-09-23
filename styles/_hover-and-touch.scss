@@ -31,8 +31,13 @@ $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100
    Scoped to open-on-card: in open-on-title the title link carries the affordance
    itself, and shifting the whole card as well would signal that the card is the
    click target when it is not. Exactly one of the two open-on classes is always
-   set (applyOpenFileActionClass in core/open-file-action.ts), so this needs no
+   set on the view container (applyOpenFileActionClass, called from
+   applyViewContainerStyles before any card is appended), so this needs no
    fallback for the neither-set case.
+   Container class, not a body class: a view with no title property renders no
+   title link, so it takes this affordance even while the plugin setting says
+   open-on-title. The Disable toggle below stays on the body — it is a Style
+   Settings class-toggle.
    The opt-out is phrased as a Disable toggle so its absence means "shift", which
    is both the default and what a Style-Settings-less install must show. */
 /* Strengthen shifts the resting --card-bg instead of replacing it, so it composes
@@ -51,10 +56,8 @@ $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100
    other must follow. They keep their fixed sign on purpose: a resting depth is
    not a hover step, and re-pointing it belongs with the rest of the
    background-derived sweep, not here. */
-body.dynamic-views-open-on-card:not(
-    .dynamic-views-card-hover-no-background-shift
-  )
-  .dynamic-views
+body:not(.dynamic-views-card-hover-no-background-shift)
+  .dynamic-views.dynamic-views-open-on-card
   .card.interact {
   background-color: rgb(
     from var(--card-bg) calc(r + #{$hover-dir} * 8) calc(g + #{$hover-dir} * 8)
@@ -65,10 +68,8 @@ body.dynamic-views-open-on-card:not(
       calc(g - 15 + #{$hover-dir} * 8) calc(b - 15 + #{$hover-dir} * 8)
   );
 }
-body.theme-dark.dynamic-views-open-on-card:not(
-    .dynamic-views-card-hover-no-background-shift
-  )
-  .dynamic-views
+body.theme-dark:not(.dynamic-views-card-hover-no-background-shift)
+  .dynamic-views.dynamic-views-open-on-card
   .card.interact {
   background-color: rgb(
     from var(--card-bg) calc(r + #{$hover-dir} * 5) calc(g + #{$hover-dir} * 5)
@@ -163,17 +164,20 @@ body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift):not(
     cursor: default;
   }
 
-  /* Poster cards: higher specificity needed (default rule uses body class selector) */
-  body.dynamic-views-open-on-card
-    .dynamic-views
+  /* Poster cards: higher specificity needed — the pointer grant in
+     card/_poster.scss matches the same element on the same container class, and
+     only `:not(.interact)` puts this rule ahead of it. */
+  .dynamic-views.dynamic-views-open-on-card
     .card:not(.interact).image-format-poster.has-poster {
     cursor: default;
   }
 
-  /* Text cursor: higher specificity needed (default rule uses body.dynamic-views-open-on-title) */
+  /* Text cursor: higher specificity needed — the `cursor: auto` grants in
+     _text-selection.scss share this rule's container gate, so `.card:not(.interact)`
+     is the whole margin. */
   /* Every element _text-selection.scss grants `cursor: auto` has to be named here in its own right: `cursor` set directly on a child beats the value it would inherit from a gated ancestor, so gating the `.card-text-preview` wrapper alone left the I-beam on the inner span and paragraphs that actually carry the text. */
   /* The coupling is one-way, not two matching lists: this list is a SUPERSET. `.card-text-preview` and `.card-title` are gated here with no `cursor: auto` grant behind them and stay that way. What must hold is the other direction — a new grant in _text-selection.scss without an entry here silently escapes the gate, which is why those rules carry a pointer back to this one. */
-  body.dynamic-views-open-on-title .dynamic-views .card:not(.interact) {
+  .dynamic-views.dynamic-views-open-on-title .card:not(.interact) {
     .card-text-preview,
     .card-text-preview-text,
     .card-text-preview p,
@@ -187,12 +191,11 @@ body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift):not(
   }
 
   /* Desktop open-on-title: cursor tracks ink-rect hit, not full -webkit-box */
-  body.dynamic-views-open-on-title .dynamic-views .card.interact .card-title a {
+  .dynamic-views.dynamic-views-open-on-title .card.interact .card-title a {
     cursor: default;
   }
 
-  body.dynamic-views-open-on-title
-    .dynamic-views
+  .dynamic-views.dynamic-views-open-on-title
     .card.interact
     .card-title
     a.is-title-hover-hit {

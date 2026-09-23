@@ -10,6 +10,13 @@
 
 import { Platform } from 'obsidian';
 
+import {
+  classifyHorizontalDrag,
+  computeExitDurationMs,
+  decideSwipeCommit,
+  EXIT_OVERSHOOT_PX,
+  GESTURE_MIN_TRAVEL_PX,
+} from './viewer-navigation';
 import type { OwnerWindow } from '../utils/owner-window';
 
 /** Wheel event listener options (stored for proper cleanup) */
@@ -62,13 +69,7 @@ const ZOOM_ANIM_DURATION_MS = 250;
  */
 const DOUBLE_CLICK_OPEN_GUARD_MS = 300;
 
-/**
- * Arming thresholds from native's `detectGesture`. Both axes share the travel
- * threshold; only the dominance ratio differs, and only the vertical test is
- * signed — dismissal is downward-only.
- */
-const GESTURE_MIN_TRAVEL_PX = 20;
-const SWIPE_AXIS_DOMINANCE = 2.5;
+/** The dismiss arm of native's `detectGesture`. It shares `GESTURE_MIN_TRAVEL_PX` with the swipe test in viewer-navigation.ts but needs less axis dominance, and it alone is signed — dismissal is downward-only. */
 const DISMISS_AXIS_DOMINANCE = 1.5;
 
 /**
@@ -83,9 +84,11 @@ const DISMISS_FADE_HEIGHT_FRACTION = 0.6;
 /** Native never fades the chrome fully out while a finger is still down. */
 const DISMISS_CHROME_MIN_OPACITY = 0.1;
 const DISMISS_SPRING_BACK_MS = 200;
-const DISMISS_SLIDE_OVERSHOOT_PX = 50;
-const DISMISS_EXIT_MAX_MS = 300;
-const DISMISS_EXIT_MIN_MS = 80;
+
+/** Swipe navigation, from `resetSwipeTransform` and the slide `navigateMedia` runs: the spring-back for a swipe that does not commit, and the incoming image's slide-in, which starts this fraction of the container width off center and fades up as it lands. */
+const SWIPE_SPRING_BACK_MS = 200;
+const SLIDE_IN_MS = 250;
+const SLIDE_IN_OFFSET_FRACTION = 0.2;
 
 /**
  * Pinch-to-close, from `handlePinchMove`'s close branch, `endPinch` and
@@ -110,6 +113,8 @@ const VIEWER_EASE_X1 = 0.4;
 const VIEWER_EASE_Y1 = 0;
 const VIEWER_EASE_X2 = 0.22;
 const VIEWER_EASE_Y2 = 1;
+/** The same curve for WAAPI, which the swipe's outgoing image animates through because the incoming one holds the tween's single slot. */
+const VIEWER_EASING_CSS = `cubic-bezier(${VIEWER_EASE_X1}, ${VIEWER_EASE_Y1}, ${VIEWER_EASE_X2}, ${VIEWER_EASE_Y2})`;
 /** 12 bisections resolve the curve to ~1/4000 of its duration — under a frame. */
 const VIEWER_EASE_STEPS = 12;
 
@@ -279,13 +284,15 @@ export interface ViewerGestureControls {
  * @param onDismiss - destroys the viewer. Drag-down dismiss and pinch-to-close animate the
  *   clone away themselves before calling it, so the caller must skip its own close
  *   animation — otherwise the shrink-back plays on top of the exit that just ran.
+ * @param onSwipeNavigate - steps the viewer one image for a committed swipe (1 next, -1 previous) and returns whether it moved to another image. The mobile backend slides the outgoing image off only when it did; left out, every swipe springs back.
  */
 export function setupImageViewerGestures(
   imgEl: HTMLImageElement,
   container: HTMLElement,
   mode: GestureMode,
   autoAttach = true,
-  onDismiss?: () => void
+  onDismiss?: () => void,
+  onSwipeNavigate?: (direction: 1 | -1) => boolean
 ): ViewerGestureControls {
   const isMobileMode = mode === 'mobile';
   // Native's `openTime`, capturable here because this runs synchronously inside
@@ -308,6 +315,7 @@ export function setupImageViewerGestures(
   let mobileAnimFrame = 0;
   let mobileLoadHandler: (() => void) | null = null;
   let mobileResetTransform: (() => void) | null = null;
+  let mobileFinishSlide: (() => void) | null = null;
   // Bridge to whichever backend attached, so teardown can drop an in-flight
   // zoom/dismiss animation without either backend exposing its whole closure
   let cancelActiveTween: (() => void) | null = null;
@@ -591,6 +599,13 @@ export function setupImageViewerGestures(
     let scale = 1;
     /** Screen-space translateY the drag-down dismiss stacks on top of the pan. */
     let dismissOffset = 0;
+    /** Screen-space translateX a swipe stacks on top of the pan — native's wrapper translate, composed into the one transform as `dismissOffset` is. */
+    let swipeOffset = 0;
+    /** True exactly while a slide runs. Native toggles its zoom class only once the incoming image lands, so `.is-pannable` keeps the outgoing zoom's state until then. */
+    let slideHoldsPannable = false;
+    /** The outgoing image of a running slide, kept so a close or the next navigation can remove it synchronously. */
+    let outgoingSlide: { wrapper: HTMLElement; animation: Animation } | null =
+      null;
     /**
      * Latched the moment an exit animation starts. The clone is on its way out
      * from then on, so every entry point below has to go dead — a touch, a
@@ -635,11 +650,16 @@ export function setupImageViewerGestures(
     // class write would invalidate style on each one.
     let wasPannable = false;
     const syncPannable = () => {
+      if (slideHoldsPannable) return;
       const pannable = scale > 1;
       if (pannable === wasPannable) return;
       wasPannable = pannable;
       container.classList.toggle('is-pannable', pannable);
     };
+
+    /** The X half of native's live `getMaxPanBounds`, shared by the clamp and the swipe's edge test so both read one bound. */
+    const currentMaxPanX = () =>
+      Math.max(0, (imgEl.offsetWidth * scale - container.offsetWidth) / 2);
 
     /**
      * Native's `clampPan` against its live `getMaxPanBounds`. The dimensions are
@@ -647,10 +667,7 @@ export function setupImageViewerGestures(
      * rotation and on split view, so a cached size would strand the pan.
      */
     const clampPan = () => {
-      const maxPanX = Math.max(
-        0,
-        (imgEl.offsetWidth * scale - container.offsetWidth) / 2
-      );
+      const maxPanX = currentMaxPanX();
       const maxPanY = Math.max(
         0,
         (imgEl.offsetHeight * scale - container.offsetHeight) / 2
@@ -662,15 +679,15 @@ export function setupImageViewerGestures(
     /**
      * The single transform write, in native's order (`applyZoom`).
      *
-     * Native puts the dismiss translate on a wrapper element and the zoom on the
+     * Native puts the swipe and dismiss translates on a wrapper element and the zoom on the
      * image inside it. The clone has no such wrapper, and translating the clone
      * would drag the backdrop along with the image, so the two are composed here
      * instead: `translate(P) scale(z)` applies the translate in the parent's
-     * untransformed space, which is what makes a screen-pixel dismiss offset
+     * untransformed space, which is what makes a screen-pixel swipe or dismiss offset
      * simply add to the screen-pixel pan.
      */
     const writeTransform = () => {
-      imgEl.style.transform = `translate(${panX}px, ${panY + dismissOffset}px) scale(${scale})`;
+      imgEl.style.transform = `translate(${panX + swipeOffset}px, ${panY + dismissOffset}px) scale(${scale})`;
       syncPannable();
     };
 
@@ -755,11 +772,21 @@ export function setupImageViewerGestures(
       mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
     };
 
-    // Arrow navigation must drop zoom/pan on the mobile backend too — the load
-    // handler below refreshes bounds but deliberately preserves scale, so
-    // without this a navigated image would inherit the previous zoom
+    /** Removes the outgoing image synchronously. `Animation.finish()` would not: it dispatches `finish` only at the next frame, after a close in the same call has already looked the image up, while `cancel()` queues no `finish` at all. */
+    const settleSlide = () => {
+      const slide = outgoingSlide;
+      outgoingSlide = null;
+      if (slide) {
+        slide.animation.cancel();
+        slide.wrapper.remove();
+      }
+    };
+
+    // Arrow keys and swipes both navigate through here, and must drop zoom/pan on the mobile backend too — the load handler below refreshes bounds but deliberately preserves scale, so without this a navigated image would inherit the previous zoom
     mobileResetTransform = () => {
       if (isDestroying) return;
+      // A broken incoming image retries through here mid-slide, and the retry has to swap in with nothing still sliding over it
+      settleSlide();
       // Settled rather than cancelled: a spring-back caught mid-flight would
       // otherwise leave the chrome part-faded with nothing left to finish it
       tween.settle();
@@ -767,7 +794,20 @@ export function setupImageViewerGestures(
       scale = 1;
       panX = 0;
       panY = 0;
+      swipeOffset = 0;
+      // `slideHoldsPannable` is not cleared here: a running slide-in's completion clears it through the settle above, and the swipe commit navigating right now needs it kept
       applyTransform();
+    };
+
+    // Stage 1 of every close runs this ahead of dropping the tween: the snapshot would otherwise answer the close's image lookup, and the close animation would measure an image the dropped slide-in left offset and part-faded. An exit animation owns the transform and the image's opacity until it destroys the clone, so it is left alone.
+    mobileFinishSlide = () => {
+      settleSlide();
+      if (!isDestroying && (swipeOffset !== 0 || slideHoldsPannable)) {
+        swipeOffset = 0;
+        imgEl.style.removeProperty('opacity');
+        slideHoldsPannable = false;
+        writeTransform();
+      }
     };
 
     // A new `src` (arrow navigation, blob swap) can lay out at a different
@@ -811,10 +851,13 @@ export function setupImageViewerGestures(
      */
     let isPanning = false;
     let isPinching = false;
+    let isSwipeGesture = false;
     let isDismissGesture = false;
     let isPinchToClose = false;
 
-    /** Dismiss velocity tracking, per native's `applyGestureMove`. */
+    /** Swipe and dismiss velocity tracking, per native's `applyGestureMove`. */
+    let swipeVelocityX = 0;
+    let swipePrevX = 0;
     let dismissVelocityY = 0;
     let dismissPrevY = 0;
     /** Native's `swipeMoveTime` — shared by the swipe and dismiss samplers. */
@@ -896,6 +939,15 @@ export function setupImageViewerGestures(
       );
     };
 
+    /** Native's `resetSwipeTransform`: a swipe that does not navigate eases back to center. */
+    const resetSwipeTransform = () => {
+      const fromOffset = swipeOffset;
+      tween.run(SWIPE_SPRING_BACK_MS, (eased) => {
+        swipeOffset = fromOffset * (1 - eased);
+        writeTransform();
+      });
+    };
+
     /**
      * Native's `animateDismiss`. The slide target overshoots the bottom edge,
      * and the duration scales with how much of that target the finger has
@@ -905,12 +957,8 @@ export function setupImageViewerGestures(
     const animateDismiss = () => {
       isDestroying = true;
       stopMomentum();
-      const slideTarget = container.offsetHeight + DISMISS_SLIDE_OVERSHOOT_PX;
-      const remaining = Math.max(0, 1 - dismissOffset / slideTarget);
-      const duration = Math.max(
-        DISMISS_EXIT_MIN_MS,
-        Math.round(DISMISS_EXIT_MAX_MS * remaining)
-      );
+      const slideTarget = container.offsetHeight + EXIT_OVERSHOOT_PX;
+      const duration = computeExitDurationMs(dismissOffset, slideTarget);
       const fromOffset = dismissOffset;
       const fromOpacity = chromeOpacity;
       tween.run(
@@ -932,6 +980,82 @@ export function setupImageViewerGestures(
         travelled > DISMISS_COMMIT_HEIGHT_FRACTION * container.clientHeight;
       if (flung || far) animateDismiss();
       else resetDismissTransform();
+    };
+
+    /** Native's `commitHorizontalSwipe`, plus the slide `navigateMedia` runs for it: the outgoing image leaves on a snapshot while the live image, already swapped to the incoming one, slides in and fades up. */
+    const commitHorizontalSwipe = (releaseX: number) => {
+      const direction = decideSwipeCommit(
+        releaseX - gestureStartX,
+        swipeVelocityX,
+        scale,
+        container.clientWidth
+      );
+      // Native arms, tracks and springs back a swipe on a single image too, which is what a missing callback means here. Its reset leaves sibling slides running, so nothing is settled on this path.
+      if (direction === 0 || !onSwipeNavigate) {
+        resetSwipeTransform();
+        return;
+      }
+      settleSlide();
+      // Before navigating, whose zoom reset would otherwise drop `.is-pannable` while the outgoing zoom is still on screen
+      slideHoldsPannable = true;
+
+      // Built before navigating, which swaps `imgEl.src`. The snapshot keeps the outgoing zoom and pan while its wrapper carries the swipe offset, as native's wrapper does.
+      const offset = swipeOffset;
+      const wrapper = container.createDiv('dynamic-views-viewer-slide');
+      imgEl.before(wrapper);
+      wrapper.style.transform = `translateX(${offset}px)`;
+      const snapshot = imgEl.cloneNode(false) as HTMLImageElement;
+      snapshot.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+      wrapper.appendChild(snapshot);
+
+      const moved = onSwipeNavigate(direction);
+      if (!moved) {
+        wrapper.remove();
+        slideHoldsPannable = false;
+        syncPannable();
+        resetSwipeTransform();
+        return;
+      }
+
+      const width = container.offsetWidth;
+      const exitDistance = width + EXIT_OVERSHOOT_PX;
+      const exitTarget = direction === -1 ? exitDistance : -exitDistance;
+      const animation = wrapper.animate(
+        [
+          { transform: `translateX(${offset}px)` },
+          { transform: `translateX(${exitTarget}px)` },
+        ],
+        {
+          duration: computeExitDurationMs(offset, exitDistance),
+          easing: VIEWER_EASING_CSS,
+        }
+      );
+      // Registered only now: the zoom reset inside `onSwipeNavigate` settles slides, and would destroy one registered before it
+      const slide = { wrapper, animation };
+      outgoingSlide = slide;
+      // `onfinish` rather than the `finished` promise, which rejects with `AbortError` on the `cancel()` in `settleSlide`. The wrapper comes from the closure, never a query, because a later slide may own the slot by now.
+      animation.onfinish = () => {
+        wrapper.remove();
+        if (outgoingSlide === slide) outgoingSlide = null;
+      };
+
+      // No opacity write ahead of the tween: its first tick runs before the next paint and writes 0 itself
+      const from =
+        (direction === -1 ? -1 : 1) * SLIDE_IN_OFFSET_FRACTION * width;
+      tween.run(
+        SLIDE_IN_MS,
+        (eased) => {
+          swipeOffset = from * (1 - eased);
+          imgEl.style.opacity = String(eased);
+          writeTransform();
+        },
+        () => {
+          imgEl.style.removeProperty('opacity');
+          swipeOffset = 0;
+          slideHoldsPannable = false;
+          syncPannable();
+        }
+      );
     };
 
     /** Native's `animatePinchClose`. */
@@ -1019,6 +1143,9 @@ export function setupImageViewerGestures(
     const startSinglePointerGesture = (touch: Touch, timeStamp: number) => {
       gestureStartX = touch.clientX;
       gestureStartY = touch.clientY;
+      isSwipeGesture = false;
+      swipeVelocityX = 0;
+      swipePrevX = touch.clientX;
       isDismissGesture = false;
       dismissVelocityY = 0;
       dismissPrevY = touch.clientY;
@@ -1038,6 +1165,8 @@ export function setupImageViewerGestures(
     const startPinch = (e: TouchEvent) => {
       isPinching = true;
       isPanning = false;
+      // Abandoned, not sprung back: native's wrapper keeps the swipe translate here, so `swipeOffset` stays with it
+      isSwipeGesture = false;
       if (isDismissGesture) {
         isDismissGesture = false;
         resetDismissTransform();
@@ -1083,6 +1212,7 @@ export function setupImageViewerGestures(
     const resetGestureState = () => {
       isPanning = false;
       panThresholdMet = false;
+      isSwipeGesture = false;
       isDismissGesture = false;
       isPinching = false;
     };
@@ -1094,23 +1224,30 @@ export function setupImageViewerGestures(
      * separate early return rather than a sibling branch.
      */
     const detectGesture = (deltaX: number, deltaY: number) => {
-      if (isDismissGesture) return;
-      const travelX = Math.abs(deltaX);
-      const travelY = Math.abs(deltaY);
-      // Phase 5 slot: native arms its horizontal swipe-to-navigate here, gated
-      // on being at 1x or against a pan edge.
-      if (
-        travelX > GESTURE_MIN_TRAVEL_PX &&
-        travelX > SWIPE_AXIS_DOMINANCE * travelY
-      ) {
+      if (isSwipeGesture || isDismissGesture) return;
+      const horizontal = classifyHorizontalDrag(
+        deltaX,
+        deltaY,
+        scale,
+        panX,
+        currentMaxPanX()
+      );
+      if (horizontal === 'swipe') {
+        isSwipeGesture = true;
+        isPanning = false;
         return;
       }
+      if (horizontal === 'blocked') return;
+      const travelX = Math.abs(deltaX);
+      const travelY = Math.abs(deltaY);
       if (
         scale <= 1 &&
         deltaY > GESTURE_MIN_TRAVEL_PX &&
         travelY > DISMISS_AXIS_DOMINANCE * travelX
       ) {
         isDismissGesture = true;
+        // Native's dismiss transform overwrites the swipe translate its wrapper can still carry from an abandoned swipe
+        swipeOffset = 0;
         container.classList.add('is-dismissing');
       }
     };
@@ -1270,7 +1407,18 @@ export function setupImageViewerGestures(
           const deltaFromStartY = currTouch1.clientY - gestureStartY;
           detectGesture(deltaFromStartX, deltaFromStartY);
 
-          if (isDismissGesture) {
+          if (isSwipeGesture) {
+            const dt = e.timeStamp - gestureMoveTime;
+            if (dt > 0) {
+              swipeVelocityX =
+                VELOCITY_EMA_WEIGHT * ((currTouch1.clientX - swipePrevX) / dt) +
+                (1 - VELOCITY_EMA_WEIGHT) * swipeVelocityX;
+            }
+            swipePrevX = currTouch1.clientX;
+            gestureMoveTime = e.timeStamp;
+            swipeOffset = deltaFromStartX;
+            writeTransform();
+          } else if (isDismissGesture) {
             const dt = e.timeStamp - gestureMoveTime;
             if (dt > 0) {
               dismissVelocityY =
@@ -1360,6 +1508,7 @@ export function setupImageViewerGestures(
           springBackFromPinchClose();
         }
         if (e.touches.length === 0) {
+          if (isSwipeGesture) resetSwipeTransform();
           if (isDismissGesture) resetDismissTransform();
           // Momentum is only ever scheduled on release, so a cancel must never
           // start one — it stops whatever is already coasting instead
@@ -1375,17 +1524,15 @@ export function setupImageViewerGestures(
         // that never armed a pan is eligible to be a tap.
         const armedPan = isPanning && panThresholdMet;
         const released = e.changedTouches[0];
-        // Phase 5 slot: `commitHorizontalSwipe` is checked ahead of the dismiss.
-        if (isDismissGesture) {
+        if (isSwipeGesture) {
+          commitHorizontalSwipe(released ? released.clientX : gestureStartX);
+        } else if (isDismissGesture) {
           commitDismiss(released ? released.clientY : gestureStartY);
         } else if (!armedPan && released) {
           checkDoubleTap(released.clientX, released.clientY, e.timeStamp);
         }
         resetGestureState();
-        // Native zeroes `swipeOffset`/`dismissOffset` here (app.js:95760-95762).
-        // Both branches above own `dismissOffset` from this point — the
-        // spring-back walks it home and the exit slides it off screen — so
-        // zeroing it outright would fight them.
+        // Native zeroes `swipeOffset`/`dismissOffset` here (app.js:95760-95762), but in this port both are the visual offset, owned from this point by what the branches above started — a spring-back walks either one home, the slide-in walks the swipe offset in, and the exit slides the dismiss offset off screen — so zeroing them outright would fight those animations.
         if (armedPan && scale > 1) startMomentum();
       }
     };
@@ -1459,13 +1606,15 @@ export function setupImageViewerGestures(
         imgEl.removeEventListener('load', initialLoadHandler);
         initialLoadHandler = null;
       }
+      // Before the tween is dropped below, which would strand a slide-in part-way
+      mobileFinishSlide?.();
       // Dropped, never settled: teardown runs from the close path, and settling
       // would re-enter `onDismiss` on a viewer that is already closing
       cancelActiveTween?.();
     },
     resetZoom: () => {
       desktopResetTransform?.();
-      // Tablets with a keyboard can arrow-navigate while on the mobile backend
+      // Phones and tablets navigate on the mobile backend, by arrow key or swipe
       mobileResetTransform?.();
     },
     ensureGestures: () => {

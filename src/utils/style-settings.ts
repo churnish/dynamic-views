@@ -2,7 +2,13 @@
  * Utility functions to read Style Settings values from CSS variables and body classes
  */
 
-import { PHONE_CARD_GAP } from '../core/constants';
+import {
+  PHONE_CARD_GAP,
+  TRIM_COVER_BARS_GRID,
+  TRIM_COVER_BARS_NONE,
+  TRIM_POSTER_BARS_GRID,
+  TRIM_POSTER_BARS_NONE,
+} from '../core/constants';
 import { getBasesEmbedWrapper } from './bases-embed';
 
 /**
@@ -78,14 +84,14 @@ const LAYOUT_HASH_CLASS_PATTERN =
   /\bdynamic-views-(?:(?:group-property|group-value|group-count|property-name|text-preview|subtitle|property|title|tag)-(?:size-\S+|case-\S+|bold|italic|small-caps)|file-type-\S+)\b/g;
 
 /**
- * Matches Style Settings classes that move the title's tail or the subtitle's first
- * word without changing card DOM or text.
+ * Matches Style Settings classes that move title or subtitle text metrics without
+ * changing card DOM or text.
  *
  * Alignment and hyphenation are `class-select`/`class-toggle` and sit in neither
  * hash, so nothing re-renders for them — deliberately, since a re-render is far
- * more than they need. They do invalidate a measured indent.
+ * more than they need. They do invalidate a measured poster clip.
  */
-const CONTINUATION_CLASS_PATTERN =
+const TEXT_METRICS_CLASS_PATTERN =
   /\bdynamic-views-(?:title|subtitle)-(?:align-\S+|hyphenate)\b/g;
 
 /**
@@ -93,7 +99,7 @@ const CONTINUATION_CLASS_PATTERN =
  * stylesheet rather than a body class — the two fonts and the two custom sizes are
  * `variable-text`, so they reach only the stylesheet observer.
  */
-const CONTINUATION_VARIABLES = [
+const TEXT_METRICS_VARIABLES = [
   '--dynamic-views-title-font',
   '--dynamic-views-subtitle-font',
   '--dynamic-views-title-size-custom',
@@ -109,10 +115,10 @@ const CONTINUATION_VARIABLES = [
  * — so a before/after pair taken through them returns the same cached value twice
  * and can never fire.
  */
-function readContinuationVariables(doc: Document): string {
+function readTextMetricsVariables(doc: Document): string {
   const win = doc.defaultView ?? window;
   const style = win.getComputedStyle(doc.body);
-  return CONTINUATION_VARIABLES.map((name) =>
+  return TEXT_METRICS_VARIABLES.map((name) =>
     style.getPropertyValue(name)
   ).join('\0');
 }
@@ -120,6 +126,39 @@ function readContinuationVariables(doc: Document): string {
 /** Sorted `dynamic-views-` classes a pattern matches, for comparing two class strings. */
 function matchClasses(className: string, pattern: RegExp): string {
   return (className.match(pattern) ?? []).sort().join(' ');
+}
+
+/** Matches every Dynamic Views custom-property declaration (name AND value) in a stylesheet's text. */
+const DYNAMIC_VIEWS_DECLARATION_PATTERN = /--dynamic-views-[\w-]*:[^;]*/g;
+
+/**
+ * Snapshot of every Dynamic Views declaration in `text`, for a before/after
+ * comparison against the whole `#css-settings-manager` stylesheet — which
+ * Style Settings rewrites in full on every write of ANY plugin or theme, not
+ * just this one. A presence-only check (`text.includes('--dynamic-views-')`)
+ * is true forever once a single option is set, so it reruns the update
+ * pipeline on every unrelated write; diffing the actual declarations catches
+ * only genuine Dynamic Views changes.
+ */
+const SETTINGS_STYLE_ID = 'css-settings-manager';
+
+/** Whether a <head> mutation touched the Style Settings stylesheet: its text changed, or an element carrying its id was added or removed. */
+function isSettingsStyleMutation(mutation: MutationRecord): boolean {
+  const target =
+    mutation.target.nodeType === 1
+      ? (mutation.target as Element)
+      : mutation.target.parentElement;
+  if (target?.closest(`#${SETTINGS_STYLE_ID}`)) return true;
+  const touchesId = (node: Node): boolean =>
+    node.nodeType === 1 && (node as Element).id === SETTINGS_STYLE_ID;
+  return (
+    Array.from(mutation.addedNodes).some(touchesId) ||
+    Array.from(mutation.removedNodes).some(touchesId)
+  );
+}
+
+function snapshotDynamicViewsDeclarations(text: string | null): string {
+  return (text?.match(DYNAMIC_VIEWS_DECLARATION_PATTERN) ?? []).join(';');
 }
 
 /**
@@ -154,17 +193,17 @@ function getCSSVariable(name: string, defaultValue: string): string {
 /**
  * Read a CSS text variable, stripping surrounding quotes
  * Style Settings wraps text values in quotes.
- * Uses cache to avoid repeated getComputedStyle calls during render.
+ *
+ * Implemented through getCSSVariable(), passed an empty inner default so the
+ * raw (still-quoted, un-defaulted) value is what gets cached and shared —
+ * quote-stripping and the caller's own default both apply on top, per call.
+ * The inner default must stay empty rather than becoming the caller's real
+ * default: a quoted-empty value ('""') is truthy going in, so folding the real
+ * default into the cached read would short-circuit past it and skip the
+ * "empty after stripping falls back to default" case below.
  */
 function getCSSTextVariable(name: string, defaultValue: string): string {
-  // Check cache first
-  const cacheKey = `${name}|${defaultValue}`;
-  const cached = cssTextCache.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  let value = getComputedStyle(document.body).getPropertyValue(name).trim();
+  let value = getCSSVariable(name, '');
   // Strip surrounding quotes if present (Style Settings adds them)
   if (
     (value.startsWith('"') && value.endsWith('"')) ||
@@ -172,9 +211,7 @@ function getCSSTextVariable(name: string, defaultValue: string): string {
   ) {
     value = value.slice(1, -1);
   }
-  const result = value || defaultValue;
-  cssTextCache.set(cacheKey, result);
-  return result;
+  return value || defaultValue;
 }
 
 /**
@@ -241,7 +278,7 @@ export function getCardSpacing(containerEl?: HTMLElement): number {
     const cached = containerSpacingCache.get(containerEl);
     if (cached !== undefined) return cached;
   }
-  const isPhone = document.body.classList.contains('is-phone');
+  const isPhone = hasBodyClass('is-phone');
   const varName = isPhone
     ? '--dynamic-views-card-spacing-phone'
     : '--dynamic-views-card-spacing-desktop';
@@ -338,18 +375,27 @@ export function shouldHideMissingProperties(): boolean {
   return hasBodyClass('dynamic-views-hide-missing-properties');
 }
 
-/** Check if fixed-height Style Settings is active for masonry views. */
+/**
+ * Whether a Masonry cover or poster has a height known without waiting for
+ * the image to load.
+ *
+ * Crop has no trim gate — it renders at the slider ratio in every trim
+ * state, so it is always fixed. Contain needs the image unless trimming is
+ * off for Masonry, which is when the setting names Grid alone or neither
+ * view; with trimming on, contain's height is min(actual aspect ratio,
+ * slider) and only the image reveals the actual ratio.
+ */
 export function isFixedHeightForMasonry(
   body: Element,
-  prefix: 'cover' | 'poster'
+  prefix: 'cover' | 'poster',
+  imageFit: 'crop' | 'contain'
 ): boolean {
-  const base = `dynamic-views-fixed-${prefix}-height`;
+  if (imageFit === 'crop') return true;
+
   const cl = body.classList;
-  return (
-    cl.contains(base) ||
-    cl.contains(`${base}-masonry`) ||
-    cl.contains(`${base}-both`)
-  );
+  return prefix === 'cover'
+    ? cl.contains(TRIM_COVER_BARS_GRID) || cl.contains(TRIM_COVER_BARS_NONE)
+    : cl.contains(TRIM_POSTER_BARS_GRID) || cl.contains(TRIM_POSTER_BARS_NONE);
 }
 
 /** Returns false when "Disable navigation" is enabled for covers. */
@@ -361,7 +407,11 @@ export function isSlideshowEnabled(): boolean {
  *  applies the `-scrub` class for the default, but the plugin must behave
  *  correctly with Style Settings absent. */
 export function isCoverScrubMode(): boolean {
-  return !hasBodyClass('dynamic-views-cover-navigation-slide');
+  // Slide is desktop-only — mobile has no hover arrows or wheel gestures, so a scrub surface (swipe + pen hover) is what mobile uses regardless of the setting.
+  return (
+    hasBodyClass('is-mobile') ||
+    !hasBodyClass('dynamic-views-cover-navigation-slide')
+  );
 }
 
 /**
@@ -486,17 +536,9 @@ export function setupStyleSettingsObserver(
   const win = doc.defaultView ?? window;
   const MO = win.MutationObserver ?? MutationObserver;
 
-  // Mutually exclusive class-select groups. When multiple are present (Style Settings
-  // race), keep only the last.
-  const FILE_TYPE_CLASSES = [
-    'dynamic-views-file-type-none',
-    'dynamic-views-file-type-flair',
-    'dynamic-views-file-type-icon',
-  ];
-
   // Hash of JS-relevant Style Settings — only fire callback when actual values change
   let prevHash = getStyleSettingsHash() + '\0' + getStyleSettingsLayoutHash();
-  let prevContinuationVars = readContinuationVariables(doc);
+  let prevTextMetricsVars = readTextMetricsVariables(doc);
 
   // Observer for body class changes (Style Settings class-toggle settings)
   const bodyObserver = new MO((mutations) => {
@@ -522,26 +564,11 @@ export function setupStyleSettingsObserver(
             .join(' ') ?? '';
         if (oldDV === newDV) break;
 
-        // Enforce mutual exclusivity when Style Settings applies a new value.
-        // Deferred: class-select fires two mutations (remove old, add new) —
-        // checking synchronously sees the intermediate state.
-        queueMicrotask(() => {
-          const active = FILE_TYPE_CLASSES.filter((c) =>
-            doc.body.classList.contains(c)
-          );
-          if (active.length > 1) {
-            // Keep only the last one (most recently added by Style Settings)
-            for (const c of active.slice(0, -1)) {
-              doc.body.classList.remove(c);
-            }
-          }
-        });
-
         // Alignment and hyphenation reach neither hash, so the block below never
-        // fires for them — they get a measure instead of a render.
+        // fires for them — they get a poster re-clip instead of a render.
         if (
-          matchClasses(mutation.oldValue ?? '', CONTINUATION_CLASS_PATTERN) !==
-          matchClasses(doc.body.className, CONTINUATION_CLASS_PATTERN)
+          matchClasses(mutation.oldValue ?? '', TEXT_METRICS_CLASS_PATTERN) !==
+          matchClasses(doc.body.className, TEXT_METRICS_CLASS_PATTERN)
         ) {
           onMeasureOnlyChange?.();
         }
@@ -569,34 +596,42 @@ export function setupStyleSettingsObserver(
     attributeFilter: ['class'],
   });
 
-  // Observer for Style Settings stylesheet changes (slider/variable settings)
-  // Style Settings updates a <style> element in <head> with id "css-settings-manager"
-  const styleEl = doc.getElementById('css-settings-manager');
-  let styleObserver: MutationObserver | null = null;
+  // Observer for Style Settings stylesheet changes (slider/variable settings). Style Settings writes a <style id="css-settings-manager"> into <head>; the main window mutates that element in place, but a popout's copy is replaced by a new element on every write (measured), so the observer watches <head> and re-reads whichever element carries the id now. Watching <head> also catches the element being created after this view set up.
+  const readSettingsCss = (): string | null =>
+    doc.getElementById(SETTINGS_STYLE_ID)?.textContent ?? null;
+  let prevDeclarations = snapshotDynamicViewsDeclarations(readSettingsCss());
 
-  if (styleEl) {
-    styleObserver = new MO(() => {
-      if (!styleEl.textContent?.includes('--dynamic-views-')) return;
-      // Compared rather than fired blind: this observer runs on any
-      // `--dynamic-views-` mutation, so an unconditional measure here would run on
-      // every slider tick of every setting.
-      const nextVars = readContinuationVariables(doc);
-      if (nextVars !== prevContinuationVars) {
-        prevContinuationVars = nextVars;
-        onMeasureOnlyChange?.();
-      }
-      onStyleChange();
-    });
+  const styleObserver = new MO((mutations) => {
+    if (!mutations.some(isSettingsStyleMutation)) return;
+    const nextDeclarations =
+      snapshotDynamicViewsDeclarations(readSettingsCss());
+    if (nextDeclarations === prevDeclarations) return;
+    prevDeclarations = nextDeclarations;
 
-    styleObserver.observe(styleEl, {
-      childList: true,
-      characterData: true,
-      subtree: true,
-    });
-  }
+    // Compared rather than fired blind: this observer runs on any
+    // `--dynamic-views-` mutation, so an unconditional measure here would run on
+    // every slider tick of every setting.
+    const nextVars = readTextMetricsVariables(doc);
+    if (nextVars !== prevTextMetricsVars) {
+      prevTextMetricsVars = nextVars;
+      onMeasureOnlyChange?.();
+    }
+    // getStyleSettingsHash() reads its six text variables through
+    // cssTextCache, so a genuine change must invalidate the cache before
+    // onStyleChange() rebuilds the hash, or the rebuild reads the stale
+    // cached value and early-returns.
+    clearStyleSettingsCache();
+    onStyleChange();
+  });
+
+  styleObserver.observe(doc.head, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
 
   return () => {
     bodyObserver.disconnect();
-    styleObserver?.disconnect();
+    styleObserver.disconnect();
   };
 }

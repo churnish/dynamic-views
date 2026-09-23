@@ -1,7 +1,10 @@
 import { beforeAll, afterAll } from 'vitest';
 
 import {
+  applyCardColorOverrides,
   applyColorSetting,
+  clearColorSetting,
+  colorPropertyVar,
   VIEW_BACKGROUND_SETTING,
   VIEW_COLOR_SETTINGS,
   type ViewColorSetting,
@@ -204,6 +207,71 @@ describe('applyColorSetting — icon colour', () => {
     applyColorSetting(el, iconColor, 'green', '');
     expect(el.classList.contains('dynamic-views-title-color-blue')).toBe(true);
     expect(el.classList.contains('dynamic-views-icon-color-green')).toBe(true);
+  });
+});
+
+describe('applyCardColorOverrides', () => {
+  it('writes the per-card variable and marker class for a resolved Property colour', () => {
+    const el = makeEl();
+    applyCardColorOverrides(el, {
+      [colorPropertyVar(shadowColor)]: '#ff0000',
+    });
+    expect(el.style.getPropertyValue(colorPropertyVar(shadowColor))).toBe(
+      '#ff0000'
+    );
+    expect(el.classList.contains('has-shadow-color-property')).toBe(true);
+  });
+
+  it('clears every Property-capable variable a card no longer carries', () => {
+    const el = makeEl();
+    applyCardColorOverrides(el, { [colorPropertyVar(titleColor)]: 'red' });
+    applyCardColorOverrides(el, undefined);
+    expect(el.style.getPropertyValue(colorPropertyVar(titleColor))).toBe('');
+  });
+
+  it('clears the shadow marker class once its override is gone', () => {
+    const el = makeEl();
+    applyCardColorOverrides(el, {
+      [colorPropertyVar(shadowColor)]: '#ff0000',
+    });
+    applyCardColorOverrides(el, {});
+    expect(el.classList.contains('has-shadow-color-property')).toBe(false);
+  });
+
+  it('never writes a variable for a setting with no propertyKey', () => {
+    const el = makeEl();
+    applyCardColorOverrides(el, undefined);
+    expect(el.getAttribute('style')).toBeNull();
+  });
+});
+
+describe('clearColorSetting', () => {
+  it('removes every class the setting can carry', () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'accent', '');
+    clearColorSetting(el, titleColor);
+    expect(el.classList.contains('dynamic-views-title-color-accent')).toBe(
+      false
+    );
+  });
+
+  it('removes the custom variable and marker class', () => {
+    const el = makeEl();
+    applyColorSetting(el, shadowColor, 'custom', '#ff0000');
+    clearColorSetting(el, shadowColor);
+    expect(
+      el.style.getPropertyValue('--dynamic-views-card-shadow-color-custom')
+    ).toBe('');
+    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+  });
+
+  it('leaves a sibling setting sharing a class prefix untouched', () => {
+    const el = makeEl();
+    applyColorSetting(el, shadowDepthHover, 'soft', '');
+    clearColorSetting(el, shadowDepth);
+    expect(el.classList.contains('dynamic-views-card-shadow-hover-soft')).toBe(
+      true
+    );
   });
 });
 

@@ -1,328 +1,41 @@
 import { vi } from 'vitest';
-import type { Mock } from 'vitest';
-import type { BasesEntry, BasesViewConfig } from 'obsidian';
+import type { BasesEntry } from 'obsidian';
 import {
   cleanUpBaseFile,
   processGroups,
   serializeGroupKey,
-  handleTemplateToggle,
-  normalizeEmbeddedHeightConfig,
   getSortMethod,
   setupBasesSwipePrevention,
   estimatePaneRange,
   getTopmostVisibleGroupIndex,
   scrollToGroupIndex,
+  loadContentForEntries,
 } from '../../src/bases/utils';
-import { Notice, TFile } from 'obsidian';
+import { App, TFile } from 'obsidian';
 
-// Mock extractBasesTemplate — returns a sparse template object
-vi.mock('../../src/core/settings-schema', () => ({
-  extractBasesTemplate: vi.fn(() => ({ cardSize: 250 })),
-}));
-
-// Mock modules that handleTemplateToggle doesn't use but utils.ts imports
+// Mock utils.ts's content-loading and navigation imports — the loadContentForEntries suite drives the loader mocks directly
 vi.mock('../../src/core/data-transform', () => ({
   resolveTimestampProperty: vi.fn(),
+  resolveCardTitle: vi.fn(() => ''),
 }));
 vi.mock('../../src/core/property-extraction', () => ({
   getFirstBasesPropertyValue: vi.fn(),
-  getAllBasesImagePropertyValues: vi.fn(),
+  getAllPropertyValueStrings: vi.fn(),
 }));
 vi.mock('../../src/core/content-loader', () => ({
   loadTextPreviewsForEntries: vi.fn(),
   loadImagesForEntries: vi.fn(),
+}));
+vi.mock('../../src/core/render-utils', () => ({
+  extractTimestamp: vi.fn(() => null),
+  formatTimestamp: vi.fn((ts: number) => `formatted-${ts}`),
+  isTimestampProperty: vi.fn(() => false),
 }));
 vi.mock('../../src/core/notebook-navigator', () => ({
   shouldUseNotebookNavigator: vi.fn(),
   navigateToTagInNotebookNavigator: vi.fn(),
   navigateToFolderInNotebookNavigator: vi.fn(),
 }));
-
-// activeWindow is an Obsidian global (maps to the current window)
-(global as any).activeWindow = window;
-
-/** Create a mock BasesConfigInit backed by a plain Map */
-function createMockConfig(initial: Record<string, unknown> = {}): {
-  get: Mock;
-  set: Mock;
-  getOrder: Mock;
-} {
-  const store = new Map(Object.entries(initial));
-  return {
-    get: vi.fn((key: string) => store.get(key)),
-    set: vi.fn((key: string, value: unknown) => {
-      if (value === undefined) store.delete(key);
-      else store.set(key, value);
-    }),
-    getOrder: vi.fn(() => []),
-  };
-}
-
-/** Create a mock plugin with persistenceManager.setSettingsTemplate */
-function createMockPlugin(): {
-  persistenceManager: { setSettingsTemplate: Mock };
-} {
-  return {
-    persistenceManager: {
-      setSettingsTemplate: vi.fn().mockResolvedValue(undefined),
-    },
-  };
-}
-
-describe('handleTemplateToggle', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  describe('first call (initialization)', () => {
-    it('should set initializedRef and return without action when isTemplate is false', () => {
-      const config = createMockConfig({ isTemplate: false });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: false };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-
-      expect(initializedRef.value).toBe(true);
-      expect(config.set).not.toHaveBeenCalled();
-      expect(cooldownRef.value).toBeNull();
-    });
-
-    it('should reset stale isTemplate and start cooldown on first call', () => {
-      const config = createMockConfig({ isTemplate: true });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: false };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-
-      expect(initializedRef.value).toBe(true);
-      expect(config.set).toHaveBeenCalledWith('isTemplate', undefined);
-      expect(cooldownRef.value).not.toBeNull();
-      // Should NOT save template or show notice on first call
-      expect(
-        plugin.persistenceManager.setSettingsTemplate
-      ).not.toHaveBeenCalled();
-    });
-
-    it('should clear cooldown after 3s timeout', () => {
-      const config = createMockConfig({ isTemplate: true });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: false };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-      expect(cooldownRef.value).not.toBeNull();
-
-      vi.advanceTimersByTime(3000);
-      expect(cooldownRef.value).toBeNull();
-    });
-  });
-
-  describe('normal toggle (after initialization)', () => {
-    it('should skip when isTemplate is false', () => {
-      const config = createMockConfig({ isTemplate: false });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: true };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-
-      expect(config.set).not.toHaveBeenCalled();
-      expect(
-        plugin.persistenceManager.setSettingsTemplate
-      ).not.toHaveBeenCalled();
-    });
-
-    it('should save template, show notice, and start cooldown on toggle ON', () => {
-      const config = createMockConfig({ isTemplate: true });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: true };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-
-      // Resets the one-shot toggle
-      expect(config.set).toHaveBeenCalledWith('isTemplate', undefined);
-      // Saves template
-      expect(
-        plugin.persistenceManager.setSettingsTemplate
-      ).toHaveBeenCalledWith('grid', expect.any(Object));
-      // Starts cooldown
-      expect(cooldownRef.value).not.toBeNull();
-    });
-
-    it('should use correct label for Masonry view type', () => {
-      const config = createMockConfig({ isTemplate: true });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: true };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      handleTemplateToggle(
-        config,
-        'masonry',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-
-      expect(
-        plugin.persistenceManager.setSettingsTemplate
-      ).toHaveBeenCalledWith('masonry', expect.any(Object));
-    });
-  });
-
-  describe('cooldown suppression', () => {
-    it('should reset isTemplate but skip save/notice during cooldown', () => {
-      const config = createMockConfig({ isTemplate: true });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: true };
-      const cooldownRef = {
-        value: window.setTimeout(() => {}, 9999),
-      };
-
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-
-      // Still resets the toggle (one-shot)
-      expect(config.set).toHaveBeenCalledWith('isTemplate', undefined);
-      // But does NOT save or show notice
-      expect(
-        plugin.persistenceManager.setSettingsTemplate
-      ).not.toHaveBeenCalled();
-    });
-
-    it('should save template after cooldown expires', () => {
-      const config = createMockConfig({ isTemplate: true });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: true };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      // First toggle — starts cooldown
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-      expect(
-        plugin.persistenceManager.setSettingsTemplate
-      ).toHaveBeenCalledTimes(1);
-
-      // Expire the cooldown
-      vi.advanceTimersByTime(3000);
-      expect(cooldownRef.value).toBeNull();
-
-      // Second toggle — should save again
-      config.get.mockReturnValue(true);
-      handleTemplateToggle(
-        config,
-        'grid',
-        plugin as any,
-        initializedRef,
-        cooldownRef
-      );
-      expect(
-        plugin.persistenceManager.setSettingsTemplate
-      ).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  describe('notice container re-attach', () => {
-    it('should re-attach disconnected notice container to document body', () => {
-      const config = createMockConfig({ isTemplate: true });
-      const plugin = createMockPlugin();
-      const initializedRef = { value: true };
-      const cooldownRef = {
-        value: null as number | null,
-      };
-
-      // Create a detached container to simulate the stale cache bug
-      const noticeContainer = document.createElement('div');
-      const containerEl = document.createElement('div');
-      noticeContainer.appendChild(containerEl);
-      // noticeContainer is NOT in the document — isConnected will be false
-
-      // Override Notice prototype to set containerEl on instances
-      Object.defineProperty(Notice.prototype, 'containerEl', {
-        value: containerEl,
-        writable: true,
-        configurable: true,
-      });
-
-      // finally, not a trailing statement — the patch is on a prototype shared by every
-      // later test in this file, so an early throw here would leak into all of them.
-      try {
-        handleTemplateToggle(
-          config,
-          'grid',
-          plugin as any,
-          initializedRef,
-          cooldownRef
-        );
-
-        // The detached container should now be in document.body
-        expect(noticeContainer.isConnected).toBe(true);
-      } finally {
-        delete (Notice.prototype as any).containerEl;
-      }
-    });
-  });
-});
 
 describe('serializeGroupKey', () => {
   describe('primitives', () => {
@@ -698,12 +411,12 @@ describe('cleanUpBaseFile — colour keys', () => {
       ...baseView,
       titleColor: 'chartreuse',
       subtitleColor: 'bogus',
-      viewBackground: 'nonsense',
+      viewBackgroundColor: 'nonsense',
     });
 
     expect('titleColor' in view).toBe(false);
     expect('subtitleColor' in view).toBe(false);
-    expect('viewBackground' in view).toBe(false);
+    expect('viewBackgroundColor' in view).toBe(false);
   });
 
   it('preserves a valid non-default colour enum', async () => {
@@ -791,77 +504,6 @@ describe('cleanUpBaseFile — embedded height', () => {
   it('leaves an existing view untouched by the template cap', async () => {
     const view = await cleanView(baseView, { embeddedHeight: 400 });
     expect('embeddedHeight' in view).toBe(false);
-  });
-});
-
-describe('normalizeEmbeddedHeightConfig', () => {
-  /** The function takes the real config type; these stubs carry only the members it reads. */
-  const normalize = (config: unknown) =>
-    normalizeEmbeddedHeightConfig(config as BasesViewConfig);
-
-  /** Bases stamps the `.base` file onto the query for the standalone reader and the `![[file.base]]` embed loader — the two forms this function may write to. */
-  function createBaseFileConfig(initial: Record<string, unknown> = {}) {
-    const file = new TFile();
-    file.path = 'Test.base';
-    file.extension = 'base';
-    return Object.assign(createMockConfig(initial), { query: { file } });
-  }
-
-  // The text control renders '' for a non-string, so a numeric cap is invisible
-  // while it is applied — the one state the field and the cap can disagree in
-  it('rewrites a live numeric cap as text', () => {
-    const config = createBaseFileConfig({ embeddedHeight: 300 });
-    normalize(config);
-    expect(config.set).toHaveBeenCalledWith('embeddedHeight', '300');
-  });
-
-  it('rounds a fractional numeric cap', () => {
-    const config = createBaseFileConfig({ embeddedHeight: 12.7 });
-    normalize(config);
-    expect(config.set).toHaveBeenCalledWith('embeddedHeight', '13');
-  });
-
-  it('leaves a value the control can already render alone', () => {
-    const config = createBaseFileConfig({ embeddedHeight: '300' });
-    normalize(config);
-    expect(config.set).not.toHaveBeenCalled();
-  });
-
-  // A blank field and a lifted cap already agree — writing would only churn
-  it.each([
-    ['absent', undefined],
-    ['a numeric zero', 0],
-    ['a negative', -5],
-    ['a fraction below one', 0.4],
-    ['a non-numeric type', true],
-  ])('writes nothing for %s', (_label, raw) => {
-    const config = createBaseFileConfig(
-      raw === undefined ? {} : { embeddedHeight: raw }
-    );
-    normalize(config);
-    expect(config.set).not.toHaveBeenCalled();
-  });
-
-  // Self-limiting: the repaired value is a string, which the guard rejects
-  it('does not write again after repairing the value', () => {
-    const config = createBaseFileConfig({ embeddedHeight: 300 });
-    normalize(config);
-    normalize(config);
-    expect(config.set).toHaveBeenCalledTimes(1);
-  });
-
-  // A ```base block is parsed from note text and Bases never stamps a file onto
-  // its query, so config.set would re-serialise the block into the user's note
-  it.each([
-    ['a code block, whose query carries no file', { query: {} }],
-    ['a config with no query at all', {}],
-  ])('refuses to write to %s', (_label, shape) => {
-    const config = Object.assign(
-      createMockConfig({ embeddedHeight: 300 }),
-      shape
-    );
-    normalize(config);
-    expect(config.set).not.toHaveBeenCalled();
   });
 });
 
@@ -1029,5 +671,59 @@ describe('processGroups', () => {
     processGroups([group], true, [b, a]);
 
     expect(entries.map((e) => e.file.path)).toEqual(['a.md', 'b.md']);
+  });
+});
+
+describe('loadContentForEntries — date-typed text preview', () => {
+  it('formats a Bases DateValue text preview property instead of falling through to note content', async () => {
+    const { getFirstBasesPropertyValue } =
+      (await import('../../src/core/property-extraction')) as any;
+    const { extractTimestamp } =
+      (await import('../../src/core/render-utils')) as any;
+    const { loadTextPreviewsForEntries } =
+      (await import('../../src/core/content-loader')) as any;
+
+    const resolvedFile = new TFile();
+    resolvedFile.path = 'note.md';
+
+    const app = new App();
+    app.vault.getAbstractFileByPath = vi.fn().mockReturnValue(resolvedFile);
+
+    const dateValue = {
+      icon: 'lucide-calendar',
+      date: new Date(7777),
+      time: true,
+    };
+    getFirstBasesPropertyValue.mockReturnValue(dateValue);
+    extractTimestamp.mockReturnValueOnce({
+      timestamp: 7777,
+      isDateOnly: false,
+    });
+
+    const entry: any = {
+      file: { path: 'note.md', basename: 'note', stat: { ctime: 1, mtime: 2 } },
+      getValue: vi.fn(),
+    };
+    const settings: any = {
+      textPreviewProperty: 'due',
+      showNoteContent: false,
+      titleProperty: '',
+      imageProperty: '',
+      showFileImages: 'never',
+    };
+
+    await loadContentForEntries(
+      [entry],
+      settings,
+      app,
+      new WeakMap(),
+      new WeakMap(),
+      1
+    );
+
+    expect(loadTextPreviewsForEntries).toHaveBeenCalledTimes(1);
+    const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls[0];
+    expect(textPreviewEntries).toHaveLength(1);
+    expect(textPreviewEntries[0].textPreviewData).toBe('formatted-7777');
   });
 });

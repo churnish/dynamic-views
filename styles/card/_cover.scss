@@ -118,8 +118,8 @@
   /* Side cover: derive ratio from slider variable */
   .card:is(.card-cover-left, .card-cover-right).image-format-cover {
     --side-cover-ratio: calc(
-      var(--dynamic-views-image-aspect-ratio, 1) /
-        (var(--dynamic-views-image-aspect-ratio, 1) + 1)
+      var(--dynamic-views-image-aspect-ratio) /
+        (var(--dynamic-views-image-aspect-ratio) + 1)
     );
     --side-cover-offset: calc(
       var(--side-cover-ratio) *
@@ -165,7 +165,8 @@
    pattern in _cover-elements.scss): the height: 100% it otherwise inherits
    resolves against the wrapper's PREVIOUS-pass height mid-resize and stacks
    onto the fresh border-box padding — covers double-count (measured +588px)
-   and clip to a top strip during drags. Same for the three rules below. */
+   and clip to a top strip during drags. Same for the three rules below.
+   No !important: every other Masonry cover-height rule is gated on .image-fit-contain and so can never match a crop cover, and no JS writes padding-top inline — keep the other rules contain-gated rather than re-adding the override. */
 [data-view-type='dynamic-views-masonry']
   .dynamic-views:not(.image-fit-contain)
   .card.card-cover-top.image-format-cover
@@ -176,9 +177,7 @@
   .card-cover {
   height: 0;
   min-height: 0;
-  padding-top: calc(
-    var(--dynamic-views-image-aspect-ratio, 0.55) * 100%
-  ) !important;
+  padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
 }
 
 /* Masonry contain mode OFF: collapse top/bottom bars only (keep left/right) */
@@ -195,11 +194,8 @@
   min-height: 0;
   padding-top: calc(
     min(
-        var(
-          --actual-aspect-ratio,
-          var(--dynamic-views-image-aspect-ratio, 0.55)
-        ),
-        var(--dynamic-views-image-aspect-ratio, 0.55)
+        var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio)),
+        var(--dynamic-views-image-aspect-ratio)
       ) *
       100%
   );
@@ -250,5 +246,5 @@ body:is(
   .card-cover {
   height: 0;
   min-height: 0;
-  padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
+  padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
 }

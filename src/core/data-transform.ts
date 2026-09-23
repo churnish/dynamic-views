@@ -7,7 +7,7 @@ import { TFile, type App, type BasesEntry } from 'obsidian';
 import type { CardData } from './card-data';
 import type { ImageOutcome, ResolvedSettings } from '../types';
 import {
-  getAllBasesImagePropertyValues,
+  getAllPropertyValueStrings,
   getFirstBasesPropertyValue,
 } from './property-extraction';
 import { getFirstImageCandidate } from './content-loader';
@@ -15,24 +15,25 @@ import { isCssColor } from './css-color';
 import { colorPropertyVar, VIEW_COLOR_SETTINGS } from './view-colors';
 import {
   isCheckboxProperty,
-  isSameProperty,
   stripNotePrefix,
   toDisplayName,
   toSyntaxName,
 } from './property-display';
 import { resolveEmojiValue } from '../utils/emoji-value';
 import { resolveLucideIconName } from '../utils/icon-name';
-import { hasUriScheme } from '../utils/link-parser';
-import { formatTimestamp, extractTimestamp } from './render-utils';
+import { hasUriScheme, isDangerousUrl } from '../utils/link-parser';
+import {
+  formatTimestamp,
+  extractTimestamp,
+  isTimestampProperty,
+} from './render-utils';
 import { isTagProperty } from './property-helpers';
-
-const DANGEROUS_SCHEMES = /^(javascript|data|vbscript):/i;
 
 /** Validate if a string is a valid URI. Blocks dangerous schemes (javascript:, data:, vbscript:). */
 function isValidUri(value: string): boolean {
-  if (!value || typeof value !== 'string') return false;
+  if (!value) return false;
   const trimmed = value.trim();
-  if (DANGEROUS_SCHEMES.test(trimmed)) return false;
+  if (isDangerousUrl(trimmed)) return false;
   if (trimmed.length < 5 || trimmed.length > 2048) return false;
   if (!trimmed.includes('://')) return false;
   const uriPattern = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/.+$/;
@@ -92,22 +93,6 @@ function resolveFileBacklinksProperty(
  */
 function stripTagHashes(tags: string[]): string[] {
   return tags.map((tag) => tag.replace(/^#/, ''));
-}
-
-/**
- * Check if a property is a custom timestamp property (created/modified time)
- * These properties should use styled formatting (recent/older abbreviation)
- */
-function isCustomTimestampProperty(
-  propertyName: string,
-  settings: ResolvedSettings
-): boolean {
-  return (
-    (!!settings.createdTimeProperty &&
-      isSameProperty(propertyName, settings.createdTimeProperty)) ||
-    (!!settings.modifiedTimeProperty &&
-      isSameProperty(propertyName, settings.modifiedTimeProperty))
-  );
 }
 
 /** The single substitution smart timestamps perform for one sort: every known
@@ -298,9 +283,67 @@ export function resolveTimestampProperty(
 }
 
 /**
+ * Resolve the title Bases would show for a card: the first non-empty value
+ * across the (comma-separated) title property list, trying the timestamp
+ * shortcut first, then a Bases DateValue, then an array join, then a scalar,
+ * for each property in turn. Empty when the property is unset or every
+ * candidate resolves to nothing.
+ *
+ * Shared by `basesEntryToCardData` and `loadContentForEntries`'s first-line
+ * comparison so the rendered title and the "does the first line already match
+ * the title" check can never disagree.
+ */
+export function resolveCardTitle(
+  app: App,
+  entry: BasesEntry,
+  titleProperty: string,
+  ctime: number,
+  mtime: number,
+  settings: ResolvedSettings
+): string {
+  if (!titleProperty) return '';
+
+  const titleProps = titleProperty.split(',').map((p) => p.trim());
+  for (const prop of titleProps) {
+    // Try timestamp property first
+    const specialValue = resolveTimestampProperty(prop, ctime, mtime);
+    if (specialValue) return specialValue;
+
+    // Try regular property via Bases API
+    const titleValue = getFirstBasesPropertyValue(app, entry, prop);
+
+    // Bases DateValue objects carry .date/.time and no .data, so they must be
+    // read here or a date-typed title falls through the .data checks below and
+    // renders empty
+    const timestampData = extractTimestamp(titleValue);
+    if (timestampData) {
+      return formatTimestamp(
+        timestampData.timestamp,
+        timestampData.isDateOnly,
+        isTimestampProperty(prop, settings)
+      );
+    }
+
+    const titleData = (titleValue as { data?: unknown } | null)?.data;
+    if (Array.isArray(titleData) && titleData.length > 0) {
+      return titleData.map(String).join(', ');
+    }
+    if (
+      titleData != null &&
+      titleData !== '' &&
+      (typeof titleData === 'string' || typeof titleData === 'number')
+    ) {
+      return String(titleData);
+    }
+  }
+
+  return '';
+}
+
+/**
  * Per-card colour overrides for every dropdown currently reading `property`.
  *
- * Deliberately the same chain the image path runs — `getAllBasesImagePropertyValues`
+ * Deliberately the same chain the image path runs — `getAllPropertyValueStrings`
  * for the raw values, `getFirstImageCandidate` for the one that decides, and
  * `isCssColor` to judge it — so a value that paints a colour cover cannot fail
  * to paint a colour title. A property holding anything else contributes nothing
@@ -323,7 +366,7 @@ function resolveColorOverrides(
     if (!propertyName) continue;
 
     const candidate = getFirstImageCandidate(
-      getAllBasesImagePropertyValues(app, entry, propertyName)
+      getAllPropertyValueStrings(app, entry, propertyName)
     );
     if (!isCssColor(candidate)) continue;
 
@@ -343,7 +386,6 @@ export function basesEntryToCardData(
   entry: BasesEntry,
   settings: ResolvedSettings,
   sortMethod: string,
-  isShuffled: boolean,
   visibleProperties: string[],
   textPreview?: string,
   imageUrl?: string | string[],
@@ -362,35 +404,16 @@ export function basesEntryToCardData(
   const ctime = entry.file.stat.ctime;
   const mtime = entry.file.stat.mtime;
 
-  // Get title from property (first available from comma-separated list) or fallback to filename
-  // Check for special properties first (timestamps, etc.)
-  let title = '';
-  if (settings.titleProperty) {
-    const titleProps = settings.titleProperty.split(',').map((p) => p.trim());
-    for (const prop of titleProps) {
-      // Try timestamp property first
-      const specialValue = resolveTimestampProperty(prop, ctime, mtime);
-      if (specialValue) {
-        title = specialValue;
-        break;
-      }
-      // Try regular property via Bases API
-      const titleValue = getFirstBasesPropertyValue(app, entry, prop);
-      const titleData = (titleValue as { data?: unknown } | null)?.data;
-      if (Array.isArray(titleData) && titleData.length > 0) {
-        title = titleData.map(String).join(', ');
-        break;
-      }
-      if (
-        titleData != null &&
-        titleData !== '' &&
-        (typeof titleData === 'string' || typeof titleData === 'number')
-      ) {
-        title = String(titleData);
-        break;
-      }
-    }
-  }
+  // Get title from property (first available from comma-separated list); empty
+  // when the property is unset or every candidate resolves to nothing
+  const title = resolveCardTitle(
+    app,
+    entry,
+    settings.titleProperty,
+    ctime,
+    mtime,
+    settings
+  );
 
   // Only fetch tags when needed for display or subtitle
   const needsTags =
@@ -478,7 +501,7 @@ export function basesEntryToCardData(
   // *valid* entry would make this disagree with the colour path on one value.
   if (settings.iconProperty) {
     const candidate = getFirstImageCandidate(
-      getAllBasesImagePropertyValues(app, entry, settings.iconProperty)
+      getAllPropertyValueStrings(app, entry, settings.iconProperty)
     );
     const icon = resolveLucideIconName(candidate);
     if (icon) {
@@ -593,7 +616,6 @@ export function transformBasesEntries(
   entries: BasesEntry[],
   settings: ResolvedSettings,
   sortMethod: string,
-  isShuffled: boolean,
   visibleProperties: string[],
   textPreviews: WeakMap<TFile, string>,
   images: WeakMap<TFile, ImageOutcome>
@@ -605,7 +627,6 @@ export function transformBasesEntries(
       entry,
       settings,
       sortMethod,
-      isShuffled,
       visibleProperties,
       textPreviews.get(entry.file),
       outcome?.images ?? undefined,
@@ -623,9 +644,7 @@ export function transformBasesEntries(
 function resolveFileProperty(
   propertyName: string,
   cardData: CardData,
-  app: App,
-  ctime: number,
-  mtime: number
+  app: App
 ): string | null | undefined {
   if (propertyName === 'file.path' || propertyName === 'file path') {
     const path = cardData.path;
@@ -656,7 +675,12 @@ function resolveFileProperty(
     return resolveFileBacklinksProperty(app, cardData.path);
   }
 
-  const timestamp = resolveTimestampProperty(propertyName, ctime, mtime, true);
+  const timestamp = resolveTimestampProperty(
+    propertyName,
+    cardData.ctime,
+    cardData.mtime,
+    true
+  );
   if (timestamp) return timestamp;
 
   return undefined;
@@ -680,13 +704,7 @@ export function resolveBasesProperty(
     return null;
   }
 
-  const fileResult = resolveFileProperty(
-    propertyName,
-    cardData,
-    app,
-    cardData.ctime,
-    cardData.mtime
-  );
+  const fileResult = resolveFileProperty(propertyName, cardData, app);
   if (fileResult !== undefined) return fileResult;
 
   // Generic property: read from frontmatter
@@ -700,8 +718,9 @@ export function resolveBasesProperty(
   // Check if it's a date/datetime value - format regardless of property type
   const timestampData = extractTimestamp(value);
   if (timestampData) {
-    // Use styled formatting only for custom timestamp properties
-    const isCustomTimestamp = isCustomTimestampProperty(propertyName, settings);
+    // Use styled formatting only for recognised timestamp properties — gated
+    // on smartTimestamp for a custom name the same way the renderer is
+    const isCustomTimestamp = isTimestampProperty(propertyName, settings);
     if (meta) meta.isDate = true;
     return formatTimestamp(
       timestampData.timestamp,

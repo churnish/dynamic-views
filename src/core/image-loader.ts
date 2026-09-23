@@ -1,4 +1,3 @@
-import { cacheExternalImage } from './slideshow';
 import { getOwnerWindow } from '../utils/owner-window';
 
 // Track URLs that failed to load — filtered out on subsequent renders
@@ -27,8 +26,20 @@ export function handleAllImagesFailed(cardEl: HTMLElement): void {
   if (thumbEl instanceof HTMLElement) {
     const parent = thumbEl.parentElement;
     thumbEl.remove();
-    if (parent && !parent.querySelector('.card-thumbnail-placeholder')) {
-      parent.createDiv({ cls: 'card-thumbnail-placeholder' });
+    if (parent) {
+      if (!parent.querySelector('.card-thumbnail-placeholder')) {
+        parent.createDiv({ cls: 'card-thumbnail-placeholder' });
+      }
+      // Mirrors the render path's mark for CSS targeting (see shared-renderer.ts)
+      // — without it, a placeholder-only previews box stays in flow when the
+      // "Show thumbnail placeholder" style setting is off and there's no text
+      // preview beside it, leaving an empty strip. Callers that have the card in
+      // hand still owe it a syncStructuralClasses() pass: has-body-content and
+      // has-card-content key off this class too, through VISIBLE_BODY_SELECTOR.
+      parent.classList.toggle(
+        'thumbnail-placeholder-only',
+        !parent.querySelector('.card-text-preview-wrapper')
+      );
     }
     return;
   }
@@ -279,8 +290,7 @@ export function handleImageLoad(
   // Guard against null/empty src
   if (!imgEl.src) return;
 
-  // Cache external images as blob URLs for future slideshow navigation
-  cacheExternalImage(imgEl);
+  // No blob copy of the loaded image: the engine's own cache already re-serves it instantly when navigation returns to it, and on iOS a requestUrl copy is a second full download that queues ahead of the preload (measured).
 
   // Calculate aspect ratio with validation (always needed for masonry)
   // Require minimum 1px dimensions to catch broken/corrupt images
@@ -382,11 +392,8 @@ export function setupImageLoadHandler(
         imgEl.addClass('dynamic-views-hidden');
         cardEl.classList.add('image-ready');
         handleAllImagesFailed(cardEl);
-        // Set default aspect ratio on error
-        cardEl.style.setProperty(
-          '--actual-aspect-ratio',
-          DEFAULT_ASPECT_RATIO.toString()
-        );
+        // Failed images still need a known ratio, or the cover stays collapsed
+        setKnownAspectRatio(cardEl, DEFAULT_ASPECT_RATIO);
         if (onLayoutUpdate) {
           onLayoutUpdate();
         }

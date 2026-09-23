@@ -85,28 +85,31 @@ describe('measureScalableHeight', () => {
     expect(measureScalableHeight(card)).toBe(0);
   });
 
-  it('returns 0 for masonry card with trim-cover-bars-grid', () => {
+  // An untrimmed view keeps the full slider height, but that height is still a
+  // padding-top percentage of the card's width — it scales exactly like a
+  // trimmed cover, so it must be measured rather than treated as fixed.
+  it('returns wrapper height for masonry card with trim-cover-bars-grid (untrimmed)', () => {
     document.body.classList.add(TRIM_COVER_BARS_GRID);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
-    expect(measureScalableHeight(card)).toBe(0);
+    expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns 0 for masonry card with trim-cover-bars-none', () => {
+  it('returns wrapper height for masonry card with trim-cover-bars-none (untrimmed)', () => {
     document.body.classList.add(TRIM_COVER_BARS_NONE);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
-    expect(measureScalableHeight(card)).toBe(0);
+    expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns 0 for grid card with trim-cover-bars-masonry', () => {
+  it('returns wrapper height for grid card with trim-cover-bars-masonry (untrimmed)', () => {
     document.body.classList.add(TRIM_COVER_BARS_MASONRY);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
-    expect(measureScalableHeight(card)).toBe(0);
+    expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns 0 for grid card with trim-cover-bars-none', () => {
+  it('returns wrapper height for grid card with trim-cover-bars-none (untrimmed)', () => {
     document.body.classList.add(TRIM_COVER_BARS_NONE);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
-    expect(measureScalableHeight(card)).toBe(0);
+    expect(measureScalableHeight(card)).toBe(200);
   });
 
   it('returns wrapper height for grid card with no body class (Style Settings absent fallback)', () => {

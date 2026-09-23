@@ -114,7 +114,7 @@
        Row flex, so the markers lay out as the title
        line does. float is inert on a flex item, which is why
        .card-title-icon's float: inline-start needs no override here, and its
-       margin-right still separates glyph from badge when Flair and an Icon
+       margin-inline-end still separates glyph from badge when Flair and an Icon
        property coincide.
        Block only, never inline: the glyph shares the card's left edge with the
        property rows and the text preview below it, and any inline padding here
@@ -530,7 +530,7 @@
   }
 
   .card-title-icon {
-    margin-right: var(--size-2-2);
+    margin-inline-end: var(--size-2-2);
     display: none;
     float: inline-start;
   }
@@ -543,7 +543,7 @@
      opposite order to the icon case. The margin replaces a trailing space, which
      a float collapses away regardless. */
   .card-title-emoji {
-    margin-right: var(--size-2-2);
+    margin-inline-end: var(--size-2-2);
     float: inline-start;
   }
 
@@ -566,7 +566,7 @@ body.dynamic-views-file-type-flair .dynamic-views .card-title-ext {
   font-size: inherit;
   pointer-events: none;
   cursor: default;
-  margin-right: var(--size-2-2);
+  margin-inline-end: var(--size-2-2);
 }
 
 body.dynamic-views-file-type-flair .dynamic-views .card-title-ext::before {
@@ -855,11 +855,18 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   text-overflow: ellipsis;
 }
 
-/* Repeated on the subtitle box so the marker is available on whichever box
-   resolves the overflow — the span rule above covers plain text only, and its
-   three :not()s exclude a link, a tag and a timestamp wrapper. */
 .dynamic-views.subtitle-single-line:not(.subtitle-scroll) .card-subtitle {
   white-space: nowrap;
+}
+
+/* Links, lists and paths are inline content of .property-content or .text-wrapper, and text-overflow acts only on a block's own line boxes — so the ellipsis is declared on those two blocks, which the plain-text span rule above cannot reach. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
+  .card-subtitle
+  .property-content,
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
+  .card-subtitle
+  .text-wrapper {
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
@@ -868,6 +875,14 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   .card-subtitle
   .property-content-wrapper {
   display: block;
+}
+
+/* A path's segment groups are inline-blocks, and an atomic box at the ellipsis point is hidden whole — Chromium then left the hidden group's separator painted at the far edge (measured). On one line nothing needs the grouping, so they go inline and the ellipsis cuts a segment like text. */
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
+  .card-subtitle
+  .path-wrapper
+  > span {
+  display: inline;
 }
 
 /* The wrap-mode path rules above re-enable wrapping so the multi-line clamp can count path segments as lines. With no clamp in the one-line case, a path would wrap freely, so it is held to one line here. */
@@ -920,99 +935,6 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   display: flex;
   width: max-content;
   white-space: nowrap;
-}
-
-/* Inline placement — two atomic inlines, each its own clamp container.
-   A wrapping inline's text cannot be clamped per element: -webkit-line-clamp
-   applies to block containers only, so two inlines in one flow share one cap
-   and the cap cannot attribute lines to either (measured: a one-line title
-   handed its unused room to the subtitle; a long title ate the subtitle's).
-   -webkit-inline-box is inline-level AND a block container, so each box
-   clamps itself and they share a line box when both fit. When the subtitle
-   does not fit the remainder whole it moves whole to the next line — so
-   `Subtitle lines: 1` is a full line, not three characters and an ellipsis.
-   A wrapped title shrink-wraps to the full width, so its subtitle always
-   drops; accepted, and what makes both counts exact.
-   `bottom`, not `baseline`: under overflow: hidden an inline-block's baseline
-   is synthesised from its bottom edge, which grew the shared line 19.5→23.5px.
-   `bottom` never consults the box baseline — 19.5px and baselines within
-   0.4px measured, engine-independent by construction.
-   No max-height here: each box truncates itself, and a cap would clip the
-   dropped subtitle. Computed display reads `inline-block`/`flow-root` for a
-   LIVE clamp on Chromium ≥150 — do not read that as the clamp being dead. */
-.dynamic-views.dynamic-views-subtitle-position-inline .card-title {
-  max-height: none;
-}
-
-/* (0,4,0). Loses on purpose to the title-overflow-scroll arm (0,5,1): a
-   single-line scrolling title is one line by nowrap and needs no clamp, and
-   the subtitle box then rides the same scrolling line. Clamp, orient,
-   overflow and white-space come from the base rule. */
-.dynamic-views.dynamic-views-subtitle-position-inline
-  .card-title
-  .card-title-text {
-  display: -webkit-inline-box;
-  vertical-align: bottom;
-  max-width: 100%;
-}
-
-/* The font-family restatement pays for a gap in the base rule:
-   --dynamic-views-subtitle-font carries no fallback, so it is undefined until
-   the Subtitle font style setting is set, and an invalid var() on an inherited
-   property means inherit. As a sibling of the title the subtitle inherits the
-   interface font; nested inside it, it would inherit the Title font instead. */
-.dynamic-views.dynamic-views-subtitle-position-inline
-  .card-title
-  .card-subtitle {
-  display: -webkit-inline-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: var(--dynamic-views-subtitle-lines, 2);
-  vertical-align: bottom;
-  max-width: 100%;
-  font-family: var(
-    --dynamic-views-subtitle-font,
-    var(--dynamic-views-font-interface)
-  );
-}
-
-/* (0,6,0) with the :not(). -webkit-box is the block-level twin of the
-   -webkit-inline-box that arm sets — orient and clamp carry over, so the subtitle
-   keeps its own line count. The pull is the SUBTITLE's line height, not the
-   title's: it bottom-aligns the subtitle's first line box to the title's last,
-   reproducing what vertical-align: bottom did while they shared a line. The
-   :not() is load-bearing rather than defensive: applyCssOnlySettings toggles
-   subtitle-scroll synchronously while the re-render that drops subtitle-continued
-   can be throttled, and for that window this rule would otherwise outrank the
-   scroll arm. The class is written only after a successful measurement, so an
-   unmeasured card keeps the atomic arm and renders exactly as before.
-   CONSTRAINT: this box computes to flow-root, a block formatting context root, so
-   a float that shares its context narrows EVERY line rather than only the first.
-   Title markers are safe only because they are appended inside .card-title-text,
-   which is itself a BFC root under this placement — measured, a float moved out
-   to .card-title's own level shifted the whole subtitle box 19px. Do not relocate
-   the markers without revisiting this.
-   WebKit floors text-indent to whole pixels (measured -0.66 to -0.96px against
-   Blink's 0.00), so the gap renders near 3px there against 3.75 on Chromium. */
-.dynamic-views.dynamic-views-subtitle-position-inline:not(.subtitle-scroll)
-  .card-title
-  .card-subtitle.subtitle-continued {
-  display: -webkit-box;
-  margin-block-start: -1lh;
-  text-indent: var(--dynamic-views-subtitle-indent, 0px);
-  max-width: none;
-}
-
-/* Every wrapper between the box and its text must generate no box of its own.
-   The base rules give .property-content-wrapper overflow: hidden and the other
-   two flex/inline-flex — each an independent formatting context, whose lines a
-   clamp cannot count (measured: 6 lines under clamp 1). `contents` removes the
-   boxes; the base overflow declarations are then moot and need no override.
-   (0,5,0) beats the base :is() block (0,4,1) and the wrapper clamp (0,4,0). */
-.dynamic-views.dynamic-views-subtitle-position-inline
-  .card-title
-  .card-subtitle
-  :is(.property-content-wrapper, .property-content, .text-wrapper) {
-  display: contents;
 }
 
 /* Title divider line — only when card has content below title (excludes cover-bottom-only cards) */

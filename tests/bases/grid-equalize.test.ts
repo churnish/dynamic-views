@@ -1,14 +1,28 @@
 /**
- * Tests for equalizeRowHeights logic from grid-view.ts.
+ * Tests for Grid row equalization (src/bases/grid-equalize.ts).
  *
- * The method is private — these tests replicate the same algorithm as a
- * standalone function, following the grid-scroll.test.ts pattern.
+ * These drive the shipped equalizeRowRatios and the shipped cover and poster
+ * configs. They replaced a hand-copied replica that had drifted: it computed
+ * "fixed height active" as the absence of the -grid and -both classes, the
+ * opposite of production's presence of -masonry or -none, and asserted that an
+ * unclassed body clears the row variable when production trims it.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
-  TRIM_POSTER_BARS_GRID,
+  COVER_ROW_EQUALIZE,
+  POSTER_ROW_EQUALIZE,
+  equalizeRowRatios,
+  type RowEqualizeContext,
+} from '../../src/bases/grid-equalize';
+import {
+  TRIM_COVER_BARS_GRID,
+  TRIM_COVER_BARS_MASONRY,
+  TRIM_COVER_BARS_NONE,
   TRIM_POSTER_BARS_BOTH,
+  TRIM_POSTER_BARS_GRID,
+  TRIM_POSTER_BARS_MASONRY,
+  TRIM_POSTER_BARS_NONE,
 } from '../../src/core/constants';
 
 // ---------------------------------------------------------------------------
@@ -49,310 +63,327 @@ function mockElement(
 }
 
 // ---------------------------------------------------------------------------
-// Replicated equalizeRowHeights logic
+// Context factory
 // ---------------------------------------------------------------------------
 
-interface VirtualItem {
-  el: MockElement | null;
+interface CtxOptions {
+  imageFormat?: string;
+  imageFit?: string;
+  /** Body classes; defaults to one that leaves Grid trimming. */
+  bodyClasses?: string[];
+  groups?: Map<string | undefined, { el: MockElement | null }[]>;
+  columns?: number;
+  isPaneCollapsed?: () => boolean;
 }
 
-interface EqualizeConfig {
-  expectedFormat: string;
-  matchCard: (el: MockElement) => boolean;
-  hasRatio?: (el: MockElement) => boolean;
-  trimClasses: { grid: string; both: string };
-  cssVariable: string;
+function makeCtx(opts: CtxOptions = {}): RowEqualizeContext {
+  const body = document.createElement('div');
+  body.classList.add(...(opts.bodyClasses ?? [TRIM_POSTER_BARS_GRID]));
+  return {
+    settings: {
+      imageFormat: opts.imageFormat ?? 'poster',
+      imageFit: opts.imageFit ?? 'contain',
+    } as RowEqualizeContext['settings'],
+    isPaneCollapsed: opts.isPaneCollapsed ?? (() => false),
+    bodyClasses: body.classList,
+    groups: opts.groups ?? new Map(),
+    columns: opts.columns ?? 3,
+    readAspectRatio: (el) =>
+      (el as MockElement)._computedProps.get('--actual-aspect-ratio') ?? '',
+  };
 }
 
-/**
- * Replicates equalizeRowHeights from grid-view.ts.
- * Accepts context instead of reading from `this`.
- */
-function equalizeRowHeights(
-  ctx: {
-    containerConnected: boolean;
-    imageFormat: string | undefined;
-    bodyClasses: Set<string>;
-    virtualItemsByGroup: Map<string, VirtualItem[]>;
-    columns: number;
-    getComputedStyle: (el: MockElement) => {
-      getPropertyValue: (prop: string) => string;
-    };
-  },
-  config: EqualizeConfig
-): void {
-  if (!ctx.containerConnected) return;
-  if (ctx.imageFormat !== config.expectedFormat) return;
+/** One group holding the given cards, under the ungrouped key. */
+const oneGroup = (cards: MockElement[]) =>
+  new Map([[undefined, cards.map((el) => ({ el }))]]);
 
-  const { grid, both } = config.trimClasses;
-  const isFixedHeightActive =
-    !ctx.bodyClasses.has(grid) && !ctx.bodyClasses.has(both);
+const posterCard = (ratio?: string, hasPoster = true) =>
+  mockElement({
+    classes: ['image-format-poster', ...(hasPoster ? ['has-poster'] : [])],
+    computedProps:
+      ratio === undefined ? {} : { '--actual-aspect-ratio': ratio },
+  });
 
-  if (isFixedHeightActive) {
-    for (const [, groupItems] of ctx.virtualItemsByGroup) {
-      for (const item of groupItems) {
-        if (item.el?.isConnected && config.matchCard(item.el)) {
-          item.el.style.removeProperty(config.cssVariable);
-        }
-      }
-    }
-    return;
-  }
-
-  const columns = ctx.columns;
-  if (columns <= 0) return;
-
-  for (const [, groupItems] of ctx.virtualItemsByGroup) {
-    const indexedCards: { index: number; el: MockElement }[] = [];
-    for (let i = 0; i < groupItems.length; i++) {
-      const el = groupItems[i].el;
-      if (el?.isConnected && config.matchCard(el)) {
-        indexedCards.push({ index: i, el });
-      }
-    }
-
-    // Read phase
-    const ratios: { index: number; el: MockElement; ratio: number }[] = [];
-    for (const { index, el } of indexedCards) {
-      if (config.hasRatio && !config.hasRatio(el)) {
-        ratios.push({ index, el, ratio: 0 });
-        continue;
-      }
-      const raw = ctx
-        .getComputedStyle(el)
-        .getPropertyValue('--actual-aspect-ratio');
-      const ratio = parseFloat(raw);
-      ratios.push({ index, el, ratio: isNaN(ratio) ? 0 : ratio });
-    }
-
-    // Group by row and find max per row
-    const rowMaxes = new Map<number, number>();
-    for (const { index, ratio } of ratios) {
-      const row = Math.floor(index / columns);
-      const current = rowMaxes.get(row) ?? 0;
-      if (ratio > current) rowMaxes.set(row, ratio);
-    }
-
-    // Write phase
-    for (const { index, el } of ratios) {
-      const row = Math.floor(index / columns);
-      const maxRatio = rowMaxes.get(row) ?? 0;
-      el.style.setProperty(config.cssVariable, maxRatio.toString());
-    }
-  }
-}
+const POSTER_VAR = POSTER_ROW_EQUALIZE.cssVariable;
+const COVER_VAR = COVER_ROW_EQUALIZE.cssVariable;
 
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
-describe('equalizeRowHeights', () => {
-  /** Standard poster config matching equalizeRowPosterHeights in grid-view.ts */
-  const posterConfig: EqualizeConfig = {
-    expectedFormat: 'poster',
-    matchCard: (el) => el.classList.contains('image-format-poster'),
-    hasRatio: (el) => el.classList.contains('has-poster'),
-    trimClasses: {
-      grid: TRIM_POSTER_BARS_GRID,
-      both: TRIM_POSTER_BARS_BOTH,
-    },
-    cssVariable: '--row-poster-aspect-ratio',
-  };
-
-  /** Default context factory — fixed height OFF (masonry class present) */
-  function makeCtx(
-    overrides: Partial<Parameters<typeof equalizeRowHeights>[0]> = {}
-  ) {
-    return {
-      containerConnected: true,
-      imageFormat: 'poster' as string | undefined,
-      bodyClasses: new Set([TRIM_POSTER_BARS_GRID]),
-      virtualItemsByGroup: new Map<string, VirtualItem[]>(),
-      columns: 3,
-      getComputedStyle: (el: MockElement) => ({
-        getPropertyValue: (prop: string) => el._computedProps.get(prop) ?? '',
-      }),
-      ...overrides,
-    };
-  }
-
+describe('equalizeRowRatios', () => {
   it('format mismatch: early return, no changes', () => {
-    const card = mockElement({
-      classes: ['image-format-poster', 'has-poster'],
-      computedProps: { '--actual-aspect-ratio': '0.8' },
-    });
+    const card = posterCard('0.8');
 
-    const ctx = makeCtx({
-      imageFormat: 'cover', // Does not match posterConfig.expectedFormat
-      virtualItemsByGroup: new Map([['default', [{ el: card }]]]),
-    });
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({ imageFormat: 'cover', groups: oneGroup([card]) })
+    );
 
-    equalizeRowHeights(ctx, posterConfig);
-
-    // No CSS variable written
-    expect(card._cssProps.has(posterConfig.cssVariable)).toBe(false);
+    expect(card._cssProps.has(POSTER_VAR)).toBe(false);
   });
 
-  it('fixed height active: clears CSS variable on all matching cards', () => {
-    const card1 = mockElement({
-      classes: ['image-format-poster', 'has-poster'],
-    });
-    card1.style.setProperty(posterConfig.cssVariable, '1.2');
-    const card2 = mockElement({
-      classes: ['image-format-poster', 'has-poster'],
-    });
-    card2.style.setProperty(posterConfig.cssVariable, '0.8');
+  // One of the two passes in every remeasure trio always mismatches, and the
+  // collapsed-pane test is a clientHeight read that would force a layout flush.
+  it('checks the format before asking whether the pane is collapsed', () => {
+    const isPaneCollapsed = vi.fn(() => false);
 
-    // No MASONRY or NONE class → fixed height is active
-    const ctx = makeCtx({
-      bodyClasses: new Set<string>(),
-      virtualItemsByGroup: new Map([
-        ['default', [{ el: card1 }, { el: card2 }]],
-      ]),
-    });
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({ imageFormat: 'cover', isPaneCollapsed })
+    );
 
-    equalizeRowHeights(ctx, posterConfig);
-
-    expect(card1._cssProps.has(posterConfig.cssVariable)).toBe(false);
-    expect(card2._cssProps.has(posterConfig.cssVariable)).toBe(false);
+    expect(isPaneCollapsed).not.toHaveBeenCalled();
   });
+
+  it('collapsed pane: no reads, no writes', () => {
+    const card = posterCard('0.8');
+    const ctx = makeCtx({
+      groups: oneGroup([card]),
+      isPaneCollapsed: () => true,
+    });
+    const readAspectRatio = vi.spyOn(ctx, 'readAspectRatio');
+
+    equalizeRowRatios(POSTER_ROW_EQUALIZE, ctx);
+
+    expect(readAspectRatio).not.toHaveBeenCalled();
+    expect(card._cssProps.has(POSTER_VAR)).toBe(false);
+  });
+
+  it.each([TRIM_POSTER_BARS_MASONRY, TRIM_POSTER_BARS_NONE])(
+    'fixed height active under %s: clears the variable on every matching card',
+    (fixedClass) => {
+      const card1 = posterCard('0.8');
+      card1.style.setProperty(POSTER_VAR, '1.2');
+      const card2 = posterCard('1.4');
+      card2.style.setProperty(POSTER_VAR, '0.8');
+
+      equalizeRowRatios(
+        POSTER_ROW_EQUALIZE,
+        makeCtx({ bodyClasses: [fixedClass], groups: oneGroup([card1, card2]) })
+      );
+
+      expect(card1._cssProps.has(POSTER_VAR)).toBe(false);
+      expect(card2._cssProps.has(POSTER_VAR)).toBe(false);
+    }
+  );
+
+  // Grid trims by default: with Style Settings absent no trim class is set at
+  // all, and the CSS gate is :not(-masonry, -none). The replica had this backwards.
+  it.each([[[]], [[TRIM_POSTER_BARS_GRID]], [[TRIM_POSTER_BARS_BOTH]]])(
+    'trims — equalizes rather than clears — with body classes %j',
+    (bodyClasses) => {
+      const cards = [posterCard('0.8'), posterCard('1.2')];
+
+      equalizeRowRatios(
+        POSTER_ROW_EQUALIZE,
+        makeCtx({ bodyClasses, groups: oneGroup(cards) })
+      );
+
+      for (const card of cards) {
+        expect(card._cssProps.get(POSTER_VAR)).toBe('1.2');
+      }
+    }
+  );
 
   it('single row equalization: all cards get the max ratio', () => {
-    const cards = [
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '0.8' },
-      }),
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '1.2' },
-      }),
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '0.5' },
-      }),
-    ];
+    const cards = [posterCard('0.8'), posterCard('1.2'), posterCard('0.5')];
 
-    const ctx = makeCtx({
-      columns: 3,
-      virtualItemsByGroup: new Map([['default', cards.map((el) => ({ el }))]]),
-    });
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({ columns: 3, groups: oneGroup(cards) })
+    );
 
-    equalizeRowHeights(ctx, posterConfig);
-
-    // All three cards in one row → max is 1.2
     for (const card of cards) {
-      expect(card._cssProps.get(posterConfig.cssVariable)).toBe('1.2');
+      expect(card._cssProps.get(POSTER_VAR)).toBe('1.2');
     }
   });
 
   it('multi-row: each row gets its own max independently', () => {
     // 6 cards, 3 columns → 2 rows
     const cards = [
-      // Row 0
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '0.8' },
-      }),
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '1.2' },
-      }),
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '0.5' },
-      }),
-      // Row 1
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '2.0' },
-      }),
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '1.5' },
-      }),
-      mockElement({
-        classes: ['image-format-poster', 'has-poster'],
-        computedProps: { '--actual-aspect-ratio': '1.8' },
-      }),
+      posterCard('0.8'),
+      posterCard('1.2'),
+      posterCard('0.5'),
+      posterCard('2.0'),
+      posterCard('1.5'),
+      posterCard('1.8'),
     ];
 
-    const ctx = makeCtx({
-      columns: 3,
-      virtualItemsByGroup: new Map([['default', cards.map((el) => ({ el }))]]),
-    });
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({ columns: 3, groups: oneGroup(cards) })
+    );
 
-    equalizeRowHeights(ctx, posterConfig);
+    for (const card of cards.slice(0, 3)) {
+      expect(card._cssProps.get(POSTER_VAR)).toBe('1.2');
+    }
+    for (const card of cards.slice(3)) {
+      expect(card._cssProps.get(POSTER_VAR)).toBe('2');
+    }
+  });
 
-    // Row 0 max = 1.2
-    expect(cards[0]._cssProps.get(posterConfig.cssVariable)).toBe('1.2');
-    expect(cards[1]._cssProps.get(posterConfig.cssVariable)).toBe('1.2');
-    expect(cards[2]._cssProps.get(posterConfig.cssVariable)).toBe('1.2');
+  // Each group is its own subgrid, so its first card starts a fresh row.
+  it('counts rows within each group, not across groups', () => {
+    const groupA = [posterCard('0.8'), posterCard('1.2')];
+    const groupB = [posterCard('2.0'), posterCard('0.5')];
 
-    // Row 1 max = 2.0
-    expect(cards[3]._cssProps.get(posterConfig.cssVariable)).toBe('2');
-    expect(cards[4]._cssProps.get(posterConfig.cssVariable)).toBe('2');
-    expect(cards[5]._cssProps.get(posterConfig.cssVariable)).toBe('2');
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({
+        columns: 3,
+        groups: new Map([
+          ['A', groupA.map((el) => ({ el }))],
+          ['B', groupB.map((el) => ({ el }))],
+        ]),
+      })
+    );
+
+    for (const card of groupA) {
+      expect(card._cssProps.get(POSTER_VAR)).toBe('1.2');
+    }
+    for (const card of groupB) {
+      expect(card._cssProps.get(POSTER_VAR)).toBe('2');
+    }
   });
 
   it('mixed content: imageless cards take the row ratio and never set it', () => {
-    // 3 columns, 3 cards in one row
-    // Card 0: imageless — matched, but its stale ratio must not reach the max.
-    //   The value sits above both poster ratios: a failed image keeps a real
-    //   --actual-aspect-ratio, so only the has-poster gate can exclude it.
-    // Cards 1-2: poster cards with different aspect ratios
-    const imageless = mockElement({
-      classes: ['image-format-poster'],
-      computedProps: { '--actual-aspect-ratio': '2.0' },
-    });
-    const poster1 = mockElement({
-      classes: ['image-format-poster', 'has-poster'],
-      computedProps: { '--actual-aspect-ratio': '0.8' },
-    });
-    const poster2 = mockElement({
-      classes: ['image-format-poster', 'has-poster'],
-      computedProps: { '--actual-aspect-ratio': '1.4' },
-    });
+    // The imageless card's own ratio sits above both poster ratios: a failed
+    // image keeps a real --actual-aspect-ratio, so only the has-poster gate can
+    // exclude it.
+    const imageless = posterCard('2.0', false);
+    const poster1 = posterCard('0.8');
+    const poster2 = posterCard('1.4');
 
-    const ctx = makeCtx({
-      columns: 3,
-      virtualItemsByGroup: new Map([
-        ['default', [{ el: imageless }, { el: poster1 }, { el: poster2 }]],
-      ]),
-    });
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({ columns: 3, groups: oneGroup([imageless, poster1, poster2]) })
+    );
 
-    equalizeRowHeights(ctx, posterConfig);
-
-    // All three cards resolve to the row max (1.4) — the imageless card's own
-    // 2.0 is discarded by the has-poster gate.
-    expect(imageless._cssProps.get(posterConfig.cssVariable)).toBe('1.4');
-    expect(poster1._cssProps.get(posterConfig.cssVariable)).toBe('1.4');
-    expect(poster2._cssProps.get(posterConfig.cssVariable)).toBe('1.4');
+    expect(imageless._cssProps.get(POSTER_VAR)).toBe('1.4');
+    expect(poster1._cssProps.get(POSTER_VAR)).toBe('1.4');
+    expect(poster2._cssProps.get(POSTER_VAR)).toBe('1.4');
   });
 
   it('all-imageless row: every card gets 0 (aspect-ratio degenerates to natural height)', () => {
-    const cards = [
-      mockElement({
-        classes: ['image-format-poster'],
-        computedProps: { '--actual-aspect-ratio': '2.0' },
-      }),
-      mockElement({
-        classes: ['image-format-poster'],
-        computedProps: { '--actual-aspect-ratio': '0.5' },
-      }),
-    ];
+    const cards = [posterCard('2.0', false), posterCard('0.5', false)];
 
-    const ctx = makeCtx({
-      columns: 3,
-      virtualItemsByGroup: new Map([['default', cards.map((el) => ({ el }))]]),
-    });
-
-    equalizeRowHeights(ctx, posterConfig);
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({ columns: 3, groups: oneGroup(cards) })
+    );
 
     // Row max is 0 — written, not skipped, so no stale ratio from a previous
     // row composition survives.
     for (const card of cards) {
-      expect(card._cssProps.get(posterConfig.cssVariable)).toBe('0');
+      expect(card._cssProps.get(POSTER_VAR)).toBe('0');
     }
+  });
+
+  it('crop fit: clears the CSS variable instead of equalizing', () => {
+    const card = posterCard('0.8');
+    card.style.setProperty(POSTER_VAR, '1.2');
+
+    equalizeRowRatios(
+      POSTER_ROW_EQUALIZE,
+      makeCtx({ imageFit: 'crop', groups: oneGroup([card]) })
+    );
+
+    // A literal left behind would cap a later switch back to contain
+    expect(card._cssProps.has(POSTER_VAR)).toBe(false);
+  });
+
+  it('cover row with no loaded image: clears rather than pinning the row at 0', () => {
+    // A failed cover keeps a real --actual-aspect-ratio without ever gaining
+    // image-ratio-known, so only the class gate can exclude it.
+    const failed = mockElement({
+      classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
+      computedProps: { '--actual-aspect-ratio': '0.75' },
+    });
+    const pending = mockElement({
+      classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
+    });
+    pending.style.setProperty(COVER_VAR, '0.6');
+
+    equalizeRowRatios(
+      COVER_ROW_EQUALIZE,
+      makeCtx({
+        imageFormat: 'cover',
+        bodyClasses: [TRIM_COVER_BARS_GRID],
+        columns: 3,
+        groups: oneGroup([failed, pending]),
+      })
+    );
+
+    expect(failed._cssProps.has(COVER_VAR)).toBe(false);
+    expect(pending._cssProps.has(COVER_VAR)).toBe(false);
+  });
+
+  it('cover row with one loaded image: the unloaded card takes the row ratio', () => {
+    const loaded = mockElement({
+      classes: [
+        'card-cover-top',
+        'image-format-cover',
+        'has-cover',
+        'image-ratio-known',
+      ],
+      computedProps: { '--actual-aspect-ratio': '0.6' },
+    });
+    const pending = mockElement({
+      classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
+    });
+
+    equalizeRowRatios(
+      COVER_ROW_EQUALIZE,
+      makeCtx({
+        imageFormat: 'cover',
+        bodyClasses: [TRIM_COVER_BARS_GRID],
+        columns: 3,
+        groups: oneGroup([loaded, pending]),
+      })
+    );
+
+    expect(loaded._cssProps.get(COVER_VAR)).toBe('0.6');
+    expect(pending._cssProps.get(COVER_VAR)).toBe('0.6');
+  });
+
+  it.each([TRIM_COVER_BARS_MASONRY, TRIM_COVER_BARS_NONE])(
+    'cover config keeps the full slider height under %s',
+    (fixedClass) => {
+      const card = mockElement({
+        classes: ['card-cover-top', 'image-format-cover', 'image-ratio-known'],
+        computedProps: { '--actual-aspect-ratio': '0.6' },
+      });
+      card.style.setProperty(COVER_VAR, '0.6');
+
+      equalizeRowRatios(
+        COVER_ROW_EQUALIZE,
+        makeCtx({
+          imageFormat: 'cover',
+          bodyClasses: [fixedClass],
+          groups: oneGroup([card]),
+        })
+      );
+
+      expect(card._cssProps.has(COVER_VAR)).toBe(false);
+    }
+  );
+
+  it('cover config ignores side covers', () => {
+    const side = mockElement({
+      classes: ['card-cover-left', 'image-format-cover', 'image-ratio-known'],
+      computedProps: { '--actual-aspect-ratio': '0.6' },
+    });
+
+    equalizeRowRatios(
+      COVER_ROW_EQUALIZE,
+      makeCtx({
+        imageFormat: 'cover',
+        bodyClasses: [TRIM_COVER_BARS_GRID],
+        groups: oneGroup([side]),
+      })
+    );
+
+    expect(side._cssProps.has(COVER_VAR)).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, and committed-row lock mount ordering.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-24
+updated: 2026-09-22
 ---
 # Grid layout system
 
@@ -593,7 +593,9 @@ Cards use CSS Grid for automatic flow-based positioning:
 | Property / Variable                  | Set by    | Purpose                                                             |
 | ------------------------------------ | --------- | ------------------------------------------------------------------- |
 | `--dynamic-views-grid-columns`       | Layout JS | Column count for `grid-template-columns: repeat(N, 1fr)`.           |
-| `--dynamic-views-image-aspect-ratio` | Layout JS | Cover aspect ratio via `padding-top` trick.                         |
+| `--dynamic-views-image-aspect-ratio` | Layout JS | Cover aspect ratio via `padding-top` trick. The slider value, written on the container. |
+| `--row-cover-aspect-ratio`           | Layout JS | Per-card override written by row equalization — the tallest image ratio in the card's row. Cover format only. See §Row height equalization. |
+| `--row-poster-aspect-ratio`          | Layout JS | Same, for the poster format. Consumed by `aspect-ratio` rather than `padding-top`. |
 | `--dynamic-views-preserve-height`    | Layout JS | Temporary `min-height` during DOM wipe to prevent scroll reset.     |
 | `gap`                                | CSS       | Card spacing. Reads `--dynamic-views-card-spacing-desktop`/`-phone`, written onto the container by layout JS — from the per-view gap setting on desktop and tablet, from the fixed `PHONE_CARD_GAP` constant on phone. |
 | `align-items: stretch`               | CSS       | Cards fill grid cell height (enables `margin-top: auto` alignment). |
@@ -645,6 +647,39 @@ Cards use CSS Grid for automatic flow-based positioning:
 ```
 
 Groups use CSS `subgrid` to inherit parent column structure, ensuring cards align with the top-level grid.
+
+## Row height equalization
+
+The `Trim letterbox bars` style setting removes the empty space a contained image leaves inside its box. Masonry can trim per card, but Grid rows stretch to their tallest member, so Grid trims **per row**: `equalizeRowHeights()` (`grid-view.ts`) reads each card's `--actual-aspect-ratio`, takes the maximum per row, and writes it back to every card in that row as `--row-cover-aspect-ratio` (cover format) or `--row-poster-aspect-ratio` (poster format).
+
+The CSS consumes the row variable through a fallback chain — `var(--row-cover-aspect-ratio, var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio)))` — capped with `min(…, var(--dynamic-views-image-aspect-ratio))` so trimming can only ever shrink a row, never stretch it past the slider. No reader assumes the variable is written; every consumer falls back to the slider.
+
+### When the pass runs
+
+`equalizeRowHeights()` clears the variable and returns early in three states. Clearing rather than skipping matters: the variable is written as a literal, so a value left behind would cap the height once the excluded state ends, and nothing would reflow to repair it.
+
+| State | Condition | Why there is nothing to equalize |
+|---|---|---|
+| Wrong format | `lastRenderedSettings.imageFormat !== expectedFormat` | Returns without clearing — the other pass in the pair owns those cards. |
+| Trimming off for Grid | Body carries `dynamic-views-trim-{cover,poster}-bars-masonry` or `-none` | The height comes from the slider. |
+| Crop fit | `lastRenderedSettings.imageFit !== 'contain'` | A cropped image fills its box via `object-fit`, so it has no letterbox bars. |
+
+The CSS mirrors the last two: each trim rule is gated on `.dynamic-views.image-fit-contain` and on `body:not(…-masonry, …-none)`, with a separate `.dynamic-views:not(.image-fit-contain)` arm giving crop the full slider height. The arms are mutually exclusive and exhaustive — a card that matched neither would get no height at all.
+
+### Ratio gates
+
+| Pass | `hasRatio` gate | Empty-row behavior |
+|---|---|---|
+| Cover | `image-ratio-known` | Variable removed — the card falls back to the slider. |
+| Poster | `has-poster` | `0` written — `aspect-ratio: 1 / 0` degenerates to natural height. |
+
+Cards failing the gate contribute `0` to the row max instead of their own value. The gate is load-bearing: a failed image keeps a real `--actual-aspect-ratio` (`image-loader.ts` writes the fallback without adding `image-ratio-known`, and drops `has-poster` at the same moment), which would otherwise poison the row max.
+
+The cover pass removes the variable on an all-unloaded row rather than writing `0`. `padding-top: calc(0 * 100%)` is a height an image load cannot change, and the card `ResizeObserver` is Grid's only trigger for the next equalize pass — `updateLayoutRef` is never assigned in `grid-view.ts`, so the image-load callback is a no-op here. A row pinned at `0` would therefore stay collapsed forever.
+
+### Collapse until the shape is known
+
+While a card is `.has-cover:not(.image-ratio-known)` the trim rules collapse its cover to `padding-top: 0` instead of reserving space at the fallback ratio, so the cover grows once when the image arrives rather than painting at the slider height and resizing. Cover-top lives in `_grid-view.scss`, cover-bottom in `card/_cover-elements.scss`, and Masonry's counterpart in `card/_cover.scss`. All three are scoped to the dynamic-height path only — the crop and fixed-height arms take the height from the slider, which is correct before anything loads.
 
 ## Keyboard navigation
 

@@ -48,6 +48,16 @@ describe('setKeyboardNavActive', () => {
     ).toHaveLength(1);
   });
 
+  it('activates without opening a fade window when asked not to animate', () => {
+    setKeyboardNavActive(container, true, { animate: false });
+    expect(container.classList.contains('dynamic-views-keyboard-nav')).toBe(
+      true
+    );
+    expect(
+      container.classList.contains('dynamic-views-keyboard-nav-fading')
+    ).toBe(false);
+  });
+
   it('tolerates a null container', () => {
     expect(() => setKeyboardNavActive(null, true)).not.toThrow();
   });

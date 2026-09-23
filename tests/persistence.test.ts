@@ -69,6 +69,48 @@ describe('PersistenceManager', () => {
     });
   });
 
+  describe('load — malformed data.json shapes', () => {
+    it('falls back to empty pluginSettings when the stored value is a string', async () => {
+      // Object.keys()/delete on a string primitive throws TypeError in strict
+      // mode — this must not reach that path at all.
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        pluginSettings: 'not-an-object',
+      });
+      await manager.load();
+
+      expect(manager.getPluginSettings().randomizeAction).toBe('shuffle');
+    });
+
+    it('falls back to empty pluginSettings when the stored value is an array', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        pluginSettings: ['nope'],
+      });
+      await manager.load();
+
+      expect(manager.getPluginSettings().randomizeAction).toBe('shuffle');
+    });
+
+    it('falls back to empty templates when the stored value is not an object', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: 'not-an-object',
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')).toBeUndefined();
+      expect(manager.getSettingsTemplate('masonry')).toBeUndefined();
+    });
+
+    it('strips a malformed per-view-type template entry without throwing, keeping a valid sibling', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: 'not-an-object', masonry: { cardSize: 400 } },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')).toBeUndefined();
+      expect(manager.getSettingsTemplate('masonry')?.cardSize).toBe(400);
+    });
+  });
+
   describe('preventSidebarSwipe migration (via load)', () => {
     it('should migrate "disabled" to false and trigger save', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
@@ -182,6 +224,57 @@ describe('PersistenceManager', () => {
       expect(manager.getPluginSettings().preventSidebarSwipe).toBe(false);
       expect(savedPluginSettings()).toEqual({ preventSidebarSwipe: false });
     });
+
+    it('should strip a plugin setting stored with the wrong type', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        pluginSettings: { smartTimestamp: 'true', folderCommands: false },
+      });
+      await manager.load();
+
+      const settings = manager.getPluginSettings();
+      // Wrong-typed value discarded — falls back to the boolean default
+      expect(settings.smartTimestamp).toBe(false);
+      expect(settings.folderCommands).toBe(false);
+      expect(savedPluginSettings()).toEqual({ folderCommands: false });
+    });
+
+    it('should keep a correctly typed non-default value', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        pluginSettings: { createdTimeProperty: 'made on' },
+      });
+      await manager.load();
+
+      expect(manager.getPluginSettings().createdTimeProperty).toBe('made on');
+    });
+  });
+
+  describe('setPluginSettings — unchanged-sparse-result early return', () => {
+    it('does not save when the resulting sparse object is unchanged', async () => {
+      // Fresh manager already has an empty sparse pluginSettings ({}); setting
+      // a value equal to its default produces the same {} — no genuine change.
+      await manager.setPluginSettings({ smartTimestamp: false });
+
+      expect(mockPlugin.saveData).not.toHaveBeenCalled();
+    });
+
+    it('does not broadcast PLUGIN_SETTINGS_CHANGE when unchanged', async () => {
+      await manager.setPluginSettings({ smartTimestamp: false });
+
+      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
+    });
+
+    it('still saves when the sparse object genuinely changes', async () => {
+      await manager.setPluginSettings({ smartTimestamp: true });
+
+      expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not save a second identical call for the same non-default value', async () => {
+      await manager.setPluginSettings({ smartTimestamp: true });
+      await manager.setPluginSettings({ smartTimestamp: true });
+
+      expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('save', () => {
@@ -211,10 +304,13 @@ describe('PersistenceManager', () => {
     });
 
     it('should only store non-default values', async () => {
-      // Set a default value - should not be stored
+      // Prime a non-default value first — setting it back to the default is a
+      // real transition, which the unchanged-sparse-result early return must
+      // still save (see the "does not save" describe block below).
+      await manager.setPluginSettings({ smartTimestamp: true });
       await manager.setPluginSettings({ smartTimestamp: false });
 
-      const savedData = (mockPlugin.saveData as Mock).mock.calls[0][0];
+      const savedData = (mockPlugin.saveData as Mock).mock.calls[1][0];
       // smartTimestamp: false is the default, so shouldn't be in sparse storage
       expect(savedData.pluginSettings?.smartTimestamp).toBeUndefined();
     });
@@ -329,15 +425,15 @@ describe('PersistenceManager', () => {
     });
 
     it('should reset invalid enum values to the default', async () => {
-      // propertyNames: BASES_DEFAULTS overrides it, so the sparse pass keeps the
+      // propertyNamePosition: BASES_DEFAULTS overrides it, so the sparse pass keeps the
       // repaired value instead of stripping it — the reset is observable.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { grid: { propertyNames: 'invalid-mode' } },
+        templates: { grid: { propertyNamePosition: 'invalid-mode' } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      expect(template?.propertyNames).toBe('hide');
+      expect(template?.propertyNamePosition).toBe('hide');
     });
 
     it('should drop an invalid enum value that repairs to a stripped default', async () => {
@@ -408,18 +504,18 @@ describe('PersistenceManager', () => {
     });
 
     it('should skip sparse cleanup for BASES_DEFAULTS keys in grid/masonry', async () => {
-      // propertyNames in BASES_DEFAULTS defaults to "inline", VIEW_DEFAULTS to
+      // propertyNamePosition in BASES_DEFAULTS defaults to "inline", VIEW_DEFAULTS to
       // "hide". For Bases (grid/masonry), "hide" matching VIEW_DEFAULTS should
       // NOT be removed because BASES_DEFAULTS overrides it.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { grid: { propertyNames: 'hide' } },
+        templates: { grid: { propertyNamePosition: 'hide' } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      // "hide" matches VIEW_DEFAULTS but propertyNames is in BASES_DEFAULTS,
+      // "hide" matches VIEW_DEFAULTS but propertyNamePosition is in BASES_DEFAULTS,
       // so sparse cleanup skips it — value preserved
-      expect(template?.propertyNames).toBe('hide');
+      expect(template?.propertyNamePosition).toBe('hide');
     });
 
     it('should not trigger save when no cleanup needed', async () => {
@@ -440,6 +536,64 @@ describe('PersistenceManager', () => {
 
       // Empty template is harmless (no overrides) — no cleanup triggered
       expect(mockPlugin.saveData).not.toHaveBeenCalled();
+    });
+
+    it('should strip a template minimumColumns stored as a YAML-style string', async () => {
+      // hasExpectedValueType's minimumColumns exemption is YAML-only — a
+      // template holds the coerced number, so a string here is a real mistype.
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { minimumColumns: 'two', cardSize: 400 } },
+      });
+      await manager.load();
+
+      const template = manager.getSettingsTemplate('grid');
+      expect(template).not.toHaveProperty('minimumColumns');
+      expect(template?.cardSize).toBe(400);
+    });
+
+    it('should clamp an out-of-range template number to the slider bounds', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { cardSize: 5000 } },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')?.cardSize).toBe(800);
+    });
+
+    it('should clamp a template number below the slider minimum', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { subtitleLines: 0 } },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')?.subtitleLines).toBe(1);
+    });
+
+    it('should not round a fractional field within range', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { imageRatio: 1.35 } },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')?.imageRatio).toBe(1.35);
+    });
+
+    it('should round a fractional value on a non-fractional field', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { cardGap: 10.6 } },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')?.cardGap).toBe(11);
+    });
+
+    it('should leave an in-range template number untouched', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { cardSize: 500 } },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')?.cardSize).toBe(500);
     });
   });
 });

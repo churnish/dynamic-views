@@ -1,28 +1,28 @@
 import { App, Notice, View, BasesEntry, WorkspaceLeaf } from 'obsidian';
-import type { TFile } from 'obsidian';
 import type { DynamicViewsGridView } from '../bases/grid-view';
 import type { DynamicViewsMasonryView } from '../bases/masonry-view';
 import { getTopmostVisibleGroupIndex } from '../bases/utils';
 import { getLeafProps } from './scroll-preservation';
 import { openFileAtTarget, resolveFileOpenTarget } from './pane-target';
+import { isCardViewType } from '../constants';
 
 type BasesCardView = DynamicViewsGridView | DynamicViewsMasonryView;
 
 const NO_VISIBLE_BASE = 'No visible base';
 
+/** What the commands read off a Bases view instance, core's and this plugin's alike. */
+interface BasesViewInstance {
+  type: string;
+  data?: {
+    data: BasesEntry[];
+  };
+  onDataUpdated?: () => void;
+}
+
 // Internal Obsidian base-view structure
 interface BasesViewWrapper extends View {
   controller?: {
-    view?: BasesViewWrapper['basesView'];
-  };
-  basesView?: {
-    type: string;
-    data?: {
-      data: BasesEntry[];
-    };
-    onDataUpdated?: () => void;
-    isShuffled?: boolean;
-    shuffledOrder?: TFile[];
+    view?: BasesViewInstance;
   };
 }
 
@@ -38,29 +38,55 @@ export function shuffleArray<T>(array: T[]): T[] {
   return array;
 }
 
+/** The file openRandomFile last sent somewhere. A base's query can return `.base`
+ *  files, and opening one turns the receiving pane into a Bases leaf — usually the
+ *  focused one, since the counterpart pane is where the user was already working.
+ *  findSourceBasesLeaf would then pick the command's own output as the base to act
+ *  on, and the next press would silently sample a query the user never chose.
+ *  Matching on the path rather than the leaf because the receiving leaf is resolved
+ *  inside Obsidian's openLinkText and never handed back. */
+let lastOpenedPath: string | null = null;
+
+/** Whether this leaf is showing the file the command itself just opened. */
+function isOwnOutput(leaf: WorkspaceLeaf): boolean {
+  // Structural read rather than a FileView instanceof: a Bases leaf carries the
+  // `.base` path on `view.file` without the base View type declaring it.
+  const view = leaf.view as View & { file?: { path?: string } };
+  return lastOpenedPath !== null && view?.file?.path === lastOpenedPath;
+}
+
 /** The base to act on. getMostRecentLeaf() only ever returns a focused leaf, and
  *  the ribbon button does not move focus, so fall back to the first visible base
- *  in workspace order — leftmost in a side-by-side split. */
+ *  in workspace order — leftmost in a side-by-side split. A base the command itself
+ *  put there is skipped in both passes, but only while another candidate exists:
+ *  with nothing else to act on it is still a perfectly good base, and refusing it
+ *  would raise "No visible base" over a view sitting in plain sight. */
 function findSourceBasesLeaf(app: App): WorkspaceLeaf | null {
   const recent = app.workspace.getMostRecentLeaf();
-  if (recent?.view?.getViewType() === 'bases') return recent;
+  if (recent?.view?.getViewType() === 'bases' && !isOwnOutput(recent))
+    return recent;
 
   let visible: WorkspaceLeaf | null = null;
+  let ownOutput: WorkspaceLeaf | null = null;
   app.workspace.iterateAllLeaves((leaf) => {
     if (
-      !visible &&
-      leaf.view?.getViewType() === 'bases' &&
-      getLeafProps(leaf).isVisible?.() !== false
-    ) {
-      visible = leaf;
+      visible ||
+      leaf.view?.getViewType() !== 'bases' ||
+      getLeafProps(leaf).isVisible?.() === false
+    )
+      return;
+    if (isOwnOutput(leaf)) {
+      ownOutput ??= leaf;
+      return;
     }
+    visible = leaf;
   });
-  return visible;
+  return visible ?? ownOutput;
 }
 
 function getBasesViewFromLeaf(
   leaf: WorkspaceLeaf | null
-): BasesViewWrapper['basesView'] | null {
+): BasesViewInstance | null {
   if (!leaf) return null;
 
   const view = leaf.view;
@@ -78,10 +104,7 @@ function getBasesViewFromLeaf(
 
       // For dynamic-views custom views, return the actual view instance
       // This ensures property modifications (isShuffled, shuffledOrder) persist
-      if (
-        viewInstanceType === 'dynamic-views-grid' ||
-        viewInstanceType === 'dynamic-views-masonry'
-      ) {
+      if (isCardViewType(viewInstanceType)) {
         return wrapper.controller.view;
       }
 
@@ -92,14 +115,7 @@ function getBasesViewFromLeaf(
         onDataUpdated: wrapper.controller.view.onDataUpdated?.bind(
           wrapper.controller.view
         ),
-        isShuffled: wrapper.controller.view.isShuffled,
-        shuffledOrder: wrapper.controller.view.shuffledOrder,
       };
-    }
-
-    // Try basesView property (for dynamic-views plugin custom views)
-    if (wrapper.basesView) {
-      return wrapper.basesView;
     }
   }
 
@@ -110,26 +126,8 @@ function getBasesViewFromLeaf(
  * Get the source Bases view — the focused leaf, else the first visible base
  * (works with all Bases views, not just dynamic-views).
  */
-export function getActiveBasesView(
-  app: App
-): BasesViewWrapper['basesView'] | null {
+export function getActiveBasesView(app: App): BasesViewInstance | null {
   return getBasesViewFromLeaf(findSourceBasesLeaf(app));
-}
-
-/**
- * Get the active Bases view if it's a dynamic-views view (Grid or Masonry)
- */
-export function getActiveDynamicViewsBase(app: App): BasesCardView | null {
-  const basesView = getActiveBasesView(app);
-
-  if (
-    basesView?.type === 'dynamic-views-grid' ||
-    basesView?.type === 'dynamic-views-masonry'
-  ) {
-    return basesView as BasesCardView;
-  }
-
-  return null;
 }
 
 /**
@@ -164,6 +162,7 @@ export async function openRandomFile(
 
   const filePath = randomEntry.file.path;
   const target = resolveFileOpenTarget(event, defaultInNewTab, sourceLeaf);
+  lastOpenedPath = filePath;
   await openFileAtTarget(app, filePath, target, sourceLeaf);
 }
 
@@ -179,9 +178,7 @@ export function toggleShuffleActiveView(app: App): void {
   }
 
   // Check if this is a dynamic-views Bases view (which supports persistent shuffle state)
-  const isDynamicView =
-    basesView.type === 'dynamic-views-grid' ||
-    basesView.type === 'dynamic-views-masonry';
+  const isDynamicView = isCardViewType(basesView.type);
 
   if (isDynamicView) {
     // Always reshuffle — original sort restores on view reopen

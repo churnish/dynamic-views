@@ -45,8 +45,6 @@ describe('resolveLucideIconName', () => {
     expect(resolveLucideIconName('not-an-icon')).toBeNull();
   });
 
-  // Legacy Lucide aliases still render through setIcon but are absent from
-  // getIconIds(), and validating them would need a second source of truth.
   it('rejects a name absent from the registry', () => {
     expect(resolveLucideIconName('mail')).toBeNull();
   });

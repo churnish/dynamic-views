@@ -40,14 +40,14 @@ export function isFormulaProperty(propertyName: string | undefined): boolean {
  * @param propertyName - The property name
  * @param hideMissing - Whether to hide missing (null) properties
  * @param hideEmptyMode - How to handle empty values: "show" | "names-hidden" | "all"
- * @param propertyNames - Name display mode: "hide" | "inline" | "above"
+ * @param propertyNamePosition - Name display mode: "hide" | "inline" | "above"
  */
 export function shouldCollapseField(
   value: string | null,
   propertyName: string,
   hideMissing: boolean,
   hideEmptyMode: 'show' | 'names-hidden' | 'all',
-  propertyNames: 'hide' | 'inline' | 'above'
+  propertyNamePosition: 'hide' | 'inline' | 'above'
 ): boolean {
   // 1. FIRST: Missing handling (only YAML/note properties can be "missing")
   if (
@@ -64,7 +64,7 @@ export function shouldCollapseField(
   const isEmpty = !value;
   if (isEmpty) {
     if (hideEmptyMode === 'all') return true;
-    if (hideEmptyMode === 'names-hidden' && propertyNames === 'hide')
+    if (hideEmptyMode === 'names-hidden' && propertyNamePosition === 'hide')
       return true;
   }
 
@@ -72,7 +72,7 @@ export function shouldCollapseField(
 }
 
 /**
- * When pairProperties is OFF, compute which property indices should pair.
+ * When showPropertiesSideBySide is OFF, compute which property indices should pair.
  * Single inverted props can trigger pairing (default: pair up).
  */
 export function computeInvertPairs(

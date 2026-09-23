@@ -93,11 +93,14 @@
 }
 
 /* Backdrop hover zoom — transition on desktop only (avoid compositor
-   layer promotion on touch). The transition stays outside the trigger's gate:
-   transitions are bidirectional, so one that only existed while the card was
-   hovered would animate the zoom in and snap it out. */
+   layer promotion on touch). is-mobile is checked alongside the media query
+   rather than instead of it: any-hover: hover alone still matches Obsidian's
+   desktop mobile emulation and a mobile device with an attached mouse,
+   neither of which this zoom should reach. The transition stays outside the
+   trigger's gate: transitions are bidirectional, so one that only existed
+   while the card was hovered would animate the zoom in and snap it out. */
 @media (any-hover: hover) {
-  body.dynamic-views-backdrop-hover-zoom
+  body.dynamic-views-backdrop-hover-zoom:not(.is-mobile)
     .dynamic-views
     .card.image-format-backdrop
     .card-backdrop
@@ -108,9 +111,11 @@
   }
 }
 
-/* Backdrop: zoom on card hover intent — interact-hover, not interact, so a
-   finger press never zooms while a trackpad or hovering pen still does. */
-body.dynamic-views-backdrop-hover-zoom
+/* Backdrop: zoom on card hover intent, desktop only — interact-hover, not
+   interact, so a finger press never zooms; a trackpad or hovering pen zooms
+   only on desktop, never on mobile even though both can set interact-hover
+   there too. */
+body.dynamic-views-backdrop-hover-zoom:not(.is-mobile)
   .dynamic-views
   .card.image-format-backdrop.interact-hover
   .card-backdrop

@@ -1,6 +1,7 @@
 import {
   findLinksInText,
   hasUriScheme,
+  isDangerousUrl,
   type TextSegment,
 } from '../../src/utils/link-parser';
 
@@ -508,6 +509,79 @@ describe('link-parser', () => {
     it('raw for plain URL is the clean URL without trailing punctuation', () => {
       const link = firstLinkSegment('https://example.org.');
       expect(link.raw).toBe('https://example.org');
+    });
+  });
+
+  describe('isDangerousUrl', () => {
+    it.each([
+      'javascript:alert(1)',
+      'javascript://%0Aalert(1)',
+      'JavaScript:alert(1)',
+      ' javascript:alert(1)',
+      'java\nscript:alert(1)',
+      'java\tscript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+    ])('flags %j', (url) => {
+      expect(isDangerousUrl(url)).toBe(true);
+    });
+
+    it.each([
+      'https://example.com',
+      'obsidian://open?vault=x',
+      'zotero://select/items/1',
+      'note-about-javascript',
+    ])('passes %j', (url) => {
+      expect(isDangerousUrl(url)).toBe(false);
+    });
+  });
+
+  describe('findLinksInText — dangerous schemes render as text', () => {
+    const noLinks = (text: string) =>
+      findLinksInText(text).every((s) => s.type === 'text');
+    const joined = (text: string) =>
+      findLinksInText(text)
+        .map((s) => (s.type === 'text' ? s.content : s.raw))
+        .join('');
+
+    it('plain URL form', () => {
+      expect(noLinks('click javascript://%0Aalert(1) now')).toBe(true);
+      expect(joined('click javascript://%0Aalert(1) now')).toBe(
+        'click javascript://%0Aalert(1) now'
+      );
+    });
+
+    it('plain URL form with trailing punctuation', () => {
+      expect(noLinks('see javascript://%0Aalert(1).')).toBe(true);
+      expect(joined('see javascript://%0Aalert(1).')).toBe(
+        'see javascript://%0Aalert(1).'
+      );
+    });
+
+    it('angle-bracket form', () => {
+      expect(noLinks('<javascript://%0Aalert(1)>')).toBe(true);
+    });
+
+    it('Markdown link form, with and without angle brackets', () => {
+      expect(noLinks('[x](javascript:alert(1))')).toBe(true);
+      expect(noLinks('[x](<javascript:alert(1)>)')).toBe(true);
+      expect(noLinks('[x](data:text/html,hi)')).toBe(true);
+    });
+
+    it('keeps safe links beside a dangerous one', () => {
+      const segments = findLinksInText(
+        'javascript://%0Aalert(1) and https://example.com'
+      );
+      const links = segments.filter((s) => s.type === 'link');
+      expect(links).toHaveLength(1);
+      expect(links[0].type === 'link' && links[0].link.url).toBe(
+        'https://example.com'
+      );
+    });
+
+    it('keeps an embedded image, which never executes its src', () => {
+      const link = firstLink('![x](data:image/png;base64,AAAA)');
+      expect(link.isEmbed).toBe(true);
     });
   });
 });

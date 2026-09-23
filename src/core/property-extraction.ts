@@ -106,14 +106,13 @@ export function getFirstPropertyName(propertyString: string): string {
 /**
  * Get ALL string values from the property a setting names (Bases)
  *
- * Named for its first caller, but generic: it stringifies text, number and list
- * values without inspecting them, so the result is whatever the property holds
- * — image paths, URLs, or a CSS colour. A list-valued property therefore still
- * yields many strings; what it never does is read a second property. Unlike
- * `getFirstBasesPropertyValue` it neither stops at a present-but-empty property
- * nor returns raw `{data}`.
+ * Stringifies text, number and list values without inspecting them, so the
+ * result is whatever the property holds — image paths, URLs, or a CSS colour.
+ * A list-valued property therefore still yields many strings; what it never
+ * does is read a second property. Unlike `getFirstBasesPropertyValue` it
+ * neither stops at a present-but-empty property nor returns raw `{data}`.
  */
-export function getAllBasesImagePropertyValues(
+export function getAllPropertyValueStrings(
   app: App,
   entry: BasesEntry,
   propertyString: string

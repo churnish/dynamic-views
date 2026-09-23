@@ -1,6 +1,14 @@
 /**
  * Shared validation constants and repair predicates for ViewDefaults cleanup.
- * Used by cleanupTemplateSettings (persistence.ts) and cleanUpBaseFile (bases/utils.ts).
+ *
+ * Consumers: cleanupTemplateSettings (persistence.ts) and cleanUpBaseFile
+ * (bases/utils.ts) for enum/type repair on load and YAML cleanup;
+ * settings-schema.ts for getValidEnum, the slider ranges in
+ * getBasesViewOptions, the fractional-keys list, and parseEmbeddedHeight;
+ * view-colors.ts for its per-setting option lists; shared-renderer.ts for its
+ * own enum reads and class-group derivation; and youtube-preview.ts, which
+ * reads VIEW_DEFAULTS_RANGES.thumbnailSize as the thumbnail's CSS width
+ * ceiling.
  */
 
 import type { ViewDefaults } from '../types';
@@ -14,26 +22,24 @@ import {
 } from './preset-values';
 
 /** Valid enum values for ViewDefaults string-enum fields. */
-export const VALID_VIEW_VALUES: Partial<
-  Record<keyof ViewDefaults, readonly string[]>
-> = {
+export const VALID_VIEW_VALUES = {
   showFileImages: ['always', 'if-unavailable', 'never'],
   imageFormat: ['thumbnail', 'cover', 'poster', 'backdrop'],
   posterDisplayMode: ['fade', 'overlay'],
   // Deliberately default-first rather than in the type union's order
   // ('dark' | 'light' | 'adapt'). Position carries NO meaning: repairEnumValue
   // resets an invalid value to VIEW_DEFAULTS[key], and nothing reads index 0 —
-  // imagePosition, iconPosition, subtitlePosition and rightPropertyPosition all
+  // imagePosition, iconPosition, subtitlePosition and rightSidePropertyPosition all
   // lead with something other than their default. Leading with 'adapt' is a
   // readability choice only, so a reorder here is safe if a reader prefers one.
   tint: ['adapt', 'dark', 'light'],
   imagePosition: ['left', 'right', 'top', 'bottom'],
   imageFit: ['crop', 'contain'],
-  propertyNames: ['hide', 'inline', 'above'],
-  rightPropertyPosition: ['left', 'column', 'right'],
+  propertyNamePosition: ['hide', 'inline', 'above'],
+  rightSidePropertyPosition: ['left', 'column', 'right'],
   minimumColumns: ['one', 'two'],
   iconPosition: ['left', 'right', 'top', 'bottom', 'title'],
-  subtitlePosition: ['above', 'inline', 'below'],
+  subtitlePosition: ['above', 'below'],
   titleColor: TEXT_COLOR_PRESETS,
   iconColor: TEXT_COLOR_PRESETS,
   subtitleColor: TEXT_COLOR_PRESETS,
@@ -45,8 +51,13 @@ export const VALID_VIEW_VALUES: Partial<
   cardShadowDepth: SHADOW_DEPTH_PRESETS,
   cardShadowDepthHover: SHADOW_DEPTH_PRESETS,
   cardShadowColor: SHADOW_COLOR_PRESETS,
-  viewBackground: VIEW_BACKGROUND_PRESETS,
-};
+  viewBackgroundColor: VIEW_BACKGROUND_PRESETS,
+} as const satisfies Partial<Record<keyof ViewDefaults, readonly string[]>>;
+
+/** Keys VALID_VIEW_VALUES actually validates — narrower than `keyof ViewDefaults`
+ *  since most fields are not enums. Indexing VALID_VIEW_VALUES with anything
+ *  outside this type (e.g. 'cardSize') now fails to compile. */
+export type ValidatedViewKey = keyof typeof VALID_VIEW_VALUES;
 
 /** Expected runtime types for ViewDefaults fields */
 export const VIEW_DEFAULTS_TYPES: Record<string, string> = {};
@@ -63,9 +74,10 @@ export type ViewSettingStore = 'yaml' | 'template';
  *
  * Two keys are exempt because their stored type legitimately differs from the
  * VIEW_DEFAULTS one, and deleting a valid value is the worst outcome here:
- * minimumColumns is a dropdown both stores hold as 'one'/'two' against a
- * numeric default, and embeddedHeight rides a text control, so Bases YAML holds
- * "300" where the default is a number. A template stores the cap already
+ * minimumColumns is a YAML-only exemption — Bases YAML holds 'one'/'two'
+ * against a numeric default, while a template stores the coerced number and
+ * needs no exemption. embeddedHeight rides a text control, so Bases YAML holds
+ * "300" where the default is a number; a template stores the cap already
  * parsed, so only the YAML side of embeddedHeight is exempt.
  */
 export function hasExpectedValueType(
@@ -75,7 +87,7 @@ export function hasExpectedValueType(
 ): boolean {
   const expectedType = VIEW_DEFAULTS_TYPES[key];
   if (!expectedType) return true;
-  if (key === 'minimumColumns') return true;
+  if (key === 'minimumColumns' && store === 'yaml') return true;
   if (key === 'embeddedHeight' && store === 'yaml') return true;
   return typeof value === expectedType;
 }
@@ -91,7 +103,12 @@ export function hasExpectedValueType(
  */
 export function repairEnumValue(key: string, value: unknown): unknown {
   if (key === 'minimumColumns') return value;
-  const validValues = VALID_VIEW_VALUES[key as keyof ViewDefaults];
+  // Explicitly widened: most callers pass a non-enum key (cardSize,
+  // imageProperty, ...), so VALID_VIEW_VALUES genuinely has no entry for it —
+  // the annotation keeps that possibility in the type despite
+  // VALID_VIEW_VALUES's own keys now being a narrower literal union.
+  const validValues: readonly string[] | undefined =
+    VALID_VIEW_VALUES[key as ValidatedViewKey];
   if (!validValues || validValues.includes(String(value))) return value;
   return VIEW_DEFAULTS[key as keyof ViewDefaults];
 }

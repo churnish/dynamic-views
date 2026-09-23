@@ -57,6 +57,12 @@ function hasValidImageExtension(path: string): boolean {
  */
 export const WIKILINK_TARGET = String.raw`((?:[^\]|#]|](?!]))+)(?:[|#](?:[^\]]|](?!]))*)?`;
 
+// Hoisted — non-global, so it carries no `lastIndex` state and is safe to reuse
+// across calls instead of rebuilding it from the pattern on every invocation.
+const WIKILINK_PATH_PATTERN = new RegExp(
+  String.raw`^!?\[\[${WIKILINK_TARGET}]]$`
+);
+
 /**
  * Strip wikilink syntax from image path
  * Handles: [[path]], ![[path]], [[path|caption]], [[path#heading]], [[path#^block]]
@@ -68,9 +74,7 @@ export function stripWikilinkSyntax(path: string | null | undefined): string {
   // Trim before matching - wikilinks may have surrounding whitespace
   const trimmed = path.trim();
   // Capture path before any | (caption) or # (fragment/heading/block)
-  const wikilinkMatch = trimmed.match(
-    new RegExp(String.raw`^!?\[\[${WIKILINK_TARGET}]]$`)
-  );
+  const wikilinkMatch = trimmed.match(WIKILINK_PATH_PATTERN);
   return wikilinkMatch ? wikilinkMatch[1].trim() : trimmed;
 }
 

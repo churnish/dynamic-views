@@ -1,9 +1,17 @@
+/* The open file action gate is a compound on the view container, not a body
+   class: the regime is per view — a view with no title property renders no title
+   link and takes the open-on-card side however the plugin setting is set — so
+   two views in one window can be on opposite sides of it. Every rule below
+   therefore reads `.dynamic-views.dynamic-views-open-on-title` where it used to
+   read `body.dynamic-views-open-on-title .dynamic-views`. That drops one type
+   selector and nothing else, so each rule keeps its class-count margin over
+   whatever it outranked before. */
 /* Text preview: user-select on inner span only so empty space in the
    -webkit-box div stays non-selectable. cursor: auto shows I-beam over
    text nodes; empty space inherits pointer from card. */
 /* Mirror in _hover-and-touch.scss: every `cursor: auto` granted here must also be named in the `.card:not(.interact)` cursor gate there, or it escapes the gate — a `cursor` set directly on an element beats the value it would inherit from the gated ancestor, so an ungated grant leaves an I-beam on a card that is not interactive. */
-body.dynamic-views-open-on-title .dynamic-views .card-text-preview-text,
-body.dynamic-views-open-on-title .dynamic-views .card-text-preview p {
+.dynamic-views.dynamic-views-open-on-title .card-text-preview-text,
+.dynamic-views.dynamic-views-open-on-title .card-text-preview p {
   -webkit-user-select: text;
   user-select: text;
   cursor: auto;
@@ -11,7 +19,9 @@ body.dynamic-views-open-on-title .dynamic-views .card-text-preview p {
 
 /* Bases needs user-select: text on the container for mobile WebKit —
    Bases sits directly under view-content (user-select: none) */
-body.dynamic-views-open-on-title .dynamic-views-bases-container {
+/* Both classes land on the same element, so this is a compound rather than a
+   descendant selector — it still outranks the blanket rule below by one class. */
+.dynamic-views-bases-container.dynamic-views-open-on-title {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -29,13 +39,15 @@ body.dynamic-views-open-on-title .dynamic-views-bases-container {
 /* Card-level block: Bases container sets user-select: text (for WebKit)
    which cascades into cards. This stops the cascade — only element-level
    overrides (title, subtitle, properties) allow selection. */
-body.dynamic-views-open-on-title .dynamic-views .card {
+.dynamic-views.dynamic-views-open-on-title .card {
   -webkit-user-select: none;
   user-select: none;
 }
 
 /* Override _previews.scss's unconditional user-select: text on .card-text-preview.
    In open-on-title mode, the inner .card-text-preview-text span provides selectability. */
+/* Ties with that rule on specificity, so main.scss loading text-selection after
+   card/previews is what decides it. */
 .dynamic-views .card-text-preview {
   -webkit-user-select: none;
   user-select: none;
@@ -43,7 +55,7 @@ body.dynamic-views-open-on-title .dynamic-views .card {
 
 /* Subtitle: selectable text content */
 /* Mirror in _hover-and-touch.scss: add this element to the `.card:not(.interact)` cursor gate there too — see the text preview rule at the top of this file. */
-body.dynamic-views-open-on-title .dynamic-views .card-subtitle {
+.dynamic-views.dynamic-views-open-on-title .card-subtitle {
   -webkit-user-select: text;
   user-select: text;
   cursor: auto;
@@ -51,8 +63,8 @@ body.dynamic-views-open-on-title .dynamic-views .card-subtitle {
 
 /* Property names: selectable when title acts as link */
 /* Mirror in _hover-and-touch.scss: add this element to the `.card:not(.interact)` cursor gate there too — see the text preview rule at the top of this file. */
-body.dynamic-views-open-on-title .dynamic-views .property-name,
-body.dynamic-views-open-on-title .dynamic-views .property-name-inline {
+.dynamic-views.dynamic-views-open-on-title .property-name,
+.dynamic-views.dynamic-views-open-on-title .property-name-inline {
   -webkit-user-select: text;
   user-select: text;
   cursor: auto;
@@ -60,15 +72,17 @@ body.dynamic-views-open-on-title .dynamic-views .property-name-inline {
 
 /* Shrink text wrappers to content width so empty space inherits card's
    pointer cursor. */
-body.dynamic-views-open-on-title .dynamic-views .card-subtitle,
-body.dynamic-views-open-on-title .dynamic-views .property-name,
-body.dynamic-views-open-on-title .dynamic-views .property-name-inline {
+.dynamic-views.dynamic-views-open-on-title .card-subtitle,
+.dynamic-views.dynamic-views-open-on-title .property-name,
+.dynamic-views.dynamic-views-open-on-title .property-name-inline {
   width: fit-content;
   max-width: 100%;
 }
 
 /* Desktop-only: preserve mobile fat-finger tap targets (dead zone on .card-title) */
-body:not(.is-mobile).dynamic-views-open-on-title .dynamic-views .card-title {
+/* `body:not(.is-mobile)` stays on the body — the platform is a document fact,
+   unlike the open file action. */
+body:not(.is-mobile) .dynamic-views.dynamic-views-open-on-title .card-title {
   width: fit-content;
   max-width: 100%;
 }
@@ -81,29 +95,29 @@ body:not(.is-mobile).dynamic-views-open-on-title .dynamic-views .card-title {
    Each rule repeats the gate of the shrink rule it answers: where the box is not
    shrunk it is a stretched flex item, and an auto cross-axis margin would
    suppress that stretch — on mobile collapsing the very tap target the
-   desktop-only gate above exists to preserve. */
-body.dynamic-views-open-on-title.dynamic-views-subtitle-align-center
-  .dynamic-views
+   desktop-only gate above exists to preserve.
+   The alignment classes are Style Settings class-selects, so they stay on the
+   body while the open file action gate moves to the container. */
+body.dynamic-views-subtitle-align-center
+  .dynamic-views.dynamic-views-open-on-title
   .card-subtitle {
   margin-inline: auto;
 }
 
-body.dynamic-views-open-on-title.dynamic-views-subtitle-align-right
-  .dynamic-views
+body.dynamic-views-subtitle-align-right
+  .dynamic-views.dynamic-views-open-on-title
   .card-subtitle {
   margin-inline-start: auto;
 }
 
-body:not(
-    .is-mobile
-  ).dynamic-views-open-on-title.dynamic-views-title-align-center
-  .dynamic-views
+body:not(.is-mobile).dynamic-views-title-align-center
+  .dynamic-views.dynamic-views-open-on-title
   .card-title {
   margin-inline: auto;
 }
 
-body:not(.is-mobile).dynamic-views-open-on-title.dynamic-views-title-align-right
-  .dynamic-views
+body:not(.is-mobile).dynamic-views-title-align-right
+  .dynamic-views.dynamic-views-open-on-title
   .card-title {
   margin-inline-start: auto;
 }
@@ -111,7 +125,7 @@ body:not(.is-mobile).dynamic-views-open-on-title.dynamic-views-title-align-right
 /* Property values: selectable when title acts as link.
    Already flex children — don't span full width, no fit-content needed. */
 /* Mirror in _hover-and-touch.scss: add this element to the `.card:not(.interact)` cursor gate there too — see the text preview rule at the top of this file. */
-body.dynamic-views-open-on-title .dynamic-views .property-content {
+.dynamic-views.dynamic-views-open-on-title .property-content {
   -webkit-user-select: text;
   user-select: text;
   cursor: auto;
@@ -121,15 +135,15 @@ body.dynamic-views-open-on-title .dynamic-views .property-content {
    Prevents WebKit long-press from triggering both text selection and
    context menu on any link (title, subtitle, property values, tags).
    !important overrides Obsidian's core user-select: unset on .tag. */
-body.dynamic-views-open-on-title .dynamic-views .card a {
+.dynamic-views.dynamic-views-open-on-title .card a {
   -webkit-user-select: none !important;
   user-select: none !important;
 }
 
 /* Path display: not selectable — segments are interactive (click opens
    folder, long press shows context menu). Covers wrapper spans too. */
-body.dynamic-views-open-on-title .dynamic-views .path-wrapper,
-body.dynamic-views-open-on-title .dynamic-views .path-wrapper * {
+.dynamic-views.dynamic-views-open-on-title .path-wrapper,
+.dynamic-views.dynamic-views-open-on-title .path-wrapper * {
   -webkit-user-select: none !important;
   user-select: none !important;
 }
@@ -138,8 +152,8 @@ body.dynamic-views-open-on-title .dynamic-views .path-wrapper * {
    origin. Prevents drag-selection from spanning across multiple cards.
    Targets card AND descendants — child user-select: text overrides
    the parent in the cascade, so both levels need !important. */
-body.dynamic-views-open-on-title
-  .dynamic-views.is-selecting-text
+/* .is-selecting-text is set on the container too, so all three classes compound. */
+.dynamic-views.dynamic-views-open-on-title.is-selecting-text
   .card:not(.is-selection-origin) {
   &,
   & * {

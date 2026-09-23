@@ -14,10 +14,12 @@ import { Platform, Scope, setIcon, type App } from 'obsidian';
 import { GESTURE_TIMEOUT_MS, VIEWER_DISMISS_SUPPRESS_MS } from './constants';
 import { getImageDisplayName, isExternalUrl } from './image';
 import { brokenImageUrls, markImageBroken } from './image-loader';
-import { getCachedBlobUrl } from './slideshow';
+import { claimPreload, getCachedBlobUrl, type PreloadState } from './slideshow';
 import {
   canHover,
+  canHoverInput,
   deferContainerHoverDrop,
+  isHoverPointer,
   markContainerHoverCard,
   setInteractSource,
 } from './hover-and-touch';
@@ -64,6 +66,8 @@ const VIEWER_SETTLE_BACKSTOP_MS = 700;
 /** Start state for the open animation, cleared on the frame it starts. */
 const VIEWER_HIDDEN_CLASS = 'dynamic-views-viewer-hidden';
 const VIEWER_MEASURING_CLASS = 'dynamic-views-viewer-measuring';
+/** A navigated image not yet loaded, kept blank until its source settles. */
+const VIEWER_LOADING_CLASS = 'dynamic-views-viewer-loading';
 
 // In-flight open animation, keyed by clone. Presence means "an open is still
 // running", which the close path reads to decide whether it may animate out.
@@ -84,29 +88,33 @@ const viewerListenerCleanups = new Map<HTMLElement, () => void>();
 // action, a command — has no way to reach; this is the bridge for them.
 const openViewerClosers = new Map<HTMLElement, () => void>();
 
-// Last cursor position over an open viewer, keyed by the card's embed element.
-// A WeakMap rather than `dataset`, so the mousemove handler writes one object
-// instead of stringifying two numbers into attributes on every move.
+// Last hover pointer position over an open viewer, keyed by the card's embed
+// element. A WeakMap rather than `dataset`, so the pointermove handler writes
+// one object instead of stringifying two numbers into attributes on every move.
 const viewerCursorPositions = new WeakMap<
   HTMLElement,
   { x: number; y: number }
 >();
 
 // DOM-keyed, so entries are collected when cards unmount — no explicit cleanup
-const viewerImageSets = new WeakMap<HTMLElement, string[]>();
+const viewerPreloadStates = new WeakMap<HTMLElement, PreloadState>();
 
 /**
- * Registers the navigable image set for a card embed.
+ * Registers a card's preload state for a card embed — its live `imageUrls` is
+ * the navigable image set.
  *
- * Stores the renderer's live array, not a copy. The snapshot that keeps indices
+ * Stores the renderer's live state, not a copy. The snapshot that keeps indices
  * stable is taken in `openImageViewer` instead, which is both cheaper — cards
  * whose viewer is never opened no longer pay for a copy — and better ordered:
  * URLs at indices 1+ are validated only on hover or first touch, and the
  * broken ones are spliced out of this very array, so a copy taken here is
  * always pre-validation.
  */
-export function setViewerImageSet(embedEl: HTMLElement, urls: string[]): void {
-  viewerImageSets.set(embedEl, urls);
+export function setViewerImageSet(
+  embedEl: HTMLElement,
+  preloadState: PreloadState
+): void {
+  viewerPreloadStates.set(embedEl, preloadState);
 }
 
 /**
@@ -206,18 +214,19 @@ type CloneElement = HTMLElement & { __originalEmbed?: HTMLElement };
  * Restores the source card's hover state and thumbnail scrub position after a
  * viewer closes. Electron does not re-hit-test when the overlay is removed, so
  * `:hover` and `pointerenter` are unreliable — state is reapplied from the last
- * tracked cursor position instead.
+ * tracked cursor position instead. Without one, the close counts as the pointer
+ * having left: hover is released and a multi-image surface returns to its first
+ * image.
+ *
+ * `cursor` is only ever a hovering pointer's position — the overlay tracker in
+ * `openImageViewer` records hover pointers alone, and the click seed in
+ * `handleImageViewerTrigger` is taken only where a mouse or trackpad exists —
+ * so a finger never supplies one, and a finger-only device always resets.
  */
 function restoreViewerSource(
   original: HTMLElement,
   cursor: { x: number; y: number } | undefined
 ): void {
-  // Gated on canHover, not Platform: whether hover intent was ever wired is a
-  // canHover decision, and a tablet with a trackpad is Platform.isMobile yet
-  // fully hover-capable. Gating on the platform left exactly those devices with
-  // the hover state the viewer suppressed and no path back out of it.
-  if (!canHover(original)) return;
-
   // The card and the thumbnail below ask the same question of two rects
   const contains = (rect: DOMRect): boolean =>
     !!cursor &&
@@ -227,7 +236,8 @@ function restoreViewerSource(
     cursor.y <= rect.bottom;
 
   const cardEl = original.closest<HTMLElement>('.card');
-  if (cardEl && cursor) {
+  // Gated on canHoverInput, the same test shared-renderer.ts uses to decide whether the card's hover intent is wired at all, and not on Platform: a tablet with a trackpad or a Pencil is Platform.isMobile yet hover-capable, and gating on the platform left exactly those devices with the hover state the viewer suppressed and no path back out of it.
+  if (cardEl && canHoverInput(original)) {
     if (contains(cardEl.getBoundingClientRect())) {
       // Cursor is over the card — restore without re-triggering transitions
       cardEl.classList.add('interact-restore');
@@ -258,19 +268,23 @@ function restoreViewerSource(
     }
   }
 
-  // Resume scrubbing at last cursor position, or reset if cursor is outside
-  // the cover/thumbnail (e.g. dismissed via keyboard or moved away)
+  // Resume scrubbing at the tracked cursor, or reset if there is none or it is
+  // outside the cover/thumbnail (dismissed via keyboard, moved away, lifted out
+  // of hover range, or a finger-only device). The reset also rewinds the swipe
+  // index, so a finger's next swipe steps on from the first image rather than
+  // from the one it left.
   const scrubEl = original.closest<HTMLElement>(
     '.card-thumbnail.multi-image, .card-cover.multi-image'
   );
-  if (scrubEl && cursor) {
+  if (scrubEl) {
     // Both dispatches below must stay PointerEvents: the scrub handlers in
     // shared-renderer.ts bind `pointermove`/`pointerleave`, so a mouse
     // equivalent lands on no listener and does nothing — silently, which is
     // exactly how this regressed unnoticed once the handlers were rebound.
     // `pointerType: 'mouse'` is load-bearing too: both handlers gate on
-    // `isHoverPointer(e)`, which rejects touch and pressured pen.
-    if (contains(scrubEl.getBoundingClientRect())) {
+    // `isHoverPointer(e)`, which rejects touch and pressured pen — so a touch
+    // device's reset must be dispatched as a mouse leave as well.
+    if (cursor && contains(scrubEl.getBoundingClientRect())) {
       // Recalculate scrub position for current cursor coordinates
       scrubEl.dispatchEvent(
         new PointerEvent('pointermove', {
@@ -281,7 +295,7 @@ function restoreViewerSource(
         })
       );
     } else {
-      // Cursor outside the cover/thumbnail — trigger reset to first image
+      // No cursor over the cover/thumbnail — trigger reset to first image
       scrubEl.dispatchEvent(
         new PointerEvent('pointerleave', {
           pointerType: 'mouse',
@@ -469,13 +483,10 @@ function closeImageViewer(
       // unreliable — restore class directly using last tracked cursor position.
       // Skipped when a new viewer pre-empts this one (mouse is on a different card).
       if (restoreHoverIntent) {
-        const cursor = viewerCursorPositions.get(original);
-        restoreViewerSource(original, cursor);
-        // Mirrors restoreViewerSource's own canHover gate — re-checked here since
-        // that function returns void. Scoped to one viewer session: the open path
-        // always writes a fresh position, so a leftover entry would only ever be
-        // stale.
-        if (canHover(original)) viewerCursorPositions.delete(original);
+        restoreViewerSource(original, viewerCursorPositions.get(original));
+        // Scoped to one viewer session: the open path always writes a fresh
+        // position, so a leftover entry would only ever be stale.
+        viewerCursorPositions.delete(original);
       }
     }
   };
@@ -607,8 +618,10 @@ export function handleImageViewerTrigger(
   if (existingClone) {
     closeImageViewer(existingClone, viewerCleanupFns, viewerClones);
   } else {
-    // Store click coordinates for scrub resume on viewer close
-    viewerCursorPositions.set(embedEl, { x: e.clientX, y: e.clientY });
+    // Seed the cursor for resuming scrub and hover on close, but only on a device with a mouse or trackpad. WebKit reports every tap's click as pointerType 'mouse', so the event cannot say what made it, and on a device without one the click is a tap that would be taken for a cursor resting on the card. A hovering Pencil needs no seed: WebKit reports it on the overlay with a pointerover the moment the overlay opens.
+    if (canHover(embedEl)) {
+      viewerCursorPositions.set(embedEl, { x: e.clientX, y: e.clientY });
+    }
     // Suppress hover deactivation while viewer is open — the overlay's
     // pointer-events: auto triggers pointerleave on the card
     cardEl?.classList.add('viewer-active');
@@ -687,7 +700,10 @@ function openImageViewer(
   // out of its array as validation discovers them, so taking the copy at open
   // both freezes indices for this viewer's lifetime and reflects every removal
   // made up to this point.
-  const imageSet = viewerImageSets.get(embedEl)?.slice();
+  const preloadState = viewerPreloadStates.get(embedEl);
+  const imageSet = preloadState?.imageUrls.slice();
+  // Opening the viewer takes the card's preload slot exactly like a hover session or a swipe — past both abandonViewerOpen bails above, so a failed open never claims.
+  if (preloadState) claimPreload(preloadState);
   const rawSrc = imgEl.getAttribute('src') ?? '';
   const foundIndex = imageSet
     ? imageSet.findIndex(
@@ -773,7 +789,6 @@ function openImageViewer(
     imgEl.classList.remove(VIEWER_MEASURING_CLASS);
   };
 
-  const isPhone = Platform.isPhone;
   const isMobile = Platform.isMobile; // true for phone + tablet (touch devices)
 
   // Wrap ALL setup in try-catch to prevent orphaned clone on error
@@ -804,7 +819,11 @@ function openImageViewer(
       // clone off screen by the time this runs, so the FLIP shrink-back must not
       // play on top of it — hence `animate: false`
       () =>
-        closeImageViewer(cloneEl, viewerCleanupFns, viewerClones, true, false)
+        closeImageViewer(cloneEl, viewerCleanupFns, viewerClones, true, false),
+      // Reads `stepImage` at call time, since it is assigned further down. A single-image viewer passes nothing, so its swipes spring back without building a slide.
+      imageSet && imageSet.length > 1
+        ? (direction) => stepImage?.(direction) ?? false
+        : undefined
     );
 
     // On mobile, block single-finger touch propagation on non-IMG elements so the
@@ -1124,18 +1143,11 @@ function openImageViewer(
       }
     };
 
-    // Arrow keys step through the card's navigable image set. The viewer index
-    // is independent — the card underneath never advances. Phones are excluded
-    // by product decision; everything else is allowed, because a device with no
-    // keyboard cannot send an arrow key in the first place. Deliberately NOT
-    // gated on Platform.hasPhysicalKeyboard: that flag is set by the desktop
-    // boot path and never on iPadOS, so gating on it left arrow navigation and
-    // the Escape close permanently dead on tablets.
-    const canArrowNavigate = !isPhone;
-    let stepImage: ((direction: 1 | -1) => void) | null = null;
+    // Arrow keys and swipes step through the card's navigable image set, and the viewer index is independent — the card underneath never advances. No platform gate: native's keydown handler has none, and a device without a keyboard cannot send an arrow key in the first place. Deliberately NOT gated on Platform.hasPhysicalKeyboard, which left arrow navigation and the Escape close dead on tablets when it was: Obsidian 1.14.2 sets it on mobile only once, at startup, from the Capacitor Keyboard plugin, so a keyboard attached later never counts.
+    let stepImage: ((direction: 1 | -1) => boolean) | null = null;
     let pendingNavError: (() => void) | null = null;
 
-    if (canArrowNavigate && imageSet && imageSet.length > 1) {
+    if (imageSet && imageSet.length > 1) {
       const urls = imageSet;
       // The close animation lands on the card's own image, so it may only play
       // while the viewer is still showing it. Tracked two-way, as native does:
@@ -1166,15 +1178,18 @@ function openImageViewer(
         const onNavError = (): void => {
           pendingNavError = null;
           if (!imgEl.isConnected) return; // Viewer closed mid-flight
+          imgEl.classList.remove(VIEWER_LOADING_CLASS);
           markImageBroken(url);
           if (attempts >= urls.length) return;
           const retry = getNextImageIndex(index, direction, urls, (u) =>
             brokenImageUrls.has(u)
           );
+          // Recovery, not user navigation — calls showIndex directly and never claims, like the rest of automatic recovery navigation.
           if (retry !== -1) showIndex(retry, direction, attempts + 1);
         };
         const onNavLoad = (): void => {
           clearPendingNavError();
+          imgEl.classList.remove(VIEWER_LOADING_CLASS);
           gestureControls.ensureGestures();
         };
 
@@ -1184,6 +1199,8 @@ function openImageViewer(
         gestureControls.resetZoom();
         currentRawUrl = url;
         imgEl.src = getCachedBlobUrl(url);
+        // Native builds a fresh element per image, so an image still downloading shows as a blank slide; a reused img keeps painting the previous picture in WebKit until the new one arrives, so it is hidden until the source settles.
+        imgEl.classList.toggle(VIEWER_LOADING_CLASS, !imgEl.complete);
         // title/alt belong to the initially embedded image — never reapply them
         titlebarTextEl.setText(getImageDisplayName(url));
         // Every index change, not just the open: this re-reads the card's raw
@@ -1192,12 +1209,15 @@ function openImageViewer(
         upgradeYouTubeResolution(url);
       };
 
-      stepImage = (direction: 1 | -1) => {
+      stepImage = (direction: 1 | -1): boolean => {
+        // Claims before navigating, matching userNavigate in renderSlideshow.
+        if (preloadState) claimPreload(preloadState);
         const next = getNextImageIndex(currentIndex, direction, urls, (url) =>
           brokenImageUrls.has(url)
         );
-        if (next === -1) return;
+        if (next === -1) return false;
         showIndex(next, direction);
+        return true;
       };
     }
 
@@ -1231,8 +1251,7 @@ function openImageViewer(
     const viewerScope = new Scope(app.scope);
 
     viewerScope.register(null, null, (e: KeyboardEvent): false | undefined => {
-      // Tested before the mobile block list, which would otherwise shadow arrow
-      // navigation on keyboard-equipped tablets
+      // Tested before the mobile block list, which would otherwise shadow arrow navigation on mobile
       if (stepImage && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         stepImage(e.key === 'ArrowRight' ? 1 : -1);
         return false;
@@ -1311,11 +1330,16 @@ function openImageViewer(
     // (shared-renderer.ts) has already unwound its scope first
     app.keymap.pushScope(viewerScope);
 
-    // Track cursor position over overlay so closeImageViewer has fresh
-    // coordinates for the synthetic pointermove that resumes scrubbing on a
-    // multi-image cover or thumbnail
-    cloneEl.addEventListener('mousemove', (e: MouseEvent) => {
+    // Track the hovering pointer over the overlay so closeImageViewer can resume where it rests — scrubbing a multi-image cover or thumbnail, and the card's hover. Hover pointers only: a mouse, a trackpad, or a Pencil in range. Not mousemove, whose events carry no pointerType, so WebKit's compatibility events from a Pencil and a finger look alike. pointerover too, so a Pencil already hovering where the overlay opens is recorded before it moves.
+    const trackHoverPointer = (e: PointerEvent): void => {
+      if (!isHoverPointer(e)) return;
       viewerCursorPositions.set(embedEl, { x: e.clientX, y: e.clientY });
+    };
+    cloneEl.addEventListener('pointerover', trackHoverPointer);
+    cloneEl.addEventListener('pointermove', trackHoverPointer);
+    // A hover pointer leaving the overlay has left the card as well: a mouse leaving the window, or a Pencil lifted out of hover range, which WebKit reports as a pen pointerleave. A Pencil tap fires one too, but the Pencil's hover moves resume straight after and record the position again.
+    cloneEl.addEventListener('pointerleave', (e: PointerEvent) => {
+      if (isHoverPointer(e)) viewerCursorPositions.delete(embedEl);
     });
 
     // Register in tracking maps AFTER all setup succeeds (prevents partial state)

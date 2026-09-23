@@ -1,8 +1,12 @@
 import { vi } from 'vitest';
 import type { Mock } from 'vitest';
 import {
+  applyHoverScale,
   canHover,
+  canHoverInput,
+  canPointerSwipe,
   canPrimaryHover,
+  cardReadsHoverScale,
   deferContainerHoverDrop,
   hasInteractSource,
   isHoverPointer,
@@ -15,6 +19,7 @@ import {
   SCRUB_DIRECTION_THRESHOLD,
   SWIPE_PRESS_DEFER_MS,
   TOUCH_PRESS_MIN_VISIBLE_MS,
+  computeHoverScale,
 } from '../../src/core/constants';
 
 /**
@@ -188,6 +193,35 @@ describe('setupHoverIntent', () => {
     expect(onActivate).toHaveBeenCalledTimes(1);
   });
 
+  // A pen hovers onto the card (claiming the hover source), touches down and
+  // drags off, so its pointerleave carries pressure > 0. isHoverPointer rejects
+  // that, and when the leave was filtered through it the claim was stranded.
+  it('deactivates when a pen that hovered in leaves in contact', () => {
+    setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
+    fire(el, 'pointerenter', { pointerType: 'pen' });
+    fire(el, 'pointermove', { pointerType: 'pen', pressure: 0 });
+    expect(onActivate).toHaveBeenCalledTimes(1);
+
+    const leave = new PointerEvent('pointerleave', {
+      bubbles: true,
+      pointerType: 'pen',
+    });
+    Object.defineProperty(leave, 'pressure', { value: 0.5 });
+    el.dispatchEvent(leave);
+    expect(onDeactivate).toHaveBeenCalledTimes(1);
+
+    // The latch re-armed, so the next hover claims the source again
+    fire(el, 'pointerenter', { pointerType: 'pen' });
+    fire(el, 'pointermove', { pointerType: 'pen', pressure: 0 });
+    expect(onActivate).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a finger leaving — a finger never claims the hover source', () => {
+    setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
+    fire(el, 'pointerleave', { pointerType: 'touch' });
+    expect(onDeactivate).not.toHaveBeenCalled();
+  });
+
   it('✓ re-entry after leave activates twice total', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
 
@@ -255,6 +289,31 @@ describe('canHover', () => {
   });
 });
 
+describe('canHoverInput', () => {
+  /** matchMedia answering each query from a table, so the two clauses can be driven independently. */
+  const mediaTable = (table: Record<string, boolean>) =>
+    vi.fn((q: string) => ({ matches: table[q] ?? false })) as any;
+
+  it('is true for an iPad with only an Apple Pencil: any-hover false, any-pointer fine true', () => {
+    window.matchMedia = mediaTable({
+      '(any-hover: hover)': false,
+      '(any-pointer: fine)': true,
+    });
+    expect(canHoverInput()).toBe(true);
+    expect(canHover()).toBe(false);
+  });
+
+  it('is true when a mouse or trackpad reports hover', () => {
+    window.matchMedia = mediaTable({ '(any-hover: hover)': true });
+    expect(canHoverInput()).toBe(true);
+  });
+
+  it('is false for a finger-only phone, which matches neither', () => {
+    window.matchMedia = mediaTable({});
+    expect(canHoverInput()).toBe(false);
+  });
+});
+
 describe('canPrimaryHover', () => {
   it('returns true when primary pointer supports hover', () => {
     window.matchMedia = vi.fn(() => ({ matches: true })) as any;
@@ -300,6 +359,58 @@ describe('isTouchPointer', () => {
     expect(
       isTouchPointer(new PointerEvent('pointerdown', { pointerType: 'mouse' }))
     ).toBe(false);
+  });
+});
+
+describe('canPointerSwipe', () => {
+  describe('mobile', () => {
+    it('accepts touch', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'touch' });
+      expect(canPointerSwipe(e, true)).toBe(true);
+    });
+
+    it('rejects pen hover (pressure 0)', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'pen' });
+      expect(canPointerSwipe(e, true)).toBe(false);
+    });
+
+    it('rejects pen contact (pressure > 0)', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'pen' });
+      Object.defineProperty(e, 'pressure', { value: 0.5 });
+      expect(canPointerSwipe(e, true)).toBe(false);
+    });
+
+    it('rejects mouse', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'mouse' });
+      expect(canPointerSwipe(e, true)).toBe(false);
+    });
+  });
+
+  describe('non-mobile', () => {
+    it('matches isTouchPointer for touch', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'touch' });
+      expect(canPointerSwipe(e, false)).toBe(isTouchPointer(e));
+      expect(canPointerSwipe(e, false)).toBe(true);
+    });
+
+    it('matches isTouchPointer for pen contact', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'pen' });
+      Object.defineProperty(e, 'pressure', { value: 0.5 });
+      expect(canPointerSwipe(e, false)).toBe(isTouchPointer(e));
+      expect(canPointerSwipe(e, false)).toBe(true);
+    });
+
+    it('matches isTouchPointer for pen hover', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'pen' });
+      expect(canPointerSwipe(e, false)).toBe(isTouchPointer(e));
+      expect(canPointerSwipe(e, false)).toBe(false);
+    });
+
+    it('matches isTouchPointer for mouse', () => {
+      const e = new PointerEvent('pointerdown', { pointerType: 'mouse' });
+      expect(canPointerSwipe(e, false)).toBe(isTouchPointer(e));
+      expect(canPointerSwipe(e, false)).toBe(false);
+    });
   });
 });
 
@@ -682,6 +793,140 @@ describe('deferContainerHoverDrop', () => {
     const card = document.createElement('div');
     card.classList.add('card');
     expect(() => deferContainerHoverDrop(card)).not.toThrow();
+  });
+
+  /** A raised container holding one card whose resolved --dynamic-views-anim-duration-fast is `duration`. */
+  function raisedCardWithDuration(duration: string): {
+    container: HTMLElement;
+    card: HTMLElement;
+  } {
+    const container = document.createElement('div');
+    container.classList.add('bases-cards-group', 'has-hover-card');
+    const card = document.createElement('div');
+    card.classList.add('card');
+    container.appendChild(card);
+    // jsdom does not cascade custom properties, so the card's computed value is stubbed
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+      getPropertyValue: (property: string) =>
+        property === '--dynamic-views-anim-duration-fast' ? duration : '',
+    } as unknown as CSSStyleDeclaration);
+    return { container, card };
+  }
+
+  // The card's out-transition runs on this variable, which follows the theme's
+  // --anim-duration-fast. The old fixed 150ms dropped the raise mid-transition
+  // under any slower theme, letting neighbours paint over the shrinking card.
+  it('holds the raise for the transition duration the card resolves', () => {
+    const { container, card } = raisedCardWithDuration('300ms');
+
+    deferContainerHoverDrop(card);
+    vi.advanceTimersByTime(150);
+    expect(container.classList.contains('has-hover-card')).toBe(true);
+
+    vi.advanceTimersByTime(160);
+    expect(container.classList.contains('has-hover-card')).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it('reads a duration written in seconds', () => {
+    const { container, card } = raisedCardWithDuration('0.3s');
+
+    deferContainerHoverDrop(card);
+    vi.advanceTimersByTime(300);
+    expect(container.classList.contains('has-hover-card')).toBe(true);
+
+    vi.advanceTimersByTime(10);
+    expect(container.classList.contains('has-hover-card')).toBe(false);
+    vi.restoreAllMocks();
+  });
+});
+
+describe('cardReadsHoverScale', () => {
+  afterEach(() => {
+    document.body.className = '';
+    document.body.replaceChildren();
+  });
+
+  /** Nest a card inside the given ancestors, outermost first, each a class string plus optional data-type. */
+  function cardInside(...ancestors: Array<{ cls: string; type?: string }>): {
+    card: HTMLElement;
+    container: HTMLElement;
+  } {
+    let parent: HTMLElement = document.body;
+    for (const { cls, type } of ancestors) {
+      const el = document.createElement('div');
+      el.className = cls;
+      if (type) el.dataset.type = type;
+      parent.appendChild(el);
+      parent = el;
+    }
+    const container = document.createElement('div');
+    container.className = 'dynamic-views';
+    parent.appendChild(container);
+    const card = document.createElement('div');
+    card.className = 'card';
+    container.appendChild(card);
+    return { card, container };
+  }
+
+  it('is true for a card in a Bases leaf on desktop', () => {
+    const { card } = cardInside({
+      cls: 'workspace-leaf-content',
+      type: 'bases',
+    });
+    expect(cardReadsHoverScale(card)).toBe(true);
+  });
+
+  // The views resolve the answer once per pass off their own container, so it
+  // must agree with every card inside it.
+  it('answers the same for the view container as for its cards', () => {
+    const { card, container } = cardInside({
+      cls: 'workspace-leaf-content',
+      type: 'bases',
+    });
+    expect(cardReadsHoverScale(container)).toBe(cardReadsHoverScale(card));
+  });
+
+  it('is false under a body carrying is-mobile', () => {
+    document.body.classList.add('is-mobile');
+    const { card } = cardInside({
+      cls: 'workspace-leaf-content',
+      type: 'bases',
+    });
+    expect(cardReadsHoverScale(card)).toBe(false);
+  });
+
+  it('is false for a ![[file.base]] embed in a Markdown leaf', () => {
+    const { card } = cardInside(
+      { cls: 'workspace-leaf-content', type: 'markdown' },
+      { cls: 'internal-embed bases-embed' },
+      { cls: 'bases-view' }
+    );
+    expect(cardReadsHoverScale(card)).toBe(false);
+  });
+
+  it('is false for a code-block base, which is a .bases-embed with no Bases leaf', () => {
+    const { card } = cardInside(
+      { cls: 'workspace-leaf-content', type: 'markdown' },
+      { cls: 'block-language-base bases-embed' },
+      { cls: 'bases-view' }
+    );
+    expect(cardReadsHoverScale(card)).toBe(false);
+  });
+});
+
+describe('applyHoverScale', () => {
+  it('writes both factors from the card box', () => {
+    const card = document.createElement('div');
+
+    applyHoverScale(card, 300, 200);
+
+    expect(card.style.getPropertyValue('--hover-scale-x')).toBe(
+      computeHoverScale(300)
+    );
+    expect(card.style.getPropertyValue('--hover-scale-y')).toBe(
+      computeHoverScale(200)
+    );
   });
 });
 

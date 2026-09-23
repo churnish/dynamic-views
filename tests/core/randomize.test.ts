@@ -3,7 +3,6 @@ import type { Mock } from 'vitest';
 import {
   shuffleArray,
   getActiveBasesView,
-  getActiveDynamicViewsBase,
   openRandomFile,
   toggleShuffleActiveView,
 } from '../../src/core/randomize';
@@ -235,77 +234,6 @@ describe('randomize', () => {
       const result = getActiveBasesView(mockApp);
       expect(result?.type).toBe('table');
       expect(result?.data).toBe(mockView.data);
-    });
-  });
-
-  describe('getActiveDynamicViewsBase', () => {
-    let mockApp: App;
-
-    beforeEach(() => {
-      mockApp = new App();
-    });
-
-    it('should return null when no active Bases view', () => {
-      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(null);
-      const result = getActiveDynamicViewsBase(mockApp);
-      expect(result).toBeNull();
-    });
-
-    it('should return null for non-dynamic-views Bases views', () => {
-      const mockView = {
-        type: 'table',
-        data: { data: [] },
-      };
-
-      const mockLeaf = {
-        view: {
-          getViewType: () => 'bases',
-          controller: { view: mockView },
-        },
-        getViewState: () => ({ type: 'bases', state: {} }),
-      };
-      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
-
-      const result = getActiveDynamicViewsBase(mockApp);
-      expect(result).toBeNull();
-    });
-
-    it('should return Dynamic Views Grid view', () => {
-      const mockView = {
-        type: 'dynamic-views-grid',
-        data: { data: [] },
-      };
-
-      const mockLeaf = {
-        view: {
-          getViewType: () => 'bases',
-          controller: { view: mockView },
-        },
-        getViewState: () => ({ type: 'bases', state: {} }),
-      };
-      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
-
-      const result = getActiveDynamicViewsBase(mockApp);
-      expect(result).toBe(mockView);
-    });
-
-    it('should return Dynamic Views Masonry view', () => {
-      const mockView = {
-        type: 'dynamic-views-masonry',
-        data: { data: [] },
-      };
-
-      const mockLeaf = {
-        view: {
-          getViewType: () => 'bases',
-          controller: { view: mockView },
-        },
-        getViewState: () => ({ type: 'bases', state: {} }),
-      };
-      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
-
-      const result = getActiveDynamicViewsBase(mockApp);
-      expect(result).toBe(mockView);
     });
   });
 
@@ -578,6 +506,79 @@ describe('randomize', () => {
         false,
         undefined
       );
+    });
+
+    // A base's query can return `.base` files, and the pane that receives one is
+    // usually the focused pane — which would make the command's own output the
+    // source for the next press, silently switching which query is sampled.
+    it('skips a focused base that is showing the file it just opened', async () => {
+      const sourceView = {
+        type: 'dynamic-views-grid',
+        data: { data: [{ file: { path: 'Sub/Other.base' } }] },
+      };
+      const sourceLeaf = {
+        view: {
+          getViewType: () => 'bases',
+          controller: { view: sourceView },
+          file: { path: 'Source.base' },
+        },
+        getViewState: () => ({ type: 'bases', state: {}, pinned: true }),
+      };
+      // The counterpart pane after it received `Sub/Other.base`: focused, and a
+      // Bases leaf in its own right.
+      const outputLeaf = {
+        view: {
+          getViewType: () => 'bases',
+          controller: {
+            view: {
+              type: 'dynamic-views-grid',
+              data: { data: [{ file: { path: 'never-picked.md' } }] },
+            },
+          },
+          file: { path: 'Sub/Other.base' },
+        },
+        getViewState: () => ({ type: 'bases', state: {} }),
+      };
+      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(sourceLeaf);
+      mockApp.workspace.iterateAllLeaves = vi.fn((cb) => {
+        [outputLeaf, sourceLeaf].forEach((l) => cb(l));
+      });
+
+      await openRandomFile(mockApp, null, false);
+      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(outputLeaf);
+      await openRandomFile(mockApp, null, false);
+
+      expect(mockApp.workspace.openLinkText).toHaveBeenCalledTimes(2);
+      expect(mockApp.workspace.openLinkText).toHaveBeenLastCalledWith(
+        'Sub/Other.base',
+        '',
+        false,
+        undefined
+      );
+    });
+
+    it('still acts on a base it opened when nothing else is available', async () => {
+      const onlyLeaf = {
+        view: {
+          getViewType: () => 'bases',
+          controller: {
+            view: {
+              type: 'dynamic-views-grid',
+              data: { data: [{ file: { path: 'Solo.base' } }] },
+            },
+          },
+          file: { path: 'Solo.base' },
+        },
+        getViewState: () => ({ type: 'bases', state: {} }),
+      };
+      mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(onlyLeaf);
+      mockApp.workspace.iterateAllLeaves = vi.fn((cb) => cb(onlyLeaf));
+
+      await openRandomFile(mockApp, null, false);
+      await openRandomFile(mockApp, null, false);
+
+      expect(noticeLog).toEqual([]);
+      expect(mockApp.workspace.openLinkText).toHaveBeenCalledTimes(2);
     });
   });
 

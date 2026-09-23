@@ -6,7 +6,7 @@ import { resolveLucideIconName } from '../utils/icon-name';
 import { processImagePaths, resolveInternalImagePaths } from './image';
 import { extractImageEmbeds } from './image-extraction';
 import { resourceUrlMatchesFile } from './image-loader';
-import { loadNotePreview } from './text-preview';
+import { loadNotePreview, hasTextPreviewValue } from './text-preview';
 import { MAX_MULTI_IMAGES } from './constants';
 import type { ImageOutcome } from '../types';
 
@@ -76,6 +76,12 @@ export function clearInFlightLoads(): void {
 export function invalidateContentCacheForFile(file: TFile): void {
   cachedTextPreviews.delete(file);
   cachedImageResults.delete(file);
+  // A load already in flight for this file was reading pre-invalidation state.
+  // Dropping its in-flight registration here is what makes the continuation's
+  // "am I still the registered promise" check (below) see a miss and skip
+  // writing its now-stale result into the module cache once it settles.
+  inFlightTextPreviews.delete(file);
+  inFlightImages.delete(file);
 }
 
 /**
@@ -89,6 +95,7 @@ export function invalidateContentCacheForFile(file: TFile): void {
  */
 export function invalidateImageResultsForFile(file: TFile): void {
   cachedImageResults.delete(file);
+  inFlightImages.delete(file);
 }
 
 /**
@@ -345,9 +352,35 @@ export async function loadImageForEntry(
   try {
     const result = await loadPromise;
     imageCache.set(file, result);
-    writeNested(cachedImageResults, file, cacheKey, result);
+    // Only promote to the module cache if this load is still the one
+    // registered as in-flight — an invalidation mid-load (rename, edit,
+    // delete) clears the registration, and writing anyway would let a
+    // pre-invalidation result land in the cache after the invalidation that
+    // was meant to prevent exactly that. The caller's own cache write above
+    // is unaffected: that caller's request genuinely did resolve to `result`.
+    if (readNested(inFlightImages, file, cacheKey) === loadPromise) {
+      writeNested(cachedImageResults, file, cacheKey, result);
+    }
   } finally {
     deleteNested(inFlightImages, file, cacheKey);
+  }
+}
+
+/** Entries per batch for the parallel loaders below — bounds how many loads
+ *  run concurrently so a large view does not fire hundreds of reads/network
+ *  requests in a single tick. */
+const LOAD_BATCH_SIZE = 32;
+
+/** Run `task` over every item in `items`, `LOAD_BATCH_SIZE` at a time. Each
+ *  task writes its own result into a cache, so ordering across batches does
+ *  not matter. */
+async function runInBatches<T>(
+  items: T[],
+  task: (item: T) => Promise<void>
+): Promise<void> {
+  for (let i = 0; i < items.length; i += LOAD_BATCH_SIZE) {
+    const batch = items.slice(i, i + LOAD_BATCH_SIZE);
+    await Promise.all(batch.map(task));
   }
 }
 
@@ -374,17 +407,15 @@ export async function loadImagesForEntries(
     youtubeTargetWidth?: number;
   }
 ): Promise<void> {
-  await Promise.all(
-    entries.map(async (entry) => {
-      await loadImageForEntry(
-        entry.file,
-        app,
-        entry.imagePropertyValues,
-        showFileImages,
-        imageCache,
-        embedOptions
-      );
-    })
+  await runInBatches(entries, (entry) =>
+    loadImageForEntry(
+      entry.file,
+      app,
+      entry.imagePropertyValues,
+      showFileImages,
+      imageCache,
+      embedOptions
+    )
   );
 }
 
@@ -424,21 +455,22 @@ export async function loadTextPreviewForEntry(
   // Composite key includes all parameters that affect output:
   // - showNoteContent: determines whether file content is used as fallback
   // - omitFirstLine: affects whether first line is stripped from text preview
-  // - hasTextPreview: whether textPreviewData is provided (affects output source)
+  // - textPreviewValue: the text preview property's own value ('' when absent)
+  //   — not just whether one is present, so switching between two properties
+  //   that both hold values resolves to two different cache entries
   // - fileName/titleString: included when omitFirstLine="ifMatchesTitle" (affects first-line comparison)
   // - preserveHeadings/preserveNewlines: affect how text is stripped/normalized
-  const hasTextPreview =
-    textPreviewData != null &&
-    (typeof textPreviewData === 'string' ||
-      typeof textPreviewData === 'number') &&
-    String(textPreviewData).trim().length > 0
-      ? '1'
-      : '0';
+  const textPreviewValue = hasTextPreviewValue(textPreviewData)
+    ? String(textPreviewData).trim()
+    : '';
   const titleKey =
     omitFirstLine === 'ifMatchesTitle'
       ? `|${fileName ?? ''}|${titleString ?? ''}`
       : '';
-  const cacheKey = `${showNoteContent}|${omitFirstLine}|${hasTextPreview}${titleKey}|${preserveHeadings ?? false}|${preserveNewlines ?? false}`;
+  // NUL brackets the preview value: it cannot occur in a frontmatter string, so
+  // an arbitrary value can never bleed into an adjacent `|`-delimited segment —
+  // matching the image key's own NUL-separated list above.
+  const cacheKey = `${showNoteContent}|${omitFirstLine}|\x00${textPreviewValue}\x00${titleKey}|${preserveHeadings ?? false}|${preserveNewlines ?? false}`;
   const existing = readNested(inFlightTextPreviews, file, cacheKey);
   if (existing) {
     textPreviewCache.set(file, await existing);
@@ -482,7 +514,11 @@ export async function loadTextPreviewForEntry(
   try {
     const result = await loadPromise;
     textPreviewCache.set(file, result);
-    writeNested(cachedTextPreviews, file, cacheKey, result);
+    // Only promote to the module cache if this load is still the one
+    // registered as in-flight — see the matching guard in loadImageForEntry.
+    if (readNested(inFlightTextPreviews, file, cacheKey) === loadPromise) {
+      writeNested(cachedTextPreviews, file, cacheKey, result);
+    }
   } finally {
     deleteNested(inFlightTextPreviews, file, cacheKey);
   }
@@ -506,20 +542,18 @@ export async function loadTextPreviewsForEntries(
   preserveHeadings?: boolean,
   preserveNewlines?: boolean
 ): Promise<void> {
-  await Promise.all(
-    entries.map(async (entry) => {
-      await loadTextPreviewForEntry(
-        entry.file,
-        app,
-        entry.textPreviewData,
-        showNoteContent,
-        omitFirstLine,
-        textPreviewCache,
-        entry.fileName,
-        entry.titleString,
-        preserveHeadings,
-        preserveNewlines
-      );
-    })
+  await runInBatches(entries, (entry) =>
+    loadTextPreviewForEntry(
+      entry.file,
+      app,
+      entry.textPreviewData,
+      showNoteContent,
+      omitFirstLine,
+      textPreviewCache,
+      entry.fileName,
+      entry.titleString,
+      preserveHeadings,
+      preserveNewlines
+    )
   );
 }

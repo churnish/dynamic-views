@@ -1,20 +1,24 @@
 /**
  * Hover and touch interaction detection and activation.
- * - canHover(): device-level hover capability check (any-hover — includes pen)
+ * - canHover(): device-level hover capability check (any-hover — mouse/trackpad; NOT an Apple Pencil on iPad)
+ * - canHoverInput(): canHover() OR a fine pointer — wires card hover so an Apple Pencil's hover reaches it
  * - canPrimaryHover(): primary pointer hover check (hover — mouse/trackpad only)
  * - isHoverPointer(): per-event pointer type filter (mouse/pen hover only)
  * - isTouchPointer(): per-event touch/pen-contact filter (inverse of isHoverPointer)
+ * - canPointerSwipe(): per-event, per-platform gate for multi-image swipe (mobile: finger only)
  * - setInteractSource(): per-source ownership of the derived `.interact` class
  * - setupHoverIntent(): requires pointermove after pointerenter to activate
  * - setupTouchPress(): activates on pointerdown, deactivates on pointerup with min duration.
  *   Optional shouldActivate() narrows activation to part of the element.
  * - cardReadsHoverScale(): whether the Enlarge rule can ever read a card's --hover-scale-x/y
+ * - applyHoverScale(): the single writer of a card's --hover-scale-x/y
  */
 
 import {
   SCRUB_DIRECTION_THRESHOLD,
   SWIPE_PRESS_DEFER_MS,
   TOUCH_PRESS_MIN_VISIBLE_MS,
+  computeHoverScale,
 } from './constants';
 import { getOwnerWindow } from '../utils/owner-window';
 import { hasBodyClass } from '../utils/style-settings';
@@ -22,11 +26,21 @@ import { hasBodyClass } from '../utils/style-settings';
 /** The Enlarge rule's scope in styles/_hover-and-touch.scss (`$bases-leaf` in styles/_selectors.scss). */
 const BASES_LEAF_SELECTOR = ".workspace-leaf-content[data-type='bases']";
 
-/** Whether the Enlarge rule can ever read this card's --hover-scale-x/y, so callers skip the writes (and Grid its layout reads) where nothing will. Mirrors the rule's own gate: body:not(.is-mobile) — the body class, not Platform.isMobile, so emulated mobile agrees with the CSS — and a Bases leaf ancestor, which a card in a note — embedded or code block base — never has. */
+/** Whether the Enlarge rule can ever read this card's --hover-scale-x/y, so callers skip the writes (and Grid its layout reads) where nothing will. Mirrors the rule's own gate: body:not(.is-mobile) — the body class, not Platform.isMobile, so emulated mobile agrees with the CSS — and a Bases leaf ancestor, which a card in a note — embedded or code block base — never has. Every card in one view shares the answer, so callers resolve it once per pass or batch — from any card, or the view container — rather than once per card. */
 export function cardReadsHoverScale(cardEl: HTMLElement): boolean {
   return (
     !hasBodyClass('is-mobile') && cardEl.closest(BASES_LEAF_SELECTOR) !== null
   );
+}
+
+/** Write a card's hover scale factors from its laid-out box. Unconditional: callers skip it wherever cardReadsHoverScale is false for the pass. */
+export function applyHoverScale(
+  el: HTMLElement,
+  width: number,
+  height: number
+): void {
+  el.style.setProperty('--hover-scale-x', computeHoverScale(width));
+  el.style.setProperty('--hover-scale-y', computeHoverScale(height));
 }
 
 /**
@@ -39,10 +53,19 @@ export function cardReadsHoverScale(cardEl: HTMLElement): boolean {
 const SWIPE_SURFACE_SELECTOR =
   '.card-thumbnail.multi-image, .card-cover.multi-image, .card-cover-slideshow';
 
-/** Whether any connected pointer supports hover (includes pen). Popout-safe when element provided. */
+/** Whether any connected pointer supports hover, as `(any-hover: hover)` reports it. Popout-safe when element provided. An iPad with only an Apple Pencil reports this FALSE even though the Pencil hovers — measured on-device — so gate hover wiring that must reach the Pencil on canHoverInput() instead. */
 export function canHover(el?: Element | null): boolean {
   const win = el ? getOwnerWindow(el) : window;
   return win.matchMedia('(any-hover: hover)').matches;
+}
+
+/** Whether any connected input can deliver hover events: a mouse or trackpad (`any-hover`) or a fine pointer. The second clause is the Apple Pencil, which on iPad leaves `any-hover` false yet sends `pen` pointer events with pressure 0 while hovering, and makes `(any-pointer: fine)` true — a finger-only phone matches neither, so it stays free of hover listeners. Popout-safe when element provided. */
+export function canHoverInput(el?: Element | null): boolean {
+  const win = el ? getOwnerWindow(el) : window;
+  return (
+    win.matchMedia('(any-hover: hover)').matches ||
+    win.matchMedia('(any-pointer: fine)').matches
+  );
 }
 
 /** Whether the primary pointer supports hover (mouse/trackpad only, excludes pen). For sustained hover interactions like poster reveal where pen hover is too transient. */
@@ -64,6 +87,17 @@ export function isTouchPointer(e: PointerEvent): boolean {
   if (e.pointerType === 'touch') return true;
   if (e.pointerType === 'pen' && e.pressure > 0) return true;
   return false;
+}
+
+/**
+ * Whether a pointer event may swipe a multi-image cover or thumbnail to
+ * another image. On mobile, only a finger may swipe — a mouse, trackpad, or
+ * pen already hover-scrubs the same surface there, and letting it swipe too
+ * would fight the scrub. Off mobile, matches isTouchPointer exactly.
+ */
+export function canPointerSwipe(e: PointerEvent, mobile: boolean): boolean {
+  if (mobile) return e.pointerType === 'touch';
+  return isTouchPointer(e);
 }
 
 /** The independent interactions that can hold a card in its `.interact` state. */
@@ -122,8 +156,9 @@ export function hasInteractSource(
  *
  * A card scrolling under a stationary pointer fires pointerenter without the
  * user having aimed at anything, so entry alone is not intent — the move is.
- * Every event is filtered through isHoverPointer, so a finger never activates
- * this path. onDeactivate fires on pointerleave and re-arms the next entry.
+ * Entry and move are filtered through isHoverPointer, so a finger never
+ * activates this path. onDeactivate fires on pointerleave and re-arms the next
+ * entry.
  */
 export function setupHoverIntent(
   el: HTMLElement,
@@ -158,7 +193,8 @@ export function setupHoverIntent(
     el.addEventListener(
       'pointerleave',
       (e) => {
-        if (!isHoverPointer(e)) return;
+        // Touch only, not isHoverPointer: a pen that hovered onto the card and then touched down leaves with pressure > 0, which isHoverPointer rejects — filtering through it would drop the exit and leave the hover source claimed. A finger can never have claimed it.
+        if (e.pointerType === 'touch') return;
         hasMoved = false;
         onDeactivate();
       },
@@ -177,15 +213,37 @@ export function markContainerHoverCard(cardEl: HTMLElement): void {
     ?.classList.add('has-hover-card');
 }
 
-/** Remove .has-hover-card from a card's container after the card's scale/translate out-transition completes. 150ms = 140ms transition (--dynamic-views-anim-duration-fast) + 10ms buffer. Checks that no other card in the container is still hovered before removing — the hover class, since only hover raises the container. */
+/** Out-transition length assumed when the card's own cannot be read — the default theme's --anim-duration-fast. */
+const FALLBACK_HOVER_TRANSITION_MS = 140;
+
+/** Slack past the out-transition, so the raise outlasts its final frame. */
+const HOVER_DROP_BUFFER_MS = 10;
+
+/** A single CSS time value in milliseconds, or null for anything else. */
+function parseCssTimeMs(value: string): number | null {
+  const match = /^\s*([\d.]+)(ms|s)\s*$/i.exec(value);
+  if (!match) return null;
+  const amount = parseFloat(match[1]);
+  if (!Number.isFinite(amount)) return null;
+  return match[2].toLowerCase() === 's' ? amount * 1000 : amount;
+}
+
+/** Remove .has-hover-card from a card's container after the card's scale/translate out-transition completes. Checks that no other card in the container is still hovered before removing — the hover class, since only hover raises the container. */
 export function deferContainerHoverDrop(cardEl: HTMLElement): void {
   const container = cardEl.closest<HTMLElement>(HOVER_CARD_CONTAINER_SELECTOR);
   if (!container) return;
+  // Read once per exit rather than hardcoded: the transition runs on --dynamic-views-anim-duration-fast, which follows the theme's --anim-duration-fast, so any fixed wait drops the raise mid-transition under a slower theme. From the card's own window, where its styles resolve.
+  const transitionMs =
+    parseCssTimeMs(
+      getOwnerWindow(cardEl)
+        .getComputedStyle(cardEl)
+        .getPropertyValue('--dynamic-views-anim-duration-fast')
+    ) ?? FALLBACK_HOVER_TRANSITION_MS;
   window.setTimeout(() => {
     if (!container.querySelector('.card.interact-hover')) {
       container.classList.remove('has-hover-card');
     }
-  }, 150);
+  }, transitionMs + HOVER_DROP_BUFFER_MS);
 }
 
 /** Touch press feedback: activates on pointerdown (touch/pen contact), deactivates on pointerup/cancel after TOUCH_PRESS_MIN_VISIBLE_MS. */

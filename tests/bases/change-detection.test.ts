@@ -8,7 +8,14 @@ import {
   applyCustomClasses,
   releaseCustomClasses,
   scheduleLateConfigRechecks,
+  cancelLateConfigRechecks,
+  CSS_ONLY_SETTINGS_KEYS,
+  RENDER_INERT_PLUGIN_KEYS,
 } from '../../src/bases/change-detection';
+import {
+  VIEW_BACKGROUND_SETTING,
+  VIEW_COLOR_SETTINGS,
+} from '../../src/core/view-colors';
 
 function makeEntry(path: string, mtime: number): BasesEntry {
   return { file: { path, stat: { mtime } } } as BasesEntry;
@@ -39,6 +46,7 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     shuffleOrder: [] as TFile[],
     styleSettingsHash: 'ss',
     styleSettingsLayoutHash: 'ssl',
+    orderingKey: 'name:ASC',
     ...overrides,
   };
 }
@@ -144,6 +152,18 @@ describe('computeRenderHashes', () => {
     expect(after.settingsHash).toBe(before.settingsHash);
     expect(after.propertySetHash).toBe(before.propertySetHash);
     expect(after.settingsHashExcludingOrder).toBe(
+      before.settingsHashExcludingOrder
+    );
+  });
+
+  // orderingKey carries group direction and every sort entry, which
+  // groupByProperty/sortMethod alone cannot — a direction flip or a secondary-sort
+  // change must still reach a full render, so both hashes have to move.
+  it('an ordering key change moves settingsHash and settingsHashExcludingOrder', () => {
+    const before = computeRenderHashes(makeParams());
+    const after = computeRenderHashes(makeParams({ orderingKey: 'name:DESC' }));
+    expect(after.settingsHash).not.toBe(before.settingsHash);
+    expect(after.settingsHashExcludingOrder).not.toBe(
       before.settingsHashExcludingOrder
     );
   });
@@ -470,9 +490,11 @@ describe('releaseCustomClasses', () => {
 describe('scheduleLateConfigRechecks', () => {
   it('retriggers only when the property order actually changed', () => {
     vi.useFakeTimers();
+    const owner = {};
     const onStale = vi.fn();
     let props = ['a', 'b'];
     scheduleLateConfigRechecks(
+      owner,
       () => props,
       JSON.stringify(['a', 'b']),
       onStale
@@ -489,10 +511,127 @@ describe('scheduleLateConfigRechecks', () => {
 
   it('stays silent across all three checkpoints when order is stable', () => {
     vi.useFakeTimers();
+    const owner = {};
     const onStale = vi.fn();
-    scheduleLateConfigRechecks(() => ['a'], JSON.stringify(['a']), onStale);
+    scheduleLateConfigRechecks(
+      owner,
+      () => ['a'],
+      JSON.stringify(['a']),
+      onStale
+    );
     vi.advanceTimersByTime(600);
     expect(onStale).not.toHaveBeenCalled();
     vi.useRealTimers();
+  });
+
+  it('cancels the previous trio when scheduling a new one for the same owner', () => {
+    vi.useFakeTimers();
+    const owner = {};
+    const onStale = vi.fn();
+    // First trio would fire at 500ms if left pending.
+    scheduleLateConfigRechecks(
+      owner,
+      () => ['b'],
+      JSON.stringify(['a']),
+      onStale
+    );
+    // Re-scheduled for the same owner before the first trio's earliest checkpoint.
+    scheduleLateConfigRechecks(
+      owner,
+      () => ['a'],
+      JSON.stringify(['a']),
+      onStale
+    );
+    vi.advanceTimersByTime(600);
+    // The stale first trio never fires — only the second, stable-order trio ran.
+    expect(onStale).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('does not cancel a different owner’s pending trio', () => {
+    vi.useFakeTimers();
+    const ownerA = {};
+    const ownerB = {};
+    const onStaleA = vi.fn();
+    const onStaleB = vi.fn();
+    scheduleLateConfigRechecks(
+      ownerA,
+      () => ['changed'],
+      JSON.stringify(['a']),
+      onStaleA
+    );
+    scheduleLateConfigRechecks(
+      ownerB,
+      () => ['changed'],
+      JSON.stringify(['a']),
+      onStaleB
+    );
+    vi.advanceTimersByTime(100);
+    expect(onStaleA).toHaveBeenCalledTimes(1);
+    expect(onStaleB).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('cancelLateConfigRechecks stops a pending trio from firing', () => {
+    vi.useFakeTimers();
+    const owner = {};
+    const onStale = vi.fn();
+    scheduleLateConfigRechecks(
+      owner,
+      () => ['changed'],
+      JSON.stringify(['a']),
+      onStale
+    );
+    cancelLateConfigRechecks(owner);
+    vi.advanceTimersByTime(600);
+    expect(onStale).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('cancelLateConfigRechecks is a no-op for an owner with nothing pending', () => {
+    expect(() => cancelLateConfigRechecks({})).not.toThrow();
+  });
+});
+
+describe('CSS_ONLY_SETTINGS_KEYS — colour table coverage', () => {
+  // An omission here would silently route a colour setting through a full
+  // render instead of the CSS-only fast path.
+  it('includes every key, customKey and propertyKey from the colour settings table', () => {
+    for (const setting of [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING]) {
+      expect(CSS_ONLY_SETTINGS_KEYS.has(setting.key)).toBe(true);
+      if (setting.customKey) {
+        expect(CSS_ONLY_SETTINGS_KEYS.has(setting.customKey)).toBe(true);
+      }
+      if (setting.propertyKey) {
+        expect(CSS_ONLY_SETTINGS_KEYS.has(setting.propertyKey)).toBe(true);
+      }
+    }
+  });
+});
+
+describe('RENDER_INERT_PLUGIN_KEYS', () => {
+  it.each([
+    'fullScreen',
+    'preventSidebarSwipe',
+    'revealInNotebookNavigator',
+    'randomizeAction',
+    'openRandomInNewTab',
+    'folderCommands',
+  ])('pins %s as render-inert', (key) => {
+    expect(RENDER_INERT_PLUGIN_KEYS.has(key)).toBe(true);
+  });
+
+  it('changing a render-inert plugin key changes no hash', () => {
+    const before = computeRenderHashes(makeParams());
+    const after = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({
+          fullScreen: true,
+          preventSidebarSwipe: false,
+          randomizeAction: 'random',
+        }),
+      })
+    );
+    expect(after).toEqual(before);
   });
 });

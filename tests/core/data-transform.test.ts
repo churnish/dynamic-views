@@ -10,7 +10,7 @@ import {
 
 import { App, TFile } from 'obsidian';
 import type { ImageOutcome } from '../../src/types';
-import { getAllBasesImagePropertyValues } from '../../src/core/property-extraction';
+import { getAllPropertyValueStrings } from '../../src/core/property-extraction';
 
 // Mock dependencies
 vi.mock('../../src/core/property-display', async () => {
@@ -25,7 +25,7 @@ vi.mock('../../src/core/property-display', async () => {
 vi.mock('../../src/core/property-extraction', async () => {
   return {
     getFirstBasesPropertyValue: vi.fn(),
-    getAllBasesImagePropertyValues: vi.fn(() => []),
+    getAllPropertyValueStrings: vi.fn(() => []),
   };
 });
 vi.mock('../../src/core/render-utils', () => ({
@@ -35,7 +35,38 @@ vi.mock('../../src/core/render-utils', () => ({
   extractTimestamp: vi.fn(() => null),
   isBasesDateValue: vi.fn(() => false),
   isTimestampToday: vi.fn(() => false),
+  isTimestampProperty: vi.fn(() => false),
 }));
+
+// Real implementations for the pure property-display helpers smart-timestamp
+// matching relies on — shared by applySmartTimestamp and smartTimestampFor,
+// which each ran an identical copy of this setup before it was hoisted here.
+beforeEach(async () => {
+  const { stripNotePrefix, toDisplayName, toSyntaxName } =
+    (await import('../../src/core/property-display')) as any;
+  stripNotePrefix.mockImplementation((name: string) =>
+    name.startsWith('note.') ? name.slice(5) : name
+  );
+  const displayMap: Record<string, string> = {
+    'file.ctime': 'created time',
+    'file.mtime': 'modified time',
+  };
+  toDisplayName.mockImplementation((name: string) => displayMap[name] ?? name);
+  const syntaxMap: Record<string, string> = {
+    'created time': 'file.ctime',
+    'modified time': 'file.mtime',
+  };
+  toSyntaxName.mockImplementation((name: string) => syntaxMap[name] ?? name);
+});
+
+function makeSettings(overrides: Record<string, unknown> = {}) {
+  return {
+    smartTimestamp: true,
+    createdTimeProperty: 'created time',
+    modifiedTimeProperty: 'modified time',
+    ...overrides,
+  } as any;
+}
 
 describe('data-transform', () => {
   let mockSettings: any;
@@ -49,9 +80,9 @@ describe('data-transform', () => {
       smartTimestamp: false,
       createdTimeProperty: 'created time',
       modifiedTimeProperty: 'modified time',
-      fallbackToInNote: true,
+      showNoteContent: true,
       showFileImages: 'always',
-      pairProperties: true,
+      showPropertiesSideBySide: true,
     } as any;
 
     mockApp = new App();
@@ -81,7 +112,6 @@ describe('data-transform', () => {
         mockEntry,
         mockSettings,
         'alphabetical',
-        false,
         []
       );
 
@@ -106,7 +136,6 @@ describe('data-transform', () => {
         mockEntry,
         mockSettings,
         'alphabetical',
-        false,
         []
       );
 
@@ -128,7 +157,6 @@ describe('data-transform', () => {
         mockEntry,
         mockSettings,
         'alphabetical',
-        false,
         []
       );
 
@@ -150,7 +178,6 @@ describe('data-transform', () => {
         mockEntry,
         mockSettings,
         'alphabetical',
-        false,
         [],
         'test textPreview',
         ['img1.png', 'img2.png']
@@ -159,10 +186,77 @@ describe('data-transform', () => {
       expect(result.textPreview).toBe('test textPreview');
       expect(result.imageUrl).toEqual(['img1.png', 'img2.png']);
     });
+
+    // Bases DateValue objects carry .date/.time and no .data — a title property
+    // resolving to one must be formatted, not read via the .data checks that
+    // follow it (which would see nothing and render an empty title).
+    it('should format a date-typed title value instead of rendering it empty', async () => {
+      const { getFirstBasesPropertyValue } =
+        (await import('../../src/core/property-extraction')) as any;
+      const { extractTimestamp } =
+        (await import('../../src/core/render-utils')) as any;
+
+      const dateValue = {
+        icon: 'lucide-calendar',
+        date: new Date(5000),
+        time: true,
+      };
+      getFirstBasesPropertyValue.mockReturnValueOnce(dateValue);
+      extractTimestamp.mockReturnValueOnce({
+        timestamp: 5000,
+        isDateOnly: false,
+      });
+
+      const mockEntry: any = {
+        file: {
+          path: 'file.md',
+          basename: 'file',
+          stat: { ctime: 0, mtime: 0 },
+        },
+        getValue: vi.fn(),
+      };
+
+      const result = basesEntryToCardData(
+        mockApp,
+        mockEntry,
+        { ...mockSettings, titleProperty: 'due' },
+        'alphabetical',
+        []
+      );
+
+      expect(result.title).toBe('formatted-5000');
+    });
+
+    it('should join an array-valued title with commas', async () => {
+      const { getFirstBasesPropertyValue } =
+        (await import('../../src/core/property-extraction')) as any;
+      getFirstBasesPropertyValue.mockReturnValueOnce({
+        data: ['Alpha', 'Beta', 'Gamma'],
+      });
+
+      const mockEntry: any = {
+        file: {
+          path: 'file.md',
+          basename: 'file',
+          stat: { ctime: 0, mtime: 0 },
+        },
+        getValue: vi.fn(),
+      };
+
+      const result = basesEntryToCardData(
+        mockApp,
+        mockEntry,
+        { ...mockSettings, titleProperty: 'authors' },
+        'alphabetical',
+        []
+      );
+
+      expect(result.title).toBe('Alpha, Beta, Gamma');
+    });
   });
 
   describe('URI validation (isValidUri)', () => {
-    function createUrlEntry(urlValue: string): any {
+    function createUrlEntry(): any {
       return {
         file: {
           path: 'test/file.md',
@@ -193,10 +287,9 @@ describe('data-transform', () => {
 
       const result = basesEntryToCardData(
         mockApp,
-        createUrlEntry('https://example.com'),
+        createUrlEntry(),
         makeUrlSettings(),
         'alphabetical',
-        false,
         []
       );
 
@@ -213,10 +306,9 @@ describe('data-transform', () => {
 
       const result = basesEntryToCardData(
         mockApp,
-        createUrlEntry('obsidian://open?vault=test'),
+        createUrlEntry(),
         makeUrlSettings(),
         'alphabetical',
-        false,
         []
       );
 
@@ -230,10 +322,9 @@ describe('data-transform', () => {
 
       const result = basesEntryToCardData(
         mockApp,
-        createUrlEntry('not-a-uri'),
+        createUrlEntry(),
         makeUrlSettings(),
         'alphabetical',
-        false,
         []
       );
 
@@ -249,10 +340,9 @@ describe('data-transform', () => {
 
       const result = basesEntryToCardData(
         mockApp,
-        createUrlEntry('javascript://alert(1)'),
+        createUrlEntry(),
         makeUrlSettings(),
         'alphabetical',
-        false,
         []
       );
 
@@ -266,10 +356,9 @@ describe('data-transform', () => {
 
       const result = basesEntryToCardData(
         mockApp,
-        createUrlEntry(''),
+        createUrlEntry(),
         makeUrlSettings(),
         'alphabetical',
-        false,
         []
       );
 
@@ -333,7 +422,6 @@ describe('data-transform', () => {
         mockEntries,
         mockSettings,
         'alphabetical',
-        false,
         [],
         textPreviews,
         images
@@ -352,7 +440,6 @@ describe('data-transform', () => {
         [],
         mockSettings,
         'alphabetical',
-        false,
         [],
         new WeakMap(),
         new WeakMap()
@@ -898,41 +985,53 @@ describe('data-transform', () => {
         expect(result).toBe('plain value');
       });
     });
+
+    describe('date-typed values (Bases)', () => {
+      it('should use styled formatting for a property isTimestampProperty recognises', async () => {
+        const { getFirstBasesPropertyValue } =
+          (await import('../../src/core/property-extraction')) as any;
+        const { extractTimestamp, isTimestampProperty } =
+          (await import('../../src/core/render-utils')) as any;
+
+        const dateValue = { icon: 'lucide-calendar', date: new Date(9999) };
+        getFirstBasesPropertyValue.mockReturnValue(dateValue);
+        extractTimestamp.mockReturnValueOnce({
+          timestamp: 9999,
+          isDateOnly: false,
+        });
+        isTimestampProperty.mockReturnValueOnce(true);
+
+        const mockEntry: any = {
+          file: { path: 'test.md' },
+          getValue: vi.fn(),
+        };
+        const mockCardData: any = {
+          path: 'test.md',
+          folderPath: '',
+          tags: [],
+          yamlTags: [],
+          ctime: 1000000,
+          mtime: 2000000,
+        };
+
+        const meta: { isDate?: boolean } = {};
+        const result = resolveBasesProperty(
+          mockApp,
+          'due',
+          mockEntry,
+          mockCardData,
+          mockSettings,
+          meta
+        );
+
+        expect(isTimestampProperty).toHaveBeenCalledWith('due', mockSettings);
+        expect(result).toBe('formatted-9999');
+        expect(meta.isDate).toBe(true);
+      });
+    });
   });
 
   describe('applySmartTimestamp', () => {
-    // Provide real implementations for pure helpers used by applySmartTimestamp
-    beforeEach(async () => {
-      const { stripNotePrefix, toDisplayName, toSyntaxName } =
-        (await import('../../src/core/property-display')) as any;
-      stripNotePrefix.mockImplementation((name: string) =>
-        name.startsWith('note.') ? name.slice(5) : name
-      );
-      const displayMap: Record<string, string> = {
-        'file.ctime': 'created time',
-        'file.mtime': 'modified time',
-      };
-      toDisplayName.mockImplementation(
-        (name: string) => displayMap[name] ?? name
-      );
-      const syntaxMap: Record<string, string> = {
-        'created time': 'file.ctime',
-        'modified time': 'file.mtime',
-      };
-      toSyntaxName.mockImplementation(
-        (name: string) => syntaxMap[name] ?? name
-      );
-    });
-
-    function makeSettings(overrides: Record<string, unknown> = {}) {
-      return {
-        smartTimestamp: true,
-        createdTimeProperty: 'created time',
-        modifiedTimeProperty: 'modified time',
-        ...overrides,
-      } as any;
-    }
-
     it('should return props unchanged when smartTimestamp is false', () => {
       const props = ['created time'];
       const result = applySmartTimestamp(
@@ -1122,38 +1221,6 @@ describe('data-transform', () => {
   });
 
   describe('smartTimestampFor', () => {
-    // Provide real implementations for pure helpers used by smartTimestampFor
-    beforeEach(async () => {
-      const { stripNotePrefix, toDisplayName, toSyntaxName } =
-        (await import('../../src/core/property-display')) as any;
-      stripNotePrefix.mockImplementation((name: string) =>
-        name.startsWith('note.') ? name.slice(5) : name
-      );
-      const displayMap: Record<string, string> = {
-        'file.ctime': 'created time',
-        'file.mtime': 'modified time',
-      };
-      toDisplayName.mockImplementation(
-        (name: string) => displayMap[name] ?? name
-      );
-      const syntaxMap: Record<string, string> = {
-        'created time': 'file.ctime',
-        'modified time': 'file.mtime',
-      };
-      toSyntaxName.mockImplementation(
-        (name: string) => syntaxMap[name] ?? name
-      );
-    });
-
-    function makeSettings(overrides: Record<string, unknown> = {}) {
-      return {
-        smartTimestamp: true,
-        createdTimeProperty: 'created time',
-        modifiedTimeProperty: 'modified time',
-        ...overrides,
-      } as any;
-    }
-
     it('swaps a created property to modified when sorting by modified', () => {
       expect(
         smartTimestampFor('created time', 'modified time-desc', makeSettings())
@@ -1259,7 +1326,7 @@ describe('basesEntryToCardData — colour overrides', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([]);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue([]);
     // The default stub in tests/setup.ts rejects everything. Values are unique
     // per test because isCssColor memoises its verdict per string.
     (globalThis as any).CSS = {
@@ -1268,7 +1335,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('carries the override when the dropdown reads property and the value is a colour', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['#111111']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#111111']);
 
     const card = basesEntryToCardData(
       app,
@@ -1278,7 +1345,6 @@ describe('basesEntryToCardData — colour overrides', () => {
         cardBackgroundColorProperty: 'note.swatch',
       }),
       '',
-      false,
       []
     );
 
@@ -1288,7 +1354,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('carries nothing when the property value is not a colour', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['not a colour']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['not a colour']);
 
     const card = basesEntryToCardData(
       app,
@@ -1298,7 +1364,6 @@ describe('basesEntryToCardData — colour overrides', () => {
         cardBackgroundColorProperty: 'note.swatch',
       }),
       '',
-      false,
       []
     );
 
@@ -1306,7 +1371,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('carries nothing while the dropdown reads a preset, property key or not', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['#222222']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#222222']);
 
     const card = basesEntryToCardData(
       app,
@@ -1316,12 +1381,11 @@ describe('basesEntryToCardData — colour overrides', () => {
         cardBackgroundColorProperty: 'note.swatch',
       }),
       '',
-      false,
       []
     );
 
     expect(card.colorOverrides).toBeUndefined();
-    expect(getAllBasesImagePropertyValues).not.toHaveBeenCalled();
+    expect(getAllPropertyValueStrings).not.toHaveBeenCalled();
   });
 
   it('carries nothing in property mode with no property chosen', () => {
@@ -1333,16 +1397,15 @@ describe('basesEntryToCardData — colour overrides', () => {
         cardBackgroundColorProperty: '',
       }),
       '',
-      false,
       []
     );
 
     expect(card.colorOverrides).toBeUndefined();
-    expect(getAllBasesImagePropertyValues).not.toHaveBeenCalled();
+    expect(getAllPropertyValueStrings).not.toHaveBeenCalled();
   });
 
   it('reads each setting from its own property', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockImplementation(
+    vi.mocked(getAllPropertyValueStrings).mockImplementation(
       (_app, _entry, propertyString) =>
         propertyString === 'note.ink' ? ['#333333'] : ['#444444']
     );
@@ -1357,7 +1420,6 @@ describe('basesEntryToCardData — colour overrides', () => {
         cardBackgroundColorProperty: 'note.swatch',
       }),
       '',
-      false,
       []
     );
 
@@ -1390,41 +1452,41 @@ describe('basesEntryToCardData — icon property', () => {
   });
 
   const read = (over: Record<string, unknown>) =>
-    basesEntryToCardData(app, entry, settings(over), '', false, []);
+    basesEntryToCardData(app, entry, settings(over), '', []);
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([]);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue([]);
   });
 
   it('resolves a bare name to the registered id', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['mails']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
     expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-mails');
   });
 
   it('accepts the prefixed form', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['lucide-star']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['lucide-star']);
     expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-star');
   });
 
   it('carries nothing when no property is chosen', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['mails']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
     expect(read({ iconProperty: '' }).icon).toBeUndefined();
-    expect(getAllBasesImagePropertyValues).not.toHaveBeenCalled();
+    expect(getAllPropertyValueStrings).not.toHaveBeenCalled();
   });
 
   it('carries nothing when the value names no icon', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['prose']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['prose']);
     expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
   });
 
   it('carries nothing when the property is empty', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['', '  ']);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['', '  ']);
     expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
   });
 
   it('judges a list on its first non-empty entry', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue([
       '',
       'mails',
       'star',
@@ -1435,42 +1497,39 @@ describe('basesEntryToCardData — icon property', () => {
   // Matches the colour path exactly — walking on to the first VALID entry would
   // make the two disagree on the same data.
   it('carries nothing when the first non-empty entry is prose', () => {
-    vi.mocked(getAllBasesImagePropertyValues).mockReturnValue([
-      'prose',
-      'mails',
-    ]);
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['prose', 'mails']);
     expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
   });
 
   describe('emoji', () => {
     it('resolves an emoji to the emoji field', () => {
-      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['🎉']);
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['🎉']);
       expect(read({ iconProperty: 'note.icon' }).emoji).toBe('🎉');
     });
 
     // The value stored is the normalised form, so the title shows an emoji
     // heart rather than a monochrome text glyph
     it('stores the normalised form of a bare glyph', () => {
-      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['❤']);
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['❤']);
       expect(read({ iconProperty: 'note.icon' }).emoji).toBe('❤️');
     });
 
     // The two markers are different elements, so a card carrying both would
     // render two of them
     it('never carries both an icon and an emoji', () => {
-      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['mails']);
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
       const iconCard = read({ iconProperty: 'note.icon' });
       expect(iconCard.icon).toBe('lucide-mails');
       expect(iconCard.emoji).toBeUndefined();
 
-      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['🎉']);
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['🎉']);
       const emojiCard = read({ iconProperty: 'note.icon' });
       expect(emojiCard.emoji).toBe('🎉');
       expect(emojiCard.icon).toBeUndefined();
     });
 
     it('carries nothing when text is mixed with an emoji', () => {
-      vi.mocked(getAllBasesImagePropertyValues).mockReturnValue(['hi 🎉']);
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['hi 🎉']);
       const card = read({ iconProperty: 'note.icon' });
       expect(card.emoji).toBeUndefined();
       expect(card.icon).toBeUndefined();

@@ -104,6 +104,65 @@ function mockRect(el: HTMLElement, rect: Partial<DOMRect>): void {
   });
 }
 
+/**
+ * A `.has-poster` card whose `.card-content` reports the given scroll and client heights — the scaffold every clip test builds on. Children go into the returned `content`.
+ *
+ * The content rect sits at the viewport top, so the clip line lands at `clientHeight`. `scale` multiplies the rect alone, as a transformed ancestor does, while layout sizes stay unscaled. `stubRect: false` leaves the rect alone for a test that spies on it, and `parent` mounts the card inside a container.
+ */
+function makeClipCard(
+  options: {
+    clientHeight?: number;
+    scrollHeight?: number;
+    scale?: number;
+    stubRect?: boolean;
+    parent?: HTMLElement;
+  } = {}
+): { card: HTMLElement; content: HTMLElement } {
+  const {
+    clientHeight = 200,
+    scrollHeight = 500,
+    scale = 1,
+    stubRect = true,
+    parent,
+  } = options;
+  const card = document.createElement('div');
+  card.classList.add('has-poster');
+  const content = document.createElement('div');
+  content.className = 'card-content';
+  Object.defineProperty(content, 'scrollHeight', {
+    value: scrollHeight,
+    configurable: true,
+  });
+  Object.defineProperty(content, 'clientHeight', {
+    value: clientHeight,
+    configurable: true,
+  });
+  if (scale !== 1) {
+    Object.defineProperty(content, 'offsetHeight', {
+      value: clientHeight,
+      configurable: true,
+    });
+  }
+  if (stubRect) {
+    mockRect(content, {
+      top: 0,
+      bottom: clientHeight * scale,
+      height: clientHeight * scale,
+    });
+  }
+  card.appendChild(content);
+  parent?.appendChild(card);
+  return { card, content };
+}
+
+/** A `.dynamic-views` container attached to the document — the ancestor whose computed line caps the clipper reads. */
+function makeViewContainer(): HTMLElement {
+  const container = document.createElement('div');
+  container.className = 'dynamic-views';
+  document.body.appendChild(container);
+  return container;
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -492,7 +551,7 @@ describe('clipPosterStaticOverflow', () => {
     clipPosterStaticOverflow(card);
   });
 
-  it('early return: no has-poster class', () => {
+  it('early return: card-content has nothing to clip (no title, no clippable children)', () => {
     const card = document.createElement('div');
     const content = document.createElement('div');
     content.className = 'card-content';
@@ -505,19 +564,11 @@ describe('clipPosterStaticOverflow', () => {
   });
 
   it('early return: no overflow (scrollHeight <= clientHeight)', () => {
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 100,
-      configurable: true,
+    const { card } = makeClipCard({
+      scrollHeight: 100,
+      clientHeight: 100,
+      stubRect: false,
     });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 100,
-      configurable: true,
-    });
-    card.appendChild(content);
 
     clipPosterStaticOverflow(card);
 
@@ -525,20 +576,8 @@ describe('clipPosterStaticOverflow', () => {
   });
 
   it('hides fully-overflowing elements via poster-clip-hidden', () => {
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 200,
-      configurable: true,
-    });
     // clipBottom = 0 (content top) + 200 (clientHeight) = 200
-    mockRect(content, { top: 0, bottom: 200, height: 200 });
+    const { card, content } = makeClipCard();
 
     const header = document.createElement('div');
     header.className = 'card-title-area';
@@ -562,8 +601,6 @@ describe('clipPosterStaticOverflow', () => {
     propsBottom.appendChild(propChild);
     content.appendChild(propsBottom);
 
-    card.appendChild(content);
-
     clipPosterStaticOverflow(card);
 
     expect(subtitle.classList.contains('poster-clip-hidden')).toBe(true);
@@ -571,20 +608,8 @@ describe('clipPosterStaticOverflow', () => {
   });
 
   it('clamps partially-visible text preview via CSS variable', () => {
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 200,
-      configurable: true,
-    });
     // clipBottom = 0 + 200 = 200
-    mockRect(content, { top: 0, bottom: 200, height: 200 });
+    const { card, content } = makeClipCard();
 
     const textWrapper = document.createElement('div');
     textWrapper.className = 'card-text-preview-wrapper';
@@ -601,8 +626,6 @@ describe('clipPosterStaticOverflow', () => {
       transitionDuration: '0.3s',
     });
 
-    card.appendChild(content);
-
     clipPosterStaticOverflow(card);
 
     // 50px available / 20px line height = 2 lines
@@ -614,20 +637,8 @@ describe('clipPosterStaticOverflow', () => {
   });
 
   it('clamps partially-visible subtitle via CSS variable instead of hiding it', () => {
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 200,
-      configurable: true,
-    });
     // clipBottom = 0 + 200 = 200
-    mockRect(content, { top: 0, bottom: 200, height: 200 });
+    const { card, content } = makeClipCard();
 
     const header = document.createElement('div');
     header.className = 'card-title-area';
@@ -643,8 +654,6 @@ describe('clipPosterStaticOverflow', () => {
       transitionDuration: '0.3s',
     });
 
-    card.appendChild(content);
-
     clipPosterStaticOverflow(card);
 
     // 40px / 20px = 2 lines
@@ -655,19 +664,7 @@ describe('clipPosterStaticOverflow', () => {
   });
 
   it('clears previous clip state before re-clipping', () => {
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 200,
-      configurable: true,
-    });
-    mockRect(content, { top: 0, bottom: 200, height: 200 });
+    const { card, content } = makeClipCard();
 
     const header = document.createElement('div');
     header.className = 'card-title-area';
@@ -698,8 +695,6 @@ describe('clipPosterStaticOverflow', () => {
     staleHidden.classList.add('poster-clip-hidden');
     content.appendChild(staleHidden);
 
-    card.appendChild(content);
-
     mockComputedStyle({
       lineHeight: '20px',
       transitionDuration: '0.3s',
@@ -721,20 +716,8 @@ describe('clipPosterStaticOverflow', () => {
   });
 
   it('clamps overflowing title via CSS variable', () => {
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 100,
-      configurable: true,
-    });
     // clipBottom = 0 + 100 = 100
-    mockRect(content, { top: 0, bottom: 100, height: 100 });
+    const { card, content } = makeClipCard({ clientHeight: 100 });
 
     const title = document.createElement('div');
     title.className = 'card-title';
@@ -746,8 +729,6 @@ describe('clipPosterStaticOverflow', () => {
       lineHeight: '24px',
       transitionDuration: '0.3s',
     });
-
-    card.appendChild(content);
 
     clipPosterStaticOverflow(card);
 
@@ -764,26 +745,8 @@ describe('clipPosterStaticOverflow', () => {
       textWrapper: HTMLElement;
     } {
       const scale = applyScale ? 1.5 : 1;
-      const card = document.createElement('div');
-      card.classList.add('has-poster');
-      const content = document.createElement('div');
-      content.className = 'card-content';
-      Object.defineProperty(content, 'scrollHeight', {
-        value: 500,
-        configurable: true,
-      });
-      Object.defineProperty(content, 'clientHeight', {
-        value: 200,
-        configurable: true,
-      });
-      if (applyScale) {
-        Object.defineProperty(content, 'offsetHeight', {
-          value: 200,
-          configurable: true,
-        });
-      }
       // clipBottom = 0 + 200 = 200; content rect scaled ×1.5 in the scaled fixture
-      mockRect(content, { top: 0, bottom: 200 * scale, height: 200 * scale });
+      const { card, content } = makeClipCard({ scale });
 
       const textWrapper = document.createElement('div');
       textWrapper.className = 'card-text-preview-wrapper';
@@ -794,7 +757,6 @@ describe('clipPosterStaticOverflow', () => {
       textPreview.className = 'card-text-preview';
       textWrapper.appendChild(textPreview);
       content.appendChild(textWrapper);
-      card.appendChild(content);
 
       return { card, textPreview, textWrapper };
     }
@@ -832,32 +794,15 @@ describe('clipPosterStaticOverflow', () => {
 describe('clipPosterStaticOverflow — inherited line-count cap', () => {
   /** Title overflows by 20px inside a .dynamic-views container. 100px / 24px = 4 lines fit. */
   function makeTitleOverflowCard(): HTMLElement {
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
+    const { card, content } = makeClipCard({
+      clientHeight: 100,
+      parent: makeViewContainer(),
     });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 100,
-      configurable: true,
-    });
-    mockRect(content, { top: 0, bottom: 100, height: 100 });
 
     const title = document.createElement('div');
     title.className = 'card-title';
     mockRect(title, { top: 0, bottom: 120 });
     content.appendChild(title);
-
-    card.appendChild(content);
-    container.appendChild(card);
-    document.body.appendChild(container);
     return card;
   }
 
@@ -914,23 +859,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
 
   /** Subtitle overflows by 20px inside a .dynamic-views container. 40px / 20px = 2 lines fit. */
   function makeSubtitleOverflowCard(): HTMLElement {
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 200,
-      configurable: true,
-    });
-    mockRect(content, { top: 0, bottom: 200, height: 200 });
+    const { card, content } = makeClipCard({ parent: makeViewContainer() });
 
     const header = document.createElement('div');
     header.className = 'card-title-area';
@@ -939,10 +868,6 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
     mockRect(subtitle, { top: 160, bottom: 220 });
     header.appendChild(subtitle);
     content.appendChild(header);
-
-    card.appendChild(content);
-    container.appendChild(card);
-    document.body.appendChild(container);
     return card;
   }
 
@@ -1000,23 +925,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
   });
 
   it('still reduces the text preview clamp when a cap is present', () => {
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-
-    const card = document.createElement('div');
-    card.classList.add('has-poster');
-
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 200,
-      configurable: true,
-    });
-    mockRect(content, { top: 0, bottom: 200, height: 200 });
+    const { card, content } = makeClipCard({ parent: makeViewContainer() });
 
     const textWrapper = document.createElement('div');
     textWrapper.className = 'card-text-preview-wrapper';
@@ -1026,10 +935,6 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
     textPreview.className = 'card-text-preview';
     textWrapper.appendChild(textPreview);
     content.appendChild(textWrapper);
-
-    card.appendChild(content);
-    container.appendChild(card);
-    document.body.appendChild(container);
 
     mockComputedStyle(
       { lineHeight: '20px', transitionDuration: '0.3s' },
@@ -1052,19 +957,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
 describe('clipPosterStaticOverflowBatch', () => {
   it('clips multiple cards in one pass', () => {
     function makePosterCardWithOverflow(): HTMLElement {
-      const card = document.createElement('div');
-      card.classList.add('has-poster');
-      const content = document.createElement('div');
-      content.className = 'card-content';
-      Object.defineProperty(content, 'scrollHeight', {
-        value: 500,
-        configurable: true,
-      });
-      Object.defineProperty(content, 'clientHeight', {
-        value: 200,
-        configurable: true,
-      });
-      mockRect(content, { top: 0, bottom: 200, height: 200 });
+      const { card, content } = makeClipCard();
 
       const propsBottom = document.createElement('div');
       propsBottom.className = 'card-properties-bottom';
@@ -1073,7 +966,6 @@ describe('clipPosterStaticOverflowBatch', () => {
       mockRect(propChild, { top: 250, bottom: 270 });
       propsBottom.appendChild(propChild);
       content.appendChild(propsBottom);
-      card.appendChild(content);
 
       return card;
     }
@@ -1097,30 +989,14 @@ describe('clipPosterStaticOverflowBatch', () => {
   });
 
   it('reads the container line caps once for cards sharing a container', () => {
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-    document.body.appendChild(container);
+    const container = makeViewContainer();
 
     const makeCard = () => {
-      const card = document.createElement('div');
-      card.classList.add('has-poster');
-      const content = document.createElement('div');
-      content.className = 'card-content';
-      Object.defineProperty(content, 'scrollHeight', {
-        value: 500,
-        configurable: true,
-      });
-      Object.defineProperty(content, 'clientHeight', {
-        value: 200,
-        configurable: true,
-      });
-      mockRect(content, { top: 0, bottom: 200, height: 200 });
+      const { card, content } = makeClipCard({ parent: container });
       const title = document.createElement('div');
       title.className = 'card-title';
       mockRect(title, { top: 0, bottom: 240 });
       content.appendChild(title);
-      card.appendChild(content);
-      container.appendChild(card);
       return card;
     };
 
@@ -1145,19 +1021,8 @@ describe('clipPosterStaticOverflowBatch', () => {
 
 describe('clipPosterStaticOverflow — content-hidden cards', () => {
   it('skips a content-hidden card without reading its geometry', () => {
-    const card = document.createElement('div');
-    card.classList.add('has-poster', 'content-hidden');
-
-    const content = document.createElement('div');
-    content.className = 'card-content';
-    Object.defineProperty(content, 'scrollHeight', {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(content, 'clientHeight', {
-      value: 200,
-      configurable: true,
-    });
+    const { card, content } = makeClipCard({ stubRect: false });
+    card.classList.add('content-hidden');
     const contentRect = vi.spyOn(content, 'getBoundingClientRect');
 
     const propsBottom = document.createElement('div');
@@ -1167,7 +1032,6 @@ describe('clipPosterStaticOverflow — content-hidden cards', () => {
     propChild.className = 'property-row poster-clip-hidden';
     propsBottom.appendChild(propChild);
     content.appendChild(propsBottom);
-    card.appendChild(content);
 
     clipPosterStaticOverflow(card);
 
@@ -1177,20 +1041,8 @@ describe('clipPosterStaticOverflow — content-hidden cards', () => {
 
   it('skips content-hidden cards inside a batch but clips the rest', () => {
     const makeCard = (hidden: boolean) => {
-      const card = document.createElement('div');
-      card.classList.add('has-poster');
+      const { card, content } = makeClipCard();
       if (hidden) card.classList.add('content-hidden');
-      const content = document.createElement('div');
-      content.className = 'card-content';
-      Object.defineProperty(content, 'scrollHeight', {
-        value: 500,
-        configurable: true,
-      });
-      Object.defineProperty(content, 'clientHeight', {
-        value: 200,
-        configurable: true,
-      });
-      mockRect(content, { top: 0, bottom: 200, height: 200 });
       const propsBottom = document.createElement('div');
       propsBottom.className = 'card-properties-bottom';
       const propChild = document.createElement('div');
@@ -1198,7 +1050,6 @@ describe('clipPosterStaticOverflow — content-hidden cards', () => {
       mockRect(propChild, { top: 250, bottom: 270 });
       propsBottom.appendChild(propChild);
       content.appendChild(propsBottom);
-      card.appendChild(content);
       return card;
     };
 

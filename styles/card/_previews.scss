@@ -140,7 +140,7 @@ body.dynamic-views-text-preview-hyphenate .dynamic-views .card-text-preview {
     width: var(--dynamic-views-thumbnail-size, 80px);
     height: calc(
       var(--dynamic-views-thumbnail-size, 80px) /
-        var(--dynamic-views-image-aspect-ratio, 1)
+        var(--dynamic-views-image-aspect-ratio)
     );
     overflow: hidden;
     border-radius: var(--dynamic-views-thumbnail-border-radius, 4px);
@@ -238,7 +238,7 @@ body.dynamic-views-show-thumbnail-placeholder
   width: var(--dynamic-views-thumbnail-size, 80px);
   height: calc(
     var(--dynamic-views-thumbnail-size, 80px) /
-      var(--dynamic-views-image-aspect-ratio, 1)
+      var(--dynamic-views-image-aspect-ratio)
   );
   border-radius: var(--dynamic-views-thumbnail-border-radius, 4px);
   background-color: var(--dynamic-views-image-background-dimmed);

@@ -32,23 +32,19 @@ interface HarnessOptions {
   styleSettings?: 'enabled' | 'installed' | 'absent';
 }
 
-/**
- * Detached documents stand in for popout windows — `createHTMLDocument` gives a
- * real body with a real classList, so the cascade can be asserted per document.
- */
-function makePopoutDocument(): Document {
-  return document.implementation.createHTMLDocument('popout');
-}
-
 function createHarness(options: HarnessOptions = {}) {
   const stored: Record<string, unknown> = {
     openOnTitle: options.openOnTitle ?? false,
+    // trimTextFieldSettings() reads both unconditionally on close — a harness
+    // missing either throws reading .trim() off undefined the first time a
+    // test actually exercises that path.
+    createdTimeProperty: 'created time',
+    modifiedTimeProperty: 'modified time',
   };
   const setPluginSettings = vi.fn(async (patch: Record<string, unknown>) => {
     Object.assign(stored, patch);
   });
 
-  const popoutDocs = [makePopoutDocument(), makePopoutDocument()];
   const openTabById = vi.fn(options.openTabById ?? (() => null));
   const close = vi.fn(options.close ?? (() => {}));
 
@@ -75,14 +71,12 @@ function createHarness(options: HarnessOptions = {}) {
       getPluginSettings: () => ({ ...stored }),
       setPluginSettings,
     },
-    getAllPopoutDocuments: () => popoutDocs,
   };
 
   const tab = new DynamicViewsSettingTab(app as any, plugin as any);
   return {
     tab,
     setPluginSettings,
-    popoutDocs,
     openTabById,
     close,
     enablePluginAndSave,
@@ -211,14 +205,6 @@ describe('DynamicViewsSettingTab.setControlValue', () => {
     expect(setPluginSettings).toHaveBeenCalledWith({ folderCommands: true });
   });
 
-  it('runs the cascade registered for that key', async () => {
-    const { tab } = createHarness({ openOnTitle: false });
-
-    await tab.setControlValue('openOnTitle', true);
-
-    expect(document.body.classList.contains(OPEN_ON_TITLE)).toBe(true);
-  });
-
   it('re-evaluates predicates in place instead of rebuilding definitions', async () => {
     const { tab } = createHarness();
     const refreshDomState = vi.spyOn(tab, 'refreshDomState');
@@ -230,43 +216,118 @@ describe('DynamicViewsSettingTab.setControlValue', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it('writes before the cascade reads the stored value back', async () => {
+  it('leaves the open file action class to the render path', async () => {
     const { tab } = createHarness({ openOnTitle: false });
-    document.body.classList.add(OPEN_ON_CARD);
 
     await tab.setControlValue('openOnTitle', true);
 
+    // The regime is per view, so the class lands on each view container during
+    // applyViewContainerStyles — the tab writes no document class of its own.
+    expect(document.body.classList.contains(OPEN_ON_TITLE)).toBe(false);
     expect(document.body.classList.contains(OPEN_ON_CARD)).toBe(false);
   });
 });
 
-describe('openOnTitle cascade', () => {
-  it('applies the class to the main document and every popout', async () => {
-    const { tab, popoutDocs } = createHarness({ openOnTitle: false });
-    for (const doc of [document, ...popoutDocs]) {
-      doc.body.classList.add(OPEN_ON_CARD);
-    }
-
-    await tab.setControlValue('openOnTitle', true);
-
-    for (const doc of [document, ...popoutDocs]) {
-      expect(doc.body.classList.contains(OPEN_ON_TITLE)).toBe(true);
-      expect(doc.body.classList.contains(OPEN_ON_CARD)).toBe(false);
-    }
+describe('DynamicViewsSettingTab.setControlValue — text field debounce', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
 
-  it('swaps back without leaving both classes set', async () => {
-    const { tab, popoutDocs } = createHarness({ openOnTitle: true });
-    for (const doc of [document, ...popoutDocs]) {
-      doc.body.classList.add(OPEN_ON_TITLE);
-    }
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
-    await tab.setControlValue('openOnTitle', false);
+  it('does not write immediately for a debounced text key', () => {
+    const { tab, setPluginSettings } = createHarness();
 
-    for (const doc of [document, ...popoutDocs]) {
-      expect(doc.body.classList.contains(OPEN_ON_CARD)).toBe(true);
-      expect(doc.body.classList.contains(OPEN_ON_TITLE)).toBe(false);
-    }
+    void tab.setControlValue('createdTimeProperty', 'made on');
+
+    expect(setPluginSettings).not.toHaveBeenCalled();
+  });
+
+  it('writes after the debounce delay elapses', async () => {
+    const { tab, setPluginSettings } = createHarness();
+
+    void tab.setControlValue('createdTimeProperty', 'made on');
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(setPluginSettings).toHaveBeenCalledTimes(1);
+    expect(setPluginSettings).toHaveBeenCalledWith({
+      createdTimeProperty: 'made on',
+    });
+  });
+
+  it('collapses rapid keystrokes into a single trailing write', async () => {
+    const { tab, setPluginSettings } = createHarness();
+
+    void tab.setControlValue('createdTimeProperty', 'm');
+    await vi.advanceTimersByTimeAsync(100);
+    void tab.setControlValue('createdTimeProperty', 'ma');
+    await vi.advanceTimersByTimeAsync(100);
+    void tab.setControlValue('createdTimeProperty', 'made');
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(setPluginSettings).toHaveBeenCalledTimes(1);
+    expect(setPluginSettings).toHaveBeenCalledWith({
+      createdTimeProperty: 'made',
+    });
+  });
+
+  it('debounces the two text keys independently', async () => {
+    const { tab, setPluginSettings } = createHarness();
+
+    void tab.setControlValue('createdTimeProperty', 'made on');
+    void tab.setControlValue('modifiedTimeProperty', 'touched on');
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(setPluginSettings).toHaveBeenCalledTimes(2);
+    expect(setPluginSettings).toHaveBeenCalledWith({
+      createdTimeProperty: 'made on',
+    });
+    expect(setPluginSettings).toHaveBeenCalledWith({
+      modifiedTimeProperty: 'touched on',
+    });
+  });
+
+  it('leaves toggles and dropdowns on the immediate path', async () => {
+    const { tab, setPluginSettings } = createHarness();
+
+    await tab.setControlValue('folderCommands', false);
+
+    expect(setPluginSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('trims whitespace from an already-stored value on close', async () => {
+    const { tab, setPluginSettings } = createHarness();
+
+    // Land an untrimmed value in the harness's backing store via the normal
+    // debounced write path, then let it settle before testing the trim itself.
+    void tab.setControlValue('createdTimeProperty', '  created  ');
+    await vi.advanceTimersByTimeAsync(400);
+    setPluginSettings.mockClear();
+
+    tab.hide();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(setPluginSettings).toHaveBeenCalledWith({
+      createdTimeProperty: 'created',
+    });
+  });
+
+  it('flushes a pending write immediately when the tab closes', async () => {
+    const { tab, setPluginSettings } = createHarness();
+
+    void tab.setControlValue('createdTimeProperty', 'made on ');
+    expect(setPluginSettings).not.toHaveBeenCalled();
+
+    tab.hide();
+    // hide() awaits trimTextFieldSettings() internally without exposing the
+    // promise — flush the microtask queue the fire-and-forget call scheduled.
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(setPluginSettings).toHaveBeenCalledWith({
+      createdTimeProperty: 'made on',
+    });
   });
 });
 

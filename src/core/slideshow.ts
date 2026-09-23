@@ -2,7 +2,7 @@
  * Shared slideshow utilities
  */
 
-import { requestUrl } from 'obsidian';
+import { Platform, requestUrl } from 'obsidian';
 import { SLIDESHOW_ANIMATION_MS, SWIPE_DETECT_THRESHOLD } from './constants';
 import { isExternalUrl } from './image';
 import {
@@ -11,11 +11,6 @@ import {
   isHoverPointer,
   setupHoverIntent,
 } from './hover-and-touch';
-import {
-  addScrollIndicatorRestore,
-  claimIndicator,
-  releaseIndicator,
-} from './multi-image-icon';
 import { brokenImageUrls, markImageBroken } from './image-loader';
 import { getOwnerWindow } from '../utils/owner-window';
 
@@ -31,10 +26,20 @@ import { getOwnerWindow } from '../utils/owner-window';
 // What the cache actually buys is a decoded, same-origin source ready before it
 // is needed, so a scrub or slideshow step swaps frames without a fetch-and-decode
 // mid-gesture. Judge any change to it on that, not on download counts.
-const externalBlobCache = new Map<string, string>();
+/** A cached blob URL alongside the byte count it retains, so eviction can bound the cache by memory rather than by entry count. */
+interface CachedBlob {
+  blobUrl: string;
+  bytes: number;
+}
+const externalBlobCache = new Map<string, CachedBlob>();
+/** Running sum of every entry's `bytes`. Kept in step with the Map on every set and delete, so eviction never has to walk the cache to learn its size. */
+let externalBlobBytes = 0;
+// A count alone does not bound memory: 150 entries is roughly 45MB of small posters but roughly 450MB of full-size photos, and the second figure is jetsam territory on an iPhone 13. Bytes are the bound that matters; the count stays as a secondary one so a vault of tiny images cannot grow the Map without end.
 const BLOB_CACHE_LIMIT = 150;
+const BLOB_CACHE_BYTE_LIMIT_MOBILE = 64 * 1024 * 1024;
+const BLOB_CACHE_BYTE_LIMIT_DESKTOP = 256 * 1024 * 1024;
 // Deduplicate concurrent fetch requests for the same URL
-const pendingFetches = new Map<string, Promise<string | null>>();
+const pendingFetches = new Map<string, Promise<ExternalBlobResult>>();
 // Track URLs that failed validation to prevent retrying broken images
 const failedValidationUrls = new Set<string>();
 // Prevent orphaned blob URLs from in-flight fetches during cleanup
@@ -71,16 +76,14 @@ function validateBlobUrl(blobUrl: string): Promise<boolean> {
  * Returns cached blob URL if available, otherwise original URL
  */
 export function getCachedBlobUrl(url: string): string {
-  return externalBlobCache.get(url) ?? url;
+  return externalBlobCache.get(url)?.blobUrl ?? url;
 }
 
 /**
- * Create onBroken callback for setupImagePreload.
+ * Create the onBroken callback for a PreloadState.
  * Splices broken URL from array; calls onReduced when ≤1 remain.
  *
- * setupImagePreload skips index 0 (validated by the <img> error handler),
- * so after removing all broken urls at indices 1+, index 0 may still be
- * in the array despite being in the global broken set. Reconcile here.
+ * The preload queue skips index 0 (validated by the <img> error handler), so after removing all broken urls at indices 1+, index 0 may still be in the array despite being in the global broken set. Reconcile here.
  */
 export function createPreloadBrokenHandler(
   urls: string[],
@@ -113,30 +116,36 @@ export function initExternalBlobCache(): void {
 export function cleanupExternalBlobCache(): void {
   isCleanedUp = true;
   getDocuments = () => [document];
-  externalBlobCache.forEach((blobUrl) => URL.revokeObjectURL(blobUrl));
+  externalBlobCache.forEach((entry) => URL.revokeObjectURL(entry.blobUrl));
   externalBlobCache.clear();
+  externalBlobBytes = 0;
   pendingFetches.clear();
   failedValidationUrls.clear();
   brokenImageUrls.clear();
 }
 
-/**
- * Get blob URL for external image, fetching and caching if needed
- * Uses requestUrl to bypass CORS. Deduplicates concurrent requests.
- * Returns blob URL on success, null on failure, original URL for non-external
- */
-export async function getExternalBlobUrl(url: string): Promise<string | null> {
-  if (isCleanedUp) return null;
-  if (!isExternalUrl(url)) return url;
-  if (externalBlobCache.has(url)) return externalBlobCache.get(url)!;
-  if (failedValidationUrls.has(url)) return null;
+/** Fetch outcome for an external image. `broken` means the image itself is unusable — failed decoding, or an HTTP error status — so it is never retried; `transient` covers a network failure with no status or a fetch cut short by unload, so the frame stays and the next claim retries it. */
+export type ExternalBlobResult =
+  | { kind: 'cached'; blobUrl: string }
+  | { kind: 'broken' }
+  | { kind: 'transient' };
+
+/** Get the blob URL for an external image, fetching and caching it if needed through requestUrl (bypasses CORS, deduplicates concurrent requests). A non-external URL comes back as `cached` unchanged. */
+export async function getExternalBlobUrl(
+  url: string
+): Promise<ExternalBlobResult> {
+  if (isCleanedUp) return { kind: 'transient' };
+  if (!isExternalUrl(url)) return { kind: 'cached', blobUrl: url };
+  const cached = externalBlobCache.get(url);
+  if (cached) return { kind: 'cached', blobUrl: cached.blobUrl };
+  if (failedValidationUrls.has(url)) return { kind: 'broken' };
 
   if (pendingFetches.has(url)) {
-    if (isCleanedUp) return null;
+    if (isCleanedUp) return { kind: 'transient' };
     return pendingFetches.get(url)!;
   }
 
-  const fetchPromise = (async (): Promise<string | null> => {
+  const fetchPromise = (async (): Promise<ExternalBlobResult> => {
     try {
       const response = await requestUrl(url);
       const contentType =
@@ -148,35 +157,52 @@ export async function getExternalBlobUrl(url: string): Promise<string | null> {
       if (!isValid) {
         URL.revokeObjectURL(blobUrl);
         failedValidationUrls.add(url);
-        return null;
+        return { kind: 'broken' };
       }
 
       if (isCleanedUp) {
         URL.revokeObjectURL(blobUrl);
-        return null;
+        return { kind: 'transient' };
       }
 
       // Safe eviction: only revoke blob URLs not currently displayed by any <img>
-      if (externalBlobCache.size >= BLOB_CACHE_LIMIT) {
-        const docs = getDocuments();
-        for (const [origUrl, cachedBlobUrl] of externalBlobCache) {
+      const byteLimit = Platform.isMobile
+        ? BLOB_CACHE_BYTE_LIMIT_MOBILE
+        : BLOB_CACHE_BYTE_LIMIT_DESKTOP;
+      const docs = getDocuments();
+      while (
+        externalBlobCache.size >= BLOB_CACHE_LIMIT ||
+        externalBlobBytes + blob.size > byteLimit
+      ) {
+        let evicted = false;
+        for (const [origUrl, entry] of externalBlobCache) {
+          // One whole-document query per candidate, which is why the in-use test lives in the loop body: precomputing it over every entry would query the document 150 times to evict one.
           if (
-            !docs.some((doc) =>
-              doc.querySelector(`img[src="${CSS.escape(cachedBlobUrl)}"]`)
+            docs.some((doc) =>
+              doc.querySelector(`img[src="${CSS.escape(entry.blobUrl)}"]`)
             )
           ) {
-            URL.revokeObjectURL(cachedBlobUrl);
-            externalBlobCache.delete(origUrl);
-            break;
+            continue;
           }
+          URL.revokeObjectURL(entry.blobUrl);
+          externalBlobCache.delete(origUrl);
+          externalBlobBytes -= entry.bytes;
+          evicted = true;
+          break;
         }
-        // If all entries are in-use, allow cache to temporarily exceed limit
+        // Everything left is on screen, or the incoming blob alone exceeds the ceiling. Overshoot rather than revoke a URL an <img> is displaying, which would blank that card.
+        if (!evicted) break;
       }
 
-      externalBlobCache.set(url, blobUrl);
-      return blobUrl;
-    } catch {
-      return null;
+      externalBlobCache.set(url, { blobUrl, bytes: blob.size });
+      externalBlobBytes += blob.size;
+      return { kind: 'cached', blobUrl };
+    } catch (e) {
+      // Obsidian's requestUrl throws an Error carrying a numeric `status` for every HTTP status >= 400 (app.js HS/VS), while a network failure — timeout, dropped connection, DNS — rejects without one (desktop rejects with a bare string). Only a status means the image itself is unusable.
+      const status = (e as { status?: unknown })?.status;
+      return typeof status === 'number'
+        ? { kind: 'broken' }
+        : { kind: 'transient' };
     } finally {
       pendingFetches.delete(url);
     }
@@ -184,17 +210,6 @@ export async function getExternalBlobUrl(url: string): Promise<string | null> {
 
   pendingFetches.set(url, fetchPromise);
   return fetchPromise;
-}
-
-/**
- * Cache an external image by fetching as blob (fire-and-forget)
- * Called on image load to proactively cache for future slideshow navigation
- */
-export function cacheExternalImage(imgEl: HTMLImageElement): void {
-  const url = imgEl.src;
-  if (url && isExternalUrl(url) && !externalBlobCache.has(url)) {
-    void getExternalBlobUrl(url);
-  }
 }
 
 // Time window to detect "undo" navigation (First→Last→First)
@@ -228,9 +243,6 @@ export interface SlideshowCallbacks {
   onSlideChange?: (newIndex: number, nextImg: HTMLImageElement) => void;
   onAnimationComplete?: () => void;
   onAllFailed?: () => void;
-  onBroken?: (url: string) => void;
-  /** Shared guard between hover preload and first-navigate preload to prevent duplicate runs */
-  preloadGuard?: { done: boolean };
 }
 
 /**
@@ -380,14 +392,6 @@ export function createSlideshowNavigator(
 
     isAnimating = true;
     activeNewIndex = newIndex;
-
-    // On first navigation, validate and preload images at indices 1+
-    // Covers mobile where hover preload never fires (shared guard prevents duplicate runs)
-    const guard = callbacks?.preloadGuard;
-    if (guard && !guard.done) {
-      guard.done = true;
-      preloadImageBatch(imageUrls, signal, callbacks?.onBroken);
-    }
 
     // Notify about slide change
     if (callbacks?.onSlideChange) {
@@ -607,7 +611,6 @@ export function setupSwipeGestures(
   // there, and the false-trigger problem doesn't apply (no persistent cursor).
   const requiresHoverIntent = canHover(coverEl);
 
-  // Wheel events capture trackpad swipes
   coverEl.addEventListener(
     'wheel',
     (e) => {
@@ -702,15 +705,12 @@ export function setupSwipeGestures(
     { signal }
   );
 
-  // Touch swipes for mobile
+  // Touch swipes on a desktop touchscreen. Slide never renders on mobile, so
+  // nothing here needs to keep Obsidian's mobile sidebar swipe out.
   let touchStartX = 0;
   let touchStartY = 0;
   let touchNavigated = false;
   let isHorizontalSwipe = false;
-
-  // Get icon element for hiding during swipe (mobile only)
-  const icon = coverEl.querySelector('.slideshow-icon') as HTMLElement;
-  const isMobile = coverEl.ownerDocument.body.classList.contains('is-mobile');
 
   coverEl.addEventListener(
     'touchstart',
@@ -719,9 +719,9 @@ export function setupSwipeGestures(
       touchStartY = e.touches[0].clientY;
       touchNavigated = false;
       isHorizontalSwipe = false;
-      // Stop sidebar from detecting swipe start
-      e.stopPropagation();
-      e.stopImmediatePropagation();
+      // No preload here: a finger landing on a cover is as often the start of a
+      // vertical scroll flick as of a swipe, so the set is warmed by the first
+      // navigation instead — the earliest point the touch has stated an intent.
     },
     { signal, capture: true }
   );
@@ -737,18 +737,9 @@ export function setupSwipeGestures(
         isHorizontalSwipe = Math.abs(deltaX) > Math.abs(deltaY);
       }
 
-      // Prevent vertical scroll and sidebar swipe for horizontal swipes
+      // Hold the page still during a horizontal swipe
       if (isHorizontalSwipe) {
         e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-
-        // Hide icon on horizontal swipe (mobile only).
-        // claimIndicator restores the previously hidden indicator (exclusivity).
-        if (isMobile && icon && !icon.hasClass('dynamic-views-icon-hidden')) {
-          claimIndicator(icon);
-          icon.addClass('dynamic-views-icon-hidden');
-        }
 
         // Navigate once threshold is hit
         // Swipe right (positive deltaX) = previous slide (natural scrolling convention)
@@ -760,73 +751,169 @@ export function setupSwipeGestures(
     },
     { signal, capture: true }
   );
-
-  // Show icon again when view is scrolled vertically (mobile only).
-  // Shares the one throttled listener per scroll container that the scrub path
-  // registers on, so covers do not each add their own to the view.
-  if (isMobile) {
-    const viewContainer = coverEl.closest('.bases-view');
-    if (viewContainer) {
-      addScrollIndicatorRestore(
-        viewContainer,
-        () => releaseIndicator(icon),
-        signal
-      );
-    }
-  }
 }
 
 /**
- * Preload and validate images at indices 1+ immediately.
- * For hover-triggered preloading, use setupImagePreload instead.
+ * How many preloads may be in flight at once.
+ *
+ * The whole set used to start together, which on a phone buys nothing: the frame
+ * the user is about to reach competes with every other frame for the same radio.
+ * Measured on an iPhone against an 8-image card — `scrubPreloadFired` logged on
+ * touch, yet the swipe landed before index 1's blob was cached, so
+ * `getCachedBlobUrl` returned the raw URL and `applyScrubImage` took its uncached
+ * branch: placeholder instead of the image. A narrow window keeps the near frames
+ * first while still overlapping a little.
  */
-export function preloadImageBatch(
+const PRELOAD_CONCURRENCY = 2;
+
+/** One mounted card's preload progress, created once per card and reused across every claim — hover, navigation and scrub — so a preempted card resumes instead of starting over. */
+export interface PreloadState {
+  imageUrls: string[];
+  signal: AbortSignal;
+  onBroken?: (url: string) => void;
+  /** Built at first claim as a copy of `imageUrls` minus index 0. */
+  queue: string[] | null;
+  /** Local frames whose load succeeded — external ones are tracked by the blob cache itself. */
+  loaded: Set<string>;
+  /** Frames a worker of this state has taken and not yet settled. */
+  inFlight: Set<string>;
+  /** Frames cold when the latest claim began, not yet taken — consumed front-first. */
+  pending: string[];
+  running: number;
+}
+
+/** The one card currently allowed to start new preload downloads. */
+let activePreload: PreloadState | null = null;
+
+export function createPreloadState(
   imageUrls: string[],
   signal: AbortSignal,
   onBroken?: (url: string) => void
-): void {
-  imageUrls.slice(1).forEach((url) => {
-    if (isExternalUrl(url)) {
-      void getExternalBlobUrl(url).then((result) => {
-        if (result === null) {
-          markImageBroken(url);
-          if (!signal.aborted) onBroken?.(url);
-        }
-      });
-    } else {
-      const img = new Image();
-      img.onerror = () => {
-        markImageBroken(url);
-        if (!signal.aborted) onBroken?.(url);
-      };
-      img.src = url;
+): PreloadState {
+  const state: PreloadState = {
+    imageUrls,
+    signal,
+    onBroken,
+    queue: null,
+    loaded: new Set(),
+    inFlight: new Set(),
+    pending: [],
+    running: 0,
+  };
+  // Drops this state from the slot on teardown, or a torn-down card's DOM stays reachable from module scope through onBroken's cardEl closure until another card claims — the same release multi-image-icon.ts's releaseIndicator performs for its own slot.
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (activePreload === state) activePreload = null;
+    },
+    { once: true }
+  );
+  return state;
+}
+
+/** Whether a queued frame is still worth a worker's time: not already claimed by an in-flight fetch of this state, not marked broken, and not already warm — cached as a blob for an external URL, or previously loaded via `Image` for a local one. */
+function isPreloadPickable(url: string, state: PreloadState): boolean {
+  if (state.inFlight.has(url)) return false;
+  if (brokenImageUrls.has(url)) return false;
+  const warm = isExternalUrl(url)
+    ? getCachedBlobUrl(url) !== url
+    : state.loaded.has(url);
+  return !warm;
+}
+
+/** Shift the next fetchable URL off the claim's pending snapshot. A frame may have warmed, broken, or been taken by another worker since the snapshot was built, so this skips forward rather than trusting the front entry blindly. */
+function pickPreloadUrl(state: PreloadState): string | undefined {
+  while (state.pending.length > 0) {
+    const url = state.pending.shift()!;
+    if (isPreloadPickable(url, state)) return url;
+  }
+  return undefined;
+}
+
+/** Claim the single preload slot for this card's state and spawn workers for whatever is left in its queue. Unconditional: the most recently interacted card takes the slot even with nothing left to fetch — a drained card, or a slide cover already down to one image, still stops the previous holder, because the user has moved on from it. Returns whether this call started new work. */
+export function claimPreload(state: PreloadState): boolean {
+  if (state.signal.aborted) {
+    return false;
+  }
+  state.queue ??= state.imageUrls.slice(1);
+  // A snapshot, not a live scan: a card whose frames outweigh the cache ceiling evicts its own oldest frame with each fetch, and picking until nothing is cold would re-download it on every claim.
+  state.pending = state.queue.filter((url) => isPreloadPickable(url, state));
+  activePreload = state;
+  const toSpawn = Math.min(
+    PRELOAD_CONCURRENCY - state.running,
+    state.pending.length
+  );
+  for (let i = 0; i < toSpawn; i++) {
+    // Incremented before the worker starts, so a claim arriving while a preempted worker is still mid-fetch counts it toward the cap and spawns only the difference.
+    state.running++;
+    void runWorker(state);
+  }
+  return toSpawn > 0;
+}
+
+// Index order matters more than raw throughput — the next frame is the one the gesture is racing. Workers pull from the front, so it is always claimed first.
+// The slot check sits between dequeues, never mid-fetch: an in-flight requestUrl has no cancel. Each claim snapshots the frames cold at that moment and fetches each once; a frame evicted, or failed without an HTTP status, during the claim waits for the next one.
+async function runWorker(state: PreloadState): Promise<void> {
+  try {
+    for (;;) {
+      if (state.signal.aborted || activePreload !== state) {
+        return;
+      }
+      const url = pickPreloadUrl(state);
+      if (!url) break;
+      state.inFlight.add(url);
+      try {
+        await loadPreloadUrl(url, state);
+      } finally {
+        state.inFlight.delete(url);
+      }
     }
+  } finally {
+    state.running--;
+  }
+}
+
+async function loadPreloadUrl(url: string, state: PreloadState): Promise<void> {
+  if (isExternalUrl(url)) {
+    const result = await getExternalBlobUrl(url);
+    // Only a broken image is dropped; a transient failure leaves the frame for the next claim to retry.
+    if (result.kind === 'broken') {
+      markImageBroken(url);
+      if (!state.signal.aborted) state.onBroken?.(url);
+    }
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      state.loaded.add(url);
+      resolve();
+    };
+    img.onerror = () => {
+      markImageBroken(url);
+      if (!state.signal.aborted) state.onBroken?.(url);
+      resolve();
+    };
+    img.src = url;
   });
 }
 
 /**
- * Preload and validate images at indices 1+ on hover intent.
+ * Claim the preload slot on hover intent.
  * External images: cached as blob URLs via requestUrl
  * Internal images: browser preload via Image()
  */
 export function setupImagePreload(
   cardEl: HTMLElement,
-  imageUrls: string[],
-  signal: AbortSignal,
-  onBroken?: (url: string) => void,
-  preloadGuard?: { done: boolean }
+  preloadState: PreloadState
 ): void {
   setupHoverIntent(
     cardEl,
     () => {
-      if (preloadGuard) {
-        if (preloadGuard.done) return;
-        preloadGuard.done = true;
-      }
-      preloadImageBatch(imageUrls, signal, onBroken);
+      claimPreload(preloadState);
     },
     undefined,
-    signal
+    preloadState.signal
   );
 }
 

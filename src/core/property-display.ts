@@ -68,7 +68,7 @@ export function isCheckboxProperty(app: App, propertyName: string): boolean {
  *
  * @param app - Obsidian app instance
  * @param propertyName - User-entered property name
- * @param reverseMap - Optional displayName → syntaxName map from buildDisplayToSyntaxMap (Bases path)
+ * @param reverseMap - Optional displayName → syntaxName map from buildPropertyNameMaps (Bases path)
  * @returns Normalized syntax name for Bases getValue()
  */
 export function normalizePropertyName(

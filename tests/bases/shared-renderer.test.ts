@@ -1,4 +1,12 @@
-import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  vi,
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  type Mock,
+} from 'vitest';
 import type { CardData } from '../../src/core/card-data';
 
 // Mock all transitive dependencies of shared-renderer.ts
@@ -49,8 +57,13 @@ vi.mock('../../src/utils/style-settings', () => ({
   isThumbnailScrubbingDisabled: vi.fn(),
   isCoverScrubMode: vi.fn(),
   getCompactBreakpoint: vi.fn(),
-  hasBodyClass: vi.fn(),
-  getFileTypeIndicatorMode: vi.fn(() => 'none'),
+  // Delegates to real DOM state rather than a canned return — every existing
+  // test drives this by mutating document.body.classList directly, and a
+  // passthrough keeps that setup working now that the SUT reads body classes
+  // through this wrapper instead of the bare classList.
+  hasBodyClass: vi.fn((className: string) =>
+    document.body.classList.contains(className)
+  ),
 }));
 vi.mock('../../src/core/property-display', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/property-display')>()),
@@ -64,13 +77,26 @@ vi.mock('../../src/utils/link-parser', async (importOriginal) => ({
 vi.mock('../../src/core/image-viewer', () => ({
   handleImageViewerTrigger: vi.fn(),
   cleanupAllViewers: vi.fn(),
+  setViewerImageSet: vi.fn(),
 }));
 vi.mock('../../src/utils/file-extension', () => ({
   getFileExtInfo: vi.fn(),
   getFileTypeIcon: vi.fn(),
 }));
 vi.mock('../../src/core/slideshow', () => ({
+  cancelHoverZoom: vi.fn(),
+  claimPreload: vi.fn(),
   createPreloadBrokenHandler: vi.fn(),
+  createPreloadState: vi.fn((imageUrls: string[]) => ({
+    imageUrls,
+    signal: new AbortController().signal,
+    onBroken: undefined,
+    queue: null,
+    loaded: new Set(),
+    inFlight: new Set(),
+    pending: [],
+    running: 0,
+  })),
   createSlideshowNavigator: vi.fn(),
   getCachedBlobUrl: vi.fn(),
   setupHoverZoomEligibility: vi.fn(),
@@ -79,6 +105,7 @@ vi.mock('../../src/core/slideshow', () => ({
 }));
 vi.mock('../../src/core/hover-and-touch', () => ({
   canHover: vi.fn(),
+  canHoverInput: vi.fn(),
   canPrimaryHover: vi.fn(),
   deferContainerHoverDrop: vi.fn(),
   isHoverPointer: vi.fn(),
@@ -135,14 +162,29 @@ import {
   clearViewContainerStyles,
   getPropertiesRenderedElsewhere,
   syncStructuralClasses,
+  syncPosterUrlButtonPlacement,
 } from '../../src/bases/shared-renderer';
 import { getOwnerWindow } from '../../src/utils/owner-window';
 import {
   clearStyleSettingsCache,
   getEmptyValueMarker,
-  getFileTypeIndicatorMode,
+  isCoverScrubMode,
+  isSlideshowEnabled,
+  isThumbnailScrubbingDisabled,
 } from '../../src/utils/style-settings';
+import {
+  claimPreload,
+  createPreloadState,
+  createSlideshowNavigator,
+  getCachedBlobUrl,
+  setupHoverZoomEligibility,
+  setupSwipeGestures,
+} from '../../src/core/slideshow';
 import { filterBrokenUrls } from '../../src/core/image-loader';
+import { measurePropertyFields } from '../../src/core/property-measure';
+import { findLinksInText } from '../../src/utils/link-parser';
+import { createPreloadBrokenHandler } from '../../src/core/slideshow';
+import { setViewerImageSet } from '../../src/core/image-viewer';
 import {
   getFileExtInfo,
   getFileTypeIcon,
@@ -187,6 +229,64 @@ function mountView(options: { embedClass?: string } = {}): {
     embedEl.appendChild(scrollEl);
   }
   return { container, scrollEl, embedEl };
+}
+
+/** Only `file.basename` is read, and only when the title property carries an extension. */
+const NOTE_ENTRY = { file: { basename: 'Note' } } as unknown as BasesEntry;
+
+/**
+ * The `app` surface renderCard binds its handlers to. Every handler that would touch these is bound but never fired unless a test fires it.
+ *
+ * A fresh object per suite, so its mocks record that suite's calls only.
+ */
+function makeRenderApp() {
+  return {
+    isMobile: false,
+    workspace: { trigger: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn() },
+    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+  };
+}
+
+/** A renderer over `app`. The other two injected fields are never reached from the paths under test. */
+const rendererFor = (app: object) =>
+  new SharedCardRenderer(app as never, {} as never, { current: null });
+
+/** jsdom has no ResizeObserver, and renderCard reads one off the card's own window. */
+class InertResizeObserver {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+/**
+ * Register the setup every renderCard suite shares, and return a reader for the container each test mounts its card into.
+ *
+ * Installs the inert ResizeObserver and the jsdom window as every card's owner, treats no image as broken, and pins the empty-value marker. Each test gets a fresh container attached to the document, removed after it. A suite's own beforeEach runs after this one, so it can override any of these.
+ */
+function useCardContainer(): () => HTMLElement {
+  let container: HTMLElement;
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
+      InertResizeObserver;
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+    vi.mocked(filterBrokenUrls).mockReturnValue([]);
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+  afterEach(() => {
+    container.remove();
+  });
+  return () => container;
+}
+
+/** Property rows reach two mocked modules: the measurement pass wants an observer list back, and text renders through the link parser. */
+function stubPropertyRendering(): void {
+  vi.mocked(measurePropertyFields).mockReturnValue([]);
+  vi.mocked(findLinksInText).mockImplementation((text: string) => [
+    { type: 'text', content: text },
+  ]);
 }
 
 describe('SharedCardRenderer.hasImageChanged', () => {
@@ -688,32 +788,64 @@ describe('Structural content classes', () => {
       expect(card.classList.contains('has-url-icon')).toBe(false);
     });
   });
+});
 
-  describe('names-above', () => {
-    function applyNamesAbove(el: HTMLElement, propertyNames: string): void {
-      if (propertyNames === 'above') el.classList.add('names-above');
+describe('renderCard — names-above', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(stubPropertyRendering);
+
+  /** One row before the text preview property and one after it, so both property containers render. */
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [
+        { name: 'note.status', value: 'Active' },
+        { name: 'note.summary', value: 'Body' },
+        { name: 'note.author', value: 'Ann' },
+      ],
+    }) as unknown as CardData;
+
+  /** Render the card and return its property containers, top then bottom. */
+  function propertyContainers(
+    propertyNamePosition: ResolvedSettings['propertyNamePosition']
+  ): HTMLElement[] {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      viewSettings({
+        propertyNamePosition,
+        textPreviewProperty: 'note.summary',
+      })
+    );
+    const containers = [
+      ...el.querySelectorAll<HTMLElement>('.card-properties'),
+    ];
+    expect(
+      containers.map((c) => c.classList.contains('card-properties-top'))
+    ).toEqual([true, false]);
+    return containers;
+  }
+
+  it('added to card-properties when propertyNamePosition is above', () => {
+    for (const el of propertyContainers('above')) {
+      expect(el.classList.contains('names-above')).toBe(true);
     }
+  });
 
-    it('added to card-properties when propertyNames is above', () => {
-      const card = buildCardDOM({ hasPropertiesTop: true });
-      const propsTop = card.querySelector<HTMLElement>('.card-properties-top')!;
-      applyNamesAbove(propsTop, 'above');
-      expect(propsTop.classList.contains('names-above')).toBe(true);
-    });
+  it('not added when propertyNamePosition is inline', () => {
+    for (const el of propertyContainers('inline')) {
+      expect(el.classList.contains('names-above')).toBe(false);
+    }
+  });
 
-    it('not added when propertyNames is inline', () => {
-      const card = buildCardDOM({ hasPropertiesTop: true });
-      const propsTop = card.querySelector<HTMLElement>('.card-properties-top')!;
-      applyNamesAbove(propsTop, 'inline');
-      expect(propsTop.classList.contains('names-above')).toBe(false);
-    });
-
-    it('not added when propertyNames is hide', () => {
-      const card = buildCardDOM({ hasPropertiesTop: true });
-      const propsTop = card.querySelector<HTMLElement>('.card-properties-top')!;
-      applyNamesAbove(propsTop, 'hide');
-      expect(propsTop.classList.contains('names-above')).toBe(false);
-    });
+  it('not added when propertyNamePosition is hide', () => {
+    for (const el of propertyContainers('hide')) {
+      expect(el.classList.contains('names-above')).toBe(false);
+    }
   });
 });
 
@@ -1126,125 +1258,148 @@ describe('getPropertiesRenderedElsewhere', () => {
 });
 
 describe('Empty title marker', () => {
-  /**
-   * Mirrors the title resolution logic from renderCard/updateTitleText.
-   * Tests the pure logic without requiring the full render pipeline.
-   */
-  function resolveTitleDisplay(
+  /** updateTitleText reads nothing off the renderer's injected fields. */
+  const renderer = rendererFor({});
+
+  /** A card as the render path leaves it: the title is the first text node of `.card-title-text`. */
+  function titleCard(marked = false): HTMLElement {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'card';
+    const textEl = document.createElement('span');
+    textEl.className = marked
+      ? 'card-title-text empty-value-marker'
+      : 'card-title-text';
+    textEl.appendChild(document.createTextNode('Old title'));
+    cardEl.appendChild(textEl);
+    return cardEl;
+  }
+
+  /** Run the real updateTitleText for one title resolution and report what the title then shows. */
+  function updateTitle(
     titleProperty: string,
     rawTitle: string,
     basename: string,
-    emptyMarker: string
+    cardEl = titleCard()
   ): { displayTitle: string; isTitleEmpty: boolean } {
-    const titleHasExtension =
-      titleProperty === 'file.name' || titleProperty === 'file.fullname';
-    const resolvedTitle = titleHasExtension ? basename : rawTitle;
-    const isTitleEmpty = !resolvedTitle && !!titleProperty;
-    const displayTitle = isTitleEmpty ? emptyMarker : resolvedTitle;
-    return { displayTitle, isTitleEmpty };
+    renderer.updateTitleText(
+      cardEl,
+      {
+        path: 'Note.md',
+        title: rawTitle,
+        properties: [],
+      } as unknown as CardData,
+      { file: { basename } } as unknown as BasesEntry,
+      viewSettings({ titleProperty })
+    );
+    const textEl = cardEl.querySelector<HTMLElement>('.card-title-text')!;
+    return {
+      displayTitle: textEl.textContent,
+      isTitleEmpty: textEl.classList.contains('empty-value-marker'),
+    };
   }
 
+  beforeEach(() => {
+    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
+  });
+
   it('shows empty marker when titleProperty is set but title is empty', () => {
-    const result = resolveTitleDisplay('my-prop', '', 'note.md', '—');
+    const result = updateTitle('my-prop', '', 'note.md');
     expect(result.isTitleEmpty).toBe(true);
     expect(result.displayTitle).toBe('—');
   });
 
   it('shows real title when titleProperty is set and title exists', () => {
-    const result = resolveTitleDisplay(
-      'my-prop',
-      'Hello World',
-      'note.md',
-      '—'
-    );
+    const result = updateTitle('my-prop', 'Hello World', 'note.md');
     expect(result.isTitleEmpty).toBe(false);
     expect(result.displayTitle).toBe('Hello World');
   });
 
   it('does not show marker when titleProperty is empty string', () => {
-    const result = resolveTitleDisplay('', '', 'note.md', '—');
+    const result = updateTitle('', '', 'note.md');
     expect(result.isTitleEmpty).toBe(false);
     expect(result.displayTitle).toBe('');
   });
 
   it('never shows marker for file.name (basename always exists)', () => {
-    const result = resolveTitleDisplay('file.name', '', 'note', '—');
+    const result = updateTitle('file.name', '', 'note');
     expect(result.isTitleEmpty).toBe(false);
     expect(result.displayTitle).toBe('note');
   });
 
   it('never shows marker for file.fullname (basename always exists)', () => {
-    const result = resolveTitleDisplay('file.fullname', '', 'note', '—');
+    const result = updateTitle('file.fullname', '', 'note');
     expect(result.isTitleEmpty).toBe(false);
     expect(result.displayTitle).toBe('note');
   });
 
   it('uses custom empty marker value', () => {
-    const result = resolveTitleDisplay('my-prop', '', 'note.md', 'N/A');
+    vi.mocked(getEmptyValueMarker).mockReturnValue('N/A');
+    const result = updateTitle('my-prop', '', 'note.md');
     expect(result.isTitleEmpty).toBe(true);
     expect(result.displayTitle).toBe('N/A');
   });
 
   describe('DOM class toggle', () => {
     it('adds empty-value-marker class when title is empty', () => {
-      const el = document.createElement('span');
-      el.className = 'card-title-text';
-      const { isTitleEmpty } = resolveTitleDisplay(
-        'my-prop',
-        '',
-        'note.md',
-        '—'
-      );
-      el.classList.toggle('empty-value-marker', isTitleEmpty);
-      expect(el.classList.contains('empty-value-marker')).toBe(true);
+      expect(
+        updateTitle('my-prop', '', 'note.md', titleCard()).isTitleEmpty
+      ).toBe(true);
     });
 
     it('removes empty-value-marker class when title is non-empty', () => {
-      const el = document.createElement('span');
-      el.className = 'card-title-text empty-value-marker';
-      const { isTitleEmpty } = resolveTitleDisplay(
-        'my-prop',
-        'Title',
-        'note.md',
-        '—'
-      );
-      el.classList.toggle('empty-value-marker', isTitleEmpty);
-      expect(el.classList.contains('empty-value-marker')).toBe(false);
+      expect(
+        updateTitle('my-prop', 'Title', 'note.md', titleCard(true)).isTitleEmpty
+      ).toBe(false);
     });
   });
 });
 
 describe('Property newline stripping', () => {
-  /**
-   * Mirrors the newline-stripping logic from renderPropertyContent.
-   * Tests the pure conditional without requiring the full render pipeline.
-   */
-  function resolvePropertyValue(
-    stringValue: string,
-    isSubtitle: boolean
-  ): string {
-    return isSubtitle ? stringValue : stringValue.replace(/\n/g, ' ');
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(stubPropertyRendering);
+
+  /** Render one card whose subtitle and property row both carry `value`, and return the text each shows. */
+  function renderValue(value: string): { subtitle: string; row: string } {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        subtitle: value,
+        properties: [{ name: 'note.notes', value }],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({
+        titleProperty: 'note.title',
+        subtitleProperty: 'note.summary',
+      })
+    );
+    return {
+      subtitle: el.querySelector('.card-subtitle .text-wrapper')!.textContent,
+      row: el.querySelector('.card-properties .text-wrapper')!.textContent,
+    };
   }
 
   it('preserves newlines for subtitle properties', () => {
-    expect(resolvePropertyValue('Line one\nLine two', true)).toBe(
+    expect(renderValue('Line one\nLine two').subtitle).toBe(
       'Line one\nLine two'
     );
   });
 
   it('strips newlines for regular properties', () => {
-    expect(resolvePropertyValue('Line one\nLine two', false)).toBe(
-      'Line one Line two'
-    );
+    expect(renderValue('Line one\nLine two').row).toBe('Line one Line two');
   });
 
   it('handles multiple newlines in regular properties', () => {
-    expect(resolvePropertyValue('A\nB\nC', false)).toBe('A B C');
+    expect(renderValue('A\nB\nC').row).toBe('A B C');
   });
 
   it('handles text with no newlines (both paths)', () => {
-    expect(resolvePropertyValue('No breaks', true)).toBe('No breaks');
-    expect(resolvePropertyValue('No breaks', false)).toBe('No breaks');
+    const { subtitle, row } = renderValue('No breaks');
+    expect(subtitle).toBe('No breaks');
+    expect(row).toBe('No breaks');
   });
 });
 
@@ -1287,7 +1442,7 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
     applyCssOnlySettings(
       mockConfig({
         posterDisplayMode: 'overlay',
-        posterInteractToReveal: false,
+        posterInteractToShowDetails: false,
       }),
       container
     );
@@ -1307,7 +1462,10 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
     const container = makeContainer('poster-mode-overlay', 'poster-static');
 
     applyCssOnlySettings(
-      mockConfig({ posterDisplayMode: 'fade', posterInteractToReveal: false }),
+      mockConfig({
+        posterDisplayMode: 'fade',
+        posterInteractToShowDetails: false,
+      }),
       container
     );
 
@@ -1323,7 +1481,7 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
     applyCssOnlySettings(
       mockConfig({
         posterDisplayMode: 'overlay',
-        posterInteractToReveal: false,
+        posterInteractToShowDetails: false,
       }),
       container
     );
@@ -1337,7 +1495,10 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
     const container = makeContainer('poster-mode-fade', 'poster-static');
 
     applyCssOnlySettings(
-      mockConfig({ posterDisplayMode: 'fade', posterInteractToReveal: false }),
+      mockConfig({
+        posterDisplayMode: 'fade',
+        posterInteractToShowDetails: false,
+      }),
       container
     );
 
@@ -1352,7 +1513,7 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
     applyCssOnlySettings(
       mockConfig({
         posterDisplayMode: 'overlay',
-        posterInteractToReveal: true,
+        posterInteractToShowDetails: true,
       }),
       container
     );
@@ -1378,7 +1539,7 @@ describe('applyCssOnlySettings — class swap gating', () => {
     const config = mockConfig({
       posterDisplayMode: 'overlay',
       imageFit: 'contain',
-      posterInteractToReveal: true,
+      posterInteractToShowDetails: true,
     });
 
     applyCssOnlySettings(config, container);
@@ -1395,7 +1556,7 @@ describe('applyCssOnlySettings — class swap gating', () => {
     const container = document.createElement('div');
     const config = mockConfig({
       tint: 'dark',
-      posterInteractToReveal: true,
+      posterInteractToShowDetails: true,
     });
 
     applyCssOnlySettings(config, container);
@@ -1411,11 +1572,11 @@ describe('applyCssOnlySettings — class swap gating', () => {
     const container = document.createElement('div');
 
     applyCssOnlySettings(
-      mockConfig({ tint: 'dark', posterInteractToReveal: true }),
+      mockConfig({ tint: 'dark', posterInteractToShowDetails: true }),
       container
     );
     applyCssOnlySettings(
-      mockConfig({ tint: 'light', posterInteractToReveal: true }),
+      mockConfig({ tint: 'light', posterInteractToShowDetails: true }),
       container
     );
 
@@ -1429,11 +1590,11 @@ describe('applyCssOnlySettings — class swap gating', () => {
     const container = document.createElement('div');
 
     applyCssOnlySettings(
-      mockConfig({ tint: 'dark', posterInteractToReveal: true }),
+      mockConfig({ tint: 'dark', posterInteractToShowDetails: true }),
       container
     );
     applyCssOnlySettings(
-      mockConfig({ tint: 'match', posterInteractToReveal: true }),
+      mockConfig({ tint: 'match', posterInteractToShowDetails: true }),
       container
     );
 
@@ -1448,7 +1609,7 @@ describe('applyCssOnlySettings — class swap gating', () => {
       mockConfig({
         posterDisplayMode: 'fade',
         imageFit: 'crop',
-        posterInteractToReveal: true,
+        posterInteractToShowDetails: true,
       }),
       container
     );
@@ -1456,7 +1617,7 @@ describe('applyCssOnlySettings — class swap gating', () => {
       mockConfig({
         posterDisplayMode: 'overlay',
         imageFit: 'contain',
-        posterInteractToReveal: true,
+        posterInteractToShowDetails: true,
       }),
       container
     );
@@ -1474,7 +1635,7 @@ describe('applyCssOnlySettings — text preview re-clip gating', () => {
       textPreviewLines,
       posterDisplayMode: 'fade',
       imageFit: 'crop',
-      posterInteractToReveal: !isStatic,
+      posterInteractToShowDetails: !isStatic,
     };
     return { get: (key: string) => values[key] } as unknown as BasesViewConfig;
   }
@@ -1578,6 +1739,53 @@ describe('applyViewContainerStyles — card gap variable', () => {
     expect(gapWrites).toHaveLength(1);
     expect(clearStyleSettingsCache).toHaveBeenCalledTimes(1);
     setProperty.mockRestore();
+  });
+});
+
+describe('applyViewContainerStyles — open file action class', () => {
+  const OPEN_ON_CARD = 'dynamic-views-open-on-card';
+  const OPEN_ON_TITLE = 'dynamic-views-open-on-title';
+
+  it('takes the title side when the setting is on and a title can render', () => {
+    const container = document.createElement('div');
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ openOnTitle: true, titleProperty: 'file.name' })
+    );
+
+    expect(container.classList.contains(OPEN_ON_TITLE)).toBe(true);
+    expect(container.classList.contains(OPEN_ON_CARD)).toBe(false);
+  });
+
+  // The per-card regime is `openOnTitle && !!displayTitle`, and a titleless view
+  // renders no title link for the setting to bind to.
+  it('takes the card side when the setting is on but no title can render', () => {
+    const container = document.createElement('div');
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ openOnTitle: true, titleProperty: '' })
+    );
+
+    expect(container.classList.contains(OPEN_ON_CARD)).toBe(true);
+    expect(container.classList.contains(OPEN_ON_TITLE)).toBe(false);
+  });
+
+  it('swaps without leaving both classes set', () => {
+    const container = document.createElement('div');
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ openOnTitle: true, titleProperty: 'file.name' })
+    );
+    applyViewContainerStyles(
+      container,
+      viewSettings({ openOnTitle: false, titleProperty: 'file.name' })
+    );
+
+    expect(container.classList.contains(OPEN_ON_CARD)).toBe(true);
+    expect(container.classList.contains(OPEN_ON_TITLE)).toBe(false);
   });
 });
 
@@ -1819,21 +2027,7 @@ describe('renderLink — context menu arguments', () => {
 });
 
 describe('renderCard — titleless open-on-title fallback', () => {
-  /** Only `file.basename` is read, and only when the title property carries an extension. */
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  /** Every handler that would touch these is bound but never fired. */
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
-
-  const makeRenderer = () =>
-    new SharedCardRenderer(app as never, {} as never, { current: null });
+  const app = makeRenderApp();
 
   const cardData = (title?: string) =>
     ({ path: 'Note.md', title, properties: [] }) as unknown as CardData;
@@ -1841,32 +2035,13 @@ describe('renderCard — titleless open-on-title fallback', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({ ...VIEW_DEFAULTS, openOnTitle: false, ...over }) as ResolvedSettings;
 
-  let container: HTMLElement;
-
-  beforeEach(() => {
-    // renderCard reads ResizeObserver off the card's own window — jsdom has none.
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-  });
-
-  afterEach(() => {
-    container.remove();
-  });
+  const container = useCardContainer();
 
   it('opens on the card when open-on-title has no title to bind to', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings({ openOnTitle: true, titleProperty: '' })
     );
 
@@ -1876,10 +2051,10 @@ describe('renderCard — titleless open-on-title fallback', () => {
   });
 
   it('leaves a titled card bound to its title', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData('Some title'),
-      entry,
+      NOTE_ENTRY,
       settings({ openOnTitle: true, titleProperty: 'note.title' })
     );
 
@@ -1890,10 +2065,10 @@ describe('renderCard — titleless open-on-title fallback', () => {
 
   // The empty-value marker is itself the link, so the card must not take over.
   it('leaves a card whose title property resolves to the empty marker bound to its title', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings({ openOnTitle: true, titleProperty: 'note.title' })
     );
 
@@ -1904,10 +2079,10 @@ describe('renderCard — titleless open-on-title fallback', () => {
   });
 
   it('leaves open-on-card untouched when there is no title', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings({ openOnTitle: false, titleProperty: '' })
     );
 
@@ -1919,19 +2094,7 @@ describe('per-card colour overrides', () => {
   const TITLE_VAR = '--dynamic-views-title-color-property';
   const CARD_VAR = '--dynamic-views-card-background-property';
 
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
-
-  const makeRenderer = () =>
-    new SharedCardRenderer(app as never, {} as never, { current: null });
+  const app = makeRenderApp();
 
   const cardData = (colorOverrides?: Record<string, string>): CardData =>
     ({
@@ -1957,31 +2120,13 @@ describe('per-card colour overrides', () => {
     return cardEl;
   }
 
-  let container: HTMLElement;
-
-  beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-  });
-
-  afterEach(() => {
-    container.remove();
-  });
+  const container = useCardContainer();
 
   it('renderCard writes every override it is given', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ [TITLE_VAR]: '#ff0000', [CARD_VAR]: 'rebeccapurple' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -1990,10 +2135,10 @@ describe('per-card colour overrides', () => {
   });
 
   it('renderCard writes nothing when the card carries no overrides', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2004,10 +2149,10 @@ describe('per-card colour overrides', () => {
   it('updateCardContent writes the override on a reused card', () => {
     const cardEl = buildCard();
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData({ [TITLE_VAR]: '#00ff00' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2020,10 +2165,10 @@ describe('per-card colour overrides', () => {
     cardEl.style.setProperty(TITLE_VAR, '#00ff00');
     cardEl.style.setProperty(CARD_VAR, '#0000ff');
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData({ [TITLE_VAR]: '#123456' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2035,23 +2180,19 @@ describe('per-card colour overrides', () => {
     const cardEl = buildCard();
     cardEl.style.setProperty(TITLE_VAR, '#00ff00');
 
-    makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
+    rendererFor(app).updateCardContent(
+      cardEl,
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    );
 
     expect(cardEl.style.getPropertyValue(TITLE_VAR)).toBe('');
   });
 });
 
 describe('renderCard — colour cover', () => {
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
+  const app = makeRenderApp();
 
   const cardData = () =>
     ({
@@ -2069,29 +2210,16 @@ describe('renderCard — colour cover', () => {
       imageProperty: 'note.swatch',
     }) as ResolvedSettings;
 
-  let container: HTMLElement;
+  const container = useCardContainer();
   let cardEl: HTMLElement;
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-
-    cardEl = new SharedCardRenderer(app as never, {} as never, {
-      current: null,
-    }).renderCard(container, cardData(), entry, settings()).el;
-  });
-
-  afterEach(() => {
-    container.remove();
+    cardEl = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    ).el;
   });
 
   // Without a known ratio the Grid cover-bottom and Masonry contain rules
@@ -2099,7 +2227,7 @@ describe('renderCard — colour cover', () => {
   it('declares the ratio up front', () => {
     expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
     expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
-      'var(--dynamic-views-image-aspect-ratio, 1)'
+      'var(--dynamic-views-image-aspect-ratio)'
     );
   });
 
@@ -2123,16 +2251,7 @@ describe('renderCard — colour cover', () => {
 });
 
 describe('renderCard — icon cover', () => {
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
+  const app = makeRenderApp();
 
   const cardData = () =>
     ({
@@ -2150,36 +2269,23 @@ describe('renderCard — icon cover', () => {
       imageProperty: 'note.swatch',
     }) as ResolvedSettings;
 
-  let container: HTMLElement;
+  const container = useCardContainer();
   let cardEl: HTMLElement;
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-
-    cardEl = new SharedCardRenderer(app as never, {} as never, {
-      current: null,
-    }).renderCard(container, cardData(), entry, settings()).el;
-  });
-
-  afterEach(() => {
-    container.remove();
+    cardEl = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    ).el;
   });
 
   // Same reason as the colour cover: nothing ever loads to measure the box
   it('declares the ratio up front', () => {
     expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
     expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
-      'var(--dynamic-views-image-aspect-ratio, 1)'
+      'var(--dynamic-views-image-aspect-ratio)'
     );
   });
 
@@ -2282,7 +2388,7 @@ describe('applyViewContainerStyles — colour settings', () => {
 
     applyViewContainerStyles(
       container,
-      viewSettings({ viewBackground: 'nord' })
+      viewSettings({ viewBackgroundColor: 'nord' })
     );
 
     expect(
@@ -2298,8 +2404,8 @@ describe('applyViewContainerStyles — colour settings', () => {
     applyViewContainerStyles(
       container,
       viewSettings({
-        viewBackground: 'custom',
-        viewBackgroundCustom: '#123456',
+        viewBackgroundColor: 'custom',
+        viewBackgroundColorCustom: '#123456',
       })
     );
 
@@ -2333,7 +2439,7 @@ describe('applyCssOnlySettings — colour fast path', () => {
     const { container, scrollEl } = mountView();
 
     applyCssOnlySettings(
-      mockConfig({ titleColor: 'blue', viewBackground: 'nord' }),
+      mockConfig({ titleColor: 'blue', viewBackgroundColor: 'nord' }),
       container
     );
 
@@ -2416,15 +2522,9 @@ describe('applyViewContainerStyles — embed wrapper writes', () => {
 });
 
 describe('renderCard — open-on-title precise hover and click', () => {
-  const entry = { file: { basename: 'Note' } } as unknown as BasesEntry;
   const openLinkText = vi.fn();
   const trigger = vi.fn();
-  const app = {
-    isMobile: false,
-    workspace: { trigger, openLinkText },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
+  const app = { ...makeRenderApp(), workspace: { trigger, openLinkText } };
 
   /** jsdom lays nothing out: hand both measurements one rect covering (10,10). */
   const INK_RECT = {
@@ -2436,20 +2536,11 @@ describe('renderCard — open-on-title precise hover and click', () => {
     height: 20,
   };
 
-  let container: HTMLElement;
+  const container = useCardContainer();
   let realRangeRects: unknown;
   let realElementRect: unknown;
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
-
     realRangeRects = Range.prototype.getClientRects;
     realElementRect = Element.prototype.getBoundingClientRect;
     (Range.prototype as unknown as { getClientRects: unknown }).getClientRects =
@@ -2458,8 +2549,6 @@ describe('renderCard — open-on-title precise hover and click', () => {
       Element.prototype as unknown as { getBoundingClientRect: unknown }
     ).getBoundingClientRect = () => INK_RECT;
 
-    container = document.createElement('div');
-    document.body.appendChild(container);
     app.isMobile = false;
     openLinkText.mockClear();
     trigger.mockClear();
@@ -2471,16 +2560,13 @@ describe('renderCard — open-on-title precise hover and click', () => {
     (
       Element.prototype as unknown as { getBoundingClientRect: unknown }
     ).getBoundingClientRect = realElementRect;
-    container.remove();
   });
 
   function renderTitleLink(): HTMLElement {
-    const { el } = new SharedCardRenderer(app as never, {} as never, {
-      current: null,
-    }).renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       { path: 'Note.md', title: 'Some title', properties: [] } as never,
-      entry,
+      NOTE_ENTRY,
       {
         ...VIEW_DEFAULTS,
         openOnTitle: true,
@@ -2544,19 +2630,7 @@ describe('renderCard — open-on-title precise hover and click', () => {
 });
 
 describe('title icon', () => {
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
-
-  const makeRenderer = () =>
-    new SharedCardRenderer(app as never, {} as never, { current: null });
+  const app = makeRenderApp();
 
   const cardData = (icon?: string, path = 'Note.md'): CardData =>
     ({ path, title: 'Note', icon, properties: [] }) as unknown as CardData;
@@ -2596,25 +2670,10 @@ describe('title icon', () => {
     return cardEl;
   }
 
-  let container: HTMLElement;
+  const container = useCardContainer();
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
     vi.mocked(getFileTypeIcon).mockReturnValue(null);
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-  });
-
-  afterEach(() => {
-    container.remove();
   });
 
   const iconOf = (el: HTMLElement) =>
@@ -2623,10 +2682,10 @@ describe('title icon', () => {
   it('renders the resolved icon in place of the file-type icon', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
 
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData('lucide-mails', 'Note.png'),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2639,10 +2698,10 @@ describe('title icon', () => {
   it('marks a file-type icon as not custom', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
 
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(undefined, 'Note.png'),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2653,10 +2712,10 @@ describe('title icon', () => {
   // An unresolved name must leave no span: an empty one still carries its
   // margin, showing as a phantom gap before the title.
   it('builds no span when nothing resolves', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2664,10 +2723,10 @@ describe('title icon', () => {
   });
 
   it('renders the icon inside the link when open-on-title is on', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData('lucide-mails'),
-      entry,
+      NOTE_ENTRY,
       settings({ openOnTitle: true })
     );
 
@@ -2679,10 +2738,10 @@ describe('title icon', () => {
   it('updateCardContent swaps the icon on a reused card', () => {
     const cardEl = buildCard('lucide-mails', true);
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData('lucide-star'),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2693,10 +2752,10 @@ describe('title icon', () => {
   it('updateCardContent adds an icon the card did not have', () => {
     const cardEl = buildCard();
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData('lucide-mails'),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2711,7 +2770,12 @@ describe('title icon', () => {
   it('updateCardContent removes the icon when nothing resolves', () => {
     const cardEl = buildCard('lucide-mails', true);
 
-    makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
+    rendererFor(app).updateCardContent(
+      cardEl,
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    );
 
     expect(iconOf(cardEl)).toBeNull();
   });
@@ -2722,10 +2786,10 @@ describe('title icon', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
     const cardEl = buildCard('lucide-mails', true);
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData(undefined, 'Note.png'),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2735,19 +2799,7 @@ describe('title icon', () => {
 });
 
 describe('renderCard — promoted marker slot', () => {
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
-
-  const makeRenderer = () =>
-    new SharedCardRenderer(app as never, {} as never, { current: null });
+  const app = makeRenderApp();
 
   const cardData = (over: Partial<CardData> = {}): CardData =>
     ({ path: 'Note.md', properties: [], ...over }) as unknown as CardData;
@@ -2761,27 +2813,11 @@ describe('renderCard — promoted marker slot', () => {
       ...over,
     }) as ResolvedSettings;
 
-  let container: HTMLElement;
+  const container = useCardContainer();
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
     vi.mocked(getFileTypeIcon).mockReturnValue(null);
     vi.mocked(getFileExtInfo).mockReturnValue(null);
-    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('none');
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-  });
-
-  afterEach(() => {
-    container.remove();
   });
 
   const rowOf = (el: HTMLElement) =>
@@ -2790,10 +2826,10 @@ describe('renderCard — promoted marker slot', () => {
     );
 
   it('promotes an Icon property glyph into a marker row', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2806,10 +2842,10 @@ describe('renderCard — promoted marker slot', () => {
   });
 
   it('promotes an Icon property emoji instead of a glyph', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ emoji: '🎉' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2820,10 +2856,10 @@ describe('renderCard — promoted marker slot', () => {
 
   // No marker resolves, so a header here would be a phantom gap.
   it('builds no header for a titleless Markdown card with nothing to show', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2833,14 +2869,13 @@ describe('renderCard — promoted marker slot', () => {
   // The position setting governs an Icon property glyph only. A file-type glyph
   // never promotes, so a titleless card carrying nothing else must build no row
   // — and no empty header to hold one, which is what has-title-block gates.
-  it('builds no row for a file-type glyph in Icon mode', () => {
+  it('builds no row for a file-type glyph on a titleless card', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
-    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('icon');
 
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ path: 'Note.png' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2852,12 +2887,11 @@ describe('renderCard — promoted marker slot', () => {
   // A property glyph on the same card still promotes — the two are decoupled.
   it('promotes a property glyph while a file-type glyph is available', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
-    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('icon');
 
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ path: 'Note.png', icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2868,28 +2902,14 @@ describe('renderCard — promoted marker slot', () => {
 
   // The badge never promotes: it annotates a filename, and a titleless card has
   // no filename for it to annotate.
-  it('builds no header in Flair mode with no icon property', () => {
+  it('builds no header for an extension badge with no icon property', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
     vi.mocked(getFileExtInfo).mockReturnValue({ ext: '.png' });
-    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('flair');
 
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ path: 'Note.png' }),
-      entry,
-      settings()
-    );
-
-    expect(el.querySelector('.card-title-area')).toBeNull();
-  });
-
-  it('builds no header for a non-Markdown card in None mode', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-
-    const { el } = makeRenderer().renderCard(
-      container,
-      cardData({ path: 'Note.png' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2899,10 +2919,10 @@ describe('renderCard — promoted marker slot', () => {
   it.each([[false], [true]])(
     'leaves a titled card building its markers in the title (openOnTitle %s)',
     (openOnTitle) => {
-      const { el } = makeRenderer().renderCard(
-        container,
+      const { el } = rendererFor(app).renderCard(
+        container(),
         cardData({ title: 'Note', icon: 'lucide-mails' }),
-        entry,
+        NOTE_ENTRY,
         settings({
           openOnTitle,
           titleProperty: 'note.title',
@@ -2935,14 +2955,14 @@ describe('renderCard — promoted marker slot', () => {
     bodyEl.className = 'card-body';
     contentEl.appendChild(bodyEl);
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData({
         icon: 'lucide-mails',
         hasValidUrl: true,
         urlValue: 'https://example.com',
       }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2956,15 +2976,15 @@ describe('renderCard — promoted marker slot', () => {
   });
 
   it('tears the row and its emptied header down when the marker goes', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
     expect(rowOf(el)).not.toBeNull();
 
-    makeRenderer().updateCardContent(el, cardData(), entry, settings());
+    rendererFor(app).updateCardContent(el, cardData(), NOTE_ENTRY, settings());
 
     expect(el.querySelector('.card-title-markers')).toBeNull();
     expect(el.querySelector('.card-title-block')).toBeNull();
@@ -2972,18 +2992,18 @@ describe('renderCard — promoted marker slot', () => {
   });
 
   it('swaps the glyph in the row without rebuilding it', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
     const rowBefore = rowOf(el);
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       el,
       cardData({ icon: 'lucide-star' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -2995,19 +3015,7 @@ describe('renderCard — promoted marker slot', () => {
 });
 
 describe('renderCard — icon position', () => {
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
-
-  const makeRenderer = () =>
-    new SharedCardRenderer(app as never, {} as never, { current: null });
+  const app = makeRenderApp();
 
   const cardData = (over: Partial<CardData> = {}): CardData =>
     ({
@@ -3026,34 +3034,18 @@ describe('renderCard — icon position', () => {
       ...over,
     }) as ResolvedSettings;
 
-  let container: HTMLElement;
+  const container = useCardContainer();
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
     vi.mocked(getFileTypeIcon).mockReturnValue(null);
     vi.mocked(getFileExtInfo).mockReturnValue(null);
-    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('none');
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-  });
-
-  afterEach(() => {
-    container.remove();
   });
 
   it('puts the glyph in its own row above the title with Up top', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'top' })
     );
 
@@ -3068,14 +3060,13 @@ describe('renderCard — icon position', () => {
     expect(el.querySelector('.card-title .card-title-emoji')).toBeNull();
   });
 
-  it('keeps the Flair badge beside the title when the glyph moves up', () => {
+  it('keeps the extension badge beside the title when the glyph moves up', () => {
     vi.mocked(getFileExtInfo).mockReturnValue({ ext: '.png' });
-    vi.mocked(getFileTypeIndicatorMode).mockReturnValue('flair');
 
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ path: 'Note.png', icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'top' })
     );
 
@@ -3091,10 +3082,10 @@ describe('renderCard — icon position', () => {
   // Left and Right pin the row against the box whose top the card's first text
   // shares — the whole reason the glyph lands on that text rather than above it.
   it('homes a Left row on the content box when the card has a title', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails', textPreview: 'Body text' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'left' })
     );
 
@@ -3105,10 +3096,10 @@ describe('renderCard — icon position', () => {
   });
 
   it('homes a Right row on the body when the card has no title', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails', textPreview: 'Body text', title: '' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'right', titleProperty: '' })
     );
 
@@ -3119,10 +3110,10 @@ describe('renderCard — icon position', () => {
 
   // An empty body is display: none, which would take the glyph down with it.
   it('falls back to the content box when the card has no text at all', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails', title: '' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'left', titleProperty: '' })
     );
 
@@ -3136,10 +3127,10 @@ describe('renderCard — icon position', () => {
   // rather than returning it where it is: a row left on a body that no longer
   // holds anything would be hidden along with it.
   it('re-homes a Left row when its host stops holding the first text', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails', title: '', textPreview: 'Body text' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'left', titleProperty: '' })
     );
     expect(
@@ -3148,10 +3139,10 @@ describe('renderCard — icon position', () => {
 
     // The state an edit that clears every value leaves behind.
     el.querySelector('.card-previews')!.remove();
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       el,
       cardData({ icon: 'lucide-mails', title: '' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'left', titleProperty: '' })
     );
 
@@ -3161,10 +3152,10 @@ describe('renderCard — icon position', () => {
   });
 
   it('leaves the glyph in the title line with Beside title', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'title' })
     );
 
@@ -3177,18 +3168,18 @@ describe('renderCard — icon position', () => {
   // The in-place path has to move the glyph too, or a card that gained an icon
   // property keeps it beside the title until the view is reopened.
   it('moves a newly set glyph into the row on an in-place update', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'top' })
     );
     expect(el.querySelector('.card-title-markers')).toBeNull();
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       el,
       cardData({ icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'top' })
     );
 
@@ -3201,17 +3192,17 @@ describe('renderCard — icon position', () => {
 
   // The teardown must spare the title: the block is shared now.
   it('keeps the title when a cleared glyph removes the row', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ icon: 'lucide-mails' }),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'top' })
     );
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       el,
       cardData(),
-      entry,
+      NOTE_ENTRY,
       settings({ iconPosition: 'top' })
     );
 
@@ -3222,19 +3213,7 @@ describe('renderCard — icon position', () => {
 });
 
 describe('title emoji', () => {
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
-
-  const makeRenderer = () =>
-    new SharedCardRenderer(app as never, {} as never, { current: null });
+  const app = makeRenderApp();
 
   const cardData = (over: Partial<CardData> = {}, path = 'Note.md'): CardData =>
     ({ path, title: 'Note', properties: [], ...over }) as unknown as CardData;
@@ -3275,35 +3254,20 @@ describe('title emoji', () => {
     return cardEl;
   }
 
-  let container: HTMLElement;
+  const container = useCardContainer();
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
     vi.mocked(getFileTypeIcon).mockReturnValue(null);
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-  });
-
-  afterEach(() => {
-    container.remove();
   });
 
   const emojiOf = (el: HTMLElement) =>
     el.querySelector<HTMLElement>('.card-title-emoji');
 
   it('builds an emoji span and no icon span', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ emoji: '🎉' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -3314,10 +3278,10 @@ describe('title emoji', () => {
   // No trailing space: the span floats, and the gap comes from its own
   // margin-right, matching the icon. A space on a float collapses away anyway.
   it('holds the emoji alone, with no trailing space', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ emoji: '🎉' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -3328,10 +3292,10 @@ describe('title emoji', () => {
   it('suppresses the file-type icon', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
 
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ emoji: '🎉' }, 'Note.png'),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -3340,10 +3304,10 @@ describe('title emoji', () => {
   });
 
   it('renders the emoji inside the link when open-on-title is on', () => {
-    const { el } = makeRenderer().renderCard(
-      container,
+    const { el } = rendererFor(app).renderCard(
+      container(),
       cardData({ emoji: '🎉' }),
-      entry,
+      NOTE_ENTRY,
       settings({ openOnTitle: true })
     );
 
@@ -3355,10 +3319,10 @@ describe('title emoji', () => {
   it('updateCardContent replaces an icon span with an emoji span', () => {
     const cardEl = buildCard('icon');
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData({ emoji: '🎉' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -3374,10 +3338,10 @@ describe('title emoji', () => {
   it('updateCardContent replaces an emoji span with an icon span', () => {
     const cardEl = buildCard('emoji');
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData({ icon: 'lucide-star' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -3392,10 +3356,10 @@ describe('title emoji', () => {
   it('updateCardContent swaps one emoji for another', () => {
     const cardEl = buildCard('emoji');
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData({ emoji: '🔥' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -3406,7 +3370,12 @@ describe('title emoji', () => {
   it('updateCardContent removes the emoji when nothing resolves', () => {
     const cardEl = buildCard('emoji');
 
-    makeRenderer().updateCardContent(cardEl, cardData(), entry, settings());
+    rendererFor(app).updateCardContent(
+      cardEl,
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    );
 
     expect(emojiOf(cardEl)).toBeNull();
     expect(cardEl.querySelector('.card-title-icon')).toBeNull();
@@ -3417,10 +3386,10 @@ describe('title emoji', () => {
   it('leaves the title text intact across a swap', () => {
     const cardEl = buildCard('emoji');
 
-    makeRenderer().updateCardContent(
+    rendererFor(app).updateCardContent(
       cardEl,
       cardData({ emoji: '🔥' }),
-      entry,
+      NOTE_ENTRY,
       settings()
     );
 
@@ -3433,16 +3402,7 @@ describe('title emoji', () => {
 });
 
 describe('renderCard — emoji cover', () => {
-  const entry = {
-    file: { basename: 'Note' },
-  } as unknown as BasesEntry;
-
-  const app = {
-    isMobile: false,
-    workspace: { trigger: vi.fn() },
-    vault: { getAbstractFileByPath: vi.fn() },
-    keymap: { pushScope: vi.fn(), popScope: vi.fn() },
-  };
+  const app = makeRenderApp();
 
   const cardData = () =>
     ({
@@ -3460,36 +3420,23 @@ describe('renderCard — emoji cover', () => {
       imageProperty: 'note.swatch',
     }) as ResolvedSettings;
 
-  let container: HTMLElement;
+  const container = useCardContainer();
   let cardEl: HTMLElement;
 
   beforeEach(() => {
-    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    };
-    vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-
-    cardEl = new SharedCardRenderer(app as never, {} as never, {
-      current: null,
-    }).renderCard(container, cardData(), entry, settings()).el;
-  });
-
-  afterEach(() => {
-    container.remove();
+    cardEl = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    ).el;
   });
 
   // Same reason as the colour and icon covers: nothing ever loads to measure
   it('declares the ratio up front', () => {
     expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
     expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
-      'var(--dynamic-views-image-aspect-ratio, 1)'
+      'var(--dynamic-views-image-aspect-ratio)'
     );
   });
 
@@ -3521,5 +3468,592 @@ describe('renderCard — emoji cover', () => {
     expect(cardEl.querySelector('.dynamic-views-image-embed')).toBeNull();
     expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
     expect(cardEl.classList.contains('has-cover-placeholder')).toBe(false);
+  });
+});
+
+describe('renderCard — multi-glyph emoji cover', () => {
+  const app = makeRenderApp();
+
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      imageEmoji: '🎉🔥✨',
+      properties: [],
+    }) as unknown as CardData;
+
+  const settings = () =>
+    ({
+      ...VIEW_DEFAULTS,
+      imageFormat: 'cover',
+      imagePosition: 'top',
+      imageProperty: 'note.swatch',
+    }) as ResolvedSettings;
+
+  const container = useCardContainer();
+
+  // A run is divided down by its glyph count, or place-items: center cannot
+  // centre the wrapped, left-stacked line a same-width box would produce.
+  it('sizes the advance to the glyph count of a multi-glyph run', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    const box = el.querySelector<HTMLElement>('.dynamic-views-image-emoji');
+    expect(box).not.toBeNull();
+    expect(
+      box!.style.getPropertyValue('--dynamic-views-image-emoji-advance')
+    ).toBe('3');
+    expect(box!.firstElementChild!.textContent).toBe('🎉🔥✨');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sidebar swipe opt-out — which image surfaces claim horizontal touch
+// ---------------------------------------------------------------------------
+
+/**
+ * Obsidian's drawer detector is a bubble-phase `touchstart` listener on an
+ * ancestor container: it walks up from the target and bails on the first
+ * `data-ignore-swipe`. A surface that owns horizontal touch has to carry the
+ * attribute or the sidebar opens mid-gesture.
+ *
+ * Unconditional, NOT gated on `preventSidebarSwipe` — that setting is about
+ * horizontal SCROLLING elsewhere in the view.
+ */
+describe('renderCard — multi-image sidebar swipe opt-out', () => {
+  const app = makeRenderApp();
+
+  /** Absolute URLs so jsdom's `img.src` reflects them back unchanged — the failure
+   *  path matches the failed src against this array by value. */
+  const IMAGE_URLS = ['https://example.com/a.png', 'https://example.com/b.png'];
+
+  const cardData = (imageUrl: string[] = IMAGE_URLS) =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      imageUrl,
+      properties: [],
+    }) as unknown as CardData;
+
+  const settings = (imageFormat: 'cover' | 'thumbnail') =>
+    ({
+      ...VIEW_DEFAULTS,
+      imageFormat,
+      imagePosition: 'top',
+      imageProperty: 'note.image',
+    }) as ResolvedSettings;
+
+  const container = useCardContainer();
+  let navigateMock: Mock;
+
+  const render = (
+    format: 'cover' | 'thumbnail',
+    urls: string[] = IMAGE_URLS
+  ): HTMLElement =>
+    rendererFor(app).renderCard(
+      container(),
+      cardData(urls),
+      NOTE_ENTRY,
+      settings(format)
+    ).el;
+
+  beforeEach(() => {
+    // Slide mode builds one to reset to the first frame when the view reappears
+    (
+      window as unknown as { IntersectionObserver: unknown }
+    ).IntersectionObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(filterBrokenUrls).mockImplementation((urls) => urls);
+    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
+    navigateMock = vi.fn();
+    vi.mocked(createSlideshowNavigator).mockReturnValue({
+      navigate: navigateMock,
+      reset: vi.fn(),
+    });
+    // Multi-image affordances at all, and scrub rather than slide — the cover
+    // gate reads both.
+    vi.mocked(isSlideshowEnabled).mockReturnValue(true);
+    vi.mocked(isCoverScrubMode).mockReturnValue(true);
+    vi.mocked(isThumbnailScrubbingDisabled).mockReturnValue(false);
+    // Cleared, not just reset — the preload-claim tests below index
+    // createPreloadState's calls by position, and a call left over from an
+    // earlier test would shift that index.
+    vi.mocked(createPreloadState).mockClear();
+    vi.mocked(claimPreload).mockClear();
+    vi.mocked(setupHoverZoomEligibility).mockClear();
+  });
+
+  afterEach(() => {
+    // Mutated directly (not a fresh object per test), so tests that flip it
+    // must restore it or the flag would leak into every test defined after.
+    app.isMobile = false;
+  });
+
+  it('marks a scrubbable cover', () => {
+    const coverEl = render('cover').querySelector<HTMLElement>('.card-cover');
+
+    expect(coverEl!.classList.contains('multi-image')).toBe(true);
+    expect(coverEl!.dataset.ignoreSwipe).toBe('true');
+    expect(setViewerImageSet).toHaveBeenCalledWith(
+      coverEl!.querySelector('.dynamic-views-image-embed'),
+      expect.objectContaining({ imageUrls: IMAGE_URLS })
+    );
+  });
+
+  it('marks a scrubbable thumbnail', () => {
+    const thumbEl =
+      render('thumbnail').querySelector<HTMLElement>('.card-thumbnail');
+
+    expect(thumbEl!.classList.contains('multi-image')).toBe(true);
+    expect(thumbEl!.dataset.ignoreSwipe).toBe('true');
+    expect(setViewerImageSet).toHaveBeenCalledWith(
+      thumbEl!.querySelector('.dynamic-views-image-embed'),
+      expect.objectContaining({ imageUrls: IMAGE_URLS })
+    );
+  });
+
+  // Unlike scrub, slide never sets the attribute: Obsidian's own reader of it
+  // only runs on mobile, and slide never renders there.
+  it('leaves a slide-mode cover unmarked', () => {
+    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+
+    const slideshowEl = render('cover').querySelector<HTMLElement>(
+      '.card-cover-slideshow'
+    );
+
+    expect(slideshowEl).not.toBeNull();
+    expect(slideshowEl!.dataset.ignoreSwipe).toBeUndefined();
+    expect(setViewerImageSet).toHaveBeenCalledWith(
+      slideshowEl!.querySelector('.dynamic-views-image-embed'),
+      expect.objectContaining({ imageUrls: IMAGE_URLS })
+    );
+  });
+
+  // isCoverScrubMode() now resolves to true on mobile regardless of the
+  // stored class (src/utils/style-settings.ts) — mocked true here to stand in
+  // for that resolution. The renderer must trust it: no independent isMobile
+  // check of its own should still be able to route mobile to the slide path.
+  it('renders a scrub surface on mobile when isCoverScrubMode resolves true', () => {
+    app.isMobile = true;
+    vi.mocked(isCoverScrubMode).mockReturnValue(true);
+
+    const cardEl = render('cover');
+    const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
+
+    expect(coverEl!.classList.contains('multi-image')).toBe(true);
+    expect(cardEl.querySelector('.card-cover-slideshow')).toBeNull();
+  });
+
+  // Regression guard for the new isMobile branch below — proves the desktop
+  // arm still wires eligibility rather than the condition always skipping it.
+  it('wires hover-zoom eligibility on desktop (scrub mode)', () => {
+    render('cover');
+
+    expect(setupHoverZoomEligibility).toHaveBeenCalled();
+  });
+
+  // The zoom CSS is gated to body:not(.is-mobile) (see
+  // card/_cover-elements.scss), so tracking eligibility on mobile would churn
+  // classes no rule ever reads.
+  it('skips hover-zoom eligibility wiring on mobile (scrub mode)', () => {
+    app.isMobile = true;
+
+    render('cover');
+
+    expect(setupHoverZoomEligibility).not.toHaveBeenCalled();
+  });
+
+  // Slide is desktop-only now, so renderSlideshow wires hover-zoom eligibility
+  // unconditionally — there is no longer a mobile branch to skip it.
+  it('wires hover-zoom eligibility on the slide path regardless of isMobile', () => {
+    app.isMobile = true;
+    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+
+    render('cover');
+
+    expect(setupHoverZoomEligibility).toHaveBeenCalled();
+  });
+
+  // Positive evidence only: a surface with one image never navigates, so the
+  // sidebar keeps its gesture.
+  it('leaves a single-image cover unmarked', () => {
+    const coverEl = render('cover', [IMAGE_URLS[0]]).querySelector<HTMLElement>(
+      '.card-cover'
+    );
+
+    expect(coverEl!.dataset.ignoreSwipe).toBeUndefined();
+  });
+
+  // Degrading to one valid image drops every multi-image affordance, so the
+  // gesture has to go back to the sidebar with them.
+  it('gives the gesture back when the set degrades to one image', () => {
+    const cardEl = render('cover');
+    const coverEl = cardEl.querySelector<HTMLElement>('.card-cover')!;
+    const imgEl = coverEl.querySelector<HTMLImageElement>(
+      '.slideshow-img-current'
+    )!;
+
+    imgEl.dispatchEvent(new Event('error'));
+
+    expect(coverEl.dataset.ignoreSwipe).toBeUndefined();
+    expect(coverEl.classList.contains('multi-image')).toBe(false);
+    expect(coverEl.classList.contains('slideshow-single')).toBe(true);
+  });
+
+  // Driven through the callback `createPreloadBrokenHandler` is handed, because
+  // `slideshow.ts` is mocked here — the navigator's own degrade branch is
+  // unreachable from this file and belongs with the navigator's tests.
+  it('marks a slide cover single when the set degrades to one image', () => {
+    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+
+    const cardEl = render('cover');
+    const slideshowEl = cardEl.querySelector<HTMLElement>(
+      '.card-cover-slideshow'
+    )!;
+
+    const onReduced = vi
+      .mocked(createPreloadBrokenHandler)
+      .mock.calls.at(-1)?.[2];
+    expect(onReduced).toBeTypeOf('function');
+    onReduced!();
+
+    expect(slideshowEl.classList.contains('slideshow-single')).toBe(true);
+  });
+
+  // The user triggers a preload claim; automatic recovery does not — a card
+  // whose first image fails at render time must not take the link from the
+  // card the user is actively navigating.
+  describe('slide cover preload claim', () => {
+    beforeEach(() => {
+      vi.mocked(isCoverScrubMode).mockReturnValue(false);
+    });
+
+    it('claims when the swipe gesture commits a navigation', () => {
+      render('cover');
+
+      const userNavigate = vi.mocked(setupSwipeGestures).mock.calls.at(-1)?.[2];
+      expect(userNavigate).toBeTypeOf('function');
+      userNavigate!(1, true);
+
+      expect(claimPreload).toHaveBeenCalledWith(
+        vi.mocked(createPreloadState).mock.results[0].value
+      );
+      expect(navigateMock).toHaveBeenCalledWith(1, true);
+    });
+
+    it('claims on an arrow click', () => {
+      const cardEl = render('cover');
+      const rightArrow = cardEl.querySelector<HTMLElement>(
+        '.slideshow-nav-right'
+      )!;
+
+      rightArrow.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true })
+      );
+
+      expect(claimPreload).toHaveBeenCalledWith(
+        vi.mocked(createPreloadState).mock.results[0].value
+      );
+      expect(navigateMock).toHaveBeenCalledWith(1, false);
+    });
+
+    // Without the first assertion, the handler's early returns (aborted signal,
+    // disconnected card, mismatched src) would pass the negative for the wrong
+    // reason — this proves the handler actually ran and chose plain navigate().
+    it('does not claim when the first image fails at render time', () => {
+      const cardEl = render('cover');
+      const currentImg = cardEl.querySelector<HTMLImageElement>(
+        '.slideshow-img-current'
+      )!;
+
+      currentImg.dispatchEvent(new Event('error'));
+
+      expect(navigateMock).toHaveBeenCalledWith(1, false, true);
+      expect(claimPreload).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
+  /** Only the fields cleanup() touches, so the method can run on a synthetic `this`. */
+  const makeStub = () => ({
+    iconAlignmentMeasured: true,
+    releaseModNavSuppression: vi.fn(),
+    propertyObservers: [],
+    slideshowCleanups: [],
+    activeScope: null,
+    app: {},
+    cardScopes: [],
+    cardAbortControllers: [],
+    propertyRerenderController: new Map(),
+    subtitleRerenderController: new Map(),
+    urlButtonRerenderController: new Map(),
+    viewerCleanupFns: new Map(),
+    viewerClones: new Map(),
+  });
+
+  it('keeps the suppression through a per-render cleanup, which a Mod+Backspace delete triggers while Mod is still down', () => {
+    const stub = makeStub();
+    SharedCardRenderer.prototype.cleanup.call(stub as never);
+    expect(stub.releaseModNavSuppression).not.toHaveBeenCalled();
+  });
+
+  it('releases the suppression when the view itself is torn down', () => {
+    const stub = makeStub();
+    SharedCardRenderer.prototype.cleanup.call(stub as never, true);
+    expect(stub.releaseModNavSuppression).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('rerenderProperties — measurement observer replacement', () => {
+  const app = makeRenderApp();
+  const cardData = (): CardData =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [{ name: 'note.status', value: 'Active' }],
+    }) as unknown as CardData;
+  const settings = () => ({ ...VIEW_DEFAULTS }) as ResolvedSettings;
+
+  /** Mints a real instance of the owner window's ResizeObserver per call, so
+   *  each one has its own spyable `disconnect` — the one thing this test needs
+   *  to exist, since the real measurePropertyFields is mocked module-wide. */
+  class SpyResizeObserver {
+    disconnect = vi.fn();
+    observe = vi.fn();
+    unobserve = vi.fn();
+  }
+
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
+      SpyResizeObserver;
+    stubPropertyRendering();
+    // Cleared, not just reimplemented — the test below reads every call's result by position, and suites above render property rows too.
+    vi.mocked(measurePropertyFields).mockClear();
+    vi.mocked(measurePropertyFields).mockImplementation(
+      (cardEl: HTMLElement) => [
+        new (
+          getOwnerWindow(cardEl).ResizeObserver as typeof SpyResizeObserver
+        )(),
+      ]
+    );
+  });
+
+  it("disconnects the card's previous measurement observer on every call, leaving exactly one live", () => {
+    const renderer = rendererFor(app);
+    const { el } = renderer.renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    renderer.rerenderProperties(el, cardData(), NOTE_ENTRY, settings());
+    renderer.rerenderProperties(el, cardData(), NOTE_ENTRY, settings());
+
+    const observers = vi
+      .mocked(measurePropertyFields)
+      .mock.results.map((r) => r.value[0] as SpyResizeObserver);
+
+    // Initial render + two rerenderProperties() calls
+    expect(observers).toHaveLength(3);
+    expect(observers[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(observers[1].disconnect).toHaveBeenCalledTimes(1);
+    expect(observers[2].disconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe('syncPosterUrlButtonPlacement', () => {
+  /** A card carrying a URL button either pinned to the card corner (cover
+   *  layout) or sitting inside a title area (fade layout). */
+  function buildCard(pinned: boolean): {
+    cardEl: HTMLElement;
+    icon: HTMLElement;
+  } {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'card';
+    const icon = document.createElement('a');
+    icon.className = 'card-title-url-icon';
+    if (pinned) {
+      cardEl.appendChild(icon);
+    } else {
+      const titleAreaEl = document.createElement('div');
+      titleAreaEl.className = 'card-title-area';
+      titleAreaEl.appendChild(icon);
+      cardEl.appendChild(titleAreaEl);
+    }
+    return { cardEl, icon };
+  }
+
+  it('does nothing when the card has no URL button', () => {
+    const cardEl = document.createElement('div');
+
+    expect(() => syncPosterUrlButtonPlacement(cardEl, true)).not.toThrow();
+    expect(cardEl.children).toHaveLength(0);
+  });
+
+  it('is a no-op when the icon is already pinned and pinned is requested', () => {
+    const { cardEl, icon } = buildCard(true);
+
+    syncPosterUrlButtonPlacement(cardEl, true);
+
+    expect(icon.parentElement).toBe(cardEl);
+  });
+
+  it('is a no-op when the icon is already unpinned and unpinned is requested', () => {
+    const { cardEl, icon } = buildCard(false);
+    const titleAreaEl = cardEl.querySelector('.card-title-area');
+
+    syncPosterUrlButtonPlacement(cardEl, false);
+
+    expect(icon.parentElement).toBe(titleAreaEl);
+  });
+
+  it('pins the icon onto the card and removes a title area left empty behind it', () => {
+    const { cardEl, icon } = buildCard(false);
+
+    syncPosterUrlButtonPlacement(cardEl, true);
+
+    expect(icon.parentElement).toBe(cardEl);
+    expect(cardEl.querySelector('.card-title-area')).toBeNull();
+    expect(cardEl.classList.contains('has-pinned-url-button')).toBe(true);
+  });
+
+  it('keeps a title area that still carries other content once the icon is pinned', () => {
+    const { cardEl, icon } = buildCard(false);
+    const titleAreaEl = cardEl.querySelector<HTMLElement>('.card-title-area')!;
+    titleAreaEl.createDiv('card-title-block');
+
+    syncPosterUrlButtonPlacement(cardEl, true);
+
+    expect(icon.parentElement).toBe(cardEl);
+    expect(cardEl.querySelector('.card-title-area')).toBe(titleAreaEl);
+  });
+
+  it('unpins the icon into an existing title area', () => {
+    const { cardEl, icon } = buildCard(true);
+    const titleAreaEl = document.createElement('div');
+    titleAreaEl.className = 'card-title-area';
+    cardEl.appendChild(titleAreaEl);
+    cardEl.classList.add('has-pinned-url-button');
+
+    syncPosterUrlButtonPlacement(cardEl, false);
+
+    expect(icon.parentElement).toBe(titleAreaEl);
+    expect(cardEl.classList.contains('has-pinned-url-button')).toBe(false);
+  });
+
+  it('unpins the icon into a newly created title area when the card has none', () => {
+    const { cardEl, icon } = buildCard(true);
+    const contentEl = document.createElement('div');
+    contentEl.className = 'card-content';
+    cardEl.appendChild(contentEl);
+
+    syncPosterUrlButtonPlacement(cardEl, false);
+
+    const titleAreaEl = contentEl.querySelector('.card-title-area');
+    expect(titleAreaEl).not.toBeNull();
+    expect(icon.parentElement).toBe(titleAreaEl);
+  });
+
+  it('leaves the icon pinned when unpinning finds no .card-content to build a title area in', () => {
+    const { cardEl, icon } = buildCard(true);
+
+    syncPosterUrlButtonPlacement(cardEl, false);
+
+    // prependTitleArea() returns null with no .card-content, so the function
+    // returns before moving the icon — it stays exactly where it was.
+    expect(icon.parentElement).toBe(cardEl);
+  });
+});
+
+describe('applyViewContainerStyles — line and mode variables', () => {
+  it('marks a single-line subtitle with subtitle-single-line', () => {
+    const { container } = mountView();
+
+    applyViewContainerStyles(container, viewSettings({ subtitleLines: 1 }));
+
+    expect(container.classList.contains('subtitle-single-line')).toBe(true);
+  });
+
+  it('does not mark a multi-line subtitle with subtitle-single-line', () => {
+    const { container } = mountView();
+
+    applyViewContainerStyles(container, viewSettings({ subtitleLines: 3 }));
+
+    expect(container.classList.contains('subtitle-single-line')).toBe(false);
+  });
+
+  it('writes the card border thickness variable', () => {
+    const { container } = mountView();
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ cardBorderThickness: 3 })
+    );
+
+    expect(
+      container.style.getPropertyValue('--dynamic-views-card-border-thickness')
+    ).toBe('3px');
+  });
+
+  it('swaps the icon position container class', () => {
+    const { container } = mountView();
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ iconPosition: 'left', titleProperty: 'note.title' })
+    );
+
+    expect(
+      container.classList.contains('dynamic-views-icon-position-left')
+    ).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-icon-position-top')
+    ).toBe(false);
+  });
+
+  it('re-swaps the icon position class when the setting changes', () => {
+    const { container } = mountView();
+    applyViewContainerStyles(
+      container,
+      viewSettings({ iconPosition: 'left', titleProperty: 'note.title' })
+    );
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ iconPosition: 'right', titleProperty: 'note.title' })
+    );
+
+    expect(
+      container.classList.contains('dynamic-views-icon-position-left')
+    ).toBe(false);
+    expect(
+      container.classList.contains('dynamic-views-icon-position-right')
+    ).toBe(true);
+  });
+
+  // A titleless view can't honour Title, and resolveIconPosition falls it back
+  // to Top — the class must say so too, not the raw unresolved setting.
+  it('falls the icon position class back to top on a titleless view requesting Title', () => {
+    const { container } = mountView();
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ iconPosition: 'title', titleProperty: '' })
+    );
+
+    expect(
+      container.classList.contains('dynamic-views-icon-position-top')
+    ).toBe(true);
   });
 });

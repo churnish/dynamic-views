@@ -44,7 +44,7 @@
     flex: 1 1 auto !important;
   }
 
-  /* Defeats .property-measured fixed width (line ~175) — compact mode needs content-sized right column */
+  /* Defeats the fixed width .property-pair.property-measured .pair-right sets — compact mode needs content-sized right column */
   .card.compact-mode .property-pair .pair-right,
   .card.compact-mode .property-pair.property-measured .pair-right {
     flex: 0 1 auto !important;
@@ -403,7 +403,7 @@ body.dynamic-views-full-row-align-right
     white-space: pre;
   }
 
-  /* Path segment wrappers - inline-block needed for drag support on filename */
+  /* Path segment groups are atomic so a wrapping path never splits a segment from its separator. (Path segments are no longer draggable; an older note tied this to filename drag.) */
   .path-wrapper > span,
   .path-segment-wrapper {
     display: inline-block;

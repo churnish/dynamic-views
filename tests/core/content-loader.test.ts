@@ -8,6 +8,7 @@ import {
   loadTextPreviewsForEntries,
   clearInFlightLoads,
   invalidateContentCacheForFile,
+  invalidateImageResultsForFile,
   invalidateImageResultsReferencing,
 } from '../../src/core/content-loader';
 import type { ImageOutcome } from '../../src/types';
@@ -24,6 +25,12 @@ vi.mock('../../src/core/image-extraction', () => ({
 // Mock text-preview utility
 vi.mock('../../src/core/text-preview', () => ({
   loadNotePreview: vi.fn(),
+  hasTextPreviewValue: vi.fn(
+    (value: unknown) =>
+      value != null &&
+      (typeof value === 'string' || typeof value === 'number') &&
+      String(value).trim().length > 0
+  ),
 }));
 
 describe('content-loader', () => {
@@ -1257,6 +1264,35 @@ describe('content-loader', () => {
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
     });
 
+    it('should re-load after invalidateImageResultsForFile (the rename path)', async () => {
+      const imageCache1 = new WeakMap<TFile, ImageOutcome>();
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['image.png'],
+      });
+
+      await loadImageForEntry(
+        mockFile,
+        mockApp,
+        ['image.png'],
+        'never',
+        imageCache1
+      );
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
+
+      invalidateImageResultsForFile(mockFile);
+
+      const imageCache2 = new WeakMap<TFile, ImageOutcome>();
+      await loadImageForEntry(
+        mockFile,
+        mockApp,
+        ['image.png'],
+        'never',
+        imageCache2
+      );
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
+    });
+
     it('re-loads after invalidateImageResultsReferencing when the cached result references the modified image', async () => {
       // Image results are keyed by NOTE path but store resolved resource URLs;
       // an image-file edit must invalidate by referenced URL, not by key.
@@ -1432,6 +1468,88 @@ describe('content-loader', () => {
         imageCache2
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('text preview cache key includes the resolved value', () => {
+    it('loads the second value when the text preview property changes between loads', async () => {
+      const cache1 = new WeakMap<TFile, string>();
+      mockPreviewUtils.loadNotePreview
+        .mockResolvedValueOnce('first value')
+        .mockResolvedValueOnce('second value');
+
+      await loadTextPreviewForEntry(
+        mockFile,
+        mockApp,
+        'first property',
+        true,
+        'never',
+        cache1
+      );
+      expect(cache1.get(mockFile)).toBe('first value');
+
+      const cache2 = new WeakMap<TFile, string>();
+      await loadTextPreviewForEntry(
+        mockFile,
+        mockApp,
+        'second property',
+        true,
+        'never',
+        cache2
+      );
+
+      // Under the old key (presence flag only, not the value itself) this second
+      // load would find the first load's cached result and never call
+      // loadNotePreview again, keeping the first property's text on screen
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      expect(cache2.get(mockFile)).toBe('second value');
+    });
+  });
+
+  describe('module cache write race', () => {
+    it('does not let an in-flight load overwrite the cache after invalidation', async () => {
+      const cache1 = new WeakMap<TFile, string>();
+
+      let resolveFirst!: (value: string) => void;
+      const firstLoad = new Promise<string>((resolve) => {
+        resolveFirst = resolve;
+      });
+      mockPreviewUtils.loadNotePreview.mockReturnValueOnce(firstLoad);
+
+      // Start a load — it suspends on the deferred promise above
+      const pending = loadTextPreviewForEntry(
+        mockFile,
+        mockApp,
+        null,
+        true,
+        'never',
+        cache1
+      );
+
+      // The note changes while the load above is still in flight
+      invalidateContentCacheForFile(mockFile);
+
+      // The in-flight load now settles with its (pre-invalidation) result. The
+      // caller that started it still gets that result — only the module cache
+      // write is guarded.
+      resolveFirst('stale preview');
+      await pending;
+      expect(cache1.get(mockFile)).toBe('stale preview');
+
+      // A fresh load must not be served the stale result from the module cache
+      mockPreviewUtils.loadNotePreview.mockResolvedValueOnce('fresh preview');
+      const cache2 = new WeakMap<TFile, string>();
+      await loadTextPreviewForEntry(
+        mockFile,
+        mockApp,
+        null,
+        true,
+        'never',
+        cache2
+      );
+
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      expect(cache2.get(mockFile)).toBe('fresh preview');
     });
   });
 });

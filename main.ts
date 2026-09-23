@@ -8,17 +8,19 @@ import {
   type MenuItem,
 } from 'obsidian';
 import { PersistenceManager } from './src/persistence';
-import { getAvailableBasePath } from './src/core/file';
 import {
-  DynamicViewsGridView,
+  VALID_IMAGE_EXTENSIONS,
   GRID_VIEW_TYPE,
-  cardViewOptions,
-} from './src/bases/grid-view';
+  MASONRY_VIEW_TYPE,
+  isCardViewType,
+} from './src/constants';
+import { getAvailableBasePath } from './src/core/file';
+import { DynamicViewsGridView, cardViewOptions } from './src/bases/grid-view';
 import {
   DynamicViewsMasonryView,
-  MASONRY_VIEW_TYPE,
   masonryViewOptions,
 } from './src/bases/masonry-view';
+import { rebuildStaleCardViews } from './src/bases/stale-card-views';
 import { DynamicViewsSettingTab } from './src/plugin-settings';
 import {
   initExternalBlobCache,
@@ -49,12 +51,9 @@ import {
   flushAspectRatioPersistence,
 } from './src/core/image-loader';
 import { getNotebookNavigatorAPI } from './src/core/notebook-navigator';
-import {
-  applyOpenFileActionClass,
-  removeOpenFileActionClasses,
-} from './src/core/open-file-action';
 import { closeAllViewers } from './src/core/image-viewer';
 import { getOwnerWindow } from './src/utils/owner-window';
+import { pruneGroupFolds } from './src/core/group-fold-store';
 
 /** Undocumented Bases view shape — used only by __slowMount debug utility */
 interface DebugBasesView {
@@ -107,19 +106,12 @@ export default class DynamicViews extends Plugin {
       })
     );
 
-    // Set initial body classes for settings
-    const settings = this.persistenceManager.getPluginSettings();
-    applyOpenFileActionClass(
-      [document, ...this.getAllPopoutDocuments()],
-      settings.openOnTitle
-    );
-
     // Register settings tab
     this.addSettingTab(new DynamicViewsSettingTab(this.app, this));
 
     // Register Bases views
     // Note: Named "Grid" to differentiate from built-in Bases "Cards" view
-    this.registerBasesView('dynamic-views-grid', {
+    this.registerBasesView(GRID_VIEW_TYPE, {
       name: 'Grid',
       icon: 'lucide-grid-2x-2',
       factory: (controller: QueryController, scrollEl: HTMLElement) =>
@@ -127,13 +119,23 @@ export default class DynamicViews extends Plugin {
       options: cardViewOptions,
     });
 
-    this.registerBasesView('dynamic-views-masonry', {
+    this.registerBasesView(MASONRY_VIEW_TYPE, {
       name: 'Masonry',
       icon: 'panels-right-bottom',
       factory: (controller: QueryController, scrollEl: HTMLElement) =>
         new DynamicViewsMasonryView(controller, scrollEl),
       options: masonryViewOptions,
     });
+
+    // Skips a pointless walk at a normal app start, where community plugins load before the layout exists, so no Grid or Masonry view can predate this module; any later load (reload, Lazy Plugins delay) subscribes below.
+    if (this.app.workspace.layoutReady) {
+      // Rebuilds on the first `changed` after load rather than inside onload itself, because Obsidian only inserts the plugin stylesheet after onload resolves (loadPlugin: load() then loadCSS()), and enablePlugin fires `changed` after that — rebuilding earlier renders a view unstyled. Measured order: stylesheet inserted 953ms, changed 996ms; the disable's own changed (893ms) fires before this module even exists. A different plugin's changed landing in that gap would still rebuild early, but every Obsidian path toggles plugins one at a time, so the window stays unguarded.
+      const firstChangeAfterLoad = this.app.plugins?.on?.('changed', () => {
+        this.app.plugins?.offref?.(firstChangeAfterLoad);
+        rebuildStaleCardViews(this.app);
+      });
+      if (firstChangeAfterLoad) this.registerEvent(firstChangeAfterLoad);
+    }
 
     // Notify Style Settings to parse our CSS (applies stored class-select values).
     this.app.workspace.trigger('parse-style-settings');
@@ -160,7 +162,7 @@ export default class DynamicViews extends Plugin {
       `Create new ${GRID} base`,
       async (evt: MouseEvent) => {
         await this.createBaseFile(
-          'dynamic-views-grid',
+          GRID_VIEW_TYPE,
           'Grid',
           getPaneType(evt, false)
         );
@@ -172,7 +174,7 @@ export default class DynamicViews extends Plugin {
       `Create new ${MASONRY} base`,
       async (evt: MouseEvent) => {
         await this.createBaseFile(
-          'dynamic-views-masonry',
+          MASONRY_VIEW_TYPE,
           'Masonry',
           getPaneType(evt, false)
         );
@@ -258,7 +260,7 @@ export default class DynamicViews extends Plugin {
       name: `Create new ${GRID} base`,
       icon: 'lucide-grid-2x-2',
       callback: async () => {
-        await this.createBaseFile('dynamic-views-grid', 'Grid', false);
+        await this.createBaseFile(GRID_VIEW_TYPE, 'Grid', false);
       },
     });
 
@@ -267,22 +269,12 @@ export default class DynamicViews extends Plugin {
       name: `Create new ${MASONRY} base`,
       icon: 'panels-right-bottom',
       callback: async () => {
-        await this.createBaseFile('dynamic-views-masonry', 'Masonry', false);
+        await this.createBaseFile(MASONRY_VIEW_TYPE, 'Masonry', false);
       },
     });
 
     // Invalidate image metadata cache when vault files are modified (#17)
     // Only invalidate for image files to avoid unnecessary cache clears
-    const IMAGE_EXTENSIONS = new Set([
-      'png',
-      'jpg',
-      'jpeg',
-      'gif',
-      'webp',
-      'svg',
-      'bmp',
-      'ico',
-    ]);
     this.registerEvent(
       this.app.vault.on('modify', (file) => {
         if (file instanceof TFile) {
@@ -290,7 +282,7 @@ export default class DynamicViews extends Plugin {
           // Property values moved, so the widths measured from them are stale
           evictWidthCacheForFile(file);
           const ext = file.extension.toLowerCase();
-          if (IMAGE_EXTENSIONS.has(ext)) {
+          if (VALID_IMAGE_EXTENSIONS.includes(ext)) {
             invalidateCacheForFile(file.path);
             // Notes embedding this image cache its resource URL under THEIR files — the line above cannot reach those entries
             invalidateImageResultsReferencing(file.path);
@@ -299,9 +291,7 @@ export default class DynamicViews extends Plugin {
       })
     );
 
-    // The content and width caches are keyed by TFile and held in strong Maps,
-    // so a deleted file stays resident — and its entries stay servable — until
-    // something drops them by hand.
+    // The content and width caches are keyed by TFile and held in strong Maps, so a deleted file stays resident — and its entries stay servable — until something drops them by hand.
     this.registerEvent(
       this.app.vault.on('delete', (file) => {
         if (file instanceof TFile) {
@@ -311,9 +301,7 @@ export default class DynamicViews extends Plugin {
       })
     );
 
-    // Not redundant with identity keying: image embeds resolve through
-    // getFirstLinkpathDest(link, sourcePath), so a MOVE leaves the note's own
-    // surviving cache entry holding URLs resolved against the old folder.
+    // Not redundant with identity keying: image embeds resolve through getFirstLinkpathDest(link, sourcePath), so a MOVE leaves the note's own surviving cache entry holding URLs resolved against the old folder.
     this.registerEvent(
       this.app.vault.on('rename', (file) => {
         if (file instanceof TFile) invalidateImageResultsForFile(file);
@@ -373,7 +361,7 @@ export default class DynamicViews extends Plugin {
             .setSection('action-primary')
             .onClick(async () => {
               await this.createBaseFile(
-                'dynamic-views-grid',
+                GRID_VIEW_TYPE,
                 'Grid',
                 false,
                 file.path
@@ -388,7 +376,7 @@ export default class DynamicViews extends Plugin {
             .setSection('action-primary')
             .onClick(async () => {
               await this.createBaseFile(
-                'dynamic-views-masonry',
+                MASONRY_VIEW_TYPE,
                 'Masonry',
                 false,
                 file.path
@@ -404,6 +392,9 @@ export default class DynamicViews extends Plugin {
     // `changed` event covers both without polling. It fires for every plugin
     // toggle in the vault; the API identity check makes repeat calls no-ops.
     this.app.workspace.onLayoutReady(() => {
+      // Layout-ready, not onload: the sweep asks the vault whether each stored
+      // path still resolves, which needs the file index populated.
+      pruneGroupFolds(this.app);
       this.register(() => this.disposeNotebookNavigatorMenus());
       this.registerNotebookNavigatorMenus();
       // `app.plugins` is undocumented. Guard the subscription so a future
@@ -417,8 +408,19 @@ export default class DynamicViews extends Plugin {
     });
   }
 
+  /**
+   * Create a `.base` carrying one card view and open it.
+   *
+   * The file is written deliberately incomplete — `newView: true` and nothing
+   * else — because the first render is what runs `cleanUpBaseFile`, which seeds
+   * the title and fills the view's gaps from the saved template. A caller that
+   * creates a base without opening it standalone no longer misses that pass: it
+   * runs against the config's own `.base` file, so an embed initializes itself.
+   * Writing the file complete here is still the better option for such a caller,
+   * since it spares the view a rewrite on its first render.
+   */
   async createBaseFile(
-    viewType: string,
+    viewType: typeof GRID_VIEW_TYPE | typeof MASONRY_VIEW_TYPE,
     viewName: string,
     paneType: PaneType | boolean,
     folderPath?: string
@@ -437,8 +439,10 @@ export default class DynamicViews extends Plugin {
       // switch — a Grid base turned Masonry stayed at one column, overriding
       // Masonry's own default. Persisting across the switch was the stated point
       // of e847688; the reverse case is why it was given up.
-      // Templates are unaffected either way: cleanUpBaseFile overwrites a new
-      // view's keys from the template, converting minimumColumns 1|2 to one|two.
+      // A template still governs it: cleanUpBaseFile fills a new view's absent
+      // keys from the template, converting minimumColumns 1|2 to one|two. An
+      // absent key is now the only kind it fills, so writing one here would take
+      // the template out of the picture as well.
       const content = `views:\n  - type: ${viewType}\n    name: ${viewName}\n    newView: true\n`;
 
       await this.app.vault.create(filePath, content);
@@ -479,7 +483,7 @@ export default class DynamicViews extends Plugin {
           .setIcon('lucide-grid-2x-2')
           .onClick(async () => {
             await this.createBaseFile(
-              'dynamic-views-grid',
+              GRID_VIEW_TYPE,
               'Grid',
               false,
               folder.path
@@ -493,7 +497,7 @@ export default class DynamicViews extends Plugin {
           .setIcon('panels-right-bottom')
           .onClick(async () => {
             await this.createBaseFile(
-              'dynamic-views-masonry',
+              MASONRY_VIEW_TYPE,
               'Masonry',
               false,
               folder.path
@@ -551,11 +555,7 @@ export default class DynamicViews extends Plugin {
     };
     const dynamicViewsView = view?.controller?.view;
     if (!dynamicViewsView) return null;
-    if (
-      (dynamicViewsView.type === GRID_VIEW_TYPE ||
-        dynamicViewsView.type === MASONRY_VIEW_TYPE) &&
-      dynamicViewsView.isGrouped
-    ) {
+    if (isCardViewType(dynamicViewsView.type) && dynamicViewsView.isGrouped) {
       return dynamicViewsView;
     }
     return null;
@@ -578,21 +578,8 @@ export default class DynamicViews extends Plugin {
     let count = 0;
     docs.forEach((d) =>
       d.querySelectorAll('.dynamic-views .card').forEach((card) => {
-        const badge = card.createDiv();
+        const badge = card.createDiv('dynamic-views-debug-width-badge');
         badge.setAttribute(ATTR, '');
-        Object.assign(badge.style, {
-          position: 'absolute',
-          top: '2px',
-          right: '2px',
-          background: 'rgba(0,0,0,.75)',
-          color: '#fff',
-          fontSize: '11px',
-          padding: '1px 4px',
-          borderRadius: '3px',
-          zIndex: '9999',
-          pointerEvents: 'none',
-          fontFamily: 'monospace',
-        });
         const update = () => {
           badge.textContent = `${(card as HTMLElement).offsetWidth}px`;
         };
@@ -619,14 +606,7 @@ export default class DynamicViews extends Plugin {
   onunload() {
     delete this.app.__slowMount;
 
-    // Remove body classes added during load
-    removeOpenFileActionClasses([document, ...this.getAllPopoutDocuments()]);
     clearColorScales([document, ...this.getAllPopoutDocuments()]);
-    document.body.classList.remove(
-      'dynamic-views-file-type-flair',
-      'dynamic-views-file-type-icon',
-      'dynamic-views-file-type-none'
-    );
 
     clearInFlightLoads();
     cleanupExternalBlobCache();

@@ -24,39 +24,30 @@ export const DEFAULT_DISPLAY_TO_SYNTAX: Record<string, string> = {
   'file tags': 'file.tags',
 };
 
-/**
- * Build reverse lookup map from documented Bases API
- * Uses BasesViewConfig.getDisplayName() (since 1.10.0) and BasesView.allProperties (since 1.10.0)
- * Returns displayName → syntaxName mapping, including custom user-set display names
- */
-export function buildDisplayToSyntaxMap(
-  config: BasesViewConfig,
-  allProperties: BasesPropertyId[]
-): Record<string, string> {
-  const map: Record<string, string> = {};
-  for (const propertyId of allProperties) {
-    const displayName = config.getDisplayName(propertyId);
-    if (displayName) {
-      map[displayName] = propertyId;
-    }
-  }
-  return map;
+/** Both directions of the display name ↔ syntax name mapping. */
+export interface PropertyNameMaps {
+  /** displayName → syntaxName, including custom user-set display names */
+  displayToSyntax: Record<string, string>;
+  /** syntaxName → displayName, read by getPropertyDisplayName for the names shown on cards */
+  syntaxToDisplay: Record<string, string>;
 }
 
 /**
- * Build forward lookup map: syntaxName → displayName
- * Used by getPropertyDisplayName to show user-facing display names on cards
+ * Build both lookup maps from the documented Bases API: BasesViewConfig.getDisplayName() and BasesView.allProperties (both since 1.10.0).
+ *
+ * One pass for both because the settings read that calls this runs on every data update, and a pass per map asked getDisplayName twice for every property.
  */
-export function buildSyntaxToDisplayMap(
+export function buildPropertyNameMaps(
   config: BasesViewConfig,
   allProperties: BasesPropertyId[]
-): Record<string, string> {
-  const map: Record<string, string> = {};
+): PropertyNameMaps {
+  const displayToSyntax: Record<string, string> = {};
+  const syntaxToDisplay: Record<string, string> = {};
   for (const propertyId of allProperties) {
     const displayName = config.getDisplayName(propertyId);
-    if (displayName) {
-      map[propertyId] = displayName;
-    }
+    if (!displayName) continue;
+    displayToSyntax[displayName] = propertyId;
+    syntaxToDisplay[propertyId] = displayName;
   }
-  return map;
+  return { displayToSyntax, syntaxToDisplay };
 }

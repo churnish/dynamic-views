@@ -1,26 +1,9 @@
-/* Card spacing setting - Bases files and embeds.
-   row-gap separates group sections, so it stays fixed rather than tracking the
-   card gap — otherwise the divider sits against the group above at large gaps.
-   Pairs with the group's own padding-bottom (--size-4-3) to centre the divider,
-   and matches Masonry, which separates groups with padding + border, not a gap.
-   column-gap must keep tracking the card gap: sections are subgrid and inherit it. */
-:is(.workspace-leaf-content[data-type='bases'], .bases-embed)
-  .dynamic-views
-  .dynamic-views-grid {
-  gap: var(--dynamic-views-card-spacing-desktop, 8px);
-  row-gap: var(--size-4-3);
-}
-
-.is-phone
-  :is(.workspace-leaf-content[data-type='bases'], .bases-embed)
-  .dynamic-views
-  .dynamic-views-grid {
-  gap: var(--dynamic-views-card-spacing-phone, 6px);
-  row-gap: var(--size-4-3);
-}
-
-/* Grid: remove margins (gap handles spacing) and set flexbox layout */
+/* Grid: remove margins (gap handles spacing), fill the subgrid row (equal-height
+   cards + margin-top: auto alignment — every host that can mount a card view is
+   already a bases leaf or a .bases-embed, so gating this on one is a no-op), and
+   set flexbox layout. */
 .dynamic-views-grid .card {
+  height: 100%;
   margin: 0;
   display: flex;
   flex-direction: column;
@@ -40,13 +23,6 @@
    that point. No-op for cards without an aspect ratio. */
 .dynamic-views-grid .card {
   justify-self: stretch;
-}
-
-/* height: 100% fills subgrid row → equal-height cards + margin-top: auto alignment. */
-:is(.workspace-leaf-content[data-type='bases'], .bases-embed)
-  .dynamic-views-grid
-  .card {
-  height: 100%;
 }
 
 /* Lightweight placeholder for unmounted virtual scroll cards.
@@ -90,21 +66,22 @@ body.is-ios .dynamic-views-grid .card.dynamic-views-height-locked {
 /* Group divider spacing — .is-grouped prefix overrides Obsidian's
    .is-grouped .bases-cards-container .bases-cards-group padding
    (3 classes, same specificity — last-write wins). */
-/* Cards-to-divider spacing follows the card gap, floored at the chrome inset; the
+/* Both cards-to-chrome spacings of a group, each from its own floored token; the
    divider's own placement and the gap below it stay fixed (see the ::after below
    and the grid row-gap). */
 .is-grouped .dynamic-views-group-section > .dynamic-views-group {
-  padding: 0 0 var(--dynamic-views-card-gap-floored) 0;
+  padding: 0 0 var(--dynamic-views-cards-to-line) 0;
   /* Header-to-cards spacing lives here rather than on the heading's padding,
-     which app.css owns. The subtrahend must track app.css's heading
-     padding-bottom (--size-4-2), NOT a plugin token, or the two drift apart and
-     the gap stops matching the card gap. The floor keeps this positive on its
-     own; max(0px) survives only to guard an overridden chrome inset smaller than
-     that padding, which would otherwise overlap the first card row with the
-     heading. */
+     which app.css owns. The heading already contributes its own padding-bottom to
+     this gap, so subtract it: the heading-to-cards token is the TOTAL the heading's
+     text should sit above the first card, and without the subtraction the two
+     stack and the gap runs wide by that padding. The subtrahend must track
+     app.css's heading padding-bottom (--size-4-2), NOT a plugin token, or the two
+     drift apart. max(0px) guards an overridden token smaller than that padding,
+     which would otherwise overlap the first card row with the heading. */
   margin-top: max(
     0px,
-    calc(var(--dynamic-views-card-gap-floored) - var(--size-4-2))
+    calc(var(--dynamic-views-heading-to-cards) - var(--size-4-2))
   );
   position: relative;
   /* The element also carries Obsidian's .bases-cards-group, which draws its own
@@ -146,16 +123,16 @@ body.dynamic-views-hide-group-divider-line
   display: none;
 }
 
-/* Card spacing setting - Bases files and embeds */
-:is(.workspace-leaf-content[data-type='bases'], .bases-embed)
-  .dynamic-views-grid
-  .dynamic-views-group-section
-  > .dynamic-views-group {
+/* Card spacing setting - Bases files and embeds. The extra .dynamic-views-grid
+   ancestor already outweighs the more general .dynamic-views-group-section >
+   .dynamic-views-group rule above, so no host gate is needed to win here —
+   every host that can mount a card view is already a bases leaf or a
+   .bases-embed. */
+.dynamic-views-grid .dynamic-views-group-section > .dynamic-views-group {
   gap: var(--dynamic-views-card-spacing-desktop, 8px);
 }
 
 .is-phone
-  :is(.workspace-leaf-content[data-type='bases'], .bases-embed)
   .dynamic-views-grid
   .dynamic-views-group-section
   > .dynamic-views-group {
@@ -163,11 +140,20 @@ body.dynamic-views-hide-group-divider-line
 }
 
 .dynamic-views {
-  /* Unified grid layout for all Grid views (all width modes) */
+  /* Unified grid layout for all Grid views.
+     row-gap separates group sections, so it stays fixed rather than tracking the
+     card gap — otherwise the divider sits against the group above at large gaps.
+     It is the ONLY thing between the group divider and the next group's heading, so
+     it is what native Bases' 8px container gap has to be matched against; the space
+     ABOVE the line is the group's own padding and keeps tracking the card gap, which
+     is why the line is not centred in the band. Card rows are unaffected — they are
+     spaced by .dynamic-views-group's own row-gap, not by this one.
+     column-gap must keep tracking the card gap: sections are subgrid and inherit it. */
   .dynamic-views-grid {
     display: grid;
     grid-template-columns: repeat(var(--dynamic-views-grid-columns, 1), 1fr);
-    gap: var(--size-4-2);
+    gap: var(--dynamic-views-card-spacing-desktop, 8px);
+    row-gap: var(--dynamic-views-line-to-heading);
     align-items: stretch;
     width: 100%;
     max-width: 100%;
@@ -202,7 +188,18 @@ body.dynamic-views-hide-group-divider-line
   }
 }
 
-/* Grid fixed cover height: slider value (default — fires with or without Style Settings) */
+/* Phone card gap override — column-gap only, so the fixed row-gap set above is
+   untouched. */
+.is-phone .dynamic-views .dynamic-views-grid {
+  column-gap: var(--dynamic-views-card-spacing-phone, 6px);
+}
+
+/* Grid fixed cover height: slider value (default — fires with or without Style
+   Settings). The crop arms carry no trim gate on purpose: a cropped cover fills
+   its box via object-fit, so it has no letterbox bars to trim and the setting is
+   inert there. They are what the contain-gated trim rule below hands crop back
+   to — without them a crop cover would match neither arm and get no height at
+   all. Masonry states the same split as a separate crop rule in card/_cover.scss. */
 body:is(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
@@ -218,9 +215,17 @@ body:is(
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
+  .card-cover-placeholder,
+.dynamic-views:not(.image-fit-contain)
+  .dynamic-views-grid
+  .card.card-cover-top.image-format-cover
+  .card-cover,
+.dynamic-views:not(.image-fit-contain)
+  .dynamic-views-grid
+  .card.card-cover-top.image-format-cover
   .card-cover-placeholder {
   height: 0;
-  padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
+  padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
 }
 
 /* Grid dynamic cover height: match tallest image in row via JS-set variable,
@@ -233,7 +238,7 @@ body:not(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
   )
-  .dynamic-views
+  .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
   .card-cover,
@@ -241,7 +246,7 @@ body:not(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
   )
-  .dynamic-views
+  .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
   .card-cover-placeholder {
@@ -250,15 +255,30 @@ body:not(
     min(
         var(
           --row-cover-aspect-ratio,
-          var(
-            --actual-aspect-ratio,
-            var(--dynamic-views-image-aspect-ratio, 0.55)
-          )
+          var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio))
         ),
-        var(--dynamic-views-image-aspect-ratio, 0.55)
+        var(--dynamic-views-image-aspect-ratio)
       ) *
       100%
   );
+}
+
+/* Shape not known yet: collapse rather than reserving space at the fallback
+   ratio, which would paint the cover at the slider height and resize it once the
+   image arrives. Only the dynamic-height path needs this — the crop and
+   fixed-height arms above take the height from the slider, which is correct
+   before anything loads. Scoped to .has-cover so imageless cards keep their
+   reserved space. Mirrors the cover-bottom rule in card/_cover-elements.scss and
+   the Masonry rule in card/_cover.scss. */
+body:not(
+    .dynamic-views-trim-cover-bars-masonry,
+    .dynamic-views-trim-cover-bars-none
+  )
+  .dynamic-views.image-fit-contain
+  .dynamic-views-grid
+  .card.card-cover-top.image-format-cover.has-cover:not(.image-ratio-known)
+  .card-cover {
+  padding-top: 0;
 }
 
 /* Measurement lane: offscreen container for iOS pre-mount height reads.

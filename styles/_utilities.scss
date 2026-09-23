@@ -19,14 +19,6 @@
   display: none;
 }
 
-/* Hide scrollbar during scroll restoration (prevents distracting flicker) */
-.dynamic-views-restoring-scroll {
-  scrollbar-width: none !important;
-}
-.dynamic-views-restoring-scroll::-webkit-scrollbar {
-  display: none !important;
-}
-
 /* End of content indicator.
    Cards-to-line spacing follows the card gap, floored at the chrome inset.
    Everything else about the line is fixed: the inline and bottom margins cancel
@@ -34,7 +26,7 @@
    from the pane edges and from the view bottom. Safe as plain margins — this is a
    direct child of .dynamic-views, not a grid item, so no tracks shift. */
 .dynamic-views-end-indicator {
-  margin-top: var(--dynamic-views-card-gap-floored);
+  margin-top: var(--dynamic-views-cards-to-line);
   margin-inline: calc(
     var(--dynamic-views-chrome-inset) - var(--dynamic-views-bases-view-padding)
   );
@@ -79,21 +71,6 @@ body.dynamic-views-dragging .tooltip {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
 }
-/* Must override .dynamic-views-empty's min-height:unset when dropdown is open */
-.dynamic-views.dynamic-views-dropdown-expanded {
-  min-height: var(--dynamic-views-dropdown-min-height);
-}
-.dynamic-views-query-results-constrained {
-  max-height: var(--dynamic-views-query-max-height);
-  overflow-y: auto;
-}
-
-.dynamic-views {
-  .dynamic-views-query-input {
-    height: var(--dynamic-views-query-height, auto);
-  }
-}
-
 /* Boost ratio probe: width:1em resolves to pre-boost SpecifiedFontSize on
    Android, while getComputedStyle().fontSize returns the boosted value.
    Used by icon-alignment.ts to detect text autosizing ratio. */
@@ -146,4 +123,19 @@ body.dynamic-views-dragging .tooltip {
    layout and paint do not — so reading a scale off one invalidates nothing. */
 .dynamic-views-scale-probe {
   display: none;
+}
+
+/* Card width debug badge — main.ts debugWidths(), a console-only dev tool. */
+.dynamic-views-debug-width-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  z-index: 9999;
+  pointer-events: none;
+  font-family: monospace;
 }

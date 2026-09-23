@@ -1,6 +1,5 @@
 import {
   App,
-  Notice,
   Platform,
   PluginSettingTab,
   type SettingDefinitionItem,
@@ -8,8 +7,8 @@ import {
 import type DynamicViews from '../main';
 import type { PluginSettings } from './types';
 import { PLUGIN_SETTINGS } from './constants';
-import { applyOpenFileActionClass } from './core/open-file-action';
 import { getOwnerWindow } from './utils/owner-window';
+import { showNotice } from './utils/notice';
 
 /** Keys the declarative controls bind to, checked against the settings shape */
 type SettingKey = Extract<keyof PluginSettings, string>;
@@ -55,24 +54,20 @@ const SETTINGS_CONTAINER_SELECTOR =
 /** Text settings whose stored value is trimmed when the tab closes */
 const TRIMMED_KEYS = ['createdTimeProperty', 'modifiedTimeProperty'] as const;
 
-/**
- * Side effects that must run after a control writes a given key.
- *
- * Declarative controls have no per-control change callback, so `setControlValue`
- * is the single place these can live.
- */
-const CASCADES: Partial<Record<SettingKey, (plugin: DynamicViews) => void>> = {
-  openOnTitle: (plugin) => {
-    const { openOnTitle } = plugin.persistenceManager.getPluginSettings();
-    applyOpenFileActionClass(
-      [document, ...plugin.getAllPopoutDocuments()],
-      openOnTitle
-    );
-  },
-};
+/** Debounce delay for the two free-text property-name fields — the declarative
+ *  text control fires on every keystroke, and without this each one would
+ *  write data.json and broadcast PLUGIN_SETTINGS_CHANGE (which every open card
+ *  view answers with a full onDataUpdated()) once per character typed. */
+const TEXT_FIELD_DEBOUNCE_MS = 400;
 
 export class DynamicViewsSettingTab extends PluginSettingTab {
   plugin: DynamicViews;
+
+  /** Pending debounced write for a TRIMMED_KEYS field, keyed by setting key. */
+  private pendingTextWrites = new Map<
+    string,
+    { timeoutId: number; value: unknown }
+  >();
 
   constructor(app: App, plugin: DynamicViews) {
     super(app, plugin);
@@ -80,10 +75,34 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
     this.icon = 'database-zap';
   }
 
+  /** Immediately persists a debounced field's latest value and clears its pending state. */
+  private async flushPendingTextWrite(key: string): Promise<void> {
+    const pending = this.pendingTextWrites.get(key);
+    if (!pending) return;
+    getOwnerWindow(this.containerEl).clearTimeout(pending.timeoutId);
+    this.pendingTextWrites.delete(key);
+    await this.plugin.persistenceManager.setPluginSettings({
+      [key]: pending.value,
+    });
+  }
+
+  /** Immediately persists every field with a pending debounced write — used
+   *  before trimTextFieldSettings reads stored values on tab close, so trimming
+   *  sees the last-typed value rather than the last-saved one. */
+  private async flushPendingTextWrites(): Promise<void> {
+    await Promise.all(
+      Array.from(this.pendingTextWrites.keys()).map((key) =>
+        this.flushPendingTextWrite(key)
+      )
+    );
+  }
+
   /**
    * Trim whitespace from text field settings
    */
   private async trimTextFieldSettings(): Promise<void> {
+    await this.flushPendingTextWrites();
+
     const pluginSettings = this.plugin.persistenceManager.getPluginSettings();
     const trimmed: Partial<PluginSettings> = {};
     let hasChanges = false;
@@ -113,11 +132,25 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
 
   /** Replaces the default write path, including its automatic save */
   async setControlValue(key: string, value: unknown): Promise<void> {
-    await this.plugin.persistenceManager.setPluginSettings({
-      [key]: value,
-    });
-
-    CASCADES[key as SettingKey]?.(this.plugin);
+    // setPluginSettings fires PLUGIN_SETTINGS_CHANGE, which every open card view
+    // answers with onDataUpdated() — so a setting that only feeds rendering needs
+    // no side effect here.
+    if ((TRIMMED_KEYS as readonly string[]).includes(key)) {
+      // Debounce the two free-text fields — see TEXT_FIELD_DEBOUNCE_MS. Toggles
+      // and dropdowns fire far less often and stay on the immediate path below.
+      const existing = this.pendingTextWrites.get(key);
+      if (existing) {
+        getOwnerWindow(this.containerEl).clearTimeout(existing.timeoutId);
+      }
+      const timeoutId = getOwnerWindow(this.containerEl).setTimeout(() => {
+        void this.flushPendingTextWrite(key);
+      }, TEXT_FIELD_DEBOUNCE_MS);
+      this.pendingTextWrites.set(key, { timeoutId, value });
+    } else {
+      await this.plugin.persistenceManager.setPluginSettings({
+        [key]: value,
+      });
+    }
 
     // No definition's structure depends on another setting's value, so
     // re-evaluating predicates in place is enough — no rebuild needed
@@ -374,28 +407,13 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         render: (setting) => {
           setting.addButton((button) =>
             button.setButtonText('Reset').onClick(async () => {
-              await this.plugin.persistenceManager.setSettingsTemplate(
-                'grid',
-                null
-              );
-              await this.plugin.persistenceManager.setSettingsTemplate(
-                'masonry',
-                null
-              );
+              // Single save — clearSettingsTemplates() deletes both keys at
+              // once, so a failure partway through cannot leave one view type
+              // reset and the other holding its stale template.
+              await this.plugin.persistenceManager.clearSettingsTemplates();
               // The action leaves nothing on screen to confirm it, and it is
               // user-initiated, so a notice is the only feedback available.
-              const notice = new Notice(
-                'Cleared saved defaults for new plugin views.'
-              );
-              // Obsidian caches the notice container per window but does not clear
-              // the cache when the container is detached after the last notice
-              // fades, so the notice is created and never painted. Re-attach if
-              // stale — same fix as the template-save notice in bases/utils.ts.
-              const container = (notice as { containerEl?: HTMLElement })
-                .containerEl?.parentElement;
-              if (container && !container.isConnected) {
-                activeWindow.document.body.appendChild(container);
-              }
+              showNotice('Cleared saved defaults for new plugin views.');
             })
           );
         },
@@ -515,7 +533,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
 
   hide(): void {
     // Trim whitespace from text fields on close
-    void this.trimTextFieldSettings();
+    void this.trimTextFieldSettings().catch((error) =>
+      console.error('Dynamic Views: failed to trim text field settings', error)
+    );
     super.hide();
   }
 }

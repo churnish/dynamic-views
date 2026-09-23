@@ -74,8 +74,7 @@
   margin-bottom: 0;
 }
 
-.dynamic-views .dynamic-views-masonry .card,
-#{$bases-leaf} .dynamic-views .dynamic-views-masonry .card {
+.dynamic-views .dynamic-views-masonry .card {
   position: absolute;
   /* Width set explicitly via inline style, no max-width needed */
   margin: 0;
@@ -91,7 +90,7 @@
     contain: layout style;
   }
 
-  /* Grouped masonry: explicit height + border-box eats the cards-to-divider
+  /* Grouped masonry: explicit height + border-box eats the cards-to-line
      padding set by _grid-view.scss, which follows the card gap. Extend height to
      accommodate it. The divider itself is an absolutely positioned ::after and
      adds no height, so no border allowance. Last group has no padding (reset by
@@ -100,8 +99,20 @@
     .dynamic-views-group-section:not(:last-child)
     > .masonry-container {
     height: calc(
-      var(--masonry-height, auto) + var(--dynamic-views-card-gap-floored)
+      var(--masonry-height, auto) + var(--dynamic-views-cards-to-line)
     );
+  }
+
+  /* Space between the group divider and the next group's heading. Masonry sections
+     are plain blocks that stack flush, so without this the heading sits directly on
+     the line while Grid gets the same distance from its container row-gap. Fixed at
+     the native Bases container gap rather than tracking the card gap, and matching
+     Grid's row-gap — the space ABOVE the line is the group's own padding and tracks
+     the gap, so the two sides are deliberately different.
+     A margin rather than a taller container: the height above is what the divider
+     hangs off, so padding there would drag the line down with it. */
+  .dynamic-views-masonry .dynamic-views-group-section:not(:last-child) {
+    margin-bottom: var(--dynamic-views-line-to-heading);
   }
 
   /* Hide cards during layout recalc - fade out with opacity transition.
@@ -131,25 +142,12 @@
     contain: layout style paint;
   }
 
-  /* Masonry positioned cards.
-     top/left are deliberately NOT transitioned — repositioning is always instant.
-     Animated moves lag whole viewports behind fast resize drags (each ~10ms frame
-     retargets the transition; measured 2,856px), and instant writes keep positions
-     in exact sync with scrollTop compensation. Matches native Obsidian, which
-     never animates layout shifts.
-     No opacity transition — the 0→1 fade triggers GPU compositing which
-     switches text to grayscale antialiasing (visible blur on all platforms).
-     Batch append/mount fade uses card-fade-in animation instead (animations
-     override transitions). Resize fade-out has its own transition in
-     .masonry-resizing. */
+  /* Masonry positioned cards. The transition list lives on the shared .card
+     rule in _grid-masonry-shared.scss — a copy here was redundant, since
+     .masonry-resizing .card overrides transitions during resize regardless. */
   .card.masonry-positioned {
     position: absolute;
     contain: layout style paint;
-    transition:
-      box-shadow var(--dynamic-views-anim-duration-fast) ease-in-out,
-      background-color var(--dynamic-views-anim-duration-fast) ease,
-      scale var(--dynamic-views-anim-duration-fast) ease,
-      translate var(--dynamic-views-anim-duration-fast) ease;
   }
 }
 

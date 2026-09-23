@@ -3,6 +3,7 @@ import type {
   PluginData,
   PluginSettings,
   ViewDefaults,
+  ViewKind,
   SettingsTemplate,
 } from './types';
 import {
@@ -12,11 +13,54 @@ import {
   VIEW_DEFAULTS,
 } from './constants';
 import { sanitizeObject } from './utils/sanitize';
-import { hasExpectedValueType, repairEnumValue } from './core/view-validation';
+import {
+  FRACTIONAL_VIEW_DEFAULTS,
+  hasExpectedValueType,
+  repairEnumValue,
+  VIEW_DEFAULTS_RANGES,
+} from './core/view-validation';
 import { getMinimumColumnsDefault } from './core/settings-schema';
 
 const VIEW_DEFAULTS_KEYS = new Set(Object.keys(VIEW_DEFAULTS));
 const PLUGIN_SETTINGS_KEYS = new Set(Object.keys(PLUGIN_SETTINGS));
+
+/** Expected runtime type for each PluginSettings key, computed once from PLUGIN_SETTINGS. */
+const PLUGIN_SETTINGS_TYPES: Record<string, string> = {};
+for (const [key, value] of Object.entries(PLUGIN_SETTINGS)) {
+  PLUGIN_SETTINGS_TYPES[key] = typeof value;
+}
+
+/** Whether `value` is a plain object suitable for the sparse settings maps this
+ *  module reads and mutates. Malformed data.json (a string or array where an
+ *  object is expected) must not reach Object.keys()/delete — deleting an index
+ *  of a string primitive throws TypeError in strict mode and would stop the
+ *  plugin enabling. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Migrate a stale string `preventSidebarSwipe` ('disabled' / any other legacy
+ * string) to the current boolean shape. Returns whether a migration ran.
+ *
+ * MUST run before cleanupPluginSettings(): that cleaner would otherwise delete
+ * the stale string outright, silently reverting the user's choice to the
+ * default `true` instead of the `false` this migration maps 'disabled' to.
+ */
+function migratePreventSidebarSwipe(
+  settings: Record<string, unknown>
+): boolean {
+  const swipeVal = settings.preventSidebarSwipe;
+  if (typeof swipeVal !== 'string') return false;
+
+  if (swipeVal === 'disabled') {
+    settings.preventSidebarSwipe = false;
+  } else {
+    // Any other string maps to true (the default) — remove for sparse storage
+    delete settings.preventSidebarSwipe;
+  }
+  return true;
+}
 
 /**
  * Strip stale keys and default-valued keys from stored plugin settings.
@@ -36,6 +80,15 @@ function cleanupPluginSettings(settings: Record<string, unknown>): boolean {
       continue;
     }
 
+    // Delete values whose type doesn't match PLUGIN_SETTINGS — an allowed key
+    // holding the wrong type (e.g. a hand-edited "true" string) would otherwise
+    // survive untouched and override the correctly-typed default at read time.
+    if (typeof settings[key] !== PLUGIN_SETTINGS_TYPES[key]) {
+      delete settings[key];
+      changed = true;
+      continue;
+    }
+
     if (settings[key] === PLUGIN_SETTINGS[key as keyof PluginSettings]) {
       delete settings[key];
       changed = true;
@@ -46,13 +99,13 @@ function cleanupPluginSettings(settings: Record<string, unknown>): boolean {
 }
 
 /**
- * Strip stale keys, wrong-typed values, and invalid enum values from a template's settings.
- * Only ViewDefaults keys are allowed.
+ * Strip stale keys, wrong-typed values, out-of-range numbers, and invalid enum
+ * values from a template's settings. Only ViewDefaults keys are allowed.
  * Returns true if any changes were made.
  */
 function cleanupTemplateSettings(
   settings: Record<string, unknown>,
-  viewType: 'grid' | 'masonry'
+  viewType: ViewKind
 ): boolean {
   let changed = false;
 
@@ -71,6 +124,22 @@ function cleanupTemplateSettings(
       delete settings[key];
       changed = true;
       continue;
+    }
+
+    // Clamp numeric values to the schema's slider bounds — a hand-edited
+    // data.json can carry any number, same reasoning as getNumber() in
+    // settings-schema.ts.
+    const range = VIEW_DEFAULTS_RANGES[key];
+    const rawValue = settings[key];
+    if (range && typeof rawValue === 'number') {
+      const clamped = Math.min(Math.max(rawValue, range[0]), range[1]);
+      const rounded = FRACTIONAL_VIEW_DEFAULTS.has(key)
+        ? clamped
+        : Math.round(clamped);
+      if (rounded !== rawValue) {
+        settings[key] = rounded;
+        changed = true;
+      }
     }
 
     // Reset stale enum values to the field's default
@@ -108,6 +177,17 @@ function cleanupTemplateSettings(
   return changed;
 }
 
+/** Shallow equality between two sparse PluginSettings objects — same keys, same values. */
+function isSameSparseSettings(
+  a: Partial<PluginSettings>,
+  b: Partial<PluginSettings>
+): boolean {
+  const aKeys = Object.keys(a) as (keyof PluginSettings)[];
+  const bKeys = Object.keys(b) as (keyof PluginSettings)[];
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => a[key] === b[key]);
+}
+
 export class PersistenceManager {
   private plugin: Plugin;
   private data: PluginData;
@@ -125,27 +205,22 @@ export class PersistenceManager {
       (await this.plugin.loadData()) as Partial<PluginData> | null;
 
     if (loadedData) {
+      // Malformed data.json (a string or array in place of an object) must not
+      // reach the cleanup passes below — Object.keys()/delete on a primitive
+      // throws in strict mode and would stop the plugin enabling.
       this.data = {
-        pluginSettings: loadedData.pluginSettings || {},
-        templates: loadedData.templates || {},
+        pluginSettings: isPlainRecord(loadedData.pluginSettings)
+          ? loadedData.pluginSettings
+          : {},
+        templates: isPlainRecord(loadedData.templates)
+          ? loadedData.templates
+          : {},
       };
     }
 
-    // Migrate preventSidebarSwipe: stale string → boolean
-    let pluginSettingsDirty = false;
-    const swipeVal = this.data.pluginSettings.preventSidebarSwipe;
-    if (typeof swipeVal === 'string') {
-      if (swipeVal === 'disabled') {
-        (
-          this.data.pluginSettings as Record<string, unknown>
-        ).preventSidebarSwipe = false;
-      } else {
-        // Any other string maps to true (the default) — remove for sparse storage
-        delete (this.data.pluginSettings as Record<string, unknown>)
-          .preventSidebarSwipe;
-      }
-      pluginSettingsDirty = true;
-    }
+    let pluginSettingsDirty = migratePreventSidebarSwipe(
+      this.data.pluginSettings
+    );
 
     // Must run AFTER the preventSidebarSwipe migration above: the cleaner would
     // delete the stale string, silently reverting the user's choice to the
@@ -158,7 +233,12 @@ export class PersistenceManager {
     let templatesDirty = false;
     for (const viewType of ['grid', 'masonry'] as const) {
       const template = this.data.templates[viewType];
-      if (!template) continue;
+      if (template === undefined) continue;
+      if (!isPlainRecord(template)) {
+        delete this.data.templates[viewType];
+        templatesDirty = true;
+        continue;
+      }
       if (cleanupTemplateSettings(template, viewType)) {
         // Remove template entirely if no settings remain after cleanup
         if (Object.keys(template).length === 0) {
@@ -201,19 +281,24 @@ export class PersistenceManager {
       }
     }
 
+    // Skip the write and broadcast entirely when the sparse result is
+    // unchanged from what is already stored — a declarative text control
+    // fires on every keystroke, and most of those (typing then backspacing
+    // within one non-default value, for instance) produce an identical sparse
+    // object to the one already saved.
+    if (isSameSparseSettings(this.data.pluginSettings, sparse)) return;
+
     this.data.pluginSettings = sparse;
     await this.save();
     this.plugin.app.workspace.trigger(PLUGIN_SETTINGS_CHANGE);
   }
 
-  getSettingsTemplate(
-    viewType: 'grid' | 'masonry'
-  ): SettingsTemplate | undefined {
+  getSettingsTemplate(viewType: ViewKind): SettingsTemplate | undefined {
     return this.data.templates[viewType];
   }
 
   async setSettingsTemplate(
-    viewType: 'grid' | 'masonry',
+    viewType: ViewKind,
     template: SettingsTemplate | null
   ): Promise<void> {
     if (template) {
@@ -221,6 +306,16 @@ export class PersistenceManager {
     } else {
       delete this.data.templates[viewType];
     }
+    await this.save();
+  }
+
+  /** Deletes both view-type templates in a single save, so a failure cannot
+   *  leave one cleared and the other stale — the two-call sequence the Reset
+   *  button used to run (two setSettingsTemplate(..., null) calls) invited
+   *  exactly that split. */
+  async clearSettingsTemplates(): Promise<void> {
+    delete this.data.templates.grid;
+    delete this.data.templates.masonry;
     await this.save();
   }
 }

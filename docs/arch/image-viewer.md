@@ -1,8 +1,8 @@
 ---
 title: Image viewer
-description: Full screen image viewer architecture — gesture systems (hand-rolled desktop wheel/pointer, native mobile touch), keyboard handler map, arrow navigation, touch gating, the open/close animation, the three-stage close, cleanup lifecycle, and invariants.
+description: Full screen image viewer architecture — gesture systems (hand-rolled desktop wheel/pointer, native mobile touch), keyboard handler map, arrow and swipe navigation, touch gating, the open/close animation, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-17
+updated: 2026-09-23
 ---
 # Image viewer
 
@@ -13,7 +13,7 @@ See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/bl
 | Export | Role |
 |---|---|
 | `handleImageViewerTrigger()` | Entry point for card image clicks |
-| `setViewerImageSet()` | Registers a card's navigable image set at render time |
+| `setViewerImageSet()` | Registers a card's `PreloadState` at render time — its live `imageUrls` is the navigable image set |
 | `cleanupAllViewers()` | Force teardown on view destruction |
 | `closeAllViewers()` | Closes every open viewer, wherever its owning view lives |
 | `hasOpenViewer()` | O(1) "is any viewer open" test, for hot keyboard paths |
@@ -27,7 +27,7 @@ Two consequences worth stating outright:
 - **Verify native before claiming it.** Native's behaviour is frequently not where you expect: the drag cursor is a body class set from JS, not a rule in the lightbox CSS block; the titlebar name comes from `img.alt` for wikilink embeds rather than URL derivation; the close button's hover lightens via svg opacity while its colour stays fixed. Several claims in this session were wrong on first inspection because only one likely location was searched. Read the extracted renderer, and measure at runtime where possible.
 - **Reproduce native's asymmetries too.** The close button is touch-sized and gets a raised backing plate on `.is-phone` only, while the titlebar reserves `--touch-size-m` of height across all of `.is-mobile` — so on tablets the titlebar reserves space the button never fills. That is native's inconsistency and it is mirrored deliberately. An earlier change extended the touch target to `.is-mobile` on accessibility grounds and was reverted under this principle.
 
-Genuine divergences are limited to things native has no equivalent for — the plugin's Style Settings toggles — plus arrow navigation on tablets with a hardware keyboard. Each is noted where it appears below.
+Genuine divergences are limited to things native has no equivalent for — the plugin's Style Settings toggles. Each is noted where it appears below.
 
 ## The single mount
 
@@ -80,7 +80,7 @@ There is no percentage cap anywhere. An earlier `90vh`/`90vw` desktop cap made l
 
 ## Dismissal
 
-Three paths close the viewer: the `x` button, a press on the backdrop, and Escape/Space on desktop. **Pressing the image itself never dismisses** — `onOverlayClick` requires `e.target === cloneEl`, so image targets fall through. This matches the native lightbox, whose media-container click handler closes only when the target is not an `HTMLImageElement`. There is no longer a `dynamic-views-image-viewer-disable-dismiss-on-press` Style Setting; it existed solely to suppress image-press dismissal and became a no-op.
+Five paths close the viewer: the `x` button, a press on the backdrop, Escape or Space on every platform, and — in the mobile gesture backend — drag-down dismiss and pinch-to-close. **Pressing the image itself never dismisses** — `onOverlayClick` requires `e.target === cloneEl`, so image targets fall through. This matches the native lightbox, whose media-container click handler closes only when the target is not an `HTMLImageElement`. There is no longer a `dynamic-views-image-viewer-disable-dismiss-on-press` Style Setting; it existed solely to suppress image-press dismissal and became a no-op.
 
 ## Open and close animation
 
@@ -239,7 +239,15 @@ Direct `touchstart`/`touchmove`/`touchend` listeners on the container. Behavior 
 - **Momentum**: Half-life decay after touch release, native's `startMomentum`. Per frame, **in native's order**: integrate (`panX += velocityX * frameDt`), *then* decay (`velocityX *= Math.pow(0.5, frameDt / 200)`), then clamp, write, and test for the stop. Decaying first would shorten every coast by roughly 5% and move where it comes to rest, so the order is not cosmetic. The first frame has no previous timestamp to subtract and assumes 16ms. A coast refuses to start below 0.03 px/ms and stops below `(0.1/16)²` — both thresholds compared **squared**, so no frame pays for a square root. The scale check moved from per-frame to the release gate (`panThresholdMet && scale > 1`), where native keeps it.
 - **A cancelled gesture never flings.** `touchcancel` shares the touch handler, so the split lives at the release gate: native's `handlePointerCancel` calls `stopMomentum` and never starts it. Without it, WebKit taking the gesture over for a long-press image drag would fling on a release that never happened.
 - **`stopMomentum` zeroes the velocities, not just the frame.** The moving average carries across events, so cancelling the rAF alone would let the previous flick seed the next gesture's first samples. It runs on every `touchstart` (native runs it on every touch pointerdown) and from `mobileResetTransform`.
-- **Snap-back**: Pinching below 1x snaps back to 1x. Native instead treats a pinch-in from 1x as a dismiss gesture; that is not ported.
+- **Swipe navigation**: Native's `detectGesture` horizontal branch and `commitHorizontalSwipe`, with the decisions factored into pure functions in `viewer-navigation.ts` (`classifyHorizontalDrag`, `getHorizontalEdges`, `decideSwipeCommit`). What the commit does to the image is under [The swipe slide](#the-swipe-slide).
+  - **Arming**: A one-finger drag arms a swipe once it has traveled more than 20px horizontally and more than 2.5× its vertical travel. Arming ends any pan.
+  - **The edge rule**: At 1x that is enough. Zoomed in, the pan must also be within 10px of its bound in the drag's direction (native's `checkEdges`), so a zoomed image pans to its edge first and only then swipes. A horizontal drag refused this way still skips the dismiss test, as native's `else` does.
+  - **Commit**: On release, a flick faster than 0.4px/ms commits in the direction of its velocity, even against the drag — zoomed in, only once it has also covered 10% of the container width. Otherwise the drag commits past 33% of the width. A finger moving left steps forward, right steps back.
+  - **Spring-back**: A swipe that does not commit, one that is canceled (`touchcancel`), and every swipe on a single-image card — whose viewer passes no `onSwipeNavigate` — ease back to center over 200ms, as native's `resetSwipeTransform` does. Native arms and tracks on a single image too.
+  - **One composed transform**: `swipeOffset` joins the pan in `translate(panX + swipeOffset, panY + dismissOffset) scale(z)`. Native translates an unscaled wrapper and zooms the image inside it; composing is equivalent, as it already was for the dismiss offset.
+  - **A second finger abandons the swipe without springing it back.** `startPinch` clears the flag but keeps `swipeOffset`, because native's wrapper keeps its translate there. Arming a dismiss zeroes it, because native's dismiss transform overwrites the wrapper's translate.
+  - **Paint order**: The outgoing wrapper sits before `imgEl` in the DOM, and `will-change: transform` puts the live image in the positioned layer, so the incoming image paints above the outgoing one and both paint below the chrome — native's DOM order. Measured by hit-testing.
+  - **A close tears the slide down synchronously.** The gesture cleanup — stage 1 of every close — runs `mobileFinishSlide` before dropping the tween. It removes the outgoing wrapper at once: `Animation.finish()` would dispatch `finish` only at the next frame, after stage 2's `cloneEl.querySelector('img')` had already found the snapshot. It also returns the live image to center at full opacity, since dropping the tween skips the slide-in's completion and the close animation would otherwise measure a shifted, part-faded image. An exit animation already running is left as it is.
 - **WebKit drag & drop**: Touch handler uses `{ passive: true }`. WebKit fires `touchcancel` when it takes over for drag, cleaning up handler state. At scale=1, maxPan=0 so microtremor during long-press hold is clamped.
 
 ## Touch
@@ -288,27 +296,39 @@ The callback dispatches in this order:
 
 | Order | Keys | Platform | Behaviour |
 |---|---|---|---|
-| 1 | ArrowLeft, ArrowRight | Desktop + keyboard tablets | Step through the card's navigable image set. Only when the card registered a set of more than one image. See [Arrow navigation](#arrow-navigation). Tested first so the mobile block list below cannot shadow it on tablets. |
-| 2 | Space, Enter, Escape, R, ArrowDown | Mobile | Consumed, preventing underlying card/link activation. Returning `false` does the blocking that a hand-rolled `stopPropagation()` used to. |
-| 3 | Escape, Space | Desktop | Close the viewer. Space would otherwise scroll the pane or re-activate the card underneath. |
+| 1 | ArrowLeft, ArrowRight | All | Step through the card's navigable image set. Only when the card registered a set of more than one image. See [Navigation](#navigation). Tested first so the mobile block list below cannot shadow it on mobile. |
+| 2 | Escape, Space | All | Close the viewer. Space would otherwise scroll the pane or re-activate the card underneath. |
+| 3 | Enter, R, ArrowDown | Mobile | Consumed, preventing underlying card/link activation. Returning `false` does the blocking that a hand-rolled `stopPropagation()` used to. |
 
 Anything else returns `undefined` and falls through to the parent scope.
 
 **There is no leaf guard.** The clone covers the whole window and there is at most one open at a time, so "which pane owns these keys" cannot arise. The removed `isConstrainedViewerInactive()` existed solely because a leaf-mounted clone could sit in an inactive pane while another pane held focus.
 
-## Arrow navigation
+## Navigation
 
-ArrowLeft/ArrowRight step through the images a card can already navigate. Enabled on desktop always, and on tablets when a hardware keyboard is attached (`Platform.isTablet && hasPhysicalKeyboard()`); phones are excluded even with a keyboard. There is no swipe gesture in the viewer on any platform.
+Two inputs step through the images a card can already navigate. Both go through `stepImage`, and both exist only when the card registered a set of more than one image:
 
-`hasPhysicalKeyboard()` is a local accessor, not a `Platform` property — see its doc comment in `image-viewer.ts` for why module augmentation cannot reach it, and why it can only ever widen the mobile case.
+- **Arrow keys, on every platform.** ArrowLeft steps back, ArrowRight forward. There is no platform gate, matching native's keydown handler — a device without a keyboard cannot send an arrow key in the first place. It is deliberately not gated on `Platform.hasPhysicalKeyboard` either: gating on it left arrow navigation and the Escape close dead on tablets, and Obsidian 1.14.2 sets it on mobile only once, at startup, from the Capacitor Keyboard plugin, so a keyboard attached later never counts.
+- **Swipes, in the mobile gesture backend** — phones and tablets alike. The desktop backend has none, as native's swipe is touch-only. A committed swipe calls the `onSwipeNavigate` callback passed to `setupImageViewerGestures()`, which returns whether the viewer moved to another image. Arming and commit are under [Mobile: native touch handler](#mobile-native-touch-handler).
 
-Tablets run the **mobile** gesture backend, so `desktopResetTransform` is null. `resetZoom()` therefore also calls `mobileResetTransform()`, exposed from the mobile gesture closure, to zero `scale`/`panX`/`panY` and cancel momentum — otherwise a navigated image would inherit the previous zoom. Bounds need no extra handling: `mobileLoadHandler` re-clamps the pan on every load, src swaps included, and the clamp reads the image's live dimensions rather than any cached ones.
+Phones and tablets run the **mobile** gesture backend, so `desktopResetTransform` is null. `resetZoom()` therefore also calls `mobileResetTransform()`, exposed from the mobile gesture closure, to zero `scale`/`panX`/`panY` and the swipe offset, cancel momentum, and remove any running slide — otherwise a navigated image would inherit the previous zoom. Bounds need no extra handling: `mobileLoadHandler` re-clamps the pan on every load, src swaps included, and the clamp reads the image's live dimensions rather than any cached ones.
+
+### The swipe slide
+
+An arrow key swaps the image in place. A committed swipe slides instead, as native's `navigateMedia` does whenever it has a swipe offset to start from. Two elements take part:
+
+| Element | What it is | Motion |
+|---|---|---|
+| Outgoing | `.dynamic-views-viewer-slide`, a full-size centering box inserted just before `imgEl` (native's `.media-wrapper.is-sliding`), holding a shallow clone of `imgEl` taken before navigating swaps its `src` — outgoing zoom and pan included | WAAPI, from the release offset to 50px past the container edge in the swipe's direction. 300ms from a standstill, shortening with the distance the finger already covered down to 80ms — `computeExitDurationMs`, shared with the dismiss exit |
+| Incoming | The live `imgEl`, already swapped to the new image at 1x | The viewer tween, 250ms, from 20% of the container width on the side opposite the exit to center, fading from 0 to 1 |
+
+**A broken incoming image snaps.** `onNavError` retries through `showIndex()`, whose `resetZoom()` removes the outgoing slide and jumps the slide-in to its end, so the retry swaps in instantly. Native has no broken-image skip to compare against.
 
 ### The navigable set
 
-`setViewerImageSet(embedEl, urls)` registers what the viewer may step through, keyed in a module-scope `WeakMap` by the `.dynamic-views-image-embed` element — the same element `handleImageViewerTrigger` receives as `e.currentTarget`. DOM-keyed, so entries are collected when cards unmount; there is no explicit cleanup.
+`setViewerImageSet(embedEl, preloadState)` registers the card's `PreloadState` (`src/core/slideshow.ts`), keyed in a module-scope `WeakMap` by the `.dynamic-views-image-embed` element — the same element `handleImageViewerTrigger` receives as `e.currentTarget`. The state's live `imageUrls` is what the viewer may step through. DOM-keyed, so entries are collected when cards unmount; there is no explicit cleanup.
 
-Two render sites in `shared-renderer.ts` populate it, both with the already-capped arrays:
+Two render sites in `shared-renderer.ts` populate it, both with a state built from the already-capped arrays:
 
 | Site | Array | Cap |
 |---|---|---|
@@ -317,7 +337,9 @@ Two render sites in `shared-renderer.ts` populate it, both with the already-capp
 
 `scrubUrls` is capped and gated by the caller — thumbnails check their own scrubbing setting, covers check the navigation mode — so `renderImage` needs no extra condition. Every other format — Slide-mode covers aside, plus posters, backdrops, single-image thumbnails and single-image covers — registers nothing, and the viewer is inert there.
 
-**The viewer steps a snapshot, not the live array.** The `WeakMap` stores the array the renderer passed, by reference; the copy is taken in `openImageViewer` (`viewerImageSets.get(embedEl)?.slice()`). Taking it at open rather than at registration is both cheaper — cards whose viewer never opens pay for no copy — and better ordered, since URLs at indices 1+ are validated only on hover or first touch and the broken ones are spliced out of this very array before the copy is made. Both source arrays are spliced in place by the card's broken-URL recovery while the viewer may be open (`createPreloadBrokenHandler` for slideshows, the `tryNextImage` and `nextImg` error handlers for scrubbable covers and thumbnails). Holding the live array would silently shift `currentIndex` mid-session and could shrink the set below the `length > 1` gate evaluated at open. Broken entries are still skipped — via the global `brokenImageUrls`, not via array mutation.
+**The viewer steps a snapshot, not the live array.** The `WeakMap` stores the state the renderer passed, by reference; the copy is taken in `openImageViewer` (`state.imageUrls.slice()`). Taking it at open rather than at registration is both cheaper — cards whose viewer never opens pay for no copy — and better ordered, since URLs at indices 1+ are validated only on hover or first touch and the broken ones are spliced out of this very array before the copy is made. Both source arrays are spliced in place by the card's broken-URL recovery while the viewer may be open (`createPreloadBrokenHandler` for slideshows, the `tryNextImage` and `nextImg` error handlers for scrubbable covers and thumbnails). Holding the live array would silently shift `currentIndex` mid-session and could shrink the set below the `length > 1` gate evaluated at open. Broken entries are still skipped — via the global `brokenImageUrls`, not via array mutation.
+
+**Opening the viewer claims the card's preload slot**, exactly like a hover session or a swipe — the claim runs immediately after the snapshot above, past both `abandonViewerOpen` bails, so a failed open never claims. Each arrow step or swipe claims again, before computing the next index, mirroring `userNavigate` in `renderSlideshow`. See [Preload scheduling](image-navigation.md#preload-scheduling).
 
 ### Index independence
 
@@ -343,7 +365,9 @@ On error the handler marks the URL broken and retries in the same direction, bou
 
 ### Zoom and gestures across steps
 
-`showIndex` calls `gestureControls.resetZoom()` before swapping `src` so the incoming image starts at 1x. `.is-pannable` self-clears on the next frame, when `applyDesktopTransform` (or the mobile `applyTransform`) sees the scale back at 1.
+`showIndex` calls `gestureControls.resetZoom()` before swapping `src` so the incoming image starts at 1x. `.is-pannable` then clears once `applyDesktopTransform` (on the next frame) or the mobile `applyTransform` (at once) sees the scale back at 1.
+
+A swipe slide is the exception. Its snapshot keeps the outgoing zoom, and the backend holds `.is-pannable` until the incoming animation ends, since native toggles its zoom class only in the reset that ends `navigateMedia`'s incoming animation.
 
 `ensureGestures()` closes a hole navigation opens: if the *first* image is broken, gestures never attached and nothing re-arms them. Without it, navigating to a valid image would leave that image with no pan, no wheel zoom, and no working `resetZoom` for the rest of the viewer session. `showIndex` calls it on every successful load. It is also how the viewer attaches gestures at all — see [Gesture attachment is deferred](#gesture-attachment-is-deferred).
 
@@ -404,8 +428,13 @@ Card keyboard navigation reads a closing clone as closed: `isImageViewerBlocking
 
 Both post-close restorations are handed to `restoreViewerSource()`, a private helper in the same file:
 
-- **Hover intent**: Restores `.interact` and `.interact-hover` on the original card to work around an Electron hit-testing issue where `:hover` and `mouseenter` are unreliable after clone overlay removal. The `restoreHoverIntent` parameter (default `true`) is `false` when a new viewer pre-empts the current one. When the cursor is outside the card both classes are removed instead — the `pointerleave` that would normally clear them already fired under the overlay and will not fire again, and a stranded `.interact-hover` holds the image zoom open.
-- **Scrub resume**: Tracks cursor position in the `viewerCursorPositions` `WeakMap` (set by a `mousemove` listener on the overlay during open). On close, dispatches a synthetic `pointermove` to resume scrubbing if the cursor is still over a multi-image cover or thumbnail, and a `pointerleave` if it is out of bounds. Both must be `PointerEvent`s carrying `pointerType: 'mouse'` — the scrub handlers bind `pointermove`/`pointerleave` and gate on `isHoverPointer`, so a `MouseEvent` reaches no listener and fails silently.
+- **Hover intent**: Restores `.interact` and `.interact-hover` on the original card to work around an Electron hit-testing issue where `:hover` and `mouseenter` are unreliable after clone overlay removal. The `restoreHoverIntent` parameter (default `true`) is `false` when a new viewer pre-empts the current one. When the cursor is outside the card both classes are removed instead — the `pointerleave` that would normally clear them already fired under the overlay and will not fire again, and a stranded `.interact-hover` holds the image zoom open. Gated on `canHoverInput`, matching the hover-intent wiring in `shared-renderer.ts`.
+- **Scrub resume**: Tracks the hover pointer in the `viewerCursorPositions` `WeakMap`. On close, dispatches a synthetic `pointermove` to resume scrubbing if the pointer is still over a multi-image cover or thumbnail, and a `pointerleave` if it is out of bounds or untracked. Both must be `PointerEvent`s carrying `pointerType: 'mouse'` — the scrub handlers bind `pointermove`/`pointerleave` and gate on `isHoverPointer`, so a `MouseEvent` reaches no listener and fails silently.
+- **What gets tracked**: Only hover pointers — a mouse, a trackpad, or an Apple Pencil in hover range — ever supply a position, so a finger never does:
+  - The trigger seeds the click position, but only on a `canHover` device. WebKit reports every tap's `click` as `pointerType: 'mouse'`, so the event cannot say what made it.
+  - The overlay records `pointerover` and `pointermove` filtered through `isHoverPointer`. `pointerover` catches a Pencil already hovering where the overlay opens, which WebKit reports the moment it appears. `mousemove` is not used: its compatibility events carry no `pointerType`, so a Pencil and a finger look alike.
+  - A hover-pointer `pointerleave` on the overlay drops the position. That covers a mouse leaving the window and a Pencil lifted out of range, which WebKit reports as a pen `pointerleave` at `-1, -1`. A Pencil tap fires one too, but its hover moves resume straight after.
+- **Untracked pointer**: With no position left, the close counts as a leave. The hover source is released, and the `pointerleave` returns a multi-image surface to its first image, rewinding the touch-swipe index with it so the next swipe steps on from there. A finger-only device always takes this path.
 
 ## Key types
 
@@ -423,9 +452,9 @@ interface ViewerGestureControls {
 }
 ```
 
-Returned by `setupImageViewerGestures()`. `resetZoom` is called only from arrow navigation, which is desktop-only plus keyboard-equipped tablets. `ensureGestures` is called from there too, but is also the viewer's **only** attachment path, since the viewer passes `autoAttach: false`.
+Returned by `setupImageViewerGestures()`. `resetZoom` is called only from navigation — arrow keys and swipes, on every platform. `ensureGestures` is called from there too, but is also the viewer's **only** attachment path, since the viewer passes `autoAttach: false`.
 
-The navigable set is a bare `string[]`, registered by `setViewerImageSet()` from the renderer. It carried a `format` discriminator until the two per-format looping settings it selected between were removed; navigation now always wraps. See [Arrow navigation](#arrow-navigation).
+The navigable set is the card's `PreloadState` (`src/core/slideshow.ts`), registered by `setViewerImageSet()` from the renderer — its live `imageUrls` is the set. It carried a `format` discriminator until the two per-format looping settings it selected between were removed; navigation now always wraps. See [Navigation](#navigation).
 
 ## Invariants
 

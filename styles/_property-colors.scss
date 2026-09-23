@@ -124,7 +124,7 @@ $hue-presets: ();
   $selector: ':is(.property-name, .property-name-inline)'
 );
 // One setting for every property row: has-name/has-name-inline is set uniformly
-// from settings.propertyNames, so the old with-names/without-names split was only
+// from settings.propertyNamePosition, so the old with-names/without-names split was
 // ever a proxy for a setting the view now owns.
 @include color-setting(
   'property-value-color',
@@ -252,8 +252,13 @@ $hue-presets: ();
    Accent 94/255.
    .interact-hover, not .interact: .interact is set by a touch press too, while
    .interact-hover is published by setupHoverIntent only after isHoverPointer()
-   accepts the pointer type. */
-body.dynamic-views-open-on-title
+   accepts the pointer type.
+   The gate is a compound on the view container rather than a body class, so this
+   rule now carries `.dynamic-views` as well — it stays three classes clear of the
+   `a:active` press rule it must outrank. The one rule at the same class count,
+   `.interact .card-title a.precise-hover:active:not(.is-title-hover-hit)`, can
+   never match at the same time as this one. */
+.dynamic-views.dynamic-views-open-on-title
   .card.interact-hover
   .card-title
   a.is-title-hover-hit {

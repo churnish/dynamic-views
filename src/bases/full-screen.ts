@@ -1798,7 +1798,11 @@ export class FullScreenController {
       return;
     }
 
-    const isOpenOnTitle = this.body.classList.contains(OPEN_ON_TITLE_CLASS);
+    // The view's own container, not the body: the regime is per view, so a
+    // titleless view in this window opens on the card while a titled one beside
+    // it opens on the title.
+    const isOpenOnTitle =
+      this.container.classList.contains(OPEN_ON_TITLE_CLASS);
 
     // Don't reveal bars when tapping a card image — let image viewer handle it.
     // Exception: reveal if image viewer disabled via Style Settings AND

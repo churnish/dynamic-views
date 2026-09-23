@@ -1,9 +1,12 @@
 import { vi, type Mock } from 'vitest';
 
-// Mock slideshow before importing the module under test
+// Mock slideshow before importing the module under test. claimPreload is a
+// plain spy — this file only has to verify the handler calls it with the
+// right state and acts on its return value, not reproduce its real dedup
+// logic (covered separately in slideshow-preload.test.ts).
 vi.mock('../../src/core/slideshow', () => ({
   getCachedBlobUrl: vi.fn((url: string) => url),
-  preloadImageBatch: vi.fn(),
+  claimPreload: vi.fn(),
 }));
 
 // Mock image-loader
@@ -18,7 +21,11 @@ import {
   observeScrubReset,
   unobserveScrubReset,
 } from '../../src/core/multi-image-nav';
-import { getCachedBlobUrl, preloadImageBatch } from '../../src/core/slideshow';
+import {
+  claimPreload,
+  getCachedBlobUrl,
+  type PreloadState,
+} from '../../src/core/slideshow';
 import { SCROLL_THROTTLE_MS } from '../../src/core/constants';
 
 // Obsidian's addClass/removeClass extensions on HTMLElement (not present in jsdom)
@@ -181,7 +188,7 @@ describe('setupTouchSwipeNavigation', () => {
   let indicator: HTMLElement;
   let imageUrls: string[];
   let controller: AbortController;
-  let preloadGuard: { done: boolean };
+  let preloadState: PreloadState;
   let brokenHandler: Mock;
 
   beforeEach(() => {
@@ -191,10 +198,19 @@ describe('setupTouchSwipeNavigation', () => {
 
     imageUrls = ['/img/a.jpg', '/img/b.jpg', '/img/c.jpg'];
     controller = new AbortController();
-    preloadGuard = { done: false };
     brokenHandler = vi.fn();
+    preloadState = {
+      imageUrls,
+      signal: controller.signal,
+      onBroken: brokenHandler,
+      queue: null,
+      loaded: new Set(),
+      inFlight: new Set(),
+      pending: [],
+      running: 0,
+    };
     vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
-    vi.mocked(preloadImageBatch).mockReset();
+    vi.mocked(claimPreload).mockReset();
 
     // Mock getBoundingClientRect for thumb
     thumbEl.getBoundingClientRect = vi.fn(() => ({
@@ -218,48 +234,82 @@ describe('setupTouchSwipeNavigation', () => {
     }
   });
 
-  it('triggers preload on first touch pointerdown', () => {
+  // ── Preload trigger ─────────────────────────────────────────────────────
+  //
+  // Entry is not intent. A finger landing on a scrubbable surface is as often
+  // the start of a vertical scroll flick as of a swipe, so the claim waits
+  // for the first frame the gesture actually commits — even though that costs
+  // the first swipe on a cold card a placeholder. Every later commit claims
+  // too; claimPreload's own dedup decides whether that starts new work.
+
+  /** Wire the handler under test with this suite's shared fixtures. */
+  function mountSwipe(): void {
     setupTouchSwipeNavigation({
       scrubEl: thumbEl,
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
+  }
+
+  /** A left swipe past the direction threshold — one committed frame change. */
+  function swipeLeft(): void {
+    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
+    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+  }
+
+  it('warms nothing when a finger merely lands on the surface', () => {
+    mountSwipe();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
       clientX: 50,
     });
 
-    expect(preloadGuard.done).toBe(true);
-    expect(preloadImageBatch).toHaveBeenCalledWith(
-      imageUrls,
-      controller.signal,
-      brokenHandler
-    );
+    expect(claimPreload).not.toHaveBeenCalled();
   });
 
-  it('does not trigger preload on second touch', () => {
-    preloadGuard.done = true;
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
-    });
+  // The scroll flick this whole change exists for: the touch lands, the gesture
+  // locks vertical, and no frame ever changes.
+  it('warms nothing when the gesture locks vertical', () => {
+    mountSwipe();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
       clientX: 50,
+      clientY: 10,
+    });
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'touch',
+      clientX: 55,
+      clientY: 25,
     });
 
-    expect(preloadImageBatch).not.toHaveBeenCalled();
+    expect(claimPreload).not.toHaveBeenCalled();
+  });
+
+  it('claims the preload slot on the first committed frame change', () => {
+    vi.mocked(claimPreload).mockReturnValue(true);
+    mountSwipe();
+
+    swipeLeft();
+
+    expect(claimPreload).toHaveBeenCalledTimes(1);
+    expect(claimPreload).toHaveBeenCalledWith(preloadState);
+  });
+
+  // Every commit claims — claimPreload's own idempotency, not anything this
+  // handler tracks, is what makes a saturated active card a no-op.
+  it('claims again on the next committed frame change', () => {
+    vi.mocked(claimPreload).mockReturnValue(true);
+    mountSwipe();
+
+    swipeLeft();
+    swipeLeft();
+
+    expect(claimPreload).toHaveBeenCalledTimes(2);
   });
 
   it('enters scrub mode on pointermove > 10px delta', () => {
@@ -268,9 +318,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -292,9 +340,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -335,9 +381,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -359,9 +403,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
       onFrameChange,
     });
 
@@ -384,9 +426,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
       onFrameChange,
     });
 
@@ -408,9 +448,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -435,9 +473,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     // Left swipe to advance to index 1
@@ -482,9 +518,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     // First swipe (left — advance)
@@ -529,9 +563,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -561,9 +593,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -590,9 +620,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     // Horizontal swipe to enter scrub mode
@@ -627,9 +655,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -652,9 +678,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', {
@@ -667,7 +691,7 @@ describe('setupTouchSwipeNavigation', () => {
     });
 
     expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
-    expect(preloadImageBatch).not.toHaveBeenCalled();
+    expect(claimPreload).not.toHaveBeenCalled();
   });
 
   it('reset function cancels animation, resets index, and restores images', () => {
@@ -676,9 +700,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     // Swipe to advance
@@ -710,9 +732,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     // Enter scrub mode via horizontal swipe
@@ -746,9 +766,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     // Left swipe → advance to index 1
@@ -786,9 +804,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
@@ -809,9 +825,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
@@ -838,9 +852,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls: [],
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
       onFrameChange,
     });
 
@@ -869,9 +881,7 @@ describe('setupTouchSwipeNavigation', () => {
       cardEl,
       imageUrls,
       signal: controller.signal,
-      preloadSignal: controller.signal,
-      preloadGuard,
-      brokenHandler,
+      preloadState,
     });
 
     // Left swipe to advance
@@ -896,6 +906,101 @@ describe('setupTouchSwipeNavigation', () => {
     // Animation classes removed
     expect(currImg.classList.contains('slideshow-exit-left')).toBe(false);
     expect(nextImg.classList.contains('slideshow-enter-left')).toBe(false);
+  });
+});
+
+// ── Mobile: only a finger may swipe ───────────────────────────────────────
+//
+// On mobile, a mouse, trackpad, or pen already hover-scrubs this surface, so
+// letting the same device also swipe it would fight the scrub. Body carries
+// `is-mobile`, read once at setup — matching the production code path.
+
+describe('setupTouchSwipeNavigation on mobile', () => {
+  let thumbEl: HTMLElement;
+  let currImg: HTMLImageElement;
+  let cardEl: HTMLElement;
+  let imageUrls: string[];
+  let controller: AbortController;
+  let preloadState: PreloadState;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    document.body.classList.add('is-mobile');
+    ({ thumbEl, currImg, cardEl } = createDualImageThumb());
+
+    imageUrls = ['/img/a.jpg', '/img/b.jpg', '/img/c.jpg'];
+    controller = new AbortController();
+    preloadState = {
+      imageUrls,
+      signal: controller.signal,
+      queue: null,
+      loaded: new Set(),
+      inFlight: new Set(),
+      pending: [],
+      running: 0,
+    };
+    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
+
+    thumbEl.getBoundingClientRect = vi.fn(() => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 300,
+      bottom: 50,
+      width: 300,
+      height: 50,
+      toJSON: () => {},
+    }));
+  });
+
+  afterEach(() => {
+    controller.abort();
+    vi.useRealTimers();
+    document.body.classList.remove('is-mobile');
+    while (document.body.firstChild) {
+      document.body.removeChild(document.body.firstChild);
+    }
+  });
+
+  it('a pen pointer sequence does not change the frame', () => {
+    setupTouchSwipeNavigation({
+      scrubEl: thumbEl,
+      cardEl,
+      imageUrls,
+      signal: controller.signal,
+      preloadState,
+    });
+
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      clientX: 50,
+    });
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      clientX: 38,
+    });
+    firePointer(thumbEl, 'pointerup', { pointerType: 'pen', pressure: 0.5 });
+
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(currImg.classList.contains('slideshow-exit-left')).toBe(false);
+  });
+
+  it('a touch sequence still changes the frame', () => {
+    setupTouchSwipeNavigation({
+      scrubEl: thumbEl,
+      cardEl,
+      imageUrls,
+      signal: controller.signal,
+      preloadState,
+    });
+
+    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
+    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+
+    expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
   });
 });
 

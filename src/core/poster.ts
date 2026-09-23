@@ -11,12 +11,10 @@ import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { URL_ICON_SELECTOR } from './constants';
 import { setInteractSource } from './hover-and-touch';
 
-/** Exported for the subtitle continuation measure, which must read a clipped subtitle in its unclipped state — `display: none !important` measures a zero-width first word. */
-export const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
+const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
 const HAS_PARAGRAPHS_CLASS = 'has-paragraphs';
 const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
-/** Exported for the same reason: a measure that leaves `clampToFit`'s override in place reads the previous clip's clamp. */
-export const TITLE_LINES_VAR = '--dynamic-views-title-lines';
+const TITLE_LINES_VAR = '--dynamic-views-title-lines';
 const SUBTITLE_LINES_VAR = '--dynamic-views-subtitle-lines';
 const INTERACTIVE_SELECTOR =
   'a, button, input, select, textarea, .tag, .path-segment, .path-separator, .clickable-icon, .multi-select-pill, .checkbox-container';
@@ -45,6 +43,22 @@ function clampToFit(
   const applied = isNaN(cap) ? fits : Math.min(fits, cap);
   el.setCssProps({ [cssVar]: String(applied) });
   return applied;
+}
+
+/**
+ * Whether a poster card is eligible for the static-overflow clip pass —
+ * `clipPosterStaticOverflowBatch` expects pre-filtered cards. A card with a
+ * real image (`has-poster`) is clippable only under interact-to-reveal-off
+ * (`.poster-static`); a colour/icon/emoji-filled poster carries no image to
+ * clip against and is clippable only in a Grid view.
+ */
+export function isClippablePosterCard(el: HTMLElement): boolean {
+  return (
+    el.classList.contains('image-format-poster') &&
+    (el.classList.contains('has-poster')
+      ? !!el.closest('.poster-static')
+      : !!el.closest('.dynamic-views-grid'))
+  );
 }
 
 /** Handles poster tap-to-reveal toggle. Returns true if the event was consumed. */
@@ -165,10 +179,8 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
 
   const titleEl = contentEl.querySelector<HTMLElement>('.card-title');
   if (titleEl) titleEl.style.removeProperty(TITLE_LINES_VAR);
-  // The clamp variable still goes on .card-title — .card-title-text inherits it
-  // — but the rect must come from the text box: under inline placement
-  // .card-title also boxes the subtitle, and a dropped subtitle would inflate
-  // the rect the title clip is fitted against.
+  // The clamp variable goes on .card-title — .card-title-text inherits it — but
+  // the rect must come from the text box, which is the element the clamp acts on.
   const titleTextEl =
     titleEl?.querySelector<HTMLElement>('.card-title-text') ?? null;
 
@@ -177,13 +189,9 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   let subtitleEl: HTMLElement | null = null;
   const titleArea = contentEl.querySelector('.card-title-area');
   if (titleArea) {
-    // Every placement is clippable, inline included: an inline subtitle is
-    // atomic until a continuation measurement promotes it to a block-level clamp
-    // box pulled onto the title's last line, and in both states it carries its own
-    // -webkit-line-clamp reading SUBTITLE_LINES_VAR and reports a real rect — so
-    // clampToFit governs it exactly as it governs a block subtitle. Every
-    // continuation measure precedes the clip that follows it in the same flow,
-    // never the reverse.
+    // Clippable in either placement: the subtitle carries its own
+    // -webkit-line-clamp reading SUBTITLE_LINES_VAR and reports a real rect, so
+    // clampToFit governs it like any other clip target.
     subtitleEl = titleArea.querySelector<HTMLElement>('.card-subtitle');
     if (subtitleEl) {
       subtitleEl.style.removeProperty(SUBTITLE_LINES_VAR);
@@ -390,22 +398,13 @@ function applyPosterClipDecisions(
 /**
  * Measures card-content and hides bottom-up elements that don't fit.
  * For partially-visible text elements, reduces line clamp instead of hiding.
+ *
+ * A single-card call into the batch below — the five phases collapse to the
+ * same clear/measure/clamp/measure/clip sequence for one card, so keeping a
+ * second hand-rolled copy here bought nothing but drift risk.
  */
 export function clipPosterStaticOverflow(cardEl: HTMLElement): void {
-  const prepared = clearPosterClipState(cardEl);
-  if (!prepared) return;
-  const paragraphClamp = measurePreparedParagraphClamp(prepared);
-  // Paragraphs must carry their container-budget clamp before the poster
-  // geometry read — measuring unclamped text inflates scrollHeight and shifts
-  // every rect below the preview, changing which elements get hidden.
-  if (paragraphClamp) applyParagraphClamp(paragraphClamp);
-  const caps = readPosterLineCaps(
-    cardEl.closest('.dynamic-views'),
-    getOwnerWindow(cardEl)
-  );
-  const measured = measurePosterClipGeometry(cardEl, prepared, caps);
-  if (!measured) return;
-  applyPosterClipDecisions(prepared, measured, paragraphClamp);
+  clipPosterStaticOverflowBatch([cardEl]);
 }
 
 /**

@@ -12,25 +12,28 @@ import type {
 import type {
   PluginSettings,
   ViewDefaults,
+  ViewKind,
   ResolvedSettings,
   TextColorPreset,
   ViewBackgroundPreset,
   CardBackgroundPreset,
   ShadowDepthPreset,
   ShadowColorPreset,
+  SettingsTemplate,
 } from '../types';
-import {
-  VIEW_DEFAULTS,
-  BASES_DEFAULTS,
-  SEEDED_TITLE_PROPERTY,
-} from '../constants';
+import { VIEW_DEFAULTS, BASES_DEFAULTS, newViewOverrides } from '../constants';
 import {
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_RANGES,
   FRACTIONAL_VIEW_DEFAULTS,
   parseEmbeddedHeight,
 } from './view-validation';
-import { stripNotePrefix } from './property-display';
+import { stripNotePrefix, isSameProperty } from './property-display';
+import { isConfigEmbedded } from '../bases/view-context';
+import {
+  getConfigBaseFile,
+  isUninitializedViewConfig,
+} from '../bases/base-file';
 import { getFirstPropertyName } from './property-extraction';
 import { COLOR_PROPERTY_KEYS } from './preset-values';
 import type {
@@ -40,15 +43,18 @@ import type {
 } from './preset-values';
 
 /** Masonry defaults to 2 minimum columns; all other view types default to 1. */
-export function getMinimumColumnsDefault(viewType?: string): 1 | 2 {
+export function getMinimumColumnsDefault(viewType?: ViewKind): 1 | 2 {
   return viewType === 'masonry' ? 2 : 1;
 }
 
-/** Minimal Bases config interface — subset of BasesViewConfig used by settings readers */
-interface BasesConfig {
-  get(key: string): unknown;
-  getOrder(): string[];
+/** The one PersistenceManager method getBasesViewOptions() needs — stated
+ *  structurally rather than imported, to stay out of the main.ts import cycle. */
+interface SchemaPersistenceManager {
+  getSettingsTemplate(viewType: ViewKind): SettingsTemplate | undefined;
 }
+
+/** The part of BasesViewConfig the settings readers use. */
+type BasesConfig = Pick<BasesViewConfig, 'get' | 'getOrder'>;
 
 /**
  * Read a boolean config value, falling back on anything non-boolean, so a
@@ -71,11 +77,9 @@ function getConfigBool(
  */
 const CUSTOM_COLOR_PLACEHOLDER = '#ff0000, rgb(255 0 0), red';
 
-const TEXT_COLOR_OPTIONS: Record<TextColorPreset, string> = {
-  faint: 'Faint',
-  muted: 'Muted',
-  normal: 'Normal',
-  accent: 'Accent',
+/** Labels for THEME_COLOR_PRESETS (preset-values.ts), spread into every option
+ *  map below at its own position — one source for the eight theme colour names. */
+const THEME_COLOR_LABELS = {
   red: 'Red',
   orange: 'Orange',
   yellow: 'Yellow',
@@ -84,6 +88,14 @@ const TEXT_COLOR_OPTIONS: Record<TextColorPreset, string> = {
   blue: 'Blue',
   purple: 'Purple',
   pink: 'Pink',
+} as const;
+
+const TEXT_COLOR_OPTIONS: Record<TextColorPreset, string> = {
+  faint: 'Faint',
+  muted: 'Muted',
+  normal: 'Normal',
+  accent: 'Accent',
+  ...THEME_COLOR_LABELS,
   property: 'Property',
   custom: 'Custom',
 };
@@ -91,14 +103,7 @@ const TEXT_COLOR_OPTIONS: Record<TextColorPreset, string> = {
 const VIEW_BACKGROUND_OPTIONS: Record<ViewBackgroundPreset, string> = {
   default: 'Default',
   accent: 'Accent',
-  red: 'Red',
-  orange: 'Orange',
-  yellow: 'Yellow',
-  green: 'Green',
-  cyan: 'Cyan',
-  blue: 'Blue',
-  purple: 'Purple',
-  pink: 'Pink',
+  ...THEME_COLOR_LABELS,
   flexoki: 'Flexoki',
   ayu: 'Ayu',
   catppuccin: 'Catppuccin',
@@ -115,14 +120,7 @@ const CARD_BACKGROUND_OPTIONS: Record<CardBackgroundPreset, string> = {
   subtle: 'Subtle',
   strong: 'Strong',
   accent: 'Accent',
-  red: 'Red',
-  orange: 'Orange',
-  yellow: 'Yellow',
-  green: 'Green',
-  cyan: 'Cyan',
-  blue: 'Blue',
-  purple: 'Purple',
-  pink: 'Pink',
+  ...THEME_COLOR_LABELS,
   property: 'Property',
   custom: 'Custom',
 };
@@ -137,14 +135,7 @@ const SHADOW_DEPTH_OPTIONS: Record<ShadowDepthPreset, string> = {
 const SHADOW_COLOR_OPTIONS: Record<ShadowColorPreset, string> = {
   default: 'Default',
   accent: 'Accent',
-  red: 'Red',
-  orange: 'Orange',
-  yellow: 'Yellow',
-  green: 'Green',
-  cyan: 'Cyan',
-  blue: 'Blue',
-  purple: 'Purple',
-  pink: 'Pink',
+  ...THEME_COLOR_LABELS,
   property: 'Property',
   custom: 'Custom',
 };
@@ -161,7 +152,7 @@ const SHADOW_COLOR_OPTIONS: Record<ShadowColorPreset, string> = {
  * @param config - Runtime config passed by Obsidian (undocumented — official type says no param)
  */
 export function getBasesViewOptions(
-  viewType?: 'grid' | 'masonry',
+  viewType?: ViewKind,
   config?: BasesViewConfig
 ): BasesAllOptions[] {
   // Merge settings template into defaults for NEW views only.
@@ -171,42 +162,26 @@ export function getBasesViewOptions(
   // Apply view-type-specific defaults before template merge so template can override them
   d.minimumColumns = getMinimumColumnsDefault(viewType);
 
-  // Must agree with CardViewShared.isUninitializedView() and cleanUpBaseFile()'s
-  // own predicate, legacy `id` included — a view written before `newView` existed
-  // must not read as new here either, or the GUI offers template values over
-  // settings it already has.
-  const isNewView =
-    !config ||
-    (config.get('newView') !== false && typeof config.get('id') !== 'string');
+  // No config at all is Obsidian asking for plain schema defaults, which is the new-view answer.
+  const isNewView = !config || isUninitializedViewConfig(config);
 
   // cleanUpBaseFile seeds the title, but its `.base` write lands up to a save
   // debounce later, so the picker would read empty while the card already shows a
-  // title. Outside the persistence-manager guard below: seeding a title does not
-  // depend on a template being resolvable, and before the template merge so a
-  // template that names a title still wins.
-  if (isNewView) d.titleProperty = SEEDED_TITLE_PROPERTY;
-
-  if (viewType) {
-    try {
-      const plugin = window.app?.plugins?.plugins?.['dynamic-views'];
-      const pm = (
-        plugin as unknown as {
-          persistenceManager?: {
-            getSettingsTemplate(
-              viewType: string
-            ): { settings?: Record<string, unknown> } | undefined;
-          };
-        }
-      )?.persistenceManager;
-      if (pm && isNewView) {
-        const template = pm.getSettingsTemplate(viewType);
-        if (template) {
-          Object.assign(d, template);
-        }
-      }
-    } catch {
-      // Plugin not ready yet — use static defaults
-    }
+  // title. newViewOverrides seeds it and lets a resolvable template win over the
+  // seed. The lookup is gated on viewType exactly like the call it wraps: a
+  // structural shape rather than a `DynamicViews` type-only import, since this
+  // module sits in the settings-schema -> masonry/grid-view -> main import
+  // cycle, where a type-only import back to main.ts resolves to an error type
+  // instead of the real class. No try/catch needed below — every step is
+  // already optional-chained, so nothing here can throw.
+  if (isNewView) {
+    const template = viewType
+      ? (
+          window.app?.plugins?.plugins?.['dynamic-views'] as
+            { persistenceManager?: SchemaPersistenceManager } | undefined
+        )?.persistenceManager?.getSettingsTemplate(viewType)
+      : undefined;
+    Object.assign(d, newViewOverrides(template));
   }
 
   // Cache property registry once (used by the free-text property filter below)
@@ -268,16 +243,21 @@ export function getBasesViewOptions(
   ] as const;
   type TextRoleKey = (typeof TEXT_ROLE_KEYS)[number];
 
-  /** Raw string config value, defaulted on anything non-string. The schema's only string reader — `getString` is a `createConfigGetters` closure and is not in this scope. Type-check only: validation against VALID_VIEW_VALUES happens in readBasesSettings, not here. */
+  /** Raw numeric config value, defaulted on anything non-number. */
   const numberValue = (key: string, fallback: number): number => {
     const v = config?.get(key);
     return typeof v === 'number' ? v : fallback;
   };
 
-  const colorValue = (key: string, fallback: string): string => {
+  /** Raw string config value, defaulted on anything non-string. The schema's only string reader — `getString` is a `createConfigGetters` closure and is not in this scope. Type-check only: validation against VALID_VIEW_VALUES happens in readBasesSettings, not here. */
+  const stringValue = (key: string, fallback: string): string => {
     const v = config?.get(key);
     return typeof v === 'string' ? v : fallback;
   };
+
+  /** Raw boolean config value, defaulted on anything non-boolean — the schema's boolean counterpart to stringValue/numberValue. */
+  const boolValue = (key: string, fallback: boolean): boolean =>
+    getConfigBool(config, key, fallback);
 
   /**
    * Gate shared by the title rows — a title that does not render.
@@ -299,10 +279,25 @@ export function getBasesViewOptions(
    * with the read path is the defect this fixes.
    */
   const titleHidden = (): boolean => {
-    const prop = colorValue('titleProperty', d.titleProperty).trim();
+    const prop = stringValue('titleProperty', d.titleProperty).trim();
     if (!prop) return true;
     if (!config) return false;
     return !isDisplayedProperty(prop, new Set(config.getOrder().map(String)));
+  };
+
+  /**
+   * Whether the property `key` currently names is both set and displayed by
+   * the view — the same test `titleHidden()` applies to `titleProperty`,
+   * generalised so the icon, text preview and image gates agree with what
+   * `readBasesSettings` actually blanks instead of testing presence alone.
+   */
+  const resolvesToDisplayedProperty = (
+    key: 'iconProperty' | 'textPreviewProperty' | 'imageProperty'
+  ): boolean => {
+    const prop = stringValue(key, d[key]).trim();
+    if (!prop) return false;
+    if (!config) return true;
+    return isDisplayedProperty(prop, new Set(config.getOrder().map(String)));
   };
 
   /**
@@ -312,52 +307,74 @@ export function getBasesViewOptions(
    * Deliberately NOT gated on `titleHidden()`, unlike the Title section's rows:
    * the Icon section stays visible with no title property set, so the rows can
    * be configured before the title that carries them exists.
-   *
-   * Reads through `colorValue`, not `getString`: the latter is a closure off
-   * `createConfigGetters` and is not in this scope, and `colorValue` type-checks
-   * the read so a hand-edited non-string cannot throw on `.trim()`.
    */
   const iconHidden = (): boolean =>
-    !colorValue('iconProperty', d.iconProperty).trim();
+    !resolvesToDisplayedProperty('iconProperty');
 
   /** Gate shared by the subtitle rows. A subtitle never renders without a title, and a subtitle property can stay stored while the title one is cleared, so both are tested. */
   const subtitleHidden = (): boolean =>
-    titleHidden() || !colorValue('subtitleProperty', d.subtitleProperty).trim();
+    titleHidden() ||
+    !stringValue('subtitleProperty', d.subtitleProperty).trim();
 
   /** Gate shared by the three border colour rows — a zero-thickness border draws nothing, so there is no colour to choose. */
   const borderHidden = (): boolean =>
     numberValue('cardBorderThickness', d.cardBorderThickness) === 0;
 
+  /** An embed clips a card's shadow against its own overflow, so all three shadow rows are inert there. Positive evidence only, like the view background: a view never rendered leaves no note and keeps the rows. */
+  const shadowsClippedInEmbed = (): boolean => isConfigEmbedded(config);
+
   /** Gate shared by the three shadow colour rows — with no shadow at rest and none on hover there is nothing to colour. Both depths are tested because either alone still paints one. */
   const shadowHidden = (): boolean =>
-    colorValue('cardShadowDepth', d.cardShadowDepth) === 'none' &&
-    colorValue('cardShadowDepthHover', d.cardShadowDepthHover) === 'none';
+    shadowsClippedInEmbed() ||
+    (stringValue('cardShadowDepth', d.cardShadowDepth) === 'none' &&
+      stringValue('cardShadowDepthHover', d.cardShadowDepthHover) === 'none');
 
-  /** Gate shared by the text preview rows — no source property and no content fallback means no preview. */
-  const textPreviewHidden = (): boolean =>
-    !(config?.get('textPreviewProperty') ?? d.textPreviewProperty) &&
-    (config?.get('showNoteContent') ?? d.showNoteContent) === false;
+  /**
+   * Gate shared by the text preview rows — hidden when the property resolves
+   * to no rendered text (unset, hidden from the view's order, or already
+   * claimed by a higher-precedence role — title or subtitle) AND the note
+   * content fallback is off, so neither source can supply a preview.
+   */
+  const textPreviewHidden = (): boolean => {
+    const prop = stringValue(
+      'textPreviewProperty',
+      d.textPreviewProperty
+    ).trim();
+    const claimedByHigherRole =
+      !!prop && getTextRoleProps('textPreviewProperty').has(prop);
+    const resolves =
+      resolvesToDisplayedProperty('textPreviewProperty') &&
+      !claimedByHigherRole;
+    return !resolves && !boolValue('showNoteContent', d.showNoteContent);
+  };
 
   /** Gate shared by the property name rows — a hidden name has no colour to set. */
-  const propertyNamesHidden = (): boolean =>
-    (config?.get('propertyNames') ?? d.propertyNames) === 'hide';
+  const namesHidden = (): boolean =>
+    stringValue('propertyNamePosition', d.propertyNamePosition) === 'hide';
+
+  /** The view background rule is scoped to a standalone bases leaf, so inside an
+   *  embed the class is written but paints nothing — the row is not worth
+   *  offering. Positive evidence only: a view never rendered leaves no note and
+   *  keeps the row. */
+  const viewBackgroundColorHidden = (): boolean => isConfigEmbedded(config);
 
   /**
-   * The image format in force. `unknown` rather than the enum because that is
-   * what `config.get()` returns — a hand-edited .base file can carry anything,
-   * and every caller only ever compares it against a literal.
+   * The image format in force, type-checked but not enum-validated — a
+   * hand-edited .base file can carry an invalid string, and every caller only
+   * ever compares the result against a literal, so an invalid value simply
+   * never matches. Enum validation happens in readBasesSettings, not here.
    */
-  const currentImageFormat = (): unknown =>
-    config?.get('imageFormat') ?? d.imageFormat;
+  const currentImageFormat = (): string =>
+    stringValue('imageFormat', d.imageFormat);
 
   /**
-   * Gate shared by every row under Image property — with no image property set
-   * and file images off, no card can show an image, so nothing below has
-   * anything to act on.
+   * Gate shared by every row under Image property — with no image property
+   * resolving to a displayed value and file images off, no card can show an
+   * image, so nothing below has anything to act on.
    */
   const hasNoImageSource = (): boolean =>
-    !(config?.get('imageProperty') || d.imageProperty) &&
-    (config?.get('showFileImages') ?? d.showFileImages) === 'never';
+    !resolvesToDisplayedProperty('imageProperty') &&
+    stringValue('showFileImages', d.showFileImages) === 'never';
 
   /**
    * One custom-colour text field, shown only while its partner dropdown reads
@@ -377,7 +394,8 @@ export function getBasesViewOptions(
     placeholder: CUSTOM_COLOR_PLACEHOLDER,
     default: d[key],
     shouldHide: () =>
-      (hidden?.() ?? false) || colorValue(presetKey, d[presetKey]) !== 'custom',
+      (hidden?.() ?? false) ||
+      stringValue(presetKey, d[presetKey]) !== 'custom',
   });
 
   /**
@@ -408,20 +426,26 @@ export function getBasesViewOptions(
     filter: freeTextPropertyFilter,
     shouldHide: () =>
       (hidden?.() ?? false) ||
-      colorValue(presetKey, d[presetKey]) !== 'property',
+      stringValue(presetKey, d[presetKey]) !== 'property',
   });
 
-  /** Count properties that render as property rows (excludes every live text role — none of those renders as a property row). Memoized per getBasesViewOptions invocation. */
-  let _displayableCountCache: number | null = null;
+  /**
+   * Count properties that render as property rows (excludes every live text
+   * role — none of those renders as a property row).
+   *
+   * Deliberately NOT memoised: Obsidian rebuilds the schema once per menu open
+   * but re-runs every `shouldHide` after each control change (app.js
+   * `updateHiddenOptions`), and the excluded text-role set changes with those
+   * edits — a cached count answered for the config as it stood when the menu
+   * first opened, going stale within one session the moment a title changed.
+   */
   function getDisplayablePropertyCount(): number {
-    if (_displayableCountCache !== null) return _displayableCountCache;
     if (!config) return 0;
     const order = config.getOrder();
     const excluded = getTextRoleProps();
-    _displayableCountCache = excluded.size
-      ? order.filter((id) => !excluded.has(String(id))).length
+    return excluded.size
+      ? order.filter((id) => !isPropertyInSet(String(id), excluded)).length
       : order.length;
-    return _displayableCountCache;
   }
 
   /**
@@ -450,7 +474,7 @@ export function getBasesViewOptions(
     const held = new Set<string>();
     for (const key of TEXT_ROLE_KEYS) {
       if (key === self || isRoleInert(key)) continue;
-      const value = colorValue(key, d[key]);
+      const value = stringValue(key, d[key]);
       if (value) held.add(value);
     }
     return held;
@@ -462,7 +486,7 @@ export function getBasesViewOptions(
     (prop: BasesPropertyId): boolean => {
       if (!config) return true;
       if (!inViewOrder(prop)) return false;
-      return !getTextRoleProps(self).has(String(prop));
+      return !isPropertyInSet(String(prop), getTextRoleProps(self));
     };
 
   const schema = [
@@ -470,8 +494,8 @@ export function getBasesViewOptions(
       type: 'slider',
       displayName: 'Card size',
       key: 'cardSize',
-      min: 50,
-      max: 800,
+      min: VIEW_DEFAULTS_RANGES.cardSize[0],
+      max: VIEW_DEFAULTS_RANGES.cardSize[1],
       step: 10,
       default: d.cardSize,
     },
@@ -491,8 +515,8 @@ export function getBasesViewOptions(
           type: 'slider',
           displayName: 'Lines',
           key: 'titleLines',
-          min: 1,
-          max: 5,
+          min: VIEW_DEFAULTS_RANGES.titleLines[0],
+          max: VIEW_DEFAULTS_RANGES.titleLines[1],
           step: 1,
           default: d.titleLines,
           shouldHide: titleHidden,
@@ -542,8 +566,8 @@ export function getBasesViewOptions(
           type: 'slider',
           displayName: 'Lines',
           key: 'subtitleLines',
-          min: 1,
-          max: 5,
+          min: VIEW_DEFAULTS_RANGES.subtitleLines[0],
+          max: VIEW_DEFAULTS_RANGES.subtitleLines[1],
           step: 1,
           default: d.subtitleLines,
           shouldHide: subtitleHidden,
@@ -573,7 +597,7 @@ export function getBasesViewOptions(
           type: 'dropdown',
           displayName: 'Position',
           key: 'subtitlePosition',
-          options: { above: 'Above', inline: 'Inline', below: 'Below' },
+          options: { above: 'Above', below: 'Below' },
           default: d.subtitlePosition,
           shouldHide: subtitleHidden,
         },
@@ -601,8 +625,8 @@ export function getBasesViewOptions(
           type: 'slider',
           displayName: 'Lines',
           key: 'textPreviewLines',
-          min: 1,
-          max: 10,
+          min: VIEW_DEFAULTS_RANGES.textPreviewLines[0],
+          max: VIEW_DEFAULTS_RANGES.textPreviewLines[1],
           step: 1,
           default: d.textPreviewLines,
           shouldHide: textPreviewHidden,
@@ -695,8 +719,8 @@ export function getBasesViewOptions(
         {
           type: 'toggle',
           displayName: 'Interact to show details',
-          key: 'posterInteractToReveal',
-          default: d.posterInteractToReveal,
+          key: 'posterInteractToShowDetails',
+          default: d.posterInteractToShowDetails,
           shouldHide: () =>
             currentImageFormat() !== 'poster' || hasNoImageSource(),
         },
@@ -704,8 +728,8 @@ export function getBasesViewOptions(
           type: 'slider',
           displayName: 'Size',
           key: 'thumbnailSize',
-          min: 64,
-          max: 128,
+          min: VIEW_DEFAULTS_RANGES.thumbnailSize[0],
+          max: VIEW_DEFAULTS_RANGES.thumbnailSize[1],
           step: 1,
           default: d.thumbnailSize,
           shouldHide: () =>
@@ -743,8 +767,8 @@ export function getBasesViewOptions(
           type: 'slider',
           displayName: 'Ratio',
           key: 'imageRatio',
-          min: 0.25,
-          max: 2.5,
+          min: VIEW_DEFAULTS_RANGES.imageRatio[0],
+          max: VIEW_DEFAULTS_RANGES.imageRatio[1],
           step: 0.05,
           default: d.imageRatio,
           shouldHide: () =>
@@ -759,13 +783,13 @@ export function getBasesViewOptions(
         {
           type: 'dropdown',
           displayName: 'Property name position',
-          key: 'propertyNames',
+          key: 'propertyNamePosition',
           options: {
             above: 'Above',
             inline: 'Inline',
             hide: 'Hide',
           },
-          default: d.propertyNames,
+          default: d.propertyNamePosition,
         },
         {
           type: 'dropdown',
@@ -773,19 +797,19 @@ export function getBasesViewOptions(
           key: 'propertyNameColor',
           options: TEXT_COLOR_OPTIONS,
           default: d.propertyNameColor,
-          shouldHide: propertyNamesHidden,
+          shouldHide: namesHidden,
         },
         customColorRow(
           'Custom property name color',
           'propertyNameColorCustom',
           'propertyNameColor',
-          propertyNamesHidden
+          namesHidden
         ),
         colorPropertyRow(
           'Property name color property',
           'propertyNameColorProperty',
           'propertyNameColor',
-          propertyNamesHidden
+          namesHidden
         ),
         {
           type: 'dropdown',
@@ -814,24 +838,24 @@ export function getBasesViewOptions(
         },
         {
           type: 'toggle',
-          displayName: 'Pair properties',
-          key: 'pairProperties',
-          default: d.pairProperties,
+          displayName: 'Show properties side-by-side',
+          key: 'showPropertiesSideBySide',
+          default: d.showPropertiesSideBySide,
           shouldHide: () => getDisplayablePropertyCount() <= 1,
         },
         {
           type: 'dropdown',
-          displayName: 'Right-side position',
-          key: 'rightPropertyPosition',
+          displayName: 'Right-side property position',
+          key: 'rightSidePropertyPosition',
           options: {
             left: 'Left',
             column: 'Column',
             right: 'Right',
           },
-          default: d.rightPropertyPosition,
+          default: d.rightSidePropertyPosition,
           shouldHide: () =>
             getDisplayablePropertyCount() <= 1 ||
-            (config?.get('pairProperties') ?? d.pairProperties) === false,
+            !boolValue('showPropertiesSideBySide', d.showPropertiesSideBySide),
         },
         {
           type: 'text',
@@ -941,8 +965,8 @@ export function getBasesViewOptions(
           type: 'slider',
           displayName: 'Border thickness',
           key: 'cardBorderThickness',
-          min: 0,
-          max: 16,
+          min: VIEW_DEFAULTS_RANGES.cardBorderThickness[0],
+          max: VIEW_DEFAULTS_RANGES.cardBorderThickness[1],
           step: 1,
           default: d.cardBorderThickness,
         },
@@ -972,6 +996,7 @@ export function getBasesViewOptions(
           key: 'cardShadowDepth',
           options: SHADOW_DEPTH_OPTIONS,
           default: d.cardShadowDepth,
+          shouldHide: shadowsClippedInEmbed,
         },
         {
           type: 'dropdown',
@@ -979,6 +1004,7 @@ export function getBasesViewOptions(
           key: 'cardShadowDepthHover',
           options: SHADOW_DEPTH_OPTIONS,
           default: d.cardShadowDepthHover,
+          shouldHide: shadowsClippedInEmbed,
         },
         {
           type: 'dropdown',
@@ -1013,8 +1039,8 @@ export function getBasesViewOptions(
           type: 'slider',
           displayName: 'Card gap',
           key: 'cardGap',
-          min: 0,
-          max: 64,
+          min: VIEW_DEFAULTS_RANGES.cardGap[0],
+          max: VIEW_DEFAULTS_RANGES.cardGap[1],
           step: 1,
           default: d.cardGap,
           shouldHide: () => Platform.isPhone,
@@ -1038,15 +1064,17 @@ export function getBasesViewOptions(
         },
         {
           type: 'dropdown',
-          displayName: 'Background',
-          key: 'viewBackground',
+          displayName: 'Background color',
+          key: 'viewBackgroundColor',
           options: VIEW_BACKGROUND_OPTIONS,
-          default: d.viewBackground,
+          default: d.viewBackgroundColor,
+          shouldHide: viewBackgroundColorHidden,
         },
         customColorRow(
           'Custom background color',
-          'viewBackgroundCustom',
-          'viewBackground'
+          'viewBackgroundColorCustom',
+          'viewBackgroundColor',
+          viewBackgroundColorHidden
         ),
         {
           type: 'dropdown',
@@ -1056,7 +1084,7 @@ export function getBasesViewOptions(
             one: 'One',
             two: 'Two',
           },
-          default: d.minimumColumns === 1 ? 'one' : 'two', // Set at line 51 via getMinimumColumnsDefault()
+          default: d.minimumColumns === 1 ? 'one' : 'two', // d.minimumColumns is set via getMinimumColumnsDefault(viewType) above
         },
         {
           type: 'text',
@@ -1070,6 +1098,8 @@ export function getBasesViewOptions(
           displayName: 'Save as default settings',
           key: 'isTemplate',
           default: false,
+          // A code block has no `.base` file for the toggle's config.set writes to land in — see CardViewShared.handleTemplateToggle.
+          shouldHide: () => !getConfigBaseFile(config),
         },
       ],
     },
@@ -1077,15 +1107,6 @@ export function getBasesViewOptions(
   // Schema objects use widened string types; assertion is safe because
   // the literal structure matches BasesAllOptions discriminated union members.
   return schema as BasesAllOptions[];
-}
-
-/**
- * Additional options specific to Masonry view
- */
-export function getMasonryViewOptions(
-  config?: BasesViewConfig
-): BasesAllOptions[] {
-  return getBasesViewOptions('masonry', config);
 }
 
 /** Type-safe config value getters with fallback to defaults */
@@ -1130,24 +1151,12 @@ function getValidEnum<T extends string>(
   previousValue?: T
 ): T {
   const value = config.get(field);
-  const valid = VALID_VIEW_VALUES[field];
-  if (valid?.includes(value as string)) return value as T;
+  const valid: readonly string[] = VALID_VIEW_VALUES[field];
+  if (valid.includes(value as string)) return value as T;
   if (previousValue !== undefined) return previousValue;
   return defaultValue;
 }
 
-/**
- * Read settings from Bases config
- * Maps Bases config values to ResolvedSettings by merging:
- *   VIEW_DEFAULTS (overridden by config) + pluginSettings
- *
- * @param previousSettings - Optional previous settings to use as fallback when
- *   config.get() returns undefined. This prevents stale Obsidian updates from
- *   reverting user settings to defaults. MUST come from the same Bases view:
- *   the fallback fires on an ABSENT key as readily as an invalid one, so
- *   settings resolved for a different view leak their omitted keys across the
- *   switch. Callers go through `CardViewShared.staleConfigFallback()`.
- */
 /**
  * Prefixes Bases puts on a property id in `getOrder()`.
  *
@@ -1170,10 +1179,37 @@ function isDisplayedProperty(prop: string, orderSet: Set<string>): boolean {
   return BASES_PROPERTY_PREFIXES.some((prefix) => orderSet.has(prefix + prop));
 }
 
+/**
+ * Whether `prop` matches any property in `held`, tolerating the bare/qualified
+ * spelling split — a text-role picker (or the displayable-property count) must
+ * withhold a property another role already holds even when the two names
+ * differ only by the `note.` prefix, which two pickers reaching the same
+ * property through different paths (a hand-edited `.base` vs. the property
+ * picker) can otherwise produce.
+ */
+function isPropertyInSet(prop: string, held: ReadonlySet<string>): boolean {
+  for (const value of held) {
+    if (isSameProperty(prop, value)) return true;
+  }
+  return false;
+}
+
+/**
+ * Read settings from Bases config
+ * Maps Bases config values to ResolvedSettings by merging:
+ *   VIEW_DEFAULTS (overridden by config) + pluginSettings
+ *
+ * @param previousSettings - Optional previous settings to use as fallback when
+ *   config.get() returns undefined. This prevents stale Obsidian updates from
+ *   reverting user settings to defaults. MUST come from the same Bases view:
+ *   the fallback fires on an ABSENT key as readily as an invalid one, so
+ *   settings resolved for a different view leak their omitted keys across the
+ *   switch. Callers go through `CardViewShared.staleConfigFallback()`.
+ */
 export function readBasesSettings(
   config: BasesConfig,
   pluginSettings: PluginSettings,
-  viewType?: 'grid' | 'masonry',
+  viewType?: ViewKind,
   previousSettings?: Partial<ResolvedSettings>,
   templateOverrides?: Partial<ViewDefaults>
 ): ResolvedSettings {
@@ -1247,31 +1283,14 @@ export function readBasesSettings(
   // breaks the invariant that no card has a subtitle without a title.
   if (!titleProperty) subtitleProperty = '';
 
-  // The four text roles are mutually exclusive — each renders the property's own
-  // text, and getPropertiesRenderedElsewhere would suppress one row against two
-  // claims. The schema's roleFilter cannot catch every collision: an inert
-  // subtitle reserves nothing, so the title picker offers a property the subtitle
-  // already stores, and a hand-edited .base never passes through a filter at all.
-  //
-  // Precedence, not recency — the declaration order of the schema rows. Only the
-  // stored values are visible here, never the order they were set in, so there is
-  // no "most recently chosen" to prefer. Resolution-time only: writing the
-  // correction back through config.set would be a write to a user's file from a
-  // render path.
-  const claimedRoleProps = new Set<string>();
-  const claimRoleProp = (value: string): string => {
-    if (!value) return value;
-    if (claimedRoleProps.has(value)) return '';
-    claimedRoleProps.add(value);
-    return value;
-  };
-  titleProperty = claimRoleProp(titleProperty);
-  subtitleProperty = claimRoleProp(subtitleProperty);
-  textPreviewProperty = claimRoleProp(textPreviewProperty);
-  urlProperty = claimRoleProp(urlProperty);
+  // Role de-duplication (one property, one text role — see claimTextRoles)
+  // happens in readNormalizedSettings, AFTER property names are normalized. A
+  // bare and a qualified spelling of the same property still compare unequal
+  // as raw strings here, so de-duplicating on these values would let both
+  // survive and print twice.
 
   // Read ViewDefaults from Bases config
-  // Note: propertyNames and imageFormat use previousSettings for stale config fallback
+  // Note: propertyNamePosition and imageFormat use previousSettings for stale config fallback
   const viewSettings: ViewDefaults = {
     cardSize: getNumber('cardSize', defaults.cardSize),
     titleProperty,
@@ -1338,16 +1357,16 @@ export function readBasesSettings(
       defaults.posterDisplayMode
     ),
     tint: getValidEnum(config, 'tint', defaults.tint),
-    posterInteractToReveal: getBool(
-      'posterInteractToReveal',
-      defaults.posterInteractToReveal
+    posterInteractToShowDetails: getBool(
+      'posterInteractToShowDetails',
+      defaults.posterInteractToShowDetails
     ),
     imageRatio: getNumber('imageRatio', defaults.imageRatio),
-    propertyNames: getValidEnum(
+    propertyNamePosition: getValidEnum(
       config,
-      'propertyNames',
-      defaults.propertyNames,
-      previousSettings?.propertyNames
+      'propertyNamePosition',
+      defaults.propertyNamePosition,
+      previousSettings?.propertyNamePosition
     ),
     propertyNameColor: getValidEnum(
       config,
@@ -1367,11 +1386,14 @@ export function readBasesSettings(
       'propertyValueColorCustom',
       defaults.propertyValueColorCustom
     ),
-    pairProperties: getBool('pairProperties', defaults.pairProperties),
-    rightPropertyPosition: getValidEnum(
+    showPropertiesSideBySide: getBool(
+      'showPropertiesSideBySide',
+      defaults.showPropertiesSideBySide
+    ),
+    rightSidePropertyPosition: getValidEnum(
       config,
-      'rightPropertyPosition',
-      defaults.rightPropertyPosition
+      'rightSidePropertyPosition',
+      defaults.rightSidePropertyPosition
     ),
     invertPropertyPairing: getString(
       'invertPropertyPairing',
@@ -1430,14 +1452,14 @@ export function readBasesSettings(
     })(),
     cardGap: getNumber('cardGap', defaults.cardGap),
     embeddedHeight: getEmbeddedHeight(defaults.embeddedHeight),
-    viewBackground: getValidEnum(
+    viewBackgroundColor: getValidEnum(
       config,
-      'viewBackground',
-      defaults.viewBackground
+      'viewBackgroundColor',
+      defaults.viewBackgroundColor
     ),
-    viewBackgroundCustom: getString(
-      'viewBackgroundCustom',
-      defaults.viewBackgroundCustom
+    viewBackgroundColorCustom: getString(
+      'viewBackgroundColorCustom',
+      defaults.viewBackgroundColorCustom
     ),
     cssclasses: getString('cssclasses', defaults.cssclasses),
   };
@@ -1450,6 +1472,41 @@ export function readBasesSettings(
 }
 
 /**
+ * One property can fill only one of the four text roles — titleProperty,
+ * subtitleProperty, textPreviewProperty, urlProperty — in that fixed
+ * precedence, the schema's declaration order. Only the stored values are
+ * visible here, never the order they were set in, so there is no "most
+ * recently chosen" to prefer; the first role to claim a property keeps it,
+ * and a later role holding the same property resolves to ''.
+ *
+ * Mutates `settings` in place. Call from `readNormalizedSettings`, AFTER
+ * `normalizeSettingsPropertyNames` — comparing the raw values `readBasesSettings`
+ * returns would let a bare and a qualified spelling of one property hold two
+ * roles, since they compare unequal as strings.
+ *
+ * Resolution-time only: the correction is never written back with
+ * `config.set()`, which would be a write to a user's file from a render path.
+ */
+export function claimTextRoles(settings: {
+  titleProperty: string;
+  subtitleProperty: string;
+  textPreviewProperty: string;
+  urlProperty: string;
+}): void {
+  const claimed = new Set<string>();
+  const claim = (value: string): string => {
+    if (!value) return value;
+    if (claimed.has(value)) return '';
+    claimed.add(value);
+    return value;
+  };
+  settings.titleProperty = claim(settings.titleProperty);
+  settings.subtitleProperty = claim(settings.subtitleProperty);
+  settings.textPreviewProperty = claim(settings.textPreviewProperty);
+  settings.urlProperty = claim(settings.urlProperty);
+}
+
+/**
  * Extract view-specific settings from Bases config for template storage
  * Only extracts ViewDefaults keys
  * Returns sparse object — only includes values that differ from defaults
@@ -1457,7 +1514,7 @@ export function readBasesSettings(
 export function extractBasesTemplate(
   config: BasesConfig,
   defaults: ViewDefaults,
-  viewType: 'grid' | 'masonry'
+  viewType: ViewKind
 ): Partial<ViewDefaults> {
   // Merge BASES_DEFAULTS so fallbacks and sparse filter use actual Bases defaults
   const mergedDefaults = { ...defaults, ...BASES_DEFAULTS };
@@ -1555,15 +1612,15 @@ export function extractBasesTemplate(
       mergedDefaults.posterDisplayMode
     ),
     tint: getValidEnum(config, 'tint', mergedDefaults.tint),
-    posterInteractToReveal: getBool(
-      'posterInteractToReveal',
-      mergedDefaults.posterInteractToReveal
+    posterInteractToShowDetails: getBool(
+      'posterInteractToShowDetails',
+      mergedDefaults.posterInteractToShowDetails
     ),
     imageRatio: getNumber('imageRatio', mergedDefaults.imageRatio),
-    propertyNames: getValidEnum(
+    propertyNamePosition: getValidEnum(
       config,
-      'propertyNames',
-      mergedDefaults.propertyNames
+      'propertyNamePosition',
+      mergedDefaults.propertyNamePosition
     ),
     propertyNameColor: getValidEnum(
       config,
@@ -1583,11 +1640,14 @@ export function extractBasesTemplate(
       'propertyValueColorCustom',
       mergedDefaults.propertyValueColorCustom
     ),
-    pairProperties: getBool('pairProperties', mergedDefaults.pairProperties),
-    rightPropertyPosition: getValidEnum(
+    showPropertiesSideBySide: getBool(
+      'showPropertiesSideBySide',
+      mergedDefaults.showPropertiesSideBySide
+    ),
+    rightSidePropertyPosition: getValidEnum(
       config,
-      'rightPropertyPosition',
-      mergedDefaults.rightPropertyPosition
+      'rightSidePropertyPosition',
+      mergedDefaults.rightSidePropertyPosition
     ),
     invertPropertyPairing: getString(
       'invertPropertyPairing',
@@ -1645,14 +1705,14 @@ export function extractBasesTemplate(
     })(),
     cardGap: getNumber('cardGap', mergedDefaults.cardGap),
     embeddedHeight: getEmbeddedHeight(mergedDefaults.embeddedHeight),
-    viewBackground: getValidEnum(
+    viewBackgroundColor: getValidEnum(
       config,
-      'viewBackground',
-      mergedDefaults.viewBackground
+      'viewBackgroundColor',
+      mergedDefaults.viewBackgroundColor
     ),
-    viewBackgroundCustom: getString(
-      'viewBackgroundCustom',
-      mergedDefaults.viewBackgroundCustom
+    viewBackgroundColorCustom: getString(
+      'viewBackgroundColorCustom',
+      mergedDefaults.viewBackgroundColorCustom
     ),
     cssclasses: getString('cssclasses', mergedDefaults.cssclasses),
   };

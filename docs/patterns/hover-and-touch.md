@@ -14,7 +14,7 @@ Complete inventory of all hover and touch interactions in Dynamic Views — what
 
 Two mechanisms — JS `canHover()` and CSS `@media (any-hover: hover)`.
 
-Both use `any-hover` to include pen-capable devices.
+Both use `any-hover`, which does NOT include an Apple Pencil on iPad: with only a Pencil connected, `(any-hover: hover)` is false while the Pencil still sends `pen` hover events and `(any-pointer: fine)` is true (measured on-device). Card hover intent is therefore wired through `canHoverInput()`, which adds the fine-pointer clause.
 
 ```
 canHover(el?)                        <- JS gate: matchMedia('(any-hover: hover)')
@@ -73,15 +73,17 @@ The image viewer is not a source either. `viewer-active` makes the hover-intent 
 | Set by `setupHoverIntent` | Yes (via the union) | Yes |
 | Set by `setupTouchPress` | Yes (via the union) | **No** |
 | Meaning | Hover OR touch press OR poster reveal | Hover input only (mouse, trackpad, pen in hover range) |
-| Gates | Hover colors, card background, elevation, cursors, slideshow arrows | Cover, poster and backdrop image zoom |
+| Gates | Hover colors, card background, elevation, cursors, slideshow arrows | Cover, poster and backdrop image zoom (desktop only — see below) |
 
 `interact-hover` is always a subset of `interact` — nothing sets it alone. Selectors that should answer both a mouse and a finger keep using `interact`; only effects that must never fire from a finger use `interact-hover`. The same split applies to JS reads: `hasInteractSource(el, 'hover')` answers for the hover source alone, which is what the slideshow wheel guard needs — reading the union would let a finger press unlock a trackpad gesture.
 
 ### Why `interact-hover` exists
 
-Image zoom on a touch press looks like a glitch, but no device-level test can suppress it. `@media (any-hover: hover)` and `Platform.isMobile` describe the *device*, and an iPad with a trackpad is simultaneously hover-capable and touch-capable — a device test either kills the zoom for the trackpad or keeps it for the finger.
+Image zoom on a touch press looks like a glitch, but no device-level test alone can tell a hovering pointer from a finger on the same device. `@media (any-hover: hover)` and `Platform.isMobile` describe the *device*, and a touchscreen laptop is simultaneously hover-capable and touch-capable — a device test either kills the zoom for the trackpad or keeps it for the finger.
 
-The correct predicate is the input that produced the event, and `setupHoverIntent` already applies it: every listener is filtered through `isHoverPointer()`, which rejects touch and pressured pen. `interact-hover` simply publishes that filter's verdict as a class the CSS can read. On the same iPad, a trackpad move zooms and a finger press does not.
+The correct predicate is the input that produced the event, and `setupHoverIntent` already applies it: every listener is filtered through `isHoverPointer()`, which rejects touch and pressured pen. `interact-hover` simply publishes that filter's verdict as a class the CSS can read.
+
+That predicate is not the whole gate for cover, poster and backdrop zoom, though: those rules also require `body:not(.is-mobile)`, so the zoom is desktop-only regardless of input — on an iPad, neither a trackpad move nor a finger press zooms, even though the trackpad still sets `interact-hover`. `interact-hover` remains load-bearing on desktop, where it is what keeps a touchscreen laptop's finger press from zooming an image a mouse would, and it still gates the other `interact-hover`-only effects (title accent, URL button hover background) on mobile.
 
 ### Write sites
 
@@ -92,12 +94,14 @@ Every one of these goes through `setInteractSource`. A stranded `interact-hover`
 | `shared-renderer.ts` hover intent activate/deactivate | `hover` | Claims on the first `pointermove`, releases on `pointerleave` (after the `viewer-active` early return) |
 | `shared-renderer.ts` touch press activate/deactivate | `press` | Claims on `pointerdown`, releases after the min-visible window |
 | `poster.ts` `handlePosterTapReveal` | `reveal` | Claims on the revealing tap, releases on the dismissing tap and when another card takes the reveal |
-| `image-viewer.ts` close, cursor over card | `hover` | Re-claims — standing in for the `pointerenter` the overlay ate. Hover only, never press or reveal |
-| `image-viewer.ts` close, cursor outside card | `hover` | Releases — `pointerleave` already fired under the overlay and will not fire again |
+| `image-viewer.ts` close, tracked cursor over card | `hover` | Re-claims — standing in for the `pointerenter` the overlay ate. Hover only, never press or reveal |
+| `image-viewer.ts` close, cursor outside card or untracked | `hover` | Releases — `pointerleave` already fired under the overlay and will not fire again |
 | `drag.ts` card, tag and property-link dragstart | `hover` | Releases on dragstart — a drag captures the pointer, so no `pointerleave` arrives |
 | `drag.ts` URL button dragstart | `hover` | Releases synchronously (`poster-hover-active` stays deferred) |
 
-The viewer close is gated on `canHover(embedEl)`, not on `Platform` — a tablet with a trackpad is `Platform.isMobile` **and** hover-capable, and gating on the platform left exactly those devices holding state with no path out of it.
+The viewer close is gated on `canHoverInput(embedEl)`, the same test that wires the card's hover intent, not on `Platform` — a tablet with a trackpad or an Apple Pencil is `Platform.isMobile` **and** hover-capable, and gating on the platform left exactly those devices holding state with no path out of it.
+
+The close trusts only a hover pointer's position: a mouse, a trackpad, or a Pencil in hover range, tracked over the overlay and dropped when it leaves. A finger never supplies one, so with no hover pointer left over the card the close releases. See [image-viewer.md](../arch/image-viewer.md) for what the tracker records.
 
 `setupTouchPress` and `handlePosterTapReveal` never touch the hover source. Releasing it from a tap would snap the zoom off mid-hover on a hybrid device, and `setupHoverIntent`'s `hasMoved` latch would not re-arm until the pointer left and re-entered.
 
@@ -153,9 +157,9 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Card background hover** (hardcoded strengthen)                           | CSS `.interact`                                    | Same                                                 | `.interact`                          |
 | **Card elevation + enlarge** (scale/translate)                             | CSS `.interact`                                    | Same                                                 | `.interact`                          |
 | **Card border/shadow hover**                                               | CSS `.interact` scoped                            | Same                                                 | `.interact`                          |
-| **Cover hover zoom**                                                       | CSS `.interact-hover` scoped                      | Same                                                 | --                                   |
-| **Backdrop hover zoom**                                                    | CSS `.interact-hover` scoped                      | Same                                                 | --                                   |
-| **Poster image zoom**                                                      | CSS `.interact-hover` scoped                      | Same                                                 | -- (tap-to-reveal uses `.poster-revealed`) |
+| **Cover hover zoom**                                                       | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | --                                   |
+| **Backdrop hover zoom**                                                    | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | --                                   |
+| **Poster image zoom**                                                      | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | -- (tap-to-reveal uses `.poster-revealed`) |
 | **Tag hover colors**                                                       | CSS `.interact .tag:is(:hover, :active)`          | Same                                                 | `.interact` + `:active`             |
 | **Property link hover**                                                    | CSS `.interact .property a:is(:hover, :active)`   | Same                                                 | `.interact` + `:active`             |
 | **URL button hover bg** (in header, no image behind it)                     | CSS `.card.interact-hover .card-title-url-icon:is(:hover, :active)` | Same                                | -- (never set by touch)             |

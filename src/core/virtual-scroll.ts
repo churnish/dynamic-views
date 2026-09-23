@@ -6,16 +6,11 @@
 import type { BasesEntry } from 'obsidian';
 import type { CardData, CardHandle } from './card-data';
 import type { MountEstimateProfile } from '../types';
-import {
-  UNMEASURED_CARD_HEIGHT,
-  TRIM_COVER_BARS_GRID,
-  TRIM_COVER_BARS_MASONRY,
-  TRIM_COVER_BARS_NONE,
-} from './constants';
+import { UNMEASURED_CARD_HEIGHT } from './constants';
 
 /** Lightweight representation of a card's position and data when unmounted */
 export interface VirtualItem {
-  /** Position in the flat card list (grid caches via rebuildGroupIndex) */
+  /** Position in the flat card list (both views renumber it in rebuildGroupIndex) */
   index: number;
   /** X offset within group container */
   x: number;
@@ -123,26 +118,6 @@ export function getAnchorTop(
   return null;
 }
 
-/** Check if the cover keeps its full slider height in this card's view context.
- *  True wherever "Trim letterbox bars" does NOT cover the view: -grid or -none
- *  for Masonry, -masonry or -none for Grid.
- *  Matches the CSS gates, whose Grid rules use the same :not() fallback. */
-function isFixedCoverHeight(cardEl: HTMLElement): boolean {
-  const body = cardEl.ownerDocument.body;
-  const isMasonry = !!cardEl.closest('.dynamic-views-masonry');
-  if (isMasonry) {
-    return (
-      body.classList.contains(TRIM_COVER_BARS_GRID) ||
-      body.classList.contains(TRIM_COVER_BARS_NONE)
-    );
-  }
-  // Grid: the default trims, so a full-height cover needs an explicit exclusion
-  return (
-    body.classList.contains(TRIM_COVER_BARS_MASONRY) ||
-    body.classList.contains(TRIM_COVER_BARS_NONE)
-  );
-}
-
 /**
  * Measure the scalable portion of a card's height.
  * Only top/bottom covers scale linearly with card width (aspect ratio preserved).
@@ -150,10 +125,7 @@ function isFixedCoverHeight(cardEl: HTMLElement): boolean {
  * are fully scalable (CSS aspect-ratio determines entire height).
  */
 export function measureScalableHeight(cardEl: HTMLElement): number {
-  // Poster cards with images: entire height is scalable (CSS aspect-ratio).
-  // No isFixedPosterHeight check needed — unlike covers (which use height:0 + padding-top
-  // that doesn't scale), poster cards use aspect-ratio in both fixed and dynamic modes,
-  // so height always scales linearly with card width.
+  // Poster cards with images: entire height is scalable — aspect-ratio sizes the card whether or not letterbox bars are trimmed, so its height always tracks card width.
   if (
     cardEl.classList.contains('image-format-poster') &&
     cardEl.querySelector('.card-poster')
@@ -166,10 +138,7 @@ export function measureScalableHeight(cardEl: HTMLElement): number {
   ) {
     return 0;
   }
-  // Fixed cover height: CSS-determined, doesn't scale with width
-  if (isFixedCoverHeight(cardEl)) {
-    return 0;
-  }
+  // Measured whether or not the view trims letterbox bars: every top/bottom cover arm is height 0 plus a padding-top percentage, which resolves against card width, so an untrimmed cover scales with width exactly like a trimmed one.
   const wrapper = cardEl.querySelector<HTMLElement>(
     ':scope > .card-cover-wrapper'
   );

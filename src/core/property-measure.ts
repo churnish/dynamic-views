@@ -78,6 +78,33 @@ export const PROPERTY_MEASURED = 'dynamic-views:property-measured';
 /** Width cache tolerance to avoid redundant measurements from rounding */
 const WIDTH_TOLERANCE = 0.5;
 
+/** Field selector for left side of pair */
+const LEFT_FIELD_SELECTOR = '.pair-left';
+
+/** Field selector for right side of pair */
+const RIGHT_FIELD_SELECTOR = '.pair-right';
+
+/**
+ * Resets a measured pair's scroll position and collects its non-empty fields as
+ * gradient targets. Shared by measureSideBySideSet's fresh-measure path and
+ * measureCardPairsSynchronous's persistent-cache-hit path — both end a pair the
+ * same way once widths are known, whichever measured them.
+ */
+function resetPairScrollAndCollectGradients(
+  wrapper1: HTMLElement | null,
+  wrapper2: HTMLElement | null,
+  field1: HTMLElement | null,
+  field2: HTMLElement | null,
+  field1Empty: boolean,
+  field2Empty: boolean,
+  gradientTargets: HTMLElement[]
+): void {
+  if (wrapper1) wrapper1.scrollLeft = 0;
+  if (wrapper2) wrapper2.scrollLeft = 0;
+  if (field1 && !field1Empty) gradientTargets.push(field1);
+  if (field2 && !field2Empty) gradientTargets.push(field2);
+}
+
 /**
  * Measures all property pairs in a card synchronously.
  * One forced reflow per set via measureSideBySideSet.
@@ -156,23 +183,27 @@ function measureCardPairsSynchronous(
         set.classList.add('property-measured');
 
         // Reset scroll position (defensive — fresh DOM has scrollLeft 0)
-        const w1 = set.querySelector(
+        const w1: HTMLElement | null = set.querySelector(
           LEFT_FIELD_SELECTOR + ' .property-content-wrapper'
-        ) as HTMLElement;
-        const w2 = set.querySelector(
+        );
+        const w2: HTMLElement | null = set.querySelector(
           RIGHT_FIELD_SELECTOR + ' .property-content-wrapper'
-        ) as HTMLElement;
-        if (w1) w1.scrollLeft = 0;
-        if (w2) w2.scrollLeft = 0;
-
-        if (pair.field1 !== '0px') {
-          const f = set.querySelector(LEFT_FIELD_SELECTOR) as HTMLElement;
-          if (f) gradientTargets.push(f);
-        }
-        if (pair.field2 !== '0px') {
-          const f = set.querySelector(RIGHT_FIELD_SELECTOR) as HTMLElement;
-          if (f) gradientTargets.push(f);
-        }
+        );
+        const field1: HTMLElement | null = set.querySelector(
+          LEFT_FIELD_SELECTOR
+        );
+        const field2: HTMLElement | null = set.querySelector(
+          RIGHT_FIELD_SELECTOR
+        );
+        resetPairScrollAndCollectGradients(
+          w1,
+          w2,
+          field1,
+          field2,
+          pair.field1 === '0px',
+          pair.field2 === '0px',
+          gradientTargets
+        );
       }
       gradientTargets.forEach((field) => updateScrollGradient(field));
       cardEl.ownerDocument.dispatchEvent(new CustomEvent(PROPERTY_MEASURED));
@@ -214,12 +245,6 @@ function measureCardPairsSynchronous(
   // Dispatch PROPERTY_MEASURED for masonry relayout (debounced at 100ms in listener)
   cardEl.ownerDocument.dispatchEvent(new CustomEvent(PROPERTY_MEASURED));
 }
-
-/** Field selector for left side of pair */
-const LEFT_FIELD_SELECTOR = '.pair-left';
-
-/** Field selector for right side of pair */
-const RIGHT_FIELD_SELECTOR = '.pair-right';
 
 /**
  * Measures and applies optimal widths for a side-by-side property set
@@ -365,15 +390,21 @@ export function measureSideBySideSet(
     set.style.setProperty('--field2-width', field2Width);
     set.classList.add('property-measured');
 
-    // Reset scroll position to 0 for both wrappers
-    if (wrapper1) wrapper1.scrollLeft = 0;
-    if (wrapper2) wrapper2.scrollLeft = 0;
-
     // Collect gradient targets for batched update, or schedule immediately
     if (gradientTargets) {
-      if (!field1Empty) gradientTargets.push(field1);
-      if (!field2Empty) gradientTargets.push(field2);
+      resetPairScrollAndCollectGradients(
+        wrapper1,
+        wrapper2,
+        field1,
+        field2,
+        field1Empty,
+        field2Empty,
+        gradientTargets
+      );
     } else {
+      // Reset scroll position to 0 for both wrappers
+      if (wrapper1) wrapper1.scrollLeft = 0;
+      if (wrapper2) wrapper2.scrollLeft = 0;
       // Fallback: schedule own RAF (for single-set calls)
       getOwnerWindow(field1).requestAnimationFrame(() => {
         if (!field1Empty) updateScrollGradient(field1);

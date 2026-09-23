@@ -67,6 +67,11 @@
   opacity: 0;
 }
 
+/* A navigated image stays blank until its source arrives, like native's freshly built slide. `visibility` rather than `opacity`, so the swipe slide-in's inline opacity cannot show it early. */
+.dynamic-views-image-embed.is-zoomed img.dynamic-views-viewer-loading {
+  visibility: hidden;
+}
+
 /* Overlay chrome — declarations replicated from Obsidian's native lightbox
    (.lightbox-titlebar / .modal-close-button) rather than reusing its class names:
    the lightbox is not part of the plugin API, so its classes carry no
@@ -232,6 +237,16 @@ body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
   /* Pre-promote to compositor layer so gesture transform changes
      bypass main-thread Layerize (80ms→<1ms per frame) */
   will-change: transform;
+}
+
+/* Outgoing image during a swipe transition — native's `.media-wrapper.is-sliding`: a full-size centering box, so the cloned image lays out exactly where the live one does. */
+.dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-slide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
 }
 
 /* Drag is inert in the viewer. Touch is excluded here because this property is

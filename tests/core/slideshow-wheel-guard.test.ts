@@ -86,3 +86,63 @@ describe('setupSwipeGestures wheel hover guard', () => {
     expect(navigate).toHaveBeenCalledWith(1, true);
   });
 });
+
+/**
+ * Slide is desktop-only, but desktop touch (a touchscreen laptop or tablet)
+ * still swipes it — finger and pen alike, with no exclusion between them.
+ */
+describe('setupSwipeGestures touch swipe', () => {
+  let cover: HTMLElement;
+  let card: HTMLElement;
+  let navigate: Mock;
+  let controller: AbortController;
+
+  beforeEach(() => {
+    // canHover(coverEl) runs unconditionally at setup, so matchMedia must be
+    // stubbed regardless of which gesture a test exercises.
+    window.matchMedia = vi.fn(() => ({ matches: true })) as never;
+    card = document.createElement('div');
+    card.className = 'card';
+    cover = document.createElement('div');
+    cover.className = 'card-cover';
+    card.appendChild(cover);
+    navigate = vi.fn();
+    controller = new AbortController();
+  });
+
+  afterEach(() => {
+    controller.abort();
+    vi.restoreAllMocks();
+  });
+
+  /** jsdom builds no TouchEvent, and the handler reads only `touches[0]`.
+   *  `touchType` is WebKit-only — set it to simulate an Apple Pencil contact. */
+  function fireTouch(
+    el: HTMLElement,
+    type: string,
+    x: number,
+    touchType?: 'stylus' | 'direct'
+  ): void {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'touches', {
+      value: [{ clientX: x, clientY: 10, touchType }],
+    });
+    el.dispatchEvent(event);
+  }
+
+  it('a finger touch swipe navigates', () => {
+    setupSwipeGestures(cover, card, navigate, controller.signal);
+    fireTouch(cover, 'touchstart', 50);
+    fireTouch(cover, 'touchmove', 0);
+    expect(navigate).toHaveBeenCalled();
+  });
+
+  // Regression guard for the removed Pencil-stylus exclusion — a pen swipe is
+  // no longer treated any differently from a finger swipe.
+  it('a stylus touch swipe also navigates', () => {
+    setupSwipeGestures(cover, card, navigate, controller.signal);
+    fireTouch(cover, 'touchstart', 50, 'stylus');
+    fireTouch(cover, 'touchmove', 0, 'stylus');
+    expect(navigate).toHaveBeenCalled();
+  });
+});

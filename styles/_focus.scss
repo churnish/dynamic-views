@@ -79,3 +79,18 @@ body .dynamic-views-keyboard-nav .card:focus::after {
   pointer-events: none;
   z-index: 10;
 }
+
+/* Ring timing: fade in when it first appears, fade out when it goes away, and
+   swap instantly between cards. A cross-fade on every arrow press smears the
+   old ring out while the next fades in, which reads as the ring trailing the
+   key rather than following it.
+   The ring and the card border are one box-shadow on a shared `.card::after`,
+   so they cannot carry separate transitions — the shared one is killed for as
+   long as navigation is running, and keyboard-nav.ts lifts the suppression with
+   `.dynamic-views-keyboard-nav-fading` for the length of the fade in.
+   The fade out needs no counterpart: deactivation removes the container class,
+   so this rule stops matching and the base transition on `.card::after` runs. */
+.dynamic-views-keyboard-nav:not(.dynamic-views-keyboard-nav-fading)
+  .card::after {
+  transition: none;
+}

@@ -8,8 +8,8 @@
  * serve that hover path; everything else here is swipe.
  */
 
-import { getCachedBlobUrl, preloadImageBatch } from './slideshow';
-import { isTouchPointer } from './hover-and-touch';
+import { claimPreload, getCachedBlobUrl, type PreloadState } from './slideshow';
+import { canPointerSwipe } from './hover-and-touch';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { markImageBroken } from './image-loader';
 import {
@@ -105,14 +105,12 @@ function finishSwipeAnimation(
 export interface TouchSwipeOptions {
   scrubEl: HTMLElement;
   cardEl: HTMLElement;
-  /** Mutable array — spliced by brokenHandler when images fail validation. */
+  /** Mutable array — spliced by the preload state's onBroken when images fail validation. */
   imageUrls: string[];
   /** Touch listener cleanup signal. */
   signal: AbortSignal;
-  /** preloadImageBatch signal. */
-  preloadSignal: AbortSignal;
-  preloadGuard: { done: boolean };
-  brokenHandler: (url: string) => void;
+  /** This card's preload state, claimed on every committed frame change. */
+  preloadState: PreloadState;
   /** Called when the set drops to one valid image, so the caller can strip the
    *  multi-image affordances its format needs. */
   onReduced?: () => void;
@@ -138,6 +136,10 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
 
   const { scrubEl, imageUrls, signal } = opts;
 
+  // Read once per setup, not per event — on mobile a mouse/trackpad/pen
+  // already hover-scrubs this surface, so only a finger may also swipe it.
+  const isMobile = scrubEl.ownerDocument.body.classList.contains('is-mobile');
+
   // Lazy-cached indicator — created after setupTouchSwipeNavigation returns
   let indicator: HTMLElement | null = null;
   const scrollContainer = scrubEl.closest<HTMLElement>('.bases-view');
@@ -154,16 +156,14 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
   scrubEl.addEventListener(
     'pointerdown',
     (e: PointerEvent) => {
-      if (!isTouchPointer(e)) return;
+      if (!canPointerSwipe(e, isMobile)) return;
       touchStartX = e.clientX;
       touchStartY = e.clientY;
       swipeActive = false;
       directionLocked = false;
-      // Preload images on first touch
-      if (!opts.preloadGuard.done) {
-        opts.preloadGuard.done = true;
-        preloadImageBatch(imageUrls, opts.preloadSignal, opts.brokenHandler);
-      }
+      // No preload here: a finger landing on a scrubbable surface is as often the
+      // start of a vertical scroll flick as of a swipe, and warming the set on
+      // entry spends a phone's radio on cards the user is only scrolling past.
     },
     { signal, passive: true }
   );
@@ -171,7 +171,7 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
   scrubEl.addEventListener(
     'pointermove',
     (e: PointerEvent) => {
-      if (!isTouchPointer(e) || directionLocked) return;
+      if (!canPointerSwipe(e, isMobile) || directionLocked) return;
       const deltaX = e.clientX - touchStartX;
       const deltaY = e.clientY - touchStartY;
       const absX = Math.abs(deltaX);
@@ -226,6 +226,9 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
           return;
         }
 
+        // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims; the claim is idempotent, so a saturated active card returns false.
+        claimPreload(opts.preloadState);
+
         // Load the destination image into the next element
         nextImg.src = getCachedBlobUrl(imageUrls[newIndex]);
 
@@ -274,7 +277,7 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
   scrubEl.addEventListener(
     'pointerup',
     (e: PointerEvent) => {
-      if (!isTouchPointer(e)) return;
+      if (!canPointerSwipe(e, isMobile)) return;
       if (swipeActive) {
         scrubEl.classList.remove('scrub-hover');
         if (scrollContainer)
@@ -307,7 +310,7 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
   scrubEl.addEventListener(
     'pointercancel',
     (e: PointerEvent) => {
-      if (!isTouchPointer(e)) return;
+      if (!canPointerSwipe(e, isMobile)) return;
       scrubEl.classList.remove('scrub-hover');
       if (scrollContainer)
         scrollContainer.classList.remove('dynamic-views-scroll-locked');

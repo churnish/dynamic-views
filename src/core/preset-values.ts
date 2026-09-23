@@ -14,12 +14,12 @@
  * without a cycle.
  */
 
-/** Colour presets shared by every text element and by the card border */
-export const TEXT_COLOR_PRESETS = [
-  'faint',
-  'muted',
-  'normal',
-  'accent',
+/**
+ * The eight theme colour names, spelled once and spread into every family
+ * below at its own position. Order and values must stay identical across
+ * families — this is what enforces that.
+ */
+export const THEME_COLOR_PRESETS = [
   'red',
   'orange',
   'yellow',
@@ -28,6 +28,15 @@ export const TEXT_COLOR_PRESETS = [
   'blue',
   'purple',
   'pink',
+] as const;
+
+/** Colour presets shared by every text element and by the card border */
+export const TEXT_COLOR_PRESETS = [
+  'faint',
+  'muted',
+  'normal',
+  'accent',
+  ...THEME_COLOR_PRESETS,
   'property',
   'custom',
 ] as const;
@@ -36,14 +45,7 @@ export const TEXT_COLOR_PRESETS = [
 export const VIEW_BACKGROUND_PRESETS = [
   'default',
   'accent',
-  'red',
-  'orange',
-  'yellow',
-  'green',
-  'cyan',
-  'blue',
-  'purple',
-  'pink',
+  ...THEME_COLOR_PRESETS,
   'flexoki',
   'ayu',
   'catppuccin',
@@ -61,14 +63,7 @@ export const CARD_BACKGROUND_PRESETS = [
   'subtle',
   'strong',
   'accent',
-  'red',
-  'orange',
-  'yellow',
-  'green',
-  'cyan',
-  'blue',
-  'purple',
-  'pink',
+  ...THEME_COLOR_PRESETS,
   'property',
   'custom',
 ] as const;
@@ -85,14 +80,7 @@ export const SHADOW_DEPTH_PRESETS = [
 export const SHADOW_COLOR_PRESETS = [
   'default',
   'accent',
-  'red',
-  'orange',
-  'yellow',
-  'green',
-  'cyan',
-  'blue',
-  'purple',
-  'pink',
+  ...THEME_COLOR_PRESETS,
   'property',
   'custom',
 ] as const;
@@ -116,7 +104,7 @@ export type PresetSettingKey =
   | 'cardShadowDepth'
   | 'cardShadowDepthHover'
   | 'cardShadowColor'
-  | 'viewBackground';
+  | 'viewBackgroundColor';
 
 /** ViewDefaults keys holding the free-text colour paired with a preset dropdown */
 export type CustomColorSettingKey =
@@ -129,7 +117,7 @@ export type CustomColorSettingKey =
   | 'cardBackgroundColorCustom'
   | 'cardBorderColorCustom'
   | 'cardShadowColorCustom'
-  | 'viewBackgroundCustom';
+  | 'viewBackgroundColorCustom';
 
 /**
  * ViewDefaults keys naming the property a per-card colour is read from.

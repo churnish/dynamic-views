@@ -26,6 +26,8 @@ declare module 'obsidian' {
     promptForFileRename(file: TFile): Promise<void>;
   }
   interface App {
+    /** Vault-local id that `loadLocalStorage`/`saveLocalStorage` prepend to every key they touch (undocumented API). Needed only to sweep those keys directly, which the documented pair cannot do. */
+    appId: string;
     /** Open file with system default app (undocumented API) */
     openWithDefaultApp(path: string): void;
     /** Access installed plugins by ID (undocumented API) */
@@ -47,6 +49,8 @@ declare module 'obsidian' {
        * this event the listener silently never fires rather than throwing.
        */
       on(name: 'changed', callback: () => unknown): EventRef;
+      /** Unsubscribe a listener registered via `on` (undocumented API, `Events.offref`). */
+      offref(ref: EventRef): void;
     };
     /** Drag manager for file/link/folder drag operations (undocumented API) */
     dragManager: {
@@ -99,7 +103,7 @@ declare module 'obsidian' {
     handleExternalLinkContextMenu(menu: Menu, url: string): boolean;
   }
   interface BasesView {
-    /** Shared global that can return the wrong file — the views' currentFile getters exist to bypass it (undocumented API) */
+    /** Shared global that can return the wrong file — `getConfigBaseFile()` reads the config's own query instead (undocumented API) */
     file: TFile;
   }
   interface BasesViewConfig {

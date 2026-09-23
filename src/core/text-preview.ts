@@ -159,6 +159,11 @@ function uniqueFence(text: string): string {
   return fence;
 }
 
+/** Escape a string for literal use inside a `RegExp` constructor. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Replace escaped characters with placeholders to protect from Markdown processing
  * Returns the text with placeholders and a map to restore them later
@@ -193,9 +198,7 @@ function protectEscapedChars(text: string): {
 function restorePlaceholders(text: string, map: Map<string, string>): string {
   if (map.size === 0) return text;
   // Built from the map's own keys, so it matches this call's fence width exactly
-  const alternatives = [...map.keys()]
-    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|');
+  const alternatives = [...map.keys()].map(escapeRegExp).join('|');
   return text.replace(
     new RegExp(alternatives, 'g'),
     (placeholder) => map.get(placeholder) ?? placeholder
@@ -235,66 +238,72 @@ function protectInlineCode(text: string): {
 }
 
 /**
+ * The one fence-closer rule both `removeCodeBlocks` and `findUnclosedFenceStart`
+ * apply: a closer may be indented — a fence nested in a list item is indented on
+ * both sides — but must repeat the opening fence's character exactly as many
+ * times as the opener, with nothing after it but trailing whitespace. `[ \t]*`
+ * rather than `\s*`: the latter crosses newlines and would let a blank line
+ * plus a later fence close the block. The trailing `\r?` tolerates a CRLF line
+ * ending: both callers split on plain `\n`, so a `\r` stays attached to `line`.
+ */
+function isFenceCloser(
+  line: string,
+  fenceChar: string,
+  fenceLength: number
+): boolean {
+  const escapedChar = escapeRegExp(fenceChar);
+  return new RegExp(`^[ \\t]*${escapedChar}{${fenceLength}}[ \\t]*\\r?$`).test(
+    line
+  );
+}
+
+/**
  * Remove code blocks (fenced with backticks or tildes) with matching fence counts
  * Must be done before strikethrough processing since ~~~ can be code fences
  * Handles both inline (~~~hi~~~) and multi-line code blocks
+ *
+ * A single forward pass over the split lines, rather than a repeated
+ * whole-string match-and-slice per fence: the previous approach re-scanned the
+ * entire remaining text from index 0 after removing each block, compiling a
+ * fresh closer regex and reallocating the string every time.
  */
 function removeCodeBlocks(text: string): string {
-  let result = text;
-  let changed = true;
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let i = 0;
 
-  // Keep processing until no more code blocks found
-  while (changed) {
-    changed = false;
-
+  while (i < lines.length) {
     // Find opening fence (3+ backticks or tildes, optionally indented)
-    const openMatch = result.match(/^(\s*)([`~]{3,})/m);
-    if (!openMatch) break;
+    const openMatch = /^(\s*)([`~]{3,})/.exec(lines[i]);
+    if (!openMatch) {
+      kept.push(lines[i]);
+      i++;
+      continue;
+    }
 
     const fence = openMatch[2];
     const fenceChar = fence[0];
     const fenceLength = fence.length;
-    const openIndex = openMatch.index!;
 
-    // Build regex for matching closing fence (same char, exact count).
-    // The closer may be indented, matching the opener above and
-    // `findFencedCodeBlocks` — a fence inside a list item is indented on both
-    // sides, and requiring a flush-left closer left the block open, so its code
-    // body leaked into the preview while the extractor correctly hid it.
-    // `[ \t]*` rather than `\s*`: the latter crosses newlines and would let a
-    // blank line plus a later fence close the block.
-    const escapedChar = fenceChar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const closePattern = new RegExp(
-      `^[ \\t]*${escapedChar}{${fenceLength}}[ \\t]*$`,
-      'm'
-    );
-
-    // Search for closing fence after opening (skip indent + fence)
-    const afterOpen = result.substring(openIndex + openMatch[0].length);
-    const closeMatch = afterOpen.match(closePattern);
-
-    if (closeMatch) {
-      // Found matching closing fence
-      const closeIndex = openIndex + openMatch[0].length + closeMatch.index!;
-      const blockEnd = closeIndex + closeMatch[0].length;
-
-      // Remove entire code block (opening fence + content + closing fence)
-      result = result.substring(0, openIndex) + result.substring(blockEnd);
-      changed = true;
-    } else {
-      // No closing fence found, remove just the opening fence line to continue processing
-      const lineEnd = result.indexOf('\n', openIndex);
-      if (lineEnd === -1) {
-        // Opening fence is on last line with no closing, remove it
-        result = result.substring(0, openIndex);
-      } else {
-        result = result.substring(0, openIndex) + result.substring(lineEnd + 1);
+    // Search for a matching closer on a later line
+    let closeAt = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (isFenceCloser(lines[j], fenceChar, fenceLength)) {
+        closeAt = j;
+        break;
       }
-      changed = true;
+    }
+
+    if (closeAt !== -1) {
+      // Drop the whole block (opening fence through closing fence)
+      i = closeAt + 1;
+    } else {
+      // No closing fence found — drop just the opening fence line to continue processing
+      i++;
     }
   }
 
-  return result;
+  return kept.join('\n');
 }
 
 /**
@@ -313,9 +322,10 @@ const MAX_TEXT_PREVIEW_CONTENT_SIZE = 20_000;
 /**
  * Index of the fence opener left unclosed at the end of `text`, or -1.
  *
- * Fence matching mirrors `removeCodeBlocks`: an opener may be indented and carry
- * an info string, while a closer must start the line and repeat the same
- * character exactly as many times with nothing after it.
+ * Fence matching mirrors `removeCodeBlocks` via the same `isFenceCloser` rule:
+ * an opener may be indented and carry an info string, while a closer may also
+ * be indented but must repeat the opener's character exactly as many times
+ * with nothing after it.
  */
 function findUnclosedFenceStart(text: string): number {
   let openIndex = -1;
@@ -323,15 +333,14 @@ function findUnclosedFenceStart(text: string): number {
   let position = 0;
 
   for (const line of text.split('\n')) {
-    const fenceMatch = /^(\s*)([`~]{3,})(.*)$/.exec(line);
-    if (fenceMatch) {
-      const [, indent, fence, info] = fenceMatch;
-      if (openIndex === -1) {
+    if (openIndex === -1) {
+      const fenceMatch = /^(\s*)([`~]{3,})/.exec(line);
+      if (fenceMatch) {
         openIndex = position;
-        openFence = fence;
-      } else if (indent === '' && fence === openFence && info.trim() === '') {
-        openIndex = -1;
+        openFence = fenceMatch[2];
       }
+    } else if (isFenceCloser(line, openFence[0], openFence.length)) {
+      openIndex = -1;
     }
     position += line.length + 1; // +1 for newline
   }
@@ -480,12 +489,37 @@ export function sanitizeForTextPreview(
       .trim();
   }
 
-  // Truncate to 1000 characters (using spread to handle surrogate pairs correctly)
-  const chars = [...normalized];
-  if (chars.length > 1000) {
-    return chars.slice(0, 1000).join('').trimEnd() + '…';
+  // Truncate to 1000 code points. `normalized.length` counts UTF-16 code
+  // units, which is always >= the code point count, so a string short enough
+  // by that measure can never exceed 1000 code points either — the walk below
+  // never runs for it. When it might, walk with for...of (which yields whole
+  // surrogate pairs, unlike indexing) and stop as soon as 1000 are found,
+  // rather than materialising the whole string as an array first.
+  if (normalized.length <= 1000) return normalized;
+
+  let position = 0;
+  let count = 0;
+  for (const char of normalized) {
+    if (count === 1000) break;
+    position += char.length;
+    count++;
   }
-  return normalized;
+
+  return normalized.slice(0, position).trimEnd() + '…';
+}
+
+/**
+ * Whether a text preview property value is present and non-blank — a string or
+ * number that isn't empty once trimmed. Shared by `loadNotePreview`'s own
+ * fallback check and the module cache key in content-loader.ts, so "does this
+ * count as a value" is answered identically in both places.
+ */
+export function hasTextPreviewValue(value: unknown): boolean {
+  return (
+    value != null &&
+    (typeof value === 'string' || typeof value === 'number') &&
+    String(value).trim().length > 0
+  );
 }
 
 /**
@@ -513,10 +547,7 @@ export async function loadNotePreview(
   titleValue?: string
 ): Promise<string> {
   // Check if property value is valid
-  const hasValidDesc =
-    propertyValue != null &&
-    (typeof propertyValue === 'string' || typeof propertyValue === 'number') &&
-    String(propertyValue).trim().length > 0;
+  const hasValidDesc = hasTextPreviewValue(propertyValue);
 
   if (hasValidDesc) {
     return String(propertyValue).trim();

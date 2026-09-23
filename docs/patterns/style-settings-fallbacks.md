@@ -207,7 +207,7 @@ Style Settings renders `variable-number` as a bare `<input type="text">` — no 
 
 When multiple `class-select` presets all resolve to a single CSS variable consumed by one rule, use a `[class*=...]` attribute selector gate to prevent IACVT (invalid at computed value time) when no preset class is present.
 
-**Problem**: Some body classes are JS-managed (e.g., `dynamic-views-open-on-title`) and always present regardless of Style Settings installation. If a consumption rule matches via the JS class but the color preset variable is undefined (no Style Settings), `var(--undefined)` triggers IACVT — the property becomes `inherit`, overriding lower-specificity rules.
+**Problem**: Some classes are JS-managed and always present regardless of Style Settings installation. If a consumption rule matches via the JS class but the color preset variable is undefined (no Style Settings), `var(--undefined)` triggers IACVT — the property becomes `inherit`, overriding lower-specificity rules.
 
 **Solution**: Add `[class*='dynamic-views-{setting-prefix}-']` to the consumption rule. This only matches when at least one preset class from that setting group exists on body:
 

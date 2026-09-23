@@ -1,11 +1,22 @@
 import { vi } from 'vitest';
-import { Platform } from 'obsidian';
+import { App, Platform, TFile } from 'obsidian';
+import type { BasesPropertyId } from 'obsidian';
 import {
   readBasesSettings,
   extractBasesTemplate,
   getBasesViewOptions,
+  claimTextRoles,
 } from '../../src/core/settings-schema';
-import { VIEW_BACKGROUND_PRESETS } from '../../src/core/preset-values';
+import { normalizeSettingsPropertyNames } from '../../src/core/property-display';
+import {
+  VIEW_BACKGROUND_PRESETS,
+  COLOR_PROPERTY_KEYS,
+} from '../../src/core/preset-values';
+import { VIEW_DEFAULTS_RANGES } from '../../src/core/view-validation';
+import {
+  isConfigEmbedded,
+  recordConfigEmbedded,
+} from '../../src/bases/view-context';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { ViewDefaults } from '../../src/types';
 
@@ -21,18 +32,37 @@ vi.mock('../../src/constants', async (importOriginal) => {
       ...actual.VIEW_DEFAULTS,
       // Two deliberate fixture deviations from the shipped defaults, so a row's
       // default is read from this table rather than matching it by coincidence.
-      rightPropertyPosition: 'right',
+      rightSidePropertyPosition: 'right',
       urlProperty: 'url',
     },
   };
 });
 
-/** Minimal mock implementing the BasesConfig interface */
+/**
+ * Minimal mock implementing the BasesConfig interface.
+ *
+ * Carries a `.base` file because the new-view predicate resolves one first and
+ * answers "not new" without it — a fileless config is a ```base code block, which
+ * has nowhere to persist the marker. Without the file every fixture here reads as
+ * a code block and the `newView` and `id` clauses are never consulted.
+ * `instanceof TFile` is the check, so a bare object will not do.
+ */
 function createMockConfig(values: Record<string, unknown>, order: string[]) {
   return {
     get: (key: string) => values[key],
-    getOrder: () => order,
+    // Fixtures feed bare names too, which a real getOrder() never returns
+    getOrder: () => order as BasesPropertyId[],
+    query: { file: Object.assign(new TFile(), { path: 'Cards.base' }) },
   };
+}
+
+/** The code-block form: parsed from note text, so it never gets a file. */
+function createCodeBlockConfig(
+  values: Record<string, unknown>,
+  order: string[]
+) {
+  const { query: _query, ...rest } = createMockConfig(values, order);
+  return rest;
 }
 
 /**
@@ -64,13 +94,6 @@ function findItem(options: any[], key: string): any {
   }
   return undefined;
 }
-
-/**
- * The same table the code under test reads, so the two cannot drift — a local
- * copy missing a key made extractBasesTemplate treat that key's default as
- * undefined and emit it as a non-default value.
- */
-const MOCK_VIEW_DEFAULTS: ViewDefaults = VIEW_DEFAULTS;
 
 const MOCK_PLUGIN_SETTINGS: any = {
   randomizeAction: 'shuffle',
@@ -132,61 +155,6 @@ describe('readBasesSettings — title and subtitle properties', () => {
     expect(result.subtitleProperty).toBe('');
   });
 
-  // The pickers cannot catch every collision — an inert subtitle reserves
-  // nothing, and a hand-edited .base passes through no filter at all — so the
-  // resolver de-duplicates in schema declaration order.
-  it('blanks a subtitle that duplicates the title', () => {
-    const config = createMockConfig(
-      { titleProperty: 'note.a', subtitleProperty: 'note.a' },
-      ['note.a']
-    );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
-    expect(result.titleProperty).toBe('note.a');
-    expect(result.subtitleProperty).toBe('');
-  });
-
-  it('blanks a text preview property that duplicates the title', () => {
-    const config = createMockConfig(
-      { titleProperty: 'note.a', textPreviewProperty: 'note.a' },
-      ['note.a']
-    );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
-    expect(result.titleProperty).toBe('note.a');
-    expect(result.textPreviewProperty).toBe('');
-  });
-
-  it('blanks a URL property that duplicates the title', () => {
-    const config = createMockConfig(
-      { titleProperty: 'note.a', urlProperty: 'note.a' },
-      ['note.a']
-    );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
-    expect(result.titleProperty).toBe('note.a');
-    expect(result.urlProperty).toBe('');
-  });
-
-  it('blanks a URL property that duplicates the text preview', () => {
-    const config = createMockConfig(
-      { textPreviewProperty: 'note.a', urlProperty: 'note.a' },
-      ['note.a']
-    );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
-    expect(result.textPreviewProperty).toBe('note.a');
-    expect(result.urlProperty).toBe('');
-  });
-
-  // The exact route the picker filters cannot block: subtitle set, title
-  // cleared, the same property taken as the title, then the title restored.
-  it('leaves the title holding a property the subtitle also stored', () => {
-    const config = createMockConfig(
-      { titleProperty: 'note.b', subtitleProperty: 'note.b' },
-      ['note.a', 'note.b']
-    );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
-    expect(result.titleProperty).toBe('note.b');
-    expect(result.subtitleProperty).toBe('');
-  });
-
   it('takes the title from a template for a new view', () => {
     const config = createMockConfig({}, ['file.name']);
     const result = readBasesSettings(
@@ -197,6 +165,87 @@ describe('readBasesSettings — title and subtitle properties', () => {
       { titleProperty: 'file.name' }
     );
     expect(result.titleProperty).toBe('file.name');
+  });
+});
+
+/** One property, one text role. readBasesSettings no longer de-duplicates on its own — the pass moved to readNormalizedSettings, run via claimTextRoles AFTER property names are normalized, so a bare and a qualified spelling of one property compare equal by the time this runs. */
+describe('claimTextRoles', () => {
+  const roles = (over: Partial<Record<string, string>> = {}) => ({
+    titleProperty: '',
+    subtitleProperty: '',
+    textPreviewProperty: '',
+    urlProperty: '',
+    ...over,
+  });
+
+  it('blanks a subtitle that duplicates the title', () => {
+    const settings = roles({
+      titleProperty: 'note.a',
+      subtitleProperty: 'note.a',
+    });
+    claimTextRoles(settings);
+    expect(settings.titleProperty).toBe('note.a');
+    expect(settings.subtitleProperty).toBe('');
+  });
+
+  it('blanks a text preview property that duplicates the title', () => {
+    const settings = roles({
+      titleProperty: 'note.a',
+      textPreviewProperty: 'note.a',
+    });
+    claimTextRoles(settings);
+    expect(settings.titleProperty).toBe('note.a');
+    expect(settings.textPreviewProperty).toBe('');
+  });
+
+  it('blanks a URL property that duplicates the title', () => {
+    const settings = roles({ titleProperty: 'note.a', urlProperty: 'note.a' });
+    claimTextRoles(settings);
+    expect(settings.titleProperty).toBe('note.a');
+    expect(settings.urlProperty).toBe('');
+  });
+
+  it('blanks a URL property that duplicates the text preview', () => {
+    const settings = roles({
+      textPreviewProperty: 'note.a',
+      urlProperty: 'note.a',
+    });
+    claimTextRoles(settings);
+    expect(settings.textPreviewProperty).toBe('note.a');
+    expect(settings.urlProperty).toBe('');
+  });
+
+  // The exact route the picker filters cannot block: subtitle set, title
+  // cleared, the same property taken as the title, then the title restored.
+  it('leaves the title holding a property the subtitle also stored', () => {
+    const settings = roles({
+      titleProperty: 'note.b',
+      subtitleProperty: 'note.b',
+    });
+    claimTextRoles(settings);
+    expect(settings.titleProperty).toBe('note.b');
+    expect(settings.subtitleProperty).toBe('');
+  });
+
+  // The bug F2 fixes: readBasesSettings alone compares raw stored ids, so a
+  // bare title and a qualified subtitle of the same property survived as two
+  // roles. Normalizing first collapses both to the syntax form the reverse map
+  // resolves 'author' to, so this claim pass — run after normalization — is
+  // what catches the collision.
+  it('resolves a bare title and a qualified subtitle of the same property to one role, once normalized first', () => {
+    const settings = roles({
+      titleProperty: 'author',
+      subtitleProperty: 'note.author',
+    });
+    normalizeSettingsPropertyNames(
+      new App(),
+      settings,
+      { author: 'note.author' },
+      {}
+    );
+    claimTextRoles(settings);
+    expect(settings.titleProperty).toBe('note.author');
+    expect(settings.subtitleProperty).toBe('');
   });
 });
 
@@ -220,6 +269,72 @@ describe('readBasesSettings — hidden property visibility', () => {
     expect(result.urlProperty).toBe('note.url');
     expect(result.textPreviewProperty).toBe('note.summary');
   });
+
+  // isDisplayedProperty tolerates the bare/qualified split: a hand-edited or
+  // pre-qualification .base may store the bare name while getOrder() reports
+  // the qualified one.
+  it('keeps a bare stored titleProperty when only the qualified form is displayed', () => {
+    const config = createMockConfig({ titleProperty: 'director' }, [
+      'note.director',
+    ]);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    expect(result.titleProperty).toBe('director');
+  });
+
+  it('still blanks a bare stored titleProperty when neither spelling is displayed', () => {
+    const config = createMockConfig({ titleProperty: 'director' }, [
+      'note.genre',
+    ]);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    expect(result.titleProperty).toBe('');
+  });
+});
+
+// imageProperty and iconProperty are reduced to their first name via
+// getFirstPropertyName before the order-set blanking runs — a comma only ever
+// reaches config through a hand-edited .base, since both pickers write one name.
+describe('readBasesSettings — comma-list reduction for imageProperty and iconProperty', () => {
+  it('reduces a comma-separated imageProperty to its first name', () => {
+    const config = createMockConfig(
+      { imageProperty: 'note.cover, note.backup' },
+      ['note.cover', 'note.backup']
+    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    expect(result.imageProperty).toBe('note.cover');
+  });
+
+  it('reduces a comma-separated iconProperty to its first name', () => {
+    const config = createMockConfig(
+      { iconProperty: 'note.icon, note.backup-icon' },
+      ['note.icon', 'note.backup-icon']
+    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    expect(result.iconProperty).toBe('note.icon');
+  });
+
+  it('drops the reduced imageProperty when even the first name is not displayed', () => {
+    const config = createMockConfig(
+      { imageProperty: 'note.cover, note.backup' },
+      ['note.backup']
+    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    expect(result.imageProperty).toBe('');
+  });
+});
+
+// The eight colour property pickers (nine keys, iconColorProperty included)
+// stay outside the order-set gate that titleProperty/imageProperty go through
+// — see roleFilter's doc comment on colorPropertyRow — so an empty getOrder()
+// must not blank them.
+describe('readBasesSettings — colour property keys', () => {
+  it.each(COLOR_PROPERTY_KEYS)(
+    'reads %s from config, ungated by getOrder()',
+    (key) => {
+      const config = createMockConfig({ [key]: 'note.swatch' }, []);
+      const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+      expect(result[key]).toBe('note.swatch');
+    }
+  );
 });
 
 describe('readBasesSettings — posterDisplayMode', () => {
@@ -264,17 +379,17 @@ describe('readBasesSettings — tint', () => {
   });
 });
 
-describe('readBasesSettings — posterInteractToReveal', () => {
-  it('should read posterInteractToReveal from config', () => {
-    const config = createMockConfig({ posterInteractToReveal: true }, []);
+describe('readBasesSettings — posterInteractToShowDetails', () => {
+  it('should read posterInteractToShowDetails from config', () => {
+    const config = createMockConfig({ posterInteractToShowDetails: true }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
-    expect(result.posterInteractToReveal).toBe(true);
+    expect(result.posterInteractToShowDetails).toBe(true);
   });
 
-  it('should default posterInteractToReveal to false', () => {
+  it('should default posterInteractToShowDetails to false', () => {
     const config = createMockConfig({}, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
-    expect(result.posterInteractToReveal).toBe(false);
+    expect(result.posterInteractToShowDetails).toBe(false);
   });
 });
 
@@ -312,10 +427,10 @@ describe('readBasesSettings — subtitleLines', () => {
 
 describe('readBasesSettings — subtitlePosition', () => {
   it('reads the subtitle placement from config', () => {
-    const config = createMockConfig({ subtitlePosition: 'inline' }, []);
+    const config = createMockConfig({ subtitlePosition: 'above' }, []);
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitlePosition
-    ).toBe('inline');
+    ).toBe('above');
   });
 
   it('falls back to below when the subtitle placement is unset', () => {
@@ -560,6 +675,68 @@ describe('getBasesViewOptions — subtitleLines gate', () => {
   }
 });
 
+describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
+  it('hides the border colour row at zero border thickness', () => {
+    const config = createMockConfig({ cardBorderThickness: 0 }, []) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardBorderColor'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('shows the border colour row at the default (non-zero) thickness', () => {
+    const config = createMockConfig({}, []) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardBorderColor'
+    );
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  it('hides the shadow colour row when both depths are none, the schema default', () => {
+    const config = createMockConfig({}, []) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardShadowColor'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('shows the shadow colour row once the resting depth is non-none', () => {
+    const config = createMockConfig({ cardShadowDepth: 'subtle' }, []) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardShadowColor'
+    );
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  it('shows the shadow colour row once the hover depth alone is non-none', () => {
+    const config = createMockConfig(
+      { cardShadowDepthHover: 'subtle' },
+      []
+    ) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardShadowColor'
+    );
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  // An embed clips a card's shadow against its own overflow, so the row stays
+  // hidden even with a non-none depth set.
+  it('hides the shadow colour row inside an embed regardless of depth', () => {
+    const config = createMockConfig({ cardShadowDepth: 'subtle' }, []) as any;
+    recordConfigEmbedded(config, true);
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardShadowColor'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+});
+
 describe('getBasesViewOptions — tint gate', () => {
   const options = (over: Record<string, unknown> = {}) =>
     getBasesViewOptions(
@@ -653,29 +830,29 @@ describe('readBasesSettings — templateOverrides', () => {
       MOCK_PLUGIN_SETTINGS,
       'grid',
       undefined,
-      { propertyNames: 'above' }
+      { propertyNamePosition: 'above' }
     );
-    expect(result.propertyNames).toBe('above');
+    expect(result.propertyNamePosition).toBe('above');
   });
 });
 
 describe('extractBasesTemplate', () => {
-  // VIEW_DEFAULTS from mock: cardSize=300, propertyNames="hide"
-  // BASES_DEFAULTS from mock: propertyNames="inline"
-  // mergedDefaults: cardSize=300, propertyNames="inline"
+  // VIEW_DEFAULTS from mock: cardSize=300, propertyNamePosition="hide"
+  // BASES_DEFAULTS from mock: propertyNamePosition="inline"
+  // mergedDefaults: cardSize=300, propertyNamePosition="inline"
 
   it('should return only non-default values (sparse)', () => {
     const config = createMockConfig({ cardSize: 400 }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result).toEqual({ cardSize: 400 });
   });
 
   it('should detect BASES_DEFAULTS differences from VIEW_DEFAULTS', () => {
-    // propertyNames: "hide" in config — matches VIEW_DEFAULTS but differs from
+    // propertyNamePosition: "hide" in config — matches VIEW_DEFAULTS but differs from
     // mergedDefaults ("inline" from BASES_DEFAULTS)
-    const config = createMockConfig({ propertyNames: 'hide' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
-    expect(result.propertyNames).toBe('hide');
+    const config = createMockConfig({ propertyNamePosition: 'hide' }, []);
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    expect(result.propertyNamePosition).toBe('hide');
   });
 
   it('should snapshot the title and subtitle properties', () => {
@@ -683,74 +860,74 @@ describe('extractBasesTemplate', () => {
       { titleProperty: 'note.title', subtitleProperty: 'note.author' },
       []
     );
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.titleProperty).toBe('note.title');
     expect(result.subtitleProperty).toBe('note.author');
   });
 
   it('should return empty object when all values match defaults', () => {
     const config = createMockConfig({}, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result).toEqual({});
   });
 
   it('should include non-default posterDisplayMode', () => {
     const config = createMockConfig({ posterDisplayMode: 'overlay' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.posterDisplayMode).toBe('overlay');
   });
 
   it('should include non-default subtitleLines', () => {
     const config = createMockConfig({ subtitleLines: 1 }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.subtitleLines).toBe(1);
   });
 
   it('should omit default subtitleLines', () => {
     const config = createMockConfig({ subtitleLines: 2 }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.subtitleLines).toBeUndefined();
   });
 
   it('should omit default posterDisplayMode', () => {
     const config = createMockConfig({ posterDisplayMode: 'fade' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.posterDisplayMode).toBeUndefined();
   });
 
   it('should include non-default tint', () => {
     const config = createMockConfig({ tint: 'light' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.tint).toBe('light');
   });
 
   it('should omit default tint', () => {
     const config = createMockConfig({ tint: 'adapt' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.tint).toBeUndefined();
   });
 
-  it('should include non-default posterInteractToReveal', () => {
-    const config = createMockConfig({ posterInteractToReveal: true }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
-    expect(result.posterInteractToReveal).toBe(true);
+  it('should include non-default posterInteractToShowDetails', () => {
+    const config = createMockConfig({ posterInteractToShowDetails: true }, []);
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    expect(result.posterInteractToShowDetails).toBe(true);
   });
 
-  it('should omit default posterInteractToReveal', () => {
-    const config = createMockConfig({ posterInteractToReveal: false }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
-    expect(result.posterInteractToReveal).toBeUndefined();
+  it('should omit default posterInteractToShowDetails', () => {
+    const config = createMockConfig({ posterInteractToShowDetails: false }, []);
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    expect(result.posterInteractToShowDetails).toBeUndefined();
   });
 
   it('should coerce minimumColumns string to number', () => {
     const config = createMockConfig({ minimumColumns: 'two' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.minimumColumns).toBe(2);
   });
 
   it('should use masonry default (2) for minimumColumns', () => {
     const config = createMockConfig({ minimumColumns: 'two' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'masonry');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'masonry');
     expect(result.minimumColumns).toBeUndefined();
   });
 });
@@ -784,12 +961,12 @@ describe('readBasesSettings — getValidEnum branches', () => {
     expect(result.imageFormat).toBe('backdrop');
   });
 
-  it('should return previousValue for propertyNames with invalid config', () => {
-    const config = createMockConfig({ propertyNames: 'bogus' }, []);
+  it('should return previousValue for propertyNamePosition with invalid config', () => {
+    const config = createMockConfig({ propertyNamePosition: 'bogus' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-      propertyNames: 'above',
+      propertyNamePosition: 'above',
     });
-    expect(result.propertyNames).toBe('above');
+    expect(result.propertyNamePosition).toBe('above');
   });
 
   it('should return default for enum field without previousValue path', () => {
@@ -818,15 +995,16 @@ describe('readBasesSettings — fallback applies to absent keys', () => {
     expect(result.imageFormat).toBe('thumbnail');
   });
 
-  it('resolves propertyNames the same way for an absent key', () => {
+  it('resolves propertyNamePosition the same way for an absent key', () => {
     const config = createMockConfig({}, []);
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-        propertyNames: 'above',
-      }).propertyNames
+        propertyNamePosition: 'above',
+      }).propertyNamePosition
     ).toBe('above');
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').propertyNames
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid')
+        .propertyNamePosition
     ).toBe('inline');
   });
 });
@@ -860,7 +1038,7 @@ describe('readBasesSettings — colour settings', () => {
     expect(result.cardShadowDepth).toBe('none');
     expect(result.cardShadowDepthHover).toBe('none');
     expect(result.cardShadowColor).toBe('default');
-    expect(result.viewBackground).toBe('default');
+    expect(result.viewBackgroundColor).toBe('default');
   });
 
   it('passes a custom colour string through untouched', () => {
@@ -937,7 +1115,7 @@ describe('getBasesViewOptions — custom colour row gates', () => {
       '',
       { cardShadowDepth: 'subtle' },
     ],
-    ['viewBackgroundCustom', 'viewBackground', ''],
+    ['viewBackgroundColorCustom', 'viewBackgroundColor', ''],
   ];
 
   for (const [customKey, dropdownKey, extraKey, extraConfig] of cases) {
@@ -985,7 +1163,7 @@ describe('getBasesViewOptions — custom colour row gates', () => {
 
   it('hides the property name colour rows when names are hidden', () => {
     const config = createMockConfig(
-      { propertyNames: 'hide', propertyNameColor: 'custom' },
+      { propertyNamePosition: 'hide', propertyNameColor: 'custom' },
       []
     ) as any;
     const options = getBasesViewOptions('grid', config);
@@ -996,7 +1174,10 @@ describe('getBasesViewOptions — custom colour row gates', () => {
   });
 
   it('shows the property value colour dropdown unconditionally', () => {
-    const config = createMockConfig({ propertyNames: 'hide' }, []) as any;
+    const config = createMockConfig(
+      { propertyNamePosition: 'hide' },
+      []
+    ) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
       'propertyValueColor'
@@ -1041,8 +1222,19 @@ describe('readBasesSettings — icon property', () => {
 });
 
 describe('getBasesViewOptions — icon rows', () => {
-  const options = (over: Record<string, unknown> = {}) =>
-    getBasesViewOptions('grid', createMockConfig({ ...over }, []) as any);
+  // Order carries whichever of titleProperty/iconProperty a case sets, so a
+  // property named here is also displayed — matching every case's intent
+  // (title-independence, dropdown state) rather than incidentally exercising
+  // the order-blanking gate these cases are not about.
+  const options = (over: Record<string, unknown> = {}) => {
+    const order = [over.titleProperty, over.iconProperty].filter(
+      (v): v is string => typeof v === 'string' && v.trim() !== ''
+    );
+    return getBasesViewOptions(
+      'grid',
+      createMockConfig({ ...over }, order) as any
+    );
+  };
 
   // Carries no gate at all: the Icon section stays visible with no title
   // property set, so it can be configured before the title that renders it.
@@ -1160,6 +1352,208 @@ describe('getBasesViewOptions — icon rows', () => {
   });
 });
 
+describe('getBasesViewOptions — property order and role-claim gates', () => {
+  // A property that is SET but absent from the view's displayed order, or
+  // already claimed by a higher-precedence text role, must gate the same way
+  // an empty property does — readBasesSettings blanks it in both cases.
+
+  it('hides the icon colour rows and position row when the icon property is set but not displayed', () => {
+    const config = createMockConfig(
+      {
+        titleProperty: 'note.title',
+        iconProperty: 'note.icon',
+        iconColor: 'custom',
+      },
+      ['note.title'] // note.icon absent from the displayed order
+    ) as any;
+    const options = getBasesViewOptions('grid', config);
+    expect(findItem(options, 'iconColor').shouldHide()).toBe(true);
+    expect(findItem(options, 'iconColorCustom').shouldHide()).toBe(true);
+    expect(findItem(options, 'iconPosition').shouldHide()).toBe(true);
+  });
+
+  it('hides Tint when the image property is set but not displayed and file images are off', () => {
+    const config = createMockConfig(
+      {
+        imageProperty: 'note.cover',
+        showFileImages: 'never',
+        imageFormat: 'poster',
+      },
+      [] // note.cover absent from the displayed order
+    ) as any;
+    const item = findItem(getBasesViewOptions('grid', config), 'tint');
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('shows Tint when the image property is displayed even with file images off', () => {
+    const config = createMockConfig(
+      {
+        imageProperty: 'note.cover',
+        showFileImages: 'never',
+        imageFormat: 'poster',
+      },
+      ['note.cover']
+    ) as any;
+    const item = findItem(getBasesViewOptions('grid', config), 'tint');
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  it('hides the text preview rows when the property is set but not displayed and note content is off', () => {
+    const config = createMockConfig(
+      {
+        textPreviewProperty: 'note.summary',
+        showNoteContent: false,
+        textPreviewColor: 'custom',
+      },
+      [] // note.summary absent from the displayed order
+    ) as any;
+    const options = getBasesViewOptions('grid', config);
+    expect(findItem(options, 'textPreviewLines').shouldHide()).toBe(true);
+    expect(findItem(options, 'textPreviewColor').shouldHide()).toBe(true);
+  });
+
+  it('shows the text preview rows when the note content fallback is on, even with no property', () => {
+    const config = createMockConfig(
+      { textPreviewProperty: '', showNoteContent: true },
+      []
+    ) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'textPreviewLines'
+    );
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  it('hides the text preview rows when the property duplicates the title', () => {
+    const config = createMockConfig(
+      {
+        titleProperty: 'note.a',
+        textPreviewProperty: 'note.a',
+        showNoteContent: false,
+      },
+      ['note.a']
+    ) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'textPreviewLines'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('hides the text preview rows when the property duplicates the subtitle', () => {
+    const config = createMockConfig(
+      {
+        titleProperty: 'note.title',
+        subtitleProperty: 'note.a',
+        textPreviewProperty: 'note.a',
+        showNoteContent: false,
+      },
+      ['note.title', 'note.a']
+    ) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'textPreviewLines'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('shows the text preview rows when the property is claimed by the title but note content is on', () => {
+    const config = createMockConfig(
+      {
+        titleProperty: 'note.a',
+        textPreviewProperty: 'note.a',
+        showNoteContent: true,
+      },
+      ['note.a']
+    ) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'textPreviewLines'
+    );
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  // The picker's own filter compares through isSameProperty, so it withholds a property another role holds even across the bare/qualified split — a hand-edited .base can leave the title storing the bare form while the subtitle picker still lists the qualified spelling of it.
+  it('withholds a qualified property from the subtitle picker when the title holds its bare form', () => {
+    const config = createMockConfig({ titleProperty: 'author' }, [
+      'author',
+      'note.author',
+    ]) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'subtitleProperty'
+    );
+    expect(item.filter('note.author')).toBe(false);
+  });
+});
+
+describe('getBasesViewOptions — getDisplayablePropertyCount staleness', () => {
+  // Obsidian rebuilds the schema once per menu open but re-runs every
+  // shouldHide() after each control change without rebuilding it — a memoised
+  // count would keep answering for the config as it stood when the menu opened.
+  it('is not memoised: a title change between two shouldHide() calls changes the pairing row', () => {
+    const values: Record<string, unknown> = {};
+    const config = {
+      get: (key: string) => values[key],
+      getOrder: () => ['note.a', 'note.b'],
+      query: { file: Object.assign(new TFile(), { path: 'Cards.base' }) },
+    } as any;
+
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'showPropertiesSideBySide'
+    );
+
+    // Neither property claimed by a text role yet — both count as property rows.
+    expect(item.shouldHide()).toBe(false);
+
+    values.titleProperty = 'note.a';
+    expect(item.shouldHide()).toBe(true);
+  });
+});
+
+describe('getBasesViewOptions — slider bounds match VIEW_DEFAULTS_RANGES', () => {
+  it.each(Object.keys(VIEW_DEFAULTS_RANGES))(
+    '%s slider bounds equal its range entry',
+    (key) => {
+      const item = findItem(getBasesViewOptions('grid'), key);
+      const [min, max] = VIEW_DEFAULTS_RANGES[key];
+      expect(item.min).toBe(min);
+      expect(item.max).toBe(max);
+    }
+  );
+});
+
+describe('getBasesViewOptions — typed boolean gate reads', () => {
+  it('treats a hand-edited string "false" as the boolean default, not as truthy', () => {
+    const config = createMockConfig(
+      { showNoteContent: 'false', textPreviewProperty: '' },
+      []
+    ) as any;
+    // showNoteContent's string "false" fails the type check and falls back to
+    // the true default, so the text preview rows stay visible via the fallback.
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'textPreviewLines'
+    );
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  it('hides the right-side property position row when showPropertiesSideBySide is a non-boolean string', () => {
+    const config = createMockConfig({ showPropertiesSideBySide: 'true' }, [
+      'note.a',
+      'note.b',
+    ]) as any;
+    // The string "true" fails the type check and falls back to the false
+    // default, so the row stays hidden even with two displayable properties.
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'rightSidePropertyPosition'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+});
+
 describe('getBasesViewOptions — subtitle placement row', () => {
   const options = (over: Record<string, unknown> = {}) =>
     getBasesViewOptions(
@@ -1187,9 +1581,7 @@ describe('getBasesViewOptions — subtitle placement row', () => {
     expect(findItem(options(over), 'subtitlePosition').shouldHide()).toBe(true);
   });
 
-  // Inline drives the slider through the title block's height cap rather than a
-  // clamp, so the row stays operable in every position.
-  it.each(['above', 'inline', 'below'])(
+  it.each(['above', 'below'])(
     'shows the subtitle lines slider while the position is %s',
     (subtitlePosition) => {
       const opts = options({
@@ -1205,7 +1597,7 @@ describe('getBasesViewOptions — subtitle placement row', () => {
     const opts = options({
       titleProperty: 'note.title',
       subtitleProperty: '',
-      subtitlePosition: 'inline',
+      subtitlePosition: 'above',
     });
     expect(findItem(opts, 'subtitleLines').shouldHide()).toBe(true);
   });
@@ -1306,7 +1698,7 @@ describe('getBasesViewOptions — colour property row gates', () => {
 
   it('keeps the property name colour property row hidden when names are hidden', () => {
     const config = createMockConfig(
-      { propertyNames: 'hide', propertyNameColor: 'property' },
+      { propertyNamePosition: 'hide', propertyNameColor: 'property' },
       []
     ) as any;
     const item = findItem(
@@ -1320,10 +1712,10 @@ describe('getBasesViewOptions — colour property row gates', () => {
   // per-card value for a property to supply.
   it('offers no Property option on the view background dropdown', () => {
     expect(VIEW_BACKGROUND_PRESETS).not.toContain('property');
-    const item = findItem(getBasesViewOptions('grid'), 'viewBackground');
+    const item = findItem(getBasesViewOptions('grid'), 'viewBackgroundColor');
     expect(Object.keys(item.options)).not.toContain('property');
     expect(
-      findItem(getBasesViewOptions('grid'), 'viewBackgroundProperty')
+      findItem(getBasesViewOptions('grid'), 'viewBackgroundColorProperty')
     ).toBe(undefined);
   });
 });
@@ -1359,12 +1751,12 @@ describe('getBasesViewOptions — Embedded height row', () => {
 describe('extractBasesTemplate — colour keys', () => {
   it('omits colours left at their defaults', () => {
     const config = createMockConfig(
-      { titleColor: 'normal', viewBackground: 'default' },
+      { titleColor: 'normal', viewBackgroundColor: 'default' },
       []
     );
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.titleColor).toBeUndefined();
-    expect(result.viewBackground).toBeUndefined();
+    expect(result.viewBackgroundColor).toBeUndefined();
   });
 
   it('includes non-default colours and their custom values', () => {
@@ -1372,7 +1764,7 @@ describe('extractBasesTemplate — colour keys', () => {
       { titleColor: 'custom', titleColorCustom: '#ff0000' },
       []
     );
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.titleColor).toBe('custom');
     expect(result.titleColorCustom).toBe('#ff0000');
   });
@@ -1381,14 +1773,14 @@ describe('extractBasesTemplate — colour keys', () => {
 describe('extractBasesTemplate — embedded height', () => {
   it('includes a non-default embedded height', () => {
     const config = createMockConfig({ embeddedHeight: 600 }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.embeddedHeight).toBe(600);
   });
 
   // Templates store the parsed number, never the string the text control writes
   it('parses an embedded height typed into the text field', () => {
     const config = createMockConfig({ embeddedHeight: '5000' }, []);
-    const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
     expect(result.embeddedHeight).toBe(5000);
   });
 
@@ -1396,7 +1788,7 @@ describe('extractBasesTemplate — embedded height', () => {
     'omits an embedded height of %j, which means no cap',
     (raw) => {
       const config = createMockConfig({ embeddedHeight: raw }, []);
-      const result = extractBasesTemplate(config, MOCK_VIEW_DEFAULTS, 'grid');
+      const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
       expect(result.embeddedHeight).toBeUndefined();
     }
   );
@@ -1416,7 +1808,11 @@ describe('extractBasesTemplate — embedded height', () => {
  * is the point: seeding a title must not depend on a template being reachable.
  */
 describe('getBasesViewOptions title default', () => {
-  const titleDefault = (config?: ReturnType<typeof createMockConfig>) => {
+  const titleDefault = (
+    config?:
+      | ReturnType<typeof createMockConfig>
+      | ReturnType<typeof createCodeBlockConfig>
+  ) => {
     const flat: { key?: string; default?: unknown }[] = [];
     const walk = (rows: unknown[]) =>
       rows.forEach((r) => {
@@ -1448,5 +1844,174 @@ describe('getBasesViewOptions title default', () => {
     expect(
       titleDefault(createMockConfig({ id: 'oebzbo Masonry' }, ['file.name']))
     ).toBe('');
+  });
+
+  // A code block has no file to persist the marker into, so it would read as new
+  // on every render and be re-seeded forever. It keeps whatever its own YAML says.
+  it('offers nothing to a fileless code-block view', () => {
+    expect(titleDefault(createCodeBlockConfig({}, ['file.name']))).toBe('');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// View background row — the embed note the render path leaves for the schema
+// ---------------------------------------------------------------------------
+
+/**
+ * `getBasesViewOptions` is handed a view type and a config and nothing else — no
+ * element, leaf or container — so it cannot see for itself whether the view being
+ * configured sits inside an embed. The render can, and records the answer against
+ * the config object. Positive evidence only: a view that has never rendered leaves
+ * no note, and keeps the row.
+ */
+describe('getBasesViewOptions — view background embed gate', () => {
+  /** `custom` so the custom row is open on its own gate — only the embed note can close it. */
+  const bgConfig = () =>
+    createMockConfig({ viewBackgroundColor: 'custom' }, []) as never;
+
+  const rows = (config: never) => {
+    const options = getBasesViewOptions('grid', config);
+    return {
+      preset: findItem(options, 'viewBackgroundColor'),
+      custom: findItem(options, 'viewBackgroundColorCustom'),
+    };
+  };
+
+  it('offers the row for a config no render has reported on', () => {
+    expect(isConfigEmbedded(bgConfig())).toBe(false);
+    expect(rows(bgConfig()).preset.shouldHide()).toBe(false);
+  });
+
+  // The background paints `.bases-view`, which inside an embed the rule never
+  // reaches — the class is written and nothing changes colour.
+  it('hides the preset and the custom field once a render reports an embed', () => {
+    const config = bgConfig();
+    recordConfigEmbedded(config, true);
+    const { preset, custom } = rows(config);
+    expect(preset.shouldHide()).toBe(true);
+    expect(custom.shouldHide()).toBe(true);
+  });
+
+  it('keeps the row for a view a render reported standalone', () => {
+    const config = bgConfig();
+    recordConfigEmbedded(config, false);
+    expect(rows(config).preset.shouldHide()).toBe(false);
+  });
+
+  // The note is keyed per config, and an embed parses its own query rather than
+  // sharing the standalone one — so the same base open in a note and in a tab
+  // holds two configs, and only the embedded one loses the row.
+  it('answers per config, leaving the standalone view of the same base alone', () => {
+    const embedded = bgConfig();
+    const standalone = bgConfig();
+    recordConfigEmbedded(embedded, true);
+
+    expect(rows(embedded).preset.shouldHide()).toBe(true);
+    expect(rows(standalone).preset.shouldHide()).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// isTemplate row — hidden for a code block, which has no `.base` file for handleTemplateToggle's config.set writes to land in
+// ---------------------------------------------------------------------------
+
+describe('getBasesViewOptions — isTemplate row', () => {
+  it('offers the row for a standalone view backed by a .base file', () => {
+    const config = createMockConfig({}, []) as never;
+    const item = findItem(getBasesViewOptions('grid', config), 'isTemplate');
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  it('hides the row for a code block, which has no .base file', () => {
+    const config = createCodeBlockConfig({}, []) as never;
+    const item = findItem(getBasesViewOptions('grid', config), 'isTemplate');
+    expect(item.shouldHide()).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Settings template merge — the defaults a NEW view is offered
+// ---------------------------------------------------------------------------
+
+/**
+ * The merge runs only when a persistence manager is reachable through
+ * `window.app`, which no other suite in this file defines — so these stub it to
+ * reach the branch at all.
+ *
+ * Template values replace the static defaults for a new view only. An existing
+ * view is stamped `newView: false`, and template-polluted defaults there would
+ * override settings the user had deliberately cleared.
+ */
+describe('getBasesViewOptions — settings template merge', () => {
+  const stubTemplate = (template: Partial<ViewDefaults> | undefined) => {
+    const getSettingsTemplate = vi.fn(() => template);
+    window.app = {
+      plugins: {
+        plugins: {
+          'dynamic-views': { persistenceManager: { getSettingsTemplate } },
+        },
+      },
+    } as never;
+    return getSettingsTemplate;
+  };
+
+  afterEach(() => {
+    delete window.app;
+  });
+
+  /** The row default a new view of this type would be offered. */
+  const defaultFor = (key: string, viewType: 'grid' | 'masonry' = 'grid') =>
+    findItem(getBasesViewOptions(viewType, undefined), key)?.default;
+
+  it('offers the template value in place of the static default', () => {
+    stubTemplate({ cardSize: 500, imageFormat: 'poster' });
+    expect(defaultFor('cardSize')).toBe(500);
+    expect(defaultFor('imageFormat')).toBe('poster');
+  });
+
+  it('looks the template up under the view type being configured', () => {
+    const getSettingsTemplate = stubTemplate({ cardSize: 500 });
+    getBasesViewOptions('masonry', undefined);
+    expect(getSettingsTemplate).toHaveBeenCalledWith('masonry');
+  });
+
+  // The merge lands after the per-view-type default, so a template that names a
+  // column count overrides Masonry's two as well as Grid's one.
+  it('overrides the view type’s own minimum column default', () => {
+    stubTemplate({ minimumColumns: 2 });
+    expect(defaultFor('minimumColumns', 'grid')).toBe('two');
+  });
+
+  // The title seed is applied before the merge for exactly this reason.
+  it('lets a template title beat the seeded file.name', () => {
+    stubTemplate({ titleProperty: 'note.heading' });
+    expect(defaultFor('titleProperty')).toBe('note.heading');
+  });
+
+  it('falls back to the static defaults when no template is saved', () => {
+    stubTemplate(undefined);
+    expect(defaultFor('cardSize')).toBe(VIEW_DEFAULTS.cardSize);
+  });
+
+  it('never consults the template for a view already initialized', () => {
+    const getSettingsTemplate = stubTemplate({ cardSize: 500 });
+    const config = createMockConfig({ newView: false }, []) as never;
+
+    expect(
+      findItem(getBasesViewOptions('grid', config), 'cardSize').default
+    ).toBe(VIEW_DEFAULTS.cardSize);
+    expect(getSettingsTemplate).not.toHaveBeenCalled();
+  });
+
+  // Re-stamping a view written before `newView` existed would hand it template
+  // values over settings it already has.
+  it('never consults the template for a view carrying the retired id', () => {
+    const getSettingsTemplate = stubTemplate({ cardSize: 500 });
+    const config = createMockConfig({ id: 'oebzbo Masonry' }, []) as never;
+
+    expect(
+      findItem(getBasesViewOptions('grid', config), 'cardSize').default
+    ).toBe(VIEW_DEFAULTS.cardSize);
+    expect(getSettingsTemplate).not.toHaveBeenCalled();
   });
 });

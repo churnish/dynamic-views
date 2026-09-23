@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  hasExpectedValueType,
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_RANGES,
   parseEmbeddedHeight,
@@ -26,6 +27,40 @@ describe('VALID_VIEW_VALUES — colour setting coverage', () => {
         String(VIEW_DEFAULTS[setting.key])
       );
     }
+  });
+});
+
+describe('hasExpectedValueType — per-store exemptions', () => {
+  it('exempts minimumColumns as a YAML string but not a template string', () => {
+    expect(hasExpectedValueType('minimumColumns', 'one', 'yaml')).toBe(true);
+    expect(hasExpectedValueType('minimumColumns', 'two', 'template')).toBe(
+      false
+    );
+  });
+
+  it('requires minimumColumns as a number in a template', () => {
+    expect(hasExpectedValueType('minimumColumns', 2, 'template')).toBe(true);
+  });
+
+  it('exempts embeddedHeight as a YAML string but not a template string', () => {
+    expect(hasExpectedValueType('embeddedHeight', '300', 'yaml')).toBe(true);
+    expect(hasExpectedValueType('embeddedHeight', '300', 'template')).toBe(
+      false
+    );
+  });
+
+  it('requires embeddedHeight as a number in a template', () => {
+    expect(hasExpectedValueType('embeddedHeight', 300, 'template')).toBe(true);
+  });
+
+  it('passes through fields with no VIEW_DEFAULTS_TYPES entry', () => {
+    expect(hasExpectedValueType('notARealKey', 'anything', 'yaml')).toBe(true);
+  });
+
+  it('checks ordinary fields against their VIEW_DEFAULTS type regardless of store', () => {
+    expect(hasExpectedValueType('cardSize', 300, 'yaml')).toBe(true);
+    expect(hasExpectedValueType('cardSize', '300', 'yaml')).toBe(false);
+    expect(hasExpectedValueType('cardSize', '300', 'template')).toBe(false);
   });
 });
 

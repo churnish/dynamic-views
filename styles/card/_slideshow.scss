@@ -191,12 +191,6 @@
   color: var(--dynamic-views-color-base-100);
 }
 
-/* Mobile: Hide nav arrows (use swipe gestures instead) */
-.is-mobile .dynamic-views .slideshow-nav-left,
-.is-mobile .dynamic-views .slideshow-nav-right {
-  display: none;
-}
-
 .dynamic-views {
   /* Slideshow icon */
   .slideshow-icon {
@@ -283,9 +277,7 @@
 }
 
 /* Touch path: the JS-applied utility class is a single class and loses to
-   `.dynamic-views .slideshow-icon { opacity: 1 }`, so it needs this reinforcement.
-   Deliberately not gated on .multi-image — it also repairs the Slide-mode mobile
-   icon hide in slideshow.ts, which targets the same element and is inert without it. */
+   `.dynamic-views .slideshow-icon { opacity: 1 }`, so it needs this reinforcement. */
 .dynamic-views .card-cover .slideshow-icon.dynamic-views-icon-hidden {
   opacity: 0;
 }

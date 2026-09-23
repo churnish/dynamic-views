@@ -139,10 +139,13 @@ body.dynamic-views-poster-disable-scroll
     filter var(--dynamic-views-anim-duration-moderate);
 }
 
-/* Poster reveal zoom: add transform transition for zoom animation.
+/* Poster reveal zoom: add transform transition for zoom animation, desktop
+   only. On mobile this falls back to the base opacity+filter transition above,
+   dropping only the transform — matching the trigger below, which never
+   applies there either.
    will-change deferred to active states below — pre-promoting every poster
    image to its own GPU layer costs 60-96ms composite on iPhone 13. */
-body:not(.dynamic-views-poster-disable-reveal-zoom)
+body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-poster
   .card-poster
@@ -154,11 +157,14 @@ body:not(.dynamic-views-poster-disable-reveal-zoom)
 }
 
 /* Poster: will-change on desktop only (avoid compositor layer promotion on
-   touch). Deliberately keyed on the wider interact rather than the zoom's own
-   interact-hover — a promotion guard, not a trigger, and it must never be
-   narrower than the class that actually animates. */
+   touch). is-mobile is checked alongside the media query rather than instead
+   of it: any-hover: hover alone still matches Obsidian's desktop mobile
+   emulation and a mobile device with an attached mouse, neither of which
+   this zoom should reach. Deliberately keyed on the wider interact rather
+   than the zoom's own interact-hover — a promotion guard, not a trigger, and
+   it must never be narrower than the class that actually animates. */
 @media (any-hover: hover) {
-  body:not(.dynamic-views-poster-disable-reveal-zoom)
+  body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
     .dynamic-views
     .card.image-format-poster.interact
     .card-poster
@@ -167,13 +173,14 @@ body:not(.dynamic-views-poster-disable-reveal-zoom)
   }
 }
 
-/* Poster: zoom on hover intent — activates regardless of the
-   posterInteractToReveal toggle (interact-hover, not poster-hover-active).
-   interact-hover rather than interact so a finger press never zooms while a
-   trackpad or hovering pen on the same device still does. This is the ONLY
-   poster zoom: tap-to-reveal had a second one keyed on poster-revealed, removed
-   so the zoom is hover-driven on every platform, matching cover and backdrop. */
-body:not(.dynamic-views-poster-disable-reveal-zoom)
+/* Poster: zoom on hover intent, desktop only — activates regardless of the
+   posterInteractToShowDetails toggle (interact-hover, not poster-hover-active).
+   interact-hover rather than interact so a finger press never zooms; a
+   trackpad or hovering pen zooms only on desktop, never on mobile even though
+   both can set interact-hover there too. This is the ONLY poster zoom:
+   tap-to-reveal had a second one keyed on poster-revealed, removed so the
+   zoom is hover-driven on desktop, matching cover and backdrop. */
+body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-poster.interact-hover
   .card-poster
@@ -713,7 +720,7 @@ body.theme-light
   }
 
   .dynamic-views-masonry .card.image-format-poster.has-poster {
-    aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio, 1);
+    aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio);
   }
 
   /* Masonry contain: shrink to actual aspect ratio (collapse letterbox bars) */
@@ -722,8 +729,8 @@ body.theme-light
     .card.image-format-poster.has-poster {
     aspect-ratio: 1 /
       min(
-        var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio, 1)),
-        var(--dynamic-views-image-aspect-ratio, 1)
+        var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio)),
+        var(--dynamic-views-image-aspect-ratio)
       );
   }
 }
@@ -731,38 +738,46 @@ body.theme-light
 /* Grid fixed poster height: slider value (default — fires with or without Style Settings).
    Imageless cards are included so every card in a Grid row resolves to the same
    ratio-derived height. `.card.image-format-poster` already sets overflow:hidden,
-   which zeroes the automatic minimum size so the ratio wins over content height. */
+   which zeroes the automatic minimum size so the ratio wins over content height.
+   The crop arm carries no trim gate: a cropped poster fills its box via
+   object-fit and has no letterbox bars to trim, so this is what the
+   contain-gated trim rule below hands crop back to. Grid posters have no base
+   aspect-ratio rule, so without it a crop poster would match neither arm and
+   size to its content. */
 body:is(
     .dynamic-views-trim-poster-bars-masonry,
     .dynamic-views-trim-poster-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
+  .card.image-format-poster,
+.dynamic-views:not(.image-fit-contain)
+  .dynamic-views-grid
   .card.image-format-poster {
-  aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio, 1);
+  aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio);
 }
 
 /* Grid dynamic poster height: without equalization, each card sizes to its own
    image, causing uneven row heights. Capped at the slider so trimming can only
    ever shrink a row, never stretch it past the height the slider asked for — the
    row ratio is the tallest ACTUAL ratio in the row and is otherwise unbounded.
-   The cap used to live on a second `.image-fit-contain` rule below this one,
-   which left crop uncapped for no reason anyone recorded; folding it in here
-   covers both fits with one rule. */
+   The cap used to live on a second `.image-fit-contain` rule below this one; it
+   is folded in here instead, with the fit gate on the selector so crop takes the
+   slider arm above rather than an uncapped row ratio. */
 body:not(
     .dynamic-views-trim-poster-bars-masonry,
     .dynamic-views-trim-poster-bars-none
   )
-  .dynamic-views
+  .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.image-format-poster {
   aspect-ratio: 1 /
     min(
       var(
         --row-poster-aspect-ratio,
-        var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio, 1))
+        var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio))
       ),
-      var(--dynamic-views-image-aspect-ratio, 1)
+      var(--dynamic-views-image-aspect-ratio)
     );
 }
 
@@ -774,40 +789,21 @@ body:is(
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
   .card.image-format-poster.has-poster {
-  aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio, 1);
+  aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio);
 }
 
 /* Card mode: poster cards with images have pointer cursor */
-body.dynamic-views-open-on-card
-  .dynamic-views
-  .card.image-format-poster.has-poster {
+/* Container class, not a body class: the open file action is a per-view regime. */
+.dynamic-views.dynamic-views-open-on-card .card.image-format-poster.has-poster {
   cursor: pointer;
 }
 
 /* Mobile: pointer cursor for reveal toggle, even in title mode */
 @media (any-hover: none) {
-  body.dynamic-views-open-on-title
-    .dynamic-views:not(.poster-static)
+  .dynamic-views.dynamic-views-open-on-title:not(.poster-static)
     .card.image-format-poster.has-poster {
     cursor: pointer;
   }
-}
-
-/* Overlay: text color overrides (light tint → dark text).
-
-   The forced arm excludes icon and emoji cards for the reason given in
-   card/_backdrop.scss — either surface is the plain card background, so a forced
-   tint would re-point the text over a surface nothing dimmed. Fade mode is
-   unaffected: it paints its own veil in .poster-gradient regardless of what is
-   underneath. */
-.dynamic-views.tint-light.poster-mode-overlay
-  .card.image-format-poster.has-poster:not(.has-image-icon):not(
-    .has-image-emoji
-  ),
-body.theme-light
-  .dynamic-views.tint-adapt.poster-mode-overlay
-  .card.image-format-poster.has-poster {
-  @include overlay-text-colors('light');
 }
 
 /* Poster background variants — gated on .has-poster so imageless cards
@@ -835,6 +831,23 @@ body.dynamic-views-poster-bg-custom
     --dynamic-views-poster-background-color-custom,
     var(--dynamic-views-image-background-dimmed)
   );
+}
+
+/* Overlay: text color overrides (light tint → dark text).
+
+   The forced arm excludes icon and emoji cards for the reason given in
+   card/_backdrop.scss — either surface is the plain card background, so a forced
+   tint would re-point the text over a surface nothing dimmed. Fade mode is
+   unaffected: it paints its own veil in .poster-gradient regardless of what is
+   underneath. */
+.dynamic-views.tint-light.poster-mode-overlay
+  .card.image-format-poster.has-poster:not(.has-image-icon):not(
+    .has-image-emoji
+  ),
+body.theme-light
+  .dynamic-views.tint-adapt.poster-mode-overlay
+  .card.image-format-poster.has-poster {
+  @include overlay-text-colors('light');
 }
 
 /* Overlay: text color overrides (dark tint → light text). See the light arm

@@ -44,8 +44,7 @@ $view-bg-schemes: (
 
 /* Enable container queries and set view padding for plugin's custom view types
    (Obsidian only sets --bases-view-padding for its own types: cards, list, table) */
-.bases-view[data-view-type='dynamic-views-grid'],
-.bases-view[data-view-type='dynamic-views-masonry'] {
+@include plugin-view('') {
   /* Fixed inset for view chrome — the group heading, the group divider and
      the end-of-view line. Unlike --bases-view-padding below it never tracks the
      card gap: each of those elements cancels the gap-driven container inset with
@@ -69,19 +68,39 @@ $view-bg-schemes: (
   container-type: inline-size;
 }
 
-/* Card gap floored at the chrome inset, for the spacings that separate cards from
-   chrome rather than from each other — header to first card, last card to divider,
-   last card to the end-of-view line. Those read as crowding well before card-to-card
-   spacing does, and the gap slider reaches 0.
+/* The two spacings between cards and the view's own chrome, as opposed to between
+   cards. Each is floored at the value native Bases uses for that specific piece of
+   chrome, and both rise with the card gap above their floor — so chrome is never
+   tighter than the cards are to each other, and the two converge once the gap
+   passes 16px. The floors matter because the gap slider reaches 0.
+   They are NOT one shared value: native puts a heading twice as close to its cards
+   as it puts the divider, and matching native per piece was chosen over making the
+   two numerically equal.
+   A 1px rule spends a pixel of its own allotment, so a divider or end line renders
+   one pixel less clear space than its token says — native's arithmetic too.
    Defined on the container rather than beside the seed above because
    --dynamic-views-card-gap is written HERE by applyViewContainerStyles(), and custom
    properties inherit downward only — a .bases-view-level definition would never see
    it and would silently resolve to the fallback. */
 .dynamic-views {
-  --dynamic-views-card-gap-floored: max(
-    var(--dynamic-views-chrome-inset),
+  /* Heading text to its first card. Floor is app.css's own heading padding-bottom,
+     which is the whole of native's gap there — a card gap at or below it leaves the
+     heading padding to supply the spacing by itself and the group adds nothing. */
+  --dynamic-views-heading-to-cards: max(
+    var(--size-4-2),
     var(--dynamic-views-card-gap, var(--size-4-3))
   );
+
+  /* Last card to a 1px rule: the group divider, and the end-of-view line, which has
+     no native counterpart and follows the divider by decision. Floor is native's
+     .bases-cards-group padding-bottom. */
+  --dynamic-views-cards-to-line: max(
+    var(--size-4-4),
+    var(--dynamic-views-card-gap, var(--size-4-3))
+  );
+
+  /* Group divider to the next group's heading: native Bases' container gap, fixed rather than tracking the card gap. Grid applies it as its section row-gap and Masonry as a section margin, and a revealed group section lands this far below the pane top. */
+  --dynamic-views-line-to-heading: var(--size-4-2);
 }
 
 /* Android: contain paint invalidation from CSS Grid relayout propagating
@@ -338,6 +357,10 @@ $embed-fade-distance: 28px;
    while the group keeps a higher one, and the subtraction would return garbage. */
 .dynamic-views-group-section {
   position: relative;
+  /* Arrow navigation reveals a group's first row by aligning this section to the top. The scroll padding is the card gap, which suits a card row but not a heading: above a heading lies only the fixed line-to-heading spacing, and above that the previous group's divider and padding. Landing one card gap down showed both at any gap over 8, so cancel the difference and put the divider exactly on the pane edge at every gap. */
+  scroll-margin-top: calc(
+    var(--dynamic-views-line-to-heading) - var(--dynamic-views-scroll-padding)
+  );
 }
 
 /* Group headings span full grid width.
@@ -583,10 +606,15 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
 
     break-inside: avoid;
     page-break-inside: avoid;
+    /* Masonry positions cards via top/left, deliberately NOT transitioned —
+       repositioning is always instant. Animated moves lag whole viewports behind
+       fast resize drags (each ~10ms frame retargets the transition; measured
+       2,856px), and instant writes keep positions in exact sync with scrollTop
+       compensation. Matches native Obsidian, which never animates layout shifts. */
     transition:
       box-shadow var(--dynamic-views-anim-duration-fast) ease-in-out,
       background-color var(--dynamic-views-anim-duration-fast) ease,
-      scale var(--dynamic-views-anim-duration-fast) ease,
+      transform var(--dynamic-views-anim-duration-fast) ease,
       translate var(--dynamic-views-anim-duration-fast) ease;
     /* One thickness for every consumer — the frame, the insets and the dividers.
        The per-view setting is written on the container by

@@ -1,10 +1,48 @@
-/** Shared render-pipeline change detection for Grid and Masonry views.
- *  Pure computation — fast-path dispatch stays in the views. */
+/** Shared render-pipeline logic for Grid and Masonry views: render-hash and
+ *  entry-diff computation, plus the DOM-mutating custom-class helpers and the
+ *  late-config-recheck timer scheduling. Fast-path dispatch stays in the views. */
 import type { BasesEntry, TFile } from 'obsidian';
-import type { ResolvedSettings } from '../types';
-import { CSS_ONLY_SETTINGS_KEYS } from '../constants';
-import { VIEW_COLOR_SETTINGS } from '../core/view-colors';
+import type { PluginSettings, ResolvedSettings } from '../types';
+import { NON_COLOR_CSS_ONLY_SETTINGS_KEYS } from '../constants';
+import {
+  VIEW_BACKGROUND_SETTING,
+  VIEW_COLOR_SETTINGS,
+} from '../core/view-colors';
 import { serializeGroupKey } from './utils';
+
+/**
+ * Settings that only change CSS custom properties — applied instantly via
+ * applyCssOnlySettings() and excluded from the render hash so they never force
+ * a full DOM rebuild. Colour and shadow-depth keys are derived from
+ * VIEW_COLOR_SETTINGS / VIEW_BACKGROUND_SETTING (key, customKey, propertyKey)
+ * rather than re-spelled here, so an omission there cannot silently route a
+ * colour setting through a full render.
+ */
+export const CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<string>([
+  ...NON_COLOR_CSS_ONLY_SETTINGS_KEYS,
+  ...[...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING].flatMap((setting) =>
+    [setting.key, setting.customKey, setting.propertyKey].filter(
+      (key): key is NonNullable<typeof key> => key !== undefined
+    )
+  ),
+]);
+
+/**
+ * Plugin-level settings that never change card DOM — verified by grep against
+ * shared-renderer.ts, card-data.ts and data-transform.ts, the files that build
+ * card content. Excluded from the settings hash so toggling one does not force
+ * a full re-render of every card.
+ */
+export const RENDER_INERT_PLUGIN_KEYS: ReadonlySet<string> = new Set<
+  keyof PluginSettings
+>([
+  'fullScreen',
+  'preventSidebarSwipe',
+  'revealInNotebookNavigator',
+  'randomizeAction',
+  'openRandomInNewTab',
+  'folderCommands',
+]);
 
 export interface RenderHashes {
   settingsHash: string;
@@ -26,6 +64,12 @@ export function computeRenderHashes(params: {
   shuffleOrder: TFile[];
   styleSettingsHash: string;
   styleSettingsLayoutHash: string;
+  // Group-by property:direction plus every sort entry's property:direction, from
+  // CardViewShared.orderingKey() — unlike sortMethod/groupByProperty below, it carries
+  // direction and every sort entry past the first, so it is what lets a direction flip or
+  // a secondary-sort change reach a full render (see consumeOrderingChange for the anchor
+  // side of this).
+  orderingKey: string;
 }): RenderHashes {
   const {
     settings,
@@ -38,12 +82,20 @@ export function computeRenderHashes(params: {
     shuffleOrder,
     styleSettingsHash,
     styleSettingsLayoutHash,
+    orderingKey,
   } = params;
 
-  // Exclude CSS-only settings from hash — they're applied instantly via
-  // applyCssOnlySettings() and don't need a full DOM rebuild
+  // CSS-only settings are applied instantly, elsewhere, via applyCssOnlySettings()
+  // (grid-view.ts / masonry-view.ts) — that function does not read either set below;
+  // it names each setting directly. CSS_ONLY_SETTINGS_KEYS and RENDER_INERT_PLUGIN_KEYS'
+  // only consumer is the filter here, which keeps settings that need no full
+  // re-render — because they're either already applied via CSS, or affect no
+  // card DOM at all — out of the hash.
   const hashableSettings = Object.fromEntries(
-    Object.entries(settings).filter(([k]) => !CSS_ONLY_SETTINGS_KEYS.has(k))
+    Object.entries(settings).filter(
+      ([k]) =>
+        !CSS_ONLY_SETTINGS_KEYS.has(k) && !RENDER_INERT_PLUGIN_KEYS.has(k)
+    )
   );
   // Colour dropdowns and their property keys are CSS-only, but the per-card
   // overrides a Property dropdown produces are computed in data-transform, which
@@ -68,24 +120,29 @@ export function computeRenderHashes(params: {
         ? (settings[setting.propertyKey] ?? '')
         : '';
   }
+  const hashableSettingsJson = JSON.stringify(hashableSettings);
   const settingsHash =
-    JSON.stringify(hashableSettings) +
+    hashableSettingsJson +
     '\0\0' +
     JSON.stringify(visibleProperties) +
     '\0\0' +
     sortMethod +
     '\0\0' +
-    (groupByProperty ?? '');
+    (groupByProperty ?? '') +
+    '\0\0' +
+    orderingKey;
   const propertySetHash = [...visibleProperties].sort().join('\0');
   // No settings key is order-derived any more — title and subtitle are stored
   // property names, not positions — so this differs from settingsHash only in
   // omitting visibleProperties, which is what makes a pure reorder detectable.
   const settingsHashExcludingOrder =
-    JSON.stringify(hashableSettings) +
+    hashableSettingsJson +
     '\0\0' +
     sortMethod +
     '\0\0' +
-    (groupByProperty ?? '');
+    (groupByProperty ?? '') +
+    '\0\0' +
+    orderingKey;
 
   // Include sortMethod and group order in hash so sort/group changes trigger updates
   const collapsedHash = Array.from(collapsedGroups).sort().join('\0');
@@ -177,23 +234,44 @@ export function commitMtimes(
   }
 }
 
+/** Pending recheck timer ids per caller. Scoped by owner so a burst of no-op
+ *  updates cannot stack timers without bound, and so a torn-down view's
+ *  onStale cannot fire up to 500ms after unload — see cancelLateConfigRechecks. */
+const pendingLateConfigRechecks = new WeakMap<object, number[]>();
+
 /** Obsidian may fire onDataUpdated before config.getOrder() settles — re-check
- *  at 100/250/500ms and retrigger when the property order actually changed. */
+ *  at 100/250/500ms and retrigger when the property order actually changed.
+ *  `owner` identifies the calling view: scheduling again for the same owner
+ *  cancels its previous trio first, and `cancelLateConfigRechecks(owner)`
+ *  drops them on unload. */
 export function scheduleLateConfigRechecks(
+  owner: object,
   getProps: () => string[],
   propsSnapshot: string,
   onStale: () => void
 ): void {
+  cancelLateConfigRechecks(owner);
   const recheckDelays = [100, 250, 500];
-  for (const delay of recheckDelays) {
+  const ids = recheckDelays.map((delay) =>
     window.setTimeout(() => {
       const currentProps = getProps();
       const currentPropsStr = JSON.stringify(currentProps);
       if (currentPropsStr !== propsSnapshot) {
         onStale();
       }
-    }, delay);
-  }
+    }, delay)
+  );
+  pendingLateConfigRechecks.set(owner, ids);
+}
+
+/** Cancel any late-config-recheck timers still pending for `owner`. Call from
+ *  onunload — without it a view torn down mid-window can still have onStale
+ *  call processDataUpdate() on it up to 500ms later. */
+export function cancelLateConfigRechecks(owner: object): void {
+  const ids = pendingLateConfigRechecks.get(owner);
+  if (!ids) return;
+  for (const id of ids) window.clearTimeout(id);
+  pendingLateConfigRechecks.delete(owner);
 }
 
 /** Classes this plugin last wrote on a given scroller, so they can be released

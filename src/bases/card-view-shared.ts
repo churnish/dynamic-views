@@ -1,13 +1,12 @@
 /**
- * Scaffolding shared by the Grid and Masonry card views.
+ * Behavior the Grid and Masonry card views share.
  *
- * Holds only members whose implementations were byte-identical across both
- * views — group collapse bookkeeping, full screen wiring, template toggling,
- * end-of-content indicator, and ephemeral scroll intake. Layout, rendering,
- * and observer lifecycles stay in the subclasses, which differ substantially.
+ * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the Style Settings observer binding and the poster re-clip it drives, the `.base` cleanup pass, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, and ephemeral scroll intake.
+ *
+ * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
 
-import { BasesView, TFile } from 'obsidian';
+import { BasesView } from 'obsidian';
 import {
   FullScreenController,
   createFullScreenController,
@@ -17,50 +16,73 @@ import {
   getSortMethod,
   hasGroupBy,
   serializeGroupKey,
-  handleTemplateToggle,
-  normalizeEmbeddedHeightConfig,
   setGroupHeadingCollapsed,
   setupStyleSettingsObserver,
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
-import { getConfigBaseFile } from './base-file';
-import { saveGroupFolds } from '../core/group-fold-store';
+import { getConfigBaseFile, isUninitializedViewConfig } from './base-file';
+import { recordConfigEmbedded } from './view-context';
+import { loadGroupFolds, saveGroupFolds } from '../core/group-fold-store';
 import { getCardSpacing } from '../utils/style-settings';
+import { newViewOverrides, VIEW_DEFAULTS } from '../constants';
 import { getOwnerWindow } from '../utils/owner-window';
-
-/** Ceiling on the settle poll, so a layout that never stops cannot spin a rAF
- *  loop forever. Reached only pathologically — a resize settles in a few frames. */
-const RESIZE_SETTLE_MAX_FRAMES = 120;
+import { showNotice } from '../utils/notice';
+import { watchUserScrollIntent } from '../core/user-scroll-intent';
 import {
   createEmbedScrollFade,
   type EmbedScrollFadeController,
 } from '../core/embed-scroll-fade';
-import { isMountEstimateProfile } from '../core/virtual-scroll';
+import {
+  isMountEstimateProfile,
+  type VirtualItem,
+} from '../core/virtual-scroll';
 import { resetPersistentWidthCache } from '../core/property-measure';
 import { clipPosterStaticOverflowBatch } from '../core/poster';
-import { measureSubtitleContinuationForCards } from '../core/subtitle-continuation';
-import { readBasesSettings } from '../core/settings-schema';
+import {
+  readBasesSettings,
+  claimTextRoles,
+  extractBasesTemplate,
+} from '../core/settings-schema';
 import { smartTimestampForTitlePair } from '../core/data-transform';
 import { normalizeSettingsPropertyNames } from '../core/property-display';
-import {
-  buildDisplayToSyntaxMap,
-  buildSyntaxToDisplayMap,
-} from '../core/property-mapping';
+import { buildPropertyNameMaps } from '../core/property-mapping';
 import type { SelectionScoping } from '../core/text-selection';
 import type DynamicViews from '../../main';
+import { PENDING_DELETE_FOCUS_TTL_MS } from '../core/constants';
+import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
+import {
+  resolveEmptiedGroupSuccessor,
+  revealIfClipped,
+  setKeyboardNavActive,
+} from '../core/keyboard-nav';
 import type {
   AnchorScrollState,
   LegacyScrollState,
+  PendingDeleteFocus,
   RenderState,
   ResolvedSettings,
   ScrollRestoreState,
   ViewDefaults,
+  ViewKind,
 } from '../types';
+
+/** Ceiling on the settle poll, so a layout that never stops cannot spin a rAF
+ *  loop forever. Reached only pathologically — a resize settles in a few frames. */
+const RESIZE_SETTLE_MAX_FRAMES = 120;
+
+/** Container class for a render that displayed no cards. styles/_container.scss releases the container's min-height under it, so an embed with no results collapses instead of holding an empty box. */
+const EMPTY_VIEW_CLASS = 'dynamic-views-empty';
+
+/** The container variable a CSS-only text preview line change writes — diffed around applyCssOnlySettings by readTextPreviewLines. */
+const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
+
+/** Cooldown after each isTemplate transition (ms) — see handleTemplateToggle's own doc comment for why it exists. */
+const TEMPLATE_TOGGLE_COOLDOWN_MS = 3000;
 
 export abstract class CardViewShared extends BasesView {
   /** Which view registration this instance is — passed to settings/template
    *  helpers that key off the view type. */
-  protected abstract readonly viewKind: 'grid' | 'masonry';
+  protected abstract readonly viewKind: ViewKind;
 
   // Assigned by each subclass constructor: scrollEl is supplied by Bases and
   // containerEl is created inside it, both before any shared member runs.
@@ -68,8 +90,8 @@ export abstract class CardViewShared extends BasesView {
   protected containerEl: HTMLElement;
   /** Whether this view sits inside a `.bases-embed` wrapper — both the
    *  `![[file.base]]` form and the ```base code block, since core sets that
-   *  class on both. An embed skips the end indicator; it alone gets the edge
-   *  fade and the `embeddedHeight` config repair. */
+   *  class on both. An embed skips the end indicator, and it alone gets the edge
+   *  fade. */
   protected isEmbedded: boolean;
 
   /** Resolves from registry each time — survives hot-reload / plugin re-enable */
@@ -77,12 +99,19 @@ export abstract class CardViewShared extends BasesView {
     return this.app.plugins.plugins['dynamic-views'] as DynamicViews;
   }
 
-  protected _resolvedFile: TFile | null | undefined = undefined;
   protected collapsedGroups: Set<string> = new Set();
+  private collapsedGroupsLoaded = false;
+  /** The view name the in-memory folds were loaded for — null until the first load. */
+  private collapsedGroupsViewName: string | null = null;
   /** A render was skipped because the pane was collapsed; the reveal replays it. */
   protected pendingHiddenRender = false;
+  /** One-shot reveal watch for a hidden render skipped before any container observer existed — see armHiddenRenderReveal. */
+  private hiddenRenderRevealObserver: ResizeObserver | null = null;
   /** View name the last COMPLETED cleanUpBaseFile pass ran for. Cleanup runs on the first render of each view name this instance has served — a view switch within one base reuses the instance and swaps config, and a view added to an open base is seeded only because this is name-keyed rather than a boolean. Keeping it to that cadence is what stops vault.process() racing Obsidian's debounced config writes. */
   protected cleanedUpForViewName: string | undefined = undefined;
+  /** The cleanup pass currently in flight, and the view name it was started for. Null between passes. */
+  private cleanUpPass: Promise<void> | null = null;
+  private cleanUpPassViewName: string | undefined = undefined;
   /** Settings the last completed render resolved, and the config identifying the view they were resolved for. Written only by recordRenderedSettings so they can never drift apart. */
   protected lastRenderedSettings: ResolvedSettings | null = null;
   private lastRenderedConfig: unknown = null;
@@ -107,10 +136,10 @@ export abstract class CardViewShared extends BasesView {
    *  This field persists until deferred mount burst completes. */
   protected deferredMountState: ScrollRestoreState = null;
 
-  protected templateInitializedRef = { value: false };
-  protected templateCooldownRef = {
-    value: null as number | null,
-  };
+  /** Whether handleTemplateToggle has run its first-call reset of a stale toggle. */
+  private templateInitialized = false;
+  /** Pending cooldown after an isTemplate transition, or null outside one. Timers must be main-window timers, so the handle is always a number. */
+  private templateCooldownTimer: number | null = null;
 
   protected currentDoc: Document = document;
   protected disconnectStyleObserver: (() => void) | null = null;
@@ -123,83 +152,115 @@ export abstract class CardViewShared extends BasesView {
    *  window reference. Per-view — the observer and RAF sets differ. */
   protected abstract teardownObservers(): void;
 
-  /** Get the current file by resolving from the leaf's view state (cached).
-   *  controller.currentFile is a shared global that can return the wrong file. */
-  protected get currentFile(): TFile | null {
-    if (this._resolvedFile !== undefined) return this._resolvedFile;
-    this._resolvedFile = null;
-    this.app.workspace.iterateAllLeaves((leaf) => {
-      if (leaf.view?.containerEl?.contains(this.scrollEl)) {
-        const path = (leaf.view.getState() as { file?: string })?.file;
-        if (path) {
-          const abstract = this.app.vault.getAbstractFileByPath(path);
-          this._resolvedFile = abstract instanceof TFile ? abstract : null;
-        }
-      }
-    });
-    return this._resolvedFile;
-  }
-
   /**
    * Path of the `.base` file this view's config is saved into, or undefined when
    * there is none — the fold store keys off it.
    *
-   * Read off the config, never `currentFile`: the latter resolves the owning
-   * leaf's file, which for an embed is the HOST note, so a `![[file.base]]` embed
-   * would key its folds separately from the same view opened standalone. A
-   * ```base code block genuinely has no file, and stores no folds at all.
+   * Read off the config, never the owning leaf's file: for an embed the latter is
+   * the HOST note, so a `![[file.base]]` embed would key its folds separately
+   * from the same view opened standalone. A ```base code block genuinely has no
+   * file, and stores no folds at all.
    */
   protected get baseFilePath(): string | undefined {
     return getConfigBaseFile(this.config)?.path;
   }
 
   /**
-   * Run the `.base` YAML cleanup for this view once, and report whether the view
-   * had never been initialized — the caller turns that into template overrides.
+   * Report whether the view had never been initialized — the caller turns that
+   * into template overrides — and start the `.base` YAML cleanup for it.
+   *
+   * The answer comes from the in-memory config, and nothing the render does after
+   * this point reads the file: folds come from localStorage, settings from
+   * `this.config`, and Obsidian re-reads the file through its own watcher either
+   * way. So the pass runs unawaited — awaiting it put a `.base` disk round trip in
+   * front of every first render, which on iOS is a Capacitor bridge hop.
+   *
+   * An embed takes the same pass, and one `![[file.base]]` line yields several
+   * live instances — preview, hidden Live Preview editor, sometimes a detached
+   * one — so the first render costs one `vault.process` round trip per instance.
+   * All but one are read-only no-ops on the serialized adapter queue, and the
+   * latch keeps even that to a one-off per view name.
    */
-  protected async cleanUpForView(
-    viewName: string | undefined
-  ): Promise<boolean> {
+  protected cleanUpForView(viewName: string | undefined): boolean {
     // Read the marker before the cleanup pass, so the answer describes the view as this render found it rather than as the pass left it.
     const isNewView = this.isUninitializedView();
+    // An unnamed view has nothing to gain and a write to lose: cleanUpBaseFile gates seeding and stamping on the name, and the latch below keys off it too, so the pass would rewrite the file on every single update without ever latching.
+    if (!viewName) return isNewView;
     if (this.cleanedUpForViewName !== viewName) {
+      void this.startCleanUpPass(viewName);
+    }
+    return isNewView;
+  }
+
+  /**
+   * Start one cleanup pass for this view name, or hand back the one already
+   * running for it.
+   *
+   * The dedup is what the render no longer awaiting the pass costs: updates
+   * arrive in bursts, and without it every update inside one round trip would
+   * queue its own `vault.process`, serializing a read-modify-write cycle each
+   * against Obsidian's own debounced config write.
+   */
+  private startCleanUpPass(viewName: string): Promise<void> {
+    if (this.cleanUpPass && this.cleanUpPassViewName === viewName) {
+      return this.cleanUpPass;
+    }
+    const pass = this.runCleanUpPass(viewName).finally(() => {
+      // Only while it is still the current pass — a view switch mid-flight starts a second one, which owns the field from then on.
+      if (this.cleanUpPass === pass) {
+        this.cleanUpPass = null;
+        this.cleanUpPassViewName = undefined;
+      }
+    });
+    this.cleanUpPass = pass;
+    this.cleanUpPassViewName = viewName;
+    return pass;
+  }
+
+  /**
+   * Hand `cleanUpBaseFile` the `.base` file the config is saved into, never the
+   * owning leaf's file.
+   *
+   * For an embed the leaf's file is the HOST note, which `cleanUpBaseFile`
+   * rejects at its extension check — so a view only ever rendered inside a note
+   * was never initialized at all, and re-resolved its template on every render
+   * while refusing to hold a cleared title.
+   *
+   * A ```base code block resolves to null, which that same first line rejects,
+   * so the code-block guard comes free.
+   */
+  private async runCleanUpPass(viewName: string): Promise<void> {
+    try {
       const result = await cleanUpBaseFile(
         this.app,
-        this.currentFile,
+        getConfigBaseFile(this.config),
         this.plugin,
         viewName
       );
       // Latch only on a pass that actually processed THIS view. The callerViewName guard returns the file unchanged from inside vault.process, so cleanUpBaseFile still returns a Map — an empty one, which is truthy.
       // A view is also absent from the Map while it is still typed `table` on disk, since the type filter skips it. Both windows last up to the 2s save debounce and must be retried on the next update.
-      if (viewName && result?.has(viewName))
-        this.cleanedUpForViewName = viewName;
+      if (result?.has(viewName)) this.cleanedUpForViewName = viewName;
+    } catch (error) {
+      // No caller awaits this pass any more, so a throw would reach the console as an unhandled rejection instead. The latch stays unset, which is already the retry path.
+      console.error('Dynamic Views: .base cleanup pass failed', error);
     }
-    return isNewView;
   }
 
   /**
    * Whether this view still needs its title seed and template stamp, read from
    * the in-memory config rather than from the `.base` file.
    *
-   * Asking the file instead costs a visible flash. A new Bases view is always
-   * created as `type: table` — the default layout, which the user then changes to
-   * Grid or Masonry — and that change reaches disk only after Obsidian's save
+   * Asking the file instead costs a visible flash. A view added through
+   * Obsidian's own Add view is created as `type: table` — the default layout,
+   * which the user then changes to Grid or Masonry — and that change reaches
+   * disk only after Obsidian's save
    * debounce, like any other config edit. Until it lands the file still reads
    * `table`, so `cleanUpBaseFile`'s type filter skips the view. Measured on that
    * path: 2058ms with no title, during which `file.name` holds no title role and
    * renders as an ordinary property row instead.
-   *
-   * Mirrors `cleanUpBaseFile`'s own predicate, legacy `id` included, so a view
-   * written before `newView` existed is not re-seeded here either.
    */
   private isUninitializedView(): boolean {
-    // A ```base code block has no file to carry the marker, so it would read as
-    // new on every render. It keeps whatever its own YAML declares instead.
-    if (!getConfigBaseFile(this.config)) return false;
-    return (
-      this.config?.get('newView') !== false &&
-      typeof this.config?.get('id') !== 'string'
-    );
+    return isUninitializedViewConfig(this.config);
   }
 
   /** Get the collapse key for a group (sentinel for undefined keys) */
@@ -207,9 +268,150 @@ export abstract class CardViewShared extends BasesView {
     return groupKey ?? UNDEFINED_GROUP_KEY_SENTINEL;
   }
 
-  /** Recalculate totalEntries excluding collapsed groups. Called on
-   *  collapse/expand and during the data update pass to keep the end
-   *  indicator and infinite scroll in sync with visible card count. */
+  /** Keys of the groups below and above `groupKey` in render order, nearest
+   *  first. Read from the data rather than the rendered items, so a group the
+   *  render budget has not reached yet still counts as below. */
+  protected adjacentGroupKeys(groupKey: string | undefined): {
+    below: (string | undefined)[];
+    above: (string | undefined)[];
+  } {
+    const order = (this.data?.groupedData ?? []).map((group) =>
+      group.hasKey() ? serializeGroupKey(group.key) : undefined
+    );
+    const at = order.indexOf(groupKey);
+    if (at < 0) return { below: [], above: [] };
+    return { below: order.slice(at + 1), above: order.slice(0, at).reverse() };
+  }
+
+  // #region Delete restore
+  /** All virtual items this render mounted or scheduled, in data order.
+   *  Declared here rather than per-subclass: both views populate it the same
+   *  way, and the delete-restore methods below need to read it. */
+  protected virtualItems: VirtualItem[] = [];
+  /** `virtualItems` indexed by group key — same shape in both views. */
+  protected virtualItemsByGroup = new Map<string | undefined, VirtualItem[]>();
+
+  /** The card a delete is in flight for. Consumed by that delete's own render,
+   *  which moves the ring to whichever card takes its place. */
+  protected pendingDeleteFocus: PendingDeleteFocus | null = null;
+  protected pendingDeleteExpiry: number | undefined;
+
+  /** This group's successor to the deleted card, by whichever rule the view
+   *  uses — Grid by entry order, Masonry by nearest x/y. Only called when
+   *  `candidates` is non-empty; an emptied group falls through to
+   *  `resolveEmptiedGroupSuccessor` instead. */
+  protected abstract resolveInGroupSuccessor(
+    candidates: readonly VirtualItem[],
+    pending: PendingDeleteFocus
+  ): number | null;
+
+  /** The element `setKeyboardNavActive` and the roving-tabindex system key
+   *  off — Grid's card feed, Masonry's masonry container. */
+  protected abstract getKeyboardNavContainer(): HTMLElement | null;
+
+  /** Mount a specific virtual item by index — for keyboard nav to an
+   *  unmounted card, and for the delete restore's successor below.
+   *  View-specific: Grid and Masonry mount into different containers and
+   *  post-mount differently. */
+  protected abstract mountVirtualItemByIndex(index: number): HTMLElement | null;
+
+  protected clearPendingDeleteFocus(): void {
+    this.pendingDeleteFocus = null;
+    window.clearTimeout(this.pendingDeleteExpiry);
+    this.pendingDeleteExpiry = undefined;
+  }
+
+  /** Remember where a card being deleted sat, or forget an abandoned delete.
+   *
+   *  Runs synchronously before the deletion prompt, so no render can have
+   *  intervened and the lookup cannot miss in practice. */
+  protected recordPendingDeleteFocus(path: string | null): void {
+    if (path === null) {
+      this.clearPendingDeleteFocus();
+      return;
+    }
+    const item = this.virtualItems.find((v) => v.cardData.path === path);
+    if (!item) return;
+    const { below, above } = this.adjacentGroupKeys(item.groupKey);
+    this.pendingDeleteFocus = {
+      path,
+      index: item.index,
+      groupKey: item.groupKey,
+      groupsBelow: below,
+      groupsAbove: above,
+      // Raw, group-local coordinates: cachedGroupOffsets is stale at the render
+      // tail, so candidates and origin can only be compared in this space.
+      x: item.x,
+      y: item.y,
+      scrollTop: this.scrollEl.scrollTop,
+    };
+  }
+
+  /** Arm the record's own expiry once the file is actually gone.
+   *
+   *  A timer rather than a render decision: promptForDeletion resolves ~50ms
+   *  BEFORE the view's data loses the path, so a render landing in that window
+   *  sees "settled, path present" and would discard the record the delete's own
+   *  render needs — which the plugin's 250ms trailing timer makes routine on
+   *  chained deletes. */
+  protected expirePendingDeleteFocus(path: string): void {
+    const record = this.pendingDeleteFocus;
+    if (record?.path !== path) return;
+    const win = getOwnerWindow(this.containerEl);
+    win.clearTimeout(this.pendingDeleteExpiry);
+    this.pendingDeleteExpiry = win.setTimeout(() => {
+      if (this.pendingDeleteFocus === record) this.pendingDeleteFocus = null;
+      this.pendingDeleteExpiry = undefined;
+    }, PENDING_DELETE_FOCUS_TTL_MS);
+  }
+
+  /** Move the ring to the card that takes a deleted card's place — this
+   *  group's successor via `resolveInGroupSuccessor`, or, when the delete
+   *  emptied the group, the nearest neighboring group's edge card — without
+   *  animating anything.
+   *
+   *  Called from the render tail, where every item is mounted and measured
+   *  (in Masonry, positions are also already written synchronously, so x/y
+   *  are valid there). */
+  protected restoreFocusAfterDelete(pending: PendingDeleteFocus): void {
+    // Belt and braces: with the resets above gated off, restoreAfterRender() has
+    // already put the pane back here. No clamping of our own — the browser clamps
+    // a bare write against the current scrollHeight, and again on any later shrink.
+    this.scrollEl.scrollTop = pending.scrollTop;
+    const candidates = this.virtualItemsByGroup.get(pending.groupKey);
+    const groupIndices = (key: string | undefined): number[] =>
+      this.virtualItemsByGroup.get(key)?.map((item) => item.index) ?? [];
+    const successor = candidates?.length
+      ? this.resolveInGroupSuccessor(candidates, pending)
+      : resolveEmptiedGroupSuccessor(
+          pending.groupsBelow.map(groupIndices),
+          pending.groupsAbove.map(groupIndices)
+        );
+    if (successor === null) return;
+    // Cheap defence only: at a delete's render tail every item is mounted and
+    // nothing is content-hidden, so neither line has work to do today.
+    const el = this.mountVirtualItemByIndex(successor);
+    if (!el) return;
+    el.classList.remove(CONTENT_HIDDEN_CLASS);
+    // Activate BEFORE focusing. A script focus() matches :focus-visible in this
+    // Chromium, so handleFocusin would otherwise activate first — on the animated
+    // path — and this call would then early-return on active === wasActive with
+    // the fade already running.
+    setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
+      animate: false,
+    });
+    el.focus({ preventScroll: true });
+    // Any successor can land off screen: the card before a group's deleted last
+    // card sits a row up, Masonry's nearest card may reach past the pane in
+    // another column, and a neighboring group's card can lie beyond it. One
+    // that is fully visible — which includes every card that slid into the
+    // deleted slot — stays put; revealIfClipped aligns any other by position.
+    revealIfClipped(el);
+    // focusState.cardIndex is left alone: the card's own focus listener reports
+    // the same index through onFocusChange.
+  }
+  // #endregion Delete restore
+
   /** Path of the card holding DOM focus in this view, or null. Used to anchor a
    *  resize on the focused card so the ring stays on screen. */
   protected focusedCardPath(): string | null {
@@ -223,6 +425,43 @@ export abstract class CardViewShared extends BasesView {
   private resizeSettleRafId: number | null = null;
   private resizeEventSeq = 0;
   private lastSettleWidth = -1;
+  /** Ordering key of the last full render, undefined until the first render, which has no previous ordering to compare against. */
+  private lastOrderingKey: string | undefined = undefined;
+  /** Config the last ordering key was computed for, so a switch to another view of the same base — which swaps this.config to a different view's object — is detectable and never compared against the view just left. */
+  private lastOrderingConfig: unknown = null;
+
+  /**
+   * Group-by and sort state as one comparable string: group-by `property:direction` (empty when ungrouped), then every getSort() entry's `property:direction`, in that order.
+   *
+   * Direction is included for both group-by and every sort entry, unlike settingsHash's own groupByProperty/sortMethod tokens (see computeRenderHashes), which drop direction entirely and every sort entry past the first — those tokens exist for other reasons and were never meant to double as ordering detection, so this key rides alongside them rather than replacing them.
+   */
+  protected orderingKey(): string {
+    const group =
+      hasGroupBy(this.config) && this.config.groupBy?.property
+        ? `${this.config.groupBy.property}:${this.config.groupBy.direction ?? ''}`
+        : '';
+    const sort = (this.config.getSort() ?? [])
+      .map((entry) => `${entry.property}:${entry.direction}`)
+      .join('\0');
+    return `${group}\0\0${sort}`;
+  }
+
+  /**
+   * Whether this render's ordering — group-by property, group-by direction, or any sort entry's property or direction — differs from the SAME config's last full render, and records the key for the next comparison.
+   *
+   * Every such change reshuffles every card into a different position, so no card's new position says anything about where the user was reading, and the view goes to the top — exactly like a sort change that moves cards. It has to be detected here because a direction flip, or a sort change whose result happens to match the old order, changes neither the card set nor its flat order: Bases keeps the same entries in the same sequence either way, so the anchor restore would otherwise win.
+   *
+   * The key also rides inside settingsHash and settingsHashExcludingOrder (see computeRenderHashes), so even a direction flip over a single group — which changes no data and would otherwise render nothing at all — reaches a full render and lands here to begin with.
+   *
+   * Config identity, not just the key, decides "changed": switching to another view of the same base swaps this.config to a different view's config (see staleConfigFallback), and that view's first key must never compare against the config just left — a swap always reports unchanged and resets the baseline instead.
+   */
+  protected consumeOrderingChange(key: string): boolean {
+    const sameConfig = this.lastOrderingConfig === this.config;
+    const changed = sameConfig && this.lastOrderingKey !== key;
+    this.lastOrderingKey = key;
+    this.lastOrderingConfig = this.config;
+    return changed;
+  }
   /**
    * Anchor of a resize settle currently in flight, read by both views' cull
    * guards.
@@ -238,24 +477,10 @@ export abstract class CardViewShared extends BasesView {
    */
   protected settleAnchorPath: string | null = null;
 
-  /**
-   * Re-anchor the focused card once resizing stops.
-   *
-   * Both views restore the scroll position during a resize from `getAnchorTop`,
-   * which sums STORED item heights — and an unmounted item's height is an
-   * estimate, so the sum is wrong by however far those estimates miss. A single
-   * resize lands a few pixels out; a drag compounds the error across every step
-   * and nothing re-anchors once the real heights arrive. Measured on a 1300->800
-   * drag: the focused card settled 419px down the pane in Grid, 65px in Masonry,
-   * against an intended one card gap.
-   *
-   * This pass measures the card itself instead of predicting it, so it is exact
-   * regardless of what the estimates did. It can always do so: the virtual-scroll
-   * cull guard keeps the focused card mounted.
-   *
-   * Debounced rather than run per resize event — a drag fires continuously, and
-   * correcting mid-drag would fight the layout that is still settling.
-   */
+  /** Disposer for the in-flight settle's user-scroll-intent watch, or null
+   *  between settles — see scheduleResizeSettle and teardownResizeSettle. */
+  private resizeSettleIntentDispose: (() => void) | null = null;
+
   /**
    * The card a resize should re-anchor on: topmost, then leftmost, counting a
    * card visible when any pixel of it is inside the pane.
@@ -297,6 +522,24 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
+  /**
+   * Re-anchor the focused card once resizing stops.
+   *
+   * Both views restore the scroll position during a resize from `getAnchorTop`,
+   * which sums STORED item heights — and an unmounted item's height is an
+   * estimate, so the sum is wrong by however far those estimates miss. A single
+   * resize lands a few pixels out; a drag compounds the error across every step
+   * and nothing re-anchors once the real heights arrive. Measured on a 1300->800
+   * drag: the focused card settled 419px down the pane in Grid, 65px in Masonry,
+   * against an intended one card gap.
+   *
+   * This pass measures the card itself instead of predicting it, so it is exact
+   * regardless of what the estimates did. It can always do so: the virtual-scroll
+   * cull guard keeps the focused card mounted.
+   *
+   * Debounced rather than run per resize event — a drag fires continuously, and
+   * correcting mid-drag would fight the layout that is still settling.
+   */
   protected scheduleResizeSettle(width: number): void {
     // WIDTH changes only. Mounting and unmounting cards changes the container's
     // HEIGHT, which fires the same observer — including during a keyboard reveal,
@@ -333,13 +576,18 @@ export abstract class CardViewShared extends BasesView {
     if (!settlingPath) return;
     let seenSeq = this.resizeEventSeq;
     let frames = 0;
+    // Held across frames: the poll runs every frame of the burst, and a container-wide attribute query per frame is wasted while the same element is still mounted. A remount or card replacement disconnects it, which is what triggers the re-query.
+    let anchorEl: HTMLElement | null = null;
     const measure = (): number | null => {
-      const card = this.containerEl?.querySelector<HTMLElement>(
-        `.card[data-path="${CSS.escape(settlingPath)}"]`
-      );
-      if (!card) return null;
+      if (!anchorEl?.isConnected) {
+        anchorEl =
+          this.containerEl?.querySelector<HTMLElement>(
+            `.card[data-path="${CSS.escape(settlingPath)}"]`
+          ) ?? null;
+      }
+      if (!anchorEl) return null;
       return (
-        card.getBoundingClientRect().top -
+        anchorEl.getBoundingClientRect().top -
         this.scrollEl.getBoundingClientRect().top -
         getCardSpacing(this.containerEl)
       );
@@ -348,6 +596,9 @@ export abstract class CardViewShared extends BasesView {
       this.resizeSettleRafId = null;
       const release = () => {
         this.settleAnchorPath = null;
+        // Reached from inside the frame this poll's own id already fired for, so there is no pending frame left to cancel — only the watch to drop.
+        this.resizeSettleIntentDispose?.();
+        this.resizeSettleIntentDispose = null;
       };
       if (!this.containerEl?.isConnected) return release();
       // An arrow press has placed a different card deliberately; that outranks
@@ -392,9 +643,44 @@ export abstract class CardViewShared extends BasesView {
         release();
       }
     };
+    // A genuine user scroll must win over this pass instantly — the scroll event
+    // itself can't tell the two apart, since this pass's own scrollTop writes
+    // fire it too, so input events are the only signal (see user-scroll-intent.ts).
+    // One watch per burst, covering every frame until the poll above releases it.
+    this.resizeSettleIntentDispose = watchUserScrollIntent(
+      this.scrollEl,
+      () => {
+        if (this.resizeSettleRafId !== null) {
+          win.cancelAnimationFrame(this.resizeSettleRafId);
+          this.resizeSettleRafId = null;
+        }
+        this.settleAnchorPath = null;
+        this.resizeSettleIntentDispose = null;
+      }
+    );
     this.resizeSettleRafId = win.requestAnimationFrame(poll);
   }
 
+  /** Cancel an in-flight settle's pending frame and drop its scroll-intent watch.
+   *  Neither grid-view.ts nor masonry-view.ts otherwise tears down
+   *  resizeSettleRafId, so without this call from each view's onunload a settle
+   *  caught mid-poll at view close would leak the watch's listeners past the
+   *  view's lifetime. */
+  protected teardownResizeSettle(): void {
+    if (this.resizeSettleRafId !== null) {
+      getOwnerWindow(this.containerEl).cancelAnimationFrame(
+        this.resizeSettleRafId
+      );
+      this.resizeSettleRafId = null;
+    }
+    this.settleAnchorPath = null;
+    this.resizeSettleIntentDispose?.();
+    this.resizeSettleIntentDispose = null;
+  }
+
+  /** Recalculate totalEntries excluding collapsed groups. Called on
+   *  collapse/expand and during the data update pass to keep the end
+   *  indicator and infinite scroll in sync with visible card count. */
   protected recalculateTotalEntries(): void {
     if (!this.data) return;
     const isGrouped = hasGroupBy(this.config);
@@ -424,14 +710,41 @@ export abstract class CardViewShared extends BasesView {
     setGroupHeadingCollapsed(headerEl, !wasCollapsed);
 
     // Persist collapse state (in-memory state is authoritative)
+    this.persistGroupFolds();
+
+    return wasCollapsed;
+  }
+
+  /**
+   * Load collapsed groups from the per-device store on the first render, and again whenever the view name changes.
+   *
+   * In between, the in-memory Set is authoritative (toggleGroupCollapse persists changes). Reloading on every onDataUpdated is unsafe: style-settings triggers onDataUpdated with stale persistence or wrong-file lookups, wiping the in-memory state.
+   *
+   * Switching between two views of one base reuses this instance and swaps config, so without the name check the second view renders the first's folds and the next toggle persists them under the second's key.
+   *
+   * Keyed on the name rather than on the store's own key, which a ```base code block does not have at all: its folds live only in this Set, so a reload that re-read the store would clear them on every render instead of once.
+   */
+  protected loadCollapsedGroupsForView(viewName: string | undefined): void {
+    if (
+      !this.collapsedGroupsLoaded ||
+      (viewName && this.collapsedGroupsViewName !== viewName)
+    ) {
+      this.collapsedGroups = new Set(
+        loadGroupFolds(this.app, this.baseFilePath, viewName)
+      );
+      this.collapsedGroupsLoaded = true;
+      this.collapsedGroupsViewName = viewName ?? null;
+    }
+  }
+
+  /** Write the in-memory fold set to the per-device store. */
+  private persistGroupFolds(): void {
     saveGroupFolds(
       this.app,
       this.baseFilePath,
       this.config?.name,
       Array.from(this.collapsedGroups)
     );
-
-    return wasCollapsed;
   }
 
   /** Fold all groups — called by command palette */
@@ -442,12 +755,7 @@ export abstract class CardViewShared extends BasesView {
       const groupKey = g.hasKey() ? serializeGroupKey(g.key) : undefined;
       this.collapsedGroups.add(this.getCollapseKey(groupKey));
     }
-    saveGroupFolds(
-      this.app,
-      this.baseFilePath,
-      this.config?.name,
-      Array.from(this.collapsedGroups)
-    );
+    this.persistGroupFolds();
     this.renderState.lastRenderHash = '';
     this.onDataUpdated();
   }
@@ -455,38 +763,79 @@ export abstract class CardViewShared extends BasesView {
   /** Unfold all groups — called by command palette */
   public unfoldAllGroups(): void {
     this.collapsedGroups.clear();
-    saveGroupFolds(this.app, this.baseFilePath, this.config?.name, []);
+    this.persistGroupFolds();
     this.onDataUpdated();
   }
 
   /**
-   * Handle template toggle changes
-   * Called from onDataUpdated() since Obsidian calls that for config changes
+   * One-shot template snapshot — saves current settings as defaults for new views. On first render, resets stale toggles from previous sessions or duplicated files. User toggles OFF→ON to re-save. No auto-update between saves.
+   *
+   * A 3s cooldown after each transition prevents phantom flicker from Bases' debounced config writes racing with file-watcher-triggered config reloads.
+   *
+   * Called from onDataUpdated() since Obsidian calls that for config changes.
    */
-  protected handleTemplateToggleLocal(): void {
-    handleTemplateToggle(
+  protected handleTemplateToggle(): void {
+    // A code block has no `.base` file to key the settings-panel row on, so getBasesViewOptions hides it there — but a stale `isTemplate: true` left in the block's YAML would still reach here on every render. Bail before the one-shot reset below re-serializes the block for no reason.
+    if (!getConfigBaseFile(this.config)) return;
+
+    const isTemplate = this.config.get('isTemplate') === true;
+
+    // First call: reset stale toggles from previous sessions or duplicated files. Start cooldown to suppress phantom re-fires from the debounced-write/file-reload race.
+    if (!this.templateInitialized) {
+      this.templateInitialized = true;
+      if (isTemplate) {
+        this.config.set('isTemplate', null);
+        this.templateCooldownTimer = window.setTimeout(() => {
+          this.templateCooldownTimer = null;
+        }, TEMPLATE_TOGGLE_COOLDOWN_MS);
+      }
+      return;
+    }
+
+    // Only act when the toggle is ON
+    if (!isTemplate) return;
+
+    // One-shot: immediately reset (transient action, not persistent state)
+    this.config.set('isTemplate', null);
+
+    // During cooldown, skip — phantom re-fires from debounced-write/file-reload race
+    if (this.templateCooldownTimer !== null) return;
+
+    this.templateCooldownTimer = window.setTimeout(() => {
+      this.templateCooldownTimer = null;
+    }, TEMPLATE_TOGGLE_COOLDOWN_MS);
+
+    const extracted = extractBasesTemplate(
       this.config,
-      this.viewKind,
-      this.plugin,
-      this.templateInitializedRef,
-      this.templateCooldownRef
+      VIEW_DEFAULTS,
+      this.viewKind
+    );
+    void this.plugin.persistenceManager
+      .setSettingsTemplate(this.viewKind, extracted)
+      .catch((error) =>
+        console.error('Dynamic Views: settings template save failed', error)
+      );
+    const label = this.viewKind === 'grid' ? 'Grid' : 'Masonry';
+    showNotice(
+      `Saved as default settings for new ${label} views. Enable again to update.`
     );
   }
 
+  /** Cancel a pending template cooldown, so its timer cannot outlive the view. Called from each view's onunload. */
+  protected teardownTemplateCooldown(): void {
+    if (this.templateCooldownTimer !== null) {
+      window.clearTimeout(this.templateCooldownTimer);
+      this.templateCooldownTimer = null;
+    }
+  }
+
   /**
-   * Repair an `embeddedHeight` the settings field cannot render.
+   * Leave the settings schema the one thing it cannot see for itself.
    *
-   * Embed-only on purpose. A standalone view is already covered by
-   * cleanUpBaseFile, and writing through config there would put Obsidian's
-   * debounced config write in a race with that function's vault.process().
-   *
-   * Only the embed-or-not policy lives here. The narrower rule that keeps a
-   * ```base block's host note out of the write path is enforced inside
-   * normalizeEmbeddedHeightConfig, so no caller can drop it by accident.
+   * The schema is handed no element, so it cannot tell an embedded view from a standalone one. Called from the top of `onDataUpdated`, not from the render: a view whose render is throttled or yields no cards still has a toolbar that can open the settings panel.
    */
-  protected normalizeEmbeddedHeightLocal(): void {
-    if (!this.isEmbedded) return;
-    normalizeEmbeddedHeightConfig(this.config);
+  protected recordEmbedContext(): void {
+    recordConfigEmbedded(this.config, this.isEmbedded);
   }
 
   /** Lazy-init full screen controller. Called from constructor and retried
@@ -537,12 +886,12 @@ export abstract class CardViewShared extends BasesView {
         this.onDataUpdated();
       },
       this.containerEl,
-      () => this.remeasureSubtitleContinuation()
+      () => this.reclipPostersForTextMetrics()
     );
   }
 
   /**
-   * Subscribe the continuation re-measure to Obsidian-level font and theme changes.
+   * Subscribe the poster re-clip to Obsidian-level font and theme changes.
    *
    * Registered once per view rather than from `bindStyleObserver`: a workspace
    * event is document-independent, so the popout rebind must not re-register it.
@@ -556,48 +905,90 @@ export abstract class CardViewShared extends BasesView {
     this.registerEvent(
       this.app.workspace.on('css-change', (info?: { source?: string }) => {
         if (info?.source === 'style-settings') return;
-        this.remeasureSubtitleContinuation();
+        this.reclipPostersForTextMetrics();
       })
     );
   }
 
   /**
-   * Re-measure every card's inline subtitle continuation, then re-clip the poster
-   * cards among them — a font change moves clip decisions too.
+   * Re-clip the container's poster cards after a change that moves title or
+   * subtitle text metrics without changing card DOM.
    *
-   * Forced, because the interface font reaches `.card-title` through
-   * `var(--dynamic-views-title-font, inherit)`: a theme switch re-metrics the tail
-   * with no body class change, no plugin stylesheet mutation and no card resize
-   * unless the line count changed, so the unforced path would hit the width cache.
+   * The interface font reaches `.card-title` through
+   * `var(--dynamic-views-title-font, inherit)`, so a theme switch re-metrics the
+   * text with no body class change, no plugin stylesheet mutation and no card
+   * resize unless the line count changed — nothing else would re-clip.
    */
-  protected remeasureSubtitleContinuation(): void {
-    this.runSubtitleContinuationPass();
+  protected reclipPostersForTextMetrics(): void {
+    this.runPosterReclipPass();
     // Once more when the fonts settle. `css-change` fires synchronously on the
     // settings write, but a @font-face file loads after it, and the reflow that
-    // follows changes card height without moving titleEl.clientWidth — so the
-    // unforced observer path hits the width cache and the indent stays computed
-    // against the fallback face.
+    // follows changes text metrics without changing card dimensions — so no card
+    // observer fires and the clip stays computed against the fallback face.
     void this.containerEl?.ownerDocument.fonts?.ready.then(() => {
-      this.runSubtitleContinuationPass();
+      this.runPosterReclipPass();
     });
   }
 
-  /** One forced measure-then-clip pass over the container's cards. */
-  private runSubtitleContinuationPass(): void {
+  /** One clip pass over the container's poster cards. */
+  private runPosterReclipPass(): void {
+    // Runs on every css-change and again after fonts settle, and only poster cards ever clip — the format is per view, so any other one has nothing to scan.
+    if (this.lastRenderedSettings?.imageFormat !== 'poster') return;
     if (!this.containerEl?.isConnected) return;
-    const cards = [...this.containerEl.querySelectorAll<HTMLElement>('.card')];
+    const cards = [
+      ...this.containerEl.querySelectorAll<HTMLElement>(
+        '.card.image-format-poster'
+      ),
+    ];
     if (cards.length === 0) return;
 
-    measureSubtitleContinuationForCards(cards, true);
-    const clippableCards = cards.filter(
-      (c) =>
-        c.classList.contains('image-format-poster') &&
-        (c.classList.contains('has-poster')
-          ? !!c.closest('.poster-static')
-          : !!c.closest('.dynamic-views-grid'))
+    // Both halves of the per-card test are per-view facts, read once rather than as two closest() walks per card: poster-static sits on the container itself, and .dynamic-views-grid is an ancestor of every Grid card and of no Masonry one.
+    const isStatic = this.containerEl.classList.contains('poster-static');
+    const isGrid = this.viewKind === 'grid';
+    const clippableCards = cards.filter((c) =>
+      c.classList.contains('has-poster') ? isStatic : isGrid
     );
     if (clippableCards.length > 0)
       clipPosterStaticOverflowBatch(clippableCards);
+  }
+
+  /**
+   * Whether the pane is hidden — a background tab or a collapsed callout — so that nothing measured in it means anything.
+   *
+   * Zero height alone is not proof: an empty view releases its min-height (EMPTY_VIEW_CLASS), so a displayed embed with no results measures 0 tall too. Reading that as hidden would strand it — the reveal replay waits on a width change that never comes, so returning results would never render. A hidden pane is 0 wide as well.
+   */
+  protected isPaneHidden(): boolean {
+    if (this.scrollEl.clientHeight > 0) return false;
+    return !(
+      this.containerEl.classList.contains(EMPTY_VIEW_CLASS) &&
+      this.scrollEl.clientWidth > 0
+    );
+  }
+
+  /**
+   * Replay a skipped hidden render once the pane first has a size, for a view with no container observer yet.
+   *
+   * The container observer is what normally replays pendingHiddenRender, but the full render that the hidden bail skipped is what creates it — so a view whose FIRST update landed hidden, like a base inside a collapsed callout, had nothing reading the flag and stayed blank after the reveal.
+   */
+  protected armHiddenRenderReveal(replay: () => void): void {
+    if (this.hiddenRenderRevealObserver) return;
+    // From the pane's own window: an observer constructed in another window never delivers for a popout's elements.
+    const RO = getOwnerWindow(this.scrollEl).ResizeObserver;
+    const observer = new RO((entries) => {
+      const rect = entries[0]?.contentRect;
+      // A non-zero content box implies a non-zero clientHeight, so the replay cannot land in the hidden bail and re-arm.
+      if (!rect || rect.width === 0 || rect.height === 0) return;
+      this.teardownHiddenRenderReveal();
+      if (this.pendingHiddenRender) replay();
+    });
+    observer.observe(this.scrollEl);
+    this.hiddenRenderRevealObserver = observer;
+  }
+
+  /** Drop the one-shot reveal watch. A no-op when none is armed. */
+  protected teardownHiddenRenderReveal(): void {
+    this.hiddenRenderRevealObserver?.disconnect();
+    this.hiddenRenderRevealObserver = null;
   }
 
   /** Handle view moving to a different document (popout window) */
@@ -621,6 +1012,8 @@ export abstract class CardViewShared extends BasesView {
     // A ResizeObserver constructed in the previous window stops delivering
     // silently, so the fade is rebuilt from the new document on the next render.
     this.teardownEmbedScrollFade();
+    // Same for the reveal watch: the update that follows every document change re-arms it from the new window if the pane is still hidden.
+    this.teardownHiddenRenderReveal();
 
     // Rebind keydown listener to the new document (was on old document)
     this.keyboardNav?.reattach();
@@ -643,6 +1036,30 @@ export abstract class CardViewShared extends BasesView {
     this.containerEl.createDiv('dynamic-views-end-indicator');
   }
 
+  /** Mark whether the render just completed displayed any card. Written by every full render, so the class also clears the moment results return. */
+  protected syncEmptyState(isEmpty: boolean): void {
+    this.containerEl.toggleClass(EMPTY_VIEW_CLASS, isEmpty);
+  }
+
+  /** The container's inline text preview line count, diffed around applyCssOnlySettings so the per-paragraph clamp — a walk over every text preview in the view — runs only when that count actually moved. Read off inline style, as applyCssOnlySettings writes it there, so no layout flush is forced. */
+  protected readTextPreviewLines(): string {
+    return this.containerEl.style.getPropertyValue(TEXT_PREVIEW_LINES_VAR);
+  }
+
+  /**
+   * Settings a genuinely new view renders with before its YAML carries them, or undefined for an existing view — whose choices are already in the YAML and must not be overridden by the template.
+   *
+   * The title seed rides along: cleanUpBaseFile writes it to disk, but Obsidian re-points this.config only on a later onDataUpdated, so without it a new view paints titleless and then re-renders titled. Template spread last — a template that names a title must win over the seed.
+   */
+  protected newViewTemplateOverrides(
+    isNewView: boolean
+  ): Partial<ViewDefaults> | undefined {
+    if (!isNewView) return undefined;
+    return newViewOverrides(
+      this.plugin.persistenceManager.getSettingsTemplate(this.viewKind)
+    );
+  }
+
   /** Read settings and normalize property names in place — downstream code uses pre-normalized values. */
   protected readNormalizedSettings(
     templateOverrides?: Partial<ViewDefaults>
@@ -654,17 +1071,20 @@ export abstract class CardViewShared extends BasesView {
       this.staleConfigFallback(),
       templateOverrides
     );
-    const reverseMap = buildDisplayToSyntaxMap(this.config, this.allProperties);
-    const displayNameMap = buildSyntaxToDisplayMap(
+    const { displayToSyntax, syntaxToDisplay } = buildPropertyNameMaps(
       this.config,
       this.allProperties
     );
     normalizeSettingsPropertyNames(
       this.app,
       settings,
-      reverseMap,
-      displayNameMap
+      displayToSyntax,
+      syntaxToDisplay
     );
+    // Runs here rather than inside readBasesSettings: a bare and a qualified
+    // spelling of the same property compare unequal as raw strings, so
+    // de-duplicating before normalization let both survive and print twice.
+    claimTextRoles(settings);
     // Smart timestamps reach the title and subtitle here, not at the many
     // getSortMethod call sites in each view: this is the single place either
     // view builds a ResolvedSettings, so everything downstream — card data,
@@ -674,7 +1094,7 @@ export abstract class CardViewShared extends BasesView {
     // never before: the name-form comparison must run on the normalised value.
     // Resolved as a PAIR: substituting either alone can land it on the property
     // the other already holds, printing one date twice. Role de-duplication does
-    // not catch that — it runs on the stored values, before this.
+    // not catch that — it runs before the swap, not after it.
     const sortMethod = getSortMethod(this.config);
     const swapped = smartTimestampForTitlePair(
       settings.titleProperty,

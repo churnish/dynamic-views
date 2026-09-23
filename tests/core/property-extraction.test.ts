@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import {
   getFirstBasesPropertyValue,
-  getAllBasesImagePropertyValues,
+  getAllPropertyValueStrings,
 } from '../../src/core/property-extraction';
 import { App, TFile } from 'obsidian';
 
@@ -161,7 +161,7 @@ describe('property-extraction', () => {
     });
   });
 
-  describe('getAllBasesImagePropertyValues', () => {
+  describe('getAllPropertyValueStrings', () => {
     let mockApp: App;
     let mockEntry: any;
 
@@ -173,15 +173,13 @@ describe('property-extraction', () => {
     });
 
     it('should return empty array for empty property string', () => {
-      expect(getAllBasesImagePropertyValues(mockApp, mockEntry, '')).toEqual(
-        []
-      );
+      expect(getAllPropertyValueStrings(mockApp, mockEntry, '')).toEqual([]);
     });
 
     it('should collect string values', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ data: 'image.png' });
 
-      const result = getAllBasesImagePropertyValues(mockApp, mockEntry, 'img');
+      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'img');
       expect(result).toEqual(['image.png']);
     });
 
@@ -190,11 +188,7 @@ describe('property-extraction', () => {
         data: ['img1.png', 'img2.jpg', 'img3.gif'],
       });
 
-      const result = getAllBasesImagePropertyValues(
-        mockApp,
-        mockEntry,
-        'images'
-      );
+      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'images');
       expect(result).toEqual(['img1.png', 'img2.jpg', 'img3.gif']);
     });
 
@@ -207,7 +201,7 @@ describe('property-extraction', () => {
         .mockReturnValueOnce({ data: 'img1.png' })
         .mockReturnValueOnce({ data: 'img2.png' });
 
-      const result = getAllBasesImagePropertyValues(
+      const result = getAllPropertyValueStrings(
         mockApp,
         mockEntry,
         'prop1, prop2'
@@ -225,21 +219,21 @@ describe('property-extraction', () => {
         .mockReturnValueOnce({ data: '' })
         .mockReturnValueOnce({ data: 'valid.png' });
 
-      const result = getAllBasesImagePropertyValues(mockApp, mockEntry, 'a, b');
+      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'a, b');
       expect(result).toEqual([]);
     });
 
     it('should skip null/empty values', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ data: null });
 
-      const result = getAllBasesImagePropertyValues(mockApp, mockEntry, 'a');
+      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'a');
       expect(result).toEqual([]);
     });
 
     it('should convert numbers to strings', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ data: 123 });
 
-      const result = getAllBasesImagePropertyValues(mockApp, mockEntry, 'num');
+      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'num');
       expect(result).toEqual(['123']);
     });
 
@@ -248,18 +242,14 @@ describe('property-extraction', () => {
         data: ['img1.png', 42, 'img2.jpg'],
       });
 
-      const result = getAllBasesImagePropertyValues(
-        mockApp,
-        mockEntry,
-        'mixed'
-      );
+      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'mixed');
       expect(result).toEqual(['img1.png', '42', 'img2.jpg']);
     });
 
     it('should not try formula prefix for bare names', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ icon: 'error' });
 
-      const result = getAllBasesImagePropertyValues(mockApp, mockEntry, 'img');
+      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'img');
       expect(mockEntry.getValue).toHaveBeenCalledWith('img');
       expect(mockEntry.getValue).not.toHaveBeenCalledWith('formula.img');
       expect(result).toEqual([]);

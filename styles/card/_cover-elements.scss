@@ -17,7 +17,7 @@
   .card.card-cover-top.image-format-cover .card-cover {
     width: 100%;
     height: 0;
-    padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
+    padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
     position: relative;
     overflow: hidden;
   }
@@ -26,7 +26,7 @@
   .card.card-cover-bottom.image-format-cover .card-cover {
     width: 100%;
     height: 100%;
-    min-height: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
+    min-height: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
     position: relative;
     overflow: hidden;
   }
@@ -34,7 +34,7 @@
   /* Cover-bottom placeholder: expands to match cover dimensions */
   .card.card-cover-bottom.image-format-cover .card-cover-placeholder {
     height: 100%;
-    min-height: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
+    min-height: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
   }
 
   /* Grid: cover-bottom — fixed cover height */
@@ -69,18 +69,27 @@
   }
 }
 
-/* Grid fixed cover-bottom height: slider value (default — fires with or without Style Settings) */
+/* Grid fixed cover-bottom height: slider value (default — fires with or without
+   Style Settings). The crop arms carry no trim gate: a cropped cover fills its
+   box via object-fit and has no letterbox bars to trim, so they are what the
+   contain-gated trim rule below hands crop back to. Without them a crop cover
+   would fall through to the .dynamic-views base rule above, which is
+   height-driven rather than padding-driven. */
 body:is(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
   )
   .dynamic-views
+  .dynamic-views-grid
+  .card.card-cover-bottom.image-format-cover
+  .card-cover,
+.dynamic-views:not(.image-fit-contain)
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
   .card-cover {
   height: 0;
   min-height: 0;
-  padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
+  padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
 }
 
 body:is(
@@ -90,30 +99,41 @@ body:is(
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
+  .card-cover-placeholder,
+.dynamic-views:not(.image-fit-contain)
+  .dynamic-views-grid
+  .card.card-cover-bottom.image-format-cover
   .card-cover-placeholder {
   height: 0;
   min-height: 0;
-  padding-top: calc(var(--dynamic-views-image-aspect-ratio, 0.55) * 100%);
+  padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
 }
 
-/* Grid dynamic cover-bottom height: match tallest image in row via JS-set variable */
+/* Grid dynamic cover-bottom height: match tallest image in row via JS-set
+   variable, capped at the slider. The row ratio is the tallest ACTUAL image
+   ratio in the row and is deliberately raw — equalizeRowHeights is shared by
+   cover and poster and knows neither slider — so every consumer has to apply
+   the cap itself or trimming stretches the row past the height the slider asked
+   for. Measured before the cap at a slider of 0.5 with a row ratio of 0.9:
+   cover-top 100px, cover-bottom 180px. Matches cover-top in _grid-view.scss and
+   poster in _poster.scss, both of which have carried the cap. */
 body:not(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
   )
-  .dynamic-views
+  .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
   .card-cover {
   height: 0;
   min-height: 0;
   padding-top: calc(
-    var(
-        --row-cover-aspect-ratio,
+    min(
         var(
-          --actual-aspect-ratio,
-          var(--dynamic-views-image-aspect-ratio, 0.55)
-        )
+          --row-cover-aspect-ratio,
+          var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio))
+        ),
+        var(--dynamic-views-image-aspect-ratio)
       ) *
       100%
   );
@@ -123,19 +143,19 @@ body:not(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
   )
-  .dynamic-views
+  .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
   .card-cover-placeholder {
   height: 0;
   min-height: 0;
   padding-top: calc(
-    var(
-        --row-cover-aspect-ratio,
+    min(
         var(
-          --actual-aspect-ratio,
-          var(--dynamic-views-image-aspect-ratio, 0.55)
-        )
+          --row-cover-aspect-ratio,
+          var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio))
+        ),
+        var(--dynamic-views-image-aspect-ratio)
       ) *
       100%
   );
@@ -150,7 +170,7 @@ body:not(
     .dynamic-views-trim-cover-bars-masonry,
     .dynamic-views-trim-cover-bars-none
   )
-  .dynamic-views
+  .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover.has-cover:not(.image-ratio-known)
   .card-cover {
@@ -214,7 +234,7 @@ body.dynamic-views-round-covers
 }
 
 /* Hover zoom for cover images — transition on desktop only (avoid compositor
-   layer promotion on touch). The transition stays outside the trigger's gate:
+   layer promotion on touch). is-mobile is checked alongside the media query rather than instead of it: any-hover: hover alone still matches Obsidian's desktop mobile emulation and a mobile device with an attached mouse, neither of which this zoom should reach. The transition stays outside the trigger's gate:
    transitions are bidirectional, so one that only existed while the card was
    hovered would animate the zoom in and snap it out. */
 @media (any-hover: hover) {
@@ -222,7 +242,8 @@ body.dynamic-views-round-covers
      because transform on the two stacked images fights the frame swap —
      card/_slideshow.scss gives them a scale transition instead. Thumbnails do
      not zoom at all, so they need neither. */
-  .dynamic-views
+  body:not(.is-mobile)
+    .dynamic-views
     .card.image-format-cover
     .card-cover:not(.card-cover-slideshow):not(.multi-image)
     .dynamic-views-image-embed
@@ -233,10 +254,11 @@ body.dynamic-views-round-covers
   }
 }
 
-/* Cover hover zoom — enabled by default, disabled via Style Settings toggle.
-   Uses interact-hover, the hover-only card class, so a finger press never zooms
-   while a trackpad or hovering pen on the same device still does. */
-body:not(.dynamic-views-cover-disable-hover-zoom)
+/* Cover hover zoom — desktop only, enabled by default, disabled via Style
+   Settings toggle. Uses interact-hover, the hover-only card class, so a finger
+   press never zooms; a trackpad or hovering pen zooms only on desktop, never
+   on mobile even though both can set interact-hover there too. */
+body:not(.dynamic-views-cover-disable-hover-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
   .card-cover:not(.card-cover-slideshow):not(.multi-image)
@@ -245,7 +267,7 @@ body:not(.dynamic-views-cover-disable-hover-zoom)
   transform: scale(1.05);
 }
 
-body:not(.dynamic-views-cover-disable-hover-zoom)
+body:not(.dynamic-views-cover-disable-hover-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
   :is(.card-cover-slideshow, .card-cover.multi-image)
@@ -460,7 +482,7 @@ body.theme-dark.dynamic-views-cover-shadow-content
   @include cover-edge-band(0.38, 0.14, 12px, 60px);
 }
 
-/* Same enumeration as $ph-body-grid / $ph-body-masonry in card/_title-area.scss. */
+/* Same enumeration as $ph-body-grid / $ph-body-masonry in card/_url-button-selectors.scss. */
 $band-ph-grid: "body:is(.dynamic-views-show-cover-placeholder-grid, .dynamic-views-show-cover-placeholder-both, :not([class*='dynamic-views-show-cover-placeholder-']))";
 $band-ph-masonry: 'body:is(.dynamic-views-show-cover-placeholder-masonry, .dynamic-views-show-cover-placeholder-both)';
 /* Placeholder card whose URL-button-only header card/_title-area.scss lifts out of

@@ -118,8 +118,8 @@ export const VIEW_COLOR_SETTINGS: readonly ViewColorSetting[] = [
 /** View background — targets `.bases-view`, not the container, so it is applied separately. */
 export const VIEW_BACKGROUND_SETTING: ViewColorSetting = {
   stem: 'view-background',
-  key: 'viewBackground',
-  customKey: 'viewBackgroundCustom',
+  key: 'viewBackgroundColor',
+  customKey: 'viewBackgroundColorCustom',
   customVar: '--dynamic-views-view-background-custom',
   // The divider and end-of-view lines tint themselves from the view background,
   // and an empty Custom field leaves that background transparent — deriving a
@@ -140,7 +140,9 @@ const classGroups = new Map<ViewColorSetting, readonly string[]>();
 function classGroup(setting: ViewColorSetting): readonly string[] {
   let group = classGroups.get(setting);
   if (!group) {
-    group = (VALID_VIEW_VALUES[setting.key] ?? []).map(
+    // No ?? [] fallback needed: PresetSettingKey is now a subset of
+    // VALID_VIEW_VALUES's own key type, so every setting.key indexes a real entry.
+    group = VALID_VIEW_VALUES[setting.key].map(
       (option) => `dynamic-views-${setting.stem}-${option}`
     );
     classGroups.set(setting, group);
