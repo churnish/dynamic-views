@@ -39,7 +39,7 @@ Both the gradient stops and the fade-mode text color overrides (`--text-normal`,
 
 ## Static vs interactive
 
-The `posterInteractToReveal` setting controls the interaction model:
+The `posterInteractToShowDetails` setting controls the interaction model:
 
 | Value | Container class | Behavior |
 |---|---|---|
@@ -144,7 +144,7 @@ It returns **the applied line count**, or `0` when not even one line fits. The t
 
 Every entry point above goes through `clearPosterClipState`, so none of them needs to filter out content-hidden cards. Choosing *which* cards to pass is still the caller's job. The batch sites select `.card.image-format-poster`, except the static-mode transition, which stays on `.has-poster`.
 
-**Why imageless cards clip unconditionally in Grid**: their height is constrained by `aspect-ratio` like every other poster card in the row, so content overflows with no reveal interaction to recover it. The clip is therefore not tied to `posterInteractToReveal`. Masonry is excluded — it writes an explicit per-card height and never applies the ratio to imageless cards.
+**Why imageless cards clip unconditionally in Grid**: their height is constrained by `aspect-ratio` like every other poster card in the row, so content overflows with no reveal interaction to recover it. The clip is therefore not tied to `posterInteractToShowDetails`. Masonry is excluded — it writes an explicit per-card height and never applies the ratio to imageless cards.
 
 `resetPosterClipping(cards: HTMLElement[])` exists as a standalone function for the transition-to-interactive path only (static mode toggled OFF). It takes an **array**, not a single card: restoring the container's line budget means re-measuring paragraph heights, so a per-card variant would cost one reflow per card. It runs its own three phases — clear every card's clip state and paragraph clamp, read paragraph metrics at the restored budget, re-clamp — for one reflow total.
 
@@ -228,7 +228,7 @@ Poster card height in Grid always follows the image aspect ratio — imageless c
 ## Invariants
 
 1. `clipPosterStaticOverflow` always clears stale state before clipping — callers never need to call `resetPosterClipping` first.
-2. `posterInteractToReveal` is excluded from `CSS_ONLY_SETTINGS_KEYS` — toggling triggers a full re-render.
+2. `posterInteractToShowDetails` is excluded from `CSS_ONLY_SETTINGS_KEYS` — toggling triggers a full re-render.
 3. `posterDisplayMode` IS in `CSS_ONLY_SETTINGS_KEYS` — changes are instant CSS class swaps with deferred re-clip.
 4. `transitionend` listeners in `resetPosterScroll` use manual removal, not `{ once: true }`.
 5. `.interact` must be removed on ALL dismiss paths.

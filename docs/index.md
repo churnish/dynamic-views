@@ -2,7 +2,7 @@
 title: Doc index
 description: Index of all project docs — when and why to read each one.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-06
+updated: 2026-09-23
 ---
 # Doc index
 
@@ -30,10 +30,10 @@ Stable reference docs for system internals — data structures, render pipelines
 | [full-screen.md](arch/full-screen.md) | Working on full screen bar hide/show, spacer + scroll anchoring (Android), margin bridge + settle (iOS), gradient swap mask-image, WAAPI animations, direction detection, height locking, tap shield, or platform-specific branches — documents the complete architecture, state model, settle sequences, and invariants. |
 | [grid-layout.md](arch/grid-layout.md) | Working on grid layout, CSS Grid columns, content visibility, or grid-specific resize/infinite scroll — documents the full architecture, data structures, render pipeline, guard system, and invariants. |
 | [image-loading.md](arch/image-loading.md) | Working on image loading, caching, aspect ratios, broken URL tracking, embed extraction, the content-loader dedup pipeline, or YouTube thumbnails (WebP serving, rung selection by target width, the placeholder width check, probe memoisation) — documents the two-tier cache architecture, fallback chain, load handler wiring, and invariants. |
-| [image-viewer.md](arch/image-viewer.md) | Working on image viewer gestures, keyboard handlers, arrow navigation (`viewer-navigation.ts`), desktop wheel/pointer gestures, mobile touch handling, viewer cleanup, or the YouTube full-resolution upgrade — documents the two gesture backends, keyboard handler map, navigable image set snapshot, cleanup lifecycle, and invariants. |
+| [image-viewer.md](arch/image-viewer.md) | Working on image viewer gestures, keyboard handlers, arrow and swipe navigation (`viewer-navigation.ts`), desktop wheel/pointer gestures, mobile touch handling, viewer cleanup, or the YouTube full-resolution upgrade — documents the two gesture backends, keyboard handler map, navigable image set snapshot, cleanup lifecycle, and invariants. |
 | [keyboard-nav.md](arch/keyboard-nav.md) | Working on keyboard focus management, arrow-key navigation, hover-to-start or tab-to-start activation, roving tabindex, or focus state flags — documents the spatial navigation algorithm, activation flows, container state interfaces, popout rebinding, and invariants. |
 | [masonry-layout.md](arch/masonry-layout.md) | **Frozen** — not kept up to date due to extensive masonry work. Verify against source code. |
-| [poster.md](arch/poster.md) | Working on poster static clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, or the `posterInteractToReveal` setting boundary — documents the clipping pipeline, reset lifecycle, interaction handlers, and invariants. |
+| [poster.md](arch/poster.md) | Working on poster static clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, or the `posterInteractToShowDetails` setting boundary — documents the clipping pipeline, reset lifecycle, interaction handlers, and invariants. |
 | [property-layout.md](arch/property-layout.md) | Working on property pairing, width measurement, scroll gradients, compact mode, or property position settings — documents the pairing algorithm, JS measurement pipeline, CSS state machine, alignment modes, and invariants. |
 | [scss-organization.md](arch/scss-organization.md) | Working on SCSS partials, import order, adding new partials, or understanding stylesheet dependencies — documents the file categories, loading order rationale, and dependency relationships. |
 | [settings-resolution.md](arch/settings-resolution.md) | Working on settings defaults, persistence, templates, sparse storage, or the resolution chain — documents the three-layer merge pipeline, stale config guards, type coercion, position-based title derivation, and invariants. |

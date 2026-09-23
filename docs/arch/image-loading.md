@@ -234,14 +234,15 @@ Probes are pre-started concurrently before the resolution loop, keyed by **video
 
 Executed after successful image load.
 
-1. Cache external image as blob URL (for slideshow navigation)
-2. Validate natural dimensions (>= 1px)
-3. Cache `aspectRatio = naturalHeight / naturalWidth`
-4. Set `--actual-aspect-ratio` CSS variable on card element
-5. Lock `dataset.aspectRatioSet` flag
-6. Fade-in: if `.skip-cover-fade` ancestor, add `image-ready` immediately (no transition); otherwise double-rAF pattern
-7. Guard `isConnected` during both rAF callbacks
-8. Call optional `onLayoutUpdate` callback (masonry reflow)
+1. Validate natural dimensions (>= 1px)
+2. Cache `aspectRatio = naturalHeight / naturalWidth`
+3. Set `--actual-aspect-ratio` CSS variable on card element
+4. Lock `dataset.aspectRatioSet` flag
+5. Fade-in: if `.skip-cover-fade` ancestor, add `image-ready` immediately (no transition); otherwise double-rAF pattern
+6. Guard `isConnected` during both rAF callbacks
+7. Call optional `onLayoutUpdate` callback (masonry reflow)
+
+The loaded image is deliberately NOT copied into the external blob cache — see [image-navigation.md](image-navigation.md#external-blob-cache) for why.
 
 ### Double-rAF fade pattern
 

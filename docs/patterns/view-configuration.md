@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-09-14
+updated: 2026-09-22
 ---
 # View configuration
 
@@ -103,7 +103,7 @@ pm.setPluginSettings(settings);  // Merges sparse — only non-default values pe
 | `imageFormat` | `string` | `'thumbnail'` | `'thumbnail'`, `'cover'`, `'poster'`, `'backdrop'` | |
 | `posterDisplayMode` | `string` | `'fade'` | `'fade'`, `'overlay'` | Only when `imageFormat` is `'poster'` |
 | `tint` | `string` | `'adapt'` | `'dark'`, `'light'`, `'adapt'` | Poster fade/overlay and backdrop tint. Only when `imageFormat` is `'poster'` or `'backdrop'` |
-| `posterInteractToReveal` | `boolean` | `false` | — | When ON: content hidden, revealed on hover (desktop) / press (mobile) |
+| `posterInteractToShowDetails` | `boolean` | `false` | — | When ON: content hidden, revealed on hover (desktop) / press (mobile) |
 | `thumbnailSize` | `number` | `80` | 64–128 | CSS-only |
 | `imagePosition` | `string` | `'right'` | `'left'`, `'right'`, `'top'`, `'bottom'` | Thumbnail/cover position relative to content |
 | `imageFit` | `string` | `'crop'` | `'crop'`, `'contain'` | CSS-only |
@@ -140,13 +140,13 @@ Both the image property and `iconProperty` accept emoji, and both apply the same
 
 | Key | Type | Default | Values |
 |---|---|---|---|
-| `propertyNames` | `string` | `'inline'` | `'hide'`, `'inline'`, `'above'` |
-| `propertyNameColor` | `string` | `'faint'` | Same options as `titleColor`. Row hidden when `propertyNames` is `'hide'` |
+| `propertyNamePosition` | `string` | `'inline'` | `'hide'`, `'inline'`, `'above'` |
+| `propertyNameColor` | `string` | `'faint'` | Same options as `titleColor`. Row hidden when `propertyNamePosition` is `'hide'` |
 | `propertyNameColorCustom` | `string` | `''` | Shown only when `propertyNameColor` is `custom` |
 | `propertyValueColor` | `string` | `'muted'` | Same options as `titleColor`. Applies whether or not names are shown |
 | `propertyValueColorCustom` | `string` | `''` | Shown only when `propertyValueColor` is `custom` |
-| `pairProperties` | `boolean` | `false` | — |
-| `rightPropertyPosition` | `string` | `'column'` | `'left'`, `'column'`, `'right'` |
+| `showPropertiesSideBySide` | `boolean` | `false` | — |
+| `rightSidePropertyPosition` | `string` | `'column'` | `'left'`, `'column'`, `'right'` |
 | `invertPropertyPairing` | `string` | `''` | Comma-separated property names |
 | `showPropertiesAbove` | `boolean` | `false` | Hardcoded (no UI) |
 | `invertPropertyPosition` | `string` | `''` | Hardcoded (no UI) |
@@ -174,8 +174,8 @@ Shadows apply in standalone `.base` files only — an embed's `overflow: hidden`
 | `minimumColumns` | `1 \| 2` | `1` | `2` | `1`, `2` | Bases YAML: `'one'`/`'two'` strings |
 | `cardGap` | `number` | `8` | `8` | 0–64 px | Gap between cards. Also sets the view edge inset, floored at 12px. Slider hidden on phone |
 | `embeddedHeight` | `number` | `0` | `0` | 0–1000 px, step 10 | **Not** CSS-only. Applies only inside `.bases-embed`, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. `0` is the no-limit position and the default: the cap is cleared rather than set to zero, matching native Bases embeds, which carry no cap at all |
-| `viewBackground` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colours, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
-| `viewBackgroundCustom` | `string` | `''` | `''` | — | Shown only when `viewBackground` is `custom` |
+| `viewBackgroundColor` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colours, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
+| `viewBackgroundColorCustom` | `string` | `''` | `''` | — | Shown only when `viewBackgroundColor` is `custom` |
 | `cssclasses` | `string` | `''` | `''` | — | Comma-separated CSS classes |
 
 The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`PHONE_CARD_GAP` in `src/core/constants.ts`), and the slider is hidden there — a phone pane is too narrow for the gap to be worth tuning. `cardGap` still persists in the `.base` YAML on every platform, so a phone editing a synced view leaves the desktop value alone.
@@ -194,7 +194,7 @@ These only affect CSS custom properties — changing them does NOT trigger a car
 
 ## Colour settings
 
-- **Presets are container classes.** `applyColorSetting()` writes `dynamic-views-{stem}-{value}` on the `.dynamic-views` container — or on `.bases-view` for `viewBackground`. Two views in one window can therefore carry different colours, which the previous body-class implementation could not do.
+- **Presets are container classes.** `applyColorSetting()` writes `dynamic-views-{stem}-{value}` on the `.dynamic-views` container — or on `.bases-view` for `viewBackgroundColor`. Two views in one window can therefore carry different colours, which the previous body-class implementation could not do.
 - **Custom colours are inline variables.** The `*Custom` string is trimmed and written verbatim as `--dynamic-views-{stem}-custom` on the same element. CSS is the only validator, so hex, named colours, `rgb()`, `hsl()`, `color-mix()`, `light-dark()` and `var(--token)` all work; anything unparseable is invalid at computed-value time and the element simply inherits.
 - **A literal custom colour is one colour for both themes.** Use `var(--some-token)` or `light-dark(…)` to get per-theme adaptation.
 - **Empty is the one rejected value.** An empty custom property substitutes as nothing, which makes `var(--x, fallback)` invalid rather than triggering the fallback, so the property is removed instead of written empty.
@@ -241,8 +241,8 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 - **minimumColumns coercion**: Bases YAML stores `'one'`/`'two'` strings; internal types use `1`/`2` numbers. Set the string value when editing YAML directly.
 - **Qualified property ids**: `titleProperty`, `subtitleProperty`, `urlProperty`, `textPreviewProperty`, `imageProperty` and `iconProperty` are blanked unless their value appears in `config.getOrder()`, which reports frontmatter properties **qualified** (`note.url`). Write the qualified form when editing YAML directly — a bare `url` resolves to nothing, silently, and the property picker shows the row as empty. Obsidian normalizes `order` entries back to the bare form on save, so the file and the runtime disagree on purpose; the property must also be present in `order` at all.
 - **`urlProperty` pane targeting**: the URL button, and bare URLs rendered in property rows and subtitles, follow the same modifier keys as file opens — Mod for a new tab, Mod+Alt for a split, Mod+Alt+Shift for a new window — and land in the counterpart pane when the base's tab is pinned. Whether the click lands in an Obsidian pane at all, or falls through to the system browser, is decided by the Web viewer core plugin, not by this setting.
-- **Stale config guards**: Obsidian fires duplicate `onDataUpdated()` callbacks with stale values. `imageFormat` and `propertyNames` have guards — see [settings-resolution.md](../arch/settings-resolution.md).
+- **Stale config guards**: Obsidian fires duplicate `onDataUpdated()` callbacks with stale values. `imageFormat` and `propertyNamePosition` have guards — see [settings-resolution.md](../arch/settings-resolution.md).
 - **Hardcoded fields**: `showPropertiesAbove` and `invertPropertyPosition` bypass `config.get()` and always use static defaults. They have no schema entries, making them invisible to users.
 - **One setting, one property**: `imageProperty` and `iconProperty` each name a single property. A picker only ever writes one; a comma in a hand-edited `.base` resolves to the first name and the rest are ignored, with no fall-through when that first property is empty.
 - **One property, one text role**: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` each render the property's own text on the card, so the pickers are mutually exclusive — choosing a property for one removes it from the other three. A subtitle stored while the title is empty is inert and reserves nothing. A collision that reaches storage anyway — via that inert window, or a hand-edited `.base` — is resolved at read time in the fixed precedence title, subtitle, text preview, URL: the first role keeps the property, the later ones resolve to empty. The file is not rewritten.
-- **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `cleanUpBaseFile()` seeds `titleProperty: file.name` on the standalone open that initializes a view, marks it initialized in the same pass, and never seeds it again — so a cleared title stays cleared.
+- **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `cleanUpBaseFile()` seeds `titleProperty: file.name` on the first render that initializes a view — embedded or standalone, since the pass runs against the view's own `.base` file either way — marks it initialized in the same pass, and never seeds it again. A cleared title stays cleared: the seed runs only on a view that has never been initialized, which — now that an embed initializes too — means one that has never rendered at all.

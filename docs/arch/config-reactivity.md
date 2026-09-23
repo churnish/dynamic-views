@@ -71,7 +71,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 
 These are excluded from the settings hash so they don't trigger a full DOM rebuild.
 
-`applyCssOnlySettings()` also handles `titleLines` (sets `--dynamic-views-title-lines` + `title-single-line` class), `subtitleLines` (sets `--dynamic-views-subtitle-lines` + `subtitle-scroll` class) and `posterInteractToReveal` (toggles `poster-static` class with clipping logic). These are NOT in `CSS_ONLY_SETTINGS_KEYS` — they remain in the render hash and trigger a full re-render too, but the CSS is applied eagerly for instant visual feedback.
+`applyCssOnlySettings()` also handles `titleLines` (sets `--dynamic-views-title-lines` + `title-single-line` class), `subtitleLines` (sets `--dynamic-views-subtitle-lines` + `subtitle-scroll` class) and `posterInteractToShowDetails` (toggles `poster-static` class with clipping logic). These are NOT in `CSS_ONLY_SETTINGS_KEYS` — they remain in the render hash and trigger a full re-render too, but the CSS is applied eagerly for instant visual feedback.
 
 ## Settings reading: `readBasesSettings()`
 
@@ -88,7 +88,7 @@ See `settings-resolution.md` for the full merge pipeline and type coercion rules
 Obsidian fires duplicate `onDataUpdated()` callbacks ~150-200ms later with stale cached values. Two enum fields have fallback guards to prevent visual flicker:
 
 - **`imageFormat`**: Validated against `['thumbnail', 'cover', 'poster', 'backdrop']`. If stale/invalid → falls back to `previousSettings.imageFormat`, then to the default.
-- **`propertyNames`**: Validated against `['hide', 'inline', 'above']`. Same fallback chain.
+- **`propertyNamePosition`**: Validated against `['hide', 'inline', 'above']`. Same fallback chain.
 
 The caller passes `this.lastRenderedSettings` as the fallback source, which stores the last successfully resolved settings.
 
@@ -228,5 +228,5 @@ The **stylesheet observer** uses a simpler check: fires `onDataUpdated()` whenev
 - `queueMicrotask` delay between `onDataUpdated()` and `processDataUpdate()` is mandatory — `config.getOrder()` may return stale values without it.
 - `lastMtimes` insertion order MUST match `allEntries` order for `orderUnchanged` to work — `detectEntryChanges()` now reads that order directly from the map's key iterator.
 - The render hash carries NO entry data. Any new early-exit condition MUST consult `detectEntryChanges()` output, never the hash, to learn about entry churn.
-- Stale config guards only protect `imageFormat` and `propertyNames` — other enum settings are not known to produce stale callbacks.
+- Stale config guards only protect `imageFormat` and `propertyNamePosition` — other enum settings are not known to produce stale callbacks.
 - Body class observer hash deduplication prevents observer storms when Style Settings writes multiple class changes in rapid succession. The stylesheet observer uses a simpler content-contains check.

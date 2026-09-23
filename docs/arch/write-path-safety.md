@@ -2,7 +2,7 @@
 title: Write path safety
 description: Inventories all file write operations, documents allowed APIs, and lists invariants that prevent data corruption.
 author: 🤖 Generated with Claude Code
-updated: 2026-03-09
+updated: 2026-09-22
 ---
 # Write path safety
 
@@ -19,7 +19,7 @@ All file write operations in Dynamic Views, the APIs they use, and the invariant
 | `Plugin.saveData()`                            | Plugin config (`data.json`)                          | Obsidian-managed                      |
 | `app.saveLocalStorage()`                       | Per-device UI state and caches (no file touched)     | Obsidian-managed, vault-scoped        |
 | `vault.create()`                               | New file creation only                               | Collision-safe via `getAvailablePath` |
-| `config.set()`                                 | Bases-native YAML keys in `.base` files              | Delegates to Obsidian's writer        |
+| `config.set()`                                 | Bases-native YAML keys in `.base` files              | Delegates to Obsidian's writer, but per-instance and debounced — see path 5 |
 | `editor.replaceRange()` / `replaceSelection()` | Cursor-position insertions                           | Reversible via undo                   |
 
 ## Prohibited APIs
@@ -47,8 +47,10 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 
 - **Location**: [src/bases/utils.ts](../../src/bases/utils.ts), `cleanUpBaseFile()`
 - **Trigger**: Automatic on the first render of each view name a view instance serves (`cleanUpForView()` in `card-view-shared.ts`)
-- **Scope**: Parses `.base` YAML, removes stale Dynamic Views keys, resets invalid enums, and — for a view not yet marked initialized — seeds `titleProperty`, applies template defaults, and stamps `newView: false`, then re-serializes
-- **Guards**: `try/catch` on `parseYaml` returns original content; `changeCount === 0` skips rewrite; caller-view guard prevents race with `config.set()`
+- **Target**: `getConfigBaseFile(this.config)` — the `.base` the view's own config is saved into, NOT the file the rendering leaf owns. For an embed those differ: the leaf owns the host note, and the view initializes only because the pass follows the config. A ` ```base ` code block resolves to `null` and is rejected on the function's first line
+- **Scope**: Parses `.base` YAML, removes stale Dynamic Views keys, resets invalid enums, and — for a view not yet marked initialized — fills absent keys from the template, seeds `titleProperty` when that key too is absent, and stamps `newView: false`, then re-serializes
+- **Guards**: `try/catch` on `parseYaml` returns original content; `changeCount === 0` skips rewrite; caller-view guard prevents race with an unflushed new view
+- **Concurrency**: One `![[file.base]]` line yields several live view instances, each running its own pass against the same file. `vault.process()` is a read-modify-write on a single serialized adapter queue, so they converge — the first writes and the rest find nothing to do
 - **Accepted risk**: `ALLOWED_VIEW_KEYS` allowlist strips unrecognized keys — forward-compatibility risk if Obsidian adds new Bases-native view keys, accepted to prevent stale key accumulation
 
 ### 2. Markdown checkbox toggle — `processFrontMatter()`
@@ -75,9 +77,10 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 
 ### 5. Bases config — `config.set()`
 
-- **Location**: [src/bases/utils.ts](../../src/bases/utils.ts)
+- **Location**: [src/bases/utils.ts](../../src/bases/utils.ts), `handleTemplateToggle()`
 - **Trigger**: Template toggle reset on render, user toggle
-- **Scope**: Sets `isTemplate` key in `.base` YAML
+- **Scope**: Sets `isTemplate` key in `.base` YAML — the only remaining `config.set()` writer
+- **Why only one**: `config.set()` does not write a key. Each live instance holds its own config and its own 1000ms-debounced `requestSave`, which serializes the whole-file query object that instance captured — so a flush lands a pre-change snapshot over anything written meanwhile, including path 1's marker, seed and template. Measured: a `cardSize` set 503ms after a `vault.process()` pass was gone by the time the debounce flushed at 1005ms. An `embeddedHeight` normalizer that wrote through `config.set()` on the same file in the same render was deleted for exactly this; `cleanUpBaseFile()`'s sparse pass already normalizes that key
 
 ### 6. Per-device state — `app.saveLocalStorage()`
 

@@ -29,16 +29,16 @@ Properties can be displayed as unpaired full-width rows or as side-by-side pairs
 
 ### Two modes
 
-- **`pairProperties=true`**: All consecutive properties are paired by default. The `invertPropertyPairing` string lists property names to **unpair** — any property named in the set stays full-width.
-- **`pairProperties=false`** (default): All properties are unpaired by default. The `invertPropertyPairing` string lists property names to **pair** — named properties are paired with their neighbor.
+- **`showPropertiesSideBySide=true`**: All consecutive properties are paired by default. The `invertPropertyPairing` string lists property names to **unpair** — any property named in the set stays full-width.
+- **`showPropertiesSideBySide=false`** (default): All properties are unpaired by default. The `invertPropertyPairing` string lists property names to **pair** — named properties are paired with their neighbor.
 
 ### Parsing `invertPropertyPairing`
 
-`parsePropertyList(csv)` in `src/core/property-mapping.ts` splits the comma-separated string, trims whitespace, and filters empty entries into a `Set<string>` for O(1) lookup. This set is called `invertPairingSet` in both renderers (the name reflects the `pairProperties=true` path; when `pairProperties=false`, the same set drives `computeInvertPairs`).
+`parsePropertyList(csv)` in `src/core/property-mapping.ts` splits the comma-separated string, trims whitespace, and filters empty entries into a `Set<string>` for O(1) lookup. This set is called `invertPairingSet` in both renderers (the name reflects the `showPropertiesSideBySide=true` path; when `showPropertiesSideBySide=false`, the same set drives `computeInvertPairs`).
 
 ### `computeInvertPairs()` algorithm
 
-Called only when `pairProperties=false`. Scans the full property array (not just visible props) and returns a `Map<number, number>` mapping left-index to right-index.
+Called only when `showPropertiesSideBySide=false`. Scans the full property array (not just visible props) and returns a `Map<number, number>` mapping left-index to right-index.
 
 ```ts
 function computeInvertPairs(
@@ -72,7 +72,7 @@ interface PropertySet {
 - **`paired=true`**: Two properties rendered inside a `.property-pair` wrapper with `.pair-left` and `.pair-right` position classes.
 - **`paired=false`**: Single property rendered as a direct child of `.card-properties`.
 
-The pairing decision walks visible properties sequentially. When `pairProperties=true`, two consecutive properties are paired unless either name is in `invertPairingSet`. When `pairProperties=false`, pairing only occurs if `invertPairs.get(current.fieldIndex - 1) === next.fieldIndex - 1` (note: `fieldIndex` is 1-based, so `fieldIndex - 1` recovers the 0-based index used by `computeInvertPairs`).
+The pairing decision walks visible properties sequentially. When `showPropertiesSideBySide=true`, two consecutive properties are paired unless either name is in `invertPairingSet`. When `showPropertiesSideBySide=false`, pairing only occurs if `invertPairs.get(current.fieldIndex - 1) === next.fieldIndex - 1` (note: `fieldIndex` is 1-based, so `fieldIndex - 1` recovers the 0-based index used by `computeInvertPairs`).
 
 ### Vertical position: top/bottom split
 
@@ -226,7 +226,7 @@ After applying CSS vars, the set gets `property-measured` class. CSS switches fr
 
 ## Alignment modes
 
-Controlled by the `rightPropertyPosition` view setting, which adds a class to the view container via `applyViewContainerStyles()`.
+Controlled by the `rightSidePropertyPosition` view setting, which adds a class to the view container via `applyViewContainerStyles()`.
 
 ### Right
 
@@ -352,9 +352,9 @@ Style Settings slider `dynamic-views-compact-breakpoint`, default `390px`. Set t
 
 | Key                      | Type                            | Default                                      | Description                                        | Consumed by                                                                                                                |
 | ------------------------ | ------------------------------- | -------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `propertyNames`          | `'hide' \| 'inline' \| 'above'` | `'inline'` (Bases)                            | Name display mode.                                 | Renderer, measurement (label width), CSS.                                                                                  |
-| `pairProperties`         | `boolean`                       | `false`                                      | Whether properties pair by default.                | Renderer (pairing algorithm).                                                                                              |
-| `rightPropertyPosition`  | `'left' \| 'column' \| 'right'` | `'column'`                                   | Right-side field alignment mode.                   | `applyViewContainerStyles()`, [_properties.scss](../../styles/_properties.scss), measurement skip in `measurePropertyFields()`/`measureCardPairsSynchronous()`. |
+| `propertyNamePosition`          | `'hide' \| 'inline' \| 'above'` | `'inline'` (Bases)                            | Name display mode.                                 | Renderer, measurement (label width), CSS.                                                                                  |
+| `showPropertiesSideBySide`         | `boolean`                       | `false`                                      | Whether properties pair by default.                | Renderer (pairing algorithm).                                                                                              |
+| `rightSidePropertyPosition`  | `'left' \| 'column' \| 'right'` | `'column'`                                   | Right-side field alignment mode.                   | `applyViewContainerStyles()`, [_properties.scss](../../styles/_properties.scss), measurement skip in `measurePropertyFields()`/`measureCardPairsSynchronous()`. |
 | `invertPropertyPairing`  | `string`                        | `''`                                         | Comma-separated names to invert pairing behavior.  | Renderer via `parsePropertyList()`.                                                                                        |
 
 ### Style Settings (CSS / body classes)
