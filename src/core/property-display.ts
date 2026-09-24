@@ -49,7 +49,7 @@ function getPropertyInfo(
   propertyName: string
 ): { type?: string; widget?: string } | undefined {
   const fmProp = stripNotePrefix(propertyName);
-  return app.metadataCache.getAllPropertyInfos?.()?.[fmProp];
+  return app.metadataTypeManager.getAllProperties()[fmProp];
 }
 
 /**

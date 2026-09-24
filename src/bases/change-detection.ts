@@ -44,6 +44,18 @@ export const RENDER_INERT_PLUGIN_KEYS: ReadonlySet<string> = new Set<
   'folderCommands',
 ]);
 
+/** Whether every key in `changedKeys` is render-inert — the plugin-settings
+ *  change handler skips its width-cache reset and re-render when this is true,
+ *  since RENDER_INERT_PLUGIN_KEYS never alters card DOM. */
+export function allChangesRenderInert(
+  changedKeys: ReadonlySet<keyof PluginSettings>
+): boolean {
+  for (const key of changedKeys) {
+    if (!RENDER_INERT_PLUGIN_KEYS.has(key)) return false;
+  }
+  return true;
+}
+
 export interface RenderHashes {
   settingsHash: string;
   propertySetHash: string;

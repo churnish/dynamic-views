@@ -31,12 +31,8 @@ function createMockFile(path: string): TFile {
   return file;
 }
 
-function createMockPlugin() {
-  return {
-    persistenceManager: {
-      getSettingsTemplate: vi.fn().mockReturnValue(undefined),
-    },
-  } as any;
+function createMockGetSettingsTemplate() {
+  return vi.fn().mockReturnValue(undefined);
 }
 
 /**
@@ -63,21 +59,21 @@ function setupVaultProcess(app: App, data: unknown): () => unknown {
 
 describe('cleanUpBaseFile', () => {
   let app: App;
-  let plugin: ReturnType<typeof createMockPlugin>;
+  let getSettingsTemplate: ReturnType<typeof createMockGetSettingsTemplate>;
 
   beforeEach(() => {
     app = new App();
-    plugin = createMockPlugin();
+    getSettingsTemplate = createMockGetSettingsTemplate();
   });
 
   it('should return null for non-.base files', async () => {
     const file = createMockFile('test.md');
-    const result = await cleanUpBaseFile(app, file, plugin);
+    const result = await cleanUpBaseFile(app, file, getSettingsTemplate);
     expect(result).toBeNull();
   });
 
   it('should return null for null file', async () => {
-    const result = await cleanUpBaseFile(app, null, plugin);
+    const result = await cleanUpBaseFile(app, null, getSettingsTemplate);
     expect(result).toBeNull();
   });
 
@@ -85,7 +81,7 @@ describe('cleanUpBaseFile', () => {
     const file = createMockFile('test.base');
     setupVaultProcess(app, { views: [] });
 
-    const result = await cleanUpBaseFile(app, file, plugin);
+    const result = await cleanUpBaseFile(app, file, getSettingsTemplate);
     expect(result).toEqual(new Map());
   });
 
@@ -95,21 +91,48 @@ describe('cleanUpBaseFile', () => {
       views: [{ type: 'table', name: 'Table View' }],
     });
 
-    const result = await cleanUpBaseFile(app, file, plugin);
+    const result = await cleanUpBaseFile(app, file, getSettingsTemplate);
     expect(result).toEqual(new Map());
   });
 
   // Empty rather than null: the guard returns from inside vault.process before the
   // view loop, so the Map is built but never filled. The caller tells the two apart
   // to know whether the view it asked about was actually processed.
-  it('should return an empty map when the calling view is absent from the file', async () => {
+  //
+  // The fixture's second view carries a stale key that a normal pass would strip —
+  // proving the guard returns before the view loop runs at all, for any view,
+  // not just the missing one.
+  it('should return the file content unchanged, string for string, when the calling view is absent from the file', async () => {
     const file = createMockFile('test.base');
-    setupVaultProcess(app, {
-      views: [{ type: 'dynamic-views-grid', name: 'Existing', newView: false }],
-    });
+    const data = {
+      views: [
+        { type: 'dynamic-views-grid', name: 'Existing', newView: false },
+        {
+          type: 'dynamic-views-grid',
+          name: 'Other',
+          newView: false,
+          staleKey: 'should survive untouched',
+        },
+      ],
+    };
+    const content = JSON.stringify(data);
+    let returned: string | undefined;
+    app.vault.process = vi.fn(
+      async (_file: TFile, fn: (c: string) => string) => {
+        returned = fn(content);
+        return returned;
+      }
+    );
 
-    const result = await cleanUpBaseFile(app, file, plugin, 'Not Yet Saved');
+    const result = await cleanUpBaseFile(
+      app,
+      file,
+      getSettingsTemplate,
+      'Not Yet Saved'
+    );
+
     expect(result).toEqual(new Map());
+    expect(returned).toBe(content);
   });
 
   it('should remove stale keys not in ALLOWED_VIEW_KEYS', async () => {
@@ -127,7 +150,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('deletedSetting');
@@ -150,7 +173,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].titleProperty).toBe('file.name');
@@ -174,7 +197,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('displayFirstAsTitle');
@@ -195,7 +218,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('thumbnailSize');
@@ -220,7 +243,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].propertyNamePosition).toBe('hide');
@@ -241,7 +264,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].imagePosition).toBeUndefined();
@@ -260,7 +283,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].imagePosition).toBe('top');
@@ -280,7 +303,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('cardSize');
@@ -302,7 +325,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].propertyNamePosition).toBe('hide');
@@ -324,7 +347,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].propertyNamePosition).toBe('hide');
@@ -344,7 +367,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     // minimumColumns skipped for type check, "two" is valid enum, and
@@ -360,7 +383,7 @@ describe('cleanUpBaseFile', () => {
       }
     );
 
-    const result = await cleanUpBaseFile(app, file, plugin);
+    const result = await cleanUpBaseFile(app, file, getSettingsTemplate);
     // parseYaml (mocked as JSON.parse) throws, callback returns original content
     expect(result).toEqual(new Map());
   });
@@ -369,7 +392,7 @@ describe('cleanUpBaseFile', () => {
     const file = createMockFile('test.base');
     setupVaultProcess(app, { otherKey: 'value' });
 
-    const result = await cleanUpBaseFile(app, file, plugin);
+    const result = await cleanUpBaseFile(app, file, getSettingsTemplate);
     expect(result).toEqual(new Map());
   });
 
@@ -387,7 +410,7 @@ describe('cleanUpBaseFile', () => {
     };
     const getResult = setupVaultProcess(app, originalData);
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     // When changeCount is 0, callback returns original content string (not stringifyYaml)
     const result = getResult();
@@ -397,7 +420,7 @@ describe('cleanUpBaseFile', () => {
 
   it('should preserve VIEW_DEFAULTS values when template conflicts', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
     const getResult = setupVaultProcess(app, {
@@ -411,7 +434,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].imageFormat).toBe('thumbnail'); // preserved
@@ -419,7 +442,7 @@ describe('cleanUpBaseFile', () => {
 
   it('should strip VIEW_DEFAULTS values when no template conflict', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster', // template only has imageFormat
     });
     const getResult = setupVaultProcess(app, {
@@ -434,7 +457,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('cardSize'); // stripped
@@ -445,7 +468,7 @@ describe('cleanUpBaseFile', () => {
     const file = createMockFile('test.base');
 
     // Template with minimumColumns: 2 (number) → YAML should get 'two'
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       minimumColumns: 2,
     });
     const getResult = setupVaultProcess(app, {
@@ -458,13 +481,13 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].minimumColumns).toBe('two');
 
     // Now test minimumColumns: 1 → 'one'
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       minimumColumns: 1,
     });
     const getResult2 = setupVaultProcess(app, {
@@ -476,7 +499,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result2 = getResult2() as { views: Record<string, unknown>[] };
     expect(result2.views[0].minimumColumns).toBe('one');
@@ -489,7 +512,7 @@ describe('cleanUpBaseFile', () => {
   it('should write a template value into a key the new view does not carry', async () => {
     const file = createMockFile('test.base');
 
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
     const getResult = setupVaultProcess(app, {
@@ -501,7 +524,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].imageFormat).toBe('poster');
@@ -513,7 +536,7 @@ describe('cleanUpBaseFile', () => {
   it('should leave a key the uninitialized view already carries alone', async () => {
     const file = createMockFile('test.base');
 
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
     const getResult = setupVaultProcess(app, {
@@ -526,7 +549,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].imageFormat).toBe('cover');
@@ -534,7 +557,7 @@ describe('cleanUpBaseFile', () => {
 
   it('should not inject template values into existing view YAML', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
       cardSize: 500,
     });
@@ -548,7 +571,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('imageFormat');
@@ -561,7 +584,7 @@ describe('cleanUpBaseFile', () => {
       views: [{ type: 'dynamic-views-grid', name: 'New View' }],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].titleProperty).toBe('file.name');
@@ -580,7 +603,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('titleProperty');
@@ -588,14 +611,14 @@ describe('cleanUpBaseFile', () => {
 
   it('should let a template title win over the seed', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       titleProperty: 'note.heading',
     });
     const getResult = setupVaultProcess(app, {
       views: [{ type: 'dynamic-views-grid', name: 'New View' }],
     });
 
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].titleProperty).toBe('note.heading');
@@ -608,11 +631,11 @@ describe('cleanUpBaseFile', () => {
     const getFirst = setupVaultProcess(app, {
       views: [{ type: 'dynamic-views-grid', name: 'New View' }],
     });
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
     const first = getFirst();
 
     const getSecond = setupVaultProcess(app, first);
-    await cleanUpBaseFile(app, file, plugin);
+    await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     expect(getSecond()).toEqual(first);
   });
@@ -620,7 +643,7 @@ describe('cleanUpBaseFile', () => {
   // Run with a template present so a stamp would be visible.
   it('should map a legacy id to newView: false without seeding or stamping', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
     const getResult = setupVaultProcess(app, {
@@ -634,7 +657,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    const newViewByName = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].newView).toBe(false);
@@ -650,7 +673,7 @@ describe('cleanUpBaseFile', () => {
   // deleting the key — the mapping is what stops the seed putting it back.
   it('should map the retired initialized marker to newView: false without seeding or stamping', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
     const getResult = setupVaultProcess(app, {
@@ -664,7 +687,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    const newViewByName = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].newView).toBe(false);
@@ -681,7 +704,7 @@ describe('cleanUpBaseFile', () => {
       views: [{ type: 'dynamic-views-grid', name: 'Fresh' }],
     });
 
-    const newViewByName = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].titleProperty).toBe('file.name');
@@ -691,14 +714,14 @@ describe('cleanUpBaseFile', () => {
 
   it('should leave a view marked newView: false alone', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
     const getResult = setupVaultProcess(app, {
       views: [{ type: 'dynamic-views-grid', name: 'Existing', newView: false }],
     });
 
-    const newViewByName = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0]).not.toHaveProperty('titleProperty');
@@ -711,7 +734,7 @@ describe('cleanUpBaseFile', () => {
   // user chose on the original.
   it('should carry newView: false into a duplicated view without re-stamping', async () => {
     const file = createMockFile('test.base');
-    plugin.persistenceManager.getSettingsTemplate.mockReturnValue({
+    getSettingsTemplate.mockReturnValue({
       imageFormat: 'poster',
     });
     const getResult = setupVaultProcess(app, {
@@ -731,7 +754,7 @@ describe('cleanUpBaseFile', () => {
       ],
     });
 
-    const newViewByName = await cleanUpBaseFile(app, file, plugin);
+    const newViewByName = await cleanUpBaseFile(app, file, getSettingsTemplate);
 
     const result = getResult() as { views: Record<string, unknown>[] };
     expect(result.views[0].imageFormat).toBe('cover');

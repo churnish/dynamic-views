@@ -8,10 +8,17 @@
  * serve that hover path; everything else here is swipe.
  */
 
-import { claimPreload, getCachedBlobUrl, type PreloadState } from './slideshow';
+import {
+  claimPreload,
+  getCachedBlobUrl,
+  slideClassesFor,
+  swapSlideshowRoles,
+  type PreloadState,
+} from './slideshow';
 import { canPointerSwipe } from './hover-and-touch';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
-import { markImageBroken } from './image-loader';
+import { handleImageLoad, markImageBroken } from './image-loader';
+import { isClearedImageSrc, isExternalUrl } from './image';
 import {
   addScrollIndicatorRestore,
   claimIndicator,
@@ -33,7 +40,8 @@ export function computeScrubIndex(
 /** Resolve blob URL and apply to img element with loading state management. */
 export function applyScrubImage(imgEl: HTMLImageElement, rawUrl: string): void {
   const resolvedUrl = getCachedBlobUrl(rawUrl);
-  if (resolvedUrl === rawUrl && rawUrl.startsWith('http')) {
+  // isExternalUrl, not an http prefix: Android serves vault files from http://localhost/_capacitor_file_/, and a local frame needs no placeholder while it loads
+  if (resolvedUrl === rawUrl && isExternalUrl(rawUrl)) {
     // Uncached external — hide img so placeholder background shows
     if (imgEl.src !== resolvedUrl) {
       imgEl.addClass('scrub-loading');
@@ -51,17 +59,19 @@ export function applyScrubImage(imgEl: HTMLImageElement, rawUrl: string): void {
 
 // ── Swipe animation state ───────────────────────────────────────────────
 
-interface ThumbnailAnimState {
+interface SwipeAnimState {
   isAnimating: boolean;
   timeout: number | null;
   exitClass: string;
   enterClass: string;
+  /** Raw set entry the running slide is bringing in, so its index can be re-found after a splice. */
+  targetUrl: string;
 }
 
 /** Finish the current swipe animation immediately: remove classes, swap
  *  image roles, clear src on the now-next element, reset state. */
 function finishSwipeAnimation(
-  state: ThumbnailAnimState,
+  state: SwipeAnimState,
   scrubEl: HTMLElement
 ): void {
   if (!state.isAnimating) return;
@@ -82,19 +92,26 @@ function finishSwipeAnimation(
     return;
   }
 
-  // Remove animation classes
+  swapSlideshowRoles(currImg, nextImg, state.exitClass, state.enterClass);
+
+  state.exitClass = '';
+  state.enterClass = '';
+  state.isAnimating = false;
+}
+
+/** Abandon the current swipe without finishing it: the outgoing frame keeps the current role and snaps back into place, and the incoming slot is emptied as a finished slide would leave it. Losing its enter class is what hides it again. */
+function abandonSwipeAnimation(
+  state: SwipeAnimState,
+  currImg: HTMLImageElement,
+  nextImg: HTMLImageElement
+): void {
+  if (state.timeout !== null) {
+    window.clearTimeout(state.timeout);
+    state.timeout = null;
+  }
   if (state.exitClass) currImg.classList.remove(state.exitClass);
   if (state.enterClass) nextImg.classList.remove(state.enterClass);
-
-  // Swap roles
-  currImg.classList.remove('slideshow-img-current');
-  currImg.classList.add('slideshow-img-next');
-  nextImg.classList.remove('slideshow-img-next');
-  nextImg.classList.add('slideshow-img-current');
-
-  // Clear src on the now-next element
-  currImg.src = '';
-
+  nextImg.src = '';
   state.exitClass = '';
   state.enterClass = '';
   state.isAnimating = false;
@@ -118,6 +135,8 @@ export interface TouchSwipeOptions {
    *  eligibility. Matters on hybrid devices where a trackpad hover and a touch
    *  swipe both reach the same card. */
   onFrameChange?: () => void;
+  /** Relayout once the card's ratio is known — the hook the first frame's load handler gets, handed to an incoming frame that loads in its place. */
+  onLayoutUpdate?: () => void;
   /** Pre-read animation duration (ms). Avoids per-card getComputedStyle. */
   animationDuration?: number;
 }
@@ -146,11 +165,12 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
 
   const animationDuration = opts.animationDuration ?? SLIDESHOW_ANIMATION_MS;
 
-  const animState: ThumbnailAnimState = {
+  const animState: SwipeAnimState = {
     isAnimating: false,
     timeout: null,
     exitClass: '',
     enterClass: '',
+    targetUrl: '',
   };
 
   scrubEl.addEventListener(
@@ -229,34 +249,70 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
         // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims; the claim is idempotent, so a saturated active card returns false.
         claimPreload(opts.preloadState);
 
-        // Load the destination image into the next element
-        nextImg.src = getCachedBlobUrl(imageUrls[newIndex]);
+        // Raw set entries, captured before anything can splice the set — the recovery below re-finds both by value
+        const shownUrl = imageUrls[currentIndex];
+        const incomingUrl = imageUrls[newIndex];
 
-        // One-time error handler for the next image during animation
+        // Load the destination image into the next element
+        nextImg.src = getCachedBlobUrl(incomingUrl);
+        // Read back rather than kept from the assignment: the getter reports the normalized form, which is what a later check sees
+        const incomingSrc = nextImg.src;
+
+        // The first frame never loaded — the finished slide clears its src — so the incoming frame is the first to load and stands in for it, as the Slide navigator's onSlideChange does
+        if (!opts.cardEl.classList.contains('image-ready')) {
+          nextImg.addEventListener(
+            'load',
+            () => {
+              // Re-checked: the first frame can still load before the slide clears it. Its load sets the ratio flag at once but the ready class two frames later, so the flag closes that window, as in the Slide path.
+              if (
+                opts.cardEl.classList.contains('image-ready') ||
+                opts.cardEl.dataset.aspectRatioSet
+              )
+                return;
+              handleImageLoad(nextImg, opts.cardEl, opts.onLayoutUpdate);
+            },
+            { once: true, signal }
+          );
+        }
+
+        // One-time error handler for the destination frame
         nextImg.addEventListener(
           'error',
           () => {
-            if (!nextImg.src || nextImg.src === window.location.href) return;
-            markImageBroken(nextImg.src);
-            const idx = imageUrls.indexOf(nextImg.src);
-            if (idx !== -1) imageUrls.splice(idx, 1);
+            // A cleared src, or one a later load has replaced, is not this swipe's failure
+            if (isClearedImageSrc(nextImg) || nextImg.src !== incomingSrc)
+              return;
+            markImageBroken(incomingUrl);
+            const failedIndex = imageUrls.indexOf(incomingUrl);
+            if (failedIndex !== -1) imageUrls.splice(failedIndex, 1);
             if (imageUrls.length <= 1) {
               opts.onReduced?.();
             }
-            finishSwipeAnimation(animState, scrubEl);
+            if (nextImg.classList.contains('slideshow-img-next')) {
+              // Still incoming, so the frame on screen never changed. Finishing the slide would hand the broken frame the current role; abandoning it keeps the shown frame, and the next swipe steps on from it to the next valid one.
+              abandonSwipeAnimation(animState, currImg, nextImg);
+              currentIndex = Math.max(0, imageUrls.indexOf(shownUrl));
+            } else if (animState.isAnimating) {
+              // A later swipe is already sliding this frame out — only its destination needs re-finding in the spliced set
+              currentIndex = Math.max(
+                0,
+                imageUrls.indexOf(animState.targetUrl)
+              );
+            } else if (imageUrls.length > 0) {
+              // The slide finished before the error arrived, so the broken frame is on screen: step to the first valid frame, as the hover path's tryNextImage does
+              nextImg.src = getCachedBlobUrl(imageUrls[0]);
+              currentIndex = 0;
+            }
           },
           { once: true }
         );
 
         // Content follows finger: right swipe → exit-right + enter-right
         //                         left swipe  → exit-left + enter-left
-        const slideLeft = deltaX < 0;
-        animState.exitClass = slideLeft
-          ? 'slideshow-exit-left'
-          : 'slideshow-exit-right';
-        animState.enterClass = slideLeft
-          ? 'slideshow-enter-left'
-          : 'slideshow-enter-right';
+        const { exitClass, enterClass } = slideClassesFor(deltaX < 0);
+        animState.exitClass = exitClass;
+        animState.enterClass = enterClass;
+        animState.targetUrl = incomingUrl;
         animState.isAnimating = true;
 
         currImg.classList.add(animState.exitClass);
@@ -366,7 +422,7 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
   };
 }
 
-// ── Shared IntersectionObserver for scrub visibility reset ─────────────
+// ── Shared IntersectionObserver for visibility reset ─────────────
 
 const resetObservers = new WeakMap<Window, IntersectionObserver>();
 const resetState = new WeakMap<
@@ -377,7 +433,7 @@ const resetState = new WeakMap<
   }
 >();
 
-/** Get or create a shared per-window IO for scrub visibility reset. */
+/** Get or create a shared per-window IO for visibility reset. */
 function getResetObserver(win: OwnerWindow): IntersectionObserver {
   let observer = resetObservers.get(win);
   if (observer) return observer;
@@ -402,19 +458,19 @@ function getResetObserver(win: OwnerWindow): IntersectionObserver {
   return observer;
 }
 
-/** Start observing a cover or thumbnail for visibility-based image reset. */
-export function observeScrubReset(
-  thumbEl: HTMLElement,
+/** Start observing a multi-image cover or thumbnail, running `onReset` each time it comes back into view after leaving it — never on the first intersection. Serves Scrub surfaces and Slide covers alike. */
+export function observeVisibilityReset(
+  el: HTMLElement,
   onReset: () => void
 ): void {
-  resetState.set(thumbEl, { wasHidden: false, onReset });
-  getResetObserver(getOwnerWindow(thumbEl)).observe(thumbEl);
+  resetState.set(el, { wasHidden: false, onReset });
+  getResetObserver(getOwnerWindow(el)).observe(el);
 }
 
-/** Stop observing a cover or thumbnail for visibility-based image reset. */
-export function unobserveScrubReset(thumbEl: HTMLElement): void {
-  const win = getOwnerWindow(thumbEl);
+/** Stop observing an element registered with `observeVisibilityReset`. */
+export function unobserveVisibilityReset(el: HTMLElement): void {
+  const win = getOwnerWindow(el);
   const observer = resetObservers.get(win);
-  if (observer) observer.unobserve(thumbEl);
-  resetState.delete(thumbEl);
+  if (observer) observer.unobserve(el);
+  resetState.delete(el);
 }

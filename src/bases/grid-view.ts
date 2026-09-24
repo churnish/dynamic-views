@@ -3,7 +3,7 @@
  * Primary implementation using Bases API
  */
 
-import type { BasesViewConfig, BasesAllOptions, TFile } from 'obsidian';
+import type { TFile } from 'obsidian';
 import { BasesEntry, Events, Platform, QueryController } from 'obsidian';
 import { CardData } from '../core/card-data';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
@@ -12,7 +12,6 @@ import {
   basesEntryToCardData,
   transformBasesEntries,
 } from '../core/data-transform';
-import { getBasesViewOptions } from '../core/settings-schema';
 import {
   getCardSpacing,
   getCompactBreakpoint,
@@ -28,6 +27,7 @@ import {
   scheduleLateConfigRechecks,
   cancelLateConfigRechecks,
   applyCustomClasses,
+  allChangesRenderInert,
 } from './change-detection';
 import { CardViewShared } from './card-view-shared';
 import {
@@ -100,6 +100,7 @@ import type {
   FocusState,
   AnchorScrollState,
   PendingDeleteFocus,
+  PluginSettings,
 } from '../types';
 import {
   VirtualItem,
@@ -358,7 +359,11 @@ export class DynamicViewsGridView extends CardViewShared {
     });
     if (!group) return;
 
-    const settings = this.readNormalizedSettings();
+    const settings =
+      this.staleConfigFallback() ??
+      this.readNormalizedSettings(
+        this.newViewTemplateOverrides(this.isUninitializedView())
+      );
 
     const sortMethod = getSortMethod(this.config);
 
@@ -592,19 +597,26 @@ export class DynamicViewsGridView extends CardViewShared {
 
     // Re-render when plugin settings change from the settings tab
     this.registerEvent(
-      (this.app.workspace as Events).on(PLUGIN_SETTINGS_CHANGE, () => {
-        const newSettings = this.plugin.persistenceManager.getPluginSettings();
-        setupBasesSwipePrevention(this.containerEl, this.app, newSettings);
-        if (this.fullScreen) {
-          if (newSettings.fullScreen) {
-            this.fullScreen.mount();
-          } else {
-            this.fullScreen.unmount();
+      (this.app.workspace as Events).on(
+        PLUGIN_SETTINGS_CHANGE,
+        (changedKeys?: ReadonlySet<keyof PluginSettings>) => {
+          const newSettings =
+            this.plugin.persistenceManager.getPluginSettings();
+          setupBasesSwipePrevention(this.containerEl, this.app, newSettings);
+          if (this.fullScreen) {
+            if (newSettings.fullScreen) {
+              this.fullScreen.mount();
+            } else {
+              this.fullScreen.unmount();
+            }
           }
+          // Every changed key is render-inert — the swipe and full-screen sync
+          // above already applied them, and nothing else needs redoing.
+          if (changedKeys && allChangesRenderInert(changedKeys)) return;
+          resetPersistentWidthCache();
+          this.onDataUpdated();
         }
-        resetPersistentWidthCache();
-        this.onDataUpdated();
-      })
+      )
     );
 
     // Setup hover-to-start keyboard navigation
@@ -674,6 +686,8 @@ export class DynamicViewsGridView extends CardViewShared {
   }
 
   onDataUpdated(): void {
+    // Bases never tears down a view whose type was deregistered, so after the plugin is disabled this view keeps receiving updates with no plugin behind it, and every settings read would throw; the re-enable heal replaces it.
+    if (!this.plugin) return;
     this.recordEmbedContext();
     // Retry full screen init if constructor missed it (Android: navbar not yet in DOM)
     if (Platform.isPhone && !this.fullScreen) this.initFullScreen();
@@ -794,7 +808,8 @@ export class DynamicViewsGridView extends CardViewShared {
 
     void (async () => {
       const viewName = this.config?.name;
-      const isNewView = this.cleanUpForView(viewName);
+      const isNewView = this.isUninitializedView();
+      this.cleanUpForView(viewName);
 
       this.loadCollapsedGroupsForView(viewName);
 
@@ -3686,8 +3701,3 @@ export class DynamicViewsGridView extends CardViewShared {
     return true;
   }
 }
-
-/** Export options for registration — type assertion needed because Obsidian's
- * official type is `() => BasesAllOptions[]` but runtime passes BasesViewConfig */
-export const cardViewOptions = ((config: BasesViewConfig) =>
-  getBasesViewOptions('grid', config)) as unknown as () => BasesAllOptions[];

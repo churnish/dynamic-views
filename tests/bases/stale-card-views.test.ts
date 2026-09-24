@@ -333,4 +333,121 @@ describe('rebuildStaleCardViews', () => {
       expect(controller.setEphemeralState).not.toHaveBeenCalled();
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Healing controllers stuck on Bases' "Unknown view type" error
+  // -------------------------------------------------------------------------
+
+  describe('healing controllers stuck on Unknown view type', () => {
+    /** A controller in the broken state a base opened while Dynamic Views was
+     *  unregistered leaves behind: `view` null, `error: 'view'`, and
+     *  `getViewConfig()` answering with the raw view record — the same lookup
+     *  Bases' own update() uses internally to decide what to (re)construct. */
+    function buildUnknownViewTypeController(
+      type: unknown,
+      options: { getViewConfigThrows?: boolean } = {}
+    ) {
+      const controller = {
+        view: null as unknown,
+        error: 'view' as string | null,
+        clearError: vi.fn(() => {
+          controller.error = null;
+        }),
+        update: vi.fn(),
+        getViewConfig: vi.fn(() => {
+          if (options.getViewConfigThrows) {
+            throw new Error('getViewConfig failed');
+          }
+          return { type };
+        }),
+      };
+      return controller;
+    }
+
+    it('heals a controller whose config names a Dynamic Views type', () => {
+      const controller = buildUnknownViewTypeController(GRID_VIEW_TYPE);
+      const app = makeApp([{ view: { _children: [controller] } }]);
+
+      rebuildStaleCardViews(app);
+
+      expect(controller.clearError).toHaveBeenCalledTimes(1);
+      expect(controller.update).toHaveBeenCalledTimes(1);
+      expect(controller.error).toBeNull();
+    });
+
+    it('leaves a controller whose config names an unrelated view type untouched', () => {
+      const controller = buildUnknownViewTypeController('table');
+      const app = makeApp([{ view: { _children: [controller] } }]);
+
+      rebuildStaleCardViews(app);
+
+      expect(controller.clearError).not.toHaveBeenCalled();
+      expect(controller.update).not.toHaveBeenCalled();
+    });
+
+    it('leaves a controller with a different error code untouched', () => {
+      const controller = buildUnknownViewTypeController(GRID_VIEW_TYPE);
+      controller.error = 'query';
+      const app = makeApp([{ view: { _children: [controller] } }]);
+
+      rebuildStaleCardViews(app);
+
+      expect(controller.clearError).not.toHaveBeenCalled();
+    });
+
+    // Mutual exclusivity with the stale-controller path: a controller with a
+    // live view is that path's concern, even if error happens to be set too.
+    it('leaves a controller with a live view untouched', () => {
+      const controller = buildUnknownViewTypeController(GRID_VIEW_TYPE);
+      controller.view = { type: GRID_VIEW_TYPE, queryController: controller };
+      const app = makeApp([{ view: { _children: [controller] } }]);
+
+      rebuildStaleCardViews(app);
+
+      expect(controller.clearError).not.toHaveBeenCalled();
+    });
+
+    it('does not throw and leaves the controller unhealed when getViewConfig itself throws', () => {
+      const controller = buildUnknownViewTypeController(GRID_VIEW_TYPE, {
+        getViewConfigThrows: true,
+      });
+      const app = makeApp([{ view: { _children: [controller] } }]);
+
+      expect(() => rebuildStaleCardViews(app)).not.toThrow();
+      expect(controller.clearError).not.toHaveBeenCalled();
+    });
+
+    it('logs and continues when the heal itself throws', () => {
+      const consoleError = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const controller = buildUnknownViewTypeController(GRID_VIEW_TYPE);
+      controller.update.mockImplementation(() => {
+        throw new Error('update failed');
+      });
+      const app = makeApp([{ view: { _children: [controller] } }]);
+
+      expect(() => rebuildStaleCardViews(app)).not.toThrow();
+      expect(consoleError).toHaveBeenCalled();
+      consoleError.mockRestore();
+    });
+
+    it('heals an unknown-view-type controller in the same pass as rebuilding a stale one', () => {
+      const log = freshLog();
+      const { controller: staleController } = buildStaleController(
+        GRID_VIEW_TYPE,
+        log
+      );
+      const unhealedController =
+        buildUnknownViewTypeController(MASONRY_VIEW_TYPE);
+      const root = { _children: [staleController, unhealedController] };
+      const app = makeApp([{ view: root }]);
+
+      rebuildStaleCardViews(app);
+
+      expect(staleController.update).toHaveBeenCalledTimes(1);
+      expect(unhealedController.clearError).toHaveBeenCalledTimes(1);
+      expect(unhealedController.update).toHaveBeenCalledTimes(1);
+    });
+  });
 });

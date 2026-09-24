@@ -7,7 +7,12 @@ import { App, TFile } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
 import { MAX_MULTI_IMAGES } from './constants';
 import { getYouTubeVideoId, getYouTubeThumbnailUrl } from './youtube-preview';
-import { stripWikilinkSyntax, isExternalUrl, WIKILINK_TARGET } from './image';
+import {
+  stripWikilinkSyntax,
+  isExternalUrl,
+  toSerializedUrl,
+  WIKILINK_TARGET,
+} from './image';
 import { scanOpaque } from './opaque-scan';
 
 /**
@@ -233,7 +238,8 @@ export async function extractImageEmbeds(
         continue;
       }
 
-      resultUrls.push(path);
+      // Serialized to the form img.src reads back — see processImagePaths in image.ts
+      resultUrls.push(toSerializedUrl(path));
     } else {
       // Internal path - resolve via metadata cache
       const targetFile = app.metadataCache.getFirstLinkpathDest(

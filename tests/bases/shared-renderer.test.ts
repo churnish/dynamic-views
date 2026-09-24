@@ -19,8 +19,7 @@ vi.mock('../../src/core/image-loader', () => ({
   setupImageLoadHandler: vi.fn(),
   setupBackdropImageLoader: vi.fn(),
   handleImageLoad: vi.fn(),
-  handleAllImagesFailed: vi.fn(),
-  DEFAULT_ASPECT_RATIO: 1,
+  scheduleAllImagesFailed: vi.fn(),
   filterBrokenUrls: vi.fn(),
   markImageBroken: vi.fn(),
   // Reimplemented rather than stubbed: the colour-card suite asserts on the
@@ -90,12 +89,6 @@ vi.mock('../../src/core/slideshow', () => ({
   createPreloadState: vi.fn((imageUrls: string[]) => ({
     imageUrls,
     signal: new AbortController().signal,
-    onBroken: undefined,
-    queue: null,
-    loaded: new Set(),
-    inFlight: new Set(),
-    pending: [],
-    running: 0,
   })),
   createSlideshowNavigator: vi.fn(),
   getCachedBlobUrl: vi.fn(),
@@ -180,7 +173,10 @@ import {
   setupHoverZoomEligibility,
   setupSwipeGestures,
 } from '../../src/core/slideshow';
-import { filterBrokenUrls } from '../../src/core/image-loader';
+import {
+  filterBrokenUrls,
+  scheduleAllImagesFailed,
+} from '../../src/core/image-loader';
 import { measurePropertyFields } from '../../src/core/property-measure';
 import { findLinksInText } from '../../src/utils/link-parser';
 import { createPreloadBrokenHandler } from '../../src/core/slideshow';
@@ -3562,7 +3558,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     ).el;
 
   beforeEach(() => {
-    // Slide mode builds one to reset to the first frame when the view reappears
+    // Both modes register with the shared per-window observer that resets them to the first frame when the view reappears
     (
       window as unknown as { IntersectionObserver: unknown }
     ).IntersectionObserver = class {
@@ -3778,6 +3774,30 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       expect(navigateMock).toHaveBeenCalledWith(1, false, true);
       expect(claimPreload).not.toHaveBeenCalled();
     });
+  });
+
+  // A cover whose every image failed used to get the placeholder alone, with no
+  // image-ready and no ratio, so it stayed collapsed; it now takes the same
+  // settle as every other failure path.
+  it('settles a slide cover through the shared failure schedule once every image has failed', () => {
+    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+    vi.mocked(scheduleAllImagesFailed).mockClear();
+
+    const cardEl = render('cover');
+    const { onAllFailed } =
+      vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[3] ?? {};
+    expect(onAllFailed).toBeTypeOf('function');
+    onAllFailed!();
+
+    expect(scheduleAllImagesFailed).toHaveBeenCalledWith(
+      cardEl.querySelector('.slideshow-img-current'),
+      cardEl,
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        onLayoutUpdate: expect.any(Function),
+        onFailed: expect.any(Function),
+      })
+    );
   });
 });
 

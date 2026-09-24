@@ -28,6 +28,10 @@ declare module 'obsidian' {
   interface App {
     /** Vault-local id that `loadLocalStorage`/`saveLocalStorage` prepend to every key they touch (undocumented API). Needed only to sweep those keys directly, which the documented pair cannot do. */
     appId: string;
+    /** Registry of known frontmatter property types across the vault (undocumented API). `MetadataCache.getAllPropertyInfos()` is a deprecated shim that forwards to this and logs a deprecation warning on every call — route through here instead. */
+    metadataTypeManager: {
+      getAllProperties(): Record<string, { name?: string; widget?: string }>;
+    };
     /** Open file with system default app (undocumented API) */
     openWithDefaultApp(path: string): void;
     /** Access installed plugins by ID (undocumented API) */
@@ -111,9 +115,6 @@ declare module 'obsidian' {
     query?: { file?: TFile };
   }
   interface MetadataCache {
-    /** Get all known property types across the vault (undocumented API) */
-    getAllPropertyInfos():
-      Record<string, { type?: string; widget?: string }> | undefined;
     /** Get incoming links to a file (undocumented API) */
     getBacklinksForFile(file: TFile): { data: Map<string, LinkCache[]> } | null;
   }

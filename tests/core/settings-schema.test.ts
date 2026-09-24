@@ -1,6 +1,5 @@
 import { vi } from 'vitest';
-import { App, Platform, TFile } from 'obsidian';
-import type { BasesPropertyId } from 'obsidian';
+import { App, Platform } from 'obsidian';
 import {
   readBasesSettings,
   extractBasesTemplate,
@@ -19,6 +18,7 @@ import {
 } from '../../src/bases/view-context';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { ViewDefaults } from '../../src/types';
+import { createBasesConfigStub } from '../helpers/bases-config';
 
 // Derived from the real module rather than hand-copied (same pattern as
 // cleanup.test.ts): the schema's defaults, the shouldHide gates and
@@ -48,12 +48,7 @@ vi.mock('../../src/constants', async (importOriginal) => {
  * `instanceof TFile` is the check, so a bare object will not do.
  */
 function createMockConfig(values: Record<string, unknown>, order: string[]) {
-  return {
-    get: (key: string) => values[key],
-    // Fixtures feed bare names too, which a real getOrder() never returns
-    getOrder: () => order as BasesPropertyId[],
-    query: { file: Object.assign(new TFile(), { path: 'Cards.base' }) },
-  };
+  return createBasesConfigStub(values, { order });
 }
 
 /** The code-block form: parsed from note text, so it never gets a file. */
@@ -61,8 +56,7 @@ function createCodeBlockConfig(
   values: Record<string, unknown>,
   order: string[]
 ) {
-  const { query: _query, ...rest } = createMockConfig(values, order);
-  return rest;
+  return createBasesConfigStub(values, { file: false, order });
 }
 
 /**
@@ -843,7 +837,7 @@ describe('extractBasesTemplate', () => {
 
   it('should return only non-default values (sparse)', () => {
     const config = createMockConfig({ cardSize: 400 }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result).toEqual({ cardSize: 400 });
   });
 
@@ -851,7 +845,7 @@ describe('extractBasesTemplate', () => {
     // propertyNamePosition: "hide" in config — matches VIEW_DEFAULTS but differs from
     // mergedDefaults ("inline" from BASES_DEFAULTS)
     const config = createMockConfig({ propertyNamePosition: 'hide' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.propertyNamePosition).toBe('hide');
   });
 
@@ -860,74 +854,74 @@ describe('extractBasesTemplate', () => {
       { titleProperty: 'note.title', subtitleProperty: 'note.author' },
       []
     );
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.titleProperty).toBe('note.title');
     expect(result.subtitleProperty).toBe('note.author');
   });
 
   it('should return empty object when all values match defaults', () => {
     const config = createMockConfig({}, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result).toEqual({});
   });
 
   it('should include non-default posterDisplayMode', () => {
     const config = createMockConfig({ posterDisplayMode: 'overlay' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.posterDisplayMode).toBe('overlay');
   });
 
   it('should include non-default subtitleLines', () => {
     const config = createMockConfig({ subtitleLines: 1 }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.subtitleLines).toBe(1);
   });
 
   it('should omit default subtitleLines', () => {
     const config = createMockConfig({ subtitleLines: 2 }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.subtitleLines).toBeUndefined();
   });
 
   it('should omit default posterDisplayMode', () => {
     const config = createMockConfig({ posterDisplayMode: 'fade' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.posterDisplayMode).toBeUndefined();
   });
 
   it('should include non-default tint', () => {
     const config = createMockConfig({ tint: 'light' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.tint).toBe('light');
   });
 
   it('should omit default tint', () => {
     const config = createMockConfig({ tint: 'adapt' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.tint).toBeUndefined();
   });
 
   it('should include non-default posterInteractToShowDetails', () => {
     const config = createMockConfig({ posterInteractToShowDetails: true }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.posterInteractToShowDetails).toBe(true);
   });
 
   it('should omit default posterInteractToShowDetails', () => {
     const config = createMockConfig({ posterInteractToShowDetails: false }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.posterInteractToShowDetails).toBeUndefined();
   });
 
   it('should coerce minimumColumns string to number', () => {
     const config = createMockConfig({ minimumColumns: 'two' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.minimumColumns).toBe(2);
   });
 
   it('should use masonry default (2) for minimumColumns', () => {
     const config = createMockConfig({ minimumColumns: 'two' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'masonry');
+    const result = extractBasesTemplate(config, 'masonry');
     expect(result.minimumColumns).toBeUndefined();
   });
 });
@@ -1493,11 +1487,9 @@ describe('getBasesViewOptions — getDisplayablePropertyCount staleness', () => 
   // count would keep answering for the config as it stood when the menu opened.
   it('is not memoised: a title change between two shouldHide() calls changes the pairing row', () => {
     const values: Record<string, unknown> = {};
-    const config = {
-      get: (key: string) => values[key],
-      getOrder: () => ['note.a', 'note.b'],
-      query: { file: Object.assign(new TFile(), { path: 'Cards.base' }) },
-    } as any;
+    const config = createBasesConfigStub(values, {
+      order: ['note.a', 'note.b'],
+    }) as any;
 
     const item = findItem(
       getBasesViewOptions('grid', config),
@@ -1754,7 +1746,7 @@ describe('extractBasesTemplate — colour keys', () => {
       { titleColor: 'normal', viewBackgroundColor: 'default' },
       []
     );
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.titleColor).toBeUndefined();
     expect(result.viewBackgroundColor).toBeUndefined();
   });
@@ -1764,7 +1756,7 @@ describe('extractBasesTemplate — colour keys', () => {
       { titleColor: 'custom', titleColorCustom: '#ff0000' },
       []
     );
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.titleColor).toBe('custom');
     expect(result.titleColorCustom).toBe('#ff0000');
   });
@@ -1773,14 +1765,14 @@ describe('extractBasesTemplate — colour keys', () => {
 describe('extractBasesTemplate — embedded height', () => {
   it('includes a non-default embedded height', () => {
     const config = createMockConfig({ embeddedHeight: 600 }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.embeddedHeight).toBe(600);
   });
 
   // Templates store the parsed number, never the string the text control writes
   it('parses an embedded height typed into the text field', () => {
     const config = createMockConfig({ embeddedHeight: '5000' }, []);
-    const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+    const result = extractBasesTemplate(config, 'grid');
     expect(result.embeddedHeight).toBe(5000);
   });
 
@@ -1788,7 +1780,7 @@ describe('extractBasesTemplate — embedded height', () => {
     'omits an embedded height of %j, which means no cap',
     (raw) => {
       const config = createMockConfig({ embeddedHeight: raw }, []);
-      const result = extractBasesTemplate(config, VIEW_DEFAULTS, 'grid');
+      const result = extractBasesTemplate(config, 'grid');
       expect(result.embeddedHeight).toBeUndefined();
     }
   );
@@ -1804,15 +1796,13 @@ describe('extractBasesTemplate — embedded height', () => {
  * empty while the card already shows a title, which is what the user sees as
  * "Title property stays blank until I reopen the view".
  *
- * These run with no `window.app`, so the persistence manager never resolves — which
+ * These pass no persistence manager, so the template lookup is skipped — which
  * is the point: seeding a title must not depend on a template being reachable.
  */
 describe('getBasesViewOptions title default', () => {
-  const titleDefault = (
-    config?:
-      | ReturnType<typeof createMockConfig>
-      | ReturnType<typeof createCodeBlockConfig>
-  ) => {
+  // createMockConfig and createCodeBlockConfig now share one return shape
+  // (createBasesConfigStub's), so a single reference covers both call sites.
+  const titleDefault = (config?: ReturnType<typeof createMockConfig>) => {
     const flat: { key?: string; default?: unknown }[] = [];
     const walk = (rows: unknown[]) =>
       rows.forEach((r) => {
@@ -1934,84 +1924,93 @@ describe('getBasesViewOptions — isTemplate row', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * The merge runs only when a persistence manager is reachable through
- * `window.app`, which no other suite in this file defines — so these stub it to
- * reach the branch at all.
+ * The merge runs only when a persistence manager is passed in — main.ts wires
+ * this from the plugin instance's own; these tests pass a stub directly.
  *
  * Template values replace the static defaults for a new view only. An existing
  * view is stamped `newView: false`, and template-polluted defaults there would
  * override settings the user had deliberately cleared.
  */
 describe('getBasesViewOptions — settings template merge', () => {
-  const stubTemplate = (template: Partial<ViewDefaults> | undefined) => {
-    const getSettingsTemplate = vi.fn(() => template);
-    window.app = {
-      plugins: {
-        plugins: {
-          'dynamic-views': { persistenceManager: { getSettingsTemplate } },
-        },
-      },
-    } as never;
-    return getSettingsTemplate;
-  };
-
-  afterEach(() => {
-    delete window.app;
+  const stubTemplate = (template: Partial<ViewDefaults> | undefined) => ({
+    getSettingsTemplate: vi.fn(() => template),
   });
 
   /** The row default a new view of this type would be offered. */
-  const defaultFor = (key: string, viewType: 'grid' | 'masonry' = 'grid') =>
-    findItem(getBasesViewOptions(viewType, undefined), key)?.default;
+  const defaultFor = (
+    key: string,
+    persistenceManager: ReturnType<typeof stubTemplate>,
+    viewType: 'grid' | 'masonry' = 'grid'
+  ) =>
+    findItem(getBasesViewOptions(viewType, undefined, persistenceManager), key)
+      ?.default;
 
   it('offers the template value in place of the static default', () => {
-    stubTemplate({ cardSize: 500, imageFormat: 'poster' });
-    expect(defaultFor('cardSize')).toBe(500);
-    expect(defaultFor('imageFormat')).toBe('poster');
+    const persistenceManager = stubTemplate({
+      cardSize: 500,
+      imageFormat: 'poster',
+    });
+    expect(defaultFor('cardSize', persistenceManager)).toBe(500);
+    expect(defaultFor('imageFormat', persistenceManager)).toBe('poster');
   });
 
   it('looks the template up under the view type being configured', () => {
-    const getSettingsTemplate = stubTemplate({ cardSize: 500 });
-    getBasesViewOptions('masonry', undefined);
-    expect(getSettingsTemplate).toHaveBeenCalledWith('masonry');
+    const persistenceManager = stubTemplate({ cardSize: 500 });
+    getBasesViewOptions('masonry', undefined, persistenceManager);
+    expect(persistenceManager.getSettingsTemplate).toHaveBeenCalledWith(
+      'masonry'
+    );
   });
 
   // The merge lands after the per-view-type default, so a template that names a
   // column count overrides Masonry's two as well as Grid's one.
   it('overrides the view type’s own minimum column default', () => {
-    stubTemplate({ minimumColumns: 2 });
-    expect(defaultFor('minimumColumns', 'grid')).toBe('two');
+    const persistenceManager = stubTemplate({ minimumColumns: 2 });
+    expect(defaultFor('minimumColumns', persistenceManager, 'grid')).toBe(
+      'two'
+    );
   });
 
   // The title seed is applied before the merge for exactly this reason.
   it('lets a template title beat the seeded file.name', () => {
-    stubTemplate({ titleProperty: 'note.heading' });
-    expect(defaultFor('titleProperty')).toBe('note.heading');
+    const persistenceManager = stubTemplate({ titleProperty: 'note.heading' });
+    expect(defaultFor('titleProperty', persistenceManager)).toBe(
+      'note.heading'
+    );
   });
 
   it('falls back to the static defaults when no template is saved', () => {
-    stubTemplate(undefined);
-    expect(defaultFor('cardSize')).toBe(VIEW_DEFAULTS.cardSize);
+    const persistenceManager = stubTemplate(undefined);
+    expect(defaultFor('cardSize', persistenceManager)).toBe(
+      VIEW_DEFAULTS.cardSize
+    );
   });
 
   it('never consults the template for a view already initialized', () => {
-    const getSettingsTemplate = stubTemplate({ cardSize: 500 });
+    const persistenceManager = stubTemplate({ cardSize: 500 });
     const config = createMockConfig({ newView: false }, []) as never;
 
     expect(
-      findItem(getBasesViewOptions('grid', config), 'cardSize').default
+      findItem(
+        getBasesViewOptions('grid', config, persistenceManager),
+        'cardSize'
+      ).default
     ).toBe(VIEW_DEFAULTS.cardSize);
-    expect(getSettingsTemplate).not.toHaveBeenCalled();
+    expect(persistenceManager.getSettingsTemplate).not.toHaveBeenCalled();
   });
 
   // Re-stamping a view written before `newView` existed would hand it template
   // values over settings it already has.
   it('never consults the template for a view carrying the retired id', () => {
-    const getSettingsTemplate = stubTemplate({ cardSize: 500 });
+    const persistenceManager = stubTemplate({ cardSize: 500 });
     const config = createMockConfig({ id: 'oebzbo Masonry' }, []) as never;
 
     expect(
-      findItem(getBasesViewOptions('grid', config), 'cardSize').default
+      findItem(
+        getBasesViewOptions('grid', config, persistenceManager),
+        'cardSize'
+      ).default
     ).toBe(VIEW_DEFAULTS.cardSize);
-    expect(getSettingsTemplate).not.toHaveBeenCalled();
+    expect(persistenceManager.getSettingsTemplate).not.toHaveBeenCalled();
   });
 });

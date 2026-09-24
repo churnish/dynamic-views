@@ -15,6 +15,20 @@ export function isExternalUrl(url: string): boolean {
   );
 }
 
+/** Whether an img's src was cleared, so the error event that clearing fires is not a failed image. Tests the attribute, never the `src` getter: an empty src resolves against the document's base URL, and a popout's `about:blank` document takes its opener's, so a cleared img there reads the main window's URL while the popout's own `location.href` is `about:blank` (measured). */
+export function isClearedImageSrc(img: HTMLImageElement): boolean {
+  return !img.getAttribute('src');
+}
+
+/** An absolute URL in the serialized form `img.src` reads back — the browser normalizes a src on assignment, percent-encoding spaces and non-ASCII and lowercasing the host. Input the URL parser rejects is returned unchanged, because `img.src` reports such a value raw too. Exported for image-extraction.ts, which serializes external URLs pulled straight from note bodies the same way. */
+export function toSerializedUrl(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
 /**
  * Extract the display name for an image, matching Obsidian's native lightbox titlebar:
  * the basename of the URL's decoded path. Works for both `app://` and external URLs.
@@ -105,7 +119,8 @@ export function processImagePaths(imagePaths: string[]): {
       }
       // External URL - pass through without validation
       // Browser handles load/error at render time for faster initial display
-      externalUrls.push(cleanPath);
+      // Serialized once here: every broken-URL comparison downstream matches an img's src against these strings, and a raw value with a space or non-ASCII never equals what the img reports
+      externalUrls.push(toSerializedUrl(cleanPath));
     } else {
       // Internal path - validate extension upfront for explicit paths
       // Extension-less wikilinks like ![[photo]] handled at resolution time

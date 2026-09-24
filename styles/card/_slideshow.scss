@@ -5,7 +5,8 @@
 
   /* Dual stacked images for slideshow */
   .slideshow-img {
-    position: absolute !important; /* !important required - without it, images stack vertically causing blank slides */
+    /* !important beats `position: relative` on `.dynamic-views.image-fit-contain .card.image-format-cover .card-cover img` (card/_cover-elements.scss), whose (0,5,1) outranks this rule's (0,2,0). Without it, Contain fit puts both frames back in flow and they stack vertically, leaving slides blank. */
+    position: absolute !important;
     top: 0;
     left: 0;
     width: 100%;
@@ -13,9 +14,9 @@
     object-fit: cover;
   }
 
-  /* Higher specificity to override .card.image-format-cover .card-cover img z-index */
   .card.image-format-cover .card-cover .slideshow-img-current {
-    z-index: 2 !important; /* !important required - ensures current image displays above next image */
+    /* No !important needed: the one competing declaration is `z-index: 1` on `.dynamic-views .card.image-format-cover .card-cover img` (card/_cover-elements.scss) at (0,4,1), and this selector's own (0,5,0) already beats it. */
+    z-index: 2;
   }
 
   .card.image-format-cover .card-cover .slideshow-img-next {

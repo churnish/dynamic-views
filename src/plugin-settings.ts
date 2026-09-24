@@ -86,41 +86,54 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
     });
   }
 
-  /** Immediately persists every field with a pending debounced write — used
-   *  before trimTextFieldSettings reads stored values on tab close, so trimming
-   *  sees the last-typed value rather than the last-saved one. */
-  private async flushPendingTextWrites(): Promise<void> {
-    await Promise.all(
-      Array.from(this.pendingTextWrites.keys()).map((key) =>
-        this.flushPendingTextWrite(key)
-      )
-    );
+  /** Immediately persists every field with a pending debounced write, plus any
+   *  extra values the caller supplies, in a single setPluginSettings call —
+   *  used on tab close so a trim adjustment and a still-pending keystroke
+   *  write land together rather than as two separate saves. `extra` is
+   *  applied last: trimTextFieldSettings computes it FROM a pending value, so
+   *  it must win over that same raw pending value here, not be clobbered by it. */
+  private async flushPendingTextWrites(
+    extra: Partial<PluginSettings> = {}
+  ): Promise<void> {
+    const win = getOwnerWindow(this.containerEl);
+    const values: Record<string, unknown> = {};
+    for (const [key, pending] of this.pendingTextWrites) {
+      win.clearTimeout(pending.timeoutId);
+      values[key] = pending.value;
+    }
+    this.pendingTextWrites.clear();
+    Object.assign(values, extra);
+
+    if (Object.keys(values).length === 0) return;
+    await this.plugin.persistenceManager.setPluginSettings(values);
   }
 
   /**
-   * Trim whitespace from text field settings
+   * Trim whitespace from text field settings, folding the trim into the same
+   * setPluginSettings call flushPendingTextWrites makes for any still-pending
+   * debounced write.
    */
   private async trimTextFieldSettings(): Promise<void> {
-    await this.flushPendingTextWrites();
-
     const pluginSettings = this.plugin.persistenceManager.getPluginSettings();
     const trimmed: Partial<PluginSettings> = {};
-    let hasChanges = false;
 
     for (const key of TRIMMED_KEYS) {
-      const value = pluginSettings[key];
+      // A pending debounced write holds the last-typed value, which is what
+      // must end up trimmed — not the last-saved one.
+      const pending = this.pendingTextWrites.get(key);
+      const value =
+        pending && typeof pending.value === 'string'
+          ? pending.value
+          : pluginSettings[key];
       if (value.trim() !== value) {
         trimmed[key] = value.trim();
-        hasChanges = true;
       }
     }
 
-    if (hasChanges) {
-      await this.plugin.persistenceManager.setPluginSettings(trimmed);
-      // Rendered controls never re-read stored values on their own — rebuild so
-      // the fields show the trimmed text the next time the tab opens.
-      this.update();
-    }
+    await this.flushPendingTextWrites(trimmed);
+    // Rendered controls never re-read stored values on their own — rebuild so
+    // the fields show the trimmed text the next time the tab opens.
+    if (Object.keys(trimmed).length > 0) this.update();
   }
 
   /** Settings live in the persistence manager, not on a `settings` field */

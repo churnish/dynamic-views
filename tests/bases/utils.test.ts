@@ -347,13 +347,9 @@ async function cleanView(
     },
   } as any;
   const file = { path: 'Test.base' } as any;
-  const plugin = {
-    persistenceManager: {
-      getSettingsTemplate: vi.fn(() => template),
-    },
-  } as any;
+  const getSettingsTemplate = vi.fn(() => template);
 
-  await cleanUpBaseFile(app, file, plugin, 'Cards');
+  await cleanUpBaseFile(app, file, getSettingsTemplate, 'Cards');
   return (JSON.parse(content) as { views: Record<string, unknown>[] }).views[0];
 }
 

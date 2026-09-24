@@ -30,12 +30,12 @@ import {
   setupImageLoadHandler,
   setupBackdropImageLoader,
   handleImageLoad,
-  handleAllImagesFailed,
+  scheduleAllImagesFailed,
   setKnownAspectRatio,
-  DEFAULT_ASPECT_RATIO,
   filterBrokenUrls,
   markImageBroken,
 } from '../core/image-loader';
+import { isClearedImageSrc } from '../core/image';
 import { showFileContextMenu } from '../core/context-menu';
 import {
   updateScrollGradient,
@@ -103,15 +103,16 @@ import {
 } from '../core/view-colors';
 import {
   VALID_VIEW_VALUES,
+  repairEnumValue,
   type ValidatedViewKey,
 } from '../core/view-validation';
+import { createConfigGetters } from '../core/settings-schema';
 import { applyOpenFileActionClass } from '../core/open-file-action';
 import { releaseCustomClasses } from './change-detection';
 import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
 import { emojiAdvanceUnits } from '../utils/emoji-value';
 import type DynamicViews from '../../main';
-import { VIEW_DEFAULTS } from '../constants';
 import type { ResolvedSettings, LayoutSource, ViewDefaults } from '../types';
 import {
   cancelHoverZoom,
@@ -137,8 +138,8 @@ import {
 } from '../core/hover-and-touch';
 import {
   setupTouchSwipeNavigation,
-  observeScrubReset,
-  unobserveScrubReset,
+  observeVisibilityReset,
+  unobserveVisibilityReset,
   computeScrubIndex,
   applyScrubImage,
 } from '../core/multi-image-nav';
@@ -714,15 +715,11 @@ export function applyCssOnlySettings(
 ): void {
   if (!config || !containerEl) return;
 
-  const readNumber = (key: string): number | undefined => {
-    const value = config.get(key);
-    return typeof value === 'number' ? value : undefined;
-  };
-
-  const readString = (key: string): string | undefined => {
-    const value = config.get(key);
-    return typeof value === 'string' ? value : undefined;
-  };
+  // No fallback given: an unreadable key resolves to undefined rather than a
+  // substituted default. See createConfigGetters' own doc for why — this CSS
+  // fast path leaves the previous value in place on a stale duplicate config
+  // read instead of flashing a default (see staleConfigFallback).
+  const { getString, getNumber } = createConfigGetters(config);
 
   // Skipping an unreadable setting leaves the previous class in place until
   // applyViewContainerStyles writes the validated value. Substituting the
@@ -732,14 +729,14 @@ export function applyCssOnlySettings(
     el: HTMLElement,
     setting: ViewColorSetting
   ): void => {
-    const value = readString(setting.key);
+    const value = getString(setting.key);
     if (value === undefined) return;
     // config.get() has no schema-default fallback, so a Custom field the user
     // never wrote reads back undefined rather than ''. applyColorSetting only
     // reads `custom` when `value` is 'custom' anyway, so an unset field must
     // fall back to '' here rather than aborting the whole preset update.
     const custom = setting.customKey
-      ? (readString(setting.customKey) ?? '')
+      ? (getString(setting.customKey) ?? '')
       : '';
     // Out-of-enum values take the same "leave the previous class alone" path as
     // unreadable ones. A hand-edited .base file can carry anything, and the raw
@@ -761,33 +758,37 @@ export function applyCssOnlySettings(
   const bgScrollEl = containerEl.closest<HTMLElement>('.bases-view');
   if (bgScrollEl) applyColorFromConfig(bgScrollEl, VIEW_BACKGROUND_SETTING);
 
-  // Validated against the same table the cleanup path repairs from, and falling
-  // back to VIEW_DEFAULTS rather than a repeated literal so the fallback here
-  // can never drift from the declared default.
-  const readEnum = <K extends ValidatedViewKey>(key: K): ViewDefaults[K] => {
-    const value = config.get(key);
-    const allowed: readonly string[] = VALID_VIEW_VALUES[key];
-    return allowed.includes(String(value))
-      ? (value as ViewDefaults[K])
-      : VIEW_DEFAULTS[key];
-  };
-
-  const posterDisplayMode = readEnum('posterDisplayMode');
-  const tint = readEnum('tint');
-  const imageFit = readEnum('imageFit');
-  const subtitlePosition = readEnum('subtitlePosition');
+  // Same repair the cleanup path resets an invalid stored value through,
+  // falling back to VIEW_DEFAULTS so the fallback here can never drift from
+  // the declared default.
+  const posterDisplayMode = repairEnumValue(
+    'posterDisplayMode',
+    config.get('posterDisplayMode')
+  ) as ViewDefaults['posterDisplayMode'];
+  const tint = repairEnumValue(
+    'tint',
+    config.get('tint')
+  ) as ViewDefaults['tint'];
+  const imageFit = repairEnumValue(
+    'imageFit',
+    config.get('imageFit')
+  ) as ViewDefaults['imageFit'];
+  const subtitlePosition = repairEnumValue(
+    'subtitlePosition',
+    config.get('subtitlePosition')
+  ) as ViewDefaults['subtitlePosition'];
 
   // Read before the swap — the re-clip decision below needs the outgoing mode.
   const prevMode = readPosterDisplayMode(containerEl);
 
-  const textPreviewLines = readNumber('textPreviewLines');
+  const textPreviewLines = getNumber('textPreviewLines');
   applyLineAndModeVariables(containerEl, {
-    titleLines: readNumber('titleLines'),
-    subtitleLines: readNumber('subtitleLines'),
+    titleLines: getNumber('titleLines'),
+    subtitleLines: getNumber('subtitleLines'),
     textPreviewLines,
-    imageRatio: readNumber('imageRatio'),
-    thumbnailSize: readNumber('thumbnailSize'),
-    cardBorderThickness: readNumber('cardBorderThickness'),
+    imageRatio: getNumber('imageRatio'),
+    thumbnailSize: getNumber('thumbnailSize'),
+    cardBorderThickness: getNumber('cardBorderThickness'),
     posterDisplayMode,
     tint,
     imageFit,
@@ -1352,6 +1353,39 @@ export function getPropertiesRenderedElsewhere(
   return excluded;
 }
 
+/** Reads every multi-image card in a render pass shares, taken once per pass rather than once per card — a computed-style read and two media queries per card add up across a large view. */
+interface ImageRenderEnv {
+  /** `--anim-duration-moderate` in ms, or undefined when unset or not positive, so the navigators fall back to their own default. */
+  animationDuration: number | undefined;
+  /** `canHover()` — whether a Slide cover's wheel gestures wait for hover intent. */
+  anyHover: boolean;
+  /** `canHoverInput()` — whether hover-intent preloading is wired at all. */
+  hoverInput: boolean;
+}
+
+/** Take the pass's shared reads from a connected element. A card built into Masonry's detached scratch parent has no computed style to read, so its document's body stands in: Obsidian declares the duration on body, and every card inherits it from there. */
+function readImageRenderEnv(el: HTMLElement): ImageRenderEnv {
+  const source = el.isConnected ? el : el.ownerDocument.body;
+  const duration = parseInt(
+    getOwnerWindow(source)
+      .getComputedStyle(source)
+      .getPropertyValue('--anim-duration-moderate')
+  );
+  return {
+    animationDuration: !isNaN(duration) && duration > 0 ? duration : undefined,
+    anyHover: canHover(source),
+    hoverInput: canHoverInput(source),
+  };
+}
+
+/** Re-derive a card's structural classes after its images failed — the placeholder swap changes what `syncStructuralClasses` reads. */
+function resyncCardStructure(cardEl: HTMLElement): void {
+  syncStructuralClasses(
+    cardEl,
+    cardEl.querySelector<HTMLElement>('.card-body')
+  );
+}
+
 export class SharedCardRenderer {
   private propertyObservers: ResizeObserver[] = [];
   /** The card's CURRENT property-measurement observer, keyed by card element.
@@ -1375,6 +1409,8 @@ export class SharedCardRenderer {
   private urlButtonRerenderController = new Map<HTMLElement, AbortController>();
   private activeScope: Scope | null = null;
   private iconAlignmentMeasured = false;
+  /** This render pass's shared image reads. Filled by the first multi-image card, and dropped by cleanup(), which every full render runs. */
+  private imageRenderEnv: ImageRenderEnv | null = null;
   // Shared across all cards so Obsidian auto-dismisses the previous popover (including edit mode) when a new hover-link fires on the same parent, matching native Bases behavior.
   private hoverParent: HoverParent = { hoverPopover: null };
 
@@ -1518,11 +1554,17 @@ export class SharedCardRenderer {
     this.updateLayoutRef.current?.('image-load');
   };
 
+  /** This pass's shared image reads, taken on first use. */
+  private getImageRenderEnv(el: HTMLElement): ImageRenderEnv {
+    return (this.imageRenderEnv ??= readImageRenderEnv(el));
+  }
+
   /**
    * Cleanup observers, scopes, event listeners, and zoom state when renderer is destroyed
    */
   public cleanup(forceViewerCleanup = false): void {
     this.iconAlignmentMeasured = false;
+    this.imageRenderEnv = null;
     // The Mod suppression tracks the physical key, not the rendered cards, so only the view's own teardown may end it early. Every full render runs this cleanup, and a Mod+Backspace delete re-renders while Mod is still down — releasing here let the successor card sliding under the parked pointer fire `hover-link` 68ms later, measured mid-gesture.
     if (forceViewerCleanup) this.releaseModNavSuppression();
     this.propertyObservers.forEach((obs) => obs.disconnect());
@@ -2784,7 +2826,8 @@ export class SharedCardRenderer {
         cardEl,
         imageUrls,
         this.imageLayoutCallback,
-        signal
+        signal,
+        () => resyncCardStructure(cardEl)
       );
     }
 
@@ -2834,7 +2877,8 @@ export class SharedCardRenderer {
         cardEl,
         imageUrls,
         this.imageLayoutCallback,
-        signal
+        signal,
+        () => resyncCardStructure(cardEl)
       );
     }
 
@@ -2905,6 +2949,9 @@ export class SharedCardRenderer {
       if (showThumbnail) {
         if (hasImage) {
           const imageEl = previewsEl.createDiv('card-thumbnail');
+          // One gate for both the scrub wiring and its indicator
+          const isScrubbable =
+            imageUrls.length > 1 && !isThumbnailScrubbingDisabled();
           this.renderImage(
             imageEl,
             imageUrls,
@@ -2913,11 +2960,7 @@ export class SharedCardRenderer {
             effectiveOpenOnTitle,
             cardEl,
             signal,
-            format === 'thumbnail' &&
-              imageUrls.length > 1 &&
-              !isThumbnailScrubbingDisabled()
-              ? imageUrls.slice(0, MAX_MULTI_IMAGES)
-              : null
+            isScrubbable ? imageUrls.slice(0, MAX_MULTI_IMAGES) : null
           );
 
           // Multi-image indicator for scrubbable thumbnails.
@@ -2927,7 +2970,7 @@ export class SharedCardRenderer {
           // the icon on cards already on screen — see card/_previews.scss. The
           // cover's JS gate only spares the node on the next render; it is a
           // saving, not the mechanism, so the thumbnail needs no twin.
-          if (imageUrls.length > 1 && !isThumbnailScrubbingDisabled()) {
+          if (isScrubbable) {
             const indicator = imageEl.createDiv('thumbnail-indicator');
             setIcon(indicator, 'lucide-copy');
           }
@@ -3245,6 +3288,10 @@ export class SharedCardRenderer {
     effectiveOpenOnTitle: boolean,
     cardPath: string
   ): void {
+    const cardEl = slideshowEl.closest<HTMLElement>('.card');
+    if (!cardEl) return;
+    const env = this.getImageRenderEnv(cardEl);
+
     // Create AbortController for cleanup
     const controller = new AbortController();
     const { signal } = controller;
@@ -3256,7 +3303,6 @@ export class SharedCardRenderer {
     );
 
     // Add zoom handler
-    const cardEl = slideshowEl.closest('.card') as HTMLElement;
     imageEmbedContainer.addEventListener(
       'click',
       (e) => {
@@ -3304,12 +3350,12 @@ export class SharedCardRenderer {
     setViewerImageSet(imageEmbedContainer, preloadState);
 
     // Handle image load for masonry layout
-    if (cardEl) {
-      setupImageLoadHandler(currentImg, cardEl, this.imageLayoutCallback);
+    setupImageLoadHandler(currentImg, cardEl, this.imageLayoutCallback, () =>
+      resyncCardStructure(cardEl)
+    );
 
-      // Setup image preloading
-      setupImagePreload(cardEl, preloadState);
-    }
+    // Setup image preloading
+    setupImagePreload(cardEl, preloadState, env.hoverInput);
 
     // Hover zoom eligibility: only first hovered slide gets zoom effect.
     const clearHoverZoom = setupHoverZoomEligibility(
@@ -3336,7 +3382,7 @@ export class SharedCardRenderer {
         onSlideChange: (_newIndex, nextImg) => {
           // Only set aspect ratio if not yet set by a successful image load
           // (first image may have failed and set default ratio)
-          if (cardEl && !cardEl.dataset.aspectRatioSet) {
+          if (!cardEl.dataset.aspectRatioSet) {
             handleImageLoad(nextImg, cardEl, this.imageLayoutCallback);
           }
         },
@@ -3344,13 +3390,14 @@ export class SharedCardRenderer {
           clearHoverZoom();
         },
         onAllFailed: () => {
-          handleAllImagesFailed(cardEl);
-          syncStructuralClasses(
-            cardEl,
-            cardEl.querySelector<HTMLElement>('.card-body')
-          );
+          scheduleAllImagesFailed(currentImg, cardEl, {
+            signal,
+            onLayoutUpdate: this.imageLayoutCallback,
+            onFailed: () => resyncCardStructure(cardEl),
+          });
         },
-      }
+      },
+      env.animationDuration
     );
 
     // Only the user claims; recovery navigation does not, or a card whose first image fails while rendering would take the link from the card the user is swiping.
@@ -3363,23 +3410,12 @@ export class SharedCardRenderer {
     };
 
     // Reset to slide 1 when view becomes visible (reading/editing views are separate DOMs)
-    const IO = getOwnerWindow(slideshowEl).IntersectionObserver;
-    let wasHidden = false;
-    const visibilityObserver = new IO(
-      (entries) => {
-        if (!entries[0]?.isIntersecting) {
-          wasHidden = true;
-        } else if (wasHidden) {
-          wasHidden = false;
-          reset();
-        }
-      },
-      { threshold: 0 }
+    observeVisibilityReset(slideshowEl, reset);
+    signal.addEventListener(
+      'abort',
+      () => unobserveVisibilityReset(slideshowEl),
+      { once: true }
     );
-    visibilityObserver.observe(slideshowEl);
-    signal.addEventListener('abort', () => visibilityObserver.disconnect(), {
-      once: true,
-    });
 
     // Auto-advance if first image fails to load (skip animation for instant display)
     const expectedFirstUrl = imageUrls[0];
@@ -3429,7 +3465,7 @@ export class SharedCardRenderer {
     );
 
     // No claim on touchstart: a finger merely landing on a cover is not intent, so the swipe claims through userNavigate on the navigation it commits.
-    setupSwipeGestures(slideshowEl, cardEl, userNavigate, signal);
+    setupSwipeGestures(slideshowEl, cardEl, userNavigate, signal, env.anyHover);
   }
 
   /**
@@ -3450,8 +3486,9 @@ export class SharedCardRenderer {
     cardEl: HTMLElement,
     signal: AbortSignal,
     /** Images to scrub through, or null for a plain single image. The caller owns
-     *  the gate — thumbnails check their own setting, covers check navigation mode. */
-    scrubUrls: string[] | null = null
+     *  the gate — thumbnails check their own setting, covers check navigation mode.
+     *  Spliced in place as frames prove broken. */
+    scrubbableUrls: string[] | null = null
   ): void {
     const imageEmbedContainer = imageEl.createDiv('dynamic-views-image-embed');
 
@@ -3479,17 +3516,10 @@ export class SharedCardRenderer {
 
     // Handle image load for masonry layout
     // Only pass layout callback for covers (thumbnails have fixed CSS height)
-    if (cardEl) {
-      setupImageLoadHandler(
-        imgEl,
-        cardEl,
-        format === 'cover' ? this.imageLayoutCallback : undefined
-      );
-    }
-
-    // Scrubbable array aliased here so tryNextImage can splice broken URLs.
-    // null when scrubbing not active (single image, or disabled by setting).
-    const scrubbableUrls = scrubUrls;
+    const onLayoutUpdate =
+      format === 'cover' ? this.imageLayoutCallback : undefined;
+    const onImagesFailed = () => resyncCardStructure(cardEl);
+    setupImageLoadHandler(imgEl, cardEl, onLayoutUpdate, onImagesFailed);
 
     // Degrading to one valid image drops the multi-image affordances. Covers
     // additionally take `.slideshow-single`, which hides the slideshow icon.
@@ -3519,10 +3549,15 @@ export class SharedCardRenderer {
       let currentUrlIndex = 0;
       const tryNextImage = () => {
         if (signal.aborted) return;
-        const failedSrc = imgEl.src;
         // Ignore spurious errors from src='' during slideshow role swap
-        if (!failedSrc || failedSrc === getOwnerWindow(imgEl).location.href)
+        if (isClearedImageSrc(imgEl)) return;
+        // After a swipe swaps roles this element can be the incoming frame. Its error is the swipe's to recover — stepping it to the first frame here would slide that frame in instead.
+        if (
+          scrubbableUrls &&
+          !imgEl.classList.contains('slideshow-img-current')
+        )
           return;
+        const failedSrc = imgEl.src;
         imgEl.removeClass('scrub-loading');
         markImageBroken(failedSrc);
         if (scrubbableUrls) {
@@ -3550,23 +3585,10 @@ export class SharedCardRenderer {
           }
         }
         // All images failed
-        if (signal.aborted) return;
-        getOwnerWindow(cardEl).requestAnimationFrame(() => {
-          if (signal.aborted || !cardEl.isConnected) return;
-          getOwnerWindow(cardEl).requestAnimationFrame(() => {
-            if (signal.aborted || !cardEl.isConnected) return;
-            handleAllImagesFailed(cardEl);
-            syncStructuralClasses(
-              cardEl,
-              cardEl.querySelector<HTMLElement>('.card-body')
-            );
-            if (!cardEl.classList.contains('image-ready')) {
-              cardEl.classList.add('image-ready');
-              // Failed images still need a known ratio, or the cover stays collapsed
-              setKnownAspectRatio(cardEl, DEFAULT_ASPECT_RATIO);
-              if (format === 'cover') this.imageLayoutCallback();
-            }
-          });
+        scheduleAllImagesFailed(imgEl, cardEl, {
+          signal,
+          onLayoutUpdate,
+          onFailed: onImagesFailed,
         });
       };
       imgEl.addEventListener('error', tryNextImage, { signal });
@@ -3616,11 +3638,7 @@ export class SharedCardRenderer {
       nextImg.addEventListener(
         'error',
         () => {
-          if (
-            !nextImg.src ||
-            nextImg.src === getOwnerWindow(nextImg).location.href
-          )
-            return;
+          if (isClearedImageSrc(nextImg)) return;
           markImageBroken(nextImg.src);
           const idx = scrubbableUrls.indexOf(nextImg.src);
           if (idx !== -1) scrubbableUrls.splice(idx, 1);
@@ -3643,8 +3661,10 @@ export class SharedCardRenderer {
       // scrubbableUrls already encodes the format + multi-image + navigation gate
       setViewerImageSet(imageEmbedContainer, preloadState);
 
+      const env = this.getImageRenderEnv(cardEl);
+
       // Preload on hover — splice broken URLs from scrubbable array immediately
-      setupImagePreload(cardEl, preloadState);
+      setupImagePreload(cardEl, preloadState, env.hoverInput);
 
       // Touch scrub reset — declared before hover handlers so closures can call it
       let resetSwipeNavigation: (() => void) | null = null;
@@ -3786,30 +3806,23 @@ export class SharedCardRenderer {
       );
 
       // Touch scrubbing: horizontal swipe across a multi-image cover or thumbnail
-      const scrubAnimDuration = (() => {
-        const v = parseInt(
-          getOwnerWindow(imageEl)
-            .getComputedStyle(imageEl)
-            .getPropertyValue('--anim-duration-moderate')
-        );
-        return !isNaN(v) && v > 0 ? v : undefined;
-      })();
       resetSwipeNavigation = setupTouchSwipeNavigation({
         scrubEl: imageEl,
         cardEl,
         imageUrls: scrubbableUrls,
         signal,
         preloadState,
-        animationDuration: scrubAnimDuration,
+        animationDuration: env.animationDuration,
         onReduced: markSingle,
         onFrameChange: dropZoomOnFrameChange,
+        onLayoutUpdate,
       });
-      observeScrubReset(imageEl, resetSwipeNavigation);
+      observeVisibilityReset(imageEl, resetSwipeNavigation);
       signal.addEventListener(
         'abort',
         () => {
           resetSwipeNavigation?.();
-          unobserveScrubReset(imageEl);
+          unobserveVisibilityReset(imageEl);
         },
         { once: true }
       );

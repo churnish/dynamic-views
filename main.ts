@@ -5,6 +5,8 @@ import {
   TFile,
   TFolder,
   PaneType,
+  stringifyYaml,
+  type BasesViewConfig,
   type MenuItem,
 } from 'obsidian';
 import { PersistenceManager } from './src/persistence';
@@ -15,16 +17,14 @@ import {
   isCardViewType,
 } from './src/constants';
 import { getAvailableBasePath } from './src/core/file';
-import { DynamicViewsGridView, cardViewOptions } from './src/bases/grid-view';
-import {
-  DynamicViewsMasonryView,
-  masonryViewOptions,
-} from './src/bases/masonry-view';
+import { getBasesViewOptions } from './src/core/settings-schema';
+import { DynamicViewsGridView } from './src/bases/grid-view';
+import { DynamicViewsMasonryView } from './src/bases/masonry-view';
 import { rebuildStaleCardViews } from './src/bases/stale-card-views';
 import { DynamicViewsSettingTab } from './src/plugin-settings';
 import {
-  initExternalBlobCache,
-  cleanupExternalBlobCache,
+  initImageCaches,
+  cleanupImageCaches,
   setDocumentProvider,
 } from './src/core/slideshow';
 import {
@@ -79,7 +79,7 @@ export default class DynamicViews extends Plugin {
   private nnMenuDispose: (() => void) | null = null;
 
   async onload() {
-    initExternalBlobCache();
+    initImageCaches();
     // Two closure stores, no I/O — the store hydrates lazily on first read
     initAspectRatioPersistence({
       // loadLocalStorage is typed `any` — narrow at the boundary, the store validates the shape itself
@@ -116,7 +116,8 @@ export default class DynamicViews extends Plugin {
       icon: 'lucide-grid-2x-2',
       factory: (controller: QueryController, scrollEl: HTMLElement) =>
         new DynamicViewsGridView(controller, scrollEl),
-      options: cardViewOptions,
+      options: (config: BasesViewConfig) =>
+        getBasesViewOptions('grid', config, this.persistenceManager),
     });
 
     this.registerBasesView(MASONRY_VIEW_TYPE, {
@@ -124,7 +125,8 @@ export default class DynamicViews extends Plugin {
       icon: 'panels-right-bottom',
       factory: (controller: QueryController, scrollEl: HTMLElement) =>
         new DynamicViewsMasonryView(controller, scrollEl),
-      options: masonryViewOptions,
+      options: (config: BasesViewConfig) =>
+        getBasesViewOptions('masonry', config, this.persistenceManager),
     });
 
     // Skips a pointless walk at a normal app start, where community plugins load before the layout exists, so no Grid or Masonry view can predate this module; any later load (reload, Lazy Plugins delay) subscribes below.
@@ -443,7 +445,9 @@ export default class DynamicViews extends Plugin {
       // keys from the template, converting minimumColumns 1|2 to one|two. An
       // absent key is now the only kind it fills, so writing one here would take
       // the template out of the picture as well.
-      const content = `views:\n  - type: ${viewType}\n    name: ${viewName}\n    newView: true\n`;
+      const content = stringifyYaml({
+        views: [{ type: viewType, name: viewName, newView: true }],
+      });
 
       await this.app.vault.create(filePath, content);
 
@@ -609,7 +613,7 @@ export default class DynamicViews extends Plugin {
     clearColorScales([document, ...this.getAllPopoutDocuments()]);
 
     clearInFlightLoads();
-    cleanupExternalBlobCache();
+    cleanupImageCaches();
     flushAspectRatioPersistence();
   }
 }

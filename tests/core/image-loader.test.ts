@@ -5,6 +5,10 @@ import {
   invalidateCacheForFile,
   handleImageLoad,
   handleAllImagesFailed,
+  scheduleAllImagesFailed,
+  setupImageLoadHandler,
+  setupBackdropImageLoader,
+  DEFAULT_ASPECT_RATIO,
   getCachedAspectRatio,
   initAspectRatioPersistence,
   flushAspectRatioPersistence,
@@ -205,6 +209,183 @@ describe('image-loader', () => {
     });
   });
 
+  describe('scheduleAllImagesFailed', () => {
+    // Driven by hand: the schedule is two frames out, and each guard reruns per frame
+    let frames: FrameRequestCallback[];
+    const runFrame = () => frames.shift()?.(0);
+    const runAllFrames = () => {
+      while (frames.length > 0) runFrame();
+    };
+
+    /** A card with a cover image, connected so the isConnected guards pass. */
+    function mountCoverCard(): { cardEl: HTMLElement; img: HTMLImageElement } {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-cover';
+      const img = cardEl
+        .createDiv('card-cover-wrapper')
+        .createDiv('card-cover')
+        .createEl('img');
+      document.body.appendChild(cardEl);
+      return { cardEl, img };
+    }
+
+    beforeEach(() => {
+      frames = [];
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        frames.push(cb);
+        return frames.length;
+      });
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      document.body.replaceChildren();
+    });
+
+    it('swaps in the placeholder and readies the card at the fallback ratio, two frames out', () => {
+      const { cardEl, img } = mountCoverCard();
+      const onLayoutUpdate = vi.fn();
+      // The caller's hook runs with the placeholder already in — it re-derives state from that DOM
+      const onFailed = vi.fn(() => {
+        expect(cardEl.querySelector('.card-cover-placeholder')).not.toBeNull();
+      });
+
+      scheduleAllImagesFailed(img, cardEl, { onLayoutUpdate, onFailed });
+      runFrame();
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+      runFrame();
+
+      expect(img.classList.contains('dynamic-views-hidden')).toBe(true);
+      expect(cardEl.classList.contains('no-valid-images')).toBe(true);
+      expect(cardEl.querySelector('.card-cover')).toBeNull();
+      expect(cardEl.classList.contains('image-ready')).toBe(true);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        String(DEFAULT_ASPECT_RATIO)
+      );
+      expect(onFailed).toHaveBeenCalledTimes(1);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    // An earlier image loaded and measured the card; its ratio outranks the fallback
+    it('keeps the ratio of a card an earlier image already readied', () => {
+      const { cardEl, img } = mountCoverCard();
+      cardEl.classList.add('image-ready');
+      cardEl.style.setProperty('--actual-aspect-ratio', '0.5');
+      const onLayoutUpdate = vi.fn();
+      const onFailed = vi.fn();
+
+      scheduleAllImagesFailed(img, cardEl, { onLayoutUpdate, onFailed });
+      runAllFrames();
+
+      expect(cardEl.querySelector('.card-cover-placeholder')).not.toBeNull();
+      expect(onFailed).toHaveBeenCalledTimes(1);
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        '0.5'
+      );
+      expect(onLayoutUpdate).not.toHaveBeenCalled();
+    });
+
+    it('stands down when the img has moved on from the src that failed', () => {
+      const { cardEl, img } = mountCoverCard();
+      img.src = 'https://example.com/first.png';
+
+      scheduleAllImagesFailed(img, cardEl, { failedSrc: img.src });
+      img.src = 'https://example.com/second.png';
+      runAllFrames();
+
+      expect(cardEl.querySelector('.card-cover')).not.toBeNull();
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+    });
+
+    it('stands down once its signal aborts', () => {
+      const { cardEl, img } = mountCoverCard();
+      const controller = new AbortController();
+
+      scheduleAllImagesFailed(img, cardEl, { signal: controller.signal });
+      runFrame();
+      controller.abort();
+      runAllFrames();
+
+      expect(cardEl.querySelector('.card-cover')).not.toBeNull();
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+    });
+
+    it('stands down for a card unmounted between the two frames', () => {
+      const { cardEl, img } = mountCoverCard();
+
+      scheduleAllImagesFailed(img, cardEl);
+      runFrame();
+      cardEl.remove();
+      runAllFrames();
+
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+      expect(cardEl.classList.contains('no-valid-images')).toBe(false);
+    });
+
+    // A lone image's failure used to skip the caller's hook, leaving the
+    // renderer's structural classes describing a thumbnail that was gone
+    it('runs the caller hook when a single loaded image fails', () => {
+      const { cardEl, img } = mountCoverCard();
+      img.src = 'https://example.com/lone.png';
+      const onFailed = vi.fn();
+      setupImageLoadHandler(img, cardEl, undefined, onFailed);
+
+      img.dispatchEvent(new Event('error'));
+      runAllFrames();
+
+      expect(onFailed).toHaveBeenCalledTimes(1);
+      expect(cardEl.querySelector('.card-cover-placeholder')).not.toBeNull();
+    });
+
+    // A swipe or slide that finishes before this element's first image loads
+    // clears its src, which fires 'error' too — that is not a failed load
+    it('ignores an error fired by a cleared src rather than a failed load', () => {
+      const { cardEl, img } = mountCoverCard();
+      img.src = 'https://example.com/cleared.png';
+      const onFailed = vi.fn();
+      setupImageLoadHandler(img, cardEl, undefined, onFailed);
+
+      img.src = '';
+      img.dispatchEvent(new Event('error'));
+      runAllFrames();
+
+      expect(onFailed).not.toHaveBeenCalled();
+      expect(brokenImageUrls.has('https://example.com/cleared.png')).toBe(
+        false
+      );
+      expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+    });
+
+    // The backdrop's copy used to skip the ratio and the hook altogether
+    it('gives a failed backdrop the same complete settle', () => {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-backdrop has-backdrop';
+      const img = cardEl.createDiv('card-backdrop').createEl('img');
+      document.body.appendChild(cardEl);
+      const onFailed = vi.fn();
+      const onLayoutUpdate = vi.fn();
+      setupBackdropImageLoader(
+        img,
+        cardEl,
+        ['https://example.com/backdrop.png'],
+        onLayoutUpdate,
+        undefined,
+        onFailed
+      );
+
+      img.dispatchEvent(new Event('error'));
+      runAllFrames();
+
+      expect(cardEl.querySelector('.card-backdrop')).toBeNull();
+      expect(cardEl.classList.contains('image-ready')).toBe(true);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(onFailed).toHaveBeenCalledTimes(1);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('handleImageLoad', () => {
     it('defers image-ready via rAF when imgEl.complete is true (fade for cached first-mount)', () => {
       const cardEl = document.createElement('div');
@@ -394,6 +575,20 @@ describe('image-loader', () => {
       expect(
         getCachedAspectRatio('app://local/My%20Folder/my%20image.png?1')
       ).toBeUndefined();
+    });
+
+    // Resource URLs stay percent-encoded; the vault path in a modify event does not
+    it('drops a ratio whose encoded src points at the modified file, and keeps the rest', () => {
+      installIO(null);
+      const modified = 'app://local/My%20Folder/pic%20%C3%A9.png?5';
+      const other = 'app://local/My%20Folder/other.png?5';
+      loadImage(modified, 100, 50);
+      loadImage(other, 100, 25);
+
+      invalidateCacheForFile('My Folder/pic é.png');
+
+      expect(getCachedAspectRatio(modified)).toBeUndefined();
+      expect(getCachedAspectRatio(other)).toBe(0.25);
     });
 
     it('hydrates empty from malformed payloads without throwing', () => {

@@ -1,10 +1,11 @@
 /**
- * The wheel gesture guard's hover check.
+ * The wheel gesture's hover gate.
  *
  * A card scrolling under a stationary cursor fires wheel events the user never
- * aimed, so the guard requires hover intent first. It must read the hover source
- * specifically: `.interact` is the union of hover, press and reveal, so reading
- * it would let a finger press unlock a trackpad gesture on a hybrid tablet.
+ * aimed, so on a hover-capable device a wheel gesture counts only once hover
+ * intent — a pointer move after entry — has activated on the card. The
+ * listener is attached for exactly that span, so a finger press, which also
+ * sets `.interact`, can never unlock a trackpad gesture on a hybrid tablet.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -25,14 +26,28 @@ function wheelRight(el: HTMLElement): void {
   );
 }
 
-describe('setupSwipeGestures wheel hover guard', () => {
+function firePointer(
+  el: HTMLElement,
+  type: string,
+  init: PointerEventInit
+): void {
+  el.dispatchEvent(new PointerEvent(type, { bubbles: true, ...init }));
+}
+
+/** Entry then a move — what setupHoverIntent needs before it activates. */
+function hoverIntent(card: HTMLElement): void {
+  firePointer(card, 'pointerenter', { pointerType: 'mouse' });
+  firePointer(card, 'pointermove', { pointerType: 'mouse' });
+}
+
+describe('setupSwipeGestures wheel hover gate', () => {
   let cover: HTMLElement;
   let card: HTMLElement;
   let navigate: Mock;
   let controller: AbortController;
 
   beforeEach(() => {
-    // Hover-capable device — the guard is only armed when canHover() is true
+    // Hover-capable device — the gate is only armed when canHover() is true
     window.matchMedia = vi.fn(() => ({ matches: true })) as never;
     card = document.createElement('div');
     card.className = 'card';
@@ -54,15 +69,25 @@ describe('setupSwipeGestures wheel hover guard', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('allows a wheel gesture once the hover source is held', () => {
+  it('allows a wheel gesture once hover intent activates', () => {
     setupSwipeGestures(cover, card, navigate, controller.signal);
-    setInteractSource(card, 'hover', true);
+    hoverIntent(card);
     wheelRight(cover);
     expect(navigate).toHaveBeenCalledWith(1, true);
   });
 
+  // Entry alone is what a card scrolling under a resting cursor produces
+  it('entry without a pointer move does not unlock the gesture', () => {
+    setupSwipeGestures(cover, card, navigate, controller.signal);
+    firePointer(card, 'pointerenter', { pointerType: 'mouse' });
+    wheelRight(cover);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('a finger press alone does not unlock the gesture', () => {
     setupSwipeGestures(cover, card, navigate, controller.signal);
+    firePointer(card, 'pointerenter', { pointerType: 'touch' });
+    firePointer(card, 'pointermove', { pointerType: 'touch' });
     setInteractSource(card, 'press', true);
     // The press has set .interact, which is exactly what must not satisfy this
     expect(card.classList.contains('interact')).toBe(true);
@@ -79,9 +104,39 @@ describe('setupSwipeGestures wheel hover guard', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('skips the guard entirely on a device with no hover', () => {
+  it('locks the gesture again once the pointer leaves', () => {
+    setupSwipeGestures(cover, card, navigate, controller.signal);
+    hoverIntent(card);
+    firePointer(card, 'pointerleave', { pointerType: 'mouse' });
+    wheelRight(cover);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // The open image viewer's overlay fires pointerleave on a card the pointer never
+  // left, so the gesture has to survive it for the moment the image viewer closes.
+  it('stays unlocked through the leave the image viewer overlay fires', () => {
+    setupSwipeGestures(cover, card, navigate, controller.signal);
+    hoverIntent(card);
+    card.classList.add('viewer-active');
+    firePointer(card, 'pointerleave', { pointerType: 'mouse' });
+    card.classList.remove('viewer-active');
+
+    wheelRight(cover);
+
+    expect(navigate).toHaveBeenCalledWith(1, true);
+  });
+
+  it('skips the gate entirely on a device with no hover', () => {
     window.matchMedia = vi.fn(() => ({ matches: false })) as never;
     setupSwipeGestures(cover, card, navigate, controller.signal);
+    wheelRight(cover);
+    expect(navigate).toHaveBeenCalledWith(1, true);
+  });
+
+  // The renderer reads canHover once per render and hands it over, so the
+  // parameter, not a media query here, decides.
+  it('takes the gate from the caller when one is passed', () => {
+    setupSwipeGestures(cover, card, navigate, controller.signal, false);
     wheelRight(cover);
     expect(navigate).toHaveBeenCalledWith(1, true);
   });

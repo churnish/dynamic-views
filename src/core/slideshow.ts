@@ -7,12 +7,11 @@ import { SLIDESHOW_ANIMATION_MS, SWIPE_DETECT_THRESHOLD } from './constants';
 import { isExternalUrl } from './image';
 import {
   canHover,
-  hasInteractSource,
+  canHoverInput,
   isHoverPointer,
   setupHoverIntent,
 } from './hover-and-touch';
 import { brokenImageUrls, markImageBroken } from './image-loader';
-import { getOwnerWindow } from '../utils/owner-window';
 
 // Blob URL cache for external images, fetched once via requestUrl and served as
 // same-origin blob: URLs.
@@ -102,18 +101,19 @@ export function createPreloadBrokenHandler(
   };
 }
 
-/** Initialize blob URL cache state — call on plugin load */
-export function initExternalBlobCache(): void {
+/** Reset the module-level image state for a fresh plugin load: the blob cache's cleanup flag, the document provider, and the session's broken-URL set. Call on plugin load. */
+export function initImageCaches(): void {
   isCleanedUp = false;
   getDocuments = () => [document];
   brokenImageUrls.clear();
 }
 
 /**
- * Clean up blob URL cache and revoke all blob URLs — call on plugin unload
- * Sets cleanup flag to prevent orphaned blob URLs from in-flight fetches
+ * Tear down the module-level image state: revoke and drop every cached blob URL, reset the document provider, and clear the broken-URL set. Call on plugin unload.
+ *
+ * Sets the cleanup flag first, so a fetch still in flight cannot leave an orphaned blob URL behind.
  */
-export function cleanupExternalBlobCache(): void {
+export function cleanupImageCaches(): void {
   isCleanedUp = true;
   getDocuments = () => [document];
   externalBlobCache.forEach((entry) => URL.revokeObjectURL(entry.blobUrl));
@@ -130,6 +130,18 @@ export type ExternalBlobResult =
   | { kind: 'broken' }
   | { kind: 'transient' };
 
+/** Every blob: src an <img> in any open document carries right now — the entries eviction must not revoke, since revoking one blanks the card showing it. */
+function collectDisplayedBlobUrls(docs: Document[]): Set<string> {
+  const displayed = new Set<string>();
+  for (const doc of docs) {
+    for (const img of doc.querySelectorAll('img[src^="blob:"]')) {
+      const src = img.getAttribute('src');
+      if (src) displayed.add(src);
+    }
+  }
+  return displayed;
+}
+
 /** Get the blob URL for an external image, fetching and caching it if needed through requestUrl (bypasses CORS, deduplicates concurrent requests). A non-external URL comes back as `cached` unchanged. */
 export async function getExternalBlobUrl(
   url: string
@@ -141,7 +153,6 @@ export async function getExternalBlobUrl(
   if (failedValidationUrls.has(url)) return { kind: 'broken' };
 
   if (pendingFetches.has(url)) {
-    if (isCleanedUp) return { kind: 'transient' };
     return pendingFetches.get(url)!;
   }
 
@@ -169,29 +180,20 @@ export async function getExternalBlobUrl(
       const byteLimit = Platform.isMobile
         ? BLOB_CACHE_BYTE_LIMIT_MOBILE
         : BLOB_CACHE_BYTE_LIMIT_DESKTOP;
-      const docs = getDocuments();
-      while (
+      const isOverLimit = () =>
         externalBlobCache.size >= BLOB_CACHE_LIMIT ||
-        externalBlobBytes + blob.size > byteLimit
-      ) {
-        let evicted = false;
+        externalBlobBytes + blob.size > byteLimit;
+      if (isOverLimit()) {
+        // One query per open document up front, then a single oldest-first walk of the Map that skips anything on screen and stops once the new blob fits
+        const displayed = collectDisplayedBlobUrls(getDocuments());
         for (const [origUrl, entry] of externalBlobCache) {
-          // One whole-document query per candidate, which is why the in-use test lives in the loop body: precomputing it over every entry would query the document 150 times to evict one.
-          if (
-            docs.some((doc) =>
-              doc.querySelector(`img[src="${CSS.escape(entry.blobUrl)}"]`)
-            )
-          ) {
-            continue;
-          }
+          if (!isOverLimit()) break;
+          if (displayed.has(entry.blobUrl)) continue;
           URL.revokeObjectURL(entry.blobUrl);
           externalBlobCache.delete(origUrl);
           externalBlobBytes -= entry.bytes;
-          evicted = true;
-          break;
         }
-        // Everything left is on screen, or the incoming blob alone exceeds the ceiling. Overshoot rather than revoke a URL an <img> is displaying, which would blank that card.
-        if (!evicted) break;
+        // Anything still over is on screen, or the incoming blob alone exceeds the ceiling. Overshoot rather than revoke a URL an <img> is displaying, which would blank that card.
       }
 
       externalBlobCache.set(url, { blobUrl, bytes: blob.size });
@@ -245,15 +247,47 @@ export interface SlideshowCallbacks {
   onAllFailed?: () => void;
 }
 
+/** The exit and enter animation classes for one slide: toward the left for a forward step, toward the right for a backward one. Shared by the Slide navigator and the touch swipe, so the two engines animate a frame change identically. */
+export function slideClassesFor(slideLeft: boolean): {
+  exitClass: string;
+  enterClass: string;
+} {
+  return slideLeft
+    ? { exitClass: 'slideshow-exit-left', enterClass: 'slideshow-enter-left' }
+    : {
+        exitClass: 'slideshow-exit-right',
+        enterClass: 'slideshow-enter-right',
+      };
+}
+
+/** Snap a finished slide to its end state: strip the animation classes, hand the current role to the incoming frame, and clear the outgoing element's src — it is now the hidden incoming slot, and the next slide gives it a fresh one. */
+export function swapSlideshowRoles(
+  currImg: HTMLImageElement,
+  nextImg: HTMLImageElement,
+  exitClass: string,
+  enterClass: string
+): void {
+  if (exitClass) currImg.classList.remove(exitClass);
+  if (enterClass) nextImg.classList.remove(enterClass);
+  currImg.classList.remove('slideshow-img-current');
+  currImg.classList.add('slideshow-img-next');
+  nextImg.classList.remove('slideshow-img-next');
+  nextImg.classList.add('slideshow-img-current');
+  currImg.src = '';
+}
+
 /**
  * Creates a slideshow navigator with shared logic
  * Returns navigate function and current state
+ *
+ * `animationDuration` is `--anim-duration-moderate` in ms, read once per render by the caller rather than per card here; omitted or unreadable, it falls back to `SLIDESHOW_ANIMATION_MS`.
  */
 export function createSlideshowNavigator(
   imageUrls: string[],
   getElements: () => SlideshowElements | null,
   signal: AbortSignal,
-  callbacks?: SlideshowCallbacks
+  callbacks?: SlideshowCallbacks,
+  animationDuration = SLIDESHOW_ANIMATION_MS
 ): {
   navigate: (
     direction: 1 | -1,
@@ -265,20 +299,6 @@ export function createSlideshowNavigator(
   let currentIndex = 0;
   let isAnimating = false;
   let lastWrapFromFirstTimestamp: number | null = null;
-
-  // Read animation duration from CSS variable at runtime
-  // Falls back to SLIDESHOW_ANIMATION_MS if variable not defined or invalid
-  let animationDuration = SLIDESHOW_ANIMATION_MS;
-  const elements = getElements();
-  if (elements) {
-    const cssValue = getOwnerWindow(elements.imageEmbed)
-      .getComputedStyle(elements.imageEmbed)
-      .getPropertyValue('--anim-duration-moderate');
-    const parsed = parseInt(cssValue);
-    if (!isNaN(parsed) && parsed > 0) {
-      animationDuration = parsed;
-    }
-  }
 
   // Track all pending timeouts for consolidated cleanup on abort
   const pendingTimeouts = new Set<number>();
@@ -301,7 +321,6 @@ export function createSlideshowNavigator(
       isAnimating = false;
       return;
     }
-    const { currImg, nextImg } = els;
 
     // Clear the animation timeout
     if (activeAnimationTimeout !== null) {
@@ -309,18 +328,12 @@ export function createSlideshowNavigator(
       activeAnimationTimeout = null;
     }
 
-    // Remove animation classes
-    if (activeExitClass) currImg.classList.remove(activeExitClass);
-    if (activeEnterClass) nextImg.classList.remove(activeEnterClass);
-
-    // Swap roles
-    currImg.classList.remove('slideshow-img-current');
-    currImg.classList.add('slideshow-img-next');
-    nextImg.classList.remove('slideshow-img-next');
-    nextImg.classList.add('slideshow-img-current');
-
-    // Clear src on the now-next element
-    currImg.src = '';
+    swapSlideshowRoles(
+      els.currImg,
+      els.nextImg,
+      activeExitClass,
+      activeEnterClass
+    );
 
     currentIndex = activeNewIndex;
     isAnimating = false;
@@ -338,6 +351,12 @@ export function createSlideshowNavigator(
 
   // Track failed image indices to prevent infinite loop when all images fail
   const failedIndices = new Set<number>();
+
+  // Whether no frame is left to show. A frame the renderer's own first-image handler marked broken never reaches failedIndices, so counting that set alone left a cover whose every image failed collapsed and empty.
+  const isExhausted = (): boolean =>
+    imageUrls.every(
+      (url, i) => failedIndices.has(i) || brokenImageUrls.has(url)
+    );
 
   const navigate = (
     direction: 1 | -1,
@@ -370,7 +389,13 @@ export function createSlideshowNavigator(
       skipped++;
     }
     // All alternatives exhausted or landed back on current index
-    if (skipped >= imageUrls.length || newIndex === current) return;
+    if (skipped >= imageUrls.length || newIndex === current) {
+      // Only recovery navigates with skipAnimation, and it runs because the frame on screen just failed — so running out of alternatives there means every image has
+      if (skipAnimation && skipped >= imageUrls.length) {
+        callbacks?.onAllFailed?.();
+      }
+      return;
+    }
 
     const elements = getElements();
     if (!elements) return;
@@ -417,7 +442,7 @@ export function createSlideshowNavigator(
           if (targetSrc !== effectiveUrl) return;
           failedIndices.add(newIndex);
           markImageBroken(imageUrls[newIndex]);
-          if (failedIndices.size >= imageUrls.length) {
+          if (isExhausted()) {
             callbacks?.onAllFailed?.();
             return;
           }
@@ -457,7 +482,7 @@ export function createSlideshowNavigator(
         // Track failed index to prevent infinite loop
         failedIndices.add(newIndex);
         markImageBroken(imageUrls[newIndex]);
-        if (failedIndices.size >= imageUrls.length) {
+        if (isExhausted()) {
           isAnimating = false;
           callbacks?.onAllFailed?.();
           return;
@@ -512,12 +537,8 @@ export function createSlideshowNavigator(
 
     // Normal: next=left, prev=right. Last→first wrap: reverse direction
     const slideLeft = direction === 1 && !isWrapToFirst;
-    activeExitClass = slideLeft
-      ? 'slideshow-exit-left'
-      : 'slideshow-exit-right';
-    activeEnterClass = slideLeft
-      ? 'slideshow-enter-left'
-      : 'slideshow-enter-right';
+    ({ exitClass: activeExitClass, enterClass: activeEnterClass } =
+      slideClassesFor(slideLeft));
 
     currImg.classList.add(activeExitClass);
     nextImg.classList.add(activeEnterClass);
@@ -572,12 +593,15 @@ export function createSlideshowNavigator(
 
 /**
  * Setup swipe gestures for slideshow navigation
+ *
+ * `requiresHoverIntent` is whether wheel gestures must wait for hover intent — true on hover-capable devices. The renderer passes the value it reads once per render; it defaults to reading it here.
  */
 export function setupSwipeGestures(
   coverEl: HTMLElement,
   cardEl: HTMLElement,
   navigate: (direction: 1 | -1, honorGestureDirection?: boolean) => void,
-  signal: AbortSignal
+  signal: AbortSignal,
+  requiresHoverIntent = canHover(coverEl)
 ): void {
   let accumulatedDeltaX = 0;
   let lastDeltaX = 0;
@@ -605,105 +629,117 @@ export function setupSwipeGestures(
     { once: true }
   );
 
-  // On hover-capable devices, require hover intent before processing wheel gestures.
-  // Prevents false slide changes when cards scroll under a stationary cursor.
-  // Touch-primary devices (hover: none) skip the guard — hover intent is never set up
-  // there, and the false-trigger problem doesn't apply (no persistent cursor).
-  const requiresHoverIntent = canHover(coverEl);
+  const onWheel = (e: WheelEvent) => {
+    // Ignore predominantly vertical scrolling
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) return;
 
-  coverEl.addEventListener(
-    'wheel',
-    (e) => {
-      // The hover source specifically, not the .interact union — a finger press
-      // sets the union too, and a wheel gesture must answer only to hover.
-      if (requiresHoverIntent && !hasInteractSource(cardEl, 'hover')) {
-        // Reset gesture state so the next accepted event starts clean
-        accumulatedDeltaX = 0;
-        navigatedThisGesture = false;
-        lastDeltaX = 0;
-        if (gestureResetTimeout) {
-          window.clearTimeout(gestureResetTimeout);
-          gestureResetTimeout = null;
-        }
-        resetGestureState();
-        return;
-      }
+    const deltaX = e.deltaX;
+    const absDelta = Math.abs(deltaX);
 
-      // Ignore predominantly vertical scrolling
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) return;
+    // Quiet period: no wheel events for 150ms = gesture ended
+    if (gestureResetTimeout) window.clearTimeout(gestureResetTimeout);
+    gestureResetTimeout = window.setTimeout(() => {
+      accumulatedDeltaX = 0;
+      navigatedThisGesture = false;
+      resetGestureState();
+      gestureResetTimeout = null;
+    }, WHEEL_GESTURE_GAP_MS);
 
-      const deltaX = e.deltaX;
-      const absDelta = Math.abs(deltaX);
+    // Track peak |deltaX| since last navigation
+    if (absDelta > peakSinceNav) peakSinceNav = absDelta;
 
-      // Quiet period: no wheel events for 150ms = gesture ended
-      if (gestureResetTimeout) window.clearTimeout(gestureResetTimeout);
-      gestureResetTimeout = window.setTimeout(() => {
-        accumulatedDeltaX = 0;
-        navigatedThisGesture = false;
-        resetGestureState();
-        gestureResetTimeout = null;
-      }, WHEEL_GESTURE_GAP_MS);
+    // Decay phase detection: |deltaX| dropped below 30% of peak
+    const decayThreshold = peakSinceNav * WHEEL_DECAY_RATIO;
+    if (!inDecayPhase && navigatedThisGesture && absDelta < decayThreshold) {
+      inDecayPhase = true;
+      decayEventCount = 0;
+      minSinceDecay = absDelta;
+    } else if (inDecayPhase) {
+      decayEventCount++;
+      if (absDelta < minSinceDecay) minSinceDecay = absDelta;
 
-      // Track peak |deltaX| since last navigation
-      if (absDelta > peakSinceNav) peakSinceNav = absDelta;
-
-      // Decay phase detection: |deltaX| dropped below 30% of peak
-      const decayThreshold = peakSinceNav * WHEEL_DECAY_RATIO;
-      if (!inDecayPhase && navigatedThisGesture && absDelta < decayThreshold) {
-        inDecayPhase = true;
-        decayEventCount = 0;
-        minSinceDecay = absDelta;
-      } else if (inDecayPhase) {
-        decayEventCount++;
-        if (absDelta < minSinceDecay) minSinceDecay = absDelta;
-
-        // Brief fluctuation: delta rises back before enough events — not real decay
-        if (
-          absDelta >= decayThreshold &&
-          decayEventCount < WHEEL_DECAY_MIN_EVENTS
-        ) {
-          inDecayPhase = false;
-        }
-
-        // Boundary: sustained decay + meaningful acceleration = new gesture
-        if (
-          decayEventCount >= WHEEL_DECAY_MIN_EVENTS &&
-          absDelta >= minSinceDecay * WHEEL_RESUME_RATIO &&
-          absDelta >= WHEEL_RESUME_DELTA
-        ) {
-          accumulatedDeltaX = 0;
-          navigatedThisGesture = false;
-          resetGestureState();
-        }
-      }
-
-      // Direction change within a gesture is always intentional
-      const directionChanged =
-        lastDeltaX !== 0 && Math.sign(deltaX) !== Math.sign(lastDeltaX);
-      if (directionChanged) {
-        accumulatedDeltaX = 0;
-        navigatedThisGesture = false;
-        resetGestureState();
-      }
-
-      lastDeltaX = deltaX;
-      accumulatedDeltaX += deltaX;
-
-      // Navigate once per gesture when threshold hit
-      // Positive deltaX = next slide (trackpad convention)
+      // Brief fluctuation: delta rises back before enough events — not real decay
       if (
-        !navigatedThisGesture &&
-        Math.abs(accumulatedDeltaX) >= WHEEL_SWIPE_THRESHOLD
+        absDelta >= decayThreshold &&
+        decayEventCount < WHEEL_DECAY_MIN_EVENTS
       ) {
-        navigate(accumulatedDeltaX > 0 ? 1 : -1, true);
-        navigatedThisGesture = true;
+        inDecayPhase = false;
       }
 
-      // Prevent vertical scroll for horizontal swipes
-      e.preventDefault();
-    },
-    { signal }
-  );
+      // Boundary: sustained decay + meaningful acceleration = new gesture
+      if (
+        decayEventCount >= WHEEL_DECAY_MIN_EVENTS &&
+        absDelta >= minSinceDecay * WHEEL_RESUME_RATIO &&
+        absDelta >= WHEEL_RESUME_DELTA
+      ) {
+        accumulatedDeltaX = 0;
+        navigatedThisGesture = false;
+        resetGestureState();
+      }
+    }
+
+    // Direction change within a gesture is always intentional
+    const directionChanged =
+      lastDeltaX !== 0 && Math.sign(deltaX) !== Math.sign(lastDeltaX);
+    if (directionChanged) {
+      accumulatedDeltaX = 0;
+      navigatedThisGesture = false;
+      resetGestureState();
+    }
+
+    lastDeltaX = deltaX;
+    accumulatedDeltaX += deltaX;
+
+    // Navigate once per gesture when threshold hit
+    // Positive deltaX = next slide (trackpad convention)
+    if (
+      !navigatedThisGesture &&
+      Math.abs(accumulatedDeltaX) >= WHEEL_SWIPE_THRESHOLD
+    ) {
+      navigate(accumulatedDeltaX > 0 ? 1 : -1, true);
+      navigatedThisGesture = true;
+    }
+
+    // Prevent vertical scroll for horizontal swipes
+    e.preventDefault();
+  };
+
+  if (requiresHoverIntent) {
+    // On hover-capable devices a wheel gesture counts only while the card holds hover intent, which keeps a card scrolling under a stationary cursor from changing slides. The listener itself exists only for that span: a non-passive wheel listener is a blocking scroll handler for its region, so a cover the pointer merely crosses must not carry one. Hover intent filters on isHoverPointer, so a finger press can never attach it.
+    let wheelAttached = false;
+    const detachWheel = () => {
+      if (!wheelAttached) return;
+      coverEl.removeEventListener('wheel', onWheel);
+      wheelAttached = false;
+      // Nothing accumulated in this hover session may leak into the next accepted gesture
+      accumulatedDeltaX = 0;
+      navigatedThisGesture = false;
+      lastDeltaX = 0;
+      if (gestureResetTimeout) {
+        window.clearTimeout(gestureResetTimeout);
+        gestureResetTimeout = null;
+      }
+      resetGestureState();
+    };
+    setupHoverIntent(
+      cardEl,
+      () => {
+        if (wheelAttached || signal.aborted) return;
+        coverEl.addEventListener('wheel', onWheel);
+        wheelAttached = true;
+      },
+      () => {
+        // The open image viewer's overlay fires pointerleave on a card the pointer never left. The card-level hover source in shared-renderer.ts survives it for the same reason, so a wheel gesture right after the image viewer closes still navigates.
+        if (cardEl.classList.contains('viewer-active')) return;
+        detachWheel();
+      },
+      signal
+    );
+    signal.addEventListener('abort', detachWheel, { once: true });
+  } else {
+    // Touch-primary devices (hover: none) skip the gate — there is no persistent cursor for a card to scroll under
+    coverEl.addEventListener('wheel', onWheel, { signal });
+  }
 
   // Touch swipes on a desktop touchscreen. Slide never renders on mobile, so
   // nothing here needs to keep Obsidian's mobile sidebar swipe out.
@@ -758,18 +794,24 @@ export function setupSwipeGestures(
  *
  * The whole set used to start together, which on a phone buys nothing: the frame
  * the user is about to reach competes with every other frame for the same radio.
- * Measured on an iPhone against an 8-image card — `scrubPreloadFired` logged on
- * touch, yet the swipe landed before index 1's blob was cached, so
+ * Measured on an iPhone against an 8-image card — the preload started on touch,
+ * yet the swipe landed before index 1's blob was cached, so
  * `getCachedBlobUrl` returned the raw URL and `applyScrubImage` took its uncached
  * branch: placeholder instead of the image. A narrow window keeps the near frames
  * first while still overlapping a little.
  */
 const PRELOAD_CONCURRENCY = 2;
 
-/** One mounted card's preload progress, created once per card and reused across every claim — hover, navigation and scrub — so a preempted card resumes instead of starting over. */
+/** One mounted card's preload handle, created once per card by `createPreloadState` and reused across every claim — hover, navigation and scrub — so a preempted card resumes instead of starting over. The worker bookkeeping behind it is private to this module. */
 export interface PreloadState {
-  imageUrls: string[];
-  signal: AbortSignal;
+  /** The card's live image set — spliced in place as frames prove broken, never replaced. */
+  readonly imageUrls: string[];
+  /** The card's render lifetime. Aborting it stops the workers and releases the slot. */
+  readonly signal: AbortSignal;
+}
+
+/** The worker bookkeeping behind one preload handle. */
+interface PreloadWork {
   onBroken?: (url: string) => void;
   /** Built at first claim as a copy of `imageUrls` minus index 0. */
   queue: string[] | null;
@@ -782,6 +824,9 @@ export interface PreloadState {
   running: number;
 }
 
+/** Keyed by handle so nothing outside this module can reach the bookkeeping; a handle `createPreloadState` did not build has none and never preloads. */
+const preloadWork = new WeakMap<PreloadState, PreloadWork>();
+
 /** The one card currently allowed to start new preload downloads. */
 let activePreload: PreloadState | null = null;
 
@@ -790,16 +835,15 @@ export function createPreloadState(
   signal: AbortSignal,
   onBroken?: (url: string) => void
 ): PreloadState {
-  const state: PreloadState = {
-    imageUrls,
-    signal,
+  const state: PreloadState = { imageUrls, signal };
+  preloadWork.set(state, {
     onBroken,
     queue: null,
     loaded: new Set(),
     inFlight: new Set(),
     pending: [],
     running: 0,
-  };
+  });
   // Drops this state from the slot on teardown, or a torn-down card's DOM stays reachable from module scope through onBroken's cardEl closure until another card claims — the same release multi-image-icon.ts's releaseIndicator performs for its own slot.
   signal.addEventListener(
     'abort',
@@ -812,86 +856,102 @@ export function createPreloadState(
 }
 
 /** Whether a queued frame is still worth a worker's time: not already claimed by an in-flight fetch of this state, not marked broken, and not already warm — cached as a blob for an external URL, or previously loaded via `Image` for a local one. */
-function isPreloadPickable(url: string, state: PreloadState): boolean {
-  if (state.inFlight.has(url)) return false;
+function isPreloadPickable(url: string, work: PreloadWork): boolean {
+  if (work.inFlight.has(url)) return false;
   if (brokenImageUrls.has(url)) return false;
   const warm = isExternalUrl(url)
     ? getCachedBlobUrl(url) !== url
-    : state.loaded.has(url);
+    : work.loaded.has(url);
   return !warm;
 }
 
 /** Shift the next fetchable URL off the claim's pending snapshot. A frame may have warmed, broken, or been taken by another worker since the snapshot was built, so this skips forward rather than trusting the front entry blindly. */
-function pickPreloadUrl(state: PreloadState): string | undefined {
-  while (state.pending.length > 0) {
-    const url = state.pending.shift()!;
-    if (isPreloadPickable(url, state)) return url;
+function pickPreloadUrl(work: PreloadWork): string | undefined {
+  while (work.pending.length > 0) {
+    const url = work.pending.shift()!;
+    if (isPreloadPickable(url, work)) return url;
   }
   return undefined;
 }
 
 /** Claim the single preload slot for this card's state and spawn workers for whatever is left in its queue. Unconditional: the most recently interacted card takes the slot even with nothing left to fetch — a drained card, or a slide cover already down to one image, still stops the previous holder, because the user has moved on from it. Returns whether this call started new work. */
 export function claimPreload(state: PreloadState): boolean {
-  if (state.signal.aborted) {
+  const work = preloadWork.get(state);
+  if (!work || state.signal.aborted) {
     return false;
   }
-  state.queue ??= state.imageUrls.slice(1);
+  work.queue ??= state.imageUrls.slice(1);
   // A snapshot, not a live scan: a card whose frames outweigh the cache ceiling evicts its own oldest frame with each fetch, and picking until nothing is cold would re-download it on every claim.
-  state.pending = state.queue.filter((url) => isPreloadPickable(url, state));
+  work.pending = work.queue.filter((url) => isPreloadPickable(url, work));
   activePreload = state;
   const toSpawn = Math.min(
-    PRELOAD_CONCURRENCY - state.running,
-    state.pending.length
+    PRELOAD_CONCURRENCY - work.running,
+    work.pending.length
   );
   for (let i = 0; i < toSpawn; i++) {
     // Incremented before the worker starts, so a claim arriving while a preempted worker is still mid-fetch counts it toward the cap and spawns only the difference.
-    state.running++;
-    void runWorker(state);
+    work.running++;
+    void runWorker(state, work);
   }
   return toSpawn > 0;
 }
 
 // Index order matters more than raw throughput — the next frame is the one the gesture is racing. Workers pull from the front, so it is always claimed first.
 // The slot check sits between dequeues, never mid-fetch: an in-flight requestUrl has no cancel. Each claim snapshots the frames cold at that moment and fetches each once; a frame evicted, or failed without an HTTP status, during the claim waits for the next one.
-async function runWorker(state: PreloadState): Promise<void> {
+async function runWorker(
+  state: PreloadState,
+  work: PreloadWork
+): Promise<void> {
   try {
     for (;;) {
       if (state.signal.aborted || activePreload !== state) {
         return;
       }
-      const url = pickPreloadUrl(state);
+      const url = pickPreloadUrl(work);
       if (!url) break;
-      state.inFlight.add(url);
+      work.inFlight.add(url);
       try {
-        await loadPreloadUrl(url, state);
+        await loadPreloadUrl(url, state, work);
       } finally {
-        state.inFlight.delete(url);
+        work.inFlight.delete(url);
       }
     }
   } finally {
-    state.running--;
+    work.running--;
   }
 }
 
-async function loadPreloadUrl(url: string, state: PreloadState): Promise<void> {
+async function loadPreloadUrl(
+  url: string,
+  state: PreloadState,
+  work: PreloadWork
+): Promise<void> {
   if (isExternalUrl(url)) {
     const result = await getExternalBlobUrl(url);
     // Only a broken image is dropped; a transient failure leaves the frame for the next claim to retry.
     if (result.kind === 'broken') {
       markImageBroken(url);
-      if (!state.signal.aborted) state.onBroken?.(url);
+      if (!state.signal.aborted) work.onBroken?.(url);
+    } else if (result.kind === 'transient') {
+      // Moved behind the card's other frames: the next claim still retries it, but after the rest rather than ahead of them, so one host that timed out cannot hold the nearest slots.
+      const queue = work.queue;
+      const index = queue?.indexOf(url) ?? -1;
+      if (queue && index !== -1) {
+        queue.splice(index, 1);
+        queue.push(url);
+      }
     }
     return;
   }
   await new Promise<void>((resolve) => {
     const img = new Image();
     img.onload = () => {
-      state.loaded.add(url);
+      work.loaded.add(url);
       resolve();
     };
     img.onerror = () => {
       markImageBroken(url);
-      if (!state.signal.aborted) state.onBroken?.(url);
+      if (!state.signal.aborted) work.onBroken?.(url);
       resolve();
     };
     img.src = url;
@@ -902,11 +962,16 @@ async function loadPreloadUrl(url: string, state: PreloadState): Promise<void> {
  * Claim the preload slot on hover intent.
  * External images: cached as blob URLs via requestUrl
  * Internal images: browser preload via Image()
+ *
+ * `hoverCapable` is `canHoverInput()` — the renderer passes the value it reads once per render, and it defaults to reading it here.
  */
 export function setupImagePreload(
   cardEl: HTMLElement,
-  preloadState: PreloadState
+  preloadState: PreloadState,
+  hoverCapable = canHoverInput(cardEl)
 ): void {
+  // Hover intent is the only trigger wired here, and a finger-only device never delivers a hover pointer, so its listeners would only ever filter events out
+  if (!hoverCapable) return;
   setupHoverIntent(
     cardEl,
     () => {

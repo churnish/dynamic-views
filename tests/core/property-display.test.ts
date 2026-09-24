@@ -165,51 +165,39 @@ describe('property-display', () => {
     });
 
     it('should return true for checkbox widget', () => {
-      (mockApp.metadataCache as any).getAllPropertyInfos = vi
-        .fn()
-        .mockReturnValue({
-          done: { widget: 'checkbox' },
-          completed: { widget: 'checkbox' },
-        });
+      mockApp.metadataTypeManager.getAllProperties = vi.fn().mockReturnValue({
+        done: { widget: 'checkbox' },
+        completed: { widget: 'checkbox' },
+      });
 
       expect(isCheckboxProperty(mockApp, 'done')).toBe(true);
       expect(isCheckboxProperty(mockApp, 'completed')).toBe(true);
     });
 
     it('should return false for non-checkbox widget', () => {
-      (mockApp.metadataCache as any).getAllPropertyInfos = vi
-        .fn()
-        .mockReturnValue({
-          title: { widget: 'text' },
-          date: { widget: 'date' },
-        });
+      mockApp.metadataTypeManager.getAllProperties = vi.fn().mockReturnValue({
+        title: { widget: 'text' },
+        date: { widget: 'date' },
+      });
 
       expect(isCheckboxProperty(mockApp, 'title')).toBe(false);
       expect(isCheckboxProperty(mockApp, 'date')).toBe(false);
     });
 
     it('should strip note. prefix before checking', () => {
-      (mockApp.metadataCache as any).getAllPropertyInfos = vi
-        .fn()
-        .mockReturnValue({
-          done: { widget: 'checkbox' },
-        });
+      mockApp.metadataTypeManager.getAllProperties = vi.fn().mockReturnValue({
+        done: { widget: 'checkbox' },
+      });
 
       expect(isCheckboxProperty(mockApp, 'note.done')).toBe(true);
     });
 
     it('should return false for missing property', () => {
-      (mockApp.metadataCache as any).getAllPropertyInfos = vi
+      mockApp.metadataTypeManager.getAllProperties = vi
         .fn()
         .mockReturnValue({});
 
       expect(isCheckboxProperty(mockApp, 'missing')).toBe(false);
-    });
-
-    it('should handle missing getAllPropertyInfos method', () => {
-      delete (mockApp.metadataCache as any).getAllPropertyInfos;
-
-      expect(isCheckboxProperty(mockApp, 'done')).toBe(false);
     });
   });
 

@@ -11,8 +11,12 @@
  * ceiling.
  */
 
-import type { ViewDefaults } from '../types';
-import { VIEW_DEFAULTS } from '../constants';
+import type { ViewDefaults, ViewKind } from '../types';
+import {
+  BASES_DEFAULTS,
+  getMinimumColumnsDefault,
+  VIEW_DEFAULTS,
+} from '../constants';
 import {
   CARD_BACKGROUND_PRESETS,
   SHADOW_COLOR_PRESETS,
@@ -98,8 +102,10 @@ export function hasExpectedValueType(
  * field that is not an enum. Callers compare against what they passed in to
  * learn whether a repair happened.
  *
- * minimumColumns is exempt for the same reason as the type check — its stored
- * strings never match the numeric default, so every store would look invalid.
+ * minimumColumns is exempt because a template holds it as the number 1 or 2,
+ * which VALID_VIEW_VALUES' string list ('one'/'two') would flag as invalid and
+ * reset to the default — the YAML store's own 'one'/'two' strings already pass
+ * that same check unexempted.
  */
 export function repairEnumValue(key: string, value: unknown): unknown {
   if (key === 'minimumColumns') return value;
@@ -114,8 +120,9 @@ export function repairEnumValue(key: string, value: unknown): unknown {
 }
 
 /**
- * Valid [min, max] for numeric ViewDefaults fields. Must agree with the slider
- * bounds in getBasesViewOptions() — a hand-edited .base file can carry any number.
+ * Valid [min, max] for numeric ViewDefaults fields. The schema's sliders in
+ * getBasesViewOptions() read their min/max bounds from here directly — a
+ * hand-edited .base file can still carry any number outside them.
  */
 export const VIEW_DEFAULTS_RANGES: Record<string, [number, number]> = {
   cardSize: [50, 800],
@@ -160,4 +167,143 @@ export function parseEmbeddedHeight(value: unknown): number {
 // and -5 into a 5px cap, inventing a value the user never typed.
 function normalizeNumericText(raw: string): string {
   return raw.trim().replace(/[\s,]/g, '').replace(/px$/i, '');
+}
+
+/** Options distinguishing the two repairViewSettingsRecord() callers. */
+export interface RepairViewSettingsOptions {
+  /** Passed through to hasExpectedValueType's per-store type exemptions. */
+  store: ViewSettingStore;
+  /** The full set of keys this record may carry — Bases-native keys plus
+   *  ViewDefaults for YAML, ViewDefaults alone for a template. */
+  allowedKeys: ReadonlySet<string>;
+  /** View-type-specific minimumColumns default, for the sparse pass's carve-out
+   *  and (when clampNumbers is set) the numeric validity check. */
+  viewType: ViewKind;
+  /** Templates clamp out-of-range numbers to the slider bounds and reject a
+   *  minimumColumns value that isn't exactly 1 or 2. YAML does neither: Bases'
+   *  own controls already keep a hand-set value in range, and a hand-edited
+   *  minimumColumns is a string outside repairEnumValue's reach either way. */
+  clampNumbers?: boolean;
+  /** The active template, when there is one. YAML's sparse pass preserves a
+   *  VIEW_DEFAULTS-matching key the template shadows with a different value —
+   *  the VIEW_DEFAULTS value is then a meaningful, explicit choice rather than
+   *  an accidental default. A template has no other template to compare
+   *  against, so it never passes this. */
+  template?: Partial<ViewDefaults>;
+  /** YAML's embeddedHeight rides a text control, so it is compared and
+   *  normalized through parseEmbeddedHeight rather than a raw equality check.
+   *  A template stores the cap already parsed and needs neither. */
+  normalizeEmbeddedHeight?: boolean;
+}
+
+/**
+ * Shared per-key repair pass for a Dynamic Views settings record — one view's
+ * YAML entry in a `.base` file (cleanUpBaseFile, bases/utils.ts) or a stored
+ * template (cleanupTemplateSettings, persistence.ts). Mutates `record` in
+ * place and returns whether anything changed.
+ *
+ * Skeleton: an allowlist filter, a type check, enum repair, then a sparse pass
+ * that drops VIEW_DEFAULTS-matching keys — skipping BASES_DEFAULTS keys, and
+ * carving out minimumColumns for its view-type-specific default. The options
+ * above cover the real differences between the two callers.
+ */
+export function repairViewSettingsRecord(
+  record: Record<string, unknown>,
+  options: RepairViewSettingsOptions
+): boolean {
+  const {
+    store,
+    allowedKeys,
+    viewType,
+    clampNumbers,
+    template,
+    normalizeEmbeddedHeight,
+  } = options;
+  let changed = false;
+
+  for (const key of Object.keys(record)) {
+    if (!allowedKeys.has(key)) {
+      delete record[key];
+      changed = true;
+      continue;
+    }
+
+    if (!hasExpectedValueType(key, record[key], store)) {
+      delete record[key];
+      changed = true;
+      continue;
+    }
+
+    if (clampNumbers) {
+      // minimumColumns has no VIEW_DEFAULTS_RANGES entry and is exempt from
+      // repairEnumValue below, so it needs its own validity check here —
+      // anything but exactly 1 or 2 is a corrupted or hand-edited value with
+      // no per-field default to repair it to.
+      if (key === 'minimumColumns') {
+        if (record[key] !== 1 && record[key] !== 2) {
+          delete record[key];
+          changed = true;
+        }
+        continue;
+      }
+
+      const range = VIEW_DEFAULTS_RANGES[key];
+      const rawValue = record[key];
+      if (range && typeof rawValue === 'number') {
+        const clamped = Math.min(Math.max(rawValue, range[0]), range[1]);
+        const rounded = FRACTIONAL_VIEW_DEFAULTS.has(key)
+          ? clamped
+          : Math.round(clamped);
+        if (rounded !== rawValue) {
+          record[key] = rounded;
+          changed = true;
+        }
+      }
+    }
+
+    const repaired = repairEnumValue(key, record[key]);
+    if (repaired !== record[key]) {
+      record[key] = repaired;
+      changed = true;
+    }
+  }
+
+  for (const key of Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]) {
+    if (key in BASES_DEFAULTS) continue;
+    const value = record[key];
+    if (value === undefined) continue;
+
+    if (key === 'minimumColumns') {
+      const minColDefault = getMinimumColumnsDefault(viewType);
+      if (value === minColDefault) {
+        delete record[key];
+        changed = true;
+      }
+      continue;
+    }
+
+    const isDefault =
+      normalizeEmbeddedHeight && key === 'embeddedHeight'
+        ? parseEmbeddedHeight(value) === VIEW_DEFAULTS[key]
+        : value === VIEW_DEFAULTS[key];
+
+    if (isDefault) {
+      // Preserve if the active template would change the effective default.
+      if (template && key in template) continue;
+      delete record[key];
+      changed = true;
+    } else if (normalizeEmbeddedHeight && key === 'embeddedHeight') {
+      // Bases' text control assigns its value only when it is a string, so a
+      // number here — hand-edited, or injected from a template — leaves the
+      // field blank while the cap is live. Store the parsed string form so the
+      // field always shows the cap the view is actually using.
+      const normalized = String(parseEmbeddedHeight(value));
+      if (record[key] !== normalized) {
+        record[key] = normalized;
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
 }

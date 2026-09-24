@@ -2,24 +2,16 @@ import { Plugin } from 'obsidian';
 import type {
   PluginData,
   PluginSettings,
-  ViewDefaults,
   ViewKind,
   SettingsTemplate,
 } from './types';
 import {
-  BASES_DEFAULTS,
   PLUGIN_SETTINGS,
   PLUGIN_SETTINGS_CHANGE,
   VIEW_DEFAULTS,
 } from './constants';
 import { sanitizeObject } from './utils/sanitize';
-import {
-  FRACTIONAL_VIEW_DEFAULTS,
-  hasExpectedValueType,
-  repairEnumValue,
-  VIEW_DEFAULTS_RANGES,
-} from './core/view-validation';
-import { getMinimumColumnsDefault } from './core/settings-schema';
+import { repairViewSettingsRecord } from './core/view-validation';
 
 const VIEW_DEFAULTS_KEYS = new Set(Object.keys(VIEW_DEFAULTS));
 const PLUGIN_SETTINGS_KEYS = new Set(Object.keys(PLUGIN_SETTINGS));
@@ -107,85 +99,30 @@ function cleanupTemplateSettings(
   settings: Record<string, unknown>,
   viewType: ViewKind
 ): boolean {
-  let changed = false;
-
-  for (const key of Object.keys(settings)) {
-    // Remove keys not in allowed set
-    if (!VIEW_DEFAULTS_KEYS.has(key)) {
-      delete settings[key];
-      changed = true;
-      continue;
-    }
-
-    // Delete values whose type doesn't match VIEW_DEFAULTS. The 'template'
-    // store applies the embeddedHeight check that YAML exempts — a template
-    // holds the cap already parsed, so a string here is a mistyped value.
-    if (!hasExpectedValueType(key, settings[key], 'template')) {
-      delete settings[key];
-      changed = true;
-      continue;
-    }
-
-    // Clamp numeric values to the schema's slider bounds — a hand-edited
-    // data.json can carry any number, same reasoning as getNumber() in
-    // settings-schema.ts.
-    const range = VIEW_DEFAULTS_RANGES[key];
-    const rawValue = settings[key];
-    if (range && typeof rawValue === 'number') {
-      const clamped = Math.min(Math.max(rawValue, range[0]), range[1]);
-      const rounded = FRACTIONAL_VIEW_DEFAULTS.has(key)
-        ? clamped
-        : Math.round(clamped);
-      if (rounded !== rawValue) {
-        settings[key] = rounded;
-        changed = true;
-      }
-    }
-
-    // Reset stale enum values to the field's default
-    const repaired = repairEnumValue(key, settings[key]);
-    if (repaired !== settings[key]) {
-      settings[key] = repaired;
-      changed = true;
-    }
-  }
-
-  // Remove keys that match VIEW_DEFAULTS (sparse templates).
-  // Skip keys where BASES_DEFAULTS overrides VIEW_DEFAULTS
-  // (same guard as cleanUpBaseFile in utils.ts).
-  for (const key of Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]) {
-    if (key in BASES_DEFAULTS) continue;
-    if (settings[key] === undefined) continue;
-
-    // minimumColumns: view-type-specific default (templates store numbers)
-    if (key === 'minimumColumns') {
-      const minColDefault = getMinimumColumnsDefault(viewType);
-      if (settings[key] === minColDefault) {
-        delete settings[key];
-        changed = true;
-      }
-      continue;
-    }
-
-    // All other keys: compare to VIEW_DEFAULTS
-    if (settings[key] === VIEW_DEFAULTS[key]) {
-      delete settings[key];
-      changed = true;
-    }
-  }
-
-  return changed;
+  return repairViewSettingsRecord(settings, {
+    store: 'template',
+    allowedKeys: VIEW_DEFAULTS_KEYS,
+    viewType,
+    clampNumbers: true,
+  });
 }
 
-/** Shallow equality between two sparse PluginSettings objects — same keys, same values. */
-function isSameSparseSettings(
+/** Keys where two sparse PluginSettings objects disagree — present with a
+ *  different value in one, or present in only one. An empty result means the
+ *  two are equivalent. */
+function diffSparseSettingsKeys(
   a: Partial<PluginSettings>,
   b: Partial<PluginSettings>
-): boolean {
-  const aKeys = Object.keys(a) as (keyof PluginSettings)[];
-  const bKeys = Object.keys(b) as (keyof PluginSettings)[];
-  if (aKeys.length !== bKeys.length) return false;
-  return aKeys.every((key) => a[key] === b[key]);
+): Set<keyof PluginSettings> {
+  const keys = new Set<keyof PluginSettings>([
+    ...(Object.keys(a) as (keyof PluginSettings)[]),
+    ...(Object.keys(b) as (keyof PluginSettings)[]),
+  ]);
+  const changed = new Set<keyof PluginSettings>();
+  for (const key of keys) {
+    if (a[key] !== b[key]) changed.add(key);
+  }
+  return changed;
 }
 
 export class PersistenceManager {
@@ -231,6 +168,17 @@ export class PersistenceManager {
 
     // Clean up stale keys/values in templates
     let templatesDirty = false;
+
+    // Delete template entries under any key other than the two view types —
+    // stale data from an older plugin version, or a hand-edited data.json. The
+    // loop below only ever looks at 'grid'/'masonry', so a third key would
+    // otherwise survive untouched forever.
+    for (const key of Object.keys(this.data.templates)) {
+      if (key === 'grid' || key === 'masonry') continue;
+      delete (this.data.templates as Record<string, unknown>)[key];
+      templatesDirty = true;
+    }
+
     for (const viewType of ['grid', 'masonry'] as const) {
       const template = this.data.templates[viewType];
       if (template === undefined) continue;
@@ -286,11 +234,17 @@ export class PersistenceManager {
     // fires on every keystroke, and most of those (typing then backspacing
     // within one non-default value, for instance) produce an identical sparse
     // object to the one already saved.
-    if (isSameSparseSettings(this.data.pluginSettings, sparse)) return;
+    const changedKeys = diffSparseSettingsKeys(
+      this.data.pluginSettings,
+      sparse
+    );
+    if (changedKeys.size === 0) return;
 
     this.data.pluginSettings = sparse;
     await this.save();
-    this.plugin.app.workspace.trigger(PLUGIN_SETTINGS_CHANGE);
+    // Carries which keys changed so a listener can skip work a render-inert
+    // key (e.g. randomizeAction) never needs.
+    this.plugin.app.workspace.trigger(PLUGIN_SETTINGS_CHANGE, changedKeys);
   }
 
   getSettingsTemplate(viewType: ViewKind): SettingsTemplate | undefined {

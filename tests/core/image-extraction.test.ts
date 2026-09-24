@@ -705,6 +705,52 @@ image: https://example.com/cover.png
       });
     });
 
+    // Broken-URL bookkeeping compares these against img.src, which the browser
+    // normalizes on assignment — so a URL extracted from a note body must be
+    // serialized the same way processImagePaths already serializes properties (image.ts)
+    describe('external URL normalization', () => {
+      it('percent-encodes a space', async () => {
+        const raw = 'https://example.com/my photo.png';
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
+
+        const result = await extractImageEmbeds(mockFile, mockApp);
+
+        const img = document.createElement('img');
+        img.src = raw;
+        expect(result).toEqual([img.src]);
+      });
+
+      it('percent-encodes non-ASCII characters', async () => {
+        const raw = 'https://example.com/фото.png';
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
+
+        const result = await extractImageEmbeds(mockFile, mockApp);
+
+        const img = document.createElement('img');
+        img.src = raw;
+        expect(result).toEqual([img.src]);
+      });
+
+      it('lowercases an uppercase host', async () => {
+        const raw = 'https://EXAMPLE.com/photo.png';
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
+
+        const result = await extractImageEmbeds(mockFile, mockApp);
+
+        expect(result).toEqual(['https://example.com/photo.png']);
+      });
+
+      // img.src reports an unparseable value raw, so the raw string still matches
+      it('keeps a URL the parser rejects as written', async () => {
+        const raw = 'https://exa mple.com/a.png';
+        mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
+
+        const result = await extractImageEmbeds(mockFile, mockApp);
+
+        expect(result).toEqual([raw]);
+      });
+    });
+
     // Obsidian resolves link targets containing square brackets (#200)
     describe('square brackets in file names', () => {
       it('should extract a wikilink embed with brackets in the name', async () => {

@@ -8,6 +8,7 @@ export class App {
   vault = new Vault();
   workspace = new Workspace();
   metadataCache = new MetadataCache();
+  metadataTypeManager = new MetadataTypeManager();
   fileManager = new FileManager();
 }
 
@@ -83,6 +84,12 @@ export class MetadataCache {
 
   getBacklinksForFile(file: TFile): { data: Map<string, any[]> } | null {
     return { data: new Map() };
+  }
+}
+
+export class MetadataTypeManager {
+  getAllProperties(): Record<string, { name?: string; widget?: string }> {
+    return {};
   }
 }
 

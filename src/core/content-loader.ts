@@ -5,7 +5,7 @@ import { resolveEmojiValue } from '../utils/emoji-value';
 import { resolveLucideIconName } from '../utils/icon-name';
 import { processImagePaths, resolveInternalImagePaths } from './image';
 import { extractImageEmbeds } from './image-extraction';
-import { resourceUrlMatchesFile } from './image-loader';
+import { decodeResourcePath, decodedPathMatchesFile } from './image-loader';
 import { loadNotePreview, hasTextPreviewValue } from './text-preview';
 import { MAX_MULTI_IMAGES } from './constants';
 import type { ImageOutcome } from '../types';
@@ -19,10 +19,41 @@ const inFlightTextPreviews = new Map<TFile, Map<string, Promise<string>>>();
 
 const inFlightImages = new Map<TFile, Map<string, Promise<ImageOutcome>>>();
 
+/** An image result beside the decoded paths of the resource URLs it holds — decoded once at insertion, so an image edit's invalidation scan never re-decodes the cache. */
+interface CachedImageResult {
+  outcome: ImageOutcome;
+  decodedPaths: string[];
+}
+
 // Module-level result caches survive view instance destruction, so
 // back/forward navigation serves content from memory instead of disk.
 const cachedTextPreviews = new Map<TFile, Map<string, string>>();
-const cachedImageResults = new Map<TFile, Map<string, ImageOutcome>>();
+const cachedImageResults = new Map<TFile, Map<string, CachedImageResult>>();
+
+/** Every outcome field at its "nothing found" value — each loader outcome below is this with the field that differs spread over it. */
+const EMPTY_IMAGE_OUTCOME: Readonly<ImageOutcome> = {
+  images: null,
+  hasImage: false,
+  color: null,
+  icon: null,
+  emoji: null,
+};
+
+/** Wrap an outcome for the module cache, decoding its resource paths now rather than on every invalidation. */
+function toCachedImageResult(outcome: ImageOutcome): CachedImageResult {
+  const urls =
+    outcome.images === null
+      ? []
+      : Array.isArray(outcome.images)
+        ? outcome.images
+        : [outcome.images];
+  const decodedPaths: string[] = [];
+  for (const url of urls) {
+    const decodedPath = decodeResourcePath(url);
+    if (decodedPath !== null) decodedPaths.push(decodedPath);
+  }
+  return { outcome, decodedPaths };
+}
 
 /** Read a two-level cache, or undefined when either level misses. */
 function readNested<T>(
@@ -108,14 +139,16 @@ export function invalidateImageResultsForFile(file: TFile): void {
  * app restart.
  */
 export function invalidateImageResultsReferencing(filePath: string): void {
+  // Every in-flight registration goes, not just matching ones: a load's URLs are unknown until it settles, and any of them may already hold the pre-edit mtime. Dropping the registration makes the continuation's `=== loadPromise` check skip its module-cache write; its callers still get the result they awaited.
+  inFlightImages.clear();
   if (cachedImageResults.size === 0) return;
   for (const [file, inner] of cachedImageResults) {
-    for (const [key, result] of inner) {
-      if (result.images === null) continue;
-      const urls = Array.isArray(result.images)
-        ? result.images
-        : [result.images];
-      if (urls.some((url) => resourceUrlMatchesFile(url, filePath))) {
+    for (const [key, entry] of inner) {
+      if (
+        entry.decodedPaths.some((decodedPath) =>
+          decodedPathMatchesFile(decodedPath, filePath)
+        )
+      ) {
         inner.delete(key);
       }
     }
@@ -190,11 +223,9 @@ export async function loadImageForEntry(
     VALID_IMAGE_EXTENSIONS.includes(file.extension?.toLowerCase() ?? '')
   ) {
     imageCache.set(file, {
+      ...EMPTY_IMAGE_OUTCOME,
       images: app.vault.getResourcePath(file),
       hasImage: true,
-      color: null,
-      icon: null,
-      emoji: null,
     });
     return;
   }
@@ -226,7 +257,7 @@ export async function loadImageForEntry(
 
   const cached = readNested(cachedImageResults, file, cacheKey);
   if (cached) {
-    imageCache.set(file, cached);
+    imageCache.set(file, cached.outcome);
     return;
   }
 
@@ -239,13 +270,7 @@ export async function loadImageForEntry(
       // explicit colour outranks whatever the note happens to contain.
       const firstCandidate = getFirstImageCandidate(imagePropertyValues);
       if (isCssColor(firstCandidate)) {
-        return {
-          images: null,
-          hasImage: false,
-          color: firstCandidate,
-          icon: null,
-          emoji: null,
-        };
+        return { ...EMPTY_IMAGE_OUTCOME, color: firstCandidate };
       }
 
       // Tested after the colour, never before: Lucide gains names steadily, so
@@ -255,13 +280,7 @@ export async function loadImageForEntry(
       // no colour syntax carries that prefix, so the colour test cannot claim it.
       const iconName = resolveLucideIconName(firstCandidate);
       if (iconName) {
-        return {
-          images: null,
-          hasImage: false,
-          color: null,
-          icon: iconName,
-          emoji: null,
-        };
+        return { ...EMPTY_IMAGE_OUTCOME, icon: iconName };
       }
 
       // Last of the three non-path outcomes. Order against the icon test is free
@@ -271,13 +290,7 @@ export async function loadImageForEntry(
       // register an emoji id and win it here. Pathological, and not coded around.
       const emoji = resolveEmojiValue(firstCandidate);
       if (emoji) {
-        return {
-          images: null,
-          hasImage: false,
-          color: null,
-          icon: null,
-          emoji,
-        };
+        return { ...EMPTY_IMAGE_OUTCOME, emoji };
       }
 
       // Filter to only valid string paths before processing
@@ -295,7 +308,7 @@ export async function loadImageForEntry(
         ...externalUrls,
       ];
 
-      // Handle embed images based on showFileImages mode
+      // Handle embed images based on showFileImages mode. 'never' needs no branch: it uses property images only, which validImages already holds.
       if (showFileImages === 'always') {
         // Pull from properties first, then append in-note embeds
         // Skip parsing if property already has max images
@@ -308,9 +321,6 @@ export async function loadImageForEntry(
         if (validImages.length === 0) {
           validImages = await extractImageEmbeds(file, app, embedOptions);
         }
-      } else if (showFileImages === 'never') {
-        // Only use property images, never use embeds
-        // No action needed - validImages already contains only property images
       }
 
       if (validImages.length > 0) {
@@ -318,32 +328,18 @@ export async function loadImageForEntry(
         const limitedImages = validImages.slice(0, MAX_MULTI_IMAGES);
         // Return as array if multiple, string if single
         return {
+          ...EMPTY_IMAGE_OUTCOME,
           images: limitedImages.length > 1 ? limitedImages : limitedImages[0],
           hasImage: true,
-          color: null,
-          icon: null,
-          emoji: null,
         };
       } else {
         // No images available
-        return {
-          images: null,
-          hasImage: false,
-          color: null,
-          icon: null,
-          emoji: null,
-        };
+        return { ...EMPTY_IMAGE_OUTCOME };
       }
     } catch (error) {
       console.error(`Failed to load image for ${path}:`, error);
       // Return failure result to prevent infinite retry loops
-      return {
-        images: null,
-        hasImage: false,
-        color: null,
-        icon: null,
-        emoji: null,
-      };
+      return { ...EMPTY_IMAGE_OUTCOME };
     }
   })();
 
@@ -359,29 +355,37 @@ export async function loadImageForEntry(
     // was meant to prevent exactly that. The caller's own cache write above
     // is unaffected: that caller's request genuinely did resolve to `result`.
     if (readNested(inFlightImages, file, cacheKey) === loadPromise) {
-      writeNested(cachedImageResults, file, cacheKey, result);
+      writeNested(
+        cachedImageResults,
+        file,
+        cacheKey,
+        toCachedImageResult(result)
+      );
     }
   } finally {
     deleteNested(inFlightImages, file, cacheKey);
   }
 }
 
-/** Entries per batch for the parallel loaders below — bounds how many loads
- *  run concurrently so a large view does not fire hundreds of reads/network
- *  requests in a single tick. */
-const LOAD_BATCH_SIZE = 32;
+/** Loads in flight at once for the parallel loaders below — bounds concurrency so a large view does not fire hundreds of reads/network requests in a single tick. */
+const LOAD_CONCURRENCY = 32;
 
-/** Run `task` over every item in `items`, `LOAD_BATCH_SIZE` at a time. Each
- *  task writes its own result into a cache, so ordering across batches does
- *  not matter. */
-async function runInBatches<T>(
+/** Run `task` over every item with at most `LOAD_CONCURRENCY` in flight. A pool of workers pulls from one shared index, so a slow load holds up only its own worker — fixed batches made every item wait on the slowest one of the batch before it. Each task writes its own result into a cache, so completion order does not matter. */
+async function runPooled<T>(
   items: T[],
   task: (item: T) => Promise<void>
 ): Promise<void> {
-  for (let i = 0; i < items.length; i += LOAD_BATCH_SIZE) {
-    const batch = items.slice(i, i + LOAD_BATCH_SIZE);
-    await Promise.all(batch.map(task));
-  }
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    // The index is claimed before the await, so no two workers take one item
+    while (nextIndex < items.length) {
+      await task(items[nextIndex++]);
+    }
+  };
+  const workers: Promise<void>[] = [];
+  const workerCount = Math.min(LOAD_CONCURRENCY, items.length);
+  for (let i = 0; i < workerCount; i++) workers.push(worker());
+  await Promise.all(workers);
 }
 
 /**
@@ -407,7 +411,7 @@ export async function loadImagesForEntries(
     youtubeTargetWidth?: number;
   }
 ): Promise<void> {
-  await runInBatches(entries, (entry) =>
+  await runPooled(entries, (entry) =>
     loadImageForEntry(
       entry.file,
       app,
@@ -542,7 +546,7 @@ export async function loadTextPreviewsForEntries(
   preserveHeadings?: boolean,
   preserveNewlines?: boolean
 ): Promise<void> {
-  await runInBatches(entries, (entry) =>
+  await runPooled(entries, (entry) =>
     loadTextPreviewForEntry(
       entry.file,
       app,

@@ -43,22 +43,19 @@ import type {
   ImageOutcome,
   PluginSettings,
   ResolvedSettings,
+  SettingsTemplate,
   ViewDefaults,
+  ViewKind,
 } from '../types';
 import {
-  BASES_DEFAULTS,
   SEEDED_TITLE_PROPERTY,
   VIEW_DEFAULTS,
   GRID_VIEW_TYPE,
+  isCardViewType,
 } from '../constants';
-import {
-  hasExpectedValueType,
-  parseEmbeddedHeight,
-  repairEnumValue,
-} from '../core/view-validation';
+import { repairViewSettingsRecord } from '../core/view-validation';
 import { isUninitializedViewRecord } from './base-file';
 import { getOwnerWindow } from '../utils/owner-window';
-import type DynamicViews from '../../main';
 
 /**
  * Keys allowed in Dynamic Views .base view entries.
@@ -95,7 +92,7 @@ const ALLOWED_VIEW_KEYS = new Set<string>([
 export async function cleanUpBaseFile(
   app: App,
   file: TFile | null,
-  plugin: DynamicViews,
+  getSettingsTemplate: (viewType: ViewKind) => SettingsTemplate | undefined,
   callerViewName?: string
 ): Promise<Map<string, boolean> | null> {
   if (!file || !file.path.endsWith('.base')) return null;
@@ -133,28 +130,23 @@ export async function cleanUpBaseFile(
       if (typeof view !== 'object' || view === null) continue;
       const viewObj = view as Record<string, unknown>;
       const viewType = viewObj.type;
-      if (
-        typeof viewType !== 'string' ||
-        !viewType.startsWith('dynamic-views-')
-      )
-        continue;
+      if (typeof viewType !== 'string' || !isCardViewType(viewType)) continue;
 
       const viewName = viewObj.name as string | undefined;
-      const vt = viewType === GRID_VIEW_TYPE ? 'grid' : 'masonry';
-      const template = plugin.persistenceManager.getSettingsTemplate(vt);
+      const viewKind = viewType === GRID_VIEW_TYPE ? 'grid' : 'masonry';
+      const template = getSettingsTemplate(viewKind);
 
       // Initialize views that have never been through this pass
       if (viewName) {
         // Persist what the legacy `id` clause in isUninitializedViewRecord infers, so the view survives the day that clause is deleted.
-        // No changeCount: the `id` strip in the allowlist loop below always
-        // rewrites the file, so this stamp rides along with it.
-        if (typeof viewObj.id === 'string') viewObj.newView = false;
-        // The marker `newView` replaced, mapped the same way. Gap-fill already
-        // protects such a view's settings, but not a title its user cleared by
-        // deleting the key — without this the seed below puts file.name back.
-        // Stripped by the same allowlist loop, so again no changeCount.
+        if (typeof viewObj.id === 'string') {
+          viewObj.newView = false;
+          changeCount++;
+        }
+        // The marker `newView` replaced, mapped the same way — gap-fill already protects such a view's settings, but not a title its user cleared by deleting the key.
         if (viewObj['_dynamic-views-initialized'] === true) {
           viewObj.newView = false;
+          changeCount++;
         }
 
         const isNew = isUninitializedViewRecord((key) => viewObj[key]);
@@ -182,14 +174,7 @@ export async function cleanUpBaseFile(
               }
             }
           }
-          // After the template, not before it: gap-fill leaves the template
-          // unable to overwrite a seed, so a template naming a title wins only by
-          // getting there first.
-          // Runs once per view, ever: a property picker clears by deleting its key, so no default can express "already seeded".
-          // Tests key presence, not the value. The picker clears by deletion, so a
-          // stored '' never came from it — it reaches a file only by hand edit or
-          // an older build, and leaving such a view titleless is the safer reading
-          // now that this branch also sees views of any age.
+          // Seeded after template injection, so a template naming its own title wins by getting there first, and gated on key PRESENCE rather than the value — a property picker clears titleProperty by deleting the key, so a stored '' never came from a picker and reaches the file only by hand edit or an older build. This branch, which now sees views of any age, leaves such a view titleless rather than re-seeding it; there is no default value that could mean "already seeded" instead.
           if (!('titleProperty' in viewObj)) {
             viewObj.titleProperty = SEEDED_TITLE_PROPERTY;
             changeCount++;
@@ -201,66 +186,16 @@ export async function cleanUpBaseFile(
         newViewByName.set(viewName, isNew);
       }
 
-      for (const key of Object.keys(viewObj)) {
-        // Remove unrecognized keys
-        if (!ALLOWED_VIEW_KEYS.has(key)) {
-          delete viewObj[key];
-          changeCount++;
-          continue;
-        }
-
-        // Delete values whose type doesn't match VIEW_DEFAULTS. The 'yaml' store
-        // exempts embeddedHeight, whose text control writes a string here —
-        // values that parse to no cap are dropped by the sparse pass below.
-        if (!hasExpectedValueType(key, viewObj[key], 'yaml')) {
-          delete viewObj[key];
-          changeCount++;
-          continue;
-        }
-
-        // Reset stale enum values to config-level defaults
-        const repaired = repairEnumValue(key, viewObj[key]);
-        if (repaired !== viewObj[key]) {
-          viewObj[key] = repaired;
-          changeCount++;
-        }
-      }
-
-      // Remove keys that match VIEW_DEFAULTS (sparse YAML).
-      // Skip keys where BASES_DEFAULTS overrides VIEW_DEFAULTS — for those,
-      // the VIEW_DEFAULTS value is a meaningful non-default choice in Bases context.
-      // Also skip keys where a template has a different value — the VIEW_DEFAULTS
-      // value is an explicit user choice that differs from the effective default.
-      for (const key of Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]) {
-        if (key in BASES_DEFAULTS) continue;
-        const value = viewObj[key];
-        if (value === undefined) continue;
-
-        // embeddedHeight compares parsed, not raw: the text control writes "" or
-        // "0" for "no cap" and neither is === the 0 default, so a raw compare
-        // would leave a meaningless key behind in the file.
-        // (minimumColumns: YAML "one"/"two" never === VIEW_DEFAULTS number, so naturally preserved)
-        const isDefault =
-          key === 'embeddedHeight'
-            ? parseEmbeddedHeight(value) === VIEW_DEFAULTS[key]
-            : value === VIEW_DEFAULTS[key];
-        if (isDefault) {
-          // Preserve if template would change the effective default
-          if (template && key in template) continue;
-          delete viewObj[key];
-          changeCount++;
-        } else if (key === 'embeddedHeight') {
-          // Bases' text control assigns its value only when it is a string
-          // (TextComponent.setValue ignores anything else), so a number here —
-          // hand-edited, or injected from a template above — leaves the field
-          // blank while the cap is live. Store the parsed string form so the
-          // field always shows the cap the view is actually using.
-          const normalized = String(parseEmbeddedHeight(value));
-          if (viewObj[key] !== normalized) {
-            viewObj[key] = normalized;
-            changeCount++;
-          }
-        }
+      if (
+        repairViewSettingsRecord(viewObj, {
+          store: 'yaml',
+          allowedKeys: ALLOWED_VIEW_KEYS,
+          viewType: viewKind,
+          template,
+          normalizeEmbeddedHeight: true,
+        })
+      ) {
+        changeCount++;
       }
     }
 

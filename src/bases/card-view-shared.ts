@@ -24,9 +24,10 @@ import { getConfigBaseFile, isUninitializedViewConfig } from './base-file';
 import { recordConfigEmbedded } from './view-context';
 import { loadGroupFolds, saveGroupFolds } from '../core/group-fold-store';
 import { getCardSpacing } from '../utils/style-settings';
-import { newViewOverrides, VIEW_DEFAULTS } from '../constants';
+import { newViewOverrides } from '../constants';
 import { getOwnerWindow } from '../utils/owner-window';
 import { showNotice } from '../utils/notice';
+import { sanitizeString } from '../utils/sanitize';
 import { watchUserScrollIntent } from '../core/user-scroll-intent';
 import {
   createEmbedScrollFade,
@@ -101,8 +102,8 @@ export abstract class CardViewShared extends BasesView {
 
   protected collapsedGroups: Set<string> = new Set();
   private collapsedGroupsLoaded = false;
-  /** The view name the in-memory folds were loaded for — null until the first load. */
-  private collapsedGroupsViewName: string | null = null;
+  /** The view name the in-memory folds were loaded for — undefined until the first load. */
+  private collapsedGroupsViewName: string | undefined = undefined;
   /** A render was skipped because the pane was collapsed; the reveal replays it. */
   protected pendingHiddenRender = false;
   /** One-shot reveal watch for a hidden render skipped before any container observer existed — see armHiddenRenderReveal. */
@@ -166,14 +167,14 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Report whether the view had never been initialized — the caller turns that
-   * into template overrides — and start the `.base` YAML cleanup for it.
+   * Start the `.base` YAML cleanup pass for this view name, unless it has
+   * already run.
    *
-   * The answer comes from the in-memory config, and nothing the render does after
-   * this point reads the file: folds come from localStorage, settings from
-   * `this.config`, and Obsidian re-reads the file through its own watcher either
-   * way. So the pass runs unawaited — awaiting it put a `.base` disk round trip in
-   * front of every first render, which on iOS is a Capacitor bridge hop.
+   * Nothing the render does after this point reads the file: folds come from
+   * localStorage, settings from `this.config`, and Obsidian re-reads the file
+   * through its own watcher either way. So the pass runs unawaited — awaiting
+   * it put a `.base` disk round trip in front of every first render, which on
+   * iOS is a Capacitor bridge hop.
    *
    * An embed takes the same pass, and one `![[file.base]]` line yields several
    * live instances — preview, hidden Live Preview editor, sometimes a detached
@@ -181,30 +182,27 @@ export abstract class CardViewShared extends BasesView {
    * All but one are read-only no-ops on the serialized adapter queue, and the
    * latch keeps even that to a one-off per view name.
    */
-  protected cleanUpForView(viewName: string | undefined): boolean {
-    // Read the marker before the cleanup pass, so the answer describes the view as this render found it rather than as the pass left it.
-    const isNewView = this.isUninitializedView();
+  protected cleanUpForView(viewName: string | undefined): void {
     // An unnamed view has nothing to gain and a write to lose: cleanUpBaseFile gates seeding and stamping on the name, and the latch below keys off it too, so the pass would rewrite the file on every single update without ever latching.
-    if (!viewName) return isNewView;
+    if (!viewName) return;
+    // A ```base code block has no file for cleanUpBaseFile to open — its first line already rejects a null file, so skip the round trip into it entirely.
+    if (!getConfigBaseFile(this.config)) return;
     if (this.cleanedUpForViewName !== viewName) {
-      void this.startCleanUpPass(viewName);
+      this.startCleanUpPass(viewName);
     }
-    return isNewView;
   }
 
   /**
-   * Start one cleanup pass for this view name, or hand back the one already
-   * running for it.
+   * Start one cleanup pass for this view name, unless one is already running
+   * for it.
    *
    * The dedup is what the render no longer awaiting the pass costs: updates
    * arrive in bursts, and without it every update inside one round trip would
    * queue its own `vault.process`, serializing a read-modify-write cycle each
    * against Obsidian's own debounced config write.
    */
-  private startCleanUpPass(viewName: string): Promise<void> {
-    if (this.cleanUpPass && this.cleanUpPassViewName === viewName) {
-      return this.cleanUpPass;
-    }
+  private startCleanUpPass(viewName: string): void {
+    if (this.cleanUpPass && this.cleanUpPassViewName === viewName) return;
     const pass = this.runCleanUpPass(viewName).finally(() => {
       // Only while it is still the current pass — a view switch mid-flight starts a second one, which owns the field from then on.
       if (this.cleanUpPass === pass) {
@@ -214,7 +212,6 @@ export abstract class CardViewShared extends BasesView {
     });
     this.cleanUpPass = pass;
     this.cleanUpPassViewName = viewName;
-    return pass;
   }
 
   /**
@@ -234,7 +231,8 @@ export abstract class CardViewShared extends BasesView {
       const result = await cleanUpBaseFile(
         this.app,
         getConfigBaseFile(this.config),
-        this.plugin,
+        (viewType) =>
+          this.plugin.persistenceManager.getSettingsTemplate(viewType),
         viewName
       );
       // Latch only on a pass that actually processed THIS view. The callerViewName guard returns the file unchanged from inside vault.process, so cleanUpBaseFile still returns a Map — an empty one, which is truthy.
@@ -259,13 +257,16 @@ export abstract class CardViewShared extends BasesView {
    * path: 2058ms with no title, during which `file.name` holds no title role and
    * renders as an ordinary property row instead.
    */
-  private isUninitializedView(): boolean {
+  protected isUninitializedView(): boolean {
     return isUninitializedViewConfig(this.config);
   }
 
-  /** Get the collapse key for a group (sentinel for undefined keys) */
+  /** Get the collapse key for a group (sentinel for undefined keys).
+   *  Sanitized at this single boundary — saveGroupFolds sanitizes again on
+   *  write, so a raw key here would compare unequal to the sanitized one
+   *  loadGroupFolds reads back after a reload, silently losing the fold. */
   protected getCollapseKey(groupKey: string | undefined): string {
-    return groupKey ?? UNDEFINED_GROUP_KEY_SENTINEL;
+    return sanitizeString(groupKey ?? UNDEFINED_GROUP_KEY_SENTINEL);
   }
 
   /** Keys of the groups below and above `groupKey` in render order, nearest
@@ -733,7 +734,7 @@ export abstract class CardViewShared extends BasesView {
         loadGroupFolds(this.app, this.baseFilePath, viewName)
       );
       this.collapsedGroupsLoaded = true;
-      this.collapsedGroupsViewName = viewName ?? null;
+      this.collapsedGroupsViewName = viewName;
     }
   }
 
@@ -805,11 +806,7 @@ export abstract class CardViewShared extends BasesView {
       this.templateCooldownTimer = null;
     }, TEMPLATE_TOGGLE_COOLDOWN_MS);
 
-    const extracted = extractBasesTemplate(
-      this.config,
-      VIEW_DEFAULTS,
-      this.viewKind
-    );
+    const extracted = extractBasesTemplate(this.config, this.viewKind);
     void this.plugin.persistenceManager
       .setSettingsTemplate(this.viewKind, extracted)
       .catch((error) =>

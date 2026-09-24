@@ -111,6 +111,35 @@ describe('PersistenceManager', () => {
     });
   });
 
+  describe('load — stale template kinds', () => {
+    it('deletes a template stored under a key other than grid or masonry, and saves', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: {
+          grid: { cardSize: 400 },
+          list: { cardSize: 400 },
+        },
+      });
+      await manager.load();
+
+      expect(manager.getSettingsTemplate('grid')?.cardSize).toBe(400);
+      expect(mockPlugin.saveData).toHaveBeenCalled();
+      const savedData = (mockPlugin.saveData as Mock).mock.calls[0][0] as {
+        templates?: Record<string, unknown>;
+      };
+      expect(savedData.templates).not.toHaveProperty('list');
+      expect(savedData.templates).toHaveProperty('grid');
+    });
+
+    it('does not save when templates hold only grid and masonry keys', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { cardSize: 400 } },
+      });
+      await manager.load();
+
+      expect(mockPlugin.saveData).not.toHaveBeenCalled();
+    });
+  });
+
   describe('preventSidebarSwipe migration (via load)', () => {
     it('should migrate "disabled" to false and trigger save', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
@@ -481,6 +510,17 @@ describe('PersistenceManager', () => {
       expect(template?.minimumColumns).toBe(2);
     });
 
+    it('should delete a template minimumColumns that is neither 1 nor 2', async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { minimumColumns: 3, cardSize: 400 } },
+      });
+      await manager.load();
+
+      const template = manager.getSettingsTemplate('grid');
+      expect(template).not.toHaveProperty('minimumColumns');
+      expect(template?.cardSize).toBe(400);
+    });
+
     it('should remove keys matching VIEW_DEFAULTS (sparse cleanup)', async () => {
       // cardSize=300 matches VIEW_DEFAULTS, imageFormat="cover" doesn't
       mockPlugin.loadData = vi.fn().mockResolvedValue({
@@ -594,6 +634,20 @@ describe('PersistenceManager', () => {
       await manager.load();
 
       expect(manager.getSettingsTemplate('grid')?.cardSize).toBe(500);
+    });
+  });
+
+  describe('clearSettingsTemplates', () => {
+    it('should remove both templates in exactly one save', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      await manager.setSettingsTemplate('masonry', { cardSize: 250 });
+      (mockPlugin.saveData as Mock).mockClear();
+
+      await manager.clearSettingsTemplates();
+
+      expect(manager.getSettingsTemplate('grid')).toBeUndefined();
+      expect(manager.getSettingsTemplate('masonry')).toBeUndefined();
+      expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
     });
   });
 });

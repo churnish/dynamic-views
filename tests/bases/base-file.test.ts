@@ -5,6 +5,7 @@ import {
   isUninitializedViewConfig,
   isUninitializedViewRecord,
 } from '../../src/bases/base-file';
+import { createBasesConfigStub } from '../helpers/bases-config';
 
 /** The function reads one undocumented member, so a stub carries that member and nothing else. */
 const stub = (shape: unknown) => shape as BasesViewConfig | null | undefined;
@@ -65,10 +66,9 @@ describe('isUninitializedViewConfig', () => {
     values: Record<string, unknown>,
     hasFile: boolean
   ): BasesViewConfig =>
-    stub({
-      get: (key: string) => values[key],
-      query: hasFile ? { file: new TFile() } : {},
-    }) as BasesViewConfig;
+    stub(
+      createBasesConfigStub(values, { file: hasFile ? undefined : false })
+    ) as BasesViewConfig;
 
   it('reads a fresh view with a file as uninitialized', () => {
     expect(isUninitializedViewConfig(configWith({}, true))).toBe(true);

@@ -37,9 +37,6 @@ const KEY_PREFIX = 'dynamic-views-group-fold-';
  * delivers a rename as delete-then-create, so a delete event cannot be trusted
  * to mean the file is gone. Asking whether the path resolves right now needs no
  * such trust.
- *
- * Reads `localStorage` directly because the documented `loadLocalStorage` pair
- * addresses one key at a time and cannot enumerate.
  */
 export function pruneGroupFolds(app: App): void {
   const prefix = `${app.appId}-${KEY_PREFIX}`;

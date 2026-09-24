@@ -1,4 +1,9 @@
-import type { PluginSettings, ViewDefaults, BasesDefaults } from './types';
+import type {
+  PluginSettings,
+  ViewDefaults,
+  BasesDefaults,
+  ViewKind,
+} from './types';
 
 /** Valid image file extensions supported by the plugin */
 export const VALID_IMAGE_EXTENSIONS: string[] = [
@@ -144,6 +149,11 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   viewBackgroundColorCustom: '',
   cssclasses: '',
 };
+
+/** Masonry defaults to 2 minimum columns; all other view types default to 1. */
+export function getMinimumColumnsDefault(viewType?: ViewKind): 1 | 2 {
+  return viewType === 'masonry' ? 2 : 1;
+}
 
 export const BASES_DEFAULTS: BasesDefaults = {
   propertyNamePosition: 'inline',

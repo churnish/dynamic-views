@@ -12,8 +12,11 @@
 import { describe, it, expect, vi, type Mock } from 'vitest';
 import { Notice, TFile } from 'obsidian';
 import { CardViewShared } from '../../src/bases/card-view-shared';
+import { isUninitializedViewConfig } from '../../src/bases/base-file';
 import { getCardSpacing } from '../../src/utils/style-settings';
+import { sanitizeString } from '../../src/utils/sanitize';
 import type { PendingDeleteFocus, ResolvedSettings } from '../../src/types';
+import { createBasesConfigStub } from '../helpers/bases-config';
 
 // syncEmbedScrollFade's contract is when it builds and releases a controller, not
 // what the controller does — the real one needs a laid-out scroller jsdom cannot give.
@@ -305,38 +308,44 @@ describe('isUninitializedView', () => {
     }
   ).isUninitializedView;
 
-  /** `query.file` is what getConfigBaseFile reads; omit it for the code-block case. */
-  const cfgStub = (values: Record<string, unknown>, withFile = true) => ({
-    config: {
-      get: (k: string) => values[k],
-      query: withFile ? { file: new TFile() } : {},
-    },
-  });
-
-  it('treats a view with neither marker as needing the seed', () => {
-    expect(isUninitializedView.call(cfgStub({}))).toBe(true);
-  });
-
-  it('treats an explicit newView: true as needing the seed', () => {
-    expect(isUninitializedView.call(cfgStub({ newView: true }))).toBe(true);
-  });
-
-  it('leaves an initialized view alone', () => {
-    expect(isUninitializedView.call(cfgStub({ newView: false }))).toBe(false);
-  });
-
-  // The C1 guarantee at the render layer: a view written before `newView` existed
-  // carries the retired id, and re-seeding it would overwrite a cleared title.
-  it('leaves a view carrying the retired id alone', () => {
-    expect(isUninitializedView.call(cfgStub({ id: 'oebzbo Masonry' }))).toBe(
-      false
+  // Every behavioral case — neither marker, newView true/false, the retired
+  // id, and the fileless code-block form — is isUninitializedViewConfig's own
+  // to prove (see base-file.ts). This only has to show the render-side method
+  // is a pure delegation to it, for an arbitrary config.
+  it("delegates to isUninitializedViewConfig with the view's own config", () => {
+    const config = createBasesConfigStub({ newView: true });
+    expect(isUninitializedView.call({ config })).toBe(
+      isUninitializedViewConfig(config as never)
     );
   });
+});
 
-  // A ```base code block has no file to persist a marker into, so it would read
-  // as new on every render and re-seed forever.
-  it('leaves a code-block view alone, having nowhere to record the marker', () => {
-    expect(isUninitializedView.call(cfgStub({}, false))).toBe(false);
+// ---------------------------------------------------------------------------
+// getCollapseKey — the one place fold keys are sanitized before use
+// ---------------------------------------------------------------------------
+
+/**
+ * saveGroupFolds (core/group-fold-store.ts) sanitizes again on write, so a raw
+ * key here would compare unequal to the sanitized one loadGroupFolds reads
+ * back after a reload — silently losing the fold. Sanitizing at this single
+ * boundary keeps the Set, the render hash, and the store all in agreement.
+ */
+describe('getCollapseKey', () => {
+  const getCollapseKey = (
+    CardViewShared.prototype as unknown as {
+      getCollapseKey: (this: unknown, groupKey: string | undefined) => string;
+    }
+  ).getCollapseKey;
+
+  it('sanitizes a control character out of a group key the same way the store does', () => {
+    const dirty = 'Fiction\x00Shelf';
+    const key = getCollapseKey.call(undefined, dirty);
+
+    expect(key).toBe(sanitizeString(dirty));
+    // A fixed point: re-sanitizing the output must not change it, or a save
+    // (which sanitizes again) and a fresh getCollapseKey call could still land
+    // on two different strings for the same group.
+    expect(sanitizeString(key)).toBe(key);
   });
 });
 
@@ -625,16 +634,14 @@ describe('teardownTemplateCooldown', () => {
 describe('cleanUpForView', () => {
   const cleanUpForView = (
     CardViewShared.prototype as unknown as {
-      cleanUpForView: (
-        this: LatchStub,
-        viewName: string | undefined
-      ) => boolean;
+      cleanUpForView: (this: LatchStub, viewName: string | undefined) => void;
     }
   ).cleanUpForView;
 
   interface LatchStub {
     cleanedUpForViewName: string | undefined;
     cleanUpPass: Promise<void> | null;
+    cleanUpPassViewName: string | undefined;
   }
 
   /** Real prototype so the `plugin`, file and marker readers all run. */
@@ -674,14 +681,14 @@ describe('cleanUpForView', () => {
 
   beforeEach(() => cleanUpBaseFile.mockReset());
 
-  // The whole point of the split: the answer comes from the in-memory config, so
-  // the render gets it without waiting on a `.base` read — a Capacitor bridge hop
-  // on iOS, and the pass behind it a full read-modify-write.
-  it('answers before the pass it started has settled', async () => {
+  // The whole point of the split: cleanUpForView only starts the pass — it no
+  // longer reports isNew itself, so nothing here waits on a `.base` read (a
+  // Capacitor bridge hop on iOS) before the latch settles.
+  it('leaves the latch unset until the pass it started settles', async () => {
     const release = heldPass();
     const view = latchStub();
 
-    expect(cleanUpForView.call(view, 'Grid')).toBe(true);
+    cleanUpForView.call(view, 'Grid');
     expect(view.cleanedUpForViewName).toBeUndefined();
 
     release(new Map([['Grid', true]]));
@@ -834,39 +841,59 @@ describe('cleanUpForView', () => {
   });
 
   // A ```base code block is parsed from note text and never gets a file. null is
-  // what cleanUpBaseFile already rejects on its first line, so the code-block
-  // guard costs nothing — but the pass must not latch on that answer.
-  it('passes null for a config with no file, and does not latch', async () => {
-    cleanUpBaseFile.mockResolvedValue(null);
+  // what cleanUpBaseFile already rejects on its first line, so cleanUpForView
+  // now short-circuits before ever starting a pass into it — no round trip, and
+  // still no latch.
+  it('never calls cleanUpBaseFile for a config with no file, and does not latch', async () => {
     const view = latchStub({}, { file: undefined });
 
     cleanUpForView.call(view, 'Grid');
     await settlePass(view);
 
-    expect(cleanUpBaseFile).toHaveBeenCalledWith(
-      expect.anything(),
-      null,
-      expect.anything(),
-      'Grid'
-    );
+    expect(cleanUpBaseFile).not.toHaveBeenCalled();
     expect(view.cleanedUpForViewName).toBeUndefined();
   });
 
-  // The answer describes the view as this render found it, not as the pass left
-  // it — the pass stamps the marker, so reading after it would report every new
-  // view as already initialized and the template overrides would never apply.
-  it('reports an uninitialized view as new even though the pass initializes it', async () => {
-    cleanUpBaseFile.mockResolvedValue(new Map([['Grid', true]]));
+  // A view switch mid-flight starts a second pass before the first settles —
+  // its own .finally guard (`if (this.cleanUpPass === pass)`) must leave the
+  // newer pass's bookkeeping alone once the older, superseded one resolves.
+  //
+  // The two held promises are built OUTSIDE mockReturnValueOnce's callback —
+  // vi.fn().mockImplementation(() => new Promise(...)) hangs the test runner
+  // in this Vitest version, even though the test body itself completes and
+  // every assertion inside it passes (confirmed with diagnostic logging).
+  // mockReturnValueOnce with a pre-built promise does not.
+  it("does not clear the newer pass's fields when an older, superseded pass settles later", async () => {
+    let releaseGrid!: (result: Map<string, boolean> | null) => void;
+    let releaseMasonry!: (result: Map<string, boolean> | null) => void;
+    const gridPass = new Promise<Map<string, boolean> | null>((resolve) => {
+      releaseGrid = resolve;
+    });
+    const masonryPass = new Promise<Map<string, boolean> | null>((resolve) => {
+      releaseMasonry = resolve;
+    });
+    cleanUpBaseFile
+      .mockReturnValueOnce(gridPass)
+      .mockReturnValueOnce(masonryPass);
     const view = latchStub();
-    expect(cleanUpForView.call(view, 'Grid')).toBe(true);
-    await settlePass(view);
-  });
 
-  it('reports an initialized view as not new', async () => {
-    cleanUpBaseFile.mockResolvedValue(new Map([['Grid', false]]));
-    const view = latchStub({ newView: false });
-    expect(cleanUpForView.call(view, 'Grid')).toBe(false);
+    cleanUpForView.call(view, 'Grid');
+    const firstPass = view.cleanUpPass;
+    cleanUpForView.call(view, 'Masonry');
+    const secondPass = view.cleanUpPass;
+
+    expect(firstPass).not.toBe(secondPass);
+
+    // The Grid pass settles after Masonry's has already taken over the fields.
+    releaseGrid(new Map([['Grid', true]]));
+    await firstPass;
+
+    expect(view.cleanUpPass).toBe(secondPass);
+    expect(view.cleanUpPassViewName).toBe('Masonry');
+
+    releaseMasonry(new Map([['Masonry', true]]));
     await settlePass(view);
+    expect(view.cleanedUpForViewName).toBe('Masonry');
   });
 });
 

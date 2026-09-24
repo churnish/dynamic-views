@@ -1,4 +1,5 @@
 import { getOwnerWindow } from '../utils/owner-window';
+import { isClearedImageSrc } from './image';
 
 // Track URLs that failed to load — filtered out on subsequent renders
 // Session-scoped: cleared on plugin reload/unload. Unbounded growth is intentional
@@ -73,10 +74,85 @@ export function handleAllImagesFailed(cardEl: HTMLElement): void {
   }
 }
 
+/** Options for {@link scheduleAllImagesFailed}. Every field is a difference between its callers, so each is optional. */
+interface AllImagesFailedOptions {
+  /** Stands the schedule down once the card is torn down or re-rendered. */
+  signal?: AbortSignal;
+  /** Relayout once the card has changed shape (masonry). */
+  onLayoutUpdate?: (() => void) | null;
+  /** Runs once the placeholder is in, for DOM-derived state the caller owns — the renderer re-derives its structural classes here, which core/ cannot reach. */
+  onFailed?: () => void;
+  /** The src the failure was observed on. When set, the schedule stands down if the img has moved on since: another handler has already advanced it to an image that may load. */
+  failedSrc?: string;
+}
+
+/**
+ * Settle a card whose every image has failed: hide the broken img, swap in the placeholder, and mark the card ready at the fallback ratio.
+ *
+ * Two frames out, the same deferral the load path's fade uses, so success and failure reach `image-ready` on one schedule. Every guard reruns in each frame because the card can be unmounted between them.
+ */
+export function scheduleAllImagesFailed(
+  imgEl: HTMLImageElement,
+  cardEl: HTMLElement,
+  options: AllImagesFailedOptions = {}
+): void {
+  const { signal, onLayoutUpdate, onFailed, failedSrc } = options;
+  const isStale = () =>
+    !!signal?.aborted || !cardEl.isConnected || !imgEl.isConnected;
+  if (signal?.aborted) return;
+  const win = getOwnerWindow(cardEl);
+  win.requestAnimationFrame(() => {
+    if (isStale()) return;
+    win.requestAnimationFrame(() => {
+      if (isStale()) return;
+      if (failedSrc !== undefined && imgEl.src !== failedSrc) return;
+      // Hide broken image to prevent placeholder icon
+      imgEl.addClass('dynamic-views-hidden');
+      handleAllImagesFailed(cardEl);
+      onFailed?.();
+      // A card an earlier image already made ready keeps the ratio that image measured
+      if (!cardEl.classList.contains('image-ready')) {
+        cardEl.classList.add('image-ready');
+        // Failed images still need a known ratio, or the cover stays collapsed
+        setKnownAspectRatio(cardEl, DEFAULT_ASPECT_RATIO);
+        onLayoutUpdate?.();
+      }
+    });
+  });
+}
+
+/** A resource URL's path, decoded and stripped of its query — the form a vault-relative path is matched against. Null for a malformed URL, which can never match. */
+export function decodeResourcePath(url: string): string | null {
+  try {
+    // Resource URLs stay percent-encoded — decode before matching, or paths with spaces or non-ASCII never match
+    return decodeURIComponent(url.split('?')[0]);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a decoded resource path points at the given vault-relative file. Shared with content-loader's image-result invalidation. */
+export function decodedPathMatchesFile(
+  decodedPath: string,
+  filePath: string
+): boolean {
+  // Separator prefix avoids partial filename matches (e.g., "image.png" shouldn't match "myimage.png")
+  return (
+    decodedPath.endsWith('/' + filePath) ||
+    decodedPath.endsWith('\\' + filePath)
+  );
+}
+
+/** A measured ratio beside its key's decoded path, so file-modify invalidation never has to decode the cache. */
+interface CachedImageMetadata {
+  aspectRatio: number;
+  decodedPath: string | null;
+}
+
 // Cache aspect ratio by image URL to avoid layout flash on re-render
 // Unbounded cache growth is intentional and harmless - entries are small (~20 bytes each)
 // and bounded by user's vault image count; eviction would cause re-measurement flash
-const imageMetadataCache = new Map<string, { aspectRatio?: number }>();
+const imageMetadataCache = new Map<string, CachedImageMetadata>();
 
 // Default aspect ratio for failed images to prevent layout issues
 export const DEFAULT_ASPECT_RATIO = 0.75; // 4:3 landscape
@@ -92,8 +168,14 @@ export interface AspectRatioPersistenceIO {
   save(data: Record<string, number> | null): void;
 }
 
+/** A persisted ratio beside its key's decoded path — decoded once at insertion, never again per invalidation. */
+interface PersistedRatio {
+  ratio: number;
+  decodedPath: string | null;
+}
+
 // Survives app restarts, unlike imageMetadataCache. Keyed by resource URL with the mtime query stripped; insertion order is the recency order the cap evicts from.
-const persistedRatios = new Map<string, number>();
+const persistedRatios = new Map<string, PersistedRatio>();
 let persistenceIO: AspectRatioPersistenceIO | null = null;
 let persistedHydrated = false;
 let persistSaveTimer: number | null = null;
@@ -123,7 +205,10 @@ function hydratePersistedRatios(): void {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return;
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof value === 'number' && Number.isFinite(value)) {
-      persistedRatios.set(key, value);
+      persistedRatios.set(key, {
+        ratio: value,
+        decodedPath: decodeResourcePath(key),
+      });
     }
   }
 }
@@ -137,7 +222,9 @@ function stripTimestampQuery(src: string): string | null {
 
 function savePersistedRatios(): void {
   if (!persistenceIO) return;
-  const entries = [...persistedRatios];
+  const entries = [...persistedRatios].map(
+    ([key, entry]) => [key, entry.ratio] as const
+  );
   // Oldest entries sit at the front — drop from there so recently seen images survive the cap
   const capped =
     entries.length > MAX_PERSISTED_RATIOS
@@ -169,9 +256,14 @@ function persistAspectRatio(imgSrc: string, aspectRatio: number): void {
   const key = stripTimestampQuery(imgSrc);
   if (key === null) return;
   hydratePersistedRatios();
+  const decodedPath =
+    persistedRatios.get(key)?.decodedPath ?? decodeResourcePath(key);
   // delete + set re-inserts at the end, keeping the Map ordered oldest-first for the cap
   persistedRatios.delete(key);
-  persistedRatios.set(key, Math.round(aspectRatio * 1000) / 1000);
+  persistedRatios.set(key, {
+    ratio: Math.round(aspectRatio * 1000) / 1000,
+    decodedPath,
+  });
   schedulePersistSave();
 }
 
@@ -181,7 +273,7 @@ function getPersistedAspectRatio(imgSrc: string): number | undefined {
   const key = stripTimestampQuery(imgSrc);
   if (key === null) return undefined;
   hydratePersistedRatios();
-  return persistedRatios.get(key);
+  return persistedRatios.get(key)?.ratio;
 }
 
 /**
@@ -195,19 +287,12 @@ export function getCachedAspectRatio(imgSrc: string): number | undefined {
   return getPersistedAspectRatio(imgSrc);
 }
 
-/** Whether a resource URL's path points at the given vault-relative file. Shared with content-loader's image-result invalidation. */
-export function resourceUrlMatchesFile(url: string, filePath: string): boolean {
-  try {
-    // Resource URLs stay percent-encoded — decode before matching, or paths with spaces or non-ASCII never match
-    const urlPath = decodeURIComponent(url.split('?')[0]);
-    // Separator prefix avoids partial filename matches (e.g., "image.png" shouldn't match "myimage.png")
-    return (
-      urlPath.endsWith('/' + filePath) || urlPath.endsWith('\\' + filePath)
-    );
-  } catch {
-    // Malformed URL — cannot match
-    return false;
-  }
+/** Whether a stored decoded path points at the file — null marks a key that failed to decode, which matches nothing. */
+function storedPathMatchesFile(
+  decodedPath: string | null,
+  filePath: string
+): boolean {
+  return decodedPath !== null && decodedPathMatchesFile(decodedPath, filePath);
 }
 
 /**
@@ -217,15 +302,17 @@ export function resourceUrlMatchesFile(url: string, filePath: string): boolean {
  */
 export function invalidateCacheForFile(filePath: string): void {
   // Cache keys are app:// URLs with timestamps, e.g., app://local/<path>?123456
-  for (const key of imageMetadataCache.keys()) {
-    if (resourceUrlMatchesFile(key, filePath)) imageMetadataCache.delete(key);
+  for (const [key, entry] of imageMetadataCache) {
+    if (storedPathMatchesFile(entry.decodedPath, filePath)) {
+      imageMetadataCache.delete(key);
+    }
   }
 
   // Hydrate first, or a stale on-disk entry survives and is read back later
   hydratePersistedRatios();
   let removedPersisted = false;
-  for (const key of persistedRatios.keys()) {
-    if (resourceUrlMatchesFile(key, filePath)) {
+  for (const [key, entry] of persistedRatios) {
+    if (storedPathMatchesFile(entry.decodedPath, filePath)) {
       persistedRatios.delete(key);
       removedPersisted = true;
     }
@@ -278,6 +365,8 @@ export function applyCachedImageMetadata(
  * Caches aspect ratio and triggers layout update
  * Can be called from both addEventListener and JSX onLoad handlers
  *
+ * No blob copy of the loaded image is made here: the engine's own cache already re-serves it instantly when navigation returns to it, and on iOS a requestUrl copy is a second full download that queues ahead of the preload (measured).
+ *
  * @param imgEl - The image element
  * @param cardEl - The card element
  * @param onLayoutUpdate - Optional callback to trigger layout update (for masonry)
@@ -290,8 +379,6 @@ export function handleImageLoad(
   // Guard against null/empty src
   if (!imgEl.src) return;
 
-  // No blob copy of the loaded image: the engine's own cache already re-serves it instantly when navigation returns to it, and on iOS a requestUrl copy is a second full download that queues ahead of the preload (measured).
-
   // Calculate aspect ratio with validation (always needed for masonry)
   // Require minimum 1px dimensions to catch broken/corrupt images
   const aspectRatio =
@@ -300,9 +387,12 @@ export function handleImageLoad(
       : undefined;
 
   // Cache for future re-renders
-  if (imgEl.src && aspectRatio !== undefined) {
-    imageMetadataCache.set(imgEl.src, { aspectRatio });
-    persistAspectRatio(imgEl.src, aspectRatio);
+  if (aspectRatio !== undefined) {
+    const src = imgEl.src;
+    const decodedPath =
+      imageMetadataCache.get(src)?.decodedPath ?? decodeResourcePath(src);
+    imageMetadataCache.set(src, { aspectRatio, decodedPath });
+    persistAspectRatio(src, aspectRatio);
     // Lock aspect ratio to first successful image (for slideshow contain mode)
     cardEl.dataset.aspectRatioSet = '1';
   }
@@ -345,12 +435,14 @@ export function handleImageLoad(
  * @param imgEl - The image element
  * @param cardEl - The card element
  * @param onLayoutUpdate - Optional callback to trigger layout update (for masonry)
+ * @param onFailed - Optional callback run once the failed image's placeholder is in
  * @returns Cleanup function to remove event listeners
  */
 export function setupImageLoadHandler(
   imgEl: HTMLImageElement,
   cardEl: HTMLElement,
-  onLayoutUpdate?: () => void
+  onLayoutUpdate?: () => void,
+  onFailed?: () => void
 ): () => void {
   // Apply cached metadata immediately to prevent flash on re-render
   if (imgEl.src && !cardEl.classList.contains('image-ready')) {
@@ -377,27 +469,15 @@ export function setupImageLoadHandler(
   };
   const errorHandler = () => {
     if (cardEl.classList.contains('image-ready')) return;
+    // Ignore spurious errors from src='' when a swipe or slide clears this element before its first image loads
+    if (isClearedImageSrc(imgEl)) return;
     const failedSrc = imgEl.src;
     markImageBroken(failedSrc);
-
-    // Double rAF for image-ready (consistent with multi-image error handlers)
-    getOwnerWindow(cardEl).requestAnimationFrame(() => {
-      if (!cardEl.isConnected || !imgEl.isConnected) return;
-      getOwnerWindow(cardEl).requestAnimationFrame(() => {
-        if (!cardEl.isConnected || !imgEl.isConnected) return;
-        // Skip if src changed — another handler (e.g. slideshow first-image
-        // error in shared-renderer.ts) already advanced to the next image
-        if (imgEl.src !== failedSrc) return;
-        // Hide broken image to prevent placeholder icon
-        imgEl.addClass('dynamic-views-hidden');
-        cardEl.classList.add('image-ready');
-        handleAllImagesFailed(cardEl);
-        // Failed images still need a known ratio, or the cover stays collapsed
-        setKnownAspectRatio(cardEl, DEFAULT_ASPECT_RATIO);
-        if (onLayoutUpdate) {
-          onLayoutUpdate();
-        }
-      });
+    // failedSrc: another handler (e.g. slideshow first-image error in shared-renderer.ts) may already have advanced to the next image
+    scheduleAllImagesFailed(imgEl, cardEl, {
+      onLayoutUpdate,
+      onFailed,
+      failedSrc,
     });
   };
 
@@ -421,13 +501,15 @@ export function setupImageLoadHandler(
  * @param imageUrls - Array of image URLs for fallback
  * @param onLayoutUpdate - Optional callback to trigger layout update
  * @param signal - AbortSignal for cleanup
+ * @param onFailed - Optional callback run once the failed image's placeholder is in
  */
 export function setupBackdropImageLoader(
   imgEl: HTMLImageElement,
   cardEl: HTMLElement,
   imageUrls: string[],
   onLayoutUpdate?: (() => void) | null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onFailed?: () => void
 ): void {
   // Apply cached metadata immediately (prevents flash on re-render)
   applyCachedImageMetadata(imgEl.src, cardEl);
@@ -468,19 +550,10 @@ export function setupBackdropImageLoader(
         imgEl.src = imageUrls[currentIndex];
         return;
       }
-      // All images failed - cleanup with double rAF
-      if (signal?.aborted) return;
-      getOwnerWindow(cardEl).requestAnimationFrame(() => {
-        if (signal?.aborted || !cardEl.isConnected || !imgEl.isConnected)
-          return;
-        getOwnerWindow(cardEl).requestAnimationFrame(() => {
-          if (signal?.aborted || !cardEl.isConnected || !imgEl.isConnected)
-            return;
-          imgEl.addClass('dynamic-views-hidden');
-          cardEl.classList.add('image-ready');
-          handleAllImagesFailed(cardEl);
-          onLayoutUpdate?.();
-        });
+      scheduleAllImagesFailed(imgEl, cardEl, {
+        signal,
+        onLayoutUpdate,
+        onFailed,
       });
     };
     imgEl.addEventListener('error', tryNextImage, { signal });
@@ -491,17 +564,10 @@ export function setupBackdropImageLoader(
       () => {
         if (signal?.aborted) return;
         markImageBroken(imgEl.src);
-        getOwnerWindow(cardEl).requestAnimationFrame(() => {
-          if (signal?.aborted || !cardEl.isConnected || !imgEl.isConnected)
-            return;
-          getOwnerWindow(cardEl).requestAnimationFrame(() => {
-            if (signal?.aborted || !cardEl.isConnected || !imgEl.isConnected)
-              return;
-            imgEl.addClass('dynamic-views-hidden');
-            cardEl.classList.add('image-ready');
-            handleAllImagesFailed(cardEl);
-            onLayoutUpdate?.();
-          });
+        scheduleAllImagesFailed(imgEl, cardEl, {
+          signal,
+          onLayoutUpdate,
+          onFailed,
         });
       },
       { signal }

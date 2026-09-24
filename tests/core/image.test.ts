@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import {
+  isClearedImageSrc,
   isExternalUrl,
   getImageDisplayName,
   stripWikilinkSyntax,
@@ -209,6 +210,90 @@ describe('image', () => {
       expect(result.externalUrls).toContain(
         'https://api.example.com/image/123'
       );
+    });
+
+    // Broken-URL bookkeeping compares these strings against img.src, which the
+    // browser normalizes on assignment — so they must already be in that form.
+    describe('serializes external URLs the way img.src reads them back', () => {
+      it('percent-encodes a space', () => {
+        const raw = 'https://example.com/my photo.png';
+        const { externalUrls } = processImagePaths([raw]);
+
+        expect(externalUrls).toEqual(['https://example.com/my%20photo.png']);
+        const img = document.createElement('img');
+        img.src = raw;
+        expect(externalUrls[0]).toBe(img.src);
+      });
+
+      it('percent-encodes non-ASCII and lowercases the host', () => {
+        const raw = 'https://Example.COM/фото.png';
+        const { externalUrls } = processImagePaths([raw]);
+
+        expect(externalUrls).toEqual([
+          'https://example.com/%D1%84%D0%BE%D1%82%D0%BE.png',
+        ]);
+        const img = document.createElement('img');
+        img.src = raw;
+        expect(externalUrls[0]).toBe(img.src);
+      });
+
+      it('leaves an already-encoded URL unchanged', () => {
+        const { externalUrls } = processImagePaths([
+          'https://example.com/my%20photo.png',
+        ]);
+
+        expect(externalUrls).toEqual(['https://example.com/my%20photo.png']);
+      });
+
+      // img.src reports an unparseable value raw, so the raw string still matches
+      it('keeps a URL the parser rejects as written', () => {
+        const { externalUrls } = processImagePaths([
+          'https://exa mple.com/a.png',
+        ]);
+
+        expect(externalUrls).toEqual(['https://exa mple.com/a.png']);
+      });
+    });
+  });
+
+  describe('isClearedImageSrc', () => {
+    it('reads an img with no src as cleared', () => {
+      expect(isClearedImageSrc(document.createElement('img'))).toBe(true);
+    });
+
+    // An empty src resolves against the document, so the getter reports the
+    // page's own URL — the form the error after a clear carries
+    it('reads an img whose src was set to empty as cleared', () => {
+      const img = document.createElement('img');
+      img.src = 'https://example.com/a.png';
+      img.src = '';
+
+      expect(img.src).toBe(window.location.href);
+      expect(isClearedImageSrc(img)).toBe(true);
+    });
+
+    // A popout's about:blank document takes its opener's base URL, so a cleared img there reads a URL that is not the page's own
+    it('reads a cleared img as cleared when its base URL is not the page URL, as in a popout', () => {
+      const base = document.createElement('base');
+      base.href = 'https://example.org/index.html';
+      document.head.appendChild(base);
+      try {
+        const img = document.createElement('img');
+        img.src = 'https://example.com/a.png';
+        img.src = '';
+
+        expect(img.src).not.toBe(window.location.href);
+        expect(isClearedImageSrc(img)).toBe(true);
+      } finally {
+        base.remove();
+      }
+    });
+
+    it('does not read an img with a real src as cleared', () => {
+      const img = document.createElement('img');
+      img.src = 'https://example.com/a.png';
+
+      expect(isClearedImageSrc(img)).toBe(false);
     });
   });
 

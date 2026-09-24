@@ -853,6 +853,51 @@ describe('content-loader', () => {
       );
     });
 
+    // A pool, not fixed batches: one slow load holds up only its own worker, so
+    // the 33rd entry starts the moment any of the first 32 settles.
+    it('keeps 32 loads in flight and starts the next as soon as any one settles', async () => {
+      const settleLoads: Array<(text: string) => void> = [];
+      mockPreviewUtils.loadNotePreview.mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            settleLoads.push(resolve);
+          })
+      );
+      const flushMicrotasks = async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      };
+      const entries = Array.from({ length: 40 }, (_, i) => {
+        const file = new TFile();
+        file.path = `pool/${i}.md`;
+        file.extension = 'md';
+        return { file, textPreviewData: null };
+      });
+      const textPreviewCache = new WeakMap<TFile, string>();
+
+      const done = loadTextPreviewsForEntries(
+        entries,
+        true,
+        'never',
+        mockApp,
+        textPreviewCache
+      );
+      await flushMicrotasks();
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(32);
+
+      settleLoads[5]('settled');
+      await flushMicrotasks();
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(33);
+
+      mockPreviewUtils.loadNotePreview.mockResolvedValue('settled');
+      settleLoads.forEach((settle) => settle('settled'));
+      await done;
+
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(40);
+      for (const { file } of entries) {
+        expect(textPreviewCache.get(file)).toBe('settled');
+      }
+    });
+
     it('should produce independent cache results for different preserve settings', async () => {
       const file1 = new TFile();
       file1.path = 'file1.md';
@@ -1323,6 +1368,58 @@ describe('content-loader', () => {
         new WeakMap()
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
+    });
+
+    // The note's load resolved the property image, then suspended reading the
+    // note's embeds; the image is edited before it settles. Its pre-edit URL must
+    // not land in the module cache after the invalidation meant to prevent that.
+    it('does not let a load in flight across an image edit write its pre-edit result back', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: ['Utility/pic one.jpg'],
+        externalUrls: [],
+      });
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
+        'app://x/Users/me/vault/Utility/pic%20one.jpg?111',
+      ]);
+      let resolveEmbeds!: (urls: string[]) => void;
+      mockImageUtils.extractImageEmbeds.mockReturnValueOnce(
+        new Promise<string[]>((resolve) => {
+          resolveEmbeds = resolve;
+        })
+      );
+
+      const staleCache = new WeakMap<TFile, ImageOutcome>();
+      const pending = loadImageForEntry(
+        mockFile,
+        mockApp,
+        ['pic one.jpg'],
+        'always',
+        staleCache
+      );
+      invalidateImageResultsReferencing('Utility/pic one.jpg');
+      resolveEmbeds([]);
+      await pending;
+      // The caller that started it still gets what it awaited
+      expect(staleCache.get(mockFile)?.images).toBe(
+        'app://x/Users/me/vault/Utility/pic%20one.jpg?111'
+      );
+
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
+        'app://x/Users/me/vault/Utility/pic%20one.jpg?222',
+      ]);
+      const freshCache = new WeakMap<TFile, ImageOutcome>();
+      await loadImageForEntry(
+        mockFile,
+        mockApp,
+        ['pic one.jpg'],
+        'always',
+        freshCache
+      );
+
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
+      expect(freshCache.get(mockFile)?.images).toBe(
+        'app://x/Users/me/vault/Utility/pic%20one.jpg?222'
+      );
     });
 
     it('keeps cached results that do not reference the modified image', async () => {

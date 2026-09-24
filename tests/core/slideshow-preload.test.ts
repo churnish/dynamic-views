@@ -26,13 +26,22 @@ import { Platform } from 'obsidian';
 import { brokenImageUrls } from '../../src/core/image-loader';
 import {
   claimPreload,
-  cleanupExternalBlobCache,
+  cleanupImageCaches,
+  createPreloadBrokenHandler,
   createPreloadState,
   createSlideshowNavigator,
   getCachedBlobUrl,
-  initExternalBlobCache,
+  initImageCaches,
   setupSwipeGestures,
 } from '../../src/core/slideshow';
+import {
+  deferred,
+  frameResponse,
+  installBlobCacheStubs,
+  mockFrame,
+  type BlobCacheStubs,
+  type FrameResponse,
+} from '../helpers/blob-cache-fixtures';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -67,26 +76,15 @@ class DeferredImage {
   }
 }
 
-/** A promise the test settles, standing in for one in-flight `requestUrl`. */
-function deferred<T>(): {
-  promise: Promise<T>;
-  resolve: (v: T) => void;
-  reject: (e: unknown) => void;
-} {
-  let resolve!: (v: T) => void;
-  let reject!: (e: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 /** Let the workers' await chain advance. Each hop is a microtask, never a timer —
  *  the external arm goes through the blob cache's own chain and needs several. */
 async function settleQueue(): Promise<void> {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 }
+
+/** Every URL `requestUrl` has been asked for, in call order. */
+const requestedUrls = (): unknown[] =>
+  requestUrl.mock.calls.map(([url]) => url);
 
 describe('claimPreload', () => {
   let controller: AbortController;
@@ -95,8 +93,6 @@ describe('claimPreload', () => {
   beforeEach(() => {
     DeferredImage.instances = [];
     vi.stubGlobal('Image', DeferredImage);
-    // markImageBroken and the blob cache both log their reasons
-    vi.spyOn(console, 'debug').mockImplementation(() => {});
     controller = new AbortController();
     onBroken = vi.fn();
     requestUrl.mockReset();
@@ -187,12 +183,11 @@ describe('claimPreload', () => {
   it('re-claiming while a worker is still mid-fetch never exceeds the concurrency cap', () => {
     const state = createPreloadState(INTERNAL, controller.signal, onBroken);
     claimPreload(state);
-    expect(state.running).toBe(2);
+    expect(DeferredImage.instances).toHaveLength(2);
 
     // Neither in-flight fetch has settled — re-claiming must not spawn past the cap.
     claimPreload(state);
 
-    expect(state.running).toBe(2);
     expect(DeferredImage.instances).toHaveLength(2);
   });
 
@@ -424,96 +419,140 @@ describe('claimPreload', () => {
       expect(requestUrl).toHaveBeenCalledTimes(3);
       expect(requestUrl).toHaveBeenLastCalledWith(urls[1]);
     });
+
+    // The retry still happens, but behind the card's other cold frames: one host
+    // that just timed out must not hold the nearest slots on the next claim.
+    it('retries a transiently failed frame only after the card’s other cold frames', async () => {
+      const urls = external('order');
+      const b = deferred<never>();
+      const d = deferred<never>();
+      requestUrl.mockReturnValueOnce(b.promise);
+      requestUrl.mockReturnValueOnce(deferred<never>().promise); // c never settles
+      requestUrl.mockReturnValueOnce(d.promise);
+      requestUrl.mockReturnValue(deferred<never>().promise);
+      const state = createPreloadState(urls, controller.signal, onBroken);
+
+      claimPreload(state);
+      // b times out, and another card takes the slot before b's worker can pull d
+      b.reject(new Error('Request failed. The request timed out.'));
+      const other = new AbortController();
+      claimPreload(createPreloadState(['app://local/x0.png'], other.signal));
+      await settleQueue();
+      expect(requestedUrls()).toEqual([urls[1], urls[2]]);
+
+      // Back on this card with c's worker still holding one slot: d goes first
+      claimPreload(state);
+      expect(requestedUrls()).toEqual([urls[1], urls[2], urls[3]]);
+
+      // d times out too, which frees the worker for b
+      d.reject(new Error('Request failed. The request timed out.'));
+      await settleQueue();
+      expect(requestedUrls()).toEqual([urls[1], urls[2], urls[3], urls[1]]);
+
+      other.abort();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The broken-frame handler every preload state is built with
+// ---------------------------------------------------------------------------
+
+describe('createPreloadBrokenHandler', () => {
+  let cardEl: HTMLElement;
+  let onReduced: Mock;
+
+  beforeEach(() => {
+    brokenImageUrls.clear();
+    cardEl = document.createElement('div');
+    onReduced = vi.fn();
+  });
+
+  afterEach(() => {
+    brokenImageUrls.clear();
+  });
+
+  it('splices the broken frame out of the live set and leaves the rest in order', () => {
+    const urls = ['a.png', 'b.png', 'c.png'];
+
+    createPreloadBrokenHandler(urls, cardEl, onReduced)('b.png');
+
+    expect(urls).toEqual(['a.png', 'c.png']);
+    expect(onReduced).not.toHaveBeenCalled();
+  });
+
+  it('calls onReduced once one frame is left', () => {
+    const urls = ['a.png', 'b.png'];
+
+    createPreloadBrokenHandler(urls, cardEl, onReduced)('b.png');
+
+    expect(urls).toEqual(['a.png']);
+    expect(onReduced).toHaveBeenCalledTimes(1);
+    expect(cardEl.classList.contains('no-valid-images')).toBe(false);
+  });
+
+  // The queue never fetches index 0 — the card's own <img> validates it — so a
+  // first frame its error handler already marked broken outlives every splice.
+  it('drops a broken index 0 once it is the only frame left', () => {
+    const urls = ['a.png', 'b.png', 'c.png'];
+    brokenImageUrls.add('a.png');
+    const onBroken = createPreloadBrokenHandler(urls, cardEl, onReduced);
+
+    // Two frames still standing: index 0 is left for its own handler
+    onBroken('c.png');
+    expect(urls).toEqual(['a.png', 'b.png']);
+
+    onBroken('b.png');
+    expect(urls).toEqual([]);
+    expect(onReduced).toHaveBeenCalledTimes(1);
+    expect(cardEl.classList.contains('no-valid-images')).toBe(true);
+  });
+
+  it('marks the card no-valid-images when the last frame goes', () => {
+    const urls = ['a.png'];
+
+    createPreloadBrokenHandler(urls, cardEl, onReduced)('a.png');
+
+    expect(urls).toEqual([]);
+    expect(onReduced).toHaveBeenCalledTimes(1);
+    expect(cardEl.classList.contains('no-valid-images')).toBe(true);
   });
 });
 
 // ---------------------------------------------------------------------------
 // Eviction and the per-claim snapshot bound — these exercise the external
 // blob cache's own byte ceiling, so they need its stubs (Blob, Image,
-// CSS.escape, deterministic blob URLs) rather than DeferredImage's.
+// deterministic blob URLs) rather than DeferredImage.
 // ---------------------------------------------------------------------------
 
 describe('claimPreload against the external blob cache', () => {
-  const MB = 1024 * 1024;
-
-  /** Matches the subset of requestUrl's response getExternalBlobUrl reads. */
-  type FrameResponse = {
-    headers: Record<string, string>;
-    arrayBuffer: { byteLength: number };
-  };
-
-  /** Fires onload on the next microtask with valid dimensions — validateBlobUrl
-   *  (inside getExternalBlobUrl) blocks on it before a frame can be cached. */
-  class LoadingImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    naturalWidth = 320;
-    naturalHeight = 180;
-    private value = '';
-    get src(): string {
-      return this.value;
-    }
-    set src(next: string) {
-      this.value = next;
-      if (next) queueMicrotask(() => this.onload?.());
-    }
-  }
-
-  /** jsdom's real Blob copies every byte handed to it — a stub carrying only
-   *  the declared size is the whole contract the production path reads. */
-  class SizedBlob {
-    size: number;
-    type: string;
-    constructor(parts: { byteLength: number }[], options?: { type?: string }) {
-      this.size = parts.reduce((total, part) => total + part.byteLength, 0);
-      this.type = options?.type ?? '';
-    }
-  }
-
-  const realCreateObjectURL = URL.createObjectURL;
-  const realRevokeObjectURL = URL.revokeObjectURL;
-  let blobUrlSeq = 0;
-  let revoked: string[] = [];
+  let stubs: BlobCacheStubs;
   let controller: AbortController;
   let onBroken: Mock;
 
-  /** Queue one requestUrl success of a declared weight. */
-  const mockFrame = (megabytes: number): void => {
-    requestUrl.mockResolvedValueOnce({
-      headers: { 'content-type': 'image/jpeg' },
-      arrayBuffer: { byteLength: megabytes * MB },
+  /** Wait until every URL is cached, then let the workers run out their loops. */
+  async function waitForCached(urls: string[]): Promise<void> {
+    await vi.waitFor(() => {
+      for (const url of urls) expect(getCachedBlobUrl(url)).not.toBe(url);
     });
-  };
+    await settleQueue();
+  }
 
   beforeEach(() => {
     Platform.isMobile = true;
-    blobUrlSeq = 0;
-    revoked = [];
-    URL.createObjectURL = () => `blob:dynamic-views/${++blobUrlSeq}`;
-    URL.revokeObjectURL = (blobUrl: string) => {
-      revoked.push(blobUrl);
-    };
-    vi.stubGlobal('Blob', SizedBlob);
-    vi.stubGlobal('Image', LoadingImage);
-    // tests/setup.ts installs a CSS stub carrying only `supports`; eviction's
-    // in-use scan builds its selector with CSS.escape.
-    vi.stubGlobal('CSS', {
-      ...CSS,
-      escape: (value: string) => value.replace(/["\\]/g, '\\$&'),
-    });
+    stubs = installBlobCacheStubs();
     requestUrl.mockReset();
-    cleanupExternalBlobCache();
-    initExternalBlobCache();
+    cleanupImageCaches();
+    initImageCaches();
     controller = new AbortController();
     onBroken = vi.fn();
   });
 
   afterEach(() => {
     controller.abort();
-    cleanupExternalBlobCache();
+    cleanupImageCaches();
     Platform.isMobile = false;
-    URL.createObjectURL = realCreateObjectURL;
-    URL.revokeObjectURL = realRevokeObjectURL;
+    stubs.restore();
     vi.unstubAllGlobals();
   });
 
@@ -524,27 +563,24 @@ describe('claimPreload against the external blob cache', () => {
       'https://host/warm-b.jpg',
       'https://host/warm-c.jpg',
     ];
-    mockFrame(1);
-    mockFrame(1);
-    mockFrame(1);
+    mockFrame(requestUrl, 1);
+    mockFrame(requestUrl, 1);
+    mockFrame(requestUrl, 1);
     const state = createPreloadState(urls, controller.signal, onBroken);
 
     claimPreload(state);
-    await vi.waitFor(() => expect(state.running).toBe(0));
+    await waitForCached(urls.slice(1));
 
-    for (const url of urls.slice(1)) {
-      expect(getCachedBlobUrl(url)).not.toBe(url);
-    }
     expect(onBroken).not.toHaveBeenCalled();
 
-    cleanupExternalBlobCache();
-    initExternalBlobCache();
-    mockFrame(1);
-    mockFrame(1);
-    mockFrame(1);
+    cleanupImageCaches();
+    initImageCaches();
+    mockFrame(requestUrl, 1);
+    mockFrame(requestUrl, 1);
+    mockFrame(requestUrl, 1);
 
     claimPreload(state);
-    await vi.waitFor(() => expect(state.running).toBe(0));
+    await waitForCached(urls.slice(1));
 
     expect(requestUrl).toHaveBeenCalledTimes(6);
     for (const url of urls.slice(1)) {
@@ -572,26 +608,23 @@ describe('claimPreload against the external blob cache', () => {
 
     claimPreload(state);
     for (let i = 0; i < frames.length; i++) {
-      frames[i].resolve({
-        headers: { 'content-type': 'image/jpeg' },
-        arrayBuffer: { byteLength: 20 * MB },
-      });
+      frames[i].resolve(frameResponse(20));
       const url = urls[i + 1];
       await vi.waitFor(() => expect(getCachedBlobUrl(url)).not.toBe(url));
     }
-    await vi.waitFor(() => expect(state.running).toBe(0));
+    await settleQueue();
 
-    expect(revoked.length).toBeGreaterThan(0);
+    expect(stubs.revoked.length).toBeGreaterThan(0);
     expect(getCachedBlobUrl(urls[1])).toBe(urls[1]); // earliest queued — evicted
     expect(getCachedBlobUrl(urls[5])).not.toBe(urls[5]); // latest — still warm
     expect(requestUrl).toHaveBeenCalledTimes(5);
 
     // A second claim only re-requests the frame(s) cold at its own start — it
     // must not chase further evictions caused within this same claim.
-    mockFrame(20);
-    mockFrame(20);
+    mockFrame(requestUrl, 20);
+    mockFrame(requestUrl, 20);
     claimPreload(state);
-    await vi.waitFor(() => expect(state.running).toBe(0));
+    await waitForCached(urls.slice(1, 3));
 
     expect(requestUrl).toHaveBeenCalledTimes(7);
     expect(requestUrl.mock.calls[5][0]).toBe(urls[1]);
@@ -697,13 +730,5 @@ describe('slide-mode preload trigger', () => {
     navigate(1, true);
 
     expect(DeferredImage.instances).toHaveLength(0);
-  });
-
-  it('warms the set once something actually claims the slot', () => {
-    mountCover();
-
-    claimPreload(createPreloadState(SLIDE, controller.signal));
-
-    expect(DeferredImage.srcs).toEqual([SLIDE[1], SLIDE[2]]);
   });
 });

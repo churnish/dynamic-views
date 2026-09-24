@@ -19,64 +19,29 @@ vi.mock('obsidian', async (importOriginal) => ({
 
 import { Platform } from 'obsidian';
 import {
-  cleanupExternalBlobCache,
+  cleanupImageCaches,
   getCachedBlobUrl,
   getExternalBlobUrl,
-  initExternalBlobCache,
+  initImageCaches,
 } from '../../src/core/slideshow';
+import {
+  deferred,
+  frameResponse,
+  installBlobCacheStubs,
+  mockFrame,
+  type BlobCacheStubs,
+  type FrameResponse,
+} from '../helpers/blob-cache-fixtures';
 
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
 
-const MB = 1024 * 1024;
-
-/**
- * jsdom's Blob copies every byte handed to it, so a 24MB entry would really
- * allocate 24MB and a ceiling test would allocate hundreds. The production path
- * reads nothing off the blob but `size`, so a stub carrying the declared byte
- * count is the whole contract — and it keeps these tests off the allocator.
- */
-class SizedBlob {
-  size: number;
-  type: string;
-  constructor(parts: { byteLength: number }[], options?: { type?: string }) {
-    this.size = parts.reduce((total, part) => total + part.byteLength, 0);
-    this.type = options?.type ?? '';
-  }
-}
-
-/** Resolves its load on the next microtask — `validateBlobUrl` blocks on it, and
- *  the global stub from tests/setup.ts never fires one. */
-class LoadingImage {
-  onload: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  naturalWidth = 320;
-  naturalHeight = 180;
-  private value = '';
-
-  get src(): string {
-    return this.value;
-  }
-
-  set src(next: string) {
-    this.value = next;
-    if (next) queueMicrotask(() => this.onload?.());
-  }
-}
-
-const realCreateObjectURL = URL.createObjectURL;
-const realRevokeObjectURL = URL.revokeObjectURL;
-
-let blobUrlSeq = 0;
-let revoked: string[] = [];
+let stubs: BlobCacheStubs;
 
 /** Fetch and cache one external image of a declared weight. */
 async function cacheImage(url: string, megabytes: number): Promise<void> {
-  requestUrl.mockResolvedValueOnce({
-    headers: { 'content-type': 'image/jpeg' },
-    arrayBuffer: { byteLength: megabytes * MB },
-  });
+  mockFrame(requestUrl, megabytes);
   await getExternalBlobUrl(url);
 }
 
@@ -84,33 +49,17 @@ async function cacheImage(url: string, megabytes: number): Promise<void> {
 const isCached = (url: string) => getCachedBlobUrl(url) !== url;
 
 beforeEach(() => {
-  blobUrlSeq = 0;
-  revoked = [];
-  URL.createObjectURL = () => `blob:dynamic-views/${++blobUrlSeq}`;
-  URL.revokeObjectURL = (blobUrl: string) => {
-    revoked.push(blobUrl);
-  };
-
-  vi.stubGlobal('Blob', SizedBlob);
-  vi.stubGlobal('Image', LoadingImage);
-  // tests/setup.ts installs a CSS stub carrying only `supports`, and the in-use
-  // test below builds its selector with CSS.escape.
-  vi.stubGlobal('CSS', {
-    ...CSS,
-    escape: (value: string) => value.replace(/["\\]/g, '\\$&'),
-  });
-
+  stubs = installBlobCacheStubs();
   requestUrl.mockReset();
-  cleanupExternalBlobCache();
-  initExternalBlobCache();
+  cleanupImageCaches();
+  initImageCaches();
 });
 
 afterEach(() => {
-  cleanupExternalBlobCache();
+  cleanupImageCaches();
   document.body.replaceChildren();
   Platform.isMobile = false;
-  URL.createObjectURL = realCreateObjectURL;
-  URL.revokeObjectURL = realRevokeObjectURL;
+  stubs.restore();
   vi.unstubAllGlobals();
 });
 
@@ -131,7 +80,7 @@ describe('external blob cache byte ceiling', () => {
     expect(isCached('https://host/b.jpg')).toBe(true);
     expect(isCached('https://host/c.jpg')).toBe(true);
     // Dropping the Map entry without this leaks the bytes it was holding.
-    expect(revoked).toContain(oldest);
+    expect(stubs.revoked).toContain(oldest);
   });
 
   // 72MB clears the mobile ceiling and sits well under the desktop one, so the
@@ -146,7 +95,7 @@ describe('external blob cache byte ceiling', () => {
     expect(isCached('https://host/a.jpg')).toBe(true);
     expect(isCached('https://host/b.jpg')).toBe(true);
     expect(isCached('https://host/c.jpg')).toBe(true);
-    expect(revoked).toHaveLength(0);
+    expect(stubs.revoked).toHaveLength(0);
   });
 
   // The running total has to come back down with each eviction, or one oversized
@@ -158,11 +107,11 @@ describe('external blob cache byte ceiling', () => {
     await cacheImage('https://host/a.jpg', 24);
     await cacheImage('https://host/b.jpg', 24);
     await cacheImage('https://host/c.jpg', 24);
-    expect(revoked).toHaveLength(1);
+    expect(stubs.revoked).toHaveLength(1);
 
     await cacheImage('https://host/d.jpg', 1);
 
-    expect(revoked).toHaveLength(1);
+    expect(stubs.revoked).toHaveLength(1);
     expect(isCached('https://host/b.jpg')).toBe(true);
     expect(isCached('https://host/d.jpg')).toBe(true);
   });
@@ -184,7 +133,7 @@ describe('external blob cache byte ceiling', () => {
 
     expect(isCached('https://host/a.jpg')).toBe(true);
     expect(isCached('https://host/b.jpg')).toBe(false);
-    expect(revoked).toEqual([nextOldest]);
+    expect(stubs.revoked).toEqual([nextOldest]);
   });
 
   // Every candidate is on screen, so the cache overshoots rather than blanking a
@@ -202,7 +151,7 @@ describe('external blob cache byte ceiling', () => {
 
     await cacheImage('https://host/c.jpg', 24);
 
-    expect(revoked).toHaveLength(0);
+    expect(stubs.revoked).toHaveLength(0);
     expect(isCached('https://host/a.jpg')).toBe(true);
     expect(isCached('https://host/b.jpg')).toBe(true);
     expect(isCached('https://host/c.jpg')).toBe(true);
@@ -221,9 +170,54 @@ describe('external blob cache entry ceiling', () => {
       await cacheImage(`https://host/${i}.jpg`, 0);
     }
 
-    expect(revoked).toHaveLength(1);
+    expect(stubs.revoked).toHaveLength(1);
     expect(isCached('https://host/0.jpg')).toBe(false);
     expect(isCached('https://host/1.jpg')).toBe(true);
     expect(isCached('https://host/150.jpg')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// In-flight fetches
+// ---------------------------------------------------------------------------
+
+describe('getExternalBlobUrl in-flight fetches', () => {
+  // The preload queue and the image viewer can both ask for one frame while its fetch
+  // is still out — a second request would download the image twice.
+  it('hands two concurrent callers the one pending fetch', async () => {
+    const response = deferred<FrameResponse>();
+    requestUrl.mockReturnValueOnce(response.promise);
+
+    const first = getExternalBlobUrl('https://host/shared.jpg');
+    const second = getExternalBlobUrl('https://host/shared.jpg');
+    response.resolve(frameResponse(1));
+    const results = await Promise.all([first, second]);
+
+    expect(requestUrl).toHaveBeenCalledTimes(1);
+    expect(results[0]).toEqual({
+      kind: 'cached',
+      blobUrl: 'blob:dynamic-views/1',
+    });
+    expect(results[1]).toEqual(results[0]);
+  });
+
+  // Unload lands while the request is out. The blob the fetch goes on to create
+  // must be revoked on arrival rather than cached into a cleaned-up module.
+  it('abandons a fetch that cleanupImageCaches lands in the middle of', async () => {
+    const response = deferred<FrameResponse>();
+    requestUrl.mockReturnValueOnce(response.promise);
+
+    const pending = getExternalBlobUrl('https://host/unload.jpg');
+    cleanupImageCaches();
+    response.resolve(frameResponse(1));
+
+    expect(await pending).toEqual({ kind: 'transient' });
+    expect(stubs.revoked).toEqual(['blob:dynamic-views/1']);
+    expect(isCached('https://host/unload.jpg')).toBe(false);
+    // A caller arriving after the cleanup is turned away without a request
+    expect(await getExternalBlobUrl('https://host/late.jpg')).toEqual({
+      kind: 'transient',
+    });
+    expect(requestUrl).toHaveBeenCalledTimes(1);
   });
 });
