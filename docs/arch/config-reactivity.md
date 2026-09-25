@@ -124,13 +124,13 @@ Two consequences worth knowing:
 
 ### `settingsHash` internals
 
-Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS`. Also includes `visibleProperties`, `sortMethod`, and `groupByProperty` for redundancy (these affect both hash and settings).
+Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS` and `RENDER_INERT_PLUGIN_KEYS`. Also includes `visibleProperties`, `sortMethod`, and `groupByProperty` for redundancy (these affect both hash and settings).
 
 `_displayNameMap` is excluded as well. It names every property present in the view's notes, so hashing it made a property appearing on or vanishing from any note pass for a settings change, which restarted a deep scroll from the first batch. The labels a render actually prints ride in `propertyLabels` instead: `propertyLabelsKey()` reads each shown property's display name, plus the group-by property's, from the base's config, sorted so a pure reorder still reaches the reorder fast path. Only a rename moves it.
 
 ### `settingsHashExcludingOrder`
 
-A further-filtered hash that excludes `ORDER_DERIVED_SETTINGS_KEYS` (`titleProperty`, `subtitleProperty`, `_skipLeadingProperties`). Used to detect property-reorder-only changes — when `displayFirstAsTitle` derives title/subtitle from property positions, reordering properties changes these derived settings even though no "real" setting changed.
+`settingsHash` without `visibleProperties`: the same filtered settings, `sortMethod`, `groupByProperty`, ordering key and `propertyLabels`, minus the property order. A pure reorder moves `settingsHash` but not this hash, which is how both views detect a reorder-only change. No setting is derived from property positions any more — `titleProperty` and `subtitleProperty` are stored property names — so nothing else needs leaving out.
 
 ### `styleSettingsHash`
 

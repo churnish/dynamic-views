@@ -2,7 +2,7 @@
 title: Masonry layout system
 description: Pinterest-style variable-height layout with virtual scrolling. Render pipeline, guard system, and resize scaling.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-10
+updated: 2026-09-25
 ---
 > [!warning] Frozen
 > This doc is not being kept up to date due to extensive and frequent masonry work. Verify critical information against source code.
@@ -178,8 +178,8 @@ When image is unchanged, `updateCardContent()` handles surgical DOM updates incl
 1. `settingsChanged` — settings hash differs from last render.
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
 3. `!settings.invertPropertyPairing` — pairing is position-dependent; reorder changes row count.
-4. `titleSubtitleUnchanged` — `lastTitleProperty`/`lastSubtitleProperty` instance fields match current values. When `displayFirstAsTitle` is ON, title/subtitle are derived from positions 1–2 in `config.getOrder()`. If those positions changed, card heights may vary → skip fast path.
-5. `settingsHashExcludingOrder === last` — order-independent settings hash (excludes `titleProperty`, `subtitleProperty`, `_skipLeadingProperties` which are position-derived, plus CSS-only fields like `textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`).
+4. `titleSubtitleUnchanged` — `lastTitleProperty`/`lastSubtitleProperty` instance fields are set and match the current `titleProperty`/`subtitleProperty`.
+5. `settingsHashExcludingOrder === last` — the settings hash without property order (like `settingsHash`, it leaves out CSS-only fields such as `textPreviewLines`, `imageRatio` and `thumbnailSize`).
 6. `pathsUnchanged && changedPaths.size === 0` — no file additions/removals/modifications.
 
 **Execution** (`updatePropertyOrder()`):
@@ -190,7 +190,7 @@ When image is unchanged, `updateCardContent()` handles surgical DOM updates incl
 4. Reinitialize scroll gradients. Restore scroll position.
 5. **No masonry layout recalculation** — card heights are invariant under property reorder (property rows have constant height regardless of order).
 
-**Grid view difference**: Grid has no `titleSubtitleUnchanged` guard — CSS grid auto-reflows when DOM content changes. Grid also calls `updateTitleText()` and `rerenderSubtitle()` since title/subtitle may change. Grid iterates all DOM cards (no virtual scrolling yet), which causes a multi-second delay with many cards.
+**Grid view difference**: Grid's `updatePropertyOrder()` also re-renders properties only — title and subtitle are left untouched by either view. Grid has no `titleSubtitleUnchanged` guard, unlike Masonry. Grid iterates all mounted cards via its own virtual-item array (unmounted cards get fresh data on next mount).
 
 ### 5. Resize
 
@@ -273,7 +273,7 @@ Title truncation is CSS-only (`-webkit-line-clamp` for multi-line, `text-overflo
 | Batch append (`appendBatch`)             | 1 before layout; 2-3 after              | 1: per-group before layout calc. 2-3: `*ForCards` — visible new cards only |
 | Group expand (`expandGroup`)             | 1 inside layout (Phase 1.5); 2-3 after  | 1: inside `updateLayoutRef`. 2-3: container — scoped to group element      |
 | Property reorder (`updatePropertyOrder`) | 2 only                                   | Container — properties changed, title/subtitle/text unchanged              |
-| Content update (`updateCardsInPlace`)    | 2 + per-card 3                           | 2: container-level after loop. 3: per-card via `updateCardContent`         |
+| Content update (`updateCardsInPlace`)    | 2 + 3                                     | 3: `*ForCards`, batched once after the loop, before `measureCardPairsBatch()`. 2: `*ForCards`, last. |
 | Property measured (`PROPERTY_MEASURED`)  | All 3                                    | Container — after property field width measurement settles                 |
 | `onDataUpdated` CSS fast-path            | 3 only                                   | Container — re-measures clamps after CSS variable change                   |
 
@@ -285,7 +285,11 @@ After `updateCardsInPlace`, if any card heights changed, `remeasureAndReposition
 
 The per-card sequence in `updateCardContent` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)):
 
-1. `updateTitleText` → 2. `rerenderSubtitle` → 3. `rerenderProperties` → 4. `updateTextPreviewDOM` + `applyPerParagraphClamp`
+1. `updateTitleText` → 2. `rerenderSubtitle` → 3. `rerenderProperties` → 4. `updateTextPreviewDOM` → 5. `updateUrlButton` → 6. `updateTitleIcon` → 7. `syncStructuralClasses`
+
+Step 7 runs last because every class it derives depends on the DOM the six steps before it rewrite — `rerenderProperties` in particular tears down and rebuilds `.card-properties-*`.
+
+**Truncation ordering invariant**: In `updateCardsInPlace`, `initializeTextPreviewClampForCards()` always runs before `measureCardPairsBatch()`, which always runs before the conditional poster clip (`clipPosterStaticOverflowBatch()`) — the clip re-clamps a poster's preview at its own reduced budget, so the general clamp must already be applied, and it reads property row widths at their final state, so the pair measurement must already be applied. Scroll gradients (pass 2) run last, after the clip, so this path runs pass 3 before pass 2: the Ordered sequence numbering follows initial-render order.
 
 ## Layout update guard system
 

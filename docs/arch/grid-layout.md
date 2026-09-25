@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, and committed-row lock mount ordering.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-22
+updated: 2026-09-25
 ---
 # Grid layout system
 
@@ -204,12 +204,12 @@ Triggered when only property **order** changed (not the set of properties, not o
 
 **Execution**:
 
-1. For each `VirtualItem` (including unmounted): rebuild `CardData` via `basesEntryToCardData()` (preserves cached `textPreview`/`imageUrl`). Update title, subtitle, and properties DOM only for mounted cards (`if (item.el)`).
-2. Update title text (preserves `.card-title-ext-suffix` child element), subtitle, and properties DOM in-place.
+1. For each `VirtualItem` (including unmounted): rebuild `CardData` via `basesEntryToCardData()` (preserves cached `textPreview`/`imageUrl`). Update properties DOM only for mounted cards (`if (item.el)`).
+2. Update properties DOM in-place (`rerenderProperties()`) — title and subtitle are left untouched.
 3. Reinitialize scroll gradients (property widths may have changed).
 4. Restore scroll position.
 
-**Grid vs. masonry difference**: Grid calls `updateTitleText()` and `rerenderSubtitle()` because `displayFirstAsTitle` derives title/subtitle from property order positions. Masonry has a `titleSubtitleUnchanged` guard that skips the fast path entirely when derived title/subtitle change. Grid iterates all mounted cards (unmounted cards get fresh data on next mount).
+**Grid vs. masonry difference**: Both `updatePropertyOrder()` implementations re-render properties only — title and subtitle are left untouched by either. Masonry's detection also requires `titleSubtitleUnchanged`; Grid's does not. Grid iterates all mounted cards (unmounted cards get fresh data on next mount).
 
 ### 4. Batch append (infinite scroll)
 
@@ -530,15 +530,17 @@ Title truncation is CSS-only (`-webkit-line-clamp` for both multi-line and singl
 | Batch append (`appendBatch`)             | All 4          | `*ForCards` — new cards only. Create VirtualItems, cull if scrolled.                                            |
 | Group expand (`expandGroup`)             | All 4          | Container — scoped to group. Create VirtualItems, cull if scrolled.                                             |
 | Resize (`updateColumns`)                 | 1, 2, 4       | Container (synchronously after the column CSS variable update). Full remount-and-cull on column change. Deferred 2, 3 via `scheduleMountRemeasure` for newly mounted cards. |
-| Property reorder (`updatePropertyOrder`) | 2 only         | Container — title, subtitle, and properties updated (order-derived `displayFirstAsTitle` may change title/subtitle). |
-| Content update (`updateCardsInPlace`)    | 2 + per-card 3 | 2: container-level after loop. 3: per-card via `updateCardContent`. Image-change replacement: immediate 1, 4 + deferred 2, 3 via `scheduleMountRemeasure`. |
+| Property reorder (`updatePropertyOrder`) | 2 only         | Container — properties updated only; title and subtitle are left untouched. |
+| Content update (`updateCardsInPlace`)    | 2 + 3          | 3: `*ForCards`, batched once after the loop, before `measureCardPairsBatch()`. 2: `*ForCards`, last. Image-change replacement: immediate 1, 4 + deferred 2, 3 via `scheduleMountRemeasure`. |
 | `onDataUpdated` CSS fast-path            | 3 only         | Container — re-measures clamps after CSS variable change.                                                        |
 
 The per-card sequence in `updateCardContent` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)):
 
-1. `updateTitleText` → 2. `rerenderSubtitle` → 3. `rerenderProperties` → 4. `updateTextPreviewDOM` + `applyPerParagraphClamp` → 5. `updateUrlButton` → 6. `syncStructuralClasses`
+1. `updateTitleText` → 2. `rerenderSubtitle` → 3. `rerenderProperties` → 4. `updateTextPreviewDOM` → 5. `updateUrlButton` → 6. `updateTitleIcon` → 7. `syncStructuralClasses`
 
-Step 6 runs last because every class it derives depends on the DOM the five steps before it rewrite — `rerenderProperties` in particular tears down and rebuilds `.card-properties-*`.
+Step 7 runs last because every class it derives depends on the DOM the six steps before it rewrite — `rerenderProperties` in particular tears down and rebuilds `.card-properties-*`.
+
+**Truncation ordering invariant**: In `updateCardsInPlace`, `initializeTextPreviewClampForCards()` always runs before `measureCardPairsBatch()`, which always runs before the conditional poster clip (`clipPosterStaticOverflowBatch()`) — the clip re-clamps a poster's preview at its own reduced budget, so the general clamp must already be applied, and it reads property row widths at their final state, so the pair measurement must already be applied. Scroll gradients (pass 2) run last, after the clip, so this path runs pass 3 before pass 2: the Ordered sequence numbering follows initial-render order.
 
 ## Render guard system
 
