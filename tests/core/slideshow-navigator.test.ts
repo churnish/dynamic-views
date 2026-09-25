@@ -2,9 +2,10 @@
  * The Slide cover navigator's failure handling and animation timing.
  *
  * A cover whose every image fails has to reach `onAllFailed`, or the renderer
- * never swaps in its placeholder and the cover stays collapsed and empty. The
- * renderer's own first-image handler marks index 0 broken without telling the
- * navigator, so exhaustion has to count the global broken set too.
+ * never swaps in its placeholder and the cover stays collapsed and empty.
+ * Failures outside the navigator — a preload download, the image viewer —
+ * mark a frame broken without telling it, so exhaustion has to count the
+ * global broken set too.
  *
  * A broken download also splices its frame out of the live set, wherever the
  * user stands, so every step starts from the frame on screen rather than from
@@ -30,58 +31,45 @@ import {
   createSlideshowNavigator,
   initImageCaches,
   stepFromShownFrame,
-  type PreloadState,
+  type SlideshowNavigatorOptions,
 } from '../../src/core/slideshow';
 import {
   assignFrame,
   awaitingFrame,
-  frameState,
+  awaitsFrame,
+  frameRaw,
+  heldFrame,
+  roleElements,
 } from '../../src/core/frame-state';
 import {
   deferred,
   installBlobCacheStubs,
   type BlobCacheStubs,
 } from '../helpers/blob-cache-fixtures';
+import {
+  flushMicrotasks,
+  mountDualImageEmbed,
+} from '../helpers/multi-image-fixtures';
 
 /** An embed built the way renderSlideshow builds one, with a navigator over it. */
 function mountNavigator(
   urls: string[],
-  signal: AbortSignal,
-  onAllFailed: () => void,
-  animationDuration?: number,
-  preloadState?: PreloadState
+  options: Omit<SlideshowNavigatorOptions, 'imageUrls' | 'getElements'>
 ) {
-  const embed = document.createElement('div');
-  embed.className = 'dynamic-views-image-embed';
-  const currImg = document.createElement('img');
-  currImg.className = 'slideshow-img slideshow-img-current';
-  // Through the record, as the renderer shows it: a step finds the frame on screen by it
-  assignFrame(currImg, urls[0], urls[0]);
-  const nextImg = document.createElement('img');
-  nextImg.className = 'slideshow-img slideshow-img-next';
-  embed.append(currImg, nextImg);
   const cover = document.createElement('div');
   cover.className = 'card-cover card-cover-slideshow';
-  cover.appendChild(embed);
   document.body.appendChild(cover);
+  const { embed, currImg, nextImg } = mountDualImageEmbed(cover, urls[0]);
 
   // Re-queried per call, as the renderer does: a finished slide swaps the roles
-  const { navigate, reset } = createSlideshowNavigator(
-    urls,
-    () => {
-      const curr = embed.querySelector<HTMLImageElement>(
-        '.slideshow-img-current'
-      );
-      const next = embed.querySelector<HTMLImageElement>('.slideshow-img-next');
-      return curr && next
-        ? { imageEmbed: embed, currImg: curr, nextImg: next }
-        : null;
+  const { navigate, reset } = createSlideshowNavigator({
+    ...options,
+    imageUrls: urls,
+    getElements: () => {
+      const roles = roleElements(embed);
+      return roles ? { imageEmbed: embed, ...roles } : null;
     },
-    signal,
-    { onAllFailed },
-    animationDuration,
-    preloadState
-  );
+  });
   return { navigate, reset, embed, currImg, nextImg };
 }
 
@@ -131,7 +119,7 @@ describe('stepFromShownFrame', () => {
     });
   });
 
-  // No index is the frame on screen, so the stored one — where the frame sat before its splice — is where its successor sits now
+  // No index is the frame on screen and the caller kept no neighbors, so the stored one — where the frame sat before its splice — is where its successor sits now
   describe('with the frame on screen spliced out', () => {
     const WITHOUT_B = ['a.png', 'c.png', 'd.png'];
 
@@ -158,6 +146,39 @@ describe('stepFromShownFrame', () => {
       expect(
         stepFromShownFrame(showing('a.png'), ['b.png', 'c.png', 'd.png'], 0, -1)
       ).toEqual({ shownIndex: null, landingIndex: 2 });
+    });
+  });
+
+  // d was stepped to from a, wrapping, so its neighbors are c before and a after. The stored index, 3, is past the end of every set below.
+  describe('with the frame on screen spliced out, placed by its neighbors', () => {
+    const OF_D = { before: 'c.png', after: 'a.png' };
+
+    it('lands on the entry after it, or just before that entry', () => {
+      const WITHOUT_C_D = ['a.png', 'b.png'];
+
+      expect(
+        stepFromShownFrame(showing('d.png'), WITHOUT_C_D, 3, 1, OF_D)
+      ).toEqual({ shownIndex: null, landingIndex: 0 });
+      expect(
+        stepFromShownFrame(showing('d.png'), WITHOUT_C_D, 3, -1, OF_D)
+      ).toEqual({ shownIndex: null, landingIndex: 1 });
+    });
+
+    it('falls back to the entry before it once the entry after it is gone too', () => {
+      const WITHOUT_A_D = ['b.png', 'c.png'];
+
+      expect(
+        stepFromShownFrame(showing('d.png'), WITHOUT_A_D, 3, 1, OF_D)
+      ).toEqual({ shownIndex: null, landingIndex: 0 });
+      expect(
+        stepFromShownFrame(showing('d.png'), WITHOUT_A_D, 3, -1, OF_D)
+      ).toEqual({ shownIndex: null, landingIndex: 1 });
+    });
+
+    it('falls back to the stored index once both are gone', () => {
+      expect(
+        stepFromShownFrame(showing('d.png'), ['b.png', 'e.png'], 1, 1, OF_D)
+      ).toEqual({ shownIndex: null, landingIndex: 1 });
     });
   });
 });
@@ -188,15 +209,12 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/all-b.png',
         'https://example.com/all-c.png',
       ];
-      const { navigate, currImg } = mountNavigator(
-        urls,
-        controller.signal,
-        onAllFailed
-      );
+      const { currImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
 
-      // What the renderer's first-image handler does
-      markImageBroken(urls[0]);
-      navigate(1, false, true);
+      currImg.dispatchEvent(new Event('error'));
       expect(currImg.src).toBe(urls[1]);
 
       currImg.dispatchEvent(new Event('error'));
@@ -214,7 +232,10 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/pre-a.png',
         'https://example.com/pre-b.png',
       ];
-      const { navigate } = mountNavigator(urls, controller.signal, onAllFailed);
+      const { navigate } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
 
       markImageBroken(urls[1]);
       markImageBroken(urls[0]);
@@ -231,11 +252,10 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/user-b.png',
         'https://example.com/user-c.png',
       ];
-      const { navigate, currImg } = mountNavigator(
-        urls,
-        controller.signal,
-        onAllFailed
-      );
+      const { navigate, currImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
       markImageBroken(urls[1]);
       markImageBroken(urls[2]);
 
@@ -251,11 +271,10 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/left-b.png',
         'https://example.com/left-c.png',
       ];
-      const { navigate, currImg } = mountNavigator(
-        urls,
-        controller.signal,
-        onAllFailed
-      );
+      const { navigate, currImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
 
       markImageBroken(urls[0]);
       navigate(1, false, true);
@@ -278,17 +297,137 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/serialized-first.png',
         ...processImagePaths([raw]).externalUrls,
       ];
-      const { navigate, nextImg } = mountNavigator(
-        urls,
-        controller.signal,
-        onAllFailed
-      );
+      const { navigate, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
 
       navigate(1);
       nextImg.dispatchEvent(new Event('error'));
 
       expect(brokenImageUrls.has(urls[1])).toBe(true);
       expect(nextImg.classList.contains('dynamic-views-hidden')).toBe(true);
+    });
+  });
+
+  // A frame shown in place of another rather than slid in: the first frame, a
+  // recovery step's, a reset's. The renderer once watched the first alone,
+  // matching its failure through the src getter, which a raw URL with a space
+  // or non-ASCII never equals; a reset's had no watch at all.
+  describe('a frame shown in place', () => {
+    it.each([
+      ['a space', 'https://example.com/my first.png'],
+      ['non-ASCII', 'https://example.com/первый.png'],
+    ])(
+      'moves on from a first frame that fails at render, one whose raw URL held %s',
+      (_, raw) => {
+        const urls = [raw, 'https://example.com/in-place-second.png'];
+        const { currImg } = mountNavigator(urls, {
+          signal: controller.signal,
+          onAllFailed,
+        });
+
+        currImg.dispatchEvent(new Event('error'));
+
+        expect(brokenImageUrls.has(raw)).toBe(true);
+        expect(currImg.getAttribute('src')).toBe(urls[1]);
+        expect(currImg.classList.contains('dynamic-views-hidden')).toBe(false);
+        expect(onAllFailed).not.toHaveBeenCalled();
+      }
+    );
+
+    it('reports every image failed when the first frame fails with every other frame already broken', () => {
+      const urls = [
+        'https://example.com/in-place-last-a.png',
+        'https://example.com/in-place-last-b.png',
+      ];
+      const { currImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
+      markImageBroken(urls[1]);
+
+      currImg.dispatchEvent(new Event('error'));
+
+      expect(onAllFailed).toHaveBeenCalledTimes(1);
+    });
+
+    it('moves on from a first frame that fails once a reset has shown it again', () => {
+      vi.useFakeTimers();
+      const urls = [
+        'https://example.com/reshown-a.png',
+        'https://example.com/reshown-b.png',
+        'https://example.com/reshown-c.png',
+      ];
+      const { navigate, reset, embed } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
+      navigate(1);
+      vi.advanceTimersByTime(300);
+      reset();
+      const current = embed.querySelector<HTMLImageElement>(
+        '.slideshow-img-current'
+      )!;
+      expect(current.getAttribute('src')).toBe(urls[0]);
+
+      current.dispatchEvent(new Event('error'));
+
+      expect(brokenImageUrls.has(urls[0])).toBe(true);
+      expect(current.getAttribute('src')).toBe(urls[1]);
+    });
+
+    // A reset runs every time the cover comes back into view, mostly onto the frame it never left
+    it('writes no src on a reset that finds the first frame already shown', () => {
+      const urls = [
+        'https://example.com/unmoved-a.png',
+        'https://example.com/unmoved-b.png',
+      ];
+      const { reset, currImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
+      const setSrc = vi.spyOn(HTMLImageElement.prototype, 'src', 'set');
+
+      try {
+        reset();
+
+        expect(setSrc).not.toHaveBeenCalled();
+        expect(currImg.getAttribute('src')).toBe(urls[0]);
+      } finally {
+        setSrc.mockRestore();
+      }
+    });
+  });
+
+  describe('slide change notice', () => {
+    // A recovery step used to arm the incoming element's notice as well as its own, and the stale one fired beside the next slide's
+    it('notifies once per frame brought in, after a recovery step', () => {
+      vi.useFakeTimers();
+      const onSlideChange = vi.fn();
+      const urls = [
+        'https://example.com/notice-a.png',
+        'https://example.com/notice-b.png',
+        'https://example.com/notice-c.png',
+      ];
+      const { navigate, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+        onSlideChange,
+      });
+
+      // The first frame is broken, and recovery shows b in its place
+      markImageBroken(urls[0]);
+      navigate(1, false, true);
+      currImg.dispatchEvent(new Event('load'));
+      expect(onSlideChange).toHaveBeenCalledTimes(1);
+
+      // A step slides c in on the other element
+      navigate(1);
+      nextImg.dispatchEvent(new Event('load'));
+
+      expect(onSlideChange).toHaveBeenCalledTimes(2);
+      expect(onSlideChange).toHaveBeenLastCalledWith(2, nextImg);
     });
   });
 
@@ -299,12 +438,11 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/time-a.png',
         'https://example.com/time-b.png',
       ];
-      const { navigate, embed, currImg, nextImg } = mountNavigator(
-        urls,
-        controller.signal,
+      const { navigate, embed, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
         onAllFailed,
-        500
-      );
+        animationDuration: 500,
+      });
 
       navigate(1);
       vi.advanceTimersByTime(499);
@@ -322,11 +460,10 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/default-a.png',
         'https://example.com/default-b.png',
       ];
-      const { navigate, embed, currImg, nextImg } = mountNavigator(
-        urls,
-        controller.signal,
-        onAllFailed
-      );
+      const { navigate, embed, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
 
       navigate(1);
       vi.advanceTimersByTime(299);
@@ -350,7 +487,10 @@ describe('createSlideshowNavigator', () => {
     function mountStepped(steps: number) {
       vi.useFakeTimers();
       const urls = [...SET];
-      const mounted = mountNavigator(urls, controller.signal, onAllFailed);
+      const mounted = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
       for (let i = 0; i < steps; i++) {
         mounted.navigate(1);
         vi.advanceTimersByTime(300);
@@ -360,9 +500,7 @@ describe('createSlideshowNavigator', () => {
 
     /** The frame the running slide brings in. */
     const incomingRaw = (embed: HTMLElement): string | undefined =>
-      frameState.get(
-        embed.querySelector<HTMLImageElement>('.slideshow-img-next')!
-      )?.raw;
+      frameRaw(roleElements(embed)!.nextImg);
 
     it('lands a next step on the successor of the frame on screen once that frame is spliced out', () => {
       const { urls, navigate, embed } = mountStepped(1);
@@ -398,11 +536,10 @@ describe('createSlideshowNavigator', () => {
     it('changes nothing on a user step over a set that has always held one frame', () => {
       vi.useFakeTimers();
       const urls = ['https://example.com/only.png'];
-      const { navigate, embed, currImg, nextImg } = mountNavigator(
-        urls,
-        controller.signal,
-        onAllFailed
-      );
+      const { navigate, embed, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
       const cover = embed.parentElement!;
       const before = cover.outerHTML;
 
@@ -412,8 +549,8 @@ describe('createSlideshowNavigator', () => {
       vi.runAllTimers();
 
       expect(cover.outerHTML).toBe(before);
-      expect(frameState.get(currImg)).toEqual({ raw: urls[0], src: urls[0] });
-      expect(frameState.has(nextImg)).toBe(false);
+      expect(heldFrame(currImg)).toEqual({ raw: urls[0], src: urls[0] });
+      expect(frameRaw(nextImg)).toBeUndefined();
       expect(onAllFailed).not.toHaveBeenCalled();
     });
   });
@@ -424,11 +561,6 @@ describe('createSlideshowNavigator', () => {
   // the card the user is working.
   describe('preload claims', () => {
     let stubs: BlobCacheStubs;
-
-    /** Enough hops for a download's outcome to reach the display path. */
-    async function flush(): Promise<void> {
-      for (let i = 0; i < 50; i++) await Promise.resolve();
-    }
 
     const requestedUrls = (): unknown[] =>
       requestUrl.mock.calls.map(([url]) => url);
@@ -458,13 +590,11 @@ describe('createSlideshowNavigator', () => {
       const state = createPreloadState(urls, controller.signal);
       return {
         urls,
-        ...mountNavigator(
-          urls,
-          controller.signal,
+        ...mountNavigator(urls, {
+          signal: controller.signal,
           onAllFailed,
-          undefined,
-          state
-        ),
+          preloadState: state,
+        }),
       };
     }
 
@@ -476,7 +606,7 @@ describe('createSlideshowNavigator', () => {
       expect(requestedUrls()[0]).toBe(urls[1]);
       // The incoming frame waits behind the placeholder
       expect(nextImg.classList.contains('scrub-loading')).toBe(true);
-      expect(frameState.get(nextImg)).toEqual({ raw: urls[1], src: null });
+      expect(awaitsFrame(nextImg, urls[1])).toBe(true);
     });
 
     it('claims a gesture step the same way', () => {
@@ -507,13 +637,11 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/retry-2.png',
       ];
       const state = createPreloadState(urls, controller.signal);
-      const { navigate, currImg, nextImg } = mountNavigator(
-        urls,
-        controller.signal,
+      const { navigate, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
         onAllFailed,
-        undefined,
-        state
-      );
+        preloadState: state,
+      });
 
       navigate(1);
       nextImg.dispatchEvent(new Event('error'));
@@ -538,16 +666,14 @@ describe('createSlideshowNavigator', () => {
         })
       );
       const state = createPreloadState(urls, controller.signal);
-      const { navigate, currImg, nextImg } = mountNavigator(
-        urls,
-        controller.signal,
+      const { navigate, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
         onAllFailed,
-        undefined,
-        state
-      );
+        preloadState: state,
+      });
 
       navigate(1);
-      await flush();
+      await flushMicrotasks();
 
       expect(brokenImageUrls.has(urls[1])).toBe(true);
       expect(nextImg.classList.contains('dynamic-views-hidden')).toBe(true);
@@ -576,18 +702,20 @@ describe('createSlideshowNavigator', () => {
       const state = createPreloadState(
         urls,
         controller.signal,
-        createPreloadBrokenHandler(urls, null, () => {})
+        createPreloadBrokenHandler(
+          urls,
+          document.createElement('div'),
+          () => {}
+        )
       );
-      const { navigate, currImg } = mountNavigator(
-        urls,
-        controller.signal,
+      const { navigate, currImg } = mountNavigator(urls, {
+        signal: controller.signal,
         onAllFailed,
-        undefined,
-        state
-      );
+        preloadState: state,
+      });
 
       navigate(1);
-      await flush();
+      await flushMicrotasks();
 
       expect(urls).not.toContain(broken);
 
@@ -607,15 +735,17 @@ describe('createSlideshowNavigator', () => {
       const state = createPreloadState(
         urls,
         controller.signal,
-        createPreloadBrokenHandler(urls, null, () => {})
+        createPreloadBrokenHandler(
+          urls,
+          document.createElement('div'),
+          () => {}
+        )
       );
-      const { navigate, embed } = mountNavigator(
-        urls,
-        controller.signal,
+      const { navigate, embed } = mountNavigator(urls, {
+        signal: controller.signal,
         onAllFailed,
-        undefined,
-        state
-      );
+        preloadState: state,
+      });
       const current = (): HTMLImageElement =>
         embed.querySelector<HTMLImageElement>('.slideshow-img-current')!;
 
@@ -623,12 +753,12 @@ describe('createSlideshowNavigator', () => {
       vi.advanceTimersByTime(300);
 
       // The slide is over, and the frame it brought in still waits on its download
-      expect(frameState.get(current())).toEqual({ raw: broken, src: null });
+      expect(awaitsFrame(current(), broken)).toBe(true);
 
       download.reject(
         Object.assign(new Error('Request failed, status 404'), { status: 404 })
       );
-      await flush();
+      await flushMicrotasks();
 
       expect(urls).toEqual([kept]);
 
@@ -639,6 +769,76 @@ describe('createSlideshowNavigator', () => {
       expect(current().getAttribute('src')).toBe(kept);
       expect(current().classList.contains('scrub-loading')).toBe(false);
       expect(onAllFailed).not.toHaveBeenCalled();
+    });
+
+    // The reported cover: a step back from the first frame wraps to the last, and its download and the one before it both come back 404. The stored index still pointed past both splices and landed the move-on on the first frame.
+    it.each([
+      ['the frame before it fails first', [2, 3]],
+      ['the frame itself fails first', [3, 2]],
+    ])(
+      'moves a step back on to the frame before two spliced out frames when %s',
+      async (_, failing) => {
+        vi.useFakeTimers();
+        const urls = [
+          'app://local/neighbor-a.png',
+          'https://example.com/neighbor-b.png',
+          'https://example.com/neighbor-c.png',
+          'https://example.com/neighbor-d.png',
+        ];
+        const frames = [...urls];
+        const downloads = new Map(
+          frames.map((url) => [url, deferred<unknown>()])
+        );
+        requestUrl.mockImplementation(
+          (url: string) => downloads.get(url)!.promise
+        );
+        const state = createPreloadState(
+          urls,
+          controller.signal,
+          createPreloadBrokenHandler(
+            urls,
+            document.createElement('div'),
+            () => {}
+          )
+        );
+        const { navigate, embed } = mountNavigator(urls, {
+          signal: controller.signal,
+          onAllFailed,
+          preloadState: state,
+        });
+
+        navigate(-1);
+        vi.advanceTimersByTime(300);
+        for (const index of failing) {
+          downloads.get(frames[index])!.reject(
+            Object.assign(new Error('Request failed, status 404'), {
+              status: 404,
+            })
+          );
+          await flushMicrotasks();
+        }
+        expect(urls).toEqual([frames[0], frames[1]]);
+
+        // The move-on, then the slide it starts
+        vi.advanceTimersByTime(300 + 50);
+        vi.advanceTimersByTime(300);
+
+        const current = embed.querySelector<HTMLImageElement>(
+          '.slideshow-img-current'
+        )!;
+        expect(current.getAttribute('src')).toBe(frames[1]);
+        expect(onAllFailed).not.toHaveBeenCalled();
+      }
+    );
+
+    it('never claims the recovery from a first frame that fails at render', () => {
+      const { urls, currImg } = mountClaiming('first-fails');
+
+      currImg.dispatchEvent(new Event('error'));
+
+      // Shown from its raw URL for the engine to fetch, with no download of its own and none for the rest
+      expect(currImg.getAttribute('src')).toBe(urls[1]);
+      expect(requestUrl).not.toHaveBeenCalled();
     });
 
     // The reported cover: a web frame between vault frames, whose download the test answers with a 404. The card's broken handler splices the frame out, and the move-on the failure arms falls due a slide's duration plus 50ms after it.
@@ -658,15 +858,18 @@ describe('createSlideshowNavigator', () => {
         const state = createPreloadState(
           urls,
           controller.signal,
-          createPreloadBrokenHandler(urls, null, () => {})
+          createPreloadBrokenHandler(
+            urls,
+            document.createElement('div'),
+            () => {}
+          )
         );
-        const { navigate, reset, embed } = mountNavigator(
-          urls,
-          controller.signal,
+        const { navigate, reset, embed } = mountNavigator(urls, {
+          signal: controller.signal,
           onAllFailed,
           animationDuration,
-          state
-        );
+          preloadState: state,
+        });
         const inRole = (role: string): HTMLImageElement =>
           embed.querySelector<HTMLImageElement>(`.${role}`)!;
         return {
@@ -684,13 +887,10 @@ describe('createSlideshowNavigator', () => {
                 status: 404,
               })
             );
-            await flush();
+            await flushMicrotasks();
           },
         };
       }
-
-      const rawOf = (el: HTMLImageElement): string | undefined =>
-        frameState.get(el)?.raw;
 
       const isSliding = (el: HTMLImageElement): boolean =>
         /\bslideshow-(enter|exit)-/.test(el.className);
@@ -708,16 +908,16 @@ describe('createSlideshowNavigator', () => {
 
         // The slide ended at 400 on the broken frame, hidden, and nothing has moved on yet
         vi.advanceTimersByTime(449);
-        expect(rawOf(current())).toBe(frames[1]);
+        expect(frameRaw(current())).toBe(frames[1]);
         expect(current().classList.contains('dynamic-views-hidden')).toBe(true);
-        expect(rawOf(incoming())).toBeUndefined();
+        expect(frameRaw(incoming())).toBeUndefined();
 
         vi.advanceTimersByTime(1);
-        expect(rawOf(incoming())).toBe(frames[2]);
+        expect(frameRaw(incoming())).toBe(frames[2]);
         expect(isSliding(incoming())).toBe(true);
 
         vi.advanceTimersByTime(400);
-        expect(rawOf(current())).toBe(frames[2]);
+        expect(frameRaw(current())).toBe(frames[2]);
         expect(isSliding(current())).toBe(false);
       });
 
@@ -734,16 +934,16 @@ describe('createSlideshowNavigator', () => {
 
         // Past the move-on's due time, one tick short of this slide's end
         vi.advanceTimersByTime(299);
-        expect(rawOf(incoming())).toBe(frames[0]);
+        expect(frameRaw(incoming())).toBe(frames[0]);
         expect(isSliding(incoming())).toBe(true);
 
         vi.advanceTimersByTime(1);
-        expect(rawOf(current())).toBe(frames[0]);
+        expect(frameRaw(current())).toBe(frames[0]);
         expect(isSliding(current())).toBe(false);
 
         vi.advanceTimersByTime(1000);
-        expect(rawOf(current())).toBe(frames[0]);
-        expect(rawOf(incoming())).toBeUndefined();
+        expect(frameRaw(current())).toBe(frames[0]);
+        expect(frameRaw(incoming())).toBeUndefined();
       });
 
       // The reported sequence: a timer the move-on left behind cut the step after this one short
@@ -757,15 +957,15 @@ describe('createSlideshowNavigator', () => {
         vi.advanceTimersByTime(88);
         navigate(1);
         vi.advanceTimersByTime(430);
-        expect(rawOf(current())).toBe(frames[2]);
+        expect(frameRaw(current())).toBe(frames[2]);
 
         navigate(1);
         vi.advanceTimersByTime(299);
-        expect(rawOf(incoming())).toBe(frames[3]);
+        expect(frameRaw(incoming())).toBe(frames[3]);
         expect(isSliding(incoming())).toBe(true);
 
         vi.advanceTimersByTime(1);
-        expect(rawOf(current())).toBe(frames[3]);
+        expect(frameRaw(current())).toBe(frames[3]);
         expect(isSliding(current())).toBe(false);
       });
 
@@ -781,12 +981,12 @@ describe('createSlideshowNavigator', () => {
         navigate(1);
 
         vi.advanceTimersByTime(300);
-        expect(rawOf(current())).toBe(frames[2]);
+        expect(frameRaw(current())).toBe(frames[2]);
 
         // Well past the move-on's due time and any slide it could have started
         vi.advanceTimersByTime(1000);
-        expect(rawOf(current())).toBe(frames[2]);
-        expect(rawOf(incoming())).toBeUndefined();
+        expect(frameRaw(current())).toBe(frames[2]);
+        expect(frameRaw(incoming())).toBeUndefined();
       });
 
       // The 404 lands while a step away from the still-waiting frame runs, so that step began before any move-on could be armed
@@ -801,14 +1001,14 @@ describe('createSlideshowNavigator', () => {
         await fail404();
 
         vi.advanceTimersByTime(200);
-        expect(rawOf(current())).toBe(frames[2]);
+        expect(frameRaw(current())).toBe(frames[2]);
         expect(incoming().classList.contains('dynamic-views-hidden')).toBe(
           false
         );
 
         vi.advanceTimersByTime(1000);
-        expect(rawOf(current())).toBe(frames[2]);
-        expect(rawOf(incoming())).toBeUndefined();
+        expect(frameRaw(current())).toBe(frames[2]);
+        expect(frameRaw(incoming())).toBeUndefined();
       });
 
       // Once the superseding step ends, the element the move-on hid is idle, waiting to bring in the next step's frame
@@ -837,11 +1037,11 @@ describe('createSlideshowNavigator', () => {
         reset();
 
         vi.advanceTimersByTime(1000);
-        expect(rawOf(current())).toBe(frames[0]);
+        expect(frameRaw(current())).toBe(frames[0]);
         expect(current().classList.contains('dynamic-views-hidden')).toBe(
           false
         );
-        expect(rawOf(incoming())).toBeUndefined();
+        expect(frameRaw(incoming())).toBeUndefined();
       });
 
       // A reset during a slide changes nothing, so the move-on is still what takes the cover off the broken frame
@@ -854,7 +1054,7 @@ describe('createSlideshowNavigator', () => {
         reset();
 
         vi.advanceTimersByTime(350 + 300);
-        expect(rawOf(current())).toBe(frames[2]);
+        expect(frameRaw(current())).toBe(frames[2]);
         expect(isSliding(current())).toBe(false);
       });
     });

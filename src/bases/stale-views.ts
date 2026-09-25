@@ -4,22 +4,20 @@ import type { App } from 'obsidian';
 import { CardViewShared } from './card-view-shared';
 import { isCardViewType } from '../constants';
 
-/** Undocumented Bases QueryController members the swap drives */
-interface QueryControllerInternals {
-  view: { type?: unknown; queryController?: unknown } | null | undefined;
-  viewContainerEl: HTMLElement;
+/** The undocumented Bases QueryController members rebuildStaleController drives — each one isStaleCardViewController checks for. */
+interface StaleCardViewController {
+  view: object | null;
+  viewContainerEl: { empty(): void };
   removeChild(child: unknown): void;
   update(): void;
-  /** Set by displayError()/cleared by clearError() — 'view' covers both a
-   *  missing view name and an unregistered view type. */
-  error?: string | null;
+}
+
+/** The undocumented Bases QueryController members healUnknownViewTypeController drives — each one isUnknownViewTypeController checks for. */
+interface UnknownViewTypeController {
   /** Clears the error state and shows the view container again; does not
    *  retry construction on its own — pair with update(). */
   clearError(): void;
-  /** The raw view record ({ type, name, ... }) this controller is currently
-   *  configured for — the same lookup update() uses internally, with no view
-   *  name falling back to the query's first view. */
-  getViewConfig(): { type?: unknown } | null | undefined;
+  update(): void;
 }
 
 /** Undocumented Canvas view shape — a `.base` embedded on a canvas node hangs its embed off the node's own `child`, never inside the CanvasView's own Component children */
@@ -35,7 +33,7 @@ interface ComponentInternals {
 /** Whether `value` is a QueryController still driving a view from a previous module load rather than the one just registered. `queryController` is stamped onto the view by Obsidian's own `BasesView` constructor, so the back-reference — not just the view's type — is what identifies which controller owns which view. */
 function isStaleCardViewController(
   value: unknown
-): value is QueryControllerInternals {
+): value is StaleCardViewController {
   const view = (value as { view?: unknown } | null | undefined)?.view;
   if (!view || typeof view !== 'object') return false;
   const { type, queryController } = view as {
@@ -45,10 +43,12 @@ function isStaleCardViewController(
   if (queryController !== value) return false;
   if (typeof type !== 'string' || !isCardViewType(type)) return false;
   if (view instanceof CardViewShared) return false;
-  // rebuildStaleController calls these unconditionally — verify they exist so
-  // a malformed match cannot throw its way past the guards that protect the
-  // next controller in the same walk.
-  const controller = value as Partial<QueryControllerInternals>;
+  // Checked so the guard is honest about what it narrows to. The walk does not rely on them: rebuildStaleController wraps each step in its own try/catch, so a malformed match cannot strand the controllers after it.
+  const controller = value as {
+    viewContainerEl?: { empty?: unknown } | null;
+    removeChild?: unknown;
+    update?: unknown;
+  };
   return (
     typeof controller.viewContainerEl?.empty === 'function' &&
     typeof controller.removeChild === 'function' &&
@@ -67,10 +67,27 @@ function isStaleCardViewController(
  */
 function isUnknownViewTypeController(
   value: unknown
-): value is QueryControllerInternals {
+): value is UnknownViewTypeController {
   if (!value || typeof value !== 'object') return false;
-  const controller = value as QueryControllerInternals;
+  const controller = value as {
+    /** Set by displayError()/cleared by clearError() — 'view' covers both a
+     *  missing view name and an unregistered view type. */
+    error?: unknown;
+    view?: unknown;
+    /** The raw view record ({ type, name, ... }) this controller is currently
+     *  configured for — the same lookup update() uses internally, with no view
+     *  name falling back to the query's first view. */
+    getViewConfig?: () => { type?: unknown } | null | undefined;
+    clearError?: unknown;
+    update?: unknown;
+  };
   if (controller.error !== 'view' || controller.view) return false;
+  // Checked so the guard is honest about what it narrows to: the heal calls both
+  if (
+    typeof controller.clearError !== 'function' ||
+    typeof controller.update !== 'function'
+  )
+    return false;
   if (typeof controller.getViewConfig !== 'function') return false;
   try {
     const type = controller.getViewConfig()?.type;
@@ -81,13 +98,16 @@ function isUnknownViewTypeController(
 }
 
 /** Swap one stale controller's view for one built by the current module. The replacement starts at the top, with no scroll state handed over: the stale view's scroll drifts while the plugin stylesheet is gone, and Obsidian detaches that stylesheet before any of a plugin's own unload code runs, so a position read at unload or here would restore the drift (measured 1400px → 3669px → 1836px). Keeping the user's place was judged not worth a pre-disable snapshot. */
-function rebuildStaleController(controller: QueryControllerInternals): void {
+function rebuildStaleController(controller: StaleCardViewController): void {
   try {
     // removeChild belongs to the UNLOADED module, so it can throw for reasons that have nothing to do with this swap — guarded independently so the rest of the rebuild still runs.
     // Runs the stale view's own unload, detaching its observers and listeners: Component.removeChild splices the child out before calling unload(), and unload() runs registered cleanups and children before its own onunload(), so the child ends up detached even if unload() itself throws.
     controller.removeChild(controller.view);
   } catch (error) {
-    console.error('Dynamic Views: stale view rebuild failed', error);
+    console.error(
+      'Dynamic Views: stale view rebuild failed removing the old view',
+      error
+    );
   }
 
   try {
@@ -95,7 +115,10 @@ function rebuildStaleController(controller: QueryControllerInternals): void {
     controller.view = null;
     controller.viewContainerEl.empty();
   } catch (error) {
-    console.error('Dynamic Views: stale view rebuild failed', error);
+    console.error(
+      'Dynamic Views: stale view rebuild failed clearing the view container',
+      error
+    );
   }
 
   try {
@@ -103,7 +126,10 @@ function rebuildStaleController(controller: QueryControllerInternals): void {
     controller.update();
   } catch (error) {
     // Guarded together with update() so one controller's failure can never block the next controller's rebuild.
-    console.error('Dynamic Views: stale view rebuild failed', error);
+    console.error(
+      'Dynamic Views: stale view rebuild failed building the new view',
+      error
+    );
   }
 }
 
@@ -112,7 +138,7 @@ function rebuildStaleController(controller: QueryControllerInternals): void {
  *  view. Measured fix (Obsidian 1.14.2): `controller.clearError();
  *  controller.update();`. */
 function healUnknownViewTypeController(
-  controller: QueryControllerInternals
+  controller: UnknownViewTypeController
 ): void {
   try {
     controller.clearError();
@@ -126,8 +152,8 @@ function healUnknownViewTypeController(
 export function rebuildStaleCardViews(app: App): void {
   // Collected before any swap or heal runs — mutating mid-walk would mount a
   // replacement's own children and push them onto a walk already in progress.
-  const stale: QueryControllerInternals[] = [];
-  const unhealed: QueryControllerInternals[] = [];
+  const stale: StaleCardViewController[] = [];
+  const unhealed: UnknownViewTypeController[] = [];
   const seen = new Set<unknown>();
   const stack: unknown[] = [];
 

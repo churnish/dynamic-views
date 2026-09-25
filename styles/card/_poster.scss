@@ -101,9 +101,11 @@
    to out-specify the rules that open scrolling. The bare arm is (0,5,1), which
    loses to the hover rule above at (0,6,0) — class count decides before element
    count. Naming the state class brings each arm to (0,6,1), which wins. Both
-   states are listed because they never co-occur: `poster-hover-active` is
-   desktop hover intent, `poster-revealed` is the mobile tap path and is gated on
-   `app.isMobile` in shared-renderer.ts. */
+   states are listed because either can be the one that opened scrolling:
+   `poster-hover-active` comes from hover intent, gated on `(hover: hover)`, and
+   `poster-revealed` from the tap path, gated on `app.isMobile` in
+   shared-renderer.ts. The gates are independent, so one device can pass both —
+   an iPad with a trackpad. */
 body.dynamic-views-poster-disable-scroll
   .dynamic-views
   .card.image-format-poster

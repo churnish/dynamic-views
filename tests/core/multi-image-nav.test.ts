@@ -53,7 +53,8 @@ import {
 import {
   assignFrame,
   awaitingFrame,
-  frameState,
+  awaitsFrame,
+  frameRaw,
 } from '../../src/core/frame-state';
 import { markImageBroken } from '../../src/core/image-loader';
 import {
@@ -68,33 +69,14 @@ import {
   type BlobCacheStubs,
   type FrameResponse,
 } from '../helpers/blob-cache-fixtures';
+import {
+  firePointer,
+  flushMicrotasks,
+  mountDualImageEmbed,
+} from '../helpers/multi-image-fixtures';
 
 /** Every frame answered as ready, as the focusFrame spy starts out. */
 const readyEverywhere = (_state: PreloadState, url: string) => ({ src: url });
-
-// Obsidian's addClass/removeClass extensions on HTMLElement (not present in jsdom)
-function patchObsidianMethods(el: HTMLElement): void {
-  (el as any).addClass = function (cls: string) {
-    this.classList.add(cls);
-  };
-  (el as any).removeClass = function (cls: string) {
-    this.classList.remove(cls);
-  };
-}
-
-function firePointer(
-  el: HTMLElement,
-  type: string,
-  init?: PointerEventInit
-): void {
-  el.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      ...init,
-    })
-  );
-}
 
 /**
  * Create a dual-image thumbnail DOM matching shared-renderer output.
@@ -113,19 +95,7 @@ function createDualImageThumb(): {
   indicator: HTMLElement;
 } {
   const thumbEl = document.createElement('div');
-  const embedContainer = document.createElement('div');
-  embedContainer.classList.add('dynamic-views-image-embed');
-  thumbEl.appendChild(embedContainer);
-
-  const currImg = document.createElement('img');
-  currImg.classList.add('slideshow-img', 'slideshow-img-current');
-  patchObsidianMethods(currImg);
-  embedContainer.appendChild(currImg);
-
-  const nextImg = document.createElement('img');
-  nextImg.classList.add('slideshow-img', 'slideshow-img-next');
-  patchObsidianMethods(nextImg);
-  embedContainer.appendChild(nextImg);
+  const { currImg, nextImg } = mountDualImageEmbed(thumbEl);
 
   const indicator = document.createElement('div');
   indicator.classList.add('thumbnail-indicator');
@@ -177,11 +147,6 @@ describe('applyScrubImage', () => {
   let controller: AbortController;
   let onFrameBroken: Mock;
 
-  /** Enough hops for a download to resolve, validate and cache, and for its display to follow. */
-  async function flush(): Promise<void> {
-    for (let i = 0; i < 50; i++) await Promise.resolve();
-  }
-
   /** A card on web images, its first frame shown natively as every card's is. */
   const webState = (tag: string): PreloadState =>
     createPreloadState(
@@ -191,7 +156,6 @@ describe('applyScrubImage', () => {
 
   beforeEach(async () => {
     imgEl = document.createElement('img');
-    patchObsidianMethods(imgEl);
     stubs = installBlobCacheStubs();
     requestUrl.mockReset();
     cleanupImageCaches();
@@ -224,7 +188,7 @@ describe('applyScrubImage', () => {
     applyScrubImage(imgEl, url, state, onFrameBroken);
 
     expect(imgEl.classList.contains('scrub-loading')).toBe(true);
-    expect(frameState.get(imgEl)).toEqual({ raw: url, src: null });
+    expect(awaitsFrame(imgEl, url)).toBe(true);
     expect(requestUrl).toHaveBeenCalledWith(url);
   });
 
@@ -234,7 +198,7 @@ describe('applyScrubImage', () => {
     mockFrame(requestUrl, 1);
 
     applyScrubImage(imgEl, url, state, onFrameBroken);
-    await flush();
+    await flushMicrotasks();
 
     const blobUrl = getCachedBlobUrl(url);
     expect(blobUrl).toMatch(/^blob:/);
@@ -298,7 +262,7 @@ describe('applyScrubImage', () => {
     );
 
     applyScrubImage(imgEl, url, state, onFrameBroken);
-    await flush();
+    await flushMicrotasks();
 
     expect(imgEl.getAttribute('src')).toBe(url);
     expect(imgEl.classList.contains('scrub-loading')).toBe(true);
@@ -318,7 +282,7 @@ describe('applyScrubImage', () => {
     );
 
     applyScrubImage(imgEl, url, state, onFrameBroken);
-    await flush();
+    await flushMicrotasks();
 
     expect(onFrameBroken).toHaveBeenCalledWith(url, imgEl);
   });
@@ -332,7 +296,7 @@ describe('applyScrubImage', () => {
     applyScrubImage(imgEl, second, state, onFrameBroken);
     applyScrubImage(imgEl, first, state, onFrameBroken);
     download.resolve(frameResponse(1));
-    await flush();
+    await flushMicrotasks();
 
     expect(imgEl.getAttribute('src')).toBe(first);
     expect(imgEl.classList.contains('scrub-loading')).toBe(false);
@@ -855,6 +819,55 @@ describe('setupTouchSwipeNavigation', () => {
     );
   });
 
+  // Teardown: the surface is going, so the swipe's state goes with it and no frame is shown
+  it('dispose drops a swipe under way and leaves the frames where they are', () => {
+    const { dispose } = mountSurface();
+    commitLeftSwipe();
+
+    dispose();
+
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      false
+    );
+    // The slide was finished rather than rewound: b holds the current role
+    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(nextImg.getAttribute('src')).toBe('/img/b.jpg');
+    for (const img of [currImg, nextImg]) {
+      expect(img.className).not.toMatch(/slideshow-(exit|enter)/);
+    }
+  });
+
+  it('gives the hidden indicator back when torn down mid-swipe', () => {
+    mountSurface();
+    commitLeftSwipe();
+    expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
+      true
+    );
+
+    controller.abort();
+
+    expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
+      false
+    );
+  });
+
+  // A reset runs on every hover exit and every return into view, and a same-value src write restarts nothing useful
+  it('reset writes no src when the first frame is already shown and the incoming element is empty', () => {
+    const { reset } = mountSurface();
+    nextImg.setAttribute('src', '');
+    const setSrc = vi.spyOn(HTMLImageElement.prototype, 'src', 'set');
+
+    try {
+      reset();
+
+      expect(setSrc).not.toHaveBeenCalled();
+      expect(currImg.getAttribute('src')).toBe('/img/a.jpg');
+    } finally {
+      setSrc.mockRestore();
+    }
+  });
+
   it('wraps from last to first on left swipe at end (looping default)', () => {
     imageUrls = ['/img/a.jpg', '/img/b.jpg'];
     mountSurface();
@@ -963,6 +976,80 @@ describe('setupTouchSwipeNavigation', () => {
       expect(img.className).not.toContain('slideshow-exit');
       expect(img.className).not.toContain('slideshow-enter');
     }
+  });
+
+  // A surface its failures have left one frame steps back onto that frame. The swipe used to arm itself before finding that out, so the page stopped scrolling under the finger and the next tap was swallowed.
+  it('leaves a one-frame surface idle under a horizontal swipe', () => {
+    imageUrls = ['/img/a.jpg'];
+    mountSurface();
+
+    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
+    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+    const touchmove = new Event('touchmove', { cancelable: true });
+    thumbEl.dispatchEvent(touchmove);
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      false
+    );
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+    expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
+      false
+    );
+    expect(touchmove.defaultPrevented).toBe(false);
+    const onClick = vi.fn();
+    cardEl.addEventListener('click', onClick);
+    cardEl.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true })
+    );
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  // A pen is not captured to the surface it pressed, so a lift off the surface never reaches it
+  it('holds the swiping pointer to the surface', () => {
+    const setPointerCapture = vi.fn();
+    thumbEl.setPointerCapture = setPointerCapture;
+    mountSurface();
+
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      pointerId: 7,
+      clientX: 50,
+    });
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      pointerId: 7,
+      clientX: 38,
+    });
+
+    expect(setPointerCapture).toHaveBeenCalledWith(7);
+  });
+
+  it('drops a swipe whose lift never arrived at the next press', () => {
+    mountSurface();
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      clientX: 50,
+    });
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      clientX: 38,
+    });
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      true
+    );
+
+    // The lift landed off the surface, so the next press is the first event the swipe sees
+    firePointer(thumbEl, 'pointerdown', { pointerType: 'mouse', clientX: 50 });
+
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      false
+    );
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
   });
 
   it('swaps roles and clears src on timeout completion', () => {
@@ -1207,7 +1294,7 @@ describe('setupTouchSwipeNavigation', () => {
     expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
     expect(nextImg.getAttribute('src')).toBe('/img/b.jpg');
     expect(currImg.getAttribute('src')).toBe('');
-    expect(frameState.has(currImg)).toBe(false);
+    expect(frameRaw(currImg)).toBeUndefined();
     for (const img of [currImg, nextImg]) {
       expect(img.className).not.toMatch(/slideshow-(exit|enter)/);
     }
@@ -1272,10 +1359,7 @@ describe('setupTouchSwipeNavigation', () => {
       'https://example.com/late-b.jpg'
     );
     expect(imageUrls).toEqual(['/img/a.jpg', 'https://example.com/late-c.jpg']);
-    expect(frameState.get(currImg)).toEqual({
-      raw: 'https://example.com/late-c.jpg',
-      src: null,
-    });
+    expect(awaitsFrame(currImg, 'https://example.com/late-c.jpg')).toBe(true);
     expect(currImg.classList.contains('scrub-loading')).toBe(true);
   });
 

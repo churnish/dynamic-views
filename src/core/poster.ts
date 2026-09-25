@@ -8,7 +8,7 @@ import {
 } from './text-preview-dom';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
-import { URL_ICON_SELECTOR } from './constants';
+import { SLIDESHOW_ANIMATION_MS, URL_ICON_SELECTOR } from './constants';
 import { setInteractSource } from './hover-and-touch';
 
 const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
@@ -69,12 +69,6 @@ export function handlePosterTapReveal(
 ): boolean {
   if (!cardEl.querySelector('.card-poster')) return false;
 
-  const target = e.target as HTMLElement;
-  const isInteractive = target.closest(INTERACTIVE_SELECTOR);
-  const win = getOwnerWindow(cardEl);
-  const hasTextSelection = (win.getSelection()?.toString().length ?? 0) > 0;
-  const isTextTarget = openOnTitle && target.closest(TEXT_TARGET_SELECTOR);
-
   if (!cardEl.classList.contains('poster-revealed')) {
     e.preventDefault();
     e.stopPropagation();
@@ -92,6 +86,13 @@ export function handlePosterTapReveal(
     setInteractSource(cardEl, 'reveal', true);
     return true;
   }
+
+  // Read only once the card is revealed: a revealing tap is consumed whatever it landed on
+  const target = e.target as HTMLElement;
+  const isInteractive = target.closest(INTERACTIVE_SELECTOR);
+  const win = getOwnerWindow(cardEl);
+  const hasTextSelection = (win.getSelection()?.toString().length ?? 0) > 0;
+  const isTextTarget = openOnTitle && target.closest(TEXT_TARGET_SELECTOR);
 
   if (!isInteractive && !isTextTarget && !hasTextSelection) {
     e.stopPropagation();
@@ -159,6 +160,31 @@ function readPosterLineCaps(
   };
 }
 
+/**
+ * Drops every override a clip pass leaves on a card: the hidden class, the three line-count variables, and the clamp of a preview split into paragraphs. Returns the paragraphs it cleared, empty for a preview not split, for the caller's re-clamp.
+ *
+ * The clear phase of both the clip pass, which clears before it measures, and resetPosterClipping. Clear only: the paragraph re-clamp is deferred to its own read/write pair so a batch does not interleave reads into this write phase.
+ */
+function clearClipOverrides(
+  cardEl: HTMLElement,
+  titleEl: HTMLElement | null,
+  subtitleEl: HTMLElement | null,
+  textPreviewEl: HTMLElement | null
+): HTMLElement[] {
+  for (const el of cardEl.querySelectorAll<HTMLElement>(
+    `.${CLIP_HIDDEN_CLASS}`
+  )) {
+    el.classList.remove(CLIP_HIDDEN_CLASS);
+  }
+  titleEl?.style.removeProperty(TITLE_LINES_VAR);
+  subtitleEl?.style.removeProperty(SUBTITLE_LINES_VAR);
+  if (!textPreviewEl) return [];
+  textPreviewEl.style.removeProperty(TEXT_PREVIEW_LINES_VAR);
+  return textPreviewEl.classList.contains(HAS_PARAGRAPHS_CLASS)
+    ? clearParagraphClampState(textPreviewEl)
+    : [];
+}
+
 /** Clears previous clip state and collects clippable elements. Returns null if clipping is inapplicable. */
 function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   // Content-hidden cards measure at zero height, so clipping them is meaningless
@@ -168,35 +194,35 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   // toggles the class), but stale clipping is the cheaper of the two.
   if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) return null;
 
-  for (const el of cardEl.querySelectorAll<HTMLElement>(
-    `.${CLIP_HIDDEN_CLASS}`
-  )) {
-    el.classList.remove(CLIP_HIDDEN_CLASS);
-  }
-
   const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
+  const titleEl = contentEl?.querySelector<HTMLElement>('.card-title') ?? null;
+  const titleArea = contentEl?.querySelector('.card-title-area') ?? null;
+  // Clippable in either placement: the subtitle carries its own
+  // -webkit-line-clamp reading SUBTITLE_LINES_VAR and reports a real rect, so
+  // clampToFit governs it like any other clip target.
+  const subtitleEl =
+    titleArea?.querySelector<HTMLElement>('.card-subtitle') ?? null;
+  const textPreviewWrapper =
+    contentEl?.querySelector<HTMLElement>('.card-text-preview-wrapper') ?? null;
+  const textPreviewEl =
+    textPreviewWrapper?.querySelector<HTMLElement>('.card-text-preview') ??
+    null;
+  const paragraphs = clearClipOverrides(
+    cardEl,
+    titleEl,
+    subtitleEl,
+    textPreviewEl
+  );
   if (!contentEl) return null;
 
-  const titleEl = contentEl.querySelector<HTMLElement>('.card-title');
-  if (titleEl) titleEl.style.removeProperty(TITLE_LINES_VAR);
   // The clamp variable goes on .card-title — .card-title-text inherits it — but
   // the rect must come from the text box, which is the element the clamp acts on.
   const titleTextEl =
     titleEl?.querySelector<HTMLElement>('.card-title-text') ?? null;
 
   const clippable: HTMLElement[] = [];
-
-  let subtitleEl: HTMLElement | null = null;
-  const titleArea = contentEl.querySelector('.card-title-area');
+  if (subtitleEl) clippable.push(subtitleEl);
   if (titleArea) {
-    // Clippable in either placement: the subtitle carries its own
-    // -webkit-line-clamp reading SUBTITLE_LINES_VAR and reports a real rect, so
-    // clampToFit governs it like any other clip target.
-    subtitleEl = titleArea.querySelector<HTMLElement>('.card-subtitle');
-    if (subtitleEl) {
-      subtitleEl.style.removeProperty(SUBTITLE_LINES_VAR);
-      clippable.push(subtitleEl);
-    }
     // Scoped to the title area on purpose. A poster card with an image parents its
     // URL button to .card instead, out of flow and pinned to the corner, so it
     // neither competes for content height nor can be clipped away — do NOT widen
@@ -212,9 +238,6 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
     }
   }
 
-  const textPreviewWrapper = contentEl.querySelector<HTMLElement>(
-    '.card-text-preview-wrapper'
-  );
   if (textPreviewWrapper) clippable.push(textPreviewWrapper);
 
   const propsBottom = contentEl.querySelector('.card-properties-bottom');
@@ -225,19 +248,6 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   }
 
   if (clippable.length === 0 && !titleEl) return null;
-
-  const textPreviewEl =
-    textPreviewWrapper?.querySelector<HTMLElement>('.card-text-preview') ??
-    null;
-  let paragraphs: HTMLElement[] = [];
-  if (textPreviewEl) {
-    textPreviewEl.style.removeProperty(TEXT_PREVIEW_LINES_VAR);
-    if (textPreviewEl.classList.contains(HAS_PARAGRAPHS_CLASS)) {
-      // Clear only — the paragraph re-clamp is deferred to its own read/write
-      // pair so a batch does not interleave reads into this write phase.
-      paragraphs = clearParagraphClampState(textPreviewEl);
-    }
-  }
 
   return {
     contentEl,
@@ -462,35 +472,17 @@ export function resetPosterClipping(cards: HTMLElement[]): void {
   }> = [];
 
   for (const cardEl of cards) {
-    for (const el of cardEl.querySelectorAll<HTMLElement>(
-      `.${CLIP_HIDDEN_CLASS}`
-    )) {
-      el.classList.remove(CLIP_HIDDEN_CLASS);
-    }
-
-    // Reset text preview line clamp override
+    // Content-hidden cards included, unlike the clip pass: nothing clips in interactive mode, so a stale override would outlive the reveal
     const textPreviewEl =
       cardEl.querySelector<HTMLElement>('.card-text-preview');
-    if (textPreviewEl) {
-      textPreviewEl.style.removeProperty(TEXT_PREVIEW_LINES_VAR);
-      if (textPreviewEl.classList.contains(HAS_PARAGRAPHS_CLASS)) {
-        paragraphTargets.push({
-          el: textPreviewEl,
-          paragraphs: clearParagraphClampState(textPreviewEl),
-        });
-      }
-    }
-
-    // Reset title line clamp override
-    const titleEl = cardEl.querySelector<HTMLElement>('.card-title');
-    if (titleEl) {
-      titleEl.style.removeProperty(TITLE_LINES_VAR);
-    }
-
-    // Reset subtitle line clamp override
-    const subtitleEl = cardEl.querySelector<HTMLElement>('.card-subtitle');
-    if (subtitleEl) {
-      subtitleEl.style.removeProperty(SUBTITLE_LINES_VAR);
+    const paragraphs = clearClipOverrides(
+      cardEl,
+      cardEl.querySelector<HTMLElement>('.card-title'),
+      cardEl.querySelector<HTMLElement>('.card-subtitle'),
+      textPreviewEl
+    );
+    if (textPreviewEl?.classList.contains(HAS_PARAGRAPHS_CLASS)) {
+      paragraphTargets.push({ el: textPreviewEl, paragraphs });
     }
   }
 
@@ -524,13 +516,16 @@ export function resetPosterScroll(cardEl: HTMLElement): void {
   // Defer until the exit transition (opacity + transform) completes.
   // Timeout fallback in case transitionend doesn't fire (element removed, display: none, etc.)
   const win = getOwnerWindow(contentEl);
+  // An unreadable duration falls back to the default of the moderate animation duration the content transition runs at, which SLIDESHOW_ANIMATION_MS holds too
   const duration =
     parseFloat(win.getComputedStyle(contentEl).transitionDuration) * 1000 ||
-    300;
+    SLIDESHOW_ANIMATION_MS;
   let settled = false;
   const fallback = window.setTimeout(() => {
     if (!settled) {
       settled = true;
+      // The event never came, so its listener would otherwise stay on the element for good
+      contentEl.removeEventListener('transitionend', onEnd);
       reset();
     }
   }, duration + 50);

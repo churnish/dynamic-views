@@ -62,69 +62,6 @@ describe('image-loader', () => {
     });
   });
 
-  describe('invalidateCacheForFile', () => {
-    // Note: invalidateCacheForFile operates on an internal cache that we can't directly access
-    // These tests verify the function doesn't throw and handles various inputs correctly
-
-    it('should handle simple file paths', () => {
-      // Should not throw for valid file paths
-      expect(() => invalidateCacheForFile('images/photo.png')).not.toThrow();
-      expect(() => invalidateCacheForFile('folder/image.jpg')).not.toThrow();
-    });
-
-    it('should handle file paths with spaces', () => {
-      expect(() =>
-        invalidateCacheForFile('My Folder/my image.png')
-      ).not.toThrow();
-    });
-
-    it('should handle file paths with special characters', () => {
-      expect(() =>
-        invalidateCacheForFile('folder/image%20name.png')
-      ).not.toThrow();
-      expect(() => invalidateCacheForFile('folder/image(1).png')).not.toThrow();
-    });
-
-    it('should handle Windows-style path separators', () => {
-      // The function checks for both / and \ separators
-      expect(() =>
-        invalidateCacheForFile('folder\\subfolder\\image.png')
-      ).not.toThrow();
-    });
-
-    it('should handle nested paths', () => {
-      expect(() => invalidateCacheForFile('a/b/c/d/e/image.png')).not.toThrow();
-    });
-
-    it('should handle root-level files', () => {
-      expect(() => invalidateCacheForFile('image.png')).not.toThrow();
-    });
-
-    it('should handle empty string gracefully', () => {
-      expect(() => invalidateCacheForFile('')).not.toThrow();
-    });
-
-    it('should handle file paths with timestamps in app:// URLs', () => {
-      // The cache uses app://local/<path>?timestamp format
-      // invalidateCacheForFile strips query params before matching
-      expect(() =>
-        invalidateCacheForFile('attachments/photo.jpg')
-      ).not.toThrow();
-    });
-
-    it('should handle file paths matching multiple URL patterns', () => {
-      // Function should handle files that might match multiple cache entries
-      // with different timestamps
-      expect(() => invalidateCacheForFile('common/image.png')).not.toThrow();
-    });
-
-    it('should handle Unicode characters in paths', () => {
-      expect(() =>
-        invalidateCacheForFile('folder/image_name.png')
-      ).not.toThrow();
-    });
-  });
-
   describe('handleAllImagesFailed', () => {
     it('removes .card-poster so no fade paints over an empty box', () => {
       const cardEl = document.createElement('div');
@@ -383,6 +320,91 @@ describe('image-loader', () => {
       expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
       expect(onFailed).toHaveBeenCalledTimes(1);
       expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('setupBackdropImageLoader with several images', () => {
+    const URLS = [
+      'https://example.com/backdrop-a.png',
+      'https://example.com/backdrop-b.png',
+      'https://example.com/backdrop-c.png',
+    ];
+
+    let frames: FrameRequestCallback[];
+    const runAllFrames = () => {
+      while (frames.length > 0) frames.shift()?.(0);
+    };
+
+    /** A connected backdrop card showing the first image, its loader wired over the whole set. */
+    function mountBackdrop(signal?: AbortSignal): {
+      cardEl: HTMLElement;
+      img: HTMLImageElement;
+      onFailed: ReturnType<typeof vi.fn>;
+    } {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-backdrop has-backdrop';
+      const img = cardEl.createDiv('card-backdrop').createEl('img');
+      img.setAttribute('src', URLS[0]);
+      document.body.appendChild(cardEl);
+      const onFailed = vi.fn();
+      setupBackdropImageLoader(img, cardEl, URLS, undefined, signal, onFailed);
+      return { cardEl, img, onFailed };
+    }
+
+    beforeEach(() => {
+      brokenImageUrls.clear();
+      frames = [];
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        frames.push(cb);
+        return frames.length;
+      });
+    });
+
+    afterEach(() => {
+      brokenImageUrls.clear();
+      vi.restoreAllMocks();
+      document.body.replaceChildren();
+    });
+
+    it('falls back to the next image on each failure, marking each one broken', () => {
+      const { cardEl, img } = mountBackdrop();
+      img.classList.add('dynamic-views-hidden');
+
+      img.dispatchEvent(new Event('error'));
+      expect(img.getAttribute('src')).toBe(URLS[1]);
+      expect(img.classList.contains('dynamic-views-hidden')).toBe(false);
+
+      img.dispatchEvent(new Event('error'));
+      expect(img.getAttribute('src')).toBe(URLS[2]);
+      runAllFrames();
+
+      expect(brokenImageUrls.has(URLS[0])).toBe(true);
+      expect(brokenImageUrls.has(URLS[1])).toBe(true);
+      expect(cardEl.querySelector('.card-backdrop')).not.toBeNull();
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+    });
+
+    it('settles through the shared failure schedule once the last image fails', () => {
+      const { cardEl, img, onFailed } = mountBackdrop();
+
+      for (const _ of URLS) img.dispatchEvent(new Event('error'));
+      runAllFrames();
+
+      expect(brokenImageUrls.has(URLS[2])).toBe(true);
+      expect(cardEl.querySelector('.card-backdrop')).toBeNull();
+      expect(cardEl.classList.contains('image-ready')).toBe(true);
+      expect(onFailed).toHaveBeenCalledTimes(1);
+    });
+
+    it('stands down once its signal aborts', () => {
+      const controller = new AbortController();
+      const { img } = mountBackdrop(controller.signal);
+
+      controller.abort();
+      img.dispatchEvent(new Event('error'));
+
+      expect(img.getAttribute('src')).toBe(URLS[0]);
+      expect(brokenImageUrls.size).toBe(0);
     });
   });
 

@@ -99,11 +99,11 @@ export const SLIDESHOW_ANIMATION_MS = 300;
 /** Cap on images per multi-image card — shared by cover navigation and thumbnail scrubbing. */
 export const MAX_MULTI_IMAGES = 10;
 
-/** Minimum movement in pixels to determine swipe direction */
-export const SWIPE_DETECT_THRESHOLD = 16;
-
-/** Minimum movement in pixels to lock touch scrub gesture direction (tighter than SWIPE_DETECT_THRESHOLD for snappier response) */
+/** Minimum movement in pixels to lock touch scrub gesture direction (tighter than the Slide swipe's SWIPE_DETECT_THRESHOLD in slideshow.ts, for snappier response) */
 export const SCRUB_DIRECTION_THRESHOLD = 10;
+
+/** How long (ms) a touch swipe's click suppressor waits for the click the lift synthesizes. A swipe does not always produce one on WebKit, and a suppressor left armed would eat the next deliberate tap. */
+export const SWIPE_CLICK_SUPPRESS_MS = 300;
 
 /** Delay in ms after gesture ends before allowing click events */
 export const GESTURE_TIMEOUT_MS = 50;

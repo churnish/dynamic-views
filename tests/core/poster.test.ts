@@ -1186,6 +1186,26 @@ describe('resetPosterScroll', () => {
     expect(content.scrollTop).toBe(0);
   });
 
+  // The listener used to outlive a fallback reset, one more per dismissal on a card whose transition never ends
+  it('removes its transitionend listener when the fallback wins', () => {
+    const card = document.createElement('div');
+    const content = document.createElement('div');
+    content.className = 'card-content';
+    card.appendChild(content);
+    mockComputedStyle({ transitionDuration: '0.3s' });
+    const add = vi.spyOn(content, 'addEventListener');
+    const remove = vi.spyOn(content, 'removeEventListener');
+
+    resetPosterScroll(card);
+    vi.advanceTimersByTime(350);
+
+    const listener = add.mock.calls.find(
+      ([type]) => type === 'transitionend'
+    )?.[1];
+    expect(listener).toBeTypeOf('function');
+    expect(remove).toHaveBeenCalledWith('transitionend', listener);
+  });
+
   it('uses 350ms fallback when transitionDuration parse fails', () => {
     const card = document.createElement('div');
     const content = document.createElement('div');

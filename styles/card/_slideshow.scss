@@ -36,6 +36,11 @@
   .slideshow-img-next:not(.slideshow-enter-left):not(.slideshow-enter-right) {
     visibility: hidden;
   }
+
+  /* A frame waiting on its download: the element still holds the previous frame's pixels, so it stays hidden until the frame it waits on has loaded */
+  :is(.card-thumbnail, .card-cover) img.scrub-loading {
+    visibility: hidden;
+  }
 }
 
 /* Slideshow animations - dual image choreography */
@@ -110,8 +115,8 @@
     position: absolute;
     top: 50%;
     transform: translateY(-50%);
-    width: 24px;
-    height: 24px;
+    width: var(--size-4-6);
+    height: var(--size-4-6);
     user-select: none;
     display: flex;
     align-items: center;
@@ -176,19 +181,24 @@
 .dynamic-views {
   .slideshow-nav-left svg,
   .slideshow-nav-right svg {
-    width: 24px;
-    height: 24px;
+    width: var(--size-4-6);
+    height: var(--size-4-6);
     filter: var(--dynamic-views-icon-shadow);
   }
 }
 
-.theme-light .dynamic-views .slideshow-nav-left svg,
-.theme-light .dynamic-views .slideshow-nav-right svg {
+/* Arrows and the multi-image icon take the same color in each theme, so one rule per theme serves all three */
+.theme-light
+  .dynamic-views
+  :is(.slideshow-nav-left, .slideshow-nav-right, .slideshow-icon)
+  svg {
   color: white;
 }
 
-.theme-dark .dynamic-views .slideshow-nav-left svg,
-.theme-dark .dynamic-views .slideshow-nav-right svg {
+.theme-dark
+  .dynamic-views
+  :is(.slideshow-nav-left, .slideshow-nav-right, .slideshow-icon)
+  svg {
   color: var(--dynamic-views-color-base-100);
 }
 
@@ -286,14 +296,6 @@
 /* Hide slideshow icon when toggle is on */
 body.dynamic-views-hide-cover-icon .dynamic-views .slideshow-icon {
   display: none;
-}
-
-.theme-light .dynamic-views .slideshow-icon svg {
-  color: white;
-}
-
-.theme-dark .dynamic-views .slideshow-icon svg {
-  color: var(--dynamic-views-color-base-100);
 }
 
 /* Hide slideshow controls when only one valid image remains (broken images discovered at runtime) */

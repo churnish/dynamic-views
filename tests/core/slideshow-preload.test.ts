@@ -43,7 +43,7 @@ import {
   type ExternalBlobResult,
   type FrameRequest,
 } from '../../src/core/slideshow';
-import { assignFrame } from '../../src/core/frame-state';
+import { roleElements } from '../../src/core/frame-state';
 import {
   deferred,
   frameResponse,
@@ -52,6 +52,10 @@ import {
   type BlobCacheStubs,
   type FrameResponse,
 } from '../helpers/blob-cache-fixtures';
+import {
+  flushMicrotasks,
+  mountDualImageEmbed,
+} from '../helpers/multi-image-fixtures';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -86,11 +90,8 @@ class DeferredImage {
   }
 }
 
-/** Let the workers' await chain advance. Each hop is a microtask, never a timer —
- *  the external arm goes through the blob cache's own chain and needs several. */
-async function settleQueue(): Promise<void> {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
-}
+/** Hops that let the workers' await chain advance — the external arm goes through the blob cache's own chain and needs several. */
+const QUEUE_HOPS = 12;
 
 /** Every URL `requestUrl` has been asked for, in call order. */
 const requestedUrls = (): unknown[] =>
@@ -131,11 +132,11 @@ describe('claimPreload', () => {
     expect(DeferredImage.srcs).toEqual([INTERNAL[1], INTERNAL[2]]);
 
     DeferredImage.instances[0].onload?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
     expect(DeferredImage.srcs).toEqual([INTERNAL[1], INTERNAL[2], INTERNAL[3]]);
 
     DeferredImage.instances[1].onload?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
     expect(DeferredImage.srcs).toHaveLength(4);
   });
 
@@ -145,10 +146,10 @@ describe('claimPreload', () => {
 
     DeferredImage.instances[0].onload?.();
     DeferredImage.instances[1].onload?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
     DeferredImage.instances[2].onload?.();
     DeferredImage.instances[3].onload?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
 
     expect(claimPreload(state)).toBe(false);
     expect(DeferredImage.instances).toHaveLength(4);
@@ -162,7 +163,7 @@ describe('claimPreload', () => {
     controller.abort();
     DeferredImage.instances[0].onload?.();
     DeferredImage.instances[1].onload?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
 
     expect(DeferredImage.instances).toHaveLength(2);
   });
@@ -175,7 +176,7 @@ describe('claimPreload', () => {
 
     controller.abort();
     DeferredImage.instances[0].onerror?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
 
     expect(onBroken).not.toHaveBeenCalled();
   });
@@ -185,7 +186,7 @@ describe('claimPreload', () => {
     claimPreload(state);
 
     DeferredImage.instances[0].onerror?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
 
     expect(onBroken).toHaveBeenCalledWith(INTERNAL[1]);
   });
@@ -242,7 +243,7 @@ describe('claimPreload', () => {
     // pulling the third queued item.
     DeferredImage.instances[0].onload?.();
     DeferredImage.instances[1].onload?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
 
     expect(DeferredImage.srcs).toEqual([
       'app://local/y1.png',
@@ -280,7 +281,7 @@ describe('claimPreload', () => {
 
     // Y still owns the slot — its first fetch settling still pulls the third.
     DeferredImage.instances[0].onload?.();
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
 
     expect(DeferredImage.srcs).toEqual([
       'app://local/y1.png',
@@ -312,7 +313,7 @@ describe('claimPreload', () => {
     // A's two already-in-flight fetches resolve, but preemption stops it
     // pulling further; B is undisturbed and finishes its own queue.
     DeferredImage.instances.forEach((img) => img.onload?.());
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
     expect(DeferredImage.srcs).toEqual([
       INTERNAL[1],
       INTERNAL[2],
@@ -376,7 +377,7 @@ describe('claimPreload', () => {
       first.reject(
         Object.assign(new Error('Request failed, status 404'), { status: 404 })
       );
-      await settleQueue();
+      await flushMicrotasks(QUEUE_HOPS);
 
       expect(onBroken).toHaveBeenCalledTimes(1);
       expect(onBroken).toHaveBeenCalledWith(urls[1]);
@@ -395,7 +396,7 @@ describe('claimPreload', () => {
       first.reject(
         Object.assign(new Error('Request failed, status 404'), { status: 404 })
       );
-      await settleQueue();
+      await flushMicrotasks(QUEUE_HOPS);
 
       expect(onBroken).not.toHaveBeenCalled();
     });
@@ -416,7 +417,7 @@ describe('claimPreload', () => {
 
       claimPreload(state);
       b.reject(new Error('Request failed. The request timed out.'));
-      await settleQueue();
+      await flushMicrotasks(QUEUE_HOPS);
 
       expect(onBroken).not.toHaveBeenCalled();
       expect(brokenImageUrls.has(urls[1])).toBe(false);
@@ -447,7 +448,7 @@ describe('claimPreload', () => {
       b.reject(new Error('Request failed. The request timed out.'));
       const other = new AbortController();
       claimPreload(createPreloadState(['app://local/x0.png'], other.signal));
-      await settleQueue();
+      await flushMicrotasks(QUEUE_HOPS);
       expect(requestedUrls()).toEqual([urls[1], urls[2]]);
 
       // Back on this card with c's worker still holding one slot: d goes first
@@ -456,7 +457,7 @@ describe('claimPreload', () => {
 
       // d times out too, which frees the worker for b
       d.reject(new Error('Request failed. The request timed out.'));
-      await settleQueue();
+      await flushMicrotasks(QUEUE_HOPS);
       expect(requestedUrls()).toEqual([urls[1], urls[2], urls[3], urls[1]]);
 
       other.abort();
@@ -545,7 +546,7 @@ describe('claimPreload against the external blob cache', () => {
     await vi.waitFor(() => {
       for (const url of urls) expect(getCachedBlobUrl(url)).not.toBe(url);
     });
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
   }
 
   beforeEach(() => {
@@ -622,7 +623,7 @@ describe('claimPreload against the external blob cache', () => {
       const url = urls[i + 1];
       await vi.waitFor(() => expect(getCachedBlobUrl(url)).not.toBe(url));
     }
-    await settleQueue();
+    await flushMicrotasks(QUEUE_HOPS);
 
     expect(stubs.revoked.length).toBeGreaterThan(0);
     expect(getCachedBlobUrl(urls[1])).toBe(urls[1]); // earliest queued — evicted
@@ -674,11 +675,6 @@ describe('focusFrame', () => {
   let stubs: BlobCacheStubs;
   let controller: AbortController;
   let requests: ReturnType<typeof holdRequests>;
-
-  /** Enough hops for a fetch to resolve, validate, cache and hand its worker the next frame. Microtasks only, so it also runs under fake timers. */
-  async function flush(): Promise<void> {
-    for (let i = 0; i < 50; i++) await Promise.resolve();
-  }
 
   /** Every `requestUrl` held open until the test settles it by URL, with a count of how many were ever outstanding at once. */
   function holdRequests() {
@@ -762,7 +758,7 @@ describe('focusFrame', () => {
     expect(requestedUrls()).toEqual([urls[1], urls[2]]);
 
     requests.succeed(urls[1]);
-    await flush();
+    await flushMicrotasks();
 
     expect(requestedUrls()).toEqual([urls[1], urls[2], urls[5]]);
   });
@@ -778,12 +774,12 @@ describe('focusFrame', () => {
     expect(requests.outstanding).toBe(2);
 
     requests.succeed(urls[1]);
-    await flush();
+    await flushMicrotasks();
     focusFrame(state, urls[7], false);
     requests.failTransiently(urls[2]);
-    await flush();
+    await flushMicrotasks();
     focusFrame(state, urls[3], true);
-    await flush();
+    await flushMicrotasks();
 
     expect(requestUrl.mock.calls.length).toBeGreaterThan(2);
     expect(requests.peak).toBe(2);
@@ -798,7 +794,7 @@ describe('focusFrame', () => {
     expect(requestUrl).toHaveBeenCalledTimes(2);
 
     requests.succeed(urls[2]);
-    await flush();
+    await flushMicrotasks();
 
     await expect(pendingOf(request)).resolves.toEqual({
       kind: 'cached',
@@ -818,13 +814,13 @@ describe('focusFrame', () => {
     expect(requestedUrls()).toEqual([urls[1], urls[2]]);
 
     vi.advanceTimersByTime(30_000);
-    await flush();
+    await flushMicrotasks();
 
     // Both slots let go, and the one frame left takes a freed one; the stalled frames are not requested again
     expect(requestedUrls()).toEqual([urls[1], urls[2], urls[3]]);
 
     requests.succeed(urls[1]);
-    await flush();
+    await flushMicrotasks();
 
     await expect(pendingOf(request)).resolves.toEqual({
       kind: 'cached',
@@ -842,7 +838,7 @@ describe('focusFrame', () => {
     expect(vi.getTimerCount()).toBe(1);
 
     requests.succeed(urls[1]);
-    await flush();
+    await flushMicrotasks();
 
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -854,17 +850,17 @@ describe('focusFrame', () => {
     const state = createPreloadState(urls, controller.signal);
     claimPreload(state);
     requests.succeed(urls[2]);
-    await flush();
+    await flushMicrotasks();
     requests.failTransiently(urls[1]);
-    await flush();
+    await flushMicrotasks();
     expect(requestedUrls()).toEqual([urls[1], urls[2], urls[3], urls[4]]);
 
     // Frame 2 is cached, so this claim demands nothing and orders outward from it
     focusFrame(state, urls[2], false);
     requests.succeed(urls[3]);
-    await flush();
+    await flushMicrotasks();
     requests.succeed(urls[4]);
-    await flush();
+    await flushMicrotasks();
 
     expect(requestedUrls()).toEqual([
       urls[1],
@@ -898,13 +894,13 @@ describe('focusFrame', () => {
     claimPreload(createPreloadState(['app://local/other-0.png'], other.signal));
 
     requests.failTransiently(urls[1]);
-    await flush();
+    await flushMicrotasks();
     expect(requestedUrls()).toEqual([urls[1], urls[2], urls[5]]);
 
     requests.succeed(urls[2]);
-    await flush();
+    await flushMicrotasks();
     requests.succeed(urls[5]);
-    await flush();
+    await flushMicrotasks();
 
     expect(requestedUrls()).toEqual([urls[1], urls[2], urls[5]]);
     other.abort();
@@ -929,7 +925,7 @@ describe('focusFrame', () => {
     const wrappingState = createPreloadState(wrapping, controller.signal);
     focusFrame(wrappingState, wrapping[5], true);
     requests.succeed(wrapping[4]);
-    await flush();
+    await flushMicrotasks();
 
     // Past the end to index 1 — index 0 is on screen already, so never fetched
     expect(requestedUrls()).toEqual([wrapping[5], wrapping[4], wrapping[1]]);
@@ -939,7 +935,7 @@ describe('focusFrame', () => {
     const clampedState = createPreloadState(clamped, controller.signal);
     focusFrame(clampedState, clamped[5], false);
     requests.succeed(clamped[4]);
-    await flush();
+    await flushMicrotasks();
 
     expect(requestedUrls()).toEqual([clamped[5], clamped[4], clamped[3]]);
   });
@@ -973,7 +969,7 @@ describe('focusFrame', () => {
 
     focusFrame(state, urls[3], false);
     requests.succeed(urls[1]);
-    await flush();
+    await flushMicrotasks();
 
     expect(requestedUrls()).toEqual([urls[1], urls[2], urls[4]]);
   });
@@ -1008,7 +1004,7 @@ describe('focusFrame', () => {
     releaseFocus(state);
     claimPreload(state);
     requests.succeed(urls[5]);
-    await flush();
+    await flushMicrotasks();
 
     expect(requestedUrls()).toEqual([urls[5], urls[6], urls[1]]);
   });
@@ -1128,34 +1124,19 @@ describe('slide-mode preload trigger', () => {
     card.className = 'card';
     cover = document.createElement('div');
     cover.className = 'card-cover card-cover-slideshow';
-    const embed = document.createElement('div');
-    embed.className = 'dynamic-views-image-embed';
-    const currImg = document.createElement('img');
-    currImg.className = 'slideshow-img slideshow-img-current';
-    assignFrame(currImg, SLIDE[0], SLIDE[0]);
-    const nextImg = document.createElement('img');
-    nextImg.className = 'slideshow-img slideshow-img-next';
-    embed.append(currImg, nextImg);
-    cover.appendChild(embed);
+    const { embed } = mountDualImageEmbed(cover, SLIDE[0]);
     card.appendChild(cover);
     document.body.appendChild(card);
 
     // Re-queried per call: finishAnimation swaps the two role classes.
-    ({ navigate } = createSlideshowNavigator(
-      SLIDE,
-      () => {
-        const curr = embed.querySelector<HTMLImageElement>(
-          '.slideshow-img-current'
-        );
-        const next = embed.querySelector<HTMLImageElement>(
-          '.slideshow-img-next'
-        );
-        return curr && next
-          ? { imageEmbed: embed, currImg: curr, nextImg: next }
-          : null;
+    ({ navigate } = createSlideshowNavigator({
+      imageUrls: SLIDE,
+      getElements: () => {
+        const roles = roleElements(embed);
+        return roles ? { imageEmbed: embed, ...roles } : null;
       },
-      controller.signal
-    ));
+      signal: controller.signal,
+    }));
     setupSwipeGestures(cover, card, navigate, controller.signal);
   }
 

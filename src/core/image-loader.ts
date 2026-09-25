@@ -428,6 +428,19 @@ export function handleImageLoad(
   }
 }
 
+/** Whether an image finished loading before its handlers were attached, on a card not yet made ready — its load event has already fired, so the caller handles the load directly. */
+function isLoadedUnhandled(
+  imgEl: HTMLImageElement,
+  cardEl: HTMLElement
+): boolean {
+  return (
+    imgEl.complete &&
+    imgEl.naturalWidth > 0 &&
+    imgEl.naturalHeight > 0 &&
+    !cardEl.classList.contains('image-ready')
+  );
+}
+
 /**
  * Sets up image load event handler for card images (for imperative DOM / Bases)
  * Handles aspect ratio caching and layout updates
@@ -449,14 +462,8 @@ export function setupImageLoadHandler(
     applyCachedImageMetadata(imgEl.src, cardEl);
   }
 
-  // Handle already-loaded images (skip if already processed via cache).
-  // handleImageLoad detects imgEl.complete and skips double-rAF internally.
-  if (
-    imgEl.complete &&
-    imgEl.naturalWidth > 0 &&
-    imgEl.naturalHeight > 0 &&
-    !cardEl.classList.contains('image-ready')
-  ) {
+  // Handle already-loaded images (skip if already processed via cache)
+  if (isLoadedUnhandled(imgEl, cardEl)) {
     handleImageLoad(imgEl, cardEl, onLayoutUpdate);
     return () => {};
   }
@@ -473,7 +480,7 @@ export function setupImageLoadHandler(
     if (isClearedImageSrc(imgEl)) return;
     const failedSrc = imgEl.src;
     markImageBroken(failedSrc);
-    // failedSrc: another handler (e.g. slideshow first-image error in shared-renderer.ts) may already have advanced to the next image
+    // failedSrc: another handler (e.g. the Slide navigator's first-frame watch in slideshow.ts) may already have advanced to the next image
     scheduleAllImagesFailed(imgEl, cardEl, {
       onLayoutUpdate,
       onFailed,
@@ -514,14 +521,8 @@ export function setupBackdropImageLoader(
   // Apply cached metadata immediately (prevents flash on re-render)
   applyCachedImageMetadata(imgEl.src, cardEl);
 
-  // Handle already-loaded images synchronously.
-  // handleImageLoad detects imgEl.complete and skips double-rAF internally.
-  if (
-    imgEl.complete &&
-    imgEl.naturalWidth > 0 &&
-    imgEl.naturalHeight > 0 &&
-    !cardEl.classList.contains('image-ready')
-  ) {
+  // Handle already-loaded images synchronously
+  if (isLoadedUnhandled(imgEl, cardEl)) {
     handleImageLoad(imgEl, cardEl, onLayoutUpdate);
     return;
   }
@@ -536,41 +537,23 @@ export function setupBackdropImageLoader(
     { signal }
   );
 
-  // Multi-image fallback
-  if (imageUrls.length > 1) {
-    let currentIndex = 0;
-    const tryNextImage = () => {
-      if (signal?.aborted) return;
-      markImageBroken(imgEl.src);
-      currentIndex++;
-      if (currentIndex < imageUrls.length) {
-        if (signal?.aborted || !cardEl.isConnected || !imgEl.isConnected)
-          return;
-        imgEl.removeClass('dynamic-views-hidden');
-        imgEl.src = imageUrls[currentIndex];
-        return;
-      }
-      scheduleAllImagesFailed(imgEl, cardEl, {
-        signal,
-        onLayoutUpdate,
-        onFailed,
-      });
-    };
-    imgEl.addEventListener('error', tryNextImage, { signal });
-  } else {
-    // Single image error handler
-    imgEl.addEventListener(
-      'error',
-      () => {
-        if (signal?.aborted) return;
-        markImageBroken(imgEl.src);
-        scheduleAllImagesFailed(imgEl, cardEl, {
-          signal,
-          onLayoutUpdate,
-          onFailed,
-        });
-      },
-      { signal }
-    );
-  }
+  // Falls back through the set one image per error; a lone image is a set of one, which settles on its first
+  let currentIndex = 0;
+  const tryNextImage = () => {
+    if (signal?.aborted) return;
+    markImageBroken(imgEl.src);
+    currentIndex++;
+    if (currentIndex < imageUrls.length) {
+      if (signal?.aborted || !cardEl.isConnected || !imgEl.isConnected) return;
+      imgEl.removeClass('dynamic-views-hidden');
+      imgEl.src = imageUrls[currentIndex];
+      return;
+    }
+    scheduleAllImagesFailed(imgEl, cardEl, {
+      signal,
+      onLayoutUpdate,
+      onFailed,
+    });
+  };
+  imgEl.addEventListener('error', tryNextImage, { signal });
 }

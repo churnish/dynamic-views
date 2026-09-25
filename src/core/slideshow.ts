@@ -1,9 +1,9 @@
 /**
- * Shared slideshow utilities
+ * Multi-image covers and thumbnails: the Slide cover's navigator and its wheel and touch gestures, the frame steps and slide choreography the Scrub swipe shares with it, every card's preload scheduling and the display paths it feeds, the external blob cache, and cover hover zoom eligibility.
  */
 
 import { Platform, requestUrl } from 'obsidian';
-import { SLIDESHOW_ANIMATION_MS, SWIPE_DETECT_THRESHOLD } from './constants';
+import { SLIDESHOW_ANIMATION_MS } from './constants';
 import { isExternalUrl } from './image';
 import {
   canHover,
@@ -15,8 +15,10 @@ import { brokenImageUrls, markImageBroken } from './image-loader';
 import {
   assignFrame,
   awaitingFrame,
+  awaitsFrame,
   clearFrame,
-  frameState,
+  frameRaw,
+  heldFrame,
 } from './frame-state';
 
 // Blob URL cache for external images, fetched once via requestUrl and served as
@@ -92,7 +94,7 @@ export function getCachedBlobUrl(url: string): string {
  */
 export function createPreloadBrokenHandler(
   urls: string[],
-  cardEl: HTMLElement | null,
+  cardEl: HTMLElement,
   onReduced: () => void
 ): (url: string) => void {
   return (url) => {
@@ -103,7 +105,7 @@ export function createPreloadBrokenHandler(
       urls.splice(0, 1);
     }
     if (urls.length <= 1) onReduced();
-    if (urls.length === 0) cardEl?.classList.add('no-valid-images');
+    if (urls.length === 0) cardEl.classList.add('no-valid-images');
   };
 }
 
@@ -158,9 +160,8 @@ export async function getExternalBlobUrl(
   if (cached) return { kind: 'cached', blobUrl: cached.blobUrl };
   if (failedValidationUrls.has(url)) return { kind: 'broken' };
 
-  if (pendingFetches.has(url)) {
-    return pendingFetches.get(url)!;
-  }
+  const pending = pendingFetches.get(url);
+  if (pending) return pending;
 
   const fetchPromise = (async (): Promise<ExternalBlobResult> => {
     try {
@@ -230,6 +231,7 @@ const UNDO_WINDOW_MS = 2500;
 const WHEEL_SWIPE_THRESHOLD = 5; // Accumulated deltaX to trigger navigation
 const WHEEL_GESTURE_GAP_MS = 150; // Quiet period fallback to detect gesture end
 const TOUCH_SWIPE_THRESHOLD = 30; // Distance to trigger navigation
+const SWIPE_DETECT_THRESHOLD = 16; // Movement before a touch's direction is decided — aligns with platform paging slop
 
 // Gesture boundary detection via peak + decay phase:
 // After navigating, track peak |deltaX|. Enter "decay" when |dX| drops below
@@ -247,10 +249,58 @@ export interface SlideshowElements {
   nextImg: HTMLImageElement;
 }
 
-export interface SlideshowCallbacks {
+/** What `createSlideshowNavigator` drives: a Slide cover's live image set, its two frame elements, and the renderer's hooks. */
+export interface SlideshowNavigatorOptions {
+  /** Mutable array — spliced by the preload state's onBroken when images fail validation. */
+  imageUrls: string[];
+  /** The embed and its two frame elements, re-read on every call: a finished slide swaps the roles. */
+  getElements: () => SlideshowElements | null;
+  /** Listener and timer cleanup signal. */
+  signal: AbortSignal;
+  /** This card's preload state. With it, every navigation made through `navigate` shows its frame through `focusFrame`, which claims the slot with that frame as focus; recovery and resets never claim. Without it, frames show from the blob cache or their raw URL, and nothing claims. */
+  preloadState?: PreloadState;
+  /** Runs once a frame a step or reset showed has loaded, with its index and element. */
   onSlideChange?: (newIndex: number, nextImg: HTMLImageElement) => void;
+  /** Runs once a slide has landed. */
   onAnimationComplete?: () => void;
+  /** Runs once no frame is left to show. */
   onAllFailed?: () => void;
+  /** `--anim-duration-moderate` in ms, read once per render by the caller rather than per card here; omitted or unreadable, it falls back to `SLIDESHOW_ANIMATION_MS`. */
+  animationDuration?: number;
+}
+
+/** The entries either side of a frame, by value, as they stood when it was shown — what still places the frame once a splice has taken it out of the set. */
+export interface FrameNeighbors {
+  before: string;
+  after: string;
+}
+
+/** The entries either side of `index`, wrapping at the ends — null for an empty set. */
+function neighborsAt(
+  imageUrls: readonly string[],
+  index: number
+): FrameNeighbors | null {
+  const length = imageUrls.length;
+  if (length === 0) return null;
+  return {
+    before: imageUrls[(index - 1 + length) % length],
+    after: imageUrls[(index + 1) % length],
+  };
+}
+
+/** Where the successor of a frame spliced out of the set sits now: at the entry that followed it, or just past the one before it once that is gone too, and only with both gone at the stored index. */
+function successorOfSplicedFrame(
+  imageUrls: readonly string[],
+  storedIndex: number,
+  neighbors: FrameNeighbors | null
+): number {
+  if (neighbors) {
+    const after = imageUrls.indexOf(neighbors.after);
+    if (after !== -1) return after;
+    const before = imageUrls.indexOf(neighbors.before);
+    if (before !== -1) return before + 1;
+  }
+  return storedIndex;
 }
 
 /** The exit and enter animation classes for one slide: toward the left for a forward step, toward the right for a backward one. Shared by the Slide navigator and the touch swipe, so the two engines animate a frame change identically. */
@@ -285,7 +335,7 @@ export function swapSlideshowRoles(
 /**
  * Where one step from the frame on screen lands, wrapping at the ends. Shared by the Slide navigator and the touch swipe, which both step through a set spliced in place as frames prove broken.
  *
- * `shownIndex` is where the entry `currImg` holds or waits for sits in the set now, found by value. When the set no longer holds that entry it was spliced out as broken, and its successor sits at the index it held — `storedIndex`, the engine's last known position — so a forward step lands there and a backward one just before it. No index is the frame on screen then, and `shownIndex` is null.
+ * `shownIndex` is where the entry `currImg` holds or waits for sits in the set now, found by value. When the set no longer holds that entry it was spliced out as broken, and no index is the frame on screen: `shownIndex` is null, a forward step lands on the frame's successor and a backward one just before it. `neighbors`, the entries either side of the frame when it was shown, place that successor by value. `storedIndex`, the engine's last known position, stands in only once both are gone too, or when the caller keeps none — a splice below the frame leaves it one past.
  *
  * `imageUrls` must not be empty.
  */
@@ -293,37 +343,33 @@ export function stepFromShownFrame(
   currImg: HTMLImageElement,
   imageUrls: readonly string[],
   storedIndex: number,
-  direction: 1 | -1
+  direction: 1 | -1,
+  neighbors: FrameNeighbors | null = null
 ): { shownIndex: number | null; landingIndex: number } {
-  const raw = frameState.get(currImg)?.raw;
+  const raw = frameRaw(currImg);
   const found = raw === undefined ? -1 : imageUrls.indexOf(raw);
   const shownIndex = found === -1 ? null : found;
-  const target =
-    shownIndex !== null
-      ? shownIndex + direction
-      : direction === 1
-        ? storedIndex
-        : storedIndex - 1;
+  let target: number;
+  if (shownIndex !== null) {
+    target = shownIndex + direction;
+  } else {
+    const successor = successorOfSplicedFrame(
+      imageUrls,
+      storedIndex,
+      neighbors
+    );
+    target = direction === 1 ? successor : successor - 1;
+  }
   const length = imageUrls.length;
   return { shownIndex, landingIndex: ((target % length) + length) % length };
 }
 
 /**
- * Creates a slideshow navigator with shared logic
- * Returns navigate function and current state
+ * Creates a Slide cover's navigator over its two frame elements.
  *
- * `animationDuration` is `--anim-duration-moderate` in ms, read once per render by the caller rather than per card here; omitted or unreadable, it falls back to `SLIDESHOW_ANIMATION_MS`.
- *
- * `preloadState` is the card's preload handle. With it, every navigation made through `navigate` shows its frame through `focusFrame`, which claims the slot with that frame as focus; recovery and resets never claim. Without it, frames show from the blob cache or their raw URL, and nothing claims.
+ * Returns `navigate`, which steps one frame either way — sliding it in, or with `skipAnimation` showing it in place of the frame on screen — and `reset`, which puts the cover back on its first valid frame without a slide. Every frame shown in place, the first frame the renderer showed included, is watched, and one that fails to load is stepped past the same way.
  */
-export function createSlideshowNavigator(
-  imageUrls: string[],
-  getElements: () => SlideshowElements | null,
-  signal: AbortSignal,
-  callbacks?: SlideshowCallbacks,
-  animationDuration = SLIDESHOW_ANIMATION_MS,
-  preloadState?: PreloadState
-): {
+export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
   navigate: (
     direction: 1 | -1,
     honorGestureDirection?: boolean,
@@ -331,8 +377,21 @@ export function createSlideshowNavigator(
   ) => void;
   reset: () => void;
 } {
-  // The frame on screen's index as of the last step — only the fallback a step starts from once the set no longer holds that frame
+  const {
+    imageUrls,
+    getElements,
+    signal,
+    preloadState,
+    onSlideChange,
+    onAnimationComplete,
+    onAllFailed,
+  } = opts;
+  const animationDuration = opts.animationDuration ?? SLIDESHOW_ANIMATION_MS;
+
+  // The frame on screen's index as of the last step — only the fallback a step starts from once the set no longer holds that frame, nor either of its neighbors
   let currentIndex = 0;
+  // The entries either side of the frame on screen when it was shown. A splice below that frame shifts currentIndex, never these, so they are what places it once it is spliced out.
+  let currentNeighbors = neighborsAt(imageUrls, 0);
   let isAnimating = false;
   let lastWrapFromFirstTimestamp: number | null = null;
 
@@ -344,6 +403,7 @@ export function createSlideshowNavigator(
   let activeExitClass = '';
   let activeEnterClass = '';
   let activeNewIndex = 0;
+  let activeNeighbors: FrameNeighbors | null = null;
 
   // Steps started so far, so a frame that fails can tell whether a newer step has already left it
   let stepsStarted = 0;
@@ -388,6 +448,7 @@ export function createSlideshowNavigator(
     );
 
     currentIndex = activeNewIndex;
+    currentNeighbors = activeNeighbors;
     isAnimating = false;
   };
 
@@ -401,7 +462,7 @@ export function createSlideshowNavigator(
     { once: true }
   );
 
-  // Whether no frame is left to show. Read from the global broken set, keyed by URL so a splice cannot shift it, and written by every failure path — the renderer's own first-image handler too, which never tells the navigator.
+  // Whether no frame is left to show. Read from the global broken set, keyed by URL so a splice cannot shift it, and written by every failure path — the ones that never tell the navigator too, such as a preload download or the image viewer.
   const isExhausted = (): boolean =>
     imageUrls.every((url) => brokenImageUrls.has(url));
 
@@ -411,13 +472,28 @@ export function createSlideshowNavigator(
     else assignFrame(el, url, getCachedBlobUrl(url));
   };
 
-  // Whether an error `el` fires is this frame's: it still holds `url`, from the source it was given for it. Compared through the record, not the `src` getter, which reports a serialized form a raw frontmatter URL need not match.
-  const holdsFrame = (el: HTMLImageElement, url: string): boolean => {
-    const shown = frameState.get(el);
-    return (
-      shown?.raw === url &&
-      shown.src !== null &&
-      el.getAttribute('src') === shown.src
+  // Moves off a frame shown in place — the first frame, a recovery step's, a reset's — once it fails to load: marks it broken, then steps on in place the same way, or reports every image failed. A frame slid in is watched by its step's own listener instead.
+  const watchShownFrame = (
+    el: HTMLImageElement,
+    url: string,
+    direction: 1 | -1,
+    honorGestureDirection: boolean
+  ): void => {
+    el.addEventListener(
+      'error',
+      () => {
+        if (signal.aborted) return;
+        // Only this frame's own failure counts, not the error a cleared or reassigned src fires
+        if (heldFrame(el)?.raw !== url) return;
+        markImageBroken(url);
+        if (isExhausted()) {
+          onAllFailed?.();
+          return;
+        }
+        el.addClass('dynamic-views-hidden');
+        navigateFrame(direction, honorGestureDirection, true, false);
+      },
+      { once: true, signal }
     );
   };
 
@@ -447,10 +523,11 @@ export function createSlideshowNavigator(
       elements.currImg,
       imageUrls,
       currentIndex,
-      direction
+      direction,
+      currentNeighbors
     );
 
-    // Skip frames marked broken that the set still holds — a load that fails here, or the renderer's first-image handler, marks without splicing
+    // Skip frames marked broken that the set still holds — a load that fails here, or a frame shown in place that fails, marks without splicing
     let newIndex = landingIndex;
     let skipped = 0;
     while (
@@ -466,70 +543,32 @@ export function createSlideshowNavigator(
     if (skipped >= imageUrls.length || newIndex === shownIndex) {
       // Only recovery navigates with skipAnimation, and it runs because the frame on screen just failed — so running out of alternatives there means every image has
       if (skipAnimation && skipped >= imageUrls.length) {
-        callbacks?.onAllFailed?.();
+        onAllFailed?.();
       }
       return;
     }
 
     // Hide slideshow controls when only 1 valid image remains
-    if (imageUrls.some((url) => brokenImageUrls.has(url))) {
-      const validCount = imageUrls.reduce(
-        (n, url) => n + (brokenImageUrls.has(url) ? 0 : 1),
-        0
-      );
-      if (validCount <= 1) {
-        elements.imageEmbed.parentElement?.addClass('slideshow-single');
-      }
+    if (imageUrls.filter((url) => !brokenImageUrls.has(url)).length <= 1) {
+      elements.imageEmbed.parentElement?.addClass('slideshow-single');
     }
 
     const { currImg, nextImg } = elements;
     const newUrl = imageUrls[newIndex];
-
-    isAnimating = true;
-    activeNewIndex = newIndex;
+    const newNeighbors = neighborsAt(imageUrls, newIndex);
     const step = ++stepsStarted;
 
-    // Notify about slide change
-    if (callbacks?.onSlideChange) {
-      nextImg.addEventListener(
-        'load',
-        () => {
-          if (!signal.aborted) {
-            callbacks.onSlideChange!(newIndex, nextImg);
-          }
-        },
-        { once: true, signal }
-      );
-    }
-
-    // Skip animation: directly update current image
+    // Skip animation: show the frame in place of the one on screen
     if (skipAnimation) {
-      // Error handler on currImg (skipAnimation sets URL on currImg, not nextImg)
-      currImg.addEventListener(
-        'error',
-        () => {
-          if (signal.aborted) return;
-          if (!holdsFrame(currImg, newUrl)) return;
-          markImageBroken(newUrl);
-          if (isExhausted()) {
-            callbacks?.onAllFailed?.();
-            return;
-          }
-          currImg.addClass('dynamic-views-hidden');
-          navigateFrame(direction, honorGestureDirection, true, false);
-        },
-        { once: true, signal }
-      );
+      watchShownFrame(currImg, newUrl, direction, honorGestureDirection);
       showUnclaimed(currImg, newUrl);
       currentIndex = newIndex;
-      isAnimating = false;
-      if (callbacks?.onSlideChange) {
+      currentNeighbors = newNeighbors;
+      if (onSlideChange) {
         currImg.addEventListener(
           'load',
           () => {
-            if (!signal.aborted) {
-              callbacks.onSlideChange!(newIndex, currImg);
-            }
+            if (!signal.aborted) onSlideChange(newIndex, currImg);
           },
           { once: true, signal }
         );
@@ -537,12 +576,27 @@ export function createSlideshowNavigator(
       return;
     }
 
+    isAnimating = true;
+    activeNewIndex = newIndex;
+    activeNeighbors = newNeighbors;
+
+    // Notify about slide change. Armed here, past the skip branch: a step that shows its frame in place never loads this element, so a notice armed on it waited for the next slide's load and fired beside that slide's own.
+    if (onSlideChange) {
+      nextImg.addEventListener(
+        'load',
+        () => {
+          if (!signal.aborted) onSlideChange(newIndex, nextImg);
+        },
+        { once: true, signal }
+      );
+    }
+
     // A failed incoming frame: hide it, let the slide finish, then move on without claiming. `loadFailed` records a load that failed here; a download found broken is already in brokenImageUrls, which the skip loop reads.
     const moveOnFromIncoming = (loadFailed: boolean): void => {
       if (loadFailed) markImageBroken(newUrl);
       if (isExhausted()) {
         isAnimating = false;
-        callbacks?.onAllFailed?.();
+        onAllFailed?.();
         return;
       }
       // The failure landed after a newer step began, which already left this frame: a move-on would step on from that step's target
@@ -569,7 +623,7 @@ export function createSlideshowNavigator(
       () => {
         if (signal.aborted) return;
         // Ignore errors from src being cleared or changed — only this frame's own failure counts
-        if (!holdsFrame(nextImg, newUrl)) return;
+        if (heldFrame(nextImg)?.raw !== newUrl) return;
         moveOnFromIncoming(true);
       },
       { once: true, signal }
@@ -634,9 +688,7 @@ export function createSlideshowNavigator(
 
       finishAnimation();
 
-      if (callbacks?.onAnimationComplete) {
-        callbacks.onAnimationComplete();
-      }
+      onAnimationComplete?.();
     }, animationDuration);
   };
 
@@ -656,22 +708,26 @@ export function createSlideshowNavigator(
     // Past both returns on purpose: a reset that changes nothing must leave the move-on to take the cover off its broken frame, while one that lands on the first frame supersedes it
     cancelPendingMoveOn();
     currentIndex = resetIndex;
+    currentNeighbors = neighborsAt(imageUrls, resetIndex);
     lastWrapFromFirstTimestamp = null;
     if (preloadState) releaseFocus(preloadState);
     const elements = getElements();
-    if (elements) {
-      showUnclaimed(elements.currImg, imageUrls[resetIndex]);
-      // Trigger onSlideChange callback on reset
-      if (callbacks?.onSlideChange) {
-        elements.currImg.addEventListener(
-          'load',
-          () => {
-            if (!signal.aborted)
-              callbacks.onSlideChange!(resetIndex, elements.currImg);
-          },
-          { once: true, signal }
-        );
-      }
+    if (!elements) return;
+    const { currImg } = elements;
+    const resetUrl = imageUrls[resetIndex];
+    // Already showing it, loaded or still loading: writing the same source again would restart its load for nothing
+    if (heldFrame(currImg)?.raw === resetUrl) return;
+    watchShownFrame(currImg, resetUrl, 1, false);
+    showUnclaimed(currImg, resetUrl);
+    // Trigger onSlideChange callback on reset
+    if (onSlideChange) {
+      currImg.addEventListener(
+        'load',
+        () => {
+          if (!signal.aborted) onSlideChange(resetIndex, currImg);
+        },
+        { once: true, signal }
+      );
     }
   };
 
@@ -681,6 +737,12 @@ export function createSlideshowNavigator(
     skipAnimation = false
   ): void =>
     navigateFrame(direction, honorGestureDirection, skipAnimation, true);
+
+  // The first frame, which the renderer showed before this navigator existed
+  const initialElements = getElements();
+  if (initialElements && imageUrls.length > 0) {
+    watchShownFrame(initialElements.currImg, imageUrls[0], 1, false);
+  }
 
   return { navigate, reset };
 }
@@ -853,7 +915,8 @@ export function setupSwipeGestures(
       // vertical scroll flick as of a swipe, so the set is warmed by the first
       // navigation instead — the earliest point the touch has stated an intent.
     },
-    { signal, capture: true }
+    // Passive: this only records where the touch began, and a blocking touchstart would make every touch on the cover wait on it before scrolling. The touchmove below is what holds the page still.
+    { signal, capture: true, passive: true }
   );
 
   coverEl.addEventListener(
@@ -972,8 +1035,9 @@ export function createPreloadState(
   signal.addEventListener(
     'abort',
     () => {
-      // Drops this state from the slot on teardown, or a torn-down card's DOM stays reachable from module scope through onBroken's cardEl closure until another card claims — the same release multi-image-icon.ts's releaseIndicator performs for its own slot.
+      // Drops this state from the slot and its onBroken on teardown. Either keeps a torn-down card's DOM reachable through onBroken's cardEl closure: the slot from module scope until another card claims, and onBroken from anything that still holds this state — a fetch in flight, or an image viewer still open on the card, which outlives a re-render.
       if (activePreload === state) activePreload = null;
+      work.onBroken = undefined;
       // No worker will fetch for this card again, so nothing may be left waiting on one
       for (const demand of work.demands.values()) {
         demand.resolve({ kind: 'transient' });
@@ -1283,8 +1347,7 @@ export function showRequestedFrame(
   awaitingFrame(el, raw);
   void request.pending.then((result) => {
     if (state.signal.aborted) return;
-    const waiting = frameState.get(el);
-    if (waiting?.raw !== raw || waiting.src !== null) return;
+    if (!awaitsFrame(el, raw)) return;
     if (result.kind === 'broken') {
       onBroken(raw, el);
       return;
@@ -1295,8 +1358,8 @@ export function showRequestedFrame(
     el.addEventListener(
       'load',
       () => {
-        const shown = frameState.get(el);
-        if (shown?.raw === raw && shown.src === src) {
+        const held = heldFrame(el);
+        if (held?.raw === raw && held.src === src) {
           el.classList.remove('scrub-loading');
         }
       },

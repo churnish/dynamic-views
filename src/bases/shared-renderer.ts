@@ -144,7 +144,7 @@ import {
   applyScrubImage,
   type TouchSwipeHandle,
 } from '../core/multi-image-nav';
-import { assignFrame, frameState } from '../core/frame-state';
+import { assignFrame, frameRaw, roleElements } from '../core/frame-state';
 import {
   handleArrowNavigation,
   holdKeyboardNavAcrossDelete,
@@ -3368,43 +3368,35 @@ export class SharedCardRenderer {
       signal
     );
 
-    // Create navigator with shared logic
-    const { navigate, reset } = createSlideshowNavigator(
+    // Create navigator with shared logic. It also watches the first frame, shown above, and steps past it in place if it fails.
+    const { navigate, reset } = createSlideshowNavigator({
       imageUrls,
-      () => {
-        const currImg = imageEmbedContainer.querySelector(
-          '.slideshow-img-current'
-        ) as HTMLImageElement;
-        const nextImg = imageEmbedContainer.querySelector(
-          '.slideshow-img-next'
-        ) as HTMLImageElement;
-        if (!currImg || !nextImg) return null;
-        return { imageEmbed: imageEmbedContainer, currImg, nextImg };
+      getElements: () => {
+        const roles = roleElements(imageEmbedContainer);
+        return roles ? { imageEmbed: imageEmbedContainer, ...roles } : null;
       },
       signal,
-      {
-        onSlideChange: (_newIndex, nextImg) => {
-          // Only set aspect ratio if not yet set by a successful image load
-          // (first image may have failed and set default ratio)
-          if (!cardEl.dataset.aspectRatioSet) {
-            handleImageLoad(nextImg, cardEl, this.imageLayoutCallback);
-          }
-        },
-        onAnimationComplete: () => {
-          clearHoverZoom();
-        },
-        onAllFailed: () => {
-          scheduleAllImagesFailed(currentImg, cardEl, {
-            signal,
-            onLayoutUpdate: this.imageLayoutCallback,
-            onFailed: () => resyncCardStructure(cardEl),
-          });
-        },
-      },
-      env.animationDuration,
       // The navigator claims for the user's navigations only. Recovery skips the animation, which never claims, or a card whose first image fails while rendering would take the slot from the card the user is swiping.
-      preloadState
-    );
+      preloadState,
+      onSlideChange: (_newIndex, nextImg) => {
+        // Only set aspect ratio if not yet set by a successful image load
+        // (first image may have failed and set default ratio)
+        if (!cardEl.dataset.aspectRatioSet) {
+          handleImageLoad(nextImg, cardEl, this.imageLayoutCallback);
+        }
+      },
+      onAnimationComplete: () => {
+        clearHoverZoom();
+      },
+      onAllFailed: () => {
+        scheduleAllImagesFailed(currentImg, cardEl, {
+          signal,
+          onLayoutUpdate: this.imageLayoutCallback,
+          onFailed: () => resyncCardStructure(cardEl),
+        });
+      },
+      animationDuration: env.animationDuration,
+    });
 
     // Reset to slide 1 when view becomes visible (reading/editing views are separate DOMs)
     observeVisibilityReset(slideshowEl, reset);
@@ -3412,22 +3404,6 @@ export class SharedCardRenderer {
       'abort',
       () => unobserveVisibilityReset(slideshowEl),
       { once: true }
-    );
-
-    // Auto-advance if first image fails to load (skip animation for instant display)
-    const expectedFirstUrl = imageUrls[0];
-    currentImg.addEventListener(
-      'error',
-      (e) => {
-        if (signal.aborted || !cardEl.isConnected) return;
-        // Only handle errors for the URL we set (ignore cleared src or changed URL)
-        const targetSrc = (e.target as HTMLImageElement).src;
-        if (targetSrc !== expectedFirstUrl) return;
-        markImageBroken(expectedFirstUrl);
-        currentImg.addClass('dynamic-views-hidden');
-        navigate(1, false, true);
-      },
-      { once: true, signal }
     );
 
     // Multi-image icon
@@ -3654,10 +3630,8 @@ export class SharedCardRenderer {
 
       /** The set entry the element on screen holds. */
       const shownFrameRaw = (): string | undefined => {
-        const curr = imageEmbedContainer.querySelector<HTMLImageElement>(
-          '.slideshow-img-current'
-        );
-        return curr ? frameState.get(curr)?.raw : undefined;
+        const roles = roleElements(imageEmbedContainer);
+        return roles ? frameRaw(roles.currImg) : undefined;
       };
 
       // Cache bounding rect on pointerenter to avoid layout thrashing on every pointermove
@@ -3749,14 +3723,12 @@ export class SharedCardRenderer {
           const rect = (cachedRect ??= imageEl.getBoundingClientRect());
           const x = e.clientX - rect.left;
           const index = computeScrubIndex(x, rect.width, scrubbableUrls.length);
-          const curr = imageEmbedContainer.querySelector<HTMLImageElement>(
-            '.slideshow-img-current'
-          );
-          if (!curr) return;
+          const roles = roleElements(imageEmbedContainer);
+          if (!roles) return;
           // A different wanted frame is a visibly different frame, whether its source is ready or still downloading
           const target = scrubbableUrls[index];
-          if (frameState.get(curr)?.raw !== target) dropZoomOnFrameChange();
-          applyScrubImage(curr, target, preloadState, onFrameBroken);
+          if (frameRaw(roles.currImg) !== target) dropZoomOnFrameChange();
+          applyScrubImage(roles.currImg, target, preloadState, onFrameBroken);
         },
         { signal, passive: true }
       );
@@ -3800,7 +3772,8 @@ export class SharedCardRenderer {
       signal.addEventListener(
         'abort',
         () => {
-          touchSwipe.reset();
+          // Teardown, not a reset: a surface on its way out needs no first frame shown
+          touchSwipe.dispose();
           unobserveVisibilityReset(imageEl);
         },
         { once: true }

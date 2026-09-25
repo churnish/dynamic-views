@@ -1,12 +1,12 @@
 /**
  * Two responsibilities, both serving the multi-image corner icon.
  *
- * 1. Single owner of the indicator's hidden state. Both navigation modes hide
- *    the corner icon during a touch swipe — scrub, in `multi-image-nav.ts`, and
- *    slide, in `slideshow.ts`. Exclusivity only holds if both claim the same
- *    module variable, and `multi-image-nav.ts` already imports from
- *    `slideshow.ts`, so that variable cannot live in either without making a
- *    cycle. It lives here instead, and this module imports from neither.
+ * 1. The one owner of the hidden-icon slot. The touch swipe in
+ *    `multi-image-nav.ts` hides the icon it swipes, and the restore triggers —
+ *    the view's scroll here, a tap elsewhere and the pane losing focus in
+ *    `src/bases/utils.ts` — bring it back. Exclusivity holds only while every
+ *    one of them reads and writes the same slot, so it lives in a module of its
+ *    own that every caller imports, rather than in any one of them.
  *
  * 2. A per-container throttled scroll registry, which is what restores the
  *    hidden indicator on the next vertical scroll. Generic in shape, but it

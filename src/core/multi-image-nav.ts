@@ -21,6 +21,7 @@ import {
 } from './slideshow';
 import { canPointerSwipe } from './hover-and-touch';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
+import { hasBodyClass } from '../utils/style-settings';
 import { handleImageLoad, markImageBroken } from './image-loader';
 import { isClearedImageSrc } from './image';
 import {
@@ -28,8 +29,12 @@ import {
   claimIndicator,
   releaseIndicator,
 } from './multi-image-icon';
-import { SCRUB_DIRECTION_THRESHOLD, SLIDESHOW_ANIMATION_MS } from './constants';
-import { clearFrame, frameState } from './frame-state';
+import {
+  SCRUB_DIRECTION_THRESHOLD,
+  SLIDESHOW_ANIMATION_MS,
+  SWIPE_CLICK_SUPPRESS_MS,
+} from './constants';
+import { clearFrame, frameRaw, heldFrame, roleElements } from './frame-state';
 
 // ── Pure helpers ──────────────────────────────────────────────────────────
 
@@ -49,7 +54,7 @@ export function applyScrubImage(
   state: PreloadState,
   onFrameBroken: (raw: string, el: HTMLImageElement) => void
 ): void {
-  if (frameState.get(imgEl)?.raw === rawUrl) return;
+  if (frameRaw(imgEl) === rawUrl) return;
   showRequestedFrame(
     state,
     imgEl,
@@ -83,18 +88,18 @@ function finishSwipeAnimation(
     state.timeout = null;
   }
 
-  const currImg = scrubEl.querySelector<HTMLImageElement>(
-    '.slideshow-img-current'
-  );
-  const nextImg = scrubEl.querySelector<HTMLImageElement>(
-    '.slideshow-img-next'
-  );
-  if (!currImg || !nextImg) {
+  const roles = roleElements(scrubEl);
+  if (!roles) {
     state.isAnimating = false;
     return;
   }
 
-  swapSlideshowRoles(currImg, nextImg, state.exitClass, state.enterClass);
+  swapSlideshowRoles(
+    roles.currImg,
+    roles.nextImg,
+    state.exitClass,
+    state.enterClass
+  );
 
   state.exitClass = '';
   state.enterClass = '';
@@ -144,8 +149,10 @@ export interface TouchSwipeOptions {
 
 /** The ways a scrub surface's frame moves without a swipe, handed back by `setupTouchSwipeNavigation`. */
 export interface TouchSwipeHandle {
-  /** The full reset, for the surface leaving view or the hover leaving it, and for teardown: finishes any slide, drops the gesture state and shows the first frame. */
+  /** The full reset, for the surface leaving view or the hover leaving it: finishes any slide, drops the gesture state and shows the first frame. */
   reset: () => void;
+  /** Teardown: finishes any slide and drops the gesture state — its flags, `scrub-hover` and the scroll lock — but shows no frame, since the surface is going. */
+  dispose: () => void;
   /** Show the first frame without claiming and empty the incoming element, leaving a swipe still under way — its gesture flags, `scrub-hover` and the scroll lock — alone. For use with no slide running. */
   showFirstFrame: () => void;
   /** Move off a frame that just failed on `el`, judged by the slide running at the moment of the call. */
@@ -169,7 +176,7 @@ export function setupTouchSwipeNavigation(
 
   // Read once per setup, not per event — on mobile a mouse/trackpad/pen
   // already hover-scrubs this surface, so only a finger may also swipe it.
-  const isMobile = scrubEl.ownerDocument.body.classList.contains('is-mobile');
+  const isMobile = hasBodyClass('is-mobile');
 
   // Lazy-cached indicator — created after setupTouchSwipeNavigation returns
   let indicator: HTMLElement | null = null;
@@ -185,13 +192,22 @@ export function setupTouchSwipeNavigation(
     targetUrl: '',
   };
 
+  /** End the gesture under way: its flags, `scrub-hover` and the view's scroll lock. */
+  const endSwipe = (): void => {
+    scrubEl.classList.remove('scrub-hover');
+    scrollContainer?.classList.remove('dynamic-views-scroll-locked');
+    swipeActive = false;
+    directionLocked = false;
+  };
+
   scrubEl.addEventListener(
     'pointerdown',
     (e: PointerEvent) => {
+      // A swipe still active at a new press never received its lift — a pen that lifted off the surface where capture failed — and would hold the view's scroll lock until some later swipe ended. Ahead of the filter, so a press of any kind clears it.
+      if (swipeActive) endSwipe();
       if (!canPointerSwipe(e, isMobile)) return;
       touchStartX = e.clientX;
       touchStartY = e.clientY;
-      swipeActive = false;
       directionLocked = false;
       // No preload here: a finger landing on a scrubbable surface is as often the
       // start of a vertical scroll flick as of a swipe, and warming the set on
@@ -221,12 +237,30 @@ export function setupTouchSwipeNavigation(
       // path guards this at its own entry; this path had no equivalent.
       if (imageUrls.length === 0) return;
 
+      const roles = roleElements(scrubEl);
+      if (!roles) return;
+
+      // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. A swipe always wraps, unlike the hover path, which clamps. A slide still running counts as landed — the frame it brings in is the one this swipe steps from.
+      const { shownIndex, landingIndex: newIndex } = stepFromShownFrame(
+        animState.isAnimating ? roles.nextImg : roles.currImg,
+        imageUrls,
+        currentIndex,
+        deltaX > 0 ? -1 : 1
+      );
+      // Landing back on the frame on screen means it is the only one left, and the swipe stays idle: found before anything is armed, so no scroll lock, no blocked touchmove and no swallowed click follow a step that changes nothing. A null shownIndex, the frame spliced out, never matches.
+      if (newIndex === shownIndex) return;
+
       // One swipe = one image change, then lock until pointerup
       // Swipe left (negative deltaX) = next, swipe right = previous (natural scrolling)
       swipeActive = true;
+      // Held to the surface so the lift is delivered here even off it: a finger is captured implicitly, a pen is not, and a pen lifted elsewhere left the scroll lock behind.
+      try {
+        scrubEl.setPointerCapture(e.pointerId);
+      } catch {
+        // A synthetic event has no active pointer, and capturing it throws — the pointerdown backstop still clears a lift that goes astray
+      }
       // Freeze scroll container to prevent vertical drift during horizontal swipe
-      if (scrollContainer)
-        scrollContainer.classList.add('dynamic-views-scroll-locked');
+      scrollContainer?.classList.add('dynamic-views-scroll-locked');
       scrubEl.classList.add('scrub-hover');
       // Hide multi-image indicator during the swipe (lazy query — indicator created after setup).
       // claimIndicator restores the previously hidden indicator (exclusivity).
@@ -237,76 +271,60 @@ export function setupTouchSwipeNavigation(
         claimIndicator(indicator);
         indicator.classList.add('dynamic-views-icon-hidden');
       }
-      // Cancel any in-flight animation before reading the frame on screen: finishing it hands the incoming frame the current role
-      if (animState.isAnimating) {
-        finishSwipeAnimation(animState, scrubEl);
-      }
 
-      const currImg = scrubEl.querySelector<HTMLImageElement>(
-        '.slideshow-img-current'
-      );
-      const nextImg = scrubEl.querySelector<HTMLImageElement>(
-        '.slideshow-img-next'
-      );
-      if (!currImg || !nextImg) return;
+      // Cancel any in-flight animation: finishing it hands the incoming frame the current role
+      const wasAnimating = animState.isAnimating;
+      if (wasAnimating) finishSwipeAnimation(animState, scrubEl);
+      const currImg = wasAnimating ? roles.nextImg : roles.currImg;
+      const nextImg = wasAnimating ? roles.currImg : roles.nextImg;
 
-      // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. A swipe always wraps, unlike the hover path, which clamps.
-      const { shownIndex, landingIndex: newIndex } = stepFromShownFrame(
-        currImg,
-        imageUrls,
-        currentIndex,
-        deltaX > 0 ? -1 : 1
-      );
-      // Landing back on the frame on screen means it is the only one left. A null shownIndex, the frame spliced out, never matches.
-      if (newIndex !== shownIndex) {
-        // A raw set entry, captured before anything can splice the set — recovery re-finds it by value
-        const incomingUrl = imageUrls[newIndex];
+      // A raw set entry, captured before anything can splice the set — recovery re-finds it by value
+      const incomingUrl = imageUrls[newIndex];
 
-        // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims through focusFrame, wrapping like the swipe itself; the claim is idempotent, so a saturated active card starts nothing new.
-        showRequestedFrame(
-          opts.preloadState,
-          nextImg,
-          incomingUrl,
-          focusFrame(opts.preloadState, incomingUrl, true),
-          opts.onFrameBroken
+      // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims through focusFrame, wrapping like the swipe itself; the claim is idempotent, so a saturated active card starts nothing new.
+      showRequestedFrame(
+        opts.preloadState,
+        nextImg,
+        incomingUrl,
+        focusFrame(opts.preloadState, incomingUrl, true),
+        opts.onFrameBroken
+      );
+
+      // The first frame never loaded — the finished slide clears its src — so the incoming frame is the first to load and stands in for it, as the Slide navigator's onSlideChange does
+      if (!opts.cardEl.classList.contains('image-ready')) {
+        nextImg.addEventListener(
+          'load',
+          () => {
+            // Re-checked: the first frame can still load before the slide clears it. Its load sets the ratio flag at once but the ready class two frames later, so the flag closes that window, as in the Slide path.
+            if (
+              opts.cardEl.classList.contains('image-ready') ||
+              opts.cardEl.dataset.aspectRatioSet
+            )
+              return;
+            handleImageLoad(nextImg, opts.cardEl, opts.onLayoutUpdate);
+          },
+          { once: true, signal }
         );
-
-        // The first frame never loaded — the finished slide clears its src — so the incoming frame is the first to load and stands in for it, as the Slide navigator's onSlideChange does
-        if (!opts.cardEl.classList.contains('image-ready')) {
-          nextImg.addEventListener(
-            'load',
-            () => {
-              // Re-checked: the first frame can still load before the slide clears it. Its load sets the ratio flag at once but the ready class two frames later, so the flag closes that window, as in the Slide path.
-              if (
-                opts.cardEl.classList.contains('image-ready') ||
-                opts.cardEl.dataset.aspectRatioSet
-              )
-                return;
-              handleImageLoad(nextImg, opts.cardEl, opts.onLayoutUpdate);
-            },
-            { once: true, signal }
-          );
-        }
-
-        // Content follows finger: right swipe → exit-right + enter-right
-        //                         left swipe  → exit-left + enter-left
-        const { exitClass, enterClass } = slideClassesFor(deltaX < 0);
-        animState.exitClass = exitClass;
-        animState.enterClass = enterClass;
-        animState.targetUrl = incomingUrl;
-        animState.isAnimating = true;
-
-        currImg.classList.add(animState.exitClass);
-        nextImg.classList.add(animState.enterClass);
-
-        currentIndex = newIndex;
-        opts.onFrameChange?.();
-
-        animState.timeout = window.setTimeout(() => {
-          animState.timeout = null;
-          finishSwipeAnimation(animState, scrubEl);
-        }, animationDuration);
       }
+
+      // Content follows finger: right swipe → exit-right + enter-right
+      //                         left swipe  → exit-left + enter-left
+      const { exitClass, enterClass } = slideClassesFor(deltaX < 0);
+      animState.exitClass = exitClass;
+      animState.enterClass = enterClass;
+      animState.targetUrl = incomingUrl;
+      animState.isAnimating = true;
+
+      currImg.classList.add(animState.exitClass);
+      nextImg.classList.add(animState.enterClass);
+
+      currentIndex = newIndex;
+      opts.onFrameChange?.();
+
+      animState.timeout = window.setTimeout(() => {
+        animState.timeout = null;
+        finishSwipeAnimation(animState, scrubEl);
+      }, animationDuration);
     },
     { signal, passive: true }
   );
@@ -315,31 +333,30 @@ export function setupTouchSwipeNavigation(
     'pointerup',
     (e: PointerEvent) => {
       if (!canPointerSwipe(e, isMobile)) return;
-      if (swipeActive) {
-        scrubEl.classList.remove('scrub-hover');
-        if (scrollContainer)
-          scrollContainer.classList.remove('dynamic-views-scroll-locked');
-        // Suppress the click synthesized from this touch (card open / image viewer).
-        // Auto-remove after 300ms — swipes don't always generate a click on WebKit,
-        // so a stale handler would eat the user's next deliberate tap.
-        const suppress = (ev: MouseEvent) => {
-          ev.stopPropagation();
-          ev.preventDefault();
-        };
-        opts.cardEl.addEventListener('click', suppress, {
-          once: true,
-          capture: true,
-        });
-        window.setTimeout(
-          () =>
-            opts.cardEl.removeEventListener('click', suppress, {
-              capture: true,
-            }),
-          300
-        );
+      // A touch that never swiped holds no lock and no scrub state — only its direction decision ends here
+      if (!swipeActive) {
+        directionLocked = false;
+        return;
       }
-      swipeActive = false;
-      directionLocked = false;
+      endSwipe();
+      // Suppress the click synthesized from this touch (card open / image viewer).
+      // Auto-removed — swipes don't always generate a click on WebKit,
+      // so a stale handler would eat the user's next deliberate tap.
+      const suppress = (ev: MouseEvent) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
+      opts.cardEl.addEventListener('click', suppress, {
+        once: true,
+        capture: true,
+      });
+      window.setTimeout(
+        () =>
+          opts.cardEl.removeEventListener('click', suppress, {
+            capture: true,
+          }),
+        SWIPE_CLICK_SUPPRESS_MS
+      );
     },
     { signal, passive: true }
   );
@@ -348,11 +365,7 @@ export function setupTouchSwipeNavigation(
     'pointercancel',
     (e: PointerEvent) => {
       if (!canPointerSwipe(e, isMobile)) return;
-      scrubEl.classList.remove('scrub-hover');
-      if (scrollContainer)
-        scrollContainer.classList.remove('dynamic-views-scroll-locked');
-      swipeActive = false;
-      directionLocked = false;
+      endSwipe();
     },
     { signal, passive: true }
   );
@@ -374,19 +387,21 @@ export function setupTouchSwipeNavigation(
       signal
     );
   }
+  // A surface torn down mid-swipe gives up the hidden slot too, or module scope keeps its card's DOM reachable until another swipe claims
+  signal.addEventListener('abort', () => releaseIndicator(indicator), {
+    once: true,
+  });
 
   const showFirstFrame = (): void => {
     currentIndex = 0;
-    const currImg = scrubEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
-    );
-    if (currImg && imageUrls[0]) {
-      showFrameUnclaimed(opts.preloadState, currImg, imageUrls[0]);
+    const roles = roleElements(scrubEl);
+    if (!roles) return;
+    const firstUrl = imageUrls[0];
+    // Left alone when already held, loaded or still loading: writing the same source again would restart its load for nothing
+    if (firstUrl && heldFrame(roles.currImg)?.raw !== firstUrl) {
+      showFrameUnclaimed(opts.preloadState, roles.currImg, firstUrl);
     }
-    const nextImg = scrubEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-next'
-    );
-    if (nextImg) clearFrame(nextImg);
+    clearFrame(roles.nextImg);
   };
 
   const recover = (el: HTMLImageElement): void => {
@@ -395,14 +410,14 @@ export function setupTouchSwipeNavigation(
       showFirstFrame();
       return;
     }
-    const currImg = scrubEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
-    );
-    if (el.classList.contains('slideshow-img-next') && currImg) {
+    const roles = roleElements(scrubEl);
+    if (el.classList.contains('slideshow-img-next') && roles) {
       // Still incoming, so the frame on screen never changed. Finishing the slide would hand the broken frame the current role; abandoning it keeps the shown frame, and the next swipe steps on from it to the next valid one.
-      abandonSwipeAnimation(animState, currImg, el);
-      const shownUrl = frameState.get(currImg)?.raw ?? '';
-      currentIndex = Math.max(0, imageUrls.indexOf(shownUrl));
+      abandonSwipeAnimation(animState, roles.currImg, el);
+      currentIndex = Math.max(
+        0,
+        imageUrls.indexOf(frameRaw(roles.currImg) ?? '')
+      );
       return;
     }
     // A later swipe is already sliding this frame out — only its destination needs re-finding in the spliced set
@@ -413,17 +428,20 @@ export function setupTouchSwipeNavigation(
     if (animState.isAnimating) {
       finishSwipeAnimation(animState, scrubEl);
     }
-    scrubEl.classList.remove('scrub-hover');
-    if (scrollContainer)
-      scrollContainer.classList.remove('dynamic-views-scroll-locked');
-    swipeActive = false;
-    directionLocked = false;
+    endSwipe();
     // Back to the first frame, so the preload order returns to index 0 with it
     releaseFocus(opts.preloadState);
     showFirstFrame();
   };
 
-  return { reset, showFirstFrame, recover };
+  const dispose = (): void => {
+    if (animState.isAnimating) {
+      finishSwipeAnimation(animState, scrubEl);
+    }
+    endSwipe();
+  };
+
+  return { reset, dispose, showFirstFrame, recover };
 }
 
 /** What `setupFrameRecovery` needs from the surface it watches. */
@@ -458,7 +476,7 @@ export function setupFrameRecovery(
       opts.onAllFailed();
       return;
     }
-    if (frameState.get(el)?.raw !== raw) return;
+    if (frameRaw(el) !== raw) return;
     opts.recover(el);
     opts.onRecovered?.();
   };
@@ -468,11 +486,8 @@ export function setupFrameRecovery(
       () => {
         // Clearing an element fires an error of its own
         if (isClearedImageSrc(el)) return;
-        const entry = frameState.get(el);
-        // The attribute, not the `src` getter: the getter reports the serialized form, which need not match what was assigned. A src the record does not describe is the frame the element is moving off, reported by its own URL.
-        const raw =
-          entry && el.getAttribute('src') === entry.src ? entry.raw : el.src;
-        onFrameBroken(raw, el);
+        // A src the record does not describe is the frame the element is moving off, reported by its own URL
+        onFrameBroken(heldFrame(el)?.raw ?? el.src, el);
       },
       { signal: opts.signal }
     );

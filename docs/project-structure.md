@@ -193,6 +193,8 @@ dynamic-views/
 │   │   ├── view-colors.test.ts
 │   │   ├── virtual-scroll.test.ts
 │   │   └── youtube-preview.test.ts
+│   ├── helpers/                      # Shared test fixture factories
+│   │   └── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks, mountDualImageEmbed
 │   ├── utils/
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts

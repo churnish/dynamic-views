@@ -89,7 +89,7 @@ vi.mock('../../src/core/slideshow', () => ({
   // onReduced does. The real one also reconciles against image-loader's broken
   // set, which this file mocks away.
   createPreloadBrokenHandler: vi.fn(
-    (urls: string[], _cardEl: HTMLElement | null, onReduced: () => void) =>
+    (urls: string[], _cardEl: HTMLElement, onReduced: () => void) =>
       (url: string) => {
         const index = urls.indexOf(url);
         if (index !== -1) urls.splice(index, 1);
@@ -191,6 +191,7 @@ import {
 } from '../../src/core/slideshow';
 import {
   filterBrokenUrls,
+  markImageBroken,
   scheduleAllImagesFailed,
 } from '../../src/core/image-loader';
 import { measurePropertyFields } from '../../src/core/property-measure';
@@ -3742,9 +3743,9 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // The user triggers a preload claim; automatic recovery does not — a card
   // whose first image fails at render time must not take the link from the
   // card the user is actively navigating. The navigator itself claims, for
-  // its user navigations only (slideshow-navigator.test.ts); what the
-  // renderer owes it is the card's preload state, and routing recovery
-  // through a skip-animation step.
+  // its user navigations only, and owns the first frame's recovery too
+  // (slideshow-navigator.test.ts); what the renderer owes it is the card's
+  // preload state.
   describe('slide cover preload claim', () => {
     beforeEach(() => {
       vi.mocked(isCoverScrubMode).mockReturnValue(false);
@@ -3753,9 +3754,9 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     it("hands the navigator the card's preload state", () => {
       render('cover');
 
-      expect(vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[5]).toBe(
-        vi.mocked(createPreloadState).mock.results[0].value
-      );
+      expect(
+        vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[0].preloadState
+      ).toBe(vi.mocked(createPreloadState).mock.results[0].value);
     });
 
     it('navigates when the swipe gesture commits a navigation', () => {
@@ -3781,11 +3782,8 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       expect(navigateMock).toHaveBeenCalledWith(1);
     });
 
-    // Without the first assertion, the handler's early returns (aborted signal,
-    // disconnected card, mismatched src) would pass the negative for the wrong
-    // reason — this proves the handler actually ran and chose a skip-animation
-    // step, which never claims.
-    it('does not claim when the first image fails at render time', () => {
+    // The navigator watches the first frame itself, so a watcher here as well would step the cover twice for one failure
+    it('leaves a first image that fails at render time to the navigator', () => {
       const cardEl = render('cover');
       const currentImg = cardEl.querySelector<HTMLImageElement>(
         '.slideshow-img-current'
@@ -3793,7 +3791,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
 
       currentImg.dispatchEvent(new Event('error'));
 
-      expect(navigateMock).toHaveBeenCalledWith(1, false, true);
+      expect(navigateMock).not.toHaveBeenCalled();
       expect(focusFrame).not.toHaveBeenCalled();
     });
   });
@@ -3807,7 +3805,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
 
     const cardEl = render('cover');
     const { onAllFailed } =
-      vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[3] ?? {};
+      vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[0] ?? {};
     expect(onAllFailed).toBeTypeOf('function');
     onAllFailed!();
 
@@ -3820,6 +3818,110 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
         onFailed: expect.any(Function),
       })
     );
+  });
+});
+
+// Several images with no way to navigate them — a cover with navigation off, a thumbnail with scrubbing off — render one element, which falls back through the set as each image fails
+describe('renderCard — sequential image fallback', () => {
+  const app = makeRenderApp();
+
+  const IMAGE_URLS = [
+    'https://example.com/fallback-a.png',
+    'https://example.com/fallback-b.png',
+    'https://example.com/fallback-c.png',
+  ];
+
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      imageUrl: IMAGE_URLS,
+      properties: [],
+    }) as unknown as CardData;
+
+  const settings = (imageFormat: 'cover' | 'thumbnail') =>
+    ({
+      ...VIEW_DEFAULTS,
+      imageFormat,
+      imagePosition: 'top',
+      imageProperty: 'note.image',
+    }) as ResolvedSettings;
+
+  const container = useCardContainer();
+
+  const render = (format: 'cover' | 'thumbnail'): HTMLElement =>
+    rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      settings(format)
+    ).el;
+
+  beforeEach(() => {
+    vi.mocked(filterBrokenUrls).mockImplementation((urls) => urls);
+    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
+    vi.mocked(isSlideshowEnabled).mockReturnValue(false);
+    vi.mocked(isThumbnailScrubbingDisabled).mockReturnValue(true);
+    vi.mocked(markImageBroken).mockClear();
+    vi.mocked(scheduleAllImagesFailed).mockClear();
+  });
+
+  it.each([
+    ['cover', '.card-cover'],
+    ['thumbnail', '.card-thumbnail'],
+  ] as const)(
+    'advances a %s to the next image on each failure',
+    (format, surface) => {
+      const img = render(format).querySelector<HTMLImageElement>(
+        `${surface} img`
+      )!;
+      expect(img.getAttribute('src')).toBe(IMAGE_URLS[0]);
+
+      img.dispatchEvent(new Event('error'));
+      expect(img.getAttribute('src')).toBe(IMAGE_URLS[1]);
+
+      img.dispatchEvent(new Event('error'));
+      expect(img.getAttribute('src')).toBe(IMAGE_URLS[2]);
+
+      expect(markImageBroken).toHaveBeenCalledWith(IMAGE_URLS[0]);
+      expect(markImageBroken).toHaveBeenCalledWith(IMAGE_URLS[1]);
+      expect(scheduleAllImagesFailed).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['cover', '.card-cover'],
+    ['thumbnail', '.card-thumbnail'],
+  ] as const)(
+    'settles a %s through the shared failure schedule once its last image fails',
+    (format, surface) => {
+      const cardEl = render(format);
+      const img = cardEl.querySelector<HTMLImageElement>(`${surface} img`)!;
+
+      for (const _ of IMAGE_URLS) img.dispatchEvent(new Event('error'));
+
+      expect(markImageBroken).toHaveBeenLastCalledWith(IMAGE_URLS[2]);
+      expect(scheduleAllImagesFailed).toHaveBeenCalledTimes(1);
+      expect(scheduleAllImagesFailed).toHaveBeenCalledWith(
+        img,
+        cardEl,
+        expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          onFailed: expect.any(Function),
+        })
+      );
+    }
+  );
+
+  it('ignores the error a cleared src fires', () => {
+    const img =
+      render('cover').querySelector<HTMLImageElement>('.card-cover img')!;
+    img.setAttribute('src', '');
+
+    img.dispatchEvent(new Event('error'));
+
+    expect(markImageBroken).not.toHaveBeenCalled();
+    expect(img.getAttribute('src')).toBe('');
   });
 });
 
