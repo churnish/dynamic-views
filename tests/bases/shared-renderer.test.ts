@@ -13,7 +13,6 @@ import type { CardData } from '../../src/core/card-data';
 vi.mock('../../src/core/text-preview-dom', () => ({
   setTextPreviewContent: vi.fn(),
   updateTextPreviewDOM: vi.fn(),
-  applyPerParagraphClamp: vi.fn(),
 }));
 vi.mock('../../src/core/image-loader', () => ({
   setupImageLoadHandler: vi.fn(),
@@ -220,7 +219,12 @@ import { showFileContextMenu } from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { ResolvedSettings } from '../../src/types';
 import type { ParsedLink } from '../../src/utils/link-parser';
-import { canHover, canHoverInput } from '../../src/core/hover-and-touch';
+import {
+  canHover,
+  canHoverInput,
+  setInteractSource,
+} from '../../src/core/hover-and-touch';
+import { setupElementScrollGradient } from '../../src/core/scroll-gradient';
 import { computeInvertPairs } from '../../src/core/property-helpers';
 import { Platform, TFile } from 'obsidian';
 import type { BasesEntry, BasesViewConfig } from 'obsidian';
@@ -4482,9 +4486,7 @@ describe('renderCard — tag classes', () => {
     ];
     expect(items.map((item) => item.textContent)).toEqual(['alpha', 'beta']);
     expect(el.querySelectorAll('.card-subtitle a')).toHaveLength(0);
-    expect(
-      el.querySelectorAll('.card-subtitle .tag, .card-subtitle .subtitle-tag')
-    ).toHaveLength(0);
+    expect(el.querySelectorAll('.card-subtitle .tag')).toHaveLength(0);
   });
 
   it('keeps the tag class on property-row tags', () => {
@@ -4504,7 +4506,6 @@ describe('renderCard — tag classes', () => {
     const tagEls = [...el.querySelectorAll('.card-properties .tags-wrapper a')];
     expect(tagEls).toHaveLength(1);
     expect(tagEls[0].classList.contains('tag')).toBe(true);
-    expect(tagEls[0].classList.contains('subtitle-tag')).toBe(false);
   });
 
   /** Both lists set and different, so a test can tell which one a tag property read. */
@@ -4574,7 +4575,6 @@ describe('renderCard — tag classes', () => {
     renderer.rerenderSubtitle(
       el,
       { ...TAGGED_CARD, yamlTags: ['gamma'] },
-      NOTE_ENTRY,
       settings
     );
 
@@ -4596,7 +4596,6 @@ describe('renderCard — tag classes', () => {
     renderer.rerenderSubtitle(
       el,
       { ...TAGGED_CARD, yamlTags: ['gamma', 'delta'] },
-      NOTE_ENTRY,
       settings
     );
 
@@ -4605,6 +4604,38 @@ describe('renderCard — tag classes', () => {
       'gamma',
       'delta',
     ]);
+  });
+
+  // Scroll mode, so the rebuilt subtitle registers a listener on the re-render's own signal — the one the removal must abort
+  it('removes the subtitle and aborts its listeners when the new data carries none', () => {
+    container().classList.add('dynamic-views', 'subtitle-scroll');
+    const renderer = rendererFor(app);
+    const settings = subtitleSettings('note.tags');
+    const { el } = renderer.renderCard(
+      container(),
+      { ...TAGGED_CARD, subtitle: undefined },
+      NOTE_ENTRY,
+      settings
+    );
+    vi.mocked(setupElementScrollGradient).mockClear();
+
+    renderer.rerenderSubtitle(el, TAGGED_CARD, settings);
+    expect(setupElementScrollGradient).toHaveBeenCalledTimes(1);
+    const [wiredEl, signal] = vi.mocked(setupElementScrollGradient).mock
+      .calls[0];
+    expect(wiredEl).toBe(
+      el.querySelector('.card-subtitle .property-content-wrapper')
+    );
+    expect(signal?.aborted).toBe(false);
+
+    renderer.rerenderSubtitle(
+      el,
+      { ...TAGGED_CARD, subtitle: undefined },
+      settings
+    );
+
+    expect(el.querySelector('.card-subtitle')).toBeNull();
+    expect(signal?.aborted).toBe(true);
   });
 
   it('calls no tag search when a subtitle tag item is clicked', () => {
@@ -4655,6 +4686,60 @@ describe('renderCard — tag classes', () => {
       );
     }
   );
+
+  /** A card whose one property row is the tag list, rendered with the tag hash on so the anchor text carries a # the tag itself does not. */
+  function renderRowTags(rowApp: object): HTMLElement {
+    vi.mocked(showTagHashPrefix).mockReturnValue(true);
+    const { el } = rendererFor(rowApp).renderCard(
+      container(),
+      {
+        ...TAGGED_CARD,
+        subtitle: undefined,
+        properties: [{ name: 'note.tags', value: 'alpha' }],
+      },
+      NOTE_ENTRY,
+      viewSettings({ titleProperty: 'note.title' })
+    );
+    vi.mocked(showTagHashPrefix).mockReset();
+    return el;
+  }
+
+  it('opens a tag search for the tag a property-row tag names when clicked', () => {
+    const openGlobalSearch = vi.fn();
+    const el = renderRowTags({
+      ...makeRenderApp(),
+      internalPlugins: {
+        plugins: {
+          'global-search': { enabled: true, instance: { openGlobalSearch } },
+        },
+      },
+    });
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    el.querySelector('.card-properties a.tag')!.dispatchEvent(click);
+
+    expect(openGlobalSearch).toHaveBeenCalledExactlyOnceWith('tag:alpha');
+    expect(click.defaultPrevented).toBe(true);
+  });
+
+  it('drags the tag a property-row tag names, releasing the card hover', () => {
+    const onDragStart = vi.fn();
+    const el = renderRowTags({
+      ...makeRenderApp(),
+      dragManager: { onDragStart, onDragEnd: vi.fn() },
+    });
+    vi.mocked(setInteractSource).mockClear();
+
+    const dragstart = new Event('dragstart', { bubbles: true });
+    el.querySelector('.card-properties a.tag')!.dispatchEvent(dragstart);
+
+    expect(onDragStart).toHaveBeenCalledExactlyOnceWith(dragstart, {
+      type: 'text',
+      title: 'alpha',
+      icon: 'hashtag',
+    });
+    expect(setInteractSource).toHaveBeenCalledWith(el, 'hover', false);
+  });
 });
 
 // A card image with no pixels on screen is a placeholder: the embed handler lets its press through, and the card handler must then treat it as a press on a card with no image
@@ -4721,5 +4806,90 @@ describe('renderCard — placeholder image click', () => {
     clickCoverImage();
 
     expect(openFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('renderCard — array values', () => {
+  const app = {
+    ...makeRenderApp(),
+    metadataCache: { getFirstLinkpathDest: vi.fn(() => null) },
+  };
+  const container = useCardContainer();
+
+  /** One wikilink item and one plain item, so a test can tell the two fill paths apart. */
+  const LIST_VALUE = JSON.stringify({
+    type: 'array',
+    items: ['[[Target]]', 'plain'],
+  });
+
+  beforeEach(() => {
+    vi.mocked(getListSeparator).mockReturnValue(' · ');
+    vi.mocked(findLinksInText).mockImplementation((text: string) =>
+      text === '[[Target]]'
+        ? [
+            {
+              type: 'link',
+              raw: text,
+              link: {
+                type: 'internal',
+                url: 'Target',
+                caption: 'Target',
+                isEmbed: false,
+                isWebUrl: false,
+              },
+            },
+          ]
+        : [{ type: 'text', content: text }]
+    );
+  });
+
+  /** The list under `scope`: one item span per value, the link rendered as a link, and a single separator between the two. */
+  function expectLinkAndPlainItems(el: HTMLElement, scope: string): void {
+    const items = [
+      ...el.querySelectorAll<HTMLElement>(`${scope} .list-wrapper .list-item`),
+    ];
+    expect(items.map((item) => item.tagName)).toEqual(['SPAN', 'SPAN']);
+    expect(items[0].querySelector('a.internal-link')?.textContent).toBe(
+      'Target'
+    );
+    expect(items[1].textContent).toBe('plain');
+    const separators = [
+      ...el.querySelectorAll(`${scope} .list-wrapper .list-separator`),
+    ];
+    expect(separators.map((sep) => sep.textContent)).toEqual([' · ']);
+  }
+
+  it('renders a property-row list as an item per value', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        properties: [{ name: 'note.related', value: LIST_VALUE }],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({ titleProperty: 'note.title' })
+    );
+
+    expectLinkAndPlainItems(el, '.card-properties');
+  });
+
+  it('renders a subtitle list as an item per value', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        subtitle: LIST_VALUE,
+        properties: [],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({
+        titleProperty: 'note.title',
+        subtitleProperty: 'note.related',
+      })
+    );
+
+    expectLinkAndPlainItems(el, '.card-subtitle');
   });
 });

@@ -365,8 +365,8 @@ body.dynamic-views-full-row-align-right
     height: 1lh;
   }
 
-  /* Preserve whitespace in text spans within flex containers */
-  .text-wrapper > span:not(.internal-link):not(.external-link):not(.tag) {
+  /* Preserve whitespace in text spans within flex containers. No :not() arms: links and tags are always `a`, so they filtered nothing, and at (0,2,1) this stays below every subtitle white-space rule in card/_title-area.scss, which loads earlier and must win in all three subtitle modes. */
+  .text-wrapper > span {
     white-space: pre;
   }
 
@@ -461,16 +461,6 @@ body.dynamic-views-date-separators-solid
   }
 }
 
-/* Segment underline hover: list (immediate) */
-@media (any-hover: hover) {
-  .dynamic-views .list-item {
-    .folder-segment:hover,
-    .filename-segment:hover {
-      text-decoration: underline;
-    }
-  }
-}
-
 /* Group headings use Obsidian's breadcrumb affordance instead of an underline — */
 /* matches .view-header-title-parent .view-header-breadcrumb. */
 .dynamic-views .bases-group-heading {
@@ -546,20 +536,8 @@ body.dynamic-views-date-separators-solid
     justify-content: flex-end;
   }
 
-  /* Array list wrapper - ensure items display inline */
-  .property-content .list-wrapper {
-    display: inline;
-  }
-
-  .property-content .list-wrapper > span {
-    display: inline;
-  }
-
+  /* Neutralizes Obsidian's own app.css .list-item — display: flex, vertical margins and a gap — whose class name these items share. Inline, the vertical margins no longer move the line and the gap has no flex box to act on. The wrapper, its spans and the separators need no rule: they are spans, inline already. */
   .property-content .list-item {
-    display: inline;
-  }
-
-  .property-content .list-separator {
     display: inline;
   }
 

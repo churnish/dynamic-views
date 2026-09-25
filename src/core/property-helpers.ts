@@ -16,6 +16,20 @@ export function isTagProperty(propertyName: string | undefined): boolean {
 }
 
 /**
+ * Check if a property is the file's own path. Qualified id only: Bases qualifies a bare `path` to `note.path` (a frontmatter property), whose value must render as itself, never as the file's path.
+ */
+export function isPathProperty(propertyName: string | undefined): boolean {
+  return propertyName === 'file.path';
+}
+
+/**
+ * Check if a property is the file's own folder. Qualified id only, for the reason isPathProperty gives: a bare `folder` is the frontmatter property `note.folder`.
+ */
+export function isFolderProperty(propertyName: string | undefined): boolean {
+  return propertyName === 'file.folder';
+}
+
+/**
  * Check if a property is a file property (intrinsic, cannot be missing)
  */
 export function isFileProperty(propertyName: string | undefined): boolean {

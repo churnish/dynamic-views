@@ -32,9 +32,7 @@
   }
 
   /* Exception: preserve nowrap in subtitle scroll mode. Outside it the subtitle's path wrapper is inline, where flex-wrap does nothing. */
-  .dynamic-views.subtitle-scroll .card-subtitle {
-    .path-wrapper {
-      flex-wrap: nowrap;
-    }
+  .dynamic-views.subtitle-scroll .card-subtitle .path-wrapper {
+    flex-wrap: nowrap;
   }
 }

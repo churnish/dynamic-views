@@ -1309,8 +1309,7 @@ export class DynamicViewsGridView extends CardViewShared {
       this.focusCleanup?.();
       this.focusCleanup = initializeContainerFocus(feedEl);
 
-      // Clear CSS variable cache to pick up any style changes
-      // (prevents layout thrashing from repeated getComputedStyle calls per card)
+      // Cleared again after the content await: refreshStyleSettingsHash() cleared it before the load, and a Style Settings write during the load would otherwise render through reads cached before it
       clearStyleSettingsCache();
 
       // Render groups with headers
@@ -1878,7 +1877,7 @@ export class DynamicViewsGridView extends CardViewShared {
     return handle;
   }
 
-  /** Surgical property reorder: rebuild CardData + update title/subtitle/property DOM */
+  /** Surgical property reorder: rebuild CardData + update property DOM */
   private updatePropertyOrder(
     visibleProperties: string[],
     settings: ResolvedSettings,
@@ -1910,20 +1909,8 @@ export class DynamicViewsGridView extends CardViewShared {
         item.cardData.imageEmoji
       );
 
-      // Only update DOM for mounted cards
+      // Only update DOM for mounted cards. Title and subtitle are left alone: the caller takes this path only while the order-excluding settings hash, which carries titleProperty and subtitleProperty, is unchanged, and neither resolves from the order.
       if (item.el) {
-        this.cardRenderer.updateTitleText(
-          item.el,
-          item.cardData,
-          item.entry,
-          settings
-        );
-        this.cardRenderer.rerenderSubtitle(
-          item.el,
-          item.cardData,
-          item.entry,
-          settings
-        );
         this.cardRenderer.rerenderProperties(
           item.el,
           item.cardData,
@@ -2074,6 +2061,9 @@ export class DynamicViewsGridView extends CardViewShared {
         }
       }
     }
+
+    // Batched here rather than per card inside updateCardContent: one forced layout for every patched card, and read after each card's structural classes are final. Before the clip, which re-clamps a poster's preview at its own reduced budget. Replaced cards are excluded: the deferred mount pass clamps them.
+    initializeTextPreviewClampForCards(contentUpdatedCardEls);
 
     // The rebuilt rows keep the card's size, so no card size observer delivery would measure their pairs. Before the clip, which reads the rows at their final widths. Replaced cards are excluded: their syncResponsiveClasses call above already measured them.
     measureCardPairsBatch(contentUpdatedCardEls);

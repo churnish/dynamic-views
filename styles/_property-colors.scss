@@ -258,7 +258,6 @@ $hue-presets: ();
 /* Property hover — one rule for every property row, named or not. */
 /* The segment arms go through .path-wrapper, which holds every property-row segment, to stay at (0,8,0): bare they would drop to (0,7,0) and tie the over-image dim rule in card/_poster.scss, which this rule has always outranked. */
 .dynamic-views .card.interact .property .property-content {
-  a:not(.tag):not(.internal-link):not(.external-link):is(:hover, :active),
   .path-wrapper .folder-segment:is(:hover, :active),
   .path-wrapper .filename-segment:is(:hover, :active) {
     color: var(--dynamic-views-property-value-color-hover-color);

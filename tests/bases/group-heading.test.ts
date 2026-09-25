@@ -4,6 +4,15 @@ import {
   renderGroupHeader,
   setGroupHeadingCollapsed,
 } from '../../src/bases/utils';
+import { openTagSearch } from '../../src/core/notebook-navigator';
+
+// Stubbed so a tag click can be asserted as the call itself — the real one reaches into the search plugin, which no test app carries
+vi.mock('../../src/core/notebook-navigator', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../src/core/notebook-navigator')
+  >()),
+  openTagSearch: vi.fn(),
+}));
 
 // Minimal stand-in for BasesConfigWithSort: renderGroupHeader reads groupBy.property and getDisplayName only.
 function makeConfig(property: string | undefined) {
@@ -129,6 +138,39 @@ describe('renderGroupHeader', () => {
       .appendChild(document.createElement('a'));
     link.click();
     expect(onToggleCollapse).not.toHaveBeenCalled();
+  });
+
+  describe('tag keys', () => {
+    /** The shape Bases hands a tag-list group key: a proxy whose .data holds one Value per tag, each carrying its #. */
+    const TAG_KEY = { data: [{ data: '#alpha' }, { data: '#beta' }] };
+
+    it('renders a tag-list key as tag anchors without the #', () => {
+      const { headerEl } = render({ key: TAG_KEY, property: 'note.tags' });
+      const tags = [
+        ...headerEl!.querySelectorAll<HTMLElement>('.bases-group-value a.tag'),
+      ];
+      expect(tags.map((tag) => tag.textContent)).toEqual(['alpha', 'beta']);
+    });
+
+    it('opens a tag search on a tag click without folding the group', () => {
+      vi.mocked(openTagSearch).mockClear();
+      const onToggleCollapse = vi.fn();
+      const { headerEl } = render({
+        key: TAG_KEY,
+        property: 'note.tags',
+        onToggleCollapse,
+      });
+
+      const click = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+      });
+      headerEl!.querySelector('a.tag')!.dispatchEvent(click);
+
+      expect(openTagSearch).toHaveBeenCalledExactlyOnceWith(APP, 'alpha');
+      expect(click.defaultPrevented).toBe(true);
+      expect(onToggleCollapse).not.toHaveBeenCalled();
+    });
   });
 });
 

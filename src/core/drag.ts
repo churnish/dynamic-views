@@ -80,6 +80,10 @@ export function createTagDragHandler(
     // The ghost stays: a bare tag has no native drag image of its own, so
     // Obsidian's hashtag preview is the only one there is.
     releaseDragManagerState(app, { keepGhost: true });
+    // DragManager registers its dragend cleanup (ghost, is-grabbing) from a window dragstart listener, which the stopPropagation above hides this drag from, so the drag source gets the same one-shot listener here (Obsidian 1.14.2, measured: without it the ghost and is-grabbing outlive the drop).
+    e.target?.addEventListener('dragend', () => app.dragManager.onDragEnd(), {
+      once: true,
+    });
   };
 }
 

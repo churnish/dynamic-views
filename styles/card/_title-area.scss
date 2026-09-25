@@ -713,11 +713,7 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
   /* Subtitle property content inherits the subtitle's color, and its descendants inherit in turn. No descendant arm: the plugin's own separator and segment colors are either inherit or deliberate overrides that would outrank such an arm anyway, and a trailing `*` arm would put the rule in Blink's universal bucket. */
   .card-subtitle .property-content {
     color: inherit;
-  }
-
-  /* Subtitle property-content: use line-height instead of fixed min-height */
-  .card-subtitle .property-content {
-    min-height: 0;
+    min-height: 0; /* Line height sizes it, not the row's fixed min-height */
   }
 }
 
@@ -772,12 +768,12 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   white-space: normal;
 }
 
-/* Three arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket. The span arm keeps its (0,4,1); the other two drop to (0,3,0), still above the (0,2,0) .property-content and .text-wrapper rules they override. */
+/* Three arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket. The span arm is (0,3,1) and the other two (0,3,0), above the (0,2,0) .property-content and .text-wrapper rules those two override. */
 .dynamic-views {
   .card-subtitle {
     .property-content,
     .text-wrapper,
-    .text-wrapper > span:not(.internal-link, .external-link, .tag) {
+    .text-wrapper > span {
       display: block;
       width: 100%;
       height: auto;
@@ -786,25 +782,16 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   }
 }
 
-/* Subtitle wrap: override white-space: pre from text-wrapper span rule (needs higher specificity) */
-.dynamic-views:not(.subtitle-scroll)
-  .card-subtitle
-  .text-wrapper
-  > span:not(.internal-link):not(.external-link):not(.tag) {
+/* Subtitle wrap: pre-line over the row rule's white-space: pre in _properties.scss — (0,4,1) against its (0,2,1). */
+.dynamic-views:not(.subtitle-scroll) .card-subtitle .text-wrapper > span {
   white-space: pre-line;
 }
 
-/* A one-line subtitle truncates rather than wraps. With a one-line clamp any
-   wrapped remainder is deleted outright — no ellipsis, and the visible remnant
-   stops at the wrap point instead of the edge, which reads as truncating early.
-   Wrapping is still correct at two lines or more, so this is gated on the
-   one-line case. Repeats the three :not()s so it outranks the pre-line wrap rule
-   above, which is otherwise more specific. Scroll mode is excluded — it already
-   sets nowrap and scrolls the overflow instead. */
+/* A one-line subtitle truncates rather than wraps. With a one-line clamp any wrapped remainder is deleted outright — no ellipsis, and the visible remnant stops at the wrap point instead of the edge, which reads as truncating early. Wrapping is still correct at two lines or more, so this is gated on the one-line case, and that gate's .subtitle-single-line is what outranks the pre-line wrap rule above: (0,5,1) against its (0,4,1). Scroll mode is excluded — it already sets nowrap and scrolls the overflow instead. */
 .dynamic-views.subtitle-single-line:not(.subtitle-scroll)
   .card-subtitle
   .text-wrapper
-  > span:not(.internal-link):not(.external-link):not(.tag) {
+  > span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -882,10 +869,11 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   flex-wrap: nowrap;
 }
 
+/* The span arm has to outrank the row rule's white-space: pre in _properties.scss, which loads after this file: (0,4,1) against its (0,2,1). At a tie, load order hands the span pre and a line break in the value wraps the scrolling line. */
 .dynamic-views.subtitle-scroll .card-subtitle {
   .property-content,
   .text-wrapper,
-  .text-wrapper > span:not(.internal-link, .external-link, .tag) {
+  .text-wrapper > span {
     display: flex;
     width: max-content;
     white-space: nowrap;

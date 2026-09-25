@@ -1318,8 +1318,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       this.setupMasonryLayout(settings);
 
-      // Clear CSS variable cache to pick up any style changes
-      // (prevents layout thrashing from repeated getComputedStyle calls per card)
+      // Cleared again after the content await: refreshStyleSettingsHash() cleared it before the load, and a Style Settings write during the load would otherwise render through reads cached before it
       clearStyleSettingsCache();
 
       // Deferred mount sizes cards before runDeferredLayout runs, and back-nav
@@ -3646,7 +3645,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     return handle;
   }
 
-  /** Surgical property reorder: rebuild CardData + update title/subtitle/property DOM */
+  /** Surgical property reorder: rebuild CardData + update property DOM */
   private updatePropertyOrder(
     visibleProperties: string[],
     settings: ResolvedSettings,
@@ -3849,8 +3848,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Post-insert measurement passes for replaced cards
     if (replacedCardEls.length > 0) {
       syncResponsiveClasses(replacedCardEls);
-      initializeTextPreviewClampForCards(replacedCardEls);
     }
+    // One batched clamp for replaced and patched cards alike — updateCardContent no longer clamps per card. Before the height check below, since a clamp changes card height.
+    initializeTextPreviewClampForCards([
+      ...replacedCardEls,
+      ...contentUpdatedCardEls,
+    ]);
 
     // Check for height changes and trigger masonry relayout if needed
     let anyHeightChanged = false;

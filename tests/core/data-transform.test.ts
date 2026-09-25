@@ -581,7 +581,12 @@ describe('data-transform', () => {
       expect(result).toBe('test/folder/file.md');
     });
 
-    it('should resolve file path property with space variant', () => {
+    // Bases qualifies a bare `path` to note.path, so it names a frontmatter property that shares the file property's short name
+    it('reads a bare `path` as the frontmatter property it names, never as the file path', async () => {
+      const { getBasesPropertyValue } =
+        (await import('../../src/core/property-extraction')) as any;
+      getBasesPropertyValue.mockReturnValueOnce({ data: 'docs/guide' });
+
       const mockEntry: any = {
         file: { path: 'test/folder/file.md' },
       };
@@ -597,13 +602,18 @@ describe('data-transform', () => {
 
       const result = resolveBasesProperty(
         mockApp,
-        'file path',
+        'path',
         mockEntry,
         mockCardData,
         mockSettings
       );
 
-      expect(result).toBe('test/folder/file.md');
+      expect(result).toBe('docs/guide');
+      expect(getBasesPropertyValue).toHaveBeenCalledWith(
+        mockApp,
+        mockEntry,
+        'path'
+      );
     });
 
     it('should return null for empty file.path', () => {
@@ -681,7 +691,12 @@ describe('data-transform', () => {
       expect(result).toBe('/');
     });
 
-    it("should resolve 'folder' variant same as file.folder", () => {
+    // Same qualification as the bare `path` case: Bases reads `folder` as note.folder
+    it('reads a bare `folder` as the frontmatter property it names, never as the file folder', async () => {
+      const { getBasesPropertyValue } =
+        (await import('../../src/core/property-extraction')) as any;
+      getBasesPropertyValue.mockReturnValueOnce({ data: 'Archive' });
+
       const mockEntry: any = {
         file: { path: 'projects/readme.md' },
       };
@@ -703,7 +718,7 @@ describe('data-transform', () => {
         mockSettings
       );
 
-      expect(result).toBe('projects');
+      expect(result).toBe('Archive');
     });
 
     it('should resolve file.tags property', () => {
@@ -896,6 +911,49 @@ describe('data-transform', () => {
 
         // Empty arrays indicate property exists but is empty
         expect(result).toBe('');
+      });
+
+      describe('whitespace-only list items', () => {
+        const mockEntry: any = {
+          file: { path: 'test.md' },
+          getValue: vi.fn(),
+        };
+
+        const mockCardData: any = {
+          path: 'test.md',
+          folderPath: '',
+          tags: [],
+          yamlTags: [],
+          ctime: 1000000,
+          mtime: 2000000,
+        };
+
+        const resolveList = async (data: unknown[]) => {
+          const { getBasesPropertyValue } =
+            (await import('../../src/core/property-extraction')) as any;
+          getBasesPropertyValue.mockReturnValueOnce({ data });
+          return resolveBasesProperty(
+            mockApp,
+            'aliases',
+            mockEntry,
+            mockCardData,
+            mockSettings
+          );
+        };
+
+        // Both item shapes: a bare string, and a Bases value carrying the string on .data
+        it('resolves an all-blank list the way a list of empty items resolves, not as a marker', async () => {
+          const blank = await resolveList([' ', { data: '\t' }]);
+
+          expect(blank).toBeNull();
+          expect(blank).toBe(await resolveList(['']));
+        });
+
+        it('drops blank items from a list that has others', async () => {
+          expect(await resolveList(['alpha', ' ', 'beta'])).toBe(
+            JSON.stringify({ type: 'array', items: ['alpha', 'beta'] })
+          );
+        });
       });
     });
 

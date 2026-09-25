@@ -2,7 +2,6 @@
 .dynamic-views {
   /* Horizontal gradient masks (ON by default) */
   .property-content-wrapper.scroll-gradient-left,
-  .card-subtitle.scroll-gradient-left,
   .card-title.scroll-gradient-left {
     mask-image: linear-gradient(
       to right,
@@ -21,7 +20,6 @@
   }
 
   .property-content-wrapper.scroll-gradient-right,
-  .card-subtitle.scroll-gradient-right,
   .card-title.scroll-gradient-right {
     mask-image: linear-gradient(
       to right,
@@ -40,7 +38,6 @@
   }
 
   .property-content-wrapper.scroll-gradient-both,
-  .card-subtitle.scroll-gradient-both,
   .card-title.scroll-gradient-both {
     mask-image: linear-gradient(
       to right,
@@ -129,15 +126,6 @@ body.dynamic-views-hide-scroll-gradients
 body.dynamic-views-hide-scroll-gradients
   .dynamic-views
   .property-content-wrapper.scroll-gradient-both,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card-subtitle.scroll-gradient-left,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card-subtitle.scroll-gradient-right,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card-subtitle.scroll-gradient-both,
 body.dynamic-views-hide-scroll-gradients
   .dynamic-views
   .card-title.scroll-gradient-left,

@@ -29,7 +29,11 @@ import {
   extractTimestamp,
   isTimestampProperty,
 } from './render-utils';
-import { isTagProperty } from './property-helpers';
+import {
+  isFolderProperty,
+  isPathProperty,
+  isTagProperty,
+} from './property-helpers';
 
 /** Validate if a string is a valid URI. Blocks dangerous schemes (javascript:, data:, vbscript:). */
 function isValidUri(value: string): boolean {
@@ -678,12 +682,12 @@ function resolveFileProperty(
   cardData: CardData,
   app: App
 ): string | null | undefined {
-  if (propertyName === 'file.path' || propertyName === 'file path') {
+  if (isPathProperty(propertyName)) {
     const path = cardData.path;
     return !path || path === '' ? null : path;
   }
 
-  if (propertyName === 'file.folder' || propertyName === 'folder') {
+  if (isFolderProperty(propertyName)) {
     return cardData.folderPath === '' ? '/' : cardData.folderPath || null;
   }
 
@@ -863,7 +867,8 @@ export function resolveBasesProperty(
         }
         return null; // Can't stringify complex objects
       })
-      .filter((s): s is string => s !== null);
+      // Whitespace-only items drop here, as resolveFileLinksProperty drops them, so an all-blank list takes the all-empty branch below instead of reaching the renderer as a marker with nothing to show
+      .filter((s): s is string => s !== null && s.trim().length > 0);
 
     if (stringElements.length === 0) {
       return null; // All elements were empty - treat as missing property

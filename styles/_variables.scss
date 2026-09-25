@@ -246,10 +246,4 @@ body {
     var(--dynamic-views-text-accent)
   );
   --dynamic-views-link-unresolved-opacity: var(--link-unresolved-opacity, 0.7);
-
-  /* Interactive */
-  --dynamic-views-interactive-accent: var(
-    --interactive-accent,
-    hsl(257, 89%, 71%)
-  );
 }

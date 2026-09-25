@@ -68,6 +68,8 @@ declare module 'obsidian' {
         source?: string
       ): unknown;
       onDragStart(evt: DragEvent, dragData: unknown): void;
+      /** Detaches the ghost, clears drag state and removes `is-grabbing` from body */
+      onDragEnd(): void;
     };
     /** Settings pane controller (undocumented API) */
     setting?: {

@@ -24,7 +24,6 @@ import { CardData, type CardHandle } from '../core/card-data';
 import {
   setTextPreviewContent,
   updateTextPreviewDOM,
-  applyPerParagraphClamp,
 } from '../core/text-preview-dom';
 import {
   setupImageLoadHandler,
@@ -183,7 +182,8 @@ import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
 import {
   isTagProperty,
   isFileProperty,
-  isFormulaProperty,
+  isPathProperty,
+  isFolderProperty,
   shouldCollapseField,
   computeInvertPairs,
 } from '../core/property-helpers';
@@ -1654,7 +1654,7 @@ export class SharedCardRenderer {
   ): CardRenderContext {
     const doc = el.ownerDocument;
     const cached = this.renderContext;
-    // Identity is a sound key: a render passes one settings object to every card, and a ResolvedSettings is never mutated after resolution — settings-schema.ts and readNormalizedSettings mutate it only while building it.
+    // Identity is a sound key: a render passes one settings object to every card, and a ResolvedSettings is never mutated after resolution — settings-schema.ts and readCurrentSettings mutate it only while building it.
     if (cached && cached.settings === settings && cached.doc === doc) {
       return cached;
     }
@@ -2869,7 +2869,6 @@ export class SharedCardRenderer {
           this.renderSubtitleContent(
             subtitleEl,
             card,
-            entry,
             settings,
             context,
             signal
@@ -4068,6 +4067,7 @@ export class SharedCardRenderer {
    * for an existing card. Callers MUST rebuild CardData via
    * basesEntryToCardData() BEFORE calling this — passing stale CardData
    * renders outdated title, subtitle, and properties with no error signal.
+   * Callers MUST also run initializeTextPreviewClampForCards() over the updated cards once their loop ends: the per-paragraph clamp is batched there, one forced layout per pass rather than one per card.
    */
   public updateCardContent(
     cardEl: HTMLElement,
@@ -4079,11 +4079,9 @@ export class SharedCardRenderer {
     // an override the new data no longer carries has to be taken off it.
     applyCardColorOverrides(cardEl, card.colorOverrides);
     this.updateTitleText(cardEl, card, entry, settings);
-    this.rerenderSubtitle(cardEl, card, entry, settings);
+    this.rerenderSubtitle(cardEl, card, settings);
     this.rerenderProperties(cardEl, card, entry, settings);
     updateTextPreviewDOM(cardEl, card.textPreview || '');
-    const previewEl = cardEl.querySelector<HTMLElement>('.card-text-preview');
-    if (previewEl) applyPerParagraphClamp(previewEl);
     this.updateUrlButton(cardEl, card);
     // After every call that can change what the card holds, not beside
     // updateTitleText where it used to sit. A `Left` or `Right` row is homed on
@@ -4393,7 +4391,6 @@ export class SharedCardRenderer {
   public rerenderSubtitle(
     cardEl: HTMLElement,
     card: CardData,
-    entry: BasesEntry,
     settings: ResolvedSettings
   ): void {
     const subtitleEl = cardEl.querySelector<HTMLElement>('.card-subtitle');
@@ -4430,18 +4427,16 @@ export class SharedCardRenderer {
     this.renderSubtitleContent(
       targetEl,
       card,
-      entry,
       settings,
       this.renderContextFor(settings, cardEl),
       propAbort.signal
     );
   }
 
-  /** Fills a subtitle with its property's value and wires its scroll gradients — shared by the card render and the surgical re-render, so the two cannot drift. */
+  /** Fills a subtitle with its property's value and wires its scroll gradient — shared by the card render and the surgical re-render, so the two cannot drift. */
   private renderSubtitleContent(
     subtitleEl: HTMLElement,
     card: CardData,
-    entry: BasesEntry,
     settings: ResolvedSettings,
     context: CardRenderContext,
     signal: AbortSignal
@@ -4451,7 +4446,6 @@ export class SharedCardRenderer {
       settings.subtitleProperty,
       card.subtitle,
       card,
-      entry,
       context.subtitleSettings,
       context.hideMissing,
       context.hideEmptyMode,
@@ -4463,22 +4457,26 @@ export class SharedCardRenderer {
         card.subtitleIsDate === true
     );
 
-    // Setup scroll gradients if scroll mode is enabled. Matches the CSS, which
-    // only scrolls single-line subtitles — a wrapped subtitle has nothing to scroll.
-    if (
-      settings.subtitleLines === 1 &&
-      hasBodyClass('dynamic-views-subtitle-overflow-scroll')
-    ) {
-      setupElementScrollGradient(subtitleEl, signal);
-    }
-
-    // Setup scroll gradients for inner wrapper (works in wrap mode too)
+    // The wrapper is the only subtitle element that scrolls, and only in scroll mode: the subtitle itself is exactly as wide as the wrapper, and in wrap mode the wrapper clips instead.
     const subtitleWrapper = subtitleEl.querySelector<HTMLElement>(
       '.property-content-wrapper'
     );
-    if (subtitleWrapper) {
+    if (!subtitleWrapper) return;
+    // Scroll mode is read off the view container's subtitle-scroll class, the one derivation applyLineAndModeVariables makes and the CSS keys on too. Both its inputs are render-hash members, so it never flips under a rendered card.
+    const wireInScrollMode = (): void => {
+      if (signal.aborted) return;
+      if (
+        !subtitleEl
+          .closest('.dynamic-views')
+          ?.classList.contains('subtitle-scroll')
+      ) {
+        return;
+      }
       setupElementScrollGradient(subtitleWrapper, signal);
-    }
+    };
+    // A card Masonry replaces in place is built detached and inserted as soon as renderCard returns, so its view container is readable by the next frame.
+    if (subtitleEl.isConnected) wireInScrollMode();
+    else getOwnerWindow(subtitleEl).requestAnimationFrame(wireInScrollMode);
   }
 
   /**
@@ -4688,7 +4686,6 @@ export class SharedCardRenderer {
                 item.name,
                 item.value,
                 card,
-                entry,
                 settings,
                 hideMissing,
                 hideEmptyMode,
@@ -4729,7 +4726,6 @@ export class SharedCardRenderer {
               item.name,
               item.value,
               card,
-              entry,
               settings,
               hideMissing,
               hideEmptyMode,
@@ -4798,7 +4794,6 @@ export class SharedCardRenderer {
     propertyName: string,
     resolvedValue: unknown,
     card: CardData,
-    entry: BasesEntry,
     settings: ResolvedSettings,
     hideMissing: boolean,
     hideEmptyMode: HideEmptyMode,
@@ -4814,28 +4809,16 @@ export class SharedCardRenderer {
     const stringValue =
       typeof resolvedValue === 'string' ? resolvedValue : null;
 
-    // Hide missing properties if toggle enabled (stringValue is null for missing properties)
-    // File/formula/tag properties can never be "missing" - they always exist or are computed
     if (
-      stringValue === null &&
-      hideMissing &&
-      !isFileProperty(propertyName) &&
-      !isFormulaProperty(propertyName) &&
-      !isTagProperty(propertyName)
+      shouldCollapseField(
+        stringValue,
+        propertyName,
+        hideMissing,
+        hideEmptyMode,
+        settings.propertyNamePosition
+      )
     ) {
       return;
-    }
-
-    // Check if this is an empty property that should be hidden based on dropdown mode
-    // Empty = no displayable value (null, undefined, or empty string)
-    const isEmpty = !stringValue;
-    if (isEmpty) {
-      if (hideEmptyMode === 'all') return;
-      if (
-        hideEmptyMode === 'names-hidden' &&
-        settings.propertyNamePosition === 'hide'
-      )
-        return;
     }
 
     // Render property name if property names are enabled
@@ -4879,7 +4862,7 @@ export class SharedCardRenderer {
           items: string[];
         };
         if (arrayData.type === 'array' && Array.isArray(arrayData.items)) {
-          // Filter out empty strings to avoid rendering separators between invisible items
+          // Same whitespace-only drop resolveBasesProperty applies where the marker is built, repeated so a marker from any other source cannot render separators between invisible items
           const nonEmptyItems = arrayData.items.filter(
             (item) => item.trim().length > 0
           );
@@ -4989,12 +4972,7 @@ export class SharedCardRenderer {
       } else {
         this.renderTagAnchors(propertyContent, tagList, signal);
       }
-    } else if (
-      (propertyName === 'file.path' ||
-        propertyName === 'path' ||
-        propertyName === 'file path') &&
-      card.path.length > 0
-    ) {
+    } else if (isPathProperty(propertyName) && card.path.length > 0) {
       const pathWrapper = propertyContent.createDiv('path-wrapper');
       // Split full path including filename
       const segments = card.path.split('/').filter((f) => f);
@@ -5085,10 +5063,7 @@ export class SharedCardRenderer {
           span.createSpan({ cls: 'path-separator', text: '/' });
         }
       });
-    } else if (
-      (propertyName === 'file.folder' || propertyName === 'folder') &&
-      card.folderPath.length > 0
-    ) {
+    } else if (isFolderProperty(propertyName) && card.folderPath.length > 0) {
       const folderWrapper = propertyContent.createDiv('path-wrapper');
       // Split folder path into segments
       const folders = card.folderPath.split('/').filter((f) => f);
@@ -5189,20 +5164,34 @@ export class SharedCardRenderer {
         cls: 'tag',
         text: showHashPrefix ? '#' + tag : tag,
         href: '#',
+        // The tag the delegated listeners act on. textContent would not do: it carries the # while Show tag hash is on
+        attr: { 'data-tag': tag },
       });
       tagEl.draggable = true;
       tagEl.tabIndex = -1;
-      tagEl.addEventListener('dragstart', createTagDragHandler(this.app, tag), {
-        signal,
-      });
-      tagEl.addEventListener(
-        'click',
-        (e) => {
-          e.preventDefault();
-          openTagSearch(this.app, tag);
-        },
-        { signal }
-      );
     });
+    // Delegated, one listener per event for the whole wrapper rather than two closures per tag. The drag handler's hover cleanup still finds the card: it walks up from currentTarget, now the wrapper.
+    const tagFromEvent = (e: Event): string | undefined => {
+      const target = e.target as HTMLElement | null;
+      return target?.closest?.<HTMLElement>('a.tag')?.dataset.tag;
+    };
+    tagsWrapper.addEventListener(
+      'dragstart',
+      (e) => {
+        const tag = tagFromEvent(e);
+        if (tag !== undefined) createTagDragHandler(this.app, tag)(e);
+      },
+      { signal }
+    );
+    tagsWrapper.addEventListener(
+      'click',
+      (e) => {
+        const tag = tagFromEvent(e);
+        if (tag === undefined) return;
+        e.preventDefault();
+        openTagSearch(this.app, tag);
+      },
+      { signal }
+    );
   }
 }

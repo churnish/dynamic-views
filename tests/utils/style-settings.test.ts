@@ -1037,22 +1037,11 @@ describe('setupStyleSettingsObserver — one observer pair per document', () => 
     expect(onStyleChange).not.toHaveBeenCalled();
   });
 
-  // The alignment setting is gone — a class carrying its old name must not trigger a measure-only re-clip anymore
-  it('does not re-measure when a class named for the removed alignment setting is set', async () => {
-    const onStyleChange = vi.fn();
-    const onMeasureOnlyChange = vi.fn();
-    subscribe(onStyleChange, document, onMeasureOnlyChange);
-
-    document.body.className = 'dynamic-views-title-align-center';
-    await flushMutations();
-
-    expect(onMeasureOnlyChange).not.toHaveBeenCalled();
-  });
-
   // Control for the two cases below: a rehash reads the stylesheet variables, so the getComputedStyle count is what tells a skipped change from a rehashed one
   it('rehashes, without notifying, for a Dynamic Views class in neither hash', async () => {
     const onStyleChange = vi.fn();
-    subscribe(onStyleChange);
+    const onMeasureOnlyChange = vi.fn();
+    subscribe(onStyleChange, document, onMeasureOnlyChange);
     mockGetComputedStyle.mockClear();
 
     document.body.className = 'dynamic-views-probe';
@@ -1060,6 +1049,8 @@ describe('setupStyleSettingsObserver — one observer pair per document', () => 
 
     expect(mockGetComputedStyle).toHaveBeenCalled();
     expect(onStyleChange).not.toHaveBeenCalled();
+    // Not a measure-only class either, so no poster re-clip
+    expect(onMeasureOnlyChange).not.toHaveBeenCalled();
   });
 
   it('neither rehashes nor notifies for a body class outside the plugin prefix', async () => {

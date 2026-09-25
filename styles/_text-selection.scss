@@ -87,10 +87,6 @@ body:not(.is-mobile) .dynamic-views.dynamic-views-open-on-title .card-title {
   max-width: 100%;
 }
 
-/* A shrunk box is exactly as wide as its text, so it has no free space left
-   inside it for anything that only repositions text, rather than the box
-   itself, to work with. */
-
 /* Property values: selectable when title acts as link.
    Already flex children — don't span full width, no fit-content needed. */
 /* Mirror in _hover-and-touch.scss: add this element to the `.card:not(.interact)` cursor gate there too — see the text preview rule at the top of this file. */

@@ -45,9 +45,7 @@
 // Deliberately partial: cls, text, href, attr, type, prepend, addClass,
 // removeClass, toggleClass, hasClass, setText, appendText and empty only.
 //
-// These five go on Element, not Node: obsidian.d.ts declares them on
-// `interface Element`, and only the create* trio on `interface Node`. Declaring
-// them on Node fails `tsc --noEmit` with TS2339, and tsconfig includes this file.
+// Split to match obsidian.d.ts, which declares the five class and text helpers below (addClass, removeClass, toggleClass, hasClass, setText) on `interface Element`, and the create* trio, appendText and empty on `interface Node`. Declaring an Element helper on Node fails `tsc --noEmit` with TS2339, and tsconfig includes this file.
 
 // addClass/removeClass mirror Obsidian's Element extensions (variadic, class-list based)
 Element.prototype.addClass = function (

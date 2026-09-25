@@ -88,8 +88,12 @@ function setGradientClasses(
  * @param element - The scrollable element that receives gradient classes
  */
 export function updateElementScrollGradient(element: HTMLElement): void {
-  // Guard: skip if element disconnected or not measured
-  if (!element.isConnected || element.clientWidth === 0) {
+  // Guard: skip if element disconnected, in a content-hidden card (a dimension read there forces layout of a skipped subtree, as in updateScrollGradient), or not measured
+  if (
+    !element.isConnected ||
+    element.closest('.card')?.classList.contains(CONTENT_HIDDEN_CLASS) ||
+    element.clientWidth === 0
+  ) {
     return;
   }
 

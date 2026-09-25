@@ -14,6 +14,7 @@ function makeApp(): App {
   return {
     dragManager: {
       onDragStart: vi.fn(),
+      onDragEnd: vi.fn(),
       dragLink: vi.fn(() => ({ type: 'link' })),
       draggable: {},
       ghostEl: null,
@@ -57,6 +58,21 @@ function makeDragEvent(descendantClass: string): {
 
   return { card, el, event: makeDragEventOn(el) };
 }
+
+// The tag handler stops propagation, which keeps DragManager's window dragstart listener from registering its dragend cleanup, so the handler registers it on the drag source itself
+describe('tag drag cleanup', () => {
+  it('ends the DragManager drag once when the drag source fires dragend', () => {
+    const app = makeApp();
+    const { el, event } = makeDragEvent('tag');
+    el.addEventListener('dragstart', createTagDragHandler(app, 'project'));
+
+    el.dispatchEvent(event);
+    el.dispatchEvent(new Event('dragend'));
+    el.dispatchEvent(new Event('dragend'));
+
+    expect(app.dragManager.onDragEnd).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('drag hover cleanup', () => {
   let app: App;

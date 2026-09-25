@@ -23,6 +23,7 @@ import {
   getAllPropertyValueStrings,
 } from '../core/property-extraction';
 import { splitPropertyNames } from '../core/property-display';
+import { isFolderProperty } from '../core/property-helpers';
 import {
   loadTextPreviewsForEntries,
   loadImagesForEntries,
@@ -451,7 +452,7 @@ function renderGroupValue(
   }
 
   // Folders: render as clickable path segments
-  if (propertyName === 'file.folder' || propertyName === 'folder') {
+  if (isFolderProperty(propertyName)) {
     // Extract folder path from Bases Value object or plain string
     const folderPath =
       key && typeof key === 'object' && 'data' in key
