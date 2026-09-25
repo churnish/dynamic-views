@@ -9,12 +9,13 @@ import {
   stripFrontmatter,
   truncateAtLineBoundary,
 } from '../utils/note-content';
+import type { OmitFirstLineMode } from '../utils/style-settings';
 
 /** How a note's text preview is read — the one options object threaded from a view's settings through content-loader to `loadNotePreview`. */
 export interface TextPreviewOptions {
   /** Fall back to the note's own content when the text preview property holds nothing */
   showNoteContent: boolean;
-  omitFirstLine: 'always' | 'ifMatchesTitle' | 'never';
+  omitFirstLine: OmitFirstLineMode;
   preserveHeadings?: boolean;
   preserveNewlines?: boolean;
 }
@@ -250,6 +251,9 @@ function protectInlineCode(text: string): {
   return { text: result, map };
 }
 
+/** Closer patterns by fence character and length, so a fence is compiled once rather than once per line scanned for its closer. Stateless without the `g` flag, so safe to share; one entry per distinct fence the vault's notes open, which stays small, so left unbounded. */
+const FENCE_CLOSER_PATTERNS = new Map<string, RegExp>();
+
 /**
  * The one fence-closer rule both `removeCodeBlocks` and `findUnclosedFenceStart`
  * apply: a closer may be indented — a fence nested in a list item is indented on
@@ -264,10 +268,15 @@ function isFenceCloser(
   fenceChar: string,
   fenceLength: number
 ): boolean {
-  const escapedChar = escapeRegExp(fenceChar);
-  return new RegExp(`^[ \\t]*${escapedChar}{${fenceLength}}[ \\t]*\\r?$`).test(
-    line
-  );
+  const key = `${fenceChar}${fenceLength}`;
+  let closer = FENCE_CLOSER_PATTERNS.get(key);
+  if (!closer) {
+    closer = new RegExp(
+      `^[ \\t]*${escapeRegExp(fenceChar)}{${fenceLength}}[ \\t]*\\r?$`
+    );
+    FENCE_CLOSER_PATTERNS.set(key, closer);
+  }
+  return closer.test(line);
 }
 
 /**
@@ -319,10 +328,13 @@ function removeCodeBlocks(text: string): string {
   return kept.join('\n');
 }
 
+/** Longest text preview, in code points, before it is cut and ends in an ellipsis. */
+const MAX_TEXT_PREVIEW_LENGTH = 1000;
+
 /**
  * Maximum raw content stripped for one preview (20KB).
  *
- * A preview is capped at 1,000 characters, and the worst measured *finite*
+ * A preview is capped at `MAX_TEXT_PREVIEW_LENGTH` (1,000) characters, and the worst measured *finite*
  * stripped-to-raw ratio is 0.26 (link-dense reference lists). Rounding that down
  * to 0.20 gives 5,000 raw characters per 1,000 of output; 20KB is that with 4x
  * headroom for a note whose lead-in is not prose.
@@ -442,18 +454,19 @@ export function stripMarkdownSyntax(
   return result;
 }
 
+/** Block IDs (`^abc-123`), which render as nothing. Whitespace or the start of the text must precede the caret, so `x^2` in prose survives; `$1` puts that whitespace back. */
+const BLOCK_ID_REGEX = /(^|\s)\^[a-zA-Z0-9-]+/g;
+
 /**
  * Sanitize Markdown content for text preview display
  * @param content - Raw Markdown content
- * @param omitFirstLine - When to omit first line: "always", "ifMatchesTitle", or "never"
  * @param filename - Optional filename to compare against first line
  * @param titleValue - Optional title value to compare against first line
- * @param options - Optional text preview options (heading/newline preservation)
- * @returns Sanitized text preview (max 1000 chars)
+ * @returns Sanitized text preview, at most `MAX_TEXT_PREVIEW_LENGTH` code points plus an ellipsis
  */
 export function sanitizeForTextPreview(
   content: string,
-  omitFirstLine: 'always' | 'ifMatchesTitle' | 'never' = 'ifMatchesTitle',
+  omitFirstLine: OmitFirstLineMode = 'ifMatchesTitle',
   filename?: string,
   titleValue?: string,
   options?: { preserveHeadings?: boolean; preserveNewlines?: boolean }
@@ -482,36 +495,30 @@ export function sanitizeForTextPreview(
   }
 
   // Normalize whitespace and remove block IDs
+  const withoutBlockIds = stripped.replace(BLOCK_ID_REGEX, '$1');
   let normalized: string;
   if (options?.preserveNewlines) {
-    normalized = stripped
-      .replace(/(^|\s)\^[a-zA-Z0-9-]+/g, '$1') // Remove block IDs
+    normalized = withoutBlockIds
       .split('\n')
       .map((line) => line.replace(/[ \t]+/g, ' ').trim())
       .join('\n')
       .replace(/\n{3,}/g, '\n\n') // Normalize 3+ consecutive newlines to paragraph break
       .trim();
   } else {
-    normalized = stripped
-      .replace(/(^|\s)\^[a-zA-Z0-9-]+/g, '$1') // Remove block IDs (require whitespace/line-start before ^)
+    normalized = withoutBlockIds
       .split(/\s+/)
       .filter((word) => word)
       .join(' ')
       .trim();
   }
 
-  // Truncate to 1000 code points. `normalized.length` counts UTF-16 code
-  // units, which is always >= the code point count, so a string short enough
-  // by that measure can never exceed 1000 code points either — the walk below
-  // never runs for it. When it might, walk with for...of (which yields whole
-  // surrogate pairs, unlike indexing) and stop as soon as 1000 are found,
-  // rather than materialising the whole string as an array first.
-  if (normalized.length <= 1000) return normalized;
+  // Truncate to MAX_TEXT_PREVIEW_LENGTH code points. `normalized.length` counts UTF-16 code units, which is always >= the code point count, so a string short enough by that measure can never exceed the cap in code points either — the walk below never runs for it. When it might, walk with for...of (which yields whole surrogate pairs, unlike indexing) and stop as soon as the cap is reached, rather than materialising the whole string as an array first.
+  if (normalized.length <= MAX_TEXT_PREVIEW_LENGTH) return normalized;
 
   let position = 0;
   let count = 0;
   for (const char of normalized) {
-    if (count === 1000) break;
+    if (count === MAX_TEXT_PREVIEW_LENGTH) break;
     position += char.length;
     count++;
   }
@@ -520,10 +527,7 @@ export function sanitizeForTextPreview(
 }
 
 /**
- * Whether a text preview property value is present and non-blank — a string or
- * number that isn't empty once trimmed. Shared by `loadNotePreview`'s own
- * fallback check and the module cache key in content-loader.ts, so "does this
- * count as a value" is answered identically in both places.
+ * Whether a text preview property value is present and non-blank — a string or number that isn't empty once trimmed. Shared by `loadNotePreview`'s own fallback check, content-loader's answer-without-reading and the first-line title gate in `loadContentForEntries`, so "does this count as a value" is answered identically in every place.
  */
 export function hasTextPreviewValue(value: unknown): boolean {
   return (
@@ -536,10 +540,7 @@ export function hasTextPreviewValue(value: unknown): boolean {
 /**
  * Load text preview for a file
  * Handles property extraction and content fallback
- * @param file - TFile to load preview for
- * @param app - Obsidian App instance
  * @param propertyValue - Value from text preview property (if any)
- * @param settings - Text preview settings (fallback behavior, omit first line)
  * @param fileName - File name for first line comparison
  * @param titleValue - Title property value for first line comparison
  * @returns Preview text (empty string if none available)

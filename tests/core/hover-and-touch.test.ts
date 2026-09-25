@@ -21,19 +21,11 @@ import {
   TOUCH_PRESS_MIN_VISIBLE_MS,
   computeHoverScale,
 } from '../../src/core/constants';
+import { firePointer } from '../helpers/multi-image-fixtures';
 
-/**
- * Dispatches a PointerEvent of the given type on the element.
- */
+/** Dispatches a mouse PointerEvent of the given type on the element. */
 function fire(el: HTMLElement, type: string, init?: PointerEventInit): void {
-  el.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      pointerType: 'mouse',
-      ...init,
-    })
-  );
+  firePointer(el, type, { pointerType: 'mouse', ...init });
 }
 
 /**
@@ -45,14 +37,7 @@ function touch(
   type: string,
   init?: PointerEventInit
 ): void {
-  target.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      pointerType: 'touch',
-      ...init,
-    })
-  );
+  firePointer(target, type, { pointerType: 'touch', ...init });
 }
 
 describe('setupHoverIntent', () => {

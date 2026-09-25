@@ -16,29 +16,17 @@ import {
   hasTextPreviewValue,
   type TextPreviewOptions,
 } from './text-preview';
+import { youtubeRungKey } from './youtube-preview';
 import { MAX_MULTI_IMAGES } from './constants';
-import type { ImageOutcome } from '../types';
+import type { ImageOutcome, ViewDefaults } from '../types';
 
-// Two-level keying throughout: the outer key is the TFile, because Obsidian
-// mutates `TFile.path` in place on rename and a path key would orphan its entry
-// and later serve it to whatever different file occupies the vacated path. The
-// inner key carries every setting and value that changes the result. Strong
-// Maps rather than WeakMaps because an image edit's invalidation iterates the
-// image results and unload clears them all — a WeakMap can do neither.
-const inFlightTextPreviews = new Map<TFile, Map<string, Promise<string>>>();
-
-const inFlightImages = new Map<TFile, Map<string, Promise<ImageOutcome>>>();
-
-/** An image result beside the decoded paths of the resource URLs it holds — decoded once at insertion, so an image edit's invalidation scan never re-decodes the cache. */
+/** An image result beside what an image file event is matched against — the decoded paths of the resource URLs it holds, and the names its unresolved links point at — both derived once when its load settles, so an invalidation scan never re-derives the cache. */
 interface CachedImageResult {
   outcome: ImageOutcome;
   decodedPaths: string[];
+  /** The lowercased file name each image link that resolved to no file points at. Such a link holds no URL, so this is how an image created later finds the result it would change. */
+  unresolvedLinkNames: string[];
 }
-
-// Module-level result caches survive view instance destruction, so
-// back/forward navigation serves content from memory instead of disk.
-const cachedTextPreviews = new Map<TFile, Map<string, string>>();
-const cachedImageResults = new Map<TFile, Map<string, CachedImageResult>>();
 
 /** Keys each module result cache keeps per file. A file shows under one settings combination at a time, and a second covers a view beside it or a setting flipped back; uncapped, every combination ever rendered stayed resident. */
 const MAX_CACHED_KEYS_PER_FILE = 2;
@@ -46,14 +34,15 @@ const MAX_CACHED_KEYS_PER_FILE = 2;
 /** The module-level state behind one kind of load, as the shared skeleton reads it. */
 interface ContentChannel<Result, Cached> {
   /** Loads under way, one per file and key, so a second caller joins rather than repeats one. */
-  readonly inFlight: Map<TFile, Map<string, Promise<Result>>>;
+  readonly inFlight: Map<TFile, Map<string, Promise<Cached>>>;
+  /** Settled results. Module-level, so they survive view instance destruction and back/forward navigation serves content from memory instead of disk. */
   readonly cached: Map<TFile, Map<string, Cached>>;
   /** Per-file count, bumped by every invalidator that names the file. A load whose file's count moved while it ran read pre-invalidation state, so it answers neither its caller's cache nor the module cache. Weak because a delete bumps it and nothing iterates it — a strong key would pin every deleted file. */
   readonly generations: WeakMap<TFile, number>;
   /** Bumped by an invalidation that cannot name the files it reaches. A load that sees it move still answers its caller, but is not promoted. */
   promotionEpoch: number;
+  /** The result a caller's cache takes from a load's module cache entry. */
   readonly unwrap: (cached: Cached) => Result;
-  readonly wrap: (result: Result) => Cached;
 }
 
 /** Every outcome field at its "nothing found" value — each loader outcome below is this with the field that differs spread over it. */
@@ -65,8 +54,16 @@ const EMPTY_IMAGE_OUTCOME: Readonly<ImageOutcome> = {
   emoji: null,
 };
 
-/** Wrap an outcome for the module cache, decoding its resource paths now rather than on every invalidation. */
-function toCachedImageResult(outcome: ImageOutcome): CachedImageResult {
+/** A link path's last segment, lowercased — the key Obsidian's link resolution looks a file up by, so a created image can make a link resolve only when its own name gives the same key. */
+function getLinkPathFileName(linkPath: string): string {
+  return linkPath.slice(linkPath.lastIndexOf('/') + 1).toLowerCase();
+}
+
+/** Build an outcome's module cache entry, deriving its match keys now rather than on every invalidation. */
+function toCachedImageResult(
+  outcome: ImageOutcome,
+  unresolvedLinkPaths: readonly string[]
+): CachedImageResult {
   const urls =
     outcome.images === null
       ? []
@@ -78,26 +75,34 @@ function toCachedImageResult(outcome: ImageOutcome): CachedImageResult {
     const decodedPath = decodeResourcePath(url);
     if (decodedPath !== null) decodedPaths.push(decodedPath);
   }
-  return { outcome, decodedPaths };
+  return {
+    outcome,
+    decodedPaths,
+    unresolvedLinkNames: unresolvedLinkPaths.map(getLinkPathFileName),
+  };
 }
 
+// Two-level keying throughout: the outer key is the TFile, because Obsidian
+// mutates `TFile.path` in place on rename and a path key would orphan its entry
+// and later serve it to whatever different file occupies the vacated path. The
+// inner key carries every setting and value that changes the result. Strong
+// Maps rather than WeakMaps because an image edit's invalidation iterates the
+// image results and unload clears them all — a WeakMap can do neither.
 const textPreviewChannel: ContentChannel<string, string> = {
-  inFlight: inFlightTextPreviews,
-  cached: cachedTextPreviews,
+  inFlight: new Map(),
+  cached: new Map(),
   generations: new WeakMap(),
   // Nothing invalidates text previews without naming the file, so this never moves
   promotionEpoch: 0,
   unwrap: (text) => text,
-  wrap: (text) => text,
 };
 
 const imageChannel: ContentChannel<ImageOutcome, CachedImageResult> = {
-  inFlight: inFlightImages,
-  cached: cachedImageResults,
+  inFlight: new Map(),
+  cached: new Map(),
   generations: new WeakMap(),
   promotionEpoch: 0,
   unwrap: (entry) => entry.outcome,
-  wrap: toCachedImageResult,
 };
 
 /** A file's invalidation count on one channel — 0 until an invalidator first names it. */
@@ -163,9 +168,9 @@ function deleteNested<T>(
   if (inner.size === 0) cache.delete(file);
 }
 
-/** A loader's answer to a request before any cache is consulted: a result known on the spot, which bypasses every cache, or the key its result is cached under and the load that produces it. */
-type LoadPlan<Result> =
-  { immediate: Result } | { cacheKey: string; load: () => Promise<Result> };
+/** A loader's answer to a request before any cache is consulted: a result known on the spot, which bypasses every cache, or the key its result is cached under and the load that produces its module cache entry. */
+type LoadPlan<Result, Cached> =
+  { immediate: Result } | { cacheKey: string; load: () => Promise<Cached> };
 
 /**
  * The one path both loaders take through the caches: caller-cache guard, key, join a load in flight, module-cache hit, register, await, promote, release.
@@ -176,7 +181,7 @@ async function loadThroughCaches<Result, Cached>(
   channel: ContentChannel<Result, Cached>,
   file: TFile,
   callerCache: WeakMap<TFile, Result>,
-  plan: () => LoadPlan<Result>
+  plan: () => LoadPlan<Result, Cached>
 ): Promise<void> {
   // Keyed by file rather than by the composite key: each caller passes its own cache object, so a hit means this batch already resolved the file
   if (callerCache.has(file)) return;
@@ -192,9 +197,9 @@ async function loadThroughCaches<Result, Cached>(
   // Another caller is loading this file with the same settings — take its answer, unless an invalidation named the file while it ran
   const inFlight = readNested(channel.inFlight, file, cacheKey);
   if (inFlight) {
-    const result = await inFlight;
+    const entry = await inFlight;
     if (generationOf(channel.generations, file) === generation) {
-      callerCache.set(file, result);
+      callerCache.set(file, channel.unwrap(entry));
     }
     return;
   }
@@ -209,10 +214,10 @@ async function loadThroughCaches<Result, Cached>(
   const loadPromise = load();
   writeNested(channel.inFlight, file, cacheKey, loadPromise);
   try {
-    const result = await loadPromise;
+    const entry = await loadPromise;
     // An invalidation named this file while the load ran, so the result was read from pre-invalidation state. The re-render that change brings loads the file again, and writing here could land on top of that fresher answer.
     if (generationOf(channel.generations, file) !== generation) return;
-    callerCache.set(file, result);
+    callerCache.set(file, channel.unwrap(entry));
     // Promoted only while still the registered load and past no nameless invalidation — otherwise a pre-invalidation result would land in the module cache after the invalidation meant to prevent exactly that
     if (
       channel.promotionEpoch === epoch &&
@@ -222,7 +227,7 @@ async function loadThroughCaches<Result, Cached>(
         channel.cached,
         file,
         cacheKey,
-        channel.wrap(result),
+        entry,
         MAX_CACHED_KEYS_PER_FILE
       );
     }
@@ -234,14 +239,31 @@ async function loadThroughCaches<Result, Cached>(
   }
 }
 
+/** Drop every result and in-flight registration on one channel. */
+function clearChannel<Result, Cached>(
+  channel: ContentChannel<Result, Cached>
+): void {
+  channel.inFlight.clear();
+  channel.cached.clear();
+}
+
+/** Drop one file's results on one channel, and cut off its loads in flight. */
+function invalidateChannelForFile<Result, Cached>(
+  channel: ContentChannel<Result, Cached>,
+  file: TFile
+): void {
+  channel.cached.delete(file);
+  // A load already in flight for this file was reading pre-invalidation state. Dropping its registration sends the next caller to a fresh load rather than into it, and the bump stops it writing its result anywhere once it settles.
+  channel.inFlight.delete(file);
+  bumpGeneration(channel.generations, file);
+}
+
 /**
  * Clear in-flight tracking and module caches (call on plugin unload)
  */
 export function clearContentCaches(): void {
-  inFlightTextPreviews.clear();
-  inFlightImages.clear();
-  cachedTextPreviews.clear();
-  cachedImageResults.clear();
+  clearChannel(textPreviewChannel);
+  clearChannel(imageChannel);
 }
 
 /**
@@ -250,15 +272,8 @@ export function clearContentCaches(): void {
  * served, and because a strong Map holds a deleted file alive otherwise.
  */
 export function invalidateContentCacheForFile(file: TFile): void {
-  cachedTextPreviews.delete(file);
-  cachedImageResults.delete(file);
-  // A load already in flight for this file was reading pre-invalidation state.
-  // Dropping its registration sends the next caller to a fresh load rather than
-  // into it, and the bump stops it writing its result anywhere once it settles.
-  inFlightTextPreviews.delete(file);
-  inFlightImages.delete(file);
-  bumpGeneration(textPreviewChannel.generations, file);
-  bumpGeneration(imageChannel.generations, file);
+  invalidateChannelForFile(textPreviewChannel, file);
+  invalidateChannelForFile(imageChannel, file);
 }
 
 /**
@@ -271,9 +286,7 @@ export function invalidateContentCacheForFile(file: TFile): void {
  * them off disk would be pure waste in a vault that renames notes constantly.
  */
 export function invalidateImageResultsForFile(file: TFile): void {
-  cachedImageResults.delete(file);
-  inFlightImages.delete(file);
-  bumpGeneration(imageChannel.generations, file);
+  invalidateChannelForFile(imageChannel, file);
 }
 
 /**
@@ -284,17 +297,23 @@ export function invalidateImageResultsForFile(file: TFile): void {
  * note's mtime nor any cache key, so without this value scan the stale URL —
  * and the browser's cached bytes behind it — survive every re-render until an
  * app restart.
+ *
+ * A note whose link named the image before it existed holds no URL for it, so that entry is matched by the name its unresolved link points at — which is how a created image reaches it.
  */
 export function invalidateImageResultsReferencing(filePath: string): void {
   // A load in flight may already hold the pre-edit URL, and its URLs stay unknown until it settles — so every image load started before this call loses promotion. Registration and dedup stay intact: its callers still get the result they awaited, and no other note's load is repeated.
   imageChannel.promotionEpoch++;
+  const cachedImageResults = imageChannel.cached;
   if (cachedImageResults.size === 0) return;
+  // By name alone, case-insensitively, as Obsidian looks a link up: a same-named image the link would not resolve to over-invalidates, which costs only a re-extract
+  const fileName = getLinkPathFileName(filePath);
   for (const [file, inner] of cachedImageResults) {
     for (const [key, entry] of inner) {
       if (
         entry.decodedPaths.some((decodedPath) =>
           decodedPathMatchesFile(decodedPath, filePath)
-        )
+        ) ||
+        entry.unresolvedLinkNames.includes(fileName)
       ) {
         inner.delete(key);
       }
@@ -329,13 +348,18 @@ export interface TextPreviewEntry {
   titleString?: string;
 }
 
-/** Resolve a file's image outcome: colour, icon or emoji from the first property value, else property images and in-note embeds. Never rejects. */
+/**
+ * Resolve a file's image outcome: colour, icon or emoji from the first property value, else property images and in-note embeds. Never rejects.
+ *
+ * @param unresolvedLinkPaths - Receives each property image or embed link path that resolves to no file
+ */
 async function resolveImageOutcome(
   file: TFile,
   app: App,
   imagePropertyValues: unknown[],
-  showFileImages: 'always' | 'if-unavailable' | 'never',
-  embedOptions: ResolvedEmbedExtractionOptions
+  showFileImages: ViewDefaults['showFileImages'],
+  embedOptions: ResolvedEmbedExtractionOptions,
+  unresolvedLinkPaths: string[]
 ): Promise<ImageOutcome> {
   const path = file.path;
   try {
@@ -379,7 +403,12 @@ async function resolveImageOutcome(
     // Convert internal paths to resource URLs using shared utility
     // External URLs are used directly (browser handles load/error at render time)
     let validImages: string[] = [
-      ...resolveInternalImagePaths(internalPaths, path, app),
+      ...resolveInternalImagePaths(
+        internalPaths,
+        path,
+        app,
+        unresolvedLinkPaths
+      ),
       ...externalUrls,
     ];
 
@@ -393,14 +422,21 @@ async function resolveImageOutcome(
           file,
           app,
           embedOptions,
-          MAX_MULTI_IMAGES - validImages.length
+          MAX_MULTI_IMAGES - validImages.length,
+          unresolvedLinkPaths
         );
         validImages = [...validImages, ...embedImages];
       }
     } else if (showFileImages === 'if-unavailable') {
       // Only use embeds if no valid property images
       if (validImages.length === 0) {
-        validImages = await extractImageEmbeds(file, app, embedOptions);
+        validImages = await extractImageEmbeds(
+          file,
+          app,
+          embedOptions,
+          MAX_MULTI_IMAGES,
+          unresolvedLinkPaths
+        );
       }
     }
 
@@ -428,18 +464,15 @@ async function resolveImageOutcome(
  * Loads images for an entry
  * Handles property images, fallback to embeds, and caching
  *
- * @param file - TFile object — also the key every cache here is written under
- * @param app - Obsidian app instance
- * @param imagePropertyValues - Array of image property values
+ * @param file - The key every cache here is written under
  * @param showFileImages - When images found in the file itself (self-image, in-note embeds) may be used
  * @param imageCache - Cache to store the resolved outcome (images, colour, icon or emoji)
- * @param embedOptions - Options for embed extraction (YouTube, cardlink)
  */
 export async function loadImageForEntry(
   file: TFile,
   app: App,
   imagePropertyValues: unknown[],
-  showFileImages: 'always' | 'if-unavailable' | 'never',
+  showFileImages: ViewDefaults['showFileImages'],
   imageCache: WeakMap<TFile, ImageOutcome>,
   embedOptions?: EmbedExtractionOptions
 ): Promise<void> {
@@ -473,23 +506,29 @@ export async function loadImageForEntry(
     //   embeds get, so the embed budget needs no key of its own.
     // - showFileImages: determines whether embeds are extracted
     // - includeYoutube/includeCardLink: which embed types are included
-    // - youtubeTargetWidth: selects the YouTube rung, so it changes the resolved
-    //   URL — without it two views at different card sizes share one wrong result
-    const embedKey = `${options.includeYoutube}|${options.includeCardLink}|${options.youtubeTargetWidth ?? 'max'}`;
+    // - youtubeTargetWidth: as the rung ladder it selects, which changes the resolved URL — two views at different card sizes would otherwise share one wrong result, while the raw width made every card size change miss for every file. Keyed only while YouTube embeds are included: without them the ladder changes nothing, so keying it made a card size change across a rung boundary miss for every file
+    const youtubeKey = options.includeYoutube
+      ? youtubeRungKey(options.youtubeTargetWidth)
+      : '';
+    const embedKey = `${options.includeYoutube}|${options.includeCardLink}|${youtubeKey}`;
     // NUL separates the values: it cannot occur in a frontmatter string, so no
     // two distinct value lists can collapse onto one key the way they would
     // with a space separator.
     const propertyKey = imagePropertyValues.map((v) => String(v)).join('\x00');
     return {
       cacheKey: `${propertyKey}|${showFileImages}|${embedKey}`,
-      load: () =>
-        resolveImageOutcome(
+      load: async () => {
+        const unresolvedLinkPaths: string[] = [];
+        const outcome = await resolveImageOutcome(
           file,
           app,
           imagePropertyValues,
           showFileImages,
-          options
-        ),
+          options,
+          unresolvedLinkPaths
+        );
+        return toCachedImageResult(outcome, unresolvedLinkPaths);
+      },
     };
   });
 }
@@ -518,18 +557,15 @@ async function runPooled<T>(
 /**
  * Loads images for multiple entries in parallel
  *
- * @param entries - Array of entries with file and imagePropertyValues
  * @param showFileImages - When images found in the file itself (self-image, in-note embeds) may be used
- * @param app - Obsidian app instance
  * @param imageCache - Cache to store the resolved outcome (images, colour, icon or emoji)
- * @param embedOptions - Options for embed extraction (YouTube, cardlink)
  */
 export async function loadImagesForEntries(
   entries: Array<{
     file: TFile;
     imagePropertyValues: unknown[];
   }>,
-  showFileImages: 'always' | 'if-unavailable' | 'never',
+  showFileImages: ViewDefaults['showFileImages'],
   app: App,
   imageCache: WeakMap<TFile, ImageOutcome>,
   embedOptions?: EmbedExtractionOptions
@@ -546,7 +582,7 @@ export async function loadImagesForEntries(
   );
 }
 
-/** Resolve a file's text preview: the property value, else the note's own content. Never rejects. */
+/** Resolve a Markdown note's text preview from its own content — a property value, a non-Markdown file and note content turned off are answered before any load starts. Never rejects. */
 async function resolveTextPreview(
   entry: TextPreviewEntry,
   app: App,
@@ -554,7 +590,6 @@ async function resolveTextPreview(
 ): Promise<string> {
   const { file } = entry;
   try {
-    if (file.extension !== 'md') return '';
     return await loadNotePreview(
       file,
       app,
@@ -574,8 +609,6 @@ async function resolveTextPreview(
  * Handles text preview property, fallback to content, and caching
  *
  * @param entry - The file — also the key every cache here is written under — its text preview property value, and the names its first line is compared against
- * @param app - Obsidian app instance
- * @param options - How the text preview is read
  * @param textPreviewCache - Cache object to store loaded text previews
  */
 export async function loadTextPreviewForEntry(
@@ -589,26 +622,25 @@ export async function loadTextPreviewForEntry(
     entry.file,
     textPreviewCache,
     () => {
+      // Non-Markdown first, as the load always checked it: a file with no note body previews as nothing even beside a property value
+      if (entry.file.extension !== 'md') return { immediate: '' };
+      // Known without reading the note, so it costs no key, no load and no module cache entry
+      if (hasTextPreviewValue(entry.textPreviewData)) {
+        return { immediate: String(entry.textPreviewData).trim() };
+      }
+      // No property value and no note content to fall back to: empty, known just as surely without reading
+      if (!options.showNoteContent) return { immediate: '' };
       // Composite key includes all parameters that affect output:
       // - showNoteContent: determines whether file content is used as fallback
       // - omitFirstLine: affects whether first line is stripped from text preview
-      // - textPreviewValue: the text preview property's own value ('' when absent)
-      //   — not just whether one is present, so switching between two properties
-      //   that both hold values resolves to two different cache entries
       // - fileName/titleString: included when omitFirstLine="ifMatchesTitle" (affects first-line comparison)
       // - preserveHeadings/preserveNewlines: affect how text is stripped/normalized
-      const textPreviewValue = hasTextPreviewValue(entry.textPreviewData)
-        ? String(entry.textPreviewData).trim()
-        : '';
       const titleKey =
         options.omitFirstLine === 'ifMatchesTitle'
           ? `|${entry.fileName ?? ''}|${entry.titleString ?? ''}`
           : '';
-      // NUL brackets the preview value: it cannot occur in a frontmatter string, so
-      // an arbitrary value can never bleed into an adjacent `|`-delimited segment —
-      // matching the image key's own NUL-separated list above.
       return {
-        cacheKey: `${options.showNoteContent}|${options.omitFirstLine}|\x00${textPreviewValue}\x00${titleKey}|${options.preserveHeadings ?? false}|${options.preserveNewlines ?? false}`,
+        cacheKey: `${options.showNoteContent}|${options.omitFirstLine}${titleKey}|${options.preserveHeadings ?? false}|${options.preserveNewlines ?? false}`,
         load: () => resolveTextPreview(entry, app, options),
       };
     }
@@ -618,9 +650,6 @@ export async function loadTextPreviewForEntry(
 /**
  * Loads text previews for multiple entries in parallel
  *
- * @param entries - Array of entries with file and textPreviewData
- * @param app - Obsidian app instance
- * @param options - How every entry's text preview is read
  * @param textPreviewCache - Cache object to store loaded text previews
  */
 export async function loadTextPreviewsForEntries(

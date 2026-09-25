@@ -201,11 +201,13 @@ if (typeof globalThis.PointerEvent === 'undefined') {
     readonly pointerId: number;
     readonly pointerType: string;
     readonly pressure: number;
+    readonly isPrimary: boolean;
     constructor(type: string, init?: PointerEventInit) {
       super(type, init);
       this.pointerId = init?.pointerId ?? 0;
       this.pointerType = init?.pointerType ?? '';
       this.pressure = init?.pressure ?? 0;
+      this.isPrimary = init?.isPrimary ?? false;
     }
   };
 }

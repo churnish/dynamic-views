@@ -116,12 +116,7 @@ export function computeRenderHashes(params: {
     propertyLabels,
   } = params;
 
-  // CSS-only settings are applied instantly, elsewhere, via applyCssOnlySettings()
-  // (grid-view.ts / masonry-view.ts) — that function does not read either set below;
-  // it names each setting directly. CSS_ONLY_SETTINGS_KEYS and RENDER_INERT_PLUGIN_KEYS'
-  // only consumer is the filter here, which keeps settings that need no full
-  // re-render — because they're either already applied via CSS, or affect no
-  // card DOM at all — out of the hash.
+  // The filter keeps settings that need no full re-render out of the hash — CSS-only ones, which applyCssOnlySettings() (grid-view.ts / masonry-view.ts) applies instantly by naming each setting rather than reading CSS_ONLY_SETTINGS_KEYS, and render-inert plugin keys, which touch no card DOM. It is CSS_ONLY_SETTINGS_KEYS' only reader; RENDER_INERT_PLUGIN_KEYS has a second in allChangesRenderInert(), which lets the plugin-settings listener skip the re-render outright.
   // _displayNameMap is left out too: it names every property present in the view's notes, so a property appearing on or vanishing from any note moved this hash and passed for a settings change, restarting a deep scroll from the first batch. The labels a render actually prints ride in propertyLabels instead.
   const hashableSettings = Object.fromEntries(
     Object.entries(settings).filter(

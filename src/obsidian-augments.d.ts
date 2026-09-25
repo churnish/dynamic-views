@@ -6,13 +6,15 @@ import {
   App,
   TFile,
   Plugin,
-  LinkCache,
   EventRef,
   KeymapContext,
-  Menu,
   PluginManifest,
   PaneType,
+  WorkspaceFloating,
+  WorkspaceWindow,
 } from 'obsidian';
+import type { PLUGIN_SETTINGS_CHANGE } from './constants';
+import type { PluginSettings } from './types';
 
 declare global {
   interface Window {
@@ -111,6 +113,31 @@ declare module 'obsidian' {
   interface Workspace {
     /** Appends native's URL actions (Copy URL, Open link in default browser) to an existing menu and fires `url-menu`. Undocumented — verified present in 1.13.7. */
     handleExternalLinkContextMenu(menu: Menu, url: string): boolean;
+    /** The split every popout window hangs from, one child per popout (undocumented API). Null until the layout loads and again once it unloads — verified in 1.14.2. */
+    floatingSplit?:
+      (WorkspaceFloating & { children: WorkspaceWindow[] }) | null;
+    /** The plugin's own settings broadcast, named by PLUGIN_SETTINGS_CHANGE: PersistenceManager.setPluginSettings triggers it with the keys that changed, and never without them. */
+    on(
+      name: typeof PLUGIN_SETTINGS_CHANGE,
+      callback: (changedKeys: ReadonlySet<keyof PluginSettings>) => unknown,
+      ctx?: unknown
+    ): EventRef;
+  }
+  interface Menu {
+    /** Every item and separator, in display order (undocumented API). `addItem` pushes before it runs its callback, so an item is already in here while that callback runs. */
+    items: (MenuItem | MenuSeparator)[];
+  }
+  interface MenuItem {
+    /** The menu the item was added to (undocumented API). Optional because it is undocumented: a build without it should leave items where they were added. */
+    menu?: Menu;
+    /** The item's title element, built with every item (undocumented API) — a separator has none, which is how the two are told apart. */
+    titleEl: HTMLElement;
+    /** The item's rendered DOM element (undocumented API). Optional because it is undocumented: code with no need for it can skip the DOM entirely. */
+    dom?: HTMLElement;
+  }
+  interface MenuSeparator {
+    /** The separator's rendered DOM element (undocumented API) — mirrors MenuItem.dom. */
+    dom?: HTMLElement;
   }
   interface BasesView {
     /** Shared global that can return the wrong file — `getConfigBaseFile()` reads the config's own query instead (undocumented API) */
@@ -129,10 +156,6 @@ declare module 'obsidian' {
     getSearchQuery?(): string | null;
     /** The view the controller currently drives — core's own or a plugin's (undocumented API). Null or absent while none is built, as when its view type is not registered. */
     view?: BasesView | null;
-  }
-  interface MetadataCache {
-    /** Get incoming links to a file (undocumented API) */
-    getBacklinksForFile(file: TFile): { data: Map<string, LinkCache[]> } | null;
   }
   interface Scope {
     /** The dispatch `Keymap.onKeyEvent` calls on the top scope, walking `parent` when nothing matches (undocumented API). Returns whatever the matched listener returned: `false` or `undefined` from the hotkey catch-all, anything at all from a third-party listener. */

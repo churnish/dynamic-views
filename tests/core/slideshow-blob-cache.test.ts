@@ -136,6 +136,46 @@ describe('external blob cache byte ceiling', () => {
     expect(stubs.revoked).toEqual([nextOldest]);
   });
 
+  // Four 16MB images sit exactly at the 64MB mobile ceiling, and the fifth frees the cache down to 80% of it: the two oldest go, not just the one the fifth needs
+  it('frees the cache down to 80% of the byte ceiling once it is reached', async () => {
+    Platform.isMobile = true;
+
+    for (const name of ['a', 'b', 'c', 'd', 'e']) {
+      await cacheImage(`https://host/${name}.jpg`, 16);
+    }
+
+    expect(stubs.revoked).toHaveLength(2);
+    expect(isCached('https://host/a.jpg')).toBe(false);
+    expect(isCached('https://host/b.jpg')).toBe(false);
+    for (const name of ['c', 'd', 'e']) {
+      expect(isCached(`https://host/${name}.jpg`)).toBe(true);
+    }
+  });
+
+  // Finding what is on screen queries every open document, so one eviction has to buy the fetches after it some headroom
+  it('walks the open documents once per eviction rather than on every fetch past the ceiling', async () => {
+    Platform.isMobile = true;
+    const querySelectorAll = vi.spyOn(document, 'querySelectorAll');
+    const walks = (): number =>
+      querySelectorAll.mock.calls.filter(
+        ([selector]) => selector === 'img[src^="blob:"]'
+      ).length;
+
+    try {
+      for (const name of ['a', 'b', 'c', 'd', 'e']) {
+        await cacheImage(`https://host/${name}.jpg`, 16);
+      }
+      expect(walks()).toBe(1);
+
+      await cacheImage('https://host/f.jpg', 16);
+
+      expect(walks()).toBe(1);
+      expect(isCached('https://host/f.jpg')).toBe(true);
+    } finally {
+      querySelectorAll.mockRestore();
+    }
+  });
+
   // Every candidate is on screen, so the cache overshoots rather than blanking a
   // card. The alternative is revoking a URL that is currently being rendered.
   it('overshoots rather than revoking an entry that is on screen', async () => {
@@ -165,14 +205,16 @@ describe('external blob cache byte ceiling', () => {
 /** The count is the secondary bound: without it a vault of tiny images would
  *  grow the Map without end, since their bytes never reach the ceiling. */
 describe('external blob cache entry ceiling', () => {
-  it('still caps the cache at 150 entries when every image is tiny', async () => {
+  // The 151st image reaches the 150-entry ceiling, and the cache frees down to 80% of it: 120 entries, the new one included
+  it('frees the cache down to 120 entries once it reaches 150, when every image is tiny', async () => {
     for (let i = 0; i < 151; i++) {
       await cacheImage(`https://host/${i}.jpg`, 0);
     }
 
-    expect(stubs.revoked).toHaveLength(1);
+    expect(stubs.revoked).toHaveLength(31);
     expect(isCached('https://host/0.jpg')).toBe(false);
-    expect(isCached('https://host/1.jpg')).toBe(true);
+    expect(isCached('https://host/30.jpg')).toBe(false);
+    expect(isCached('https://host/31.jpg')).toBe(true);
     expect(isCached('https://host/150.jpg')).toBe(true);
   });
 });

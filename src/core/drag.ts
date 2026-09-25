@@ -316,11 +316,7 @@ export function installDropTextPatch(app: App): () => void {
   cleanups.push(patchWindowDataTransfer(window));
 
   // Patch existing popout windows (survive app reload)
-  const floating = (
-    app.workspace as unknown as {
-      floatingSplit?: { children: { win: Window }[] };
-    }
-  ).floatingSplit;
+  const floating = app.workspace.floatingSplit;
   if (floating) {
     for (const child of floating.children) {
       cleanups.push(patchWindowDataTransfer(child.win as OwnerWindow));

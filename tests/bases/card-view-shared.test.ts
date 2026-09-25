@@ -218,8 +218,7 @@ describe('fold and unfold commands', () => {
       'Grid',
       ['Alpha', 'Beta']
     );
-    // The fold count feeds the end indicator and the render hash, so a stale hash
-    // would skip the re-render the fold needs
+    // A group expand still loading has reopened its heading without clearing the hash, and fold-all can restore the exact set the last render hashed — only the clear forces the render that folds that heading again
     expect(view.renderState.lastRenderHash).toBe('');
     expect(view.onDataUpdated).toHaveBeenCalled();
   });
@@ -343,11 +342,12 @@ describe('getCollapseKey', () => {
 
 describe('handleTemplateToggle', () => {
   interface ToggleStub {
-    config: { get: Mock; set: Mock; getOrder: Mock; query: { file?: TFile } };
+    config: import('../helpers/bases-config').LiveBasesConfigStub;
     viewKind: 'grid' | 'masonry';
     plugin: { persistenceManager: { setSettingsTemplate: Mock } };
     templateInitialized: boolean;
     templateCooldownTimer: number | null;
+    isPaneHidden: () => boolean;
   }
 
   const handleTemplateToggle = (
@@ -356,7 +356,7 @@ describe('handleTemplateToggle', () => {
     }
   ).handleTemplateToggle;
 
-  /** A synthetic `this` holding only what the method reads, with the two private fields seeded as their initialisers would. `query.file` is what getConfigBaseFile resolves — `withFile: false` is the code-block case. */
+  /** A synthetic `this` holding only what the method reads, with the two private fields seeded as their initialisers would, on a visible pane — the hidden pane has a suite of its own. `withFile: false` is the code-block case. */
   function toggleStub(
     initial: Record<string, unknown>,
     options: {
@@ -366,18 +366,11 @@ describe('handleTemplateToggle', () => {
       withFile?: boolean;
     } = {}
   ): ToggleStub {
-    const store = new Map(Object.entries(initial));
     return {
-      config: {
-        get: vi.fn((key: string) => store.get(key)),
-        // Bases' real config.set deletes the key only on null, not undefined.
-        set: vi.fn((key: string, value: unknown) => {
-          if (value === null) store.delete(key);
-          else store.set(key, value);
-        }),
-        getOrder: vi.fn(() => []),
-        query: options.withFile === false ? {} : { file: new TFile() },
-      },
+      config: createBasesConfigStub(initial, {
+        live: true,
+        file: options.withFile === false ? false : undefined,
+      }),
       viewKind: options.viewKind ?? 'grid',
       plugin: {
         persistenceManager: {
@@ -386,6 +379,7 @@ describe('handleTemplateToggle', () => {
       },
       templateInitialized: options.initialized ?? false,
       templateCooldownTimer: options.cooldownTimer ?? null,
+      isPaneHidden: () => false,
     };
   }
 
@@ -541,7 +535,7 @@ describe('handleTemplateToggle', () => {
       expect(view.templateCooldownTimer).toBeNull();
 
       // Second toggle — should save again
-      view.config.get.mockReturnValue(true);
+      view.config.set('isTemplate', true);
       handleTemplateToggle.call(view);
       expect(
         view.plugin.persistenceManager.setSettingsTemplate
@@ -2626,5 +2620,61 @@ describe('findGroupFirstIndex', () => {
 
   it('returns -1 for a key no group carries', () => {
     expect(findGroupFirstIndex(groups, 'Poetry')).toBe(-1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleTemplateToggle on a hidden pane — an embed's hidden Live Preview instance holds its own copy of the query, and a write would flush that copy
+// ---------------------------------------------------------------------------
+
+describe('handleTemplateToggle — hidden pane', () => {
+  const handleTemplateToggle = (
+    CardViewShared.prototype as unknown as {
+      handleTemplateToggle: (this: object) => void;
+    }
+  ).handleTemplateToggle;
+
+  /** Real prototype, so the pane test runs as shipped: jsdom lays nothing out, so the pane measures 0x0, as a hidden instance does. The config carries a stale `isTemplate: true`. */
+  function hiddenToggleStub(initialized: boolean) {
+    const config = createBasesConfigStub({ isTemplate: true }, { live: true });
+    const setSettingsTemplate = vi.fn().mockResolvedValue(undefined);
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      app: {
+        plugins: {
+          plugins: {
+            'dynamic-views': { persistenceManager: { setSettingsTemplate } },
+          },
+        },
+      },
+      config,
+      viewKind: 'grid',
+      scrollEl: document.createElement('div'),
+      containerEl: document.createElement('div'),
+      templateInitialized: initialized,
+      templateCooldownTimer: null,
+      templateCooldownSnapshot: null,
+    }) as object;
+    return { view, config, setSettingsTemplate };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['the first update, which resets a stale toggle', false],
+    ['a later update, which saves a template', true],
+  ])('writes nothing on %s', (_label, initialized) => {
+    const { view, config, setSettingsTemplate } = hiddenToggleStub(initialized);
+
+    handleTemplateToggle.call(view);
+
+    expect(config.set).not.toHaveBeenCalled();
+    expect(config.get('isTemplate')).toBe(true);
+    expect(setSettingsTemplate).not.toHaveBeenCalled();
   });
 });

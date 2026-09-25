@@ -2,6 +2,7 @@ import {
   classifyHorizontalDrag,
   computeExitDurationMs,
   decideSwipeCommit,
+  firstUnbrokenIndex,
   getHorizontalEdges,
   getNextImageIndex,
 } from '../../src/core/viewer-navigation';
@@ -76,6 +77,53 @@ describe('getNextImageIndex', () => {
     it('returns -1 for an empty array', () => {
       expect(getNextImageIndex(0, 1, [], noneBroken)).toBe(-1);
     });
+  });
+});
+
+// The Slide navigator's skip loop calls this directly, with a stop the stepper never passes: the frame on screen, or null once that frame was spliced out
+describe('firstUnbrokenIndex', () => {
+  const urls = ['a', 'b', 'c', 'd'];
+  const brokenSet = (...broken: string[]) => {
+    const set = new Set(broken);
+    return (url: string) => set.has(url);
+  };
+
+  it('returns the start itself when it is not broken', () => {
+    expect(firstUnbrokenIndex(2, 1, urls, brokenSet())).toBe(2);
+  });
+
+  it('skips broken entries forward from the start', () => {
+    expect(firstUnbrokenIndex(1, 1, urls, brokenSet('b', 'c'))).toBe(3);
+  });
+
+  it('skips broken entries backward, wrapping past the start', () => {
+    expect(firstUnbrokenIndex(1, -1, urls, brokenSet('b', 'a'))).toBe(3);
+  });
+
+  it('wraps past the end going forward', () => {
+    expect(firstUnbrokenIndex(3, 1, urls, brokenSet('d'))).toBe(0);
+  });
+
+  it('returns -1 when every entry is broken', () => {
+    expect(firstUnbrokenIndex(0, 1, urls, brokenSet('a', 'b', 'c', 'd'))).toBe(
+      -1
+    );
+  });
+
+  it('returns -1 when the first unbroken entry is the stop', () => {
+    expect(firstUnbrokenIndex(2, 1, urls, brokenSet('c', 'd'), 0)).toBe(-1);
+  });
+
+  it('returns an entry found before the stop', () => {
+    expect(firstUnbrokenIndex(2, 1, urls, brokenSet('c'), 0)).toBe(3);
+  });
+
+  it('with no stop, returns the only unbroken entry wherever it is', () => {
+    expect(firstUnbrokenIndex(1, 1, urls, brokenSet('b', 'c', 'd'))).toBe(0);
+  });
+
+  it('returns -1 for an empty array', () => {
+    expect(firstUnbrokenIndex(0, 1, [], brokenSet())).toBe(-1);
   });
 });
 

@@ -3,7 +3,14 @@
  * Converts Bases entries into normalized CardData format
  */
 
-import { TFile, type App, type BasesEntry } from 'obsidian';
+import {
+  TFile,
+  getLinkpath,
+  type App,
+  type BasesEntry,
+  type MetadataCache,
+  type Reference,
+} from 'obsidian';
 import type { CardData } from './card-data';
 import type { ImageOutcome, ResolvedSettings } from '../types';
 import {
@@ -67,23 +74,62 @@ function resolveFileLinksProperty(
   return items.length === 0 ? null : JSON.stringify({ type: 'array', items });
 }
 
+/** `MetadataCache.iterateAllRefs` (undocumented API, app.js 1.14.2): one callback per frontmatter link, link and embed in every Markdown file, then per reference in every canvas — the walk `getBacklinksForFile` makes to answer for a single file. Declared here, not in the shared augments, because only the backlink index reads it. */
+interface MetadataCacheWithRefWalk extends MetadataCache {
+  iterateAllRefs(
+    callback: (sourcePath: string, reference: Reference) => void
+  ): void;
+}
+
+/** Each linked file's backlink sources, in the order `getBacklinksForFile` reports them. */
+type BacklinkIndex = Map<TFile, Set<string>>;
+
 /**
- * Resolve file.backlinks property from metadataCache.
- * getBacklinksForFile returns { data: Map<sourcePath, LinkCache[]> } —
- * keys are paths of files that link TO this file.
+ * Every file's backlink sources, from one walk of the vault's references.
+ *
+ * The walk and the per-reference resolution are `getBacklinksForFile`'s own, so each file gets the same sources in the same order, canvas references included. Not `resolvedLinks`: it orders sources by when each was resolved rather than by this walk, and lags an edit until its resolver queue drains.
  */
+function buildBacklinkIndex(app: App): BacklinkIndex {
+  const metadataCache = app.metadataCache as MetadataCacheWithRefWalk;
+  const index: BacklinkIndex = new Map();
+  metadataCache.iterateAllRefs((sourcePath, reference) => {
+    const target = metadataCache.getFirstLinkpathDest(
+      getLinkpath(reference.link),
+      sourcePath
+    );
+    if (!target) return;
+    let sources = index.get(target);
+    if (!sources) {
+      sources = new Set();
+      index.set(target, sources);
+    }
+    sources.add(sourcePath);
+  });
+  return index;
+}
+
+/** A batch's backlink index, built by the first card that reads it, so a batch showing no backlinks never walks the vault. */
+type BacklinkIndexSource = (app: App) => BacklinkIndex;
+
+function createBacklinkIndexSource(): BacklinkIndexSource {
+  let index: BacklinkIndex | null = null;
+  return (app) => (index ??= buildBacklinkIndex(app));
+}
+
+/** Resolve file.backlinks property from the batch's backlink index: the files that link TO this one. */
 function resolveFileBacklinksProperty(
   app: App,
-  filePath: string
+  filePath: string,
+  backlinks: BacklinkIndexSource
 ): string | null {
   const file = app.vault.getAbstractFileByPath(filePath);
   if (!(file instanceof TFile)) return null;
 
-  const backlinks = app.metadataCache.getBacklinksForFile(file);
-  if (!backlinks?.data) return null;
+  const sources = backlinks(app).get(file);
+  if (!sources) return null;
 
   const items: string[] = [];
-  for (const sourcePath of backlinks.data.keys()) {
+  for (const sourcePath of sources) {
     // Basename only — matches native Bases table column display
     const name = sourcePath.replace(/\.md$/, '').split('/').pop() || sourcePath;
     items.push(`[[${name}]]`);
@@ -99,6 +145,37 @@ function resolveFileBacklinksProperty(
  */
 function stripTagHashes(tags: string[]): string[] {
   return tags.map((tag) => tag.replace(/^#/, ''));
+}
+
+/** One tag property's values with their hashes stripped, read the same way for `note.tags` and `file.tags`. Empty when the property holds none. */
+function readTagValues(
+  entry: BasesEntry,
+  propertyId: 'note.tags' | 'file.tags'
+): string[] {
+  // Bases getValue can throw on malformed property data (e.g. null in tags array)
+  try {
+    const value = entry.getValue(propertyId) as { data?: unknown } | null;
+    if (!value || value.data == null) return [];
+    const tagData = value.data;
+    const rawTags = Array.isArray(tagData)
+      ? tagData
+          .map((t: unknown) => {
+            if (t && typeof t === 'object' && 'data' in t) {
+              return String(t.data);
+            }
+            return typeof t === 'string' || typeof t === 'number'
+              ? String(t)
+              : '';
+          })
+          .filter((t) => t)
+      : typeof tagData === 'string' || typeof tagData === 'number'
+        ? [String(tagData)]
+        : [];
+    return stripTagHashes(rawTags);
+  } catch {
+    // Obsidian's getValue can throw when tag data contains null values
+    return [];
+  }
 }
 
 /** The single substitution smart timestamps perform for one sort: every known
@@ -177,6 +254,14 @@ function resolveSmartTimestampSwap(
   };
 }
 
+/** `property` under an already resolved swap: the sorted timestamp when it names the other one, else unchanged — so a caller holding a swap never resolves it again. */
+function swapTimestampProperty(
+  property: string,
+  swap: SmartTimestampSwap
+): string {
+  return swap.replaceForms.has(property) ? swap.targetProperty : property;
+}
+
 /**
  * Apply smart timestamp logic to a single property name — the title or the
  * subtitle. Returns the property unchanged unless it names the timestamp that
@@ -195,7 +280,7 @@ export function smartTimestampFor(
   const swap = resolveSmartTimestampSwap(sortMethod, settings);
   if (!swap) return property;
 
-  return swap.replaceForms.has(property) ? swap.targetProperty : property;
+  return swapTimestampProperty(property, swap);
 }
 
 /**
@@ -228,8 +313,8 @@ export function smartTimestampForTitlePair(
   if (namesBoth) return { titleProperty, subtitleProperty };
 
   return {
-    titleProperty: smartTimestampFor(titleProperty, sortMethod, settings),
-    subtitleProperty: smartTimestampFor(subtitleProperty, sortMethod, settings),
+    titleProperty: swapTimestampProperty(titleProperty, swap),
+    subtitleProperty: swapTimestampProperty(subtitleProperty, swap),
   };
 }
 
@@ -255,12 +340,7 @@ export function applySmartTimestamp(
     return props;
   }
 
-  return props.map((prop) => {
-    if (swap.replaceForms.has(prop)) {
-      return swap.targetProperty;
-    }
-    return prop;
-  });
+  return props.map((prop) => swapTimestampProperty(prop, swap));
 }
 
 /**
@@ -399,6 +479,8 @@ export interface CardDataContext {
   urlProperties: readonly string[];
   /** Whether a row or the subtitle can show tags, so tag values are read at all. */
   needsTags: boolean;
+  /** The batch's backlink index: one vault walk for every card that shows `file.backlinks`, where `getBacklinksForFile` walked it once per card. */
+  backlinks: BacklinkIndexSource;
 }
 
 /** Derive a batch's `CardDataContext` — every list split and the smart timestamp swap resolved once, not once per card. */
@@ -443,6 +525,7 @@ export function createCardDataContext(
     needsTags:
       visibleProperties.some(isTagProperty) ||
       isTagProperty(settings.subtitleProperty),
+    backlinks: createBacklinkIndexSource(),
   };
 }
 
@@ -484,63 +567,8 @@ export function basesEntryToCardData(
     settings
   );
 
-  let yamlTags: string[] = [];
-  let tags: string[] = [];
-
-  if (context.needsTags) {
-    // Bases getValue can throw on malformed property data (e.g. null in tags array)
-    try {
-      const yamlTagsValue = entry.getValue('note.tags') as {
-        data?: unknown;
-      } | null;
-      if (yamlTagsValue && yamlTagsValue.data != null) {
-        const tagData = yamlTagsValue.data;
-        const rawTags = Array.isArray(tagData)
-          ? tagData
-              .map((t: unknown) => {
-                if (t && typeof t === 'object' && 'data' in t) {
-                  return String(t.data);
-                }
-                return typeof t === 'string' || typeof t === 'number'
-                  ? String(t)
-                  : '';
-              })
-              .filter((t) => t)
-          : typeof tagData === 'string' || typeof tagData === 'number'
-            ? [String(tagData)]
-            : [];
-        yamlTags = stripTagHashes(rawTags);
-      }
-    } catch {
-      // Obsidian's getValue can throw when tag data contains null values
-    }
-
-    try {
-      const allTagsValue = entry.getValue('file.tags') as {
-        data?: unknown;
-      } | null;
-      if (allTagsValue && allTagsValue.data != null) {
-        const tagData = allTagsValue.data;
-        const rawTags = Array.isArray(tagData)
-          ? tagData
-              .map((t: unknown) => {
-                if (t && typeof t === 'object' && 'data' in t) {
-                  return String(t.data);
-                }
-                return typeof t === 'string' || typeof t === 'number'
-                  ? String(t)
-                  : '';
-              })
-              .filter((t) => t)
-          : typeof tagData === 'string' || typeof tagData === 'number'
-            ? [String(tagData)]
-            : [];
-        tags = stripTagHashes(rawTags);
-      }
-    } catch {
-      // Obsidian's getValue can throw when tag data contains null values
-    }
-  }
+  const yamlTags = context.needsTags ? readTagValues(entry, 'note.tags') : [];
+  const tags = context.needsTags ? readTagValues(entry, 'file.tags') : [];
 
   // Create initial card data
   const cardData: CardData = {
@@ -590,7 +618,8 @@ export function basesEntryToCardData(
       entry,
       cardData,
       settings,
-      meta
+      meta,
+      context.backlinks
     );
     return { name: prop, value, isDate: meta.isDate === true };
   });
@@ -606,7 +635,8 @@ export function basesEntryToCardData(
       entry,
       cardData,
       settings,
-      meta
+      meta,
+      context.backlinks
     );
     if (resolved !== null && resolved !== '') {
       // Marker strings (tags, array JSON) are passed through untouched so the
@@ -680,7 +710,8 @@ export function transformBasesEntries(
 function resolveFileProperty(
   propertyName: string,
   cardData: CardData,
-  app: App
+  app: App,
+  backlinks: BacklinkIndexSource
 ): string | null | undefined {
   if (isPathProperty(propertyName)) {
     const path = cardData.path;
@@ -708,7 +739,7 @@ function resolveFileProperty(
   }
 
   if (propertyName === 'file.backlinks' || propertyName === 'file backlinks') {
-    return resolveFileBacklinksProperty(app, cardData.path);
+    return resolveFileBacklinksProperty(app, cardData.path, backlinks);
   }
 
   const timestamp = resolveTimestampProperty(
@@ -727,6 +758,7 @@ function resolveFileProperty(
  * Returns null for missing/empty properties
  * @param meta - Optional out-param: set `isDate` when the value is a formatted date. An out-param
  * keeps the `string | null` return that every caller and assertion already relies on.
+ * @param backlinks - The batch's backlink index. A lone call builds its own, one vault walk, as each card's used to cost.
  */
 export function resolveBasesProperty(
   app: App,
@@ -734,13 +766,19 @@ export function resolveBasesProperty(
   entry: BasesEntry,
   cardData: CardData,
   settings: ResolvedSettings,
-  meta?: { isDate?: boolean }
+  meta?: { isDate?: boolean },
+  backlinks: BacklinkIndexSource = createBacklinkIndexSource()
 ): string | null {
   if (!propertyName || propertyName === '') {
     return null;
   }
 
-  const fileResult = resolveFileProperty(propertyName, cardData, app);
+  const fileResult = resolveFileProperty(
+    propertyName,
+    cardData,
+    app,
+    backlinks
+  );
   if (fileResult !== undefined) return fileResult;
 
   // Generic property: read from frontmatter

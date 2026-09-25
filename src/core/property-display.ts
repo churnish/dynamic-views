@@ -59,16 +59,21 @@ export function parsePropertyList(csv: string): Set<string> {
   return new Set(splitPropertyNames(csv));
 }
 
+/** One entry of Obsidian's property registry, as the `metadataTypeManager` augment declares it. */
+type PropertyRegistryEntry = ReturnType<
+  App['metadataTypeManager']['getAllProperties']
+>[string];
+
 /**
  * Get property info from Obsidian's property registry
  * @param app - Obsidian App instance
  * @param propertyName - Property name (may include "note." prefix)
- * @returns Property info object with type/widget, or undefined if not found
+ * @returns The registry's entry for the property, or undefined if not found
  */
 function getPropertyInfo(
   app: App,
   propertyName: string
-): { type?: string; widget?: string } | undefined {
+): PropertyRegistryEntry | undefined {
   const fmProp = stripNotePrefix(propertyName);
   return app.metadataTypeManager.getAllProperties()[fmProp];
 }
@@ -156,43 +161,31 @@ export function normalizeSettingsPropertyNames(
   settings._displayNameMap = displayNameMap;
 }
 
+/** `PROPERTY_LABEL_MAP`, built from `DEFAULT_DISPLAY_TO_SYNTAX` so its `file.*` pairs are written once: each syntax name maps to its label, and each label to itself. */
+function buildPropertyLabelMap(): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const [label, syntaxName] of Object.entries(DEFAULT_DISPLAY_TO_SYNTAX)) {
+    labels[syntaxName] = label;
+    labels[label] = label;
+  }
+  // Bases's file-object property, labeled "file" as Bases labels it; absent from DEFAULT_DISPLAY_TO_SYNTAX, whose reverse lookup would read a bare `file` note property as it
+  labels['file.file'] = 'file';
+  labels.file = 'file';
+  // `file.ext` under TFile's own field name — Bases never emits it, so only a hand-written name reaches here
+  labels['file.extension'] = 'file extension';
+  // Bare `path` for `file.path`, label only: kept out of DEFAULT_DISPLAY_TO_SYNTAX for the same reason as `file`
+  labels.path = 'file path';
+  // The frontmatter tags property — a note property, so DEFAULT_DISPLAY_TO_SYNTAX's `file.*` pairs have nothing to derive it from
+  labels.tags = 'tags';
+  labels['note.tags'] = 'tags';
+  return labels;
+}
+
 /**
  * Map of technical property names to exact labels (no capitalization changes)
  */
-const PROPERTY_LABEL_MAP: Record<string, string> = {
-  'file.file': 'file',
-  file: 'file',
-  'file.name': 'file name',
-  'file name': 'file name',
-  'file.basename': 'file base name',
-  'file base name': 'file base name',
-  'file.ext': 'file extension',
-  'file.extension': 'file extension',
-  'file extension': 'file extension',
-  'file.backlinks': 'file backlinks',
-  'file backlinks': 'file backlinks',
-  'file.ctime': 'created time',
-  'created time': 'created time',
-  'file.embeds': 'file embeds',
-  'file embeds': 'file embeds',
-  'file.fullname': 'file full name',
-  'file full name': 'file full name',
-  'file.links': 'file links',
-  'file links': 'file links',
-  'file.path': 'file path',
-  path: 'file path',
-  'file path': 'file path',
-  'file.size': 'file size',
-  'file size': 'file size',
-  'file.tags': 'file tags',
-  'file tags': 'file tags',
-  tags: 'tags',
-  'note.tags': 'tags',
-  'file.mtime': 'modified time',
-  'modified time': 'modified time',
-  'file.folder': 'folder',
-  folder: 'folder',
-};
+const PROPERTY_LABEL_MAP: Readonly<Record<string, string>> =
+  buildPropertyLabelMap();
 
 /**
  * Normalize built-in property name to its display form.

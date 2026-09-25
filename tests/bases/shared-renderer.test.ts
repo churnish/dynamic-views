@@ -21,6 +21,7 @@ vi.mock('../../src/core/image-loader', () => ({
   scheduleAllImagesFailed: vi.fn(),
   filterBrokenUrls: vi.fn(),
   markImageBroken: vi.fn(),
+  brokenImageUrls: new Set<string>(),
   // Reimplemented rather than stubbed: the colour-card suite asserts on the
   // class and variable this writes, and importing the real module would pull in
   // slideshow.ts and the whole blob cache with it.

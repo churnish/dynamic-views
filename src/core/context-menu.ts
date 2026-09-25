@@ -169,8 +169,7 @@ export function showFileContextMenu(
     // the front of their section, which is where native shows them when the
     // click target was a link. Diffing menu.items is the only way to tell them
     // apart afterwards — they carry no marker of their own.
-    const menuItems = (menu as unknown as { items?: { dom?: HTMLElement }[] })
-      .items;
+    const menuItems = menu.items;
     const before = menuItems?.length ?? 0;
     app.workspace.handleExternalLinkContextMenu(menu, url);
     for (const added of menuItems?.slice(before) ?? [])

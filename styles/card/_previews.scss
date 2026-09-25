@@ -135,6 +135,7 @@ body.dynamic-views-text-preview-hyphenate .dynamic-views .card-text-preview {
     display: none;
   }
 
+  /* The glyph, its theme colours and the hidden state after a swipe are shared with the cover icon in card/_slideshow.scss. The inset stays local: this sits inside the thumbnail, not against the card edge. */
   .card-thumbnail.multi-image .thumbnail-indicator {
     position: absolute;
     /* Bottom-left. The glyph's ink is inset 0.393px inside its box on every
@@ -148,36 +149,7 @@ body.dynamic-views-text-preview-hyphenate .dynamic-views .card-text-preview {
     z-index: 3; /* Above .slideshow-img-current (z-index 2) */
     opacity: 1;
     transition: opacity var(--dynamic-views-anim-duration-fast) ease;
-
-    svg {
-      /* Same glyph as the cover icon, drawn identically — shared tokens rather
-         than matching literals, since the two were tuned separately and drifted.
-         The inset above stays local: this sits inside the thumbnail, not against
-         the card edge. */
-      width: var(--dynamic-views-multi-image-icon-size);
-      height: var(--dynamic-views-multi-image-icon-size);
-      stroke-width: var(--dynamic-views-multi-image-icon-stroke);
-      /* Mirrored so the stacked-sheet offset reads as depth going into the image */
-      transform: scaleX(-1);
-      filter: var(--dynamic-views-icon-shadow);
-    }
   }
-}
-
-/* Colour matches the cover slideshow icon — kept out of the block above so the
-   theme rules win without needing to out-specify the nested selector. */
-.theme-light .dynamic-views .thumbnail-indicator svg {
-  color: white;
-}
-
-.theme-dark .dynamic-views .thumbnail-indicator svg {
-  color: var(--dynamic-views-color-base-100);
-}
-
-/* Hide indicator after swipe. Restored by scroll, a tap elsewhere, pane focus loss,
-   or another surface claiming the slot — see multi-image-icon.ts. */
-.dynamic-views .card-thumbnail .thumbnail-indicator.dynamic-views-icon-hidden {
-  opacity: 0;
 }
 
 /* Hide during hover scrub. Gated on hover intent as well as scrub-hover: pointerenter

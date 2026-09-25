@@ -6,7 +6,11 @@
 import { App, TFile } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
 import { MAX_MULTI_IMAGES } from './constants';
-import { getYouTubeVideoId, getYouTubeThumbnailUrl } from './youtube-preview';
+import {
+  getYouTubeVideoId,
+  getYouTubeThumbnailUrl,
+  isYouTubePageUrl,
+} from './youtube-preview';
 import {
   stripWikilinkSyntax,
   isExternalUrl,
@@ -77,8 +81,9 @@ interface EmbedMatch {
   position: number;
 }
 
-/** What one embed contributes to the card: a URL that fills a slot for certain, a YouTube video whose thumbnail may not exist, or nothing. */
-type EmbedCandidate = { url: string } | { videoId: string } | null;
+/** What one embed contributes to the card: a URL that fills a slot for certain, a YouTube video whose thumbnail may not exist, a link to a file that does not exist yet, or nothing. */
+type EmbedCandidate =
+  { url: string } | { videoId: string } | { unresolvedLinkPath: string } | null;
 
 /** Resolve one embed path to what it contributes. The internal-path lookup is the costly part, which is why callers memoize the answer. */
 function resolveEmbedCandidate(
@@ -88,9 +93,11 @@ function resolveEmbedCandidate(
   includeYoutube: boolean
 ): EmbedCandidate {
   if (isExternalUrl(path)) {
-    // A YouTube URL is a video page, not an image — it contributes only its thumbnail
-    const videoId = getYouTubeVideoId(path);
-    if (videoId) return includeYoutube ? { videoId } : null;
+    // A YouTube page is not an image — a video contributes only its thumbnail, and a page naming no video contributes nothing
+    if (isYouTubePageUrl(path)) {
+      const videoId = getYouTubeVideoId(path);
+      return videoId && includeYoutube ? { videoId } : null;
+    }
     // Serialized to the form img.src reads back — see processImagePaths in image.ts
     return { url: toSerializedUrl(path) };
   }
@@ -99,7 +106,8 @@ function resolveEmbedCandidate(
   if (targetFile && VALID_IMAGE_EXTENSIONS.includes(targetFile.extension)) {
     return { url: app.vault.getResourcePath(targetFile) };
   }
-  return null;
+  // Fills no slot now, but an image created under the name it links would
+  return targetFile ? null : { unresolvedLinkPath: path };
 }
 
 /**
@@ -110,13 +118,15 @@ function resolveEmbedCandidate(
  * @param app - Obsidian App instance
  * @param options - Extraction options
  * @param maxImages - Slots left for embeds once the caller's own images are counted; bounds both the result and the YouTube probes started ahead of it
+ * @param unresolvedLinkPaths - Receives the link path of each embed ahead of the last slot that resolves to no file — an image that does not exist yet leaves no URL, so this is the only trace of it
  * @returns Array of validated image resource URLs in document order
  */
 export async function extractImageEmbeds(
   file: TFile,
   app: App,
   options?: EmbedExtractionOptions,
-  maxImages: number = MAX_MULTI_IMAGES
+  maxImages: number = MAX_MULTI_IMAGES,
+  unresolvedLinkPaths?: string[]
 ): Promise<string[]> {
   const { includeYoutube, includeCardLink, youtubeTargetWidth } =
     withEmbedExtractionDefaults(options);
@@ -235,7 +245,7 @@ export async function extractImageEmbeds(
       index++
     ) {
       const candidate = candidateAt(index);
-      if (!candidate) continue;
+      if (!candidate || 'unresolvedLinkPath' in candidate) continue;
       if ('url' in candidate) {
         certainSlots++;
         continue;
@@ -262,6 +272,11 @@ export async function extractImageEmbeds(
   ) {
     const candidate = candidateAt(index);
     if (!candidate) continue;
+    // Recorded here rather than where candidates resolve, so only an embed an arriving image could put on the card is reported
+    if ('unresolvedLinkPath' in candidate) {
+      unresolvedLinkPaths?.push(candidate.unresolvedLinkPath);
+      continue;
+    }
     if ('url' in candidate) {
       resultUrls.push(candidate.url);
       continue;

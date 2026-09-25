@@ -55,8 +55,9 @@ import {
   awaitingFrame,
   awaitsFrame,
   frameRaw,
+  heldFrame,
 } from '../../src/core/frame-state';
-import { markImageBroken } from '../../src/core/image-loader';
+import { brokenImageUrls, markImageBroken } from '../../src/core/image-loader';
 import {
   SCROLL_THROTTLE_MS,
   SLIDESHOW_ANIMATION_MS,
@@ -66,6 +67,7 @@ import {
   frameResponse,
   installBlobCacheStubs,
   mockFrame,
+  notFoundError,
   type BlobCacheStubs,
   type FrameResponse,
 } from '../helpers/blob-cache-fixtures';
@@ -277,9 +279,7 @@ describe('applyScrubImage', () => {
   it('hands a frame whose download proves broken to the recovery path', async () => {
     const state = webState('broken');
     const url = state.imageUrls[1];
-    requestUrl.mockRejectedValueOnce(
-      Object.assign(new Error('Request failed, status 404'), { status: 404 })
-    );
+    requestUrl.mockRejectedValueOnce(notFoundError());
 
     applyScrubImage(imgEl, url, state, onFrameBroken);
     await flushMicrotasks();
@@ -339,24 +339,12 @@ describe('setupTouchSwipeNavigation', () => {
     vi.mocked(focusFrame).mockClear();
     vi.mocked(focusFrame).mockImplementation(readyEverywhere);
     vi.mocked(markImageBroken).mockClear();
-
-    // Mock getBoundingClientRect for thumb
-    thumbEl.getBoundingClientRect = vi.fn(() => ({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 300,
-      bottom: 50,
-      width: 300,
-      height: 50,
-      toJSON: () => {},
-    }));
   });
 
   afterEach(() => {
     controller.abort();
     vi.useRealTimers();
+    brokenImageUrls.clear();
     while (document.body.firstChild) {
       document.body.removeChild(document.body.firstChild);
     }
@@ -868,6 +856,38 @@ describe('setupTouchSwipeNavigation', () => {
     }
   });
 
+  // Marked broken without being spliced from this card's set — another card sharing the image, or the image viewer, found it broken — so showing it only fetches a blank frame for recovery to splice
+  it('reset shows the first frame not marked broken, never assigning the one that is', () => {
+    const { reset } = mountSurface();
+    brokenImageUrls.add('/img/a.jpg');
+    const setSrc = vi.spyOn(HTMLImageElement.prototype, 'src', 'set');
+
+    try {
+      reset();
+
+      expect(heldFrame(currImg)?.raw).toBe('/img/b.jpg');
+      expect(setSrc).not.toHaveBeenCalledWith('/img/a.jpg');
+    } finally {
+      setSrc.mockRestore();
+    }
+  });
+
+  it('reset reports every image failed when every frame is marked broken, assigning none of them', () => {
+    const { reset } = mountSurface();
+    for (const url of imageUrls) brokenImageUrls.add(url);
+    const setSrc = vi.spyOn(HTMLImageElement.prototype, 'src', 'set');
+
+    try {
+      reset();
+
+      expect(onAllFailed).toHaveBeenCalledTimes(1);
+      expect(imageUrls).toEqual([]);
+      expect(setSrc).not.toHaveBeenCalled();
+    } finally {
+      setSrc.mockRestore();
+    }
+  });
+
   it('wraps from last to first on left swipe at end (looping default)', () => {
     imageUrls = ['/img/a.jpg', '/img/b.jpg'];
     mountSurface();
@@ -1112,6 +1132,118 @@ describe('setupTouchSwipeNavigation', () => {
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       false
     );
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+  });
+
+  // A primary press means no other pointer of its type is down, so the swipe's own lift went astray
+  it('drops a swipe whose lift never arrived at a primary press from another pointer', () => {
+    mountSurface();
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'touch',
+      pointerId: 1,
+      clientX: 50,
+    });
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'touch',
+      pointerId: 1,
+      clientX: 38,
+    });
+
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'touch',
+      pointerId: 2,
+      isPrimary: true,
+      clientX: 50,
+    });
+
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      false
+    );
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+  });
+
+  // ── A second finger ─────────────────────────────────────────────────────
+  //
+  // A second finger landing on the surface reports itself non-primary. Its
+  // press used to end the swipe under way and move the start point the first
+  // finger's next move measured from, and its lift cleared the first finger's
+  // direction decision.
+
+  /** Finger 1 pressing at `clientX`, `clientY`. */
+  function pressFirstFinger(clientX: number, clientY = 0): void {
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'touch',
+      pointerId: 1,
+      clientX,
+      clientY,
+    });
+  }
+
+  /** Finger 1 moving to `clientX`, `clientY`. */
+  function moveFirstFinger(clientX: number, clientY = 0): void {
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'touch',
+      pointerId: 1,
+      clientX,
+      clientY,
+    });
+  }
+
+  /** Finger 2 landing far from finger 1, while finger 1 is still down. */
+  function pressSecondFinger(): void {
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'touch',
+      pointerId: 2,
+      isPrimary: false,
+      clientX: 200,
+    });
+  }
+
+  it('leaves a swipe under way, and its scroll lock, to the first finger when a second one presses', () => {
+    const onFrameChange = vi.fn();
+    mountSurface({ onFrameChange });
+    pressFirstFinger(50);
+    moveFirstFinger(38);
+    expect(onFrameChange).toHaveBeenCalledTimes(1);
+
+    pressSecondFinger();
+
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      true
+    );
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
+
+    moveFirstFinger(36);
+
+    expect(onFrameChange).toHaveBeenCalledTimes(1);
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      true
+    );
+  });
+
+  it("measures a resting first finger's move from its own press, not a second finger's", () => {
+    const onFrameChange = vi.fn();
+    mountSurface({ onFrameChange });
+    pressFirstFinger(50);
+
+    pressSecondFinger();
+    moveFirstFinger(45);
+
+    expect(onFrameChange).not.toHaveBeenCalled();
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+  });
+
+  it("keeps the first finger's vertical decision through a second finger's press and lift", () => {
+    const onFrameChange = vi.fn();
+    mountSurface({ onFrameChange });
+    pressFirstFinger(50, 10);
+    moveFirstFinger(50, 25);
+
+    pressSecondFinger();
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch', pointerId: 2 });
+    moveFirstFinger(10, 25);
+
+    expect(onFrameChange).not.toHaveBeenCalled();
     expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
   });
 
@@ -1480,93 +1612,55 @@ describe('setupTouchSwipeNavigation', () => {
     expect(requestUrl).toHaveBeenCalledWith(urls[2]);
     expect(requestUrl).not.toHaveBeenCalledWith(urls[1]);
   });
-});
 
-// ── Mobile: only a finger may swipe ───────────────────────────────────────
-//
-// On mobile, a mouse, trackpad, or pen already hover-scrubs this surface, so
-// letting the same device also swipe it would fight the scrub. Body carries
-// `is-mobile`, read once at setup — matching the production code path.
+  // ── Mobile: only a finger may swipe ─────────────────────────────────────
+  //
+  // On mobile, a mouse, trackpad, or pen already hover-scrubs this surface, so
+  // letting the same device also swipe it would fight the scrub. Body carries
+  // `is-mobile`, read once at setup — matching the production code path.
 
-describe('setupTouchSwipeNavigation on mobile', () => {
-  let thumbEl: HTMLElement;
-  let currImg: HTMLImageElement;
-  let cardEl: HTMLElement;
-  let imageUrls: string[];
-  let controller: AbortController;
-  let preloadState: PreloadState;
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    document.body.classList.add('is-mobile');
-    ({ thumbEl, currImg, cardEl } = createDualImageThumb());
-
-    imageUrls = ['/img/a.jpg', '/img/b.jpg', '/img/c.jpg'];
-    controller = new AbortController();
-    preloadState = createPreloadState(imageUrls, controller.signal);
-    vi.mocked(focusFrame).mockImplementation(readyEverywhere);
-
-    thumbEl.getBoundingClientRect = vi.fn(() => ({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 300,
-      bottom: 50,
-      width: 300,
-      height: 50,
-      toJSON: () => {},
-    }));
-  });
-
-  afterEach(() => {
-    controller.abort();
-    vi.useRealTimers();
-    document.body.classList.remove('is-mobile');
-    while (document.body.firstChild) {
-      document.body.removeChild(document.body.firstChild);
-    }
-  });
-
-  /** These cases never break a frame, so the recovery path is a bare spy. */
-  function mountSurface(): TouchSwipeHandle {
-    assignFrame(currImg, imageUrls[0], imageUrls[0]);
-    return setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-      onFrameBroken: vi.fn(),
+  describe('on mobile', () => {
+    beforeEach(() => {
+      document.body.classList.add('is-mobile');
     });
-  }
 
-  it('a pen pointer sequence does not change the frame', () => {
-    mountSurface();
-
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      clientX: 50,
+    afterEach(() => {
+      document.body.classList.remove('is-mobile');
     });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      clientX: 38,
+
+    it('a pen pointer sequence does not change the frame', () => {
+      mountSurface();
+
+      firePointer(thumbEl, 'pointerdown', {
+        pointerType: 'pen',
+        pressure: 0.5,
+        clientX: 50,
+      });
+      firePointer(thumbEl, 'pointermove', {
+        pointerType: 'pen',
+        pressure: 0.5,
+        clientX: 38,
+      });
+      firePointer(thumbEl, 'pointerup', { pointerType: 'pen', pressure: 0.5 });
+
+      expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+      expect(currImg.classList.contains('slideshow-exit-left')).toBe(false);
     });
-    firePointer(thumbEl, 'pointerup', { pointerType: 'pen', pressure: 0.5 });
 
-    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
-    expect(currImg.classList.contains('slideshow-exit-left')).toBe(false);
-  });
+    it('a touch sequence still changes the frame', () => {
+      mountSurface();
 
-  it('a touch sequence still changes the frame', () => {
-    mountSurface();
+      firePointer(thumbEl, 'pointerdown', {
+        pointerType: 'touch',
+        clientX: 50,
+      });
+      firePointer(thumbEl, 'pointermove', {
+        pointerType: 'touch',
+        clientX: 38,
+      });
 
-    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
-    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
-
-    expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
+      expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
+    });
   });
 });
 

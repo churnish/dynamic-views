@@ -20,19 +20,13 @@ import {
   frameRaw,
   heldFrame,
 } from './frame-state';
+import { firstUnbrokenIndex } from './viewer-navigation';
 
-// Blob URL cache for external images, fetched once via requestUrl and served as
-// same-origin blob: URLs.
+// Blob URL cache for external images, fetched once via requestUrl and served as same-origin blob: URLs.
 //
-// This is NOT about avoiding re-downloads. It previously claimed Electron sends
-// Cache-Control: no-cache on cross-origin requests, making HTTP caching
-// ineffective — measured false: a repeat <img> load of the same cross-origin URL
-// completes in ~0ms and produces no network request at all. A request header
-// would be universal, so this is not host-specific either.
+// This is NOT about avoiding re-downloads. It previously claimed Electron sends Cache-Control: no-cache on cross-origin requests, making HTTP caching ineffective — measured false: a repeat <img> load of the same cross-origin URL completes in ~0ms and produces no network request at all. A request header would be universal, so this is not host-specific either.
 //
-// What the cache actually buys is a decoded, same-origin source ready before it
-// is needed, so a scrub or slideshow step swaps frames without a fetch-and-decode
-// mid-gesture. Judge any change to it on that, not on download counts.
+// What the cache actually buys is a decoded, same-origin source ready before it is needed, so a scrub or slideshow step swaps frames without a fetch-and-decode mid-gesture. Judge any change to it on that, not on download counts.
 /** A cached blob URL alongside the byte count it retains, so eviction can bound the cache by memory rather than by entry count. */
 interface CachedBlob {
   blobUrl: string;
@@ -45,6 +39,8 @@ let externalBlobBytes = 0;
 const BLOB_CACHE_LIMIT = 150;
 const BLOB_CACHE_BYTE_LIMIT_MOBILE = 64 * 1024 * 1024;
 const BLOB_CACHE_BYTE_LIMIT_DESKTOP = 256 * 1024 * 1024;
+// The share of both ceilings eviction frees the cache down to once either is reached. Freeing only what the incoming blob needed left the cache at its ceiling, so every fetch after the first eviction walked every open document again.
+const BLOB_CACHE_LOW_WATER = 0.8;
 // Deduplicate concurrent fetch requests for the same URL
 const pendingFetches = new Map<string, Promise<ExternalBlobResult>>();
 // Track URLs that failed validation to prevent retrying broken images
@@ -150,6 +146,35 @@ function collectDisplayedBlobUrls(docs: Document[]): Set<string> {
   return displayed;
 }
 
+/** Whether admitting a blob of `incomingBytes` would take the cache past `entryLimit` entries or `byteLimit` bytes. */
+function wouldExceed(
+  incomingBytes: number,
+  entryLimit: number,
+  byteLimit: number
+): boolean {
+  return (
+    externalBlobCache.size >= entryLimit ||
+    externalBlobBytes + incomingBytes > byteLimit
+  );
+}
+
+/** Revoke cached blobs oldest-first, skipping any an <img> displays, until a blob of `incomingBytes` fits under both limits. One query per open document up front, then a single walk of the Map. */
+function evictUndisplayedUntilFits(
+  incomingBytes: number,
+  entryLimit: number,
+  byteLimit: number
+): void {
+  const displayed = collectDisplayedBlobUrls(getDocuments());
+  for (const [origUrl, entry] of externalBlobCache) {
+    if (!wouldExceed(incomingBytes, entryLimit, byteLimit)) break;
+    if (displayed.has(entry.blobUrl)) continue;
+    URL.revokeObjectURL(entry.blobUrl);
+    externalBlobCache.delete(origUrl);
+    externalBlobBytes -= entry.bytes;
+  }
+  // Anything still over is on screen, or the incoming blob alone exceeds the limit. Overshoot rather than revoke a URL an <img> is displaying, which would blank that card.
+}
+
 /** Get the blob URL for an external image, fetching and caching it if needed through requestUrl (bypasses CORS, deduplicates concurrent requests). A non-external URL comes back as `cached` unchanged. */
 export async function getExternalBlobUrl(
   url: string
@@ -187,20 +212,12 @@ export async function getExternalBlobUrl(
       const byteLimit = Platform.isMobile
         ? BLOB_CACHE_BYTE_LIMIT_MOBILE
         : BLOB_CACHE_BYTE_LIMIT_DESKTOP;
-      const isOverLimit = () =>
-        externalBlobCache.size >= BLOB_CACHE_LIMIT ||
-        externalBlobBytes + blob.size > byteLimit;
-      if (isOverLimit()) {
-        // One query per open document up front, then a single oldest-first walk of the Map that skips anything on screen and stops once the new blob fits
-        const displayed = collectDisplayedBlobUrls(getDocuments());
-        for (const [origUrl, entry] of externalBlobCache) {
-          if (!isOverLimit()) break;
-          if (displayed.has(entry.blobUrl)) continue;
-          URL.revokeObjectURL(entry.blobUrl);
-          externalBlobCache.delete(origUrl);
-          externalBlobBytes -= entry.bytes;
-        }
-        // Anything still over is on screen, or the incoming blob alone exceeds the ceiling. Overshoot rather than revoke a URL an <img> is displaying, which would blank that card.
+      if (wouldExceed(blob.size, BLOB_CACHE_LIMIT, byteLimit)) {
+        evictUndisplayedUntilFits(
+          blob.size,
+          Math.floor(BLOB_CACHE_LIMIT * BLOB_CACHE_LOW_WATER),
+          byteLimit * BLOB_CACHE_LOW_WATER
+        );
       }
 
       externalBlobCache.set(url, { blobUrl, bytes: blob.size });
@@ -222,8 +239,7 @@ export async function getExternalBlobUrl(
 }
 
 // Time window to detect "undo" navigation (First→Last→First)
-// If user wraps backward (First→Last) then forward (Last→First) within this window,
-// animation direction is NOT reversed (treats it as accidental undo, not intentional wrap)
+// If user wraps backward (First→Last) then forward (Last→First) within this window, animation direction is NOT reversed (treats it as accidental undo, not intentional wrap)
 // Value chosen to match typical rapid navigation time while avoiding false positives
 const UNDO_WINDOW_MS = 2500;
 
@@ -233,10 +249,7 @@ const WHEEL_GESTURE_GAP_MS = 150; // Quiet period fallback to detect gesture end
 const TOUCH_SWIPE_THRESHOLD = 30; // Distance to trigger navigation
 const SWIPE_DETECT_THRESHOLD = 16; // Movement before a touch's direction is decided — aligns with platform paging slop
 
-// Gesture boundary detection via peak + decay phase:
-// After navigating, track peak |deltaX|. Enter "decay" when |dX| drops below
-// peak × DECAY_RATIO. After DECAY_MIN_EVENTS in decay, detect new gesture when
-// |dX| rises to ≥ decay minimum × RESUME_RATIO and ≥ RESUME_DELTA.
+// Gesture boundary detection via peak + decay phase: After navigating, track peak |deltaX|. Enter "decay" when |dX| drops below peak × DECAY_RATIO. After DECAY_MIN_EVENTS in decay, detect new gesture when |dX| rises to ≥ decay minimum × RESUME_RATIO and ≥ RESUME_DELTA.
 // Brief dips (< DECAY_MIN_EVENTS) are ignored as fluctuations in sustained swipes.
 const WHEEL_DECAY_RATIO = 0.3;
 const WHEEL_DECAY_MIN_EVENTS = 5;
@@ -412,6 +425,22 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
   let pendingMoveOn: { timeoutId: number; hiddenEl: HTMLImageElement } | null =
     null;
 
+  // Each element's listeners for the frame it holds — a step's load and error, or an in-place watch and its load — on one controller per frame. `once` alone left the one of a pair that never fired attached, to run on a later frame's events. Per element rather than per step: the frame keeps its listeners through its exit slide, where a failure must still be marked broken.
+  const frameListeners = new Map<HTMLImageElement, AbortController>();
+
+  // The signal for the frame an element is about to take, dropping whatever its previous frame left attached
+  const listenForFrame = (el: HTMLImageElement): AbortSignal => {
+    frameListeners.get(el)?.abort();
+    const controller = new AbortController();
+    frameListeners.set(el, controller);
+    return controller.signal;
+  };
+
+  const dropFrameListeners = (el: HTMLImageElement): void => {
+    frameListeners.get(el)?.abort();
+    frameListeners.delete(el);
+  };
+
   // Drops the pending move-on unrun. It unhides the element, as the move-on itself does before stepping, so the class cannot follow the element into its next role.
   const cancelPendingMoveOn = (): void => {
     if (pendingMoveOn === null) return;
@@ -446,6 +475,9 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
       activeExitClass,
       activeEnterClass
     );
+    // The swap emptied the outgoing element, so the frame it held takes its listeners and any hidden state with it
+    dropFrameListeners(els.currImg);
+    els.currImg.removeClass('dynamic-views-hidden');
 
     currentIndex = activeNewIndex;
     currentNeighbors = activeNeighbors;
@@ -458,6 +490,8 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
       finishAnimation();
       pendingTimeouts.forEach(clearTimeout);
       pendingTimeouts.clear();
+      for (const controller of frameListeners.values()) controller.abort();
+      frameListeners.clear();
     },
     { once: true }
   );
@@ -472,12 +506,29 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
     else assignFrame(el, url, getCachedBlobUrl(url));
   };
 
+  // Runs onSlideChange once the frame an element was just given has loaded
+  const notifyOnLoad = (
+    el: HTMLImageElement,
+    index: number,
+    frameSignal: AbortSignal
+  ): void => {
+    if (!onSlideChange) return;
+    el.addEventListener(
+      'load',
+      () => {
+        if (!signal.aborted) onSlideChange(index, el);
+      },
+      { once: true, signal: frameSignal }
+    );
+  };
+
   // Moves off a frame shown in place — the first frame, a recovery step's, a reset's — once it fails to load: marks it broken, then steps on in place the same way, or reports every image failed. A frame slid in is watched by its step's own listener instead.
   const watchShownFrame = (
     el: HTMLImageElement,
     url: string,
     direction: 1 | -1,
-    honorGestureDirection: boolean
+    honorGestureDirection: boolean,
+    frameSignal: AbortSignal
   ): void => {
     el.addEventListener(
       'error',
@@ -490,10 +541,12 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
           onAllFailed?.();
           return;
         }
+        // A slide is taking this frame off screen, and the frame it brings in is the one the user stepped to: stepping on in place would overwrite that frame with the one after it
+        if (isAnimating && getElements()?.currImg === el) return;
         el.addClass('dynamic-views-hidden');
         navigateFrame(direction, honorGestureDirection, true, false);
       },
-      { once: true, signal }
+      { once: true, signal: frameSignal }
     );
   };
 
@@ -527,22 +580,17 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
       currentNeighbors
     );
 
-    // Skip frames marked broken that the set still holds — a load that fails here, or a frame shown in place that fails, marks without splicing
-    let newIndex = landingIndex;
-    let skipped = 0;
-    while (
-      brokenImageUrls.has(imageUrls[newIndex]) &&
-      skipped < imageUrls.length
-    ) {
-      newIndex += direction;
-      if (newIndex < 0) newIndex = imageUrls.length - 1;
-      if (newIndex >= imageUrls.length) newIndex = 0;
-      skipped++;
-    }
-    // All alternatives exhausted, or landed back on the frame on screen — which a null shownIndex, the frame spliced out, never matches
-    if (skipped >= imageUrls.length || newIndex === shownIndex) {
+    // Skip frames marked broken that the set still holds — a load that fails here, or a frame shown in place that fails, marks without splicing. None found means every entry is broken, or the scan landed back on the frame on screen — which a null shownIndex, the frame spliced out, never matches.
+    const newIndex = firstUnbrokenIndex(
+      landingIndex,
+      direction,
+      imageUrls,
+      (url) => brokenImageUrls.has(url),
+      shownIndex
+    );
+    if (newIndex === -1) {
       // Only recovery navigates with skipAnimation, and it runs because the frame on screen just failed — so running out of alternatives there means every image has
-      if (skipAnimation && skipped >= imageUrls.length) {
+      if (skipAnimation && isExhausted()) {
         onAllFailed?.();
       }
       return;
@@ -560,19 +608,18 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
 
     // Skip animation: show the frame in place of the one on screen
     if (skipAnimation) {
-      watchShownFrame(currImg, newUrl, direction, honorGestureDirection);
+      const frameSignal = listenForFrame(currImg);
+      watchShownFrame(
+        currImg,
+        newUrl,
+        direction,
+        honorGestureDirection,
+        frameSignal
+      );
       showUnclaimed(currImg, newUrl);
       currentIndex = newIndex;
       currentNeighbors = newNeighbors;
-      if (onSlideChange) {
-        currImg.addEventListener(
-          'load',
-          () => {
-            if (!signal.aborted) onSlideChange(newIndex, currImg);
-          },
-          { once: true, signal }
-        );
-      }
+      notifyOnLoad(currImg, newIndex, frameSignal);
       return;
     }
 
@@ -580,16 +627,10 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
     activeNewIndex = newIndex;
     activeNeighbors = newNeighbors;
 
+    const frameSignal = listenForFrame(nextImg);
+
     // Notify about slide change. Armed here, past the skip branch: a step that shows its frame in place never loads this element, so a notice armed on it waited for the next slide's load and fired beside that slide's own.
-    if (onSlideChange) {
-      nextImg.addEventListener(
-        'load',
-        () => {
-          if (!signal.aborted) onSlideChange(newIndex, nextImg);
-        },
-        { once: true, signal }
-      );
-    }
+    notifyOnLoad(nextImg, newIndex, frameSignal);
 
     // A failed incoming frame: hide it, let the slide finish, then move on without claiming. `loadFailed` records a load that failed here; a download found broken is already in brokenImageUrls, which the skip loop reads.
     const moveOnFromIncoming = (loadFailed: boolean): void => {
@@ -626,7 +667,7 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
         if (heldFrame(nextImg)?.raw !== newUrl) return;
         moveOnFromIncoming(true);
       },
-      { once: true, signal }
+      { once: true, signal: frameSignal }
     );
 
     if (preloadState && userInitiated) {
@@ -717,18 +758,11 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
     const resetUrl = imageUrls[resetIndex];
     // Already showing it, loaded or still loading: writing the same source again would restart its load for nothing
     if (heldFrame(currImg)?.raw === resetUrl) return;
-    watchShownFrame(currImg, resetUrl, 1, false);
+    const frameSignal = listenForFrame(currImg);
+    watchShownFrame(currImg, resetUrl, 1, false, frameSignal);
     showUnclaimed(currImg, resetUrl);
     // Trigger onSlideChange callback on reset
-    if (onSlideChange) {
-      currImg.addEventListener(
-        'load',
-        () => {
-          if (!signal.aborted) onSlideChange(resetIndex, currImg);
-        },
-        { once: true, signal }
-      );
-    }
+    notifyOnLoad(currImg, resetIndex, frameSignal);
   };
 
   const navigate = (
@@ -741,7 +775,8 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
   // The first frame, which the renderer showed before this navigator existed
   const initialElements = getElements();
   if (initialElements && imageUrls.length > 0) {
-    watchShownFrame(initialElements.currImg, imageUrls[0], 1, false);
+    const { currImg } = initialElements;
+    watchShownFrame(currImg, imageUrls[0], 1, false, listenForFrame(currImg));
   }
 
   return { navigate, reset };
@@ -897,8 +932,7 @@ export function setupSwipeGestures(
     coverEl.addEventListener('wheel', onWheel, { signal });
   }
 
-  // Touch swipes on a desktop touchscreen. Slide never renders on mobile, so
-  // nothing here needs to keep Obsidian's mobile sidebar swipe out.
+  // Touch swipes on a desktop touchscreen. Slide never renders on mobile, so nothing here needs to keep Obsidian's mobile sidebar swipe out.
   let touchStartX = 0;
   let touchStartY = 0;
   let touchNavigated = false;
@@ -911,9 +945,7 @@ export function setupSwipeGestures(
       touchStartY = e.touches[0].clientY;
       touchNavigated = false;
       isHorizontalSwipe = false;
-      // No preload here: a finger landing on a cover is as often the start of a
-      // vertical scroll flick as of a swipe, so the set is warmed by the first
-      // navigation instead — the earliest point the touch has stated an intent.
+      // No preload here: a finger landing on a cover is as often the start of a vertical scroll flick as of a swipe, so the set is warmed by the first navigation instead — the earliest point the touch has stated an intent.
     },
     // Passive: this only records where the touch began, and a blocking touchstart would make every touch on the cover wait on it before scrolling. The touchmove below is what holds the page still.
     { signal, capture: true, passive: true }
@@ -1485,8 +1517,7 @@ export function setupHoverZoomEligibility(
     { signal }
   );
 
-  // Return function to clear class from old image after animation
-  // (the element that just became .slideshow-img-next still has the class)
+  // Return function to clear class from old image after animation (the element that just became .slideshow-img-next still has the class)
   return () => {
     const nextImg = imageEmbed.querySelector('.slideshow-img-next');
     nextImg?.classList.remove('hover-zoom-eligible');

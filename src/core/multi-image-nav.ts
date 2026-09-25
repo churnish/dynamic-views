@@ -22,7 +22,11 @@ import {
 import { canPointerSwipe } from './hover-and-touch';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { hasBodyClass } from '../utils/style-settings';
-import { handleImageLoad, markImageBroken } from './image-loader';
+import {
+  brokenImageUrls,
+  handleImageLoad,
+  markImageBroken,
+} from './image-loader';
 import { isClearedImageSrc } from './image';
 import {
   addScrollIndicatorRestore,
@@ -153,7 +157,7 @@ export interface TouchSwipeHandle {
   reset: () => void;
   /** Teardown: finishes any slide and drops the gesture state — its flags, `scrub-hover` and the scroll lock — but shows no frame, since the surface is going. */
   dispose: () => void;
-  /** Show the first frame without claiming and empty the incoming element, leaving a swipe still under way — its gesture flags, `scrub-hover` and the scroll lock — alone. For use with no slide running. */
+  /** Show the first frame not marked broken, without claiming, and empty the incoming element, leaving a swipe still under way — its gesture flags, `scrub-hover` and the scroll lock — alone. With every frame marked broken it shows none, and reports every image failed through `onFrameBroken`. For use with no slide running. */
   showFirstFrame: () => void;
   /** Move off a frame that just failed on `el`, judged by the slide running at the moment of the call. */
   recover: (el: HTMLImageElement) => void;
@@ -167,8 +171,8 @@ export function setupTouchSwipeNavigation(
   let touchStartX = 0;
   let touchStartY = 0;
   let swipeActive = false;
-  /** The pointer whose swipe is under way — only its own lift or cancel ends it. */
-  let swipePointerId: number | null = null;
+  /** The pointer whose press the surface follows, from its accepted pointerdown to its own lift or cancel. Every other pointer is ignored meanwhile, so a second finger can neither end the swipe nor move the start point the first one measures from. */
+  let pressPointerId: number | null = null;
   /** Once gesture direction is decided (horizontal or vertical), lock it for the touch. */
   let directionLocked = false;
   /** The frame on screen's index as of the last swipe or recovery — only the fallback a swipe steps from once the set no longer holds that frame. */
@@ -176,8 +180,7 @@ export function setupTouchSwipeNavigation(
 
   const { scrubEl, imageUrls, signal } = opts;
 
-  // Read once per setup, not per event — on mobile a mouse/trackpad/pen
-  // already hover-scrubs this surface, so only a finger may also swipe it.
+  // Read once per setup, not per event — on mobile a mouse/trackpad/pen already hover-scrubs this surface, so only a finger may also swipe it.
   const isMobile = hasBodyClass('is-mobile');
 
   // Lazy-cached indicator — created after setupTouchSwipeNavigation returns
@@ -199,22 +202,31 @@ export function setupTouchSwipeNavigation(
     scrubEl.classList.remove('scrub-hover');
     scrollContainer?.classList.remove('dynamic-views-scroll-locked');
     swipeActive = false;
-    swipePointerId = null;
+    directionLocked = false;
+  };
+
+  /** Stop following the press, ending the swipe it made if it made one. A press that never swiped leaves `scrub-hover` alone: the hover scrub sets it too. */
+  const endPress = (): void => {
+    if (swipeActive) endSwipe();
+    pressPointerId = null;
     directionLocked = false;
   };
 
   scrubEl.addEventListener(
     'pointerdown',
     (e: PointerEvent) => {
-      // A swipe still active at a new press never received its lift — a pen that lifted off the surface where capture failed — and would hold the view's scroll lock until some later swipe ended. Ahead of the filter, so a press of any kind clears it.
-      if (swipeActive) endSwipe();
+      if (pressPointerId !== null) {
+        // A second finger while the followed one is still down, which reports itself non-primary
+        if (e.pointerId !== pressPointerId && !e.isPrimary) return;
+        // The followed pointer's lift never arrived — a pen that lifted off the surface where capture failed. The same pointer cannot press twice without lifting, and a primary press means no other pointer of its type is down; a primary one of another type is taken the same way, since a pen and a finger pressing together is rarer than a lost lift. Left alone, its swipe would hold the view's scroll lock until some later swipe ended. Ahead of the filter, so a press of any kind clears it.
+        endPress();
+      }
       if (!canPointerSwipe(e, isMobile)) return;
+      pressPointerId = e.pointerId;
       touchStartX = e.clientX;
       touchStartY = e.clientY;
       directionLocked = false;
-      // No preload here: a finger landing on a scrubbable surface is as often the
-      // start of a vertical scroll flick as of a swipe, and warming the set on
-      // entry spends a phone's radio on cards the user is only scrolling past.
+      // No preload here: a finger landing on a scrubbable surface is as often the start of a vertical scroll flick as of a swipe, and warming the set on entry spends a phone's radio on cards the user is only scrolling past.
     },
     { signal, passive: true }
   );
@@ -222,7 +234,12 @@ export function setupTouchSwipeNavigation(
   scrubEl.addEventListener(
     'pointermove',
     (e: PointerEvent) => {
-      if (!canPointerSwipe(e, isMobile) || directionLocked) return;
+      if (
+        e.pointerId !== pressPointerId ||
+        !canPointerSwipe(e, isMobile) ||
+        directionLocked
+      )
+        return;
       const deltaX = e.clientX - touchStartX;
       const deltaY = e.clientY - touchStartY;
       const absX = Math.abs(deltaX);
@@ -236,8 +253,7 @@ export function setupTouchSwipeNavigation(
       directionLocked = true;
       if (absY >= absX) return;
 
-      // A zero-length set would make the wrap modulo below produce NaN. The hover
-      // path guards this at its own entry; this path had no equivalent.
+      // A zero-length set would make the wrap modulo below produce NaN. The hover path guards this at its own entry; this path had no equivalent.
       if (imageUrls.length === 0) return;
 
       const roles = roleElements(scrubEl);
@@ -256,7 +272,6 @@ export function setupTouchSwipeNavigation(
       // One swipe = one image change, then lock until pointerup
       // Swipe left (negative deltaX) = next, swipe right = previous (natural scrolling)
       swipeActive = true;
-      swipePointerId = e.pointerId;
       // Held to the surface so the lift is delivered here even off it: a finger is captured implicitly, a pen is not, and a pen lifted elsewhere left the scroll lock behind.
       try {
         scrubEl.setPointerCapture(e.pointerId);
@@ -336,17 +351,14 @@ export function setupTouchSwipeNavigation(
   scrubEl.addEventListener(
     'pointerup',
     (e: PointerEvent) => {
-      if (!swipeActive) {
-        // A touch that never swiped holds no lock and no scrub state — only its direction decision ends here
-        if (canPointerSwipe(e, isMobile)) directionLocked = false;
-        return;
-      }
       // Matched by id rather than filtered like a press: a pen reports pressure 0 once lifted, which the swipe filter reads as hovering, so its lift would leave the scroll lock on
-      if (e.pointerId !== swipePointerId) return;
-      endSwipe();
+      if (e.pointerId !== pressPointerId) return;
+      const swiped = swipeActive;
+      endPress();
+      // A press that never swiped held no lock and no scrub state, and the click its lift synthesizes is a tap the user meant
+      if (!swiped) return;
       // Suppress the click synthesized from this touch (card open / image viewer).
-      // Auto-removed — swipes don't always generate a click on WebKit,
-      // so a stale handler would eat the user's next deliberate tap.
+      // Auto-removed — swipes don't always generate a click on WebKit, so a stale handler would eat the user's next deliberate tap.
       const suppress = (ev: MouseEvent) => {
         ev.stopPropagation();
         ev.preventDefault();
@@ -369,14 +381,9 @@ export function setupTouchSwipeNavigation(
   scrubEl.addEventListener(
     'pointercancel',
     (e: PointerEvent) => {
-      // A swipe under way ends on its own pointer's cancel, whatever that pointer reports — see the lift above
-      if (
-        swipeActive
-          ? e.pointerId !== swipePointerId
-          : !canPointerSwipe(e, isMobile)
-      )
-        return;
-      endSwipe();
+      // The followed press ends on its own pointer's cancel, whatever that pointer reports — see the lift above
+      if (e.pointerId !== pressPointerId) return;
+      endPress();
     },
     { signal, passive: true }
   );
@@ -407,12 +414,23 @@ export function setupTouchSwipeNavigation(
     currentIndex = 0;
     const roles = roleElements(scrubEl);
     if (!roles) return;
-    const firstUrl = imageUrls[0];
+    clearFrame(roles.nextImg);
+    // Past any entry marked broken yet still in the set — by another card sharing the image, or the image viewer — which would only fetch a blank frame for recovery to splice
+    const firstIndex = imageUrls.findIndex((url) => !brokenImageUrls.has(url));
+    if (firstIndex === -1) {
+      // Every entry is marked broken, so each is spliced through the one recovery path, whose last splice reports every image failed. Reported against the emptied incoming element, which holds none of them, so recovery only splices rather than moving the frame on screen back here.
+      for (const url of [...imageUrls]) {
+        if (imageUrls.length === 0) break;
+        opts.onFrameBroken(url, roles.nextImg);
+      }
+      return;
+    }
+    currentIndex = firstIndex;
+    const firstUrl = imageUrls[firstIndex];
     // Left alone when already held, loaded or still loading: writing the same source again would restart its load for nothing
-    if (firstUrl && heldFrame(roles.currImg)?.raw !== firstUrl) {
+    if (heldFrame(roles.currImg)?.raw !== firstUrl) {
       showFrameUnclaimed(opts.preloadState, roles.currImg, firstUrl);
     }
-    clearFrame(roles.nextImg);
   };
 
   const recover = (el: HTMLImageElement): void => {

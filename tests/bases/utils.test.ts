@@ -1,15 +1,20 @@
-import { vi } from 'vitest';
+import { vi, type Mock } from 'vitest';
 import type { BasesEntry } from 'obsidian';
 import {
   processGroups,
   serializeGroupKey,
   getSortMethod,
   setupBasesSwipePrevention,
+  setupIndicatorRestoreTriggers,
   estimatePaneRange,
   getTopmostVisibleGroupIndex,
   scrollToGroupIndex,
   loadContentForEntries,
 } from '../../src/bases/utils';
+import {
+  claimIndicator,
+  restoreActiveIndicator,
+} from '../../src/core/multi-image-icon';
 import { App, TFile } from 'obsidian';
 
 // Mock utils.ts's content-loading and navigation imports — the loadContentForEntries suite drives the loader mocks directly
@@ -485,6 +490,12 @@ describe('processGroups', () => {
     expect(result[0].entries.map((e) => e.file)).toEqual([other, replacement]);
   });
 
+  it('hands back the group entry array itself when nothing is shuffled', () => {
+    const group = makeGroup(['a.md', 'b.md'].map(makeFile).map(makeEntry));
+
+    expect(processGroups([group], false, [])[0].entries).toBe(group.entries);
+  });
+
   it('leaves the caller group entry array unmutated', () => {
     const [a, b] = ['a.md', 'b.md'].map(makeFile);
     const entries = [a, b].map(makeEntry);
@@ -551,11 +562,9 @@ describe('loadContentForEntries — date-typed text preview', () => {
 });
 
 describe('loadContentForEntries — property lists', () => {
-  it('walks the split text preview list and hands the title list over split', async () => {
+  it('walks the split text preview list', async () => {
     const { getBasesPropertyValue } =
       (await import('../../src/core/property-extraction')) as any;
-    const { resolveCardTitle } =
-      (await import('../../src/core/data-transform')) as any;
     const { loadTextPreviewsForEntries } =
       (await import('../../src/core/content-loader')) as any;
 
@@ -598,13 +607,163 @@ describe('loadContentForEntries — property lists', () => {
     ).toEqual(['note.blurb', 'note.summary']);
     const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls.at(-1);
     expect(textPreviewEntries[0].textPreviewData).toBe('Second wins');
-    expect(resolveCardTitle).toHaveBeenLastCalledWith(
+  });
+});
+
+// The title feeds only the loader's first-line comparison, so it is resolved only for a note the loader will read under ifMatchesTitle
+describe('loadContentForEntries — first-line title', () => {
+  let resolveCardTitle: Mock;
+  let getBasesPropertyValue: Mock;
+  let loadTextPreviewsForEntries: Mock;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    ({ resolveCardTitle } =
+      (await import('../../src/core/data-transform')) as any);
+    ({ getBasesPropertyValue } =
+      (await import('../../src/core/property-extraction')) as any);
+    ({ loadTextPreviewsForEntries } =
+      (await import('../../src/core/content-loader')) as any);
+    getBasesPropertyValue.mockReset();
+    getBasesPropertyValue.mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    document.body.classList.remove('dynamic-views-omit-first-line-never');
+  });
+
+  /** One entry through the text preview branch: what the loader was handed, and the arguments that produced it. */
+  const run = async (
+    settingsOverrides: Record<string, unknown>,
+    extension = 'md'
+  ) => {
+    const resolvedFile = new TFile();
+    resolvedFile.path = `note.${extension}`;
+    const app = new App();
+    app.vault.getAbstractFileByPath = vi.fn().mockReturnValue(resolvedFile);
+    const entry: any = {
+      file: {
+        path: `note.${extension}`,
+        basename: 'note',
+        extension,
+        stat: { ctime: 1, mtime: 2 },
+      },
+      getValue: vi.fn(),
+    };
+    const settings: any = {
+      textPreviewProperty: '',
+      showNoteContent: true,
+      titleProperty: 'note.title, file.name',
+      imageProperty: '',
+      showFileImages: 'never',
+      ...settingsOverrides,
+    };
+    await loadContentForEntries(
+      [entry],
+      settings,
+      app,
+      new WeakMap(),
+      new WeakMap(),
+      1
+    );
+    const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls.at(-1)!;
+    return { app, entry, settings, textPreviewEntry: textPreviewEntries[0] };
+  };
+
+  it('hands the title list over split for a note read under ifMatchesTitle', async () => {
+    resolveCardTitle.mockReturnValueOnce('My Title');
+
+    const { app, entry, settings, textPreviewEntry } = await run({});
+
+    expect(resolveCardTitle).toHaveBeenCalledWith(
       app,
       entry,
       ['note.title', 'file.name'],
       1,
       2,
       settings
+    );
+    expect(textPreviewEntry.titleString).toBe('My Title');
+  });
+
+  it('resolves the title when the property holds only whitespace, which falls back to the note', async () => {
+    getBasesPropertyValue.mockReturnValue({ data: '   ' });
+
+    await run({ textPreviewProperty: 'note.summary' });
+
+    expect(resolveCardTitle).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the title when the text preview property holds a value', async () => {
+    getBasesPropertyValue.mockReturnValue({ data: 'A summary' });
+
+    const { textPreviewEntry } = await run({
+      textPreviewProperty: 'note.summary',
+    });
+
+    expect(textPreviewEntry.textPreviewData).toBe('A summary');
+    expect(textPreviewEntry.titleString).toBeUndefined();
+    expect(resolveCardTitle).not.toHaveBeenCalled();
+  });
+
+  it('skips the title when note content is off', async () => {
+    await run({ textPreviewProperty: 'note.summary', showNoteContent: false });
+
+    expect(resolveCardTitle).not.toHaveBeenCalled();
+  });
+
+  it('skips the title when the first line is never compared', async () => {
+    document.body.classList.add('dynamic-views-omit-first-line-never');
+
+    await run({});
+
+    expect(resolveCardTitle).not.toHaveBeenCalled();
+  });
+
+  it('skips the title for a file that is not Markdown', async () => {
+    await run({}, 'pdf');
+
+    expect(resolveCardTitle).not.toHaveBeenCalled();
+  });
+});
+
+// The gate reads the is-mobile body class the hiding swipe reads, so the mock's Platform.isMobile, false throughout, must not decide it
+describe('setupIndicatorRestoreTriggers', () => {
+  afterEach(() => {
+    document.body.classList.remove('is-mobile');
+    restoreActiveIndicator();
+  });
+
+  /** A view container with its triggers set up, a tap target inside it, and an indicator a swipe has hidden. */
+  const setUp = () => {
+    const containerEl = document.createElement('div');
+    const tapTarget = containerEl.createDiv('card-content');
+    const indicator = document.createElement('div');
+    indicator.classList.add('dynamic-views-icon-hidden');
+    claimIndicator(indicator);
+    setupIndicatorRestoreTriggers(containerEl, new App(), vi.fn(), vi.fn());
+    return { tapTarget, indicator };
+  };
+
+  it('restores a swipe-hidden indicator on a tap elsewhere when the body carries is-mobile', () => {
+    document.body.classList.add('is-mobile');
+    const { tapTarget, indicator } = setUp();
+
+    tapTarget.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+
+    expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
+      false
+    );
+  });
+
+  // A desktop touchscreen swipe hides the icon too (canPointerSwipe admits touch on every platform), so the restore trigger must not be gated on is-mobile
+  it('restores a swipe-hidden indicator on a tap elsewhere without is-mobile', () => {
+    const { tapTarget, indicator } = setUp();
+
+    tapTarget.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+
+    expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
+      false
     );
   });
 });

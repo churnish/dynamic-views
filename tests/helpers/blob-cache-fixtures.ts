@@ -83,6 +83,13 @@ export function mockFrame(requestUrl: Mock, megabytes: number): void {
   requestUrl.mockResolvedValueOnce(frameResponse(megabytes));
 }
 
+/** The rejection `requestUrl` gives a 404: an Error carrying a numeric `status`, the one shape that marks an image unusable rather than transiently unreachable. */
+export function notFoundError(): Error & { status: number } {
+  return Object.assign(new Error('Request failed, status 404'), {
+    status: 404,
+  });
+}
+
 /** A promise the test settles, standing in for one in-flight `requestUrl` or load. */
 export function deferred<T>(): {
   promise: Promise<T>;

@@ -44,6 +44,7 @@ import {
 import {
   deferred,
   installBlobCacheStubs,
+  notFoundError,
   type BlobCacheStubs,
 } from '../helpers/blob-cache-fixtures';
 import {
@@ -398,6 +399,37 @@ describe('createSlideshowNavigator', () => {
         setSrc.mockRestore();
       }
     });
+
+    // The element keeps its frame for the whole exit slide, and a failure there used to step on in place from the frame the user had just stepped to
+    it('keeps the frame a slide brings in on screen when the frame shown in place fails while sliding out', () => {
+      vi.useFakeTimers();
+      const urls = [
+        'https://example.com/exiting-a.png',
+        'https://example.com/exiting-b.png',
+        'https://example.com/exiting-c.png',
+      ];
+      const { navigate, embed, currImg, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+      });
+
+      navigate(1);
+      vi.advanceTimersByTime(100);
+      currImg.dispatchEvent(new Event('error'));
+
+      // Marked for every later step, and nothing else
+      expect(brokenImageUrls.has(urls[0])).toBe(true);
+      expect(frameRaw(nextImg)).toBe(urls[1]);
+      expect(currImg.classList.contains('dynamic-views-hidden')).toBe(false);
+
+      vi.advanceTimersByTime(200);
+
+      expect(roleElements(embed)!.currImg).toBe(nextImg);
+      expect(heldFrame(nextImg)?.raw).toBe(urls[1]);
+      expect(frameRaw(currImg)).toBeUndefined();
+      expect(currImg.classList.contains('dynamic-views-hidden')).toBe(false);
+      expect(onAllFailed).not.toHaveBeenCalled();
+    });
   });
 
   describe('slide change notice', () => {
@@ -428,6 +460,36 @@ describe('createSlideshowNavigator', () => {
 
       expect(onSlideChange).toHaveBeenCalledTimes(2);
       expect(onSlideChange).toHaveBeenLastCalledWith(2, nextImg);
+    });
+
+    // A frame that failed kept the notice armed for it, which then fired on the element's next load with the failed frame's index
+    it("notifies a later frame's load once, with its own index, on an element whose earlier frame failed", () => {
+      vi.useFakeTimers();
+      const onSlideChange = vi.fn();
+      const urls = [
+        'https://example.com/stale-a.png',
+        'https://example.com/stale-b.png',
+        'https://example.com/stale-c.png',
+        'https://example.com/stale-d.png',
+      ];
+      const { navigate, nextImg } = mountNavigator(urls, {
+        signal: controller.signal,
+        onAllFailed,
+        onSlideChange,
+      });
+
+      // b fails on its way in, and the move-on slides c in on the other element
+      navigate(1);
+      nextImg.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(300 + 50 + 300);
+
+      // The element b failed on brings d in
+      navigate(1);
+      expect(frameRaw(nextImg)).toBe(urls[3]);
+      nextImg.dispatchEvent(new Event('load'));
+
+      expect(onSlideChange).toHaveBeenCalledTimes(1);
+      expect(onSlideChange).toHaveBeenCalledWith(3, nextImg);
     });
   });
 
@@ -660,11 +722,7 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/found-1.png',
         'app://local/found-2.png',
       ];
-      requestUrl.mockRejectedValueOnce(
-        Object.assign(new Error('Request failed, status 404'), {
-          status: 404,
-        })
-      );
+      requestUrl.mockRejectedValueOnce(notFoundError());
       const state = createPreloadState(urls, controller.signal);
       const { navigate, currImg, nextImg } = mountNavigator(urls, {
         signal: controller.signal,
@@ -694,11 +752,7 @@ describe('createSlideshowNavigator', () => {
         'app://local/spliced-3.png',
       ];
       const [, broken, after] = urls;
-      requestUrl.mockRejectedValueOnce(
-        Object.assign(new Error('Request failed, status 404'), {
-          status: 404,
-        })
-      );
+      requestUrl.mockRejectedValueOnce(notFoundError());
       const state = createPreloadState(
         urls,
         controller.signal,
@@ -755,9 +809,7 @@ describe('createSlideshowNavigator', () => {
       // The slide is over, and the frame it brought in still waits on its download
       expect(awaitsFrame(current(), broken)).toBe(true);
 
-      download.reject(
-        Object.assign(new Error('Request failed, status 404'), { status: 404 })
-      );
+      download.reject(notFoundError());
       await flushMicrotasks();
 
       expect(urls).toEqual([kept]);
@@ -810,11 +862,7 @@ describe('createSlideshowNavigator', () => {
         navigate(-1);
         vi.advanceTimersByTime(300);
         for (const index of failing) {
-          downloads.get(frames[index])!.reject(
-            Object.assign(new Error('Request failed, status 404'), {
-              status: 404,
-            })
-          );
+          downloads.get(frames[index])!.reject(notFoundError());
           await flushMicrotasks();
         }
         expect(urls).toEqual([frames[0], frames[1]]);
@@ -882,11 +930,7 @@ describe('createSlideshowNavigator', () => {
           incoming: () => inRole('slideshow-img-next'),
           /** Answer the held download with a 404 and let the outcome reach the navigator. */
           fail404: async (): Promise<void> => {
-            download.reject(
-              Object.assign(new Error('Request failed, status 404'), {
-                status: 404,
-              })
-            );
+            download.reject(notFoundError());
             await flushMicrotasks();
           },
         };

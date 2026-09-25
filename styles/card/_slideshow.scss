@@ -187,17 +187,27 @@
   }
 }
 
-/* Arrows and the multi-image icon take the same color in each theme, so one rule per theme serves all three */
+/* Arrows and both multi-image indicators — the cover icon and the thumbnail indicator — take the same color in each theme, so one rule per theme serves all four */
 .theme-light
   .dynamic-views
-  :is(.slideshow-nav-left, .slideshow-nav-right, .slideshow-icon)
+  :is(
+    .slideshow-nav-left,
+    .slideshow-nav-right,
+    .slideshow-icon,
+    .thumbnail-indicator
+  )
   svg {
   color: white;
 }
 
 .theme-dark
   .dynamic-views
-  :is(.slideshow-nav-left, .slideshow-nav-right, .slideshow-icon)
+  :is(
+    .slideshow-nav-left,
+    .slideshow-nav-right,
+    .slideshow-icon,
+    .thumbnail-indicator
+  )
   svg {
   color: var(--dynamic-views-color-base-100);
 }
@@ -229,27 +239,29 @@
     opacity: 1;
     pointer-events: none;
     transition: opacity var(--dynamic-views-anim-duration-fast) ease;
+  }
 
-    svg {
-      /* Drawn glyph height is locked equal to the URL button's, with pen weight as
-         the only free knob. Sizing the svg box does NOT size the glyph: Lucide's
-         copy fills 20 of its 24 viewBox units where arrow-up-right fills only
-         10, so an equal box draws copy nearly twice as tall.
+  /* The multi-image glyph, drawn identically by the cover icon and the thumbnail indicator. A selector list rather than one :is(), so each keeps its own specificity: :is() would lift the cover's to the thumbnail's (0,4,1), above the mobile cover size below. */
+  .slideshow-icon svg,
+  .card-thumbnail.multi-image .thumbnail-indicator svg {
+    /* Drawn glyph height is locked equal to the URL button's, with pen weight as
+       the only free knob. Sizing the svg box does NOT size the glyph: Lucide's
+       copy fills 20 of its 24 viewBox units where arrow-up-right fills only
+       10, so an equal box draws copy nearly twice as tall.
 
-         box = target_ink * 24 / (20 + pen). Target is the URL button's own drawn
-         height plus 2px — 9.792 + 2 — because an exactly equal height reads
-         slightly small next to the URL button's sparse diagonal, which the eye
-         follows further than its ink. Pen is deliberately lighter than the URL
-         icon's rendered 1.458px: copy is two nested shapes, so equal pen weight
-         crowds them and reads as squat, where the URL button is one open stroke
-         with nothing beside it. */
-      width: var(--dynamic-views-multi-image-icon-size);
-      height: var(--dynamic-views-multi-image-icon-size);
-      stroke-width: var(--dynamic-views-multi-image-icon-stroke);
-      /* Mirrored so the stacked-sheet offset reads as depth going into the image */
-      transform: scaleX(-1);
-      filter: var(--dynamic-views-icon-shadow);
-    }
+       box = target_ink * 24 / (20 + pen). Target is the URL button's own drawn
+       height plus 2px — 9.792 + 2 — because an exactly equal height reads
+       slightly small next to the URL button's sparse diagonal, which the eye
+       follows further than its ink. Pen is deliberately lighter than the URL
+       icon's rendered 1.458px: copy is two nested shapes, so equal pen weight
+       crowds them and reads as squat, where the URL button is one open stroke
+       with nothing beside it. */
+    width: var(--dynamic-views-multi-image-icon-size);
+    height: var(--dynamic-views-multi-image-icon-size);
+    stroke-width: var(--dynamic-views-multi-image-icon-stroke);
+    /* Mirrored so the stacked-sheet offset reads as depth going into the image */
+    transform: scaleX(-1);
+    filter: var(--dynamic-views-icon-shadow);
   }
 }
 
@@ -287,9 +299,12 @@
   opacity: 0;
 }
 
-/* Touch path: the JS-applied utility class is a single class and loses to
-   `.dynamic-views .slideshow-icon { opacity: 1 }`, so it needs this reinforcement. */
-.dynamic-views .card-cover .slideshow-icon.dynamic-views-icon-hidden {
+/* Touch path: hidden after a swipe, for the cover icon and the thumbnail indicator alike. Restored by scroll, a tap elsewhere, pane focus loss, or another surface claiming the slot — see multi-image-icon.ts. The JS-applied utility class is a single class and loses to each indicator's own `opacity: 1`, so it needs this reinforcement. At (0,4,0) it ties the thumbnail's and wins on source order: card/previews is @use'd before this file. */
+.dynamic-views
+  :is(
+    .card-cover .slideshow-icon,
+    .card-thumbnail .thumbnail-indicator
+  ).dynamic-views-icon-hidden {
   opacity: 0;
 }
 

@@ -4,15 +4,7 @@
  */
 
 import type { EventRef } from 'obsidian';
-import {
-  BasesEntry,
-  TFile,
-  TFolder,
-  Menu,
-  App,
-  Platform,
-  setIcon,
-} from 'obsidian';
+import { BasesEntry, TFile, TFolder, Menu, App, setIcon } from 'obsidian';
 import {
   resolveCardTitle,
   resolveTimestampProperty,
@@ -28,6 +20,7 @@ import {
   loadTextPreviewsForEntries,
   loadImagesForEntries,
 } from '../core/content-loader';
+import { hasTextPreviewValue } from '../core/text-preview';
 import {
   extractTimestamp,
   formatTimestamp,
@@ -162,9 +155,9 @@ export function setupBasesSwipePrevention(
  * losing focus. Without these the icon stays hidden until the next vertical
  * scroll, another card's swipe claims it, or the card scrolls out and back.
  *
- * Mobile only: a touch swipe is the only thing that hides the icon. The gate is
- * here rather than in `restoreActiveIndicator`, which the desktop scroll and
- * visibility paths share.
+ * Wired on every platform, not just mobile: `canPointerSwipe` admits a touch
+ * swipe on desktop too (a touchscreen laptop, for instance), so a non-mobile
+ * build can hide the icon exactly like a phone or tablet can.
  *
  * View lifetime, not render lifetime — `containerEl` is created once per view
  * and only emptied on re-render, so a single listener covers every card without
@@ -176,8 +169,6 @@ export function setupIndicatorRestoreTriggers(
   registerEvent: (event: EventRef) => void,
   register: (cleanup: () => void) => void
 ): void {
-  if (!Platform.isMobile) return;
-
   // A tap that is not on a swipeable surface ends the swipe's context, so the
   // icon comes back. Capture phase: card handlers stopPropagation, and this must
   // still see the tap. pointerdown, not click, so it fires for a tap that ends up
@@ -358,18 +349,18 @@ export function processGroups<T extends GroupData>(
       : null;
 
   return groupedData.map((group) => {
-    let groupEntries = [...group.entries];
-    if (orderIndex) {
-      groupEntries = groupEntries.sort((a, b) => {
-        // Identity, not path: a rename mutates TFile.path in place, so a path
-        // lookup would both lose the renamed file's slot and hand it to
-        // whatever different file later occupies the vacated path.
-        // Files absent from the shuffle sort to the end.
-        const indexA = orderIndex.get(a.file) ?? Infinity;
-        const indexB = orderIndex.get(b.file) ?? Infinity;
-        return indexA - indexB;
-      });
-    }
+    // Copied only to sort, since sort works in place on an array Bases owns; unshuffled, callers read the group's own array and none of them writes to it
+    const groupEntries = orderIndex
+      ? [...group.entries].sort((a, b) => {
+          // Identity, not path: a rename mutates TFile.path in place, so a path
+          // lookup would both lose the renamed file's slot and hand it to
+          // whatever different file later occupies the vacated path.
+          // Files absent from the shuffle sort to the end.
+          const indexA = orderIndex.get(a.file) ?? Infinity;
+          const indexB = orderIndex.get(b.file) ?? Infinity;
+          return indexA - indexB;
+        })
+      : group.entries;
     return { group, entries: groupEntries };
   });
 }
@@ -660,6 +651,8 @@ export async function loadContentForEntries(
       settings.textPreviewProperty
     );
     const titleProperties = splitPropertyNames(settings.titleProperty);
+    // Read once for the batch: it both gates the title below and goes to the loader
+    const omitFirstLine = getOmitFirstLineMode();
     const textPreviewEntries = entries
       // The primary corruption gate: an entry already in the cache never reaches
       // the loaders at all, so keying this on the file rather than the path is
@@ -722,18 +715,25 @@ export async function loadContentForEntries(
           }
         }
 
+        // Only a Markdown note the loader will read and compare needs the title: a property value or a non-Markdown file resolves without the note, and nothing else here reads it
+        const comparesFirstLine =
+          omitFirstLine === 'ifMatchesTitle' &&
+          settings.showNoteContent &&
+          entry.file.extension === 'md' &&
+          !hasTextPreviewValue(textPreviewData);
         // Get title for first-line comparison — the same resolution
         // basesEntryToCardData uses for the rendered title, so a timestamp or
         // array title compares against it correctly instead of against nothing
-        const resolvedTitle = resolveCardTitle(
-          app,
-          entry,
-          titleProperties,
-          entry.file.stat.ctime,
-          entry.file.stat.mtime,
-          settings
-        );
-        const titleString = resolvedTitle || undefined;
+        const titleString = comparesFirstLine
+          ? resolveCardTitle(
+              app,
+              entry,
+              titleProperties,
+              entry.file.stat.ctime,
+              entry.file.stat.mtime,
+              settings
+            ) || undefined
+          : undefined;
 
         return {
           file: entry.file,
@@ -749,7 +749,7 @@ export async function loadContentForEntries(
       app,
       {
         showNoteContent: settings.showNoteContent,
-        omitFirstLine: getOmitFirstLineMode(),
+        omitFirstLine,
         preserveHeadings: preserveTextPreviewHeadings(),
         preserveNewlines: preserveTextPreviewNewlines(),
       },

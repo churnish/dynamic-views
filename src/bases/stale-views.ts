@@ -150,8 +150,7 @@ function healUnknownViewTypeController(
 
 /** Replace every open Grid or Masonry view still running a previous module load with one built by the current module, and heal every controller stuck on Bases' "Unknown view type" error for one of Dynamic Views' own types. See the file header for why the first is necessary at all; the second covers a base opened while the plugin was unregistered — disabled, or mid-Lazy-Plugins delay — which leaves the controller with `error: 'view'` and `view` undefined even after this module registers. */
 export function rebuildStaleCardViews(app: App): void {
-  // Collected before any swap or heal runs — mutating mid-walk would mount a
-  // replacement's own children and push them onto a walk already in progress.
+  // Collected before any swap or heal runs — mutating mid-walk would mount a replacement's own children and push them onto a walk already in progress.
   const stale: StaleCardViewController[] = [];
   const unhealed: UnknownViewTypeController[] = [];
   const seen = new Set<unknown>();
@@ -175,8 +174,7 @@ export function rebuildStaleCardViews(app: App): void {
 
     // Hidden and disconnected controllers count too: Bases feeds a hidden view no data until it's revealed, so one sitting behind Reading view is just as stale.
     if (isStaleCardViewController(current)) stale.push(current);
-    // Mutually exclusive with the above: a stale controller's view is a live
-    // object; an unknown-view-type controller's view is null.
+    // Mutually exclusive with the above: a stale controller's view is a live object; an unknown-view-type controller's view is null.
     else if (isUnknownViewTypeController(current)) unhealed.push(current);
 
     const children = (current as ComponentInternals)._children;

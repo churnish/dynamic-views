@@ -2,7 +2,7 @@
 
 import { assignFrame } from '../../src/core/frame-state';
 
-/** Dispatch a bubbling, cancelable pointer event — the PointerEvent tests/setup.ts polyfills, carrying `pointerId`, `pointerType` and `pressure`. */
+/** Dispatch a bubbling, cancelable pointer event — the PointerEvent tests/setup.ts polyfills, carrying `pointerId`, `pointerType`, `pressure` and `isPrimary`. */
 export function firePointer(
   el: Element,
   type: string,

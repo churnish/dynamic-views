@@ -732,6 +732,26 @@ image: https://example.com/cover.png
         ]);
         expect(mockImages()).toEqual([]);
       });
+
+      // Neither a video nor an image, so it must not hold a slot a real image could fill
+      it('should give a YouTube page that names no video no slot', async () => {
+        mockApp.metadataCache.getFirstLinkpathDest = vi
+          .fn()
+          .mockReturnValue({ extension: 'png' });
+        mockApp.vault.getResourcePath = vi
+          .fn()
+          .mockReturnValue('app://local/one.png');
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(
+            '![](https://www.youtube.com/watch?v=)\n![[one.png]]'
+          );
+
+        expect(
+          await extractImageEmbeds(mockFile, mockApp, undefined, 1)
+        ).toEqual(['app://local/one.png']);
+        expect(mockImages()).toEqual([]);
+      });
     });
 
     // Broken-URL bookkeeping compares these against img.src, which the browser
@@ -871,6 +891,36 @@ image: https://example.com/cover.png
         .mockReturnValue('app://local/hero.png');
 
       expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+    });
+
+    // An image that does not exist yet yields no URL, so the caller needs its link path to notice the image arriving
+    it('should report each embed whose link resolves to no file', async () => {
+      mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) =>
+        path === 'present.png' ? ({ extension: 'png' } as TFile) : null
+      );
+      mockApp.vault.getResourcePath = vi
+        .fn()
+        .mockReturnValue('app://local/present.png');
+      mockApp.vault.cachedRead = vi
+        .fn()
+        .mockResolvedValue(
+          '![[present.png]]\n![[Assets/missing.png]]\n![](missing%20two.png)'
+        );
+      const unresolvedLinkPaths: string[] = [];
+
+      const result = await extractImageEmbeds(
+        mockFile,
+        mockApp,
+        undefined,
+        undefined,
+        unresolvedLinkPaths
+      );
+
+      expect(result).toEqual(['app://local/present.png']);
+      expect(unresolvedLinkPaths).toEqual([
+        'Assets/missing.png',
+        'missing two.png',
+      ]);
     });
   });
 });

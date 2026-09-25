@@ -61,6 +61,13 @@ export function isClippablePosterCard(el: HTMLElement): boolean {
   );
 }
 
+/** Hide a revealed poster card's details again: drop the reveal and its interact source, and scroll the content back once it has faded out. */
+function dismissPosterReveal(cardEl: HTMLElement): void {
+  cardEl.classList.remove('poster-revealed');
+  setInteractSource(cardEl, 'reveal', false);
+  resetPosterScroll(cardEl);
+}
+
 /** Handles poster tap-to-reveal toggle. Returns true if the event was consumed. */
 export function handlePosterTapReveal(
   e: MouseEvent,
@@ -75,14 +82,9 @@ export function handlePosterTapReveal(
     const prevRevealed = cardEl
       .closest('.dynamic-views')
       ?.querySelector<HTMLElement>('.card.poster-revealed');
-    if (prevRevealed) {
-      prevRevealed.classList.remove('poster-revealed');
-      setInteractSource(prevRevealed, 'reveal', false);
-      resetPosterScroll(prevRevealed);
-    }
+    if (prevRevealed) dismissPosterReveal(prevRevealed);
     cardEl.classList.add('poster-revealed');
-    // The reveal source, never the hover source — a finger tap must not turn on
-    // the image zoom that keys on interact-hover.
+    // The reveal source, never the hover source — a finger tap must not turn on the image zoom that keys on interact-hover.
     setInteractSource(cardEl, 'reveal', true);
     return true;
   }
@@ -96,9 +98,7 @@ export function handlePosterTapReveal(
 
   if (!isInteractive && !isTextTarget && !hasTextSelection) {
     e.stopPropagation();
-    cardEl.classList.remove('poster-revealed');
-    setInteractSource(cardEl, 'reveal', false);
-    resetPosterScroll(cardEl);
+    dismissPosterReveal(cardEl);
     return true;
   }
 
@@ -187,19 +187,13 @@ function clearClipOverrides(
 
 /** Clears previous clip state and collects clippable elements. Returns null if clipping is inapplicable. */
 function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
-  // Content-hidden cards measure at zero height, so clipping them is meaningless
-  // work — the same guard the card ResizeObserver applies. Consequence: a hidden
-  // card now keeps whatever clip state it had rather than having it cleared. Both
-  // states are wrong (nothing re-clips on reveal — the IntersectionObserver only
-  // toggles the class), but stale clipping is the cheaper of the two.
+  // Content-hidden cards measure at zero height, so clipping them is meaningless work — the same guard the card ResizeObserver applies. Consequence: a hidden card now keeps whatever clip state it had rather than having it cleared. Both states are wrong (nothing re-clips on reveal — the IntersectionObserver only toggles the class), but stale clipping is the cheaper of the two.
   if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) return null;
 
   const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
   const titleEl = contentEl?.querySelector<HTMLElement>('.card-title') ?? null;
   const titleArea = contentEl?.querySelector('.card-title-area') ?? null;
-  // Clippable in either placement: the subtitle carries its own
-  // -webkit-line-clamp reading SUBTITLE_LINES_VAR and reports a real rect, so
-  // clampToFit governs it like any other clip target.
+  // Clippable in either placement: the subtitle carries its own -webkit-line-clamp reading SUBTITLE_LINES_VAR and reports a real rect, so clampToFit governs it like any other clip target.
   const subtitleEl =
     titleArea?.querySelector<HTMLElement>('.card-subtitle') ?? null;
   const textPreviewWrapper =
@@ -215,18 +209,14 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   );
   if (!contentEl) return null;
 
-  // The clamp variable goes on .card-title — .card-title-text inherits it — but
-  // the rect must come from the text box, which is the element the clamp acts on.
+  // The clamp variable goes on .card-title — .card-title-text inherits it — but the rect must come from the text box, which is the element the clamp acts on.
   const titleTextEl =
     titleEl?.querySelector<HTMLElement>('.card-title-text') ?? null;
 
   const clippable: HTMLElement[] = [];
   if (subtitleEl) clippable.push(subtitleEl);
   if (titleArea) {
-    // Scoped to the title area on purpose. A poster card with an image parents its
-    // URL button to .card instead, out of flow and pinned to the corner, so it
-    // neither competes for content height nor can be clipped away — do NOT widen
-    // this lookup to cardEl. Only an imageless poster card still has one here.
+    // Scoped to the title area on purpose. A poster card with an image parents its URL button to .card instead, out of flow and pinned to the corner, so it neither competes for content height nor can be clipped away — do NOT widen this lookup to cardEl. Only an imageless poster card still has one here.
     const urlIcon = titleArea.querySelector<HTMLElement>(URL_ICON_SELECTOR);
     if (urlIcon) clippable.push(urlIcon);
   }
@@ -366,9 +356,7 @@ function applyPosterClipDecisions(
           textPreviewLinesCap
         );
         if (fittedLines > 0) {
-          // Re-clamp from the paragraph heights measured before any clamp was
-          // applied — they are budget-independent, so the reduced fitted count
-          // needs no second measure pass inside this write phase.
+          // Re-clamp from the paragraph heights measured before any clamp was applied — they are budget-independent, so the reduced fitted count needs no second measure pass inside this write phase.
           if (paragraphClamp) applyParagraphClamp(paragraphClamp, fittedLines);
           continue;
         }

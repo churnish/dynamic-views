@@ -76,17 +76,22 @@ const CARD_VIEW_FACTORIES: Record<ViewKind, BasesViewFactory> = {
  * Obsidian's Menu.addItem pushes to items[] before calling the callback, so every item is in the array when the last callback runs. Splices synchronously — before the menu is shown. Uses undocumented MenuItem.menu and Menu.items (stable since 1.0).
  */
 function moveIntoCreationGroup(item: MenuItem, added: MenuItem[]): void {
-  const menu = (item as MenuItem & { menu?: { items: MenuItem[] } }).menu;
+  const menu = item.menu;
   if (!menu) return;
-  const items = menu.items as (MenuItem & { titleEl?: HTMLElement })[];
+  const items = menu.items;
   for (const a of added) {
     const idx = items.indexOf(a);
     if (idx >= 0) items.splice(idx, 1);
   }
-  const firstSep = items.findIndex((i) => !i.titleEl);
+  const firstSep = items.findIndex((i) => !('titleEl' in i));
   if (firstSep >= 0) {
     items.splice(firstSep, 0, ...added);
   }
+}
+
+/** Whether a vault file is one of the image formats cards show. */
+function isImageFile(file: TFile): boolean {
+  return VALID_IMAGE_EXTENSIONS.includes(file.extension.toLowerCase());
 }
 
 export default class DynamicViews extends Plugin {
@@ -106,7 +111,7 @@ export default class DynamicViews extends Plugin {
       save: (data) =>
         this.app.saveLocalStorage('dynamic-views-aspect-ratios', data),
     });
-    setDocumentProvider(() => [document, ...this.getAllPopoutDocuments()]);
+    setDocumentProvider(() => this.getAllDocuments());
     this.register(installDropTextPatch(this.app));
     this.persistenceManager = new PersistenceManager(this);
     await this.persistenceManager.load();
@@ -114,13 +119,13 @@ export default class DynamicViews extends Plugin {
     // Both --color-base-* scales, captured for the over-image text colours. A
     // dark veil wants light ink whichever mode the app is in, so the rungs it
     // reads belong to whichever scale is not currently live.
-    publishColorScales([document, ...this.getAllPopoutDocuments()]);
+    publishColorScales(this.getAllDocuments());
     // Fires after the new stylesheet is applied, so the re-read sees the incoming
     // theme's scale — measured across a real theme switch. It also fires twice
     // per switch, which is why this stays a four-property write and nothing more.
     this.registerEvent(
       this.app.workspace.on('css-change', () => {
-        publishColorScales([document, ...this.getAllPopoutDocuments()]);
+        publishColorScales(this.getAllDocuments());
       })
     );
 
@@ -179,20 +184,14 @@ export default class DynamicViews extends Plugin {
       );
     }
 
-    this.addRibbonIcon('shuffle', 'Shuffle base', () => {
-      closeAllViewers();
-      toggleShuffleActiveView(this.app);
-    });
+    this.addRibbonIcon('shuffle', 'Shuffle base', () =>
+      this.shuffleActiveBase()
+    );
 
     this.addRibbonIcon(
       'dices',
       'Open random file from base',
-      async (evt: MouseEvent) => {
-        closeAllViewers();
-        const openInNewTab =
-          this.persistenceManager.getPluginSettings().openRandomInNewTab;
-        await openRandomFile(this.app, evt, openInNewTab);
-      }
+      (evt: MouseEvent) => this.openRandomFileFromBase(evt)
     );
 
     // Add commands for Random and Shuffle
@@ -205,12 +204,7 @@ export default class DynamicViews extends Plugin {
       icon: 'dices',
       checkCallback: (checking) => {
         if (!getActiveBasesView(this.app)) return false;
-        if (!checking) {
-          closeAllViewers();
-          const openInNewTab =
-            this.persistenceManager.getPluginSettings().openRandomInNewTab;
-          void openRandomFile(this.app, null, openInNewTab);
-        }
+        if (!checking) void this.openRandomFileFromBase(null);
         return true;
       },
     });
@@ -221,10 +215,7 @@ export default class DynamicViews extends Plugin {
       icon: 'shuffle',
       checkCallback: (checking) => {
         if (!getActiveBasesView(this.app)) return false;
-        if (!checking) {
-          closeAllViewers();
-          toggleShuffleActiveView(this.app);
-        }
+        if (!checking) this.shuffleActiveBase();
         return true;
       },
     });
@@ -265,16 +256,14 @@ export default class DynamicViews extends Plugin {
       });
     }
 
-    // Invalidate image metadata cache when vault files are modified (#17)
-    // Only invalidate for image files to avoid unnecessary cache clears
+    // Every modified file drops its content and width caches, both read from its old contents; an image also drops its metadata and the results of notes embedding it (#17)
     this.registerEvent(
       this.app.vault.on('modify', (file) => {
         if (file instanceof TFile) {
           invalidateContentCacheForFile(file);
           // Property values moved, so the widths measured from them are stale
           evictWidthCacheForFile(file);
-          const ext = file.extension.toLowerCase();
-          if (VALID_IMAGE_EXTENSIONS.includes(ext)) {
+          if (isImageFile(file)) {
             invalidateCacheForFile(file.path);
             // Notes embedding this image cache its resource URL under THEIR files — the line above cannot reach those entries
             invalidateImageResultsReferencing(file.path);
@@ -289,14 +278,33 @@ export default class DynamicViews extends Plugin {
         if (file instanceof TFile) {
           invalidateContentCacheForFile(file);
           evictWidthCacheForFile(file);
+          // Notes embedding the image cache its URL, and a load of that URL while the image is gone marks it broken for good — so a sync client's delete-then-create would leave those notes showing nothing
+          if (isImageFile(file)) invalidateImageResultsReferencing(file.path);
         }
       })
     );
 
+    // The other half of a sync client's delete-then-create: image loads still in flight from the gap lose their promotion, and any result holding a URL for the path is dropped. Registered once the layout is ready, since the vault fires create for every existing file while it loads.
+    this.app.workspace.onLayoutReady(() => {
+      this.registerEvent(
+        this.app.vault.on('create', (file) => {
+          if (file instanceof TFile && isImageFile(file)) {
+            invalidateImageResultsReferencing(file.path);
+          }
+        })
+      );
+    });
+
     // Not redundant with identity keying: image embeds resolve through getFirstLinkpathDest(link, sourcePath), so a MOVE leaves the note's own surviving cache entry holding URLs resolved against the old folder.
     this.registerEvent(
-      this.app.vault.on('rename', (file) => {
-        if (file instanceof TFile) invalidateImageResultsForFile(file);
+      this.app.vault.on('rename', (file, oldPath) => {
+        if (!(file instanceof TFile)) return;
+        invalidateImageResultsForFile(file);
+        if (isImageFile(file)) {
+          // A renamed image is a delete at the old path and a create at the new one: notes embedding the old path hold its URL, and a note whose embed named nothing may now resolve to the new name
+          invalidateImageResultsReferencing(oldPath);
+          invalidateImageResultsReferencing(file.path);
+        }
       })
     );
 
@@ -312,14 +320,14 @@ export default class DynamicViews extends Plugin {
         if (data && data.startsWith('obsidian://open?vault=')) {
           // Extract file path from URI
           const url = new URL(data);
+          // Already decoded: Obsidian's getObsidianUrl encodes the path exactly once, and searchParams decodes it once — decoding again throws on a literal % and turns a name's own %20 into a space
           const filePath = url.searchParams.get('file');
 
           if (filePath) {
-            // Decode path and get TFile object
-            const decodedPath = decodeURIComponent(filePath);
-            const file = this.app.vault.getAbstractFileByPath(
-              decodedPath + '.md'
-            );
+            // getObsidianUrl strips the extension only for Markdown files, so a non-Markdown drop (an image, a PDF, a .base) needs the path as given
+            const file =
+              this.app.vault.getAbstractFileByPath(filePath + '.md') ??
+              this.app.vault.getAbstractFileByPath(filePath);
 
             if (file instanceof TFile) {
               // Generate link respecting user's link format settings
@@ -504,18 +512,35 @@ export default class DynamicViews extends Plugin {
   }
 
   getAllPopoutDocuments(): Document[] {
-    const floating = (
-      this.app.workspace as unknown as {
-        floatingSplit?: { children: { doc: Document }[] };
-      }
-    ).floatingSplit?.children;
-    return floating ? floating.map((w) => w.doc) : [];
+    return (
+      this.app.workspace.floatingSplit?.children.map((popout) => popout.doc) ??
+      []
+    );
+  }
+
+  /** The main window's document and every popout's, for work that spans all windows with no element to derive a document from. */
+  private getAllDocuments(): Document[] {
+    return [document, ...this.getAllPopoutDocuments()];
+  }
+
+  /** Shuffle the active base — the ribbon icon and the command share it. */
+  private shuffleActiveBase(): void {
+    closeAllViewers();
+    toggleShuffleActiveView(this.app);
+  }
+
+  /** Open a random file from the active base — the ribbon icon passes its click for pane targeting, the command passes null. */
+  private async openRandomFileFromBase(evt: MouseEvent | null): Promise<void> {
+    closeAllViewers();
+    const openInNewTab =
+      this.persistenceManager.getPluginSettings().openRandomInNewTab;
+    await openRandomFile(this.app, evt, openInNewTab);
   }
 
   onunload() {
     delete this.app.__slowMount;
 
-    clearColorScales([document, ...this.getAllPopoutDocuments()]);
+    clearColorScales(this.getAllDocuments());
 
     clearContentCaches();
     cleanupImageCaches();

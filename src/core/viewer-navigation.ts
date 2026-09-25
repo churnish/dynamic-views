@@ -1,7 +1,7 @@
 /**
  * Pure deciders for image viewer navigation: the index stepper that arrow keys and swipes share, the swipe arm and commit tests, and the key zoom step.
  *
- * The stepper mirrors the stepping rules of `createSlideshowNavigator` in slideshow.ts: navigation always wraps at the ends, and known-broken entries are skipped with an exhaustion guard. The swipe deciders port the native image viewer's `checkEdges`, `detectGesture` and `commitHorizontalSwipe`.
+ * The stepper is shared with `createSlideshowNavigator` in slideshow.ts, whose skip loop runs through `firstUnbrokenIndex`: navigation always wraps at the ends, and known-broken entries are skipped with an exhaustion guard. The swipe deciders port the native image viewer's `checkEdges`, `detectGesture` and `commitHorizontalSwipe`.
  */
 
 /** Native's zoom ceiling, shared by every zoom path — wheel, pinch, keys. */
@@ -28,6 +28,26 @@ const EXIT_MAX_MS = 300;
 const EXIT_MIN_MS = 80;
 
 /**
+ * The first entry from `start` on, stepping by `direction` and wrapping at the ends, that is not broken — `start` itself included.
+ * @returns that entry's index, or -1 when every entry is broken or the entry found is `stop`
+ */
+export function firstUnbrokenIndex(
+  start: number,
+  direction: 1 | -1,
+  urls: readonly string[],
+  isBroken: (url: string) => boolean,
+  stop: number | null = null
+): number {
+  const length = urls.length;
+  let index = start;
+  for (let checked = 0; checked < length; checked++) {
+    if (!isBroken(urls[index])) return index === stop ? -1 : index;
+    index = (index + direction + length) % length;
+  }
+  return -1;
+}
+
+/**
  * Next index, wrapping at the ends and skipping broken entries.
  * @returns the next index, or -1 when no move is possible
  */
@@ -38,24 +58,14 @@ export function getNextImageIndex(
   isBroken: (url: string) => boolean
 ): number {
   if (urls.length <= 1) return -1;
-
-  const wrap = (index: number): number => {
-    if (index < 0) return urls.length - 1;
-    if (index >= urls.length) return 0;
-    return index;
-  };
-
-  let newIndex = wrap(current + direction);
-
-  let skipped = 0;
-  while (isBroken(urls[newIndex]) && skipped < urls.length) {
-    newIndex = wrap(newIndex + direction);
-    skipped++;
-  }
-
-  // Exhausted every alternative, or wrapped all the way back to the start point
-  if (skipped >= urls.length || newIndex === current) return -1;
-  return newIndex;
+  // Stopping at the start point: a scan that wraps all the way back to it found no other entry to move to
+  return firstUnbrokenIndex(
+    (current + direction + urls.length) % urls.length,
+    direction,
+    urls,
+    isBroken,
+    current
+  );
 }
 
 /** Native's `checkEdges`, horizontal half. At 1x there is no pan to run out of, so both edges count as reached. */

@@ -12,7 +12,6 @@ import {
   type BasesEntry,
   type BasesPropertyId,
   type BasesViewConfig,
-  type Events,
 } from 'obsidian';
 import {
   FullScreenController,
@@ -98,7 +97,6 @@ import type {
   ContentCache,
   LegacyScrollState,
   PendingDeleteFocus,
-  PluginSettings,
   RenderState,
   ResolvedSettings,
   ScrollRestoreState,
@@ -1151,6 +1149,7 @@ export abstract class CardViewShared extends BasesView {
       this.collapsedGroups.add(this.getCollapseKey(groupKey));
     }
     this.persistGroupFolds();
+    // A group expand still loading has already reopened its heading, but clears the hash only once it finishes — and bails without clearing once this update bumps the version. When every group was folded before it, fold-all restores the exact set the last render hashed, so without this the update returns early and the heading stays open over an empty group. Unfold-all cannot land there: an expand only starts from a set holding its own group, never the empty set unfold-all produces.
     this.renderState.lastRenderHash = '';
     this.onDataUpdated();
   }
@@ -1174,6 +1173,9 @@ export abstract class CardViewShared extends BasesView {
     if (!getConfigBaseFile(this.config)) return;
 
     const isTemplate = this.config.get('isTemplate') === true;
+
+    // Every write below needs the toggle ON, and an embed's hidden Live Preview instance holds its own copy of the query, which a write would flush — the reason repairConfig runs only from a visible render. Measured only once a write is pending, since the pane test reads layout and most updates carry no toggle.
+    if (isTemplate && this.isPaneHidden()) return;
 
     // First call: reset stale toggles from previous sessions or duplicated files. Start cooldown to suppress phantom re-fires from the debounced-write/file-reload race.
     if (!this.templateInitialized) {
@@ -1330,30 +1332,27 @@ export abstract class CardViewShared extends BasesView {
   /** Re-render when plugin settings change from the settings tab. Registered once per view, from each constructor. */
   protected bindPluginSettingsListener(): void {
     this.registerEvent(
-      (this.app.workspace as Events).on(
-        PLUGIN_SETTINGS_CHANGE,
-        (changedKeys?: ReadonlySet<keyof PluginSettings>) => {
-          const plugin = this.plugin;
-          if (!plugin) return;
-          const newSettings = plugin.persistenceManager.getPluginSettings();
-          setupBasesSwipePrevention(this.containerEl, this.app, newSettings);
-          if (this.fullScreen) {
-            if (newSettings.fullScreen) {
-              this.fullScreen.mount();
-            } else {
-              this.fullScreen.unmount();
-            }
+      this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, (changedKeys) => {
+        const plugin = this.plugin;
+        if (!plugin) return;
+        const newSettings = plugin.persistenceManager.getPluginSettings();
+        setupBasesSwipePrevention(this.containerEl, this.app, newSettings);
+        if (this.fullScreen) {
+          if (newSettings.fullScreen) {
+            this.fullScreen.mount();
+          } else {
+            this.fullScreen.unmount();
           }
-          // Every changed key is render-inert — the swipe and full-screen sync
-          // above already applied them, and nothing else needs redoing.
-          if (changedKeys && allChangesRenderInert(changedKeys)) return;
-          // Widths are measured from the property text, which only these keys change — any other re-render reuses them
-          if (!changedKeys || anyChangeAffectsWidths(changedKeys)) {
-            resetPersistentWidthCache();
-          }
-          this.onDataUpdated();
         }
-      )
+        // Every changed key is render-inert — the swipe and full-screen sync
+        // above already applied them, and nothing else needs redoing.
+        if (allChangesRenderInert(changedKeys)) return;
+        // Widths are measured from the property text, which only these keys change — any other re-render reuses them
+        if (anyChangeAffectsWidths(changedKeys)) {
+          resetPersistentWidthCache();
+        }
+        this.onDataUpdated();
+      })
     );
   }
 

@@ -348,3 +348,198 @@ describe('createBaseFile', () => {
     consoleError.mockRestore();
   });
 });
+
+/** Load a fresh plugin into `app` through the real onload(). */
+async function loadPlugin(app: ReturnType<typeof makeApp>['app']) {
+  const { default: DynamicViews } =
+    await vi.importActual<typeof import('../main')>('../main.ts');
+  const plugin = new DynamicViews(app as never, {} as never);
+  Object.assign(plugin, {
+    app,
+    addSettingTab: vi.fn(),
+    registerBasesView: vi.fn(() => true),
+  });
+  await plugin.onload();
+}
+
+// A card drag carries Obsidian's own obsidian://open URL, whose file parameter getObsidianUrl encodes exactly once — and URL.searchParams already decodes it once
+describe('onload — editor drop', () => {
+  type DropListener = (evt: unknown, editor: unknown, view: unknown) => void;
+
+  /** Load a plugin over a vault holding `files`, keeping the editor-drop listener onload() registers. */
+  async function loadWithDropListener(files: TFile[]) {
+    const { app } = makeApp();
+    let onDrop: DropListener | undefined;
+    Object.assign(app.workspace, {
+      on: vi.fn((name: string, listener: DropListener) => {
+        if (name === 'editor-drop') onDrop = listener;
+        return { name };
+      }),
+    });
+    Object.assign(app.vault, {
+      getAbstractFileByPath: vi.fn(
+        (path: string) => files.find((file) => file.path === path) ?? null
+      ),
+    });
+    const generateMarkdownLink = vi.fn((file: TFile) => `[[${file.path}]]`);
+    Object.assign(app, { fileManager: { generateMarkdownLink } });
+    await loadPlugin(app);
+    expect(onDrop).toBeTypeOf('function');
+    return { onDrop: onDrop!, generateMarkdownLink };
+  }
+
+  /** Drop `uri` into an editor showing Notes/Host.md. */
+  function drop(onDrop: DropListener, uri: string) {
+    const evt = {
+      defaultPrevented: false,
+      dataTransfer: { getData: () => uri },
+      preventDefault: vi.fn(),
+    };
+    const editor = { replaceSelection: vi.fn() };
+    onDrop(evt, editor, { file: { path: 'Notes/Host.md' } });
+    return { evt, editor };
+  }
+
+  it('links a note whose name holds a literal percent sign', async () => {
+    const note = makeFile('100% done.md', 'md');
+    const { onDrop, generateMarkdownLink } = await loadWithDropListener([note]);
+
+    const { evt, editor } = drop(
+      onDrop,
+      'obsidian://open?vault=v&file=100%25%20done'
+    );
+
+    expect(generateMarkdownLink).toHaveBeenCalledWith(note, 'Notes/Host.md');
+    expect(editor.replaceSelection).toHaveBeenCalledWith('[[100% done.md]]');
+    expect(evt.preventDefault).toHaveBeenCalled();
+  });
+
+  it('links the note named with an escape sequence, not the one that sequence decodes to', async () => {
+    const literal = makeFile('a%20b.md', 'md');
+    const decoded = makeFile('a b.md', 'md');
+    const { onDrop, generateMarkdownLink } = await loadWithDropListener([
+      literal,
+      decoded,
+    ]);
+
+    drop(onDrop, 'obsidian://open?vault=v&file=a%2520b');
+
+    expect(generateMarkdownLink).toHaveBeenCalledWith(literal, 'Notes/Host.md');
+    expect(generateMarkdownLink).not.toHaveBeenCalledWith(
+      decoded,
+      expect.anything()
+    );
+  });
+
+  // getObsidianUrl strips the extension only for Markdown files, so a non-Markdown card's dropped URI keeps it — the lookup must fall back to the path as given
+  it('links a non-Markdown file, whose dropped URI keeps its extension', async () => {
+    const image = makeFile('Images/photo.png', 'png');
+    const { onDrop, generateMarkdownLink } = await loadWithDropListener([
+      image,
+    ]);
+
+    const { evt } = drop(
+      onDrop,
+      'obsidian://open?vault=v&file=Images%2Fphoto.png'
+    );
+
+    expect(generateMarkdownLink).toHaveBeenCalledWith(image, 'Notes/Host.md');
+    expect(evt.preventDefault).toHaveBeenCalled();
+  });
+});
+
+// A sync client replaces an image by deleting it and creating it again at the same path. A note embedding it keeps the resource URL whose load failed while the image was gone, and the broken-URL filter drops that URL from then on — unless the note's cached result goes too.
+describe('onload — image delete and re-create', () => {
+  /** Load a plugin whose vault keeps every listener, holding onLayoutReady callbacks until `ready()` runs them. */
+  async function load() {
+    const { app, vaultListeners } = makeApp();
+    const layoutReadyCallbacks: (() => void)[] = [];
+    Object.assign(app.workspace, {
+      onLayoutReady: vi.fn((callback: () => void) => {
+        layoutReadyCallbacks.push(callback);
+      }),
+    });
+    await loadPlugin(app);
+    return {
+      vaultListeners,
+      ready: () => {
+        for (const callback of layoutReadyCallbacks) callback();
+      },
+    };
+  }
+
+  const photo = makeFile('Images/photo.png', 'png');
+  const note = makeFile('Notes/note.md', 'md');
+
+  beforeEach(() => {
+    vi.mocked(invalidateImageResultsReferencing).mockClear();
+  });
+
+  it('invalidates the results of notes embedding an image when the image is deleted', async () => {
+    const { vaultListeners } = await load();
+
+    vaultListeners.get('delete')!(photo);
+
+    expect(invalidateImageResultsReferencing).toHaveBeenCalledWith(
+      'Images/photo.png'
+    );
+  });
+
+  it('leaves image results alone when a note is deleted', async () => {
+    const { vaultListeners } = await load();
+
+    vaultListeners.get('delete')!(note);
+
+    expect(invalidateImageResultsReferencing).not.toHaveBeenCalled();
+  });
+
+  // The vault fires create for every existing file while it loads, so an earlier listener would scan the image results once per image in the vault
+  it('listens for created files only once the layout is ready', async () => {
+    const { vaultListeners, ready } = await load();
+
+    expect(vaultListeners.has('create')).toBe(false);
+    ready();
+    expect(vaultListeners.get('create')).toBeTypeOf('function');
+  });
+
+  it('invalidates the results of notes embedding an image when the image is created again', async () => {
+    const { vaultListeners, ready } = await load();
+    ready();
+
+    vaultListeners.get('create')!(photo);
+
+    expect(invalidateImageResultsReferencing).toHaveBeenCalledWith(
+      'Images/photo.png'
+    );
+  });
+
+  it('leaves image results alone when a note is created', async () => {
+    const { vaultListeners, ready } = await load();
+    ready();
+
+    vaultListeners.get('create')!(note);
+
+    expect(invalidateImageResultsReferencing).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the results referencing both paths of a renamed image', async () => {
+    const { vaultListeners } = await load();
+
+    vaultListeners.get('rename')!(photo, 'Old/photo.png');
+
+    expect(invalidateImageResultsReferencing).toHaveBeenCalledWith(
+      'Old/photo.png'
+    );
+    expect(invalidateImageResultsReferencing).toHaveBeenCalledWith(
+      'Images/photo.png'
+    );
+  });
+
+  it('leaves referencing results alone when a note is renamed', async () => {
+    const { vaultListeners } = await load();
+
+    vaultListeners.get('rename')!(note, 'Old/note.md');
+
+    expect(invalidateImageResultsReferencing).not.toHaveBeenCalled();
+  });
+});

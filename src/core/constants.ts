@@ -159,8 +159,7 @@ export const VISIBLE_BODY_SELECTOR =
 export const URL_ICON_SELECTOR = '.card-title-url-icon';
 
 // Trim letterbox bars body classes (Style Settings class-select options).
-// The class names a view where bars ARE trimmed; a view absent from the value
-// keeps the full slider height, which is what the JS below tests for.
+// The class names a view where bars ARE trimmed; a view absent from the value keeps the full slider height, which is what the JS below tests for.
 export const TRIM_COVER_BARS_GRID = 'dynamic-views-trim-cover-bars-grid';
 export const TRIM_COVER_BARS_MASONRY = 'dynamic-views-trim-cover-bars-masonry';
 export const TRIM_COVER_BARS_BOTH = 'dynamic-views-trim-cover-bars-both';

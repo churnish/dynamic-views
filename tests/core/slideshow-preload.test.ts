@@ -49,6 +49,7 @@ import {
   frameResponse,
   installBlobCacheStubs,
   mockFrame,
+  notFoundError,
   type BlobCacheStubs,
   type FrameResponse,
 } from '../helpers/blob-cache-fixtures';
@@ -374,9 +375,7 @@ describe('claimPreload', () => {
       const state = createPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
-      first.reject(
-        Object.assign(new Error('Request failed, status 404'), { status: 404 })
-      );
+      first.reject(notFoundError());
       await flushMicrotasks(QUEUE_HOPS);
 
       expect(onBroken).toHaveBeenCalledTimes(1);
@@ -393,9 +392,7 @@ describe('claimPreload', () => {
 
       claimPreload(state);
       controller.abort();
-      first.reject(
-        Object.assign(new Error('Request failed, status 404'), { status: 404 })
-      );
+      first.reject(notFoundError());
       await flushMicrotasks(QUEUE_HOPS);
 
       expect(onBroken).not.toHaveBeenCalled();
@@ -599,11 +596,7 @@ describe('claimPreload against the external blob cache', () => {
     }
   });
 
-  // Five 20MB frames against the 64MB mobile ceiling: the fourth and fifth
-  // inserts each have to evict the oldest still-cached frame to fit. Each
-  // deferred is resolved and drained one at a time so the insertion order —
-  // and therefore which frames end up evicted — is deterministic rather than
-  // a race between two concurrent workers.
+  // Five 20MB frames against the 64MB mobile ceiling: the fourth insert reaches it and frees the cache down to its low-water mark, evicting the two oldest frames, and the fifth fits in the room that left. Each deferred is resolved and drained one at a time so the insertion order — and therefore which frames end up evicted — is deterministic rather than a race between two concurrent workers.
   it('bounds a claim to the frames cold when it began, even once eviction makes room for more', async () => {
     const urls = [
       'app://local/0.png',

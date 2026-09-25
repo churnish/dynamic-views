@@ -1,19 +1,4 @@
-/**
- * Hover and touch interaction detection and activation.
- * - canHover(): device-level hover capability check (any-hover — mouse/trackpad; NOT an Apple Pencil on iPad)
- * - canHoverInput(): canHover() OR a fine pointer — wires card hover so an Apple Pencil's hover reaches it
- * - canPrimaryHover(): primary pointer hover check (hover — mouse/trackpad only)
- * - isHoverPointer(): per-event pointer type filter (mouse/pen hover only)
- * - isTouchPointer(): per-event touch/pen-contact filter (inverse of isHoverPointer)
- * - canPointerSwipe(): per-event, per-platform gate for multi-image swipe (mobile: finger only)
- * - isTouchSynthesizedMouseEvent(): whether a mouse event was synthesised from touch rather than made by a mouse
- * - setInteractSource(): per-source ownership of the derived `.interact` class
- * - setupHoverIntent(): requires pointermove after pointerenter to activate
- * - setupTouchPress(): activates on pointerdown, deactivates on pointerup with min duration.
- *   Optional shouldActivate() narrows activation to part of the element.
- * - cardReadsHoverScale(): whether the Enlarge rule can ever read a card's --hover-scale-x/y
- * - applyHoverScale(): the single writer of a card's --hover-scale-x/y
- */
+/** Hover and touch interaction detection and activation. */
 
 import {
   SCRUB_DIRECTION_THRESHOLD,
@@ -27,7 +12,7 @@ import { hasBodyClass } from '../utils/style-settings';
 /** The Enlarge rule's scope in styles/_hover-and-touch.scss (`$bases-leaf` in styles/_selectors.scss). */
 const BASES_LEAF_SELECTOR = ".workspace-leaf-content[data-type='bases']";
 
-/** Whether the Enlarge rule can ever read this card's --hover-scale-x/y, so callers skip the writes (and Grid its layout reads) where nothing will. Mirrors the rule's own gate: body:not(.is-mobile) — the body class, not Platform.isMobile, so emulated mobile agrees with the CSS — and a Bases leaf ancestor, which a card in a note — embedded or code block base — never has. Every card in one view shares the answer, so callers resolve it once per pass or batch — from any card, or the view container — rather than once per card. */
+/** Whether the Enlarge rule can ever read this card's --hover-scale-x/y, so callers skip the writes (and Grid its layout reads) where nothing will. Mirrors the rule's own gate: body:not(.is-mobile) — the body class, not Platform.isMobile, because that is what the CSS selector itself tests, so a class toggled by hand (the only way the two can disagree) still matches — and a Bases leaf ancestor, which a card in a note — embedded or code block base — never has. Every card in one view shares the answer, so callers resolve it once per pass or batch — from any card, or the view container — rather than once per card. */
 export function cardReadsHoverScale(cardEl: HTMLElement): boolean {
   return (
     !hasBodyClass('is-mobile') && cardEl.closest(BASES_LEAF_SELECTOR) !== null
@@ -246,9 +231,15 @@ export function deferContainerHoverDrop(cardEl: HTMLElement): void {
         .getPropertyValue('--dynamic-views-anim-duration-fast')
     ) ?? FALLBACK_HOVER_TRANSITION_MS;
   window.setTimeout(() => {
-    if (!container.querySelector('.card.interact-hover')) {
-      container.classList.remove('has-hover-card');
+    // Cards are the container's own children, so those alone are scanned rather than every element inside every card
+    for (const child of container.children) {
+      if (
+        child.classList.contains('card') &&
+        child.classList.contains('interact-hover')
+      )
+        return;
     }
+    container.classList.remove('has-hover-card');
   }, transitionMs + HOVER_DROP_BUFFER_MS);
 }
 
@@ -283,11 +274,7 @@ export function setupTouchPress(
       if (shouldActivate && !shouldActivate(e)) return;
 
       const activate = () => {
-        // A press landing inside the previous press's min-visible window finds
-        // that window's timer still pending. Only deactivate() clears it, and a
-        // press does not go through deactivate, so without this the old timer
-        // fires on schedule and strips the new press's highlight almost
-        // immediately.
+        // A press landing inside the previous press's min-visible window finds that window's timer still pending. Only deactivate() clears it, and a press does not go through deactivate, so without this the old timer fires on schedule and strips the new press's highlight almost immediately.
         if (timer !== null) {
           window.clearTimeout(timer);
           timer = null;
@@ -296,11 +283,7 @@ export function setupTouchPress(
         onActivate();
       };
 
-      // On a surface that also swipes, a press and a swipe are identical at
-      // pointerdown. Activating now would flash the highlight on every swipe;
-      // never activating would deny a genuine long press its feedback. Waiting
-      // lets the swipe declare itself by moving, and the pointermove below
-      // cancels the pending press when it does.
+      // On a surface that also swipes, a press and a swipe are identical at pointerdown. Activating now would flash the highlight on every swipe; never activating would deny a genuine long press its feedback. Waiting lets the swipe declare itself by moving, and the pointermove below cancels the pending press when it does.
       if (!(e.target as HTMLElement)?.closest?.(SWIPE_SURFACE_SELECTOR)) {
         activate();
         return;
@@ -320,8 +303,7 @@ export function setupTouchPress(
     'pointermove',
     (e) => {
       if (deferTimer === null || !isTouchPointer(e)) return;
-      // Either axis counts: a horizontal drag is a swipe, a vertical one is a
-      // scroll, and neither should read as a press.
+      // Either axis counts: a horizontal drag is a swipe, a vertical one is a scroll, and neither should read as a press.
       if (
         Math.abs(e.clientX - startX) > SCRUB_DIRECTION_THRESHOLD ||
         Math.abs(e.clientY - startY) > SCRUB_DIRECTION_THRESHOLD
@@ -339,11 +321,7 @@ export function setupTouchPress(
       0,
       TOUCH_PRESS_MIN_VISIBLE_MS - (Date.now() - activatedAt)
     );
-    // Two press-release cycles inside the min-visible window each schedule a
-    // timer. Overwriting the handle strands the first one, which then fires
-    // onDeactivate on a card the caller has already torn down. The early-strip
-    // half of that is handled in activate(), which a second press reaches and
-    // this does not.
+    // Two press-release cycles inside the min-visible window each schedule a timer. Overwriting the handle strands the first one, which then fires onDeactivate on a card the caller has already torn down. The early-strip half of that is handled in activate(), which a second press reaches and this does not.
     if (timer !== null) {
       window.clearTimeout(timer);
       timer = null;

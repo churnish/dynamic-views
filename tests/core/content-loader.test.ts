@@ -166,7 +166,8 @@ describe('content-loader', () => {
       expect(mockImageUtils.resolveInternalImagePaths).toHaveBeenCalledWith(
         ['assets/image.png'],
         'test/file.md',
-        mockApp
+        mockApp,
+        expect.any(Array)
       );
       expect(imageCache.get(mockFile)?.images).toBe(
         'app://vault/assets/image.png'
@@ -199,7 +200,8 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         { includeYoutube: true, includeCardLink: true },
-        MAX_MULTI_IMAGES - 1
+        MAX_MULTI_IMAGES - 1,
+        expect.any(Array)
       );
     });
 
@@ -223,7 +225,8 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         expect.anything(),
-        MAX_MULTI_IMAGES - 3
+        MAX_MULTI_IMAGES - 3,
+        expect.any(Array)
       );
     });
 
@@ -779,28 +782,21 @@ describe('content-loader', () => {
       expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
     });
 
-    it('should load text preview via loadNotePreview for .md files', async () => {
+    it('should resolve a property value to itself, trimmed, without reading the note', async () => {
       const textPreviewCache = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
-        { file: mockFile, textPreviewData: 'preview property' },
+        { file: mockFile, textPreviewData: '  preview property  ' },
         mockApp,
         { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledWith(
-        mockFile,
-        mockApp,
-        'preview property',
-        { showNoteContent: true, omitFirstLine: 'never' },
-        undefined,
-        undefined
-      );
-      expect(textPreviewCache.get(mockFile)).toBe('preview text');
+      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(textPreviewCache.get(mockFile)).toBe('preview property');
     });
 
-    it('should pass optional fileName and titleString parameters', async () => {
+    it('should resolve a property value to itself even with first-line names supplied', async () => {
       const textPreviewCache = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
@@ -815,11 +811,28 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
+      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(textPreviewCache.get(mockFile)).toBe('preview property');
+    });
+
+    it('should pass fileName and titleString to loadNotePreview when the note is read', async () => {
+      await loadTextPreviewForEntry(
+        {
+          file: mockFile,
+          textPreviewData: null,
+          fileName: 'myFile',
+          titleString: 'My Title',
+        },
+        mockApp,
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        new WeakMap()
+      );
+
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledWith(
         mockFile,
         mockApp,
-        'preview property',
-        { showNoteContent: true, omitFirstLine: 'always' },
+        null,
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
         'myFile',
         'My Title'
       );
@@ -841,6 +854,20 @@ describe('content-loader', () => {
 
       expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
       expect(textPreviewCache.get(pdfFile)).toBe('');
+    });
+
+    it('should answer empty without reading the note when note content is off and no property value is set', async () => {
+      const textPreviewCache = new WeakMap<TFile, string>();
+
+      await loadTextPreviewForEntry(
+        { file: mockFile, textPreviewData: null },
+        mockApp,
+        { showNoteContent: false, omitFirstLine: 'never' },
+        textPreviewCache
+      );
+
+      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(textPreviewCache.get(mockFile)).toBe('');
     });
 
     it('should catch errors and store empty string', async () => {
@@ -888,9 +915,9 @@ describe('content-loader', () => {
         textPreviewCache
       );
 
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
-      expect(textPreviewCache.get(file1)).toBe('preview text');
-      expect(textPreviewCache.get(file2)).toBe('preview text');
+      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
+      expect(textPreviewCache.get(file1)).toBe('preview1');
+      expect(textPreviewCache.get(file2)).toBe('preview2');
     });
 
     it('should pass preserveHeadings and preserveNewlines to loadTextPreviewForEntry', async () => {
@@ -1117,13 +1144,15 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         { includeYoutube: true, includeCardLink: false },
-        MAX_MULTI_IMAGES
+        MAX_MULTI_IMAGES,
+        expect.any(Array)
       );
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
         mockFile,
         mockApp,
         { includeYoutube: false, includeCardLink: true },
-        MAX_MULTI_IMAGES
+        MAX_MULTI_IMAGES,
+        expect.any(Array)
       );
     });
 
@@ -1520,6 +1549,66 @@ describe('content-loader', () => {
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
     });
 
+    // An embed naming an image that does not exist yet holds no URL, so only the name it links can connect the note to the image created later
+    it('re-loads a note whose embed named a missing image once an image of that name is created', async () => {
+      mockImageUtils.extractImageEmbeds.mockImplementation(
+        async (
+          _file: TFile,
+          _app: App,
+          _options: unknown,
+          _maxImages: number,
+          unresolvedLinkPaths?: string[]
+        ) => {
+          unresolvedLinkPaths?.push('Assets/Pic One.png');
+          return [];
+        }
+      );
+      const load = () =>
+        loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
+
+      await load();
+      invalidateImageResultsReferencing('Assets/other.png');
+      await load();
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+
+      // Matched by name, case-insensitively, the way Obsidian resolves a link — so another folder counts too
+      invalidateImageResultsReferencing('Attachments/pic one.png');
+      await load();
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-loads a note whose image property named a missing image once an image of that name is created', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: ['pic one.png'],
+        externalUrls: [],
+      });
+      mockImageUtils.resolveInternalImagePaths.mockImplementation(
+        (
+          _internalPaths: string[],
+          _sourcePath: string,
+          _app: App,
+          unresolvedLinkPaths?: string[]
+        ) => {
+          unresolvedLinkPaths?.push('pic one.png');
+          return [];
+        }
+      );
+      const load = () =>
+        loadImageForEntry(
+          mockFile,
+          mockApp,
+          ['[[pic one.png]]'],
+          'never',
+          new WeakMap()
+        );
+
+      await load();
+      invalidateImageResultsReferencing('Assets/pic one.png');
+      await load();
+
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
+    });
+
     it('should re-load text preview after invalidateContentCacheForFile', async () => {
       const cache1 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
@@ -1624,20 +1713,16 @@ describe('content-loader', () => {
     });
   });
 
-  describe('text preview cache key includes the resolved value', () => {
-    it('loads the second value when the text preview property changes between loads', async () => {
+  describe('text preview property value', () => {
+    it('shows the second value when the text preview property changes between loads', async () => {
       const cache1 = new WeakMap<TFile, string>();
-      mockPreviewUtils.loadNotePreview
-        .mockResolvedValueOnce('first value')
-        .mockResolvedValueOnce('second value');
-
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: 'first property' },
         mockApp,
         { showNoteContent: true, omitFirstLine: 'never' },
         cache1
       );
-      expect(cache1.get(mockFile)).toBe('first value');
+      expect(cache1.get(mockFile)).toBe('first property');
 
       const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
@@ -1647,11 +1732,9 @@ describe('content-loader', () => {
         cache2
       );
 
-      // Under the old key (presence flag only, not the value itself) this second
-      // load would find the first load's cached result and never call
-      // loadNotePreview again, keeping the first property's text on screen
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
-      expect(cache2.get(mockFile)).toBe('second value');
+      // A value never passes through the module cache, so a changed property cannot be served its predecessor's text
+      expect(cache2.get(mockFile)).toBe('second property');
+      expect(mockPreviewUtils.loadNotePreview).not.toHaveBeenCalled();
     });
   });
 
@@ -1843,6 +1926,41 @@ describe('content-loader', () => {
     });
   });
 
+  // The raw width in the key made every card size change a miss for every file
+  describe('YouTube target width in the image key', () => {
+    it('shares one result between widths that select the same rung ladder, and not across ladders', async () => {
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      const load = (youtubeTargetWidth: number) =>
+        loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap(), {
+          youtubeTargetWidth,
+        });
+
+      await load(400);
+      await load(450);
+      // Both start at hqdefault, so the second is served from the module cache
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+
+      await load(600);
+      // sddefault starts a different ladder, which can resolve a different thumbnail
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(2);
+    });
+
+    // With YouTube embeds off the rung changes nothing, so a card size change must not miss
+    it('shares one result across rung ladders while YouTube embeds are off', async () => {
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      const load = (youtubeTargetWidth: number) =>
+        loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap(), {
+          includeYoutube: false,
+          youtubeTargetWidth,
+        });
+
+      await load(400);
+      await load(1000);
+
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // Every settings combination a file was ever shown under used to stay resident
   describe('module cache bound', () => {
     it('keeps only the two most recently written image results per file', async () => {
@@ -1861,22 +1979,23 @@ describe('content-loader', () => {
     });
 
     it('keeps only the two most recently written text previews per file', async () => {
-      const load = (value: string) =>
+      // Three first-line modes give three keys: a property value would resolve without a key at all
+      const load = (omitFirstLine: 'always' | 'ifMatchesTitle' | 'never') =>
         loadTextPreviewForEntry(
-          { file: mockFile, textPreviewData: value },
+          { file: mockFile, textPreviewData: null },
           mockApp,
-          { showNoteContent: true, omitFirstLine: 'never' },
+          { showNoteContent: true, omitFirstLine },
           new WeakMap()
         );
 
-      await load('one');
-      await load('two');
-      await load('three');
-      await load('two');
-      await load('three');
+      await load('never');
+      await load('always');
+      await load('ifMatchesTitle');
+      await load('always');
+      await load('ifMatchesTitle');
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
 
-      await load('one');
+      await load('never');
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(4);
     });
   });

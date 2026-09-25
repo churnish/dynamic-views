@@ -717,3 +717,72 @@ describe('PersistenceManager', () => {
     });
   });
 });
+
+/** A manager over a plugin whose data.json holds `data`. */
+function managerLoading(data: unknown) {
+  const plugin = {
+    loadData: vi.fn().mockResolvedValue(data),
+    saveData: vi.fn().mockResolvedValue(undefined),
+    app: { workspace: { trigger: vi.fn() } },
+  };
+  return {
+    plugin,
+    manager: new PersistenceManager(plugin as unknown as Plugin),
+  };
+}
+
+// A template saved from all-default settings extracts to {} — no overrides at all
+describe('PersistenceManager — load drops an empty template', () => {
+  it('drops a stored {} template that cleanup finds nothing to change in', async () => {
+    const { manager } = managerLoading({
+      templates: { grid: {}, masonry: { cardSize: 400 } },
+    });
+
+    await manager.load();
+
+    expect(manager.getSettingsTemplate('grid')).toBeUndefined();
+    expect(manager.getSettingsTemplate('masonry')).toEqual({ cardSize: 400 });
+  });
+
+  it('leaves the dropped template out of the next save', async () => {
+    const { plugin, manager } = managerLoading({ templates: { grid: {} } });
+    await manager.load();
+
+    await manager.setPluginSettings({ smartTimestamp: true });
+
+    expect(plugin.saveData).toHaveBeenLastCalledWith({
+      pluginSettings: { smartTimestamp: true },
+    });
+  });
+});
+
+describe('PersistenceManager — load validates plugin setting enums', () => {
+  it('deletes a hand-edited revealInNotebookNavigator value the dropdown never offers', async () => {
+    const { plugin, manager } = managerLoading({
+      pluginSettings: {
+        revealInNotebookNavigator: 'bogus',
+        folderCommands: false,
+      },
+    });
+
+    await manager.load();
+
+    expect(manager.getPluginSettings().revealInNotebookNavigator).toBe(
+      'disable'
+    );
+    expect(plugin.saveData).toHaveBeenCalledWith({
+      pluginSettings: { folderCommands: false },
+    });
+  });
+
+  it('keeps a listed non-default value', async () => {
+    const { plugin, manager } = managerLoading({
+      pluginSettings: { revealInNotebookNavigator: 'tags' },
+    });
+
+    await manager.load();
+
+    expect(manager.getPluginSettings().revealInNotebookNavigator).toBe('tags');
+    expect(plugin.saveData).not.toHaveBeenCalled();
+  });
+});

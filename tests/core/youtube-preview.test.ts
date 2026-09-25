@@ -1,10 +1,12 @@
 import { vi } from 'vitest';
 import {
   getYouTubeVideoId,
+  isYouTubePageUrl,
   getVideoIdFromThumbnailUrl,
   getYouTubeTargetWidth,
   getYouTubeThumbnailUrl,
   clearYouTubeThumbnailCache,
+  youtubeRungKey,
 } from '../../src/core/youtube-preview';
 
 /** Serving URL for a rung — mirrors the module's own builder */
@@ -107,10 +109,59 @@ describe('youtube-preview', () => {
       expect(getYouTubeVideoId('https://youtube.com/watch')).toBeNull();
     });
 
+    it('should return null for a watch URL whose v is empty', () => {
+      expect(getYouTubeVideoId('https://youtube.com/watch?v=')).toBeNull();
+      expect(
+        getYouTubeVideoId('https://www.youtube.com/watch?v=&t=120')
+      ).toBeNull();
+    });
+
+    it('should read the path ID when v is present but empty', () => {
+      expect(
+        getYouTubeVideoId('https://youtube.com/embed/dQw4w9WgXcQ?v=')
+      ).toBe('dQw4w9WgXcQ');
+    });
+
     it('should handle URL with timestamp parameter', () => {
       expect(
         getYouTubeVideoId('https://youtube.com/watch?v=dQw4w9WgXcQ&t=120')
       ).toBe('dQw4w9WgXcQ');
+    });
+  });
+
+  // A page naming no video is still not an image, so image paths recognize it by host alone
+  describe('isYouTubePageUrl', () => {
+    it('should recognize a page that names no video', () => {
+      expect(isYouTubePageUrl('https://www.youtube.com/watch?v=')).toBe(true);
+      expect(isYouTubePageUrl('https://youtu.be/')).toBe(true);
+      expect(isYouTubePageUrl('https://youtube.com/@channel')).toBe(true);
+    });
+
+    it('should recognize a video page on any YouTube subdomain', () => {
+      expect(
+        isYouTubePageUrl('https://music.youtube.com/watch?v=dQw4w9WgXcQ')
+      ).toBe(true);
+      expect(
+        isYouTubePageUrl('https://www.youtube.com./watch?v=dQw4w9WgXcQ')
+      ).toBe(true);
+    });
+
+    // A thumbnail is an image, so reading its host as a page would drop it from the card
+    it('should not treat a thumbnail host as a page', () => {
+      expect(
+        isYouTubePageUrl('https://img.youtube.com/vi/dQw4w9WgXcQ/0.jpg')
+      ).toBe(false);
+      expect(
+        isYouTubePageUrl('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg')
+      ).toBe(false);
+    });
+
+    it('should not treat a lookalike host or an unparseable URL as a page', () => {
+      expect(isYouTubePageUrl('https://youtube.com.evil.test/watch?v=')).toBe(
+        false
+      );
+      expect(isYouTubePageUrl('https://notyoutube.com/watch?v=')).toBe(false);
+      expect(isYouTubePageUrl('not-a-url')).toBe(false);
     });
   });
 
@@ -225,6 +276,25 @@ describe('youtube-preview', () => {
       expect(await narrow).toBe(rungUrl('dQw4w9WgXcQ', 'hqdefault'));
     });
 
+    it('should share one probe between widths that select the same ladder, and not across ladders', async () => {
+      // 400 and 450 both start at hqdefault: the probe answers for the ladder, not the width
+      const first = getYouTubeThumbnailUrl('dQw4w9WgXcQ', 400);
+      (global as any).__imageInstances[0].onload();
+      expect(await first).toBe(rungUrl('dQw4w9WgXcQ', 'hqdefault'));
+
+      expect(await getYouTubeThumbnailUrl('dQw4w9WgXcQ', 450)).toBe(
+        rungUrl('dQw4w9WgXcQ', 'hqdefault')
+      );
+      expect((global as any).__imageInstances.length).toBe(1);
+
+      // 600 starts at sddefault, a ladder that can resolve a different rung
+      const wider = getYouTubeThumbnailUrl('dQw4w9WgXcQ', 600);
+      const img = (global as any).__imageInstances[1];
+      expect(img.src).toBe(rungUrl('dQw4w9WgXcQ', 'sddefault'));
+      img.onload();
+      expect(await wider).toBe(rungUrl('dQw4w9WgXcQ', 'sddefault'));
+    });
+
     it('should reuse a resolved thumbnail without probing again', async () => {
       const first = getYouTubeThumbnailUrl('dQw4w9WgXcQ');
       const img = (global as any).__imageInstances[0];
@@ -272,6 +342,20 @@ describe('youtube-preview', () => {
 
       const result = await promise;
       expect(result).toBeNull();
+    });
+  });
+
+  describe('youtubeRungKey', () => {
+    it('should name the first rung of the ladder a width selects', () => {
+      expect(youtubeRungKey(128)).toBe('mqdefault');
+      expect(youtubeRungKey(400)).toBe('hqdefault');
+      expect(youtubeRungKey(450)).toBe('hqdefault');
+      expect(youtubeRungKey(600)).toBe('sddefault');
+    });
+
+    it('should key an omitted width like one wider than every rung — both walk the full ladder', () => {
+      expect(youtubeRungKey()).toBe('maxresdefault');
+      expect(youtubeRungKey(4000)).toBe('maxresdefault');
     });
   });
 

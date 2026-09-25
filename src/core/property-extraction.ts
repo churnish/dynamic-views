@@ -131,7 +131,7 @@ export function getAllPropertyValueStrings(
 
   const prop = getFirstPropertyName(propertyString);
   if (!prop) return [];
-  const allImages: string[] = [];
+  const values: string[] = [];
 
   let value: unknown;
   try {
@@ -140,27 +140,26 @@ export function getAllPropertyValueStrings(
     // Obsidian's getValue can throw when entry's internal property data is
     // null. Callers run inside a per-entry map, so an uncaught throw here
     // would abort the whole batch rather than cost this one property.
-    return allImages;
+    return values;
   }
 
   // Extract data from {data: value} structure (both regular and formula properties use this)
-  if (!value || !(typeof value === 'object' && 'data' in value))
-    return allImages;
+  if (!value || !(typeof value === 'object' && 'data' in value)) return values;
   const data = value.data;
-  if (data == null || data === '') return allImages;
+  if (data == null || data === '') return values;
 
   // Process data (array or single value)
   if (Array.isArray(data)) {
     for (const item of data) {
       if (typeof item === 'string' || typeof item === 'number') {
         const str = String(item);
-        if (str.trim()) allImages.push(str);
+        if (str.trim()) values.push(str);
       }
     }
   } else if (typeof data === 'string' || typeof data === 'number') {
     const str = String(data);
-    if (str.trim()) allImages.push(str);
+    if (str.trim()) values.push(str);
   }
 
-  return allImages;
+  return values;
 }

@@ -65,6 +65,13 @@ function makeCardNoPoster(): HTMLElement {
   return card;
 }
 
+/** Stubs the window selection to read back `text` — empty by default, as when nothing is selected. */
+function stubSelection(text = ''): void {
+  vi.spyOn(window, 'getSelection').mockReturnValue({
+    toString: () => text,
+  } as Selection);
+}
+
 function makeMouseEvent(target: HTMLElement): MouseEvent {
   const e = new MouseEvent('click', { bubbles: true, cancelable: true });
   Object.defineProperty(e, 'target', { value: target });
@@ -237,9 +244,7 @@ describe('handlePosterTapReveal', () => {
       const card = makeCardWithPoster(true);
       card.classList.add('interact');
       const e = makeMouseEvent(card);
-      vi.spyOn(window, 'getSelection').mockReturnValue({
-        toString: () => '',
-      } as Selection);
+      stubSelection();
 
       handlePosterTapReveal(e, card, false);
 
@@ -251,9 +256,7 @@ describe('handlePosterTapReveal', () => {
       const card = makeCardWithPoster(true);
       card.classList.add('interact');
       const e = makeMouseEvent(card);
-      vi.spyOn(window, 'getSelection').mockReturnValue({
-        toString: () => '',
-      } as Selection);
+      stubSelection();
 
       handlePosterTapReveal(e, card, false);
 
@@ -265,9 +268,7 @@ describe('handlePosterTapReveal', () => {
       const card = makeCardWithPoster(true);
       card.classList.add('interact');
       const e = makeMouseEvent(card);
-      vi.spyOn(window, 'getSelection').mockReturnValue({
-        toString: () => '',
-      } as Selection);
+      stubSelection();
 
       expect(handlePosterTapReveal(e, card, false)).toBe(true);
     });
@@ -278,12 +279,6 @@ describe('handlePosterTapReveal', () => {
   // the image on a finger tap), and its exit must not strip an .interact another
   // source is still holding.
   describe('interact source ownership', () => {
-    function silenceSelection(): void {
-      vi.spyOn(window, 'getSelection').mockReturnValue({
-        toString: () => '',
-      } as Selection);
-    }
-
     it('reveal claims the reveal source, never the hover source', () => {
       const card = makeCardWithPoster(false);
 
@@ -298,7 +293,7 @@ describe('handlePosterTapReveal', () => {
       const card = makeCardWithPoster(false);
       setInteractSource(card, 'hover', true);
       handlePosterTapReveal(makeMouseEvent(card), card, false);
-      silenceSelection();
+      stubSelection();
 
       handlePosterTapReveal(makeMouseEvent(card), card, false);
 
@@ -311,7 +306,7 @@ describe('handlePosterTapReveal', () => {
     it('dismiss clears interact when the reveal was the only source', () => {
       const card = makeCardWithPoster(false);
       handlePosterTapReveal(makeMouseEvent(card), card, false);
-      silenceSelection();
+      stubSelection();
 
       handlePosterTapReveal(makeMouseEvent(card), card, false);
 
@@ -393,9 +388,7 @@ describe('handlePosterTapReveal', () => {
       const card = makeCardWithPoster(true);
       card.classList.add('interact');
       const e = makeMouseEvent(card);
-      vi.spyOn(window, 'getSelection').mockReturnValue({
-        toString: () => 'selected text',
-      } as Selection);
+      stubSelection('selected text');
 
       expect(handlePosterTapReveal(e, card, false)).toBe(false);
     });
@@ -407,9 +400,7 @@ describe('handlePosterTapReveal', () => {
       subtitle.className = 'card-subtitle';
       card.appendChild(subtitle);
       const e = makeMouseEvent(subtitle);
-      vi.spyOn(window, 'getSelection').mockReturnValue({
-        toString: () => '',
-      } as Selection);
+      stubSelection();
 
       expect(handlePosterTapReveal(e, card, true)).toBe(false);
     });

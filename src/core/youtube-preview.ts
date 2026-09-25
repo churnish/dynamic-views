@@ -4,6 +4,7 @@
  */
 
 import { VIEW_DEFAULTS_RANGES } from './view-validation';
+import type { ViewDefaults } from '../types';
 
 /**
  * Thumbnail rungs, widest first.
@@ -23,6 +24,30 @@ const YOUTUBE_THUMBNAIL_RUNGS = [
 /** Path segments that carry the video ID directly after them */
 const YOUTUBE_ID_SEGMENTS = ['embed', 'shorts', 'v', 'live'];
 
+/** Which YouTube page host a URL is on — the short-link host or a youtube.com name — or null for any other host. */
+function getYouTubePageHost(parsed: URL): 'youtu.be' | 'youtube.com' | null {
+  // A fully-qualified name may carry a trailing dot, which never matches
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (host === 'youtu.be') return 'youtu.be';
+  // Any subdomain counts — music. and gaming. serve the same videos as www. — except img., which serves thumbnails, and a thumbnail is an image
+  if (
+    host === 'youtube.com' ||
+    (host.endsWith('.youtube.com') && host !== 'img.youtube.com')
+  ) {
+    return 'youtube.com';
+  }
+  return null;
+}
+
+/** Whether a URL is a YouTube page, with or without a video ID. Image paths skip both kinds: a page naming no video is not an image either, and loaded as one it only 404s into a placeholder. */
+export function isYouTubePageUrl(url: string): boolean {
+  try {
+    return getYouTubePageHost(new URL(url)) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Extract YouTube video ID from a URL
  * Supports: youtube.com/watch?v=, youtu.be/, /embed/, /shorts/, /v/, /live/
@@ -30,17 +55,17 @@ const YOUTUBE_ID_SEGMENTS = ['embed', 'shorts', 'v', 'live'];
 export function getYouTubeVideoId(url: string): string | null {
   try {
     const parsed = new URL(url);
-    // Any subdomain counts — music. and gaming. serve the same videos as www.
-    // A fully-qualified name may carry a trailing dot, which never matches
-    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const host = getYouTubePageHost(parsed);
 
     if (host === 'youtu.be') {
       // Trailing slashes would otherwise land in the ID and 404 the thumbnail
       const id = parsed.pathname.replace(/^\/+|\/+$/g, '');
       return id || null; // Return null for empty ID (e.g., youtu.be/)
     }
-    if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
-      if (parsed.searchParams.has('v')) return parsed.searchParams.get('v');
+    if (host === 'youtube.com') {
+      // An empty `v` names no video: fall through to the path, which may still carry the ID, rather than answer ''
+      const queryId = parsed.searchParams.get('v');
+      if (queryId) return queryId;
       const segments = parsed.pathname.split('/');
       // Check segment exists (length check handles edge case of ID "0")
       if (YOUTUBE_ID_SEGMENTS.includes(segments[1]) && segments.length > 2) {
@@ -147,7 +172,7 @@ const THUMBNAIL_MAX_CSS_WIDTH = VIEW_DEFAULTS_RANGES.thumbnailSize[1];
  * direction, and the reason this needs no explicit guard.
  */
 export function getYouTubeTargetWidth(
-  imageFormat: string,
+  imageFormat: ViewDefaults['imageFormat'],
   cardSize: number,
   devicePixelRatio: number
 ): number {
@@ -187,8 +212,16 @@ function selectRungs(
 }
 
 /**
- * Resolved thumbnails, keyed by video ID **and requested target width**, for the
- * life of the plugin.
+ * The cache-key form of a target width: the first rung of the ladder it selects.
+ *
+ * A width only picks one of four ladders, and every width that picks the same one probes the same rungs to the same answer. Keyed by the raw width, each card size change missed every cache for every file.
+ */
+export function youtubeRungKey(targetWidth?: number): string {
+  return selectRungs(targetWidth)[0].name;
+}
+
+/**
+ * Resolved thumbnails, keyed by video ID **and the rung ladder the target width selects** (`youtubeRungKey`), for the life of the plugin.
  *
  * Probing costs a network round trip per rung, and callers re-run on every
  * re-render, so without this a scroll back to a card re-probes what was already
@@ -196,7 +229,7 @@ function selectRungs(
  * one probe. Entries are a URL or a null, so the map stays small enough to leave
  * unbounded — same rationale as `imageMetadataCache`.
  *
- * The target width is part of the key because it selects the rung. Keyed by
+ * The ladder is part of the key because it selects the rung. Keyed by
  * video ID alone, the first caller's rung would win for the whole session and a
  * thumbnail-sized view would inherit a poster-sized view's 1280px image (or the
  * reverse). The *resolved* rung cannot serve as the key — it is unknown until
@@ -216,7 +249,7 @@ export function getYouTubeThumbnailUrl(
   videoId: string,
   targetWidth?: number
 ): Promise<string | null> {
-  const cacheKey = `${videoId}|${targetWidth ?? 'max'}`;
+  const cacheKey = `${videoId}|${youtubeRungKey(targetWidth)}`;
   const cached = thumbnailCache.get(cacheKey);
   if (cached) return cached;
 

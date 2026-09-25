@@ -1,6 +1,6 @@
 import { App } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
-import { getYouTubeVideoId } from './youtube-preview';
+import { isYouTubePageUrl } from './youtube-preview';
 
 /**
  * Check if a URL is an external HTTP/HTTPS URL
@@ -113,8 +113,8 @@ export function processImagePaths(imagePaths: string[]): {
     if (cleanPath.trim().length === 0) continue;
 
     if (isExternalUrl(cleanPath)) {
-      // Skip YouTube video URLs (not images) - thumbnails extracted from embeds only
-      if (getYouTubeVideoId(cleanPath)) {
+      // Skip YouTube pages (not images), whether or not they name a video - thumbnails extracted from embeds only
+      if (isYouTubePageUrl(cleanPath)) {
         continue;
       }
       // External URL - pass through without validation
@@ -138,12 +138,14 @@ export function processImagePaths(imagePaths: string[]): {
  * @param internalPaths - Array of internal file paths
  * @param sourcePath - Path of the source file (for link resolution)
  * @param app - Obsidian App instance
+ * @param unresolvedLinkPaths - Receives each path that resolves to no file — an image that does not exist yet leaves no URL, so this is the only trace of it
  * @returns Array of resource URLs
  */
 export function resolveInternalImagePaths(
   internalPaths: string[],
   sourcePath: string,
-  app: App
+  app: App,
+  unresolvedLinkPaths?: string[]
 ): string[] {
   const resourcePaths: string[] = [];
 
@@ -155,6 +157,8 @@ export function resolveInternalImagePaths(
     if (imageFile && VALID_IMAGE_EXTENSIONS.includes(imageFile.extension)) {
       const resourcePath = app.vault.getResourcePath(imageFile);
       resourcePaths.push(resourcePath);
+    } else if (!imageFile) {
+      unresolvedLinkPaths?.push(propPath);
     }
   }
 

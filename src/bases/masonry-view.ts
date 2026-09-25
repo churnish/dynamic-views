@@ -3722,7 +3722,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       if (cardEl) heightsBefore.set(path, cardEl.offsetHeight);
     }
 
-    // Load fresh content for changed files
     const changedEntries = allEntries.filter((e) =>
       changedPaths.has(e.file.path)
     );
@@ -3738,9 +3737,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
       evictWidthCacheForFile(entry.file);
     }
 
-    const entriesByPath = new Map(changedEntries.map((e) => [e.file.path, e]));
+    // Only a file with a card in the loaded window needs its content now — one past it has nothing cached here any more, so it loads fresh when a batch reaches it
+    const windowedEntries = changedEntries.filter((e) =>
+      itemsByPath.has(e.file.path)
+    );
+    const entriesByPath = new Map(windowedEntries.map((e) => [e.file.path, e]));
     await loadContentForEntries(
-      changedEntries,
+      windowedEntries,
       settings,
       this.app,
       this.contentCache.textPreviews,

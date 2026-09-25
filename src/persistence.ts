@@ -44,6 +44,13 @@ function migratePreventSidebarSwipe(
   return true;
 }
 
+/** Every value each string-enum plugin setting can hold — the options its dropdown offers. */
+const VALID_PLUGIN_SETTINGS_VALUES = {
+  revealInNotebookNavigator: ['disable', 'files-folders', 'tags', 'all'],
+} as const satisfies {
+  [K in keyof PluginSettings]?: readonly PluginSettings[K][];
+};
+
 /**
  * Strip stale keys and default-valued keys from stored plugin settings.
  * Only PluginSettings keys are allowed. Returns true if any changes were made.
@@ -66,6 +73,17 @@ function cleanupPluginSettings(settings: Record<string, unknown>): boolean {
     // holding the wrong type (e.g. a hand-edited "true" string) would otherwise
     // survive untouched and override the correctly-typed default at read time.
     if (typeof settings[key] !== PLUGIN_SETTINGS_TYPES[key]) {
+      delete settings[key];
+      changed = true;
+      continue;
+    }
+
+    // A value no dropdown offers can only come from a hand edit, so it goes the way a default-valued key does and the setting reads its default
+    const validValues: readonly string[] | undefined =
+      VALID_PLUGIN_SETTINGS_VALUES[
+        key as keyof typeof VALID_PLUGIN_SETTINGS_VALUES
+      ];
+    if (validValues && !validValues.includes(String(settings[key]))) {
       delete settings[key];
       changed = true;
       continue;
@@ -178,12 +196,10 @@ export class PersistenceManager {
         templatesDirty = true;
         continue;
       }
-      if (cleanupTemplateSettings(template, viewType)) {
-        // Remove template entirely if no settings remain after cleanup
-        if (Object.keys(template).length === 0) {
-          delete this.data.templates[viewType];
-        }
-        templatesDirty = true;
+      if (cleanupTemplateSettings(template, viewType)) templatesDirty = true;
+      // Empty whether cleanup emptied it or it was saved from all-default settings as {} — it overrides nothing either way. The {} case marks nothing dirty: it is inert, so the next save persists its removal rather than a write of its own.
+      if (Object.keys(template).length === 0) {
+        delete this.data.templates[viewType];
       }
     }
 

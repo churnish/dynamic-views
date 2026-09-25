@@ -212,6 +212,20 @@ describe('image', () => {
       );
     });
 
+    // A page is not an image whether or not it names a video, so it must not load as one and 404
+    it('should skip a YouTube page URL that names no video', () => {
+      const result = processImagePaths(['https://www.youtube.com/watch?v=']);
+
+      expect(result.externalUrls).toEqual([]);
+      expect(result.internalPaths).toEqual([]);
+    });
+
+    it('should keep a YouTube thumbnail URL as an image', () => {
+      const thumbnail = 'https://img.youtube.com/vi/dQw4w9WgXcQ/0.jpg';
+
+      expect(processImagePaths([thumbnail]).externalUrls).toEqual([thumbnail]);
+    });
+
     // Broken-URL bookkeeping compares these strings against img.src, which the
     // browser normalizes on assignment — so they must already be in that form.
     describe('serializes external URLs the way img.src reads them back', () => {
@@ -353,6 +367,24 @@ describe('image', () => {
       );
 
       expect(result).toEqual([]);
+    });
+
+    // An image that does not exist yet resolves to no URL, so its link path is the only trace it leaves
+    it('should report each path that resolves to no file', () => {
+      mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) =>
+        path === 'document.pdf' ? ({ extension: 'pdf' } as TFile) : null
+      );
+      const unresolvedLinkPaths: string[] = [];
+
+      resolveInternalImagePaths(
+        ['missing.png', 'document.pdf'],
+        'note.md',
+        mockApp,
+        unresolvedLinkPaths
+      );
+
+      // A path that resolves to a file that is not an image names no missing file
+      expect(unresolvedLinkPaths).toEqual(['missing.png']);
     });
 
     it('should handle multiple paths', () => {

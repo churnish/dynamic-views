@@ -1944,7 +1944,14 @@ export class DynamicViewsGridView extends CardViewShared {
     sortMethod: string,
     visibleProperties: string[]
   ): Promise<void> {
-    // Load fresh content for changed files
+    // Multi-value: a multi-value groupBy renders the same file in several groups
+    const itemsByPath = new Map<string, VirtualItem[]>();
+    for (const item of this.virtualItems) {
+      const existing = itemsByPath.get(item.cardData.path);
+      if (existing) existing.push(item);
+      else itemsByPath.set(item.cardData.path, [item]);
+    }
+
     const changedEntries = allEntries.filter((e) =>
       changedPaths.has(e.file.path)
     );
@@ -1960,18 +1967,15 @@ export class DynamicViewsGridView extends CardViewShared {
       evictWidthCacheForFile(entry.file);
     }
 
+    // Only a file with a card in the loaded window needs its content now — one past it has nothing cached here any more, so it loads fresh when a batch reaches it
+    const windowedEntries = changedEntries.filter((e) =>
+      itemsByPath.has(e.file.path)
+    );
     // Index by path once — the lookup below was a full changedEntries scan, so
     // the work was O(changedPaths x changedEntries)
-    const entriesByPath = new Map(changedEntries.map((e) => [e.file.path, e]));
-    // Multi-value: a multi-value groupBy renders the same file in several groups
-    const itemsByPath = new Map<string, VirtualItem[]>();
-    for (const item of this.virtualItems) {
-      const existing = itemsByPath.get(item.cardData.path);
-      if (existing) existing.push(item);
-      else itemsByPath.set(item.cardData.path, [item]);
-    }
+    const entriesByPath = new Map(windowedEntries.map((e) => [e.file.path, e]));
     await loadContentForEntries(
-      changedEntries,
+      windowedEntries,
       settings,
       this.app,
       this.contentCache.textPreviews,
