@@ -345,6 +345,22 @@ export function createSlideshowNavigator(
   let activeEnterClass = '';
   let activeNewIndex = 0;
 
+  // Steps started so far, so a frame that fails can tell whether a newer step has already left it
+  let stepsStarted = 0;
+
+  // The move-on a failed incoming frame armed, and the element it hid. Only the latest step arms one and every newer step cancels it, so one slot is enough.
+  let pendingMoveOn: { timeoutId: number; hiddenEl: HTMLImageElement } | null =
+    null;
+
+  // Drops the pending move-on unrun. It unhides the element, as the move-on itself does before stepping, so the class cannot follow the element into its next role.
+  const cancelPendingMoveOn = (): void => {
+    if (pendingMoveOn === null) return;
+    window.clearTimeout(pendingMoveOn.timeoutId);
+    pendingTimeouts.delete(pendingMoveOn.timeoutId);
+    pendingMoveOn.hiddenEl.removeClass('dynamic-views-hidden');
+    pendingMoveOn = null;
+  };
+
   /**
    * Finishes the current animation immediately: removes classes, swaps image roles,
    * updates state. Called by normal timeout completion, cancel-and-restart, and abort.
@@ -415,6 +431,9 @@ export function createSlideshowNavigator(
     // A single frame still navigates: recovery after a splice must land on it. A step from the frame on screen lands back on it and returns below.
     if (signal.aborted || imageUrls.length === 0) return;
 
+    // A navigation after the failure supersedes the move-on: it already steps from the frame on screen, spliced out or not
+    cancelPendingMoveOn();
+
     // Cancel-and-restart: snap current animation to end state
     if (isAnimating) {
       finishAnimation();
@@ -468,6 +487,7 @@ export function createSlideshowNavigator(
 
     isAnimating = true;
     activeNewIndex = newIndex;
+    const step = ++stepsStarted;
 
     // Notify about slide change
     if (callbacks?.onSlideChange) {
@@ -525,19 +545,22 @@ export function createSlideshowNavigator(
         callbacks?.onAllFailed?.();
         return;
       }
+      // The failure landed after a newer step began, which already left this frame: a move-on would step on from that step's target
+      if (step !== stepsStarted) return;
 
       nextImg.addClass('dynamic-views-hidden');
 
-      // After animation completes, try to advance to next slide
+      // After animation completes, try to advance to next slide. Leaves isAnimating alone: forcing it off let a second slide start over a running one without finishing it, and the timer left over cut a later slide short.
       const timeoutId = window.setTimeout(() => {
         pendingTimeouts.delete(timeoutId);
+        pendingMoveOn = null;
         if (!signal.aborted) {
           nextImg.removeClass('dynamic-views-hidden');
-          isAnimating = false;
           navigateFrame(direction, honorGestureDirection, false, false);
         }
       }, animationDuration + 50);
       pendingTimeouts.add(timeoutId);
+      pendingMoveOn = { timeoutId, hiddenEl: nextImg };
     };
 
     // Handle failed images during animated navigation: hide and auto-advance
@@ -601,6 +624,10 @@ export function createSlideshowNavigator(
     currImg.classList.add(activeExitClass);
     nextImg.classList.add(activeEnterClass);
 
+    // A timer still held here belongs to an earlier slide, and left armed it would finish this one partway through
+    if (activeAnimationTimeout !== null) {
+      window.clearTimeout(activeAnimationTimeout);
+    }
     activeAnimationTimeout = window.setTimeout(() => {
       activeAnimationTimeout = null;
       if (signal.aborted) return;
@@ -626,6 +653,8 @@ export function createSlideshowNavigator(
     }
     // All images broken — nothing to reset to
     if (resetIndex >= imageUrls.length) return;
+    // Past both returns on purpose: a reset that changes nothing must leave the move-on to take the cover off its broken frame, while one that lands on the first frame supersedes it
+    cancelPendingMoveOn();
     currentIndex = resetIndex;
     lastWrapFromFirstTimestamp = null;
     if (preloadState) releaseFocus(preloadState);

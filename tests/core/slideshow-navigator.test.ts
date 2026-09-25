@@ -66,7 +66,7 @@ function mountNavigator(
   document.body.appendChild(cover);
 
   // Re-queried per call, as the renderer does: a finished slide swaps the roles
-  const { navigate } = createSlideshowNavigator(
+  const { navigate, reset } = createSlideshowNavigator(
     urls,
     () => {
       const curr = embed.querySelector<HTMLImageElement>(
@@ -82,7 +82,7 @@ function mountNavigator(
     animationDuration,
     preloadState
   );
-  return { navigate, embed, currImg, nextImg };
+  return { navigate, reset, embed, currImg, nextImg };
 }
 
 // The step both engines share — the Slide navigator and the touch swipe
@@ -639,6 +639,224 @@ describe('createSlideshowNavigator', () => {
       expect(current().getAttribute('src')).toBe(kept);
       expect(current().classList.contains('scrub-loading')).toBe(false);
       expect(onAllFailed).not.toHaveBeenCalled();
+    });
+
+    // The reported cover: a web frame between vault frames, whose download the test answers with a 404. The card's broken handler splices the frame out, and the move-on the failure arms falls due a slide's duration plus 50ms after it.
+    describe('the move-on from a broken download', () => {
+      /** The reported cover, not yet stepped. `frames` keeps the set as mounted, since the 404 splices the live one. */
+      function mountHeld(tag: string, animationDuration = 300) {
+        vi.useFakeTimers();
+        const urls = [
+          `app://local/${tag}-1.png`,
+          `https://example.com/${tag}-2.png`,
+          `app://local/${tag}-3.png`,
+          `app://local/${tag}-4.png`,
+        ];
+        const frames = [...urls];
+        const download = deferred<unknown>();
+        requestUrl.mockReturnValueOnce(download.promise);
+        const state = createPreloadState(
+          urls,
+          controller.signal,
+          createPreloadBrokenHandler(urls, null, () => {})
+        );
+        const { navigate, reset, embed } = mountNavigator(
+          urls,
+          controller.signal,
+          onAllFailed,
+          animationDuration,
+          state
+        );
+        const inRole = (role: string): HTMLImageElement =>
+          embed.querySelector<HTMLImageElement>(`.${role}`)!;
+        return {
+          frames,
+          navigate,
+          reset,
+          /** The element on screen — or, while a slide runs, the one leaving it. */
+          current: () => inRole('slideshow-img-current'),
+          /** The element a running slide brings in, empty between slides. */
+          incoming: () => inRole('slideshow-img-next'),
+          /** Answer the held download with a 404 and let the outcome reach the navigator. */
+          fail404: async (): Promise<void> => {
+            download.reject(
+              Object.assign(new Error('Request failed, status 404'), {
+                status: 404,
+              })
+            );
+            await flush();
+          },
+        };
+      }
+
+      const rawOf = (el: HTMLImageElement): string | undefined =>
+        frameState.get(el)?.raw;
+
+      const isSliding = (el: HTMLImageElement): boolean =>
+        /\bslideshow-(enter|exit)-/.test(el.className);
+
+      // A duration other than the default, so the due time is pinned to the one handed in
+      it('moves on by itself a slide duration plus 50ms after the failure when no step follows it', async () => {
+        const { frames, navigate, current, incoming, fail404 } = mountHeld(
+          'alone',
+          400
+        );
+
+        navigate(1);
+        vi.advanceTimersByTime(100);
+        await fail404();
+
+        // The slide ended at 400 on the broken frame, hidden, and nothing has moved on yet
+        vi.advanceTimersByTime(449);
+        expect(rawOf(current())).toBe(frames[1]);
+        expect(current().classList.contains('dynamic-views-hidden')).toBe(true);
+        expect(rawOf(incoming())).toBeUndefined();
+
+        vi.advanceTimersByTime(1);
+        expect(rawOf(incoming())).toBe(frames[2]);
+        expect(isSliding(incoming())).toBe(true);
+
+        vi.advanceTimersByTime(400);
+        expect(rawOf(current())).toBe(frames[2]);
+        expect(isSliding(current())).toBe(false);
+      });
+
+      // The move-on falls due partway through this slide, and stepping the other way shows whether it takes the slide over
+      it("lands a step back taken before the move-on fires on the step's own target, after its full duration", async () => {
+        const { frames, navigate, current, incoming, fail404 } =
+          mountHeld('back');
+
+        navigate(1);
+        vi.advanceTimersByTime(299);
+        await fail404();
+        vi.advanceTimersByTime(88);
+        navigate(-1);
+
+        // Past the move-on's due time, one tick short of this slide's end
+        vi.advanceTimersByTime(299);
+        expect(rawOf(incoming())).toBe(frames[0]);
+        expect(isSliding(incoming())).toBe(true);
+
+        vi.advanceTimersByTime(1);
+        expect(rawOf(current())).toBe(frames[0]);
+        expect(isSliding(current())).toBe(false);
+
+        vi.advanceTimersByTime(1000);
+        expect(rawOf(current())).toBe(frames[0]);
+        expect(rawOf(incoming())).toBeUndefined();
+      });
+
+      // The reported sequence: a timer the move-on left behind cut the step after this one short
+      it('gives the step after one that superseded the move-on its full duration', async () => {
+        const { frames, navigate, current, incoming, fail404 } =
+          mountHeld('later');
+
+        navigate(1);
+        vi.advanceTimersByTime(299);
+        await fail404();
+        vi.advanceTimersByTime(88);
+        navigate(1);
+        vi.advanceTimersByTime(430);
+        expect(rawOf(current())).toBe(frames[2]);
+
+        navigate(1);
+        vi.advanceTimersByTime(299);
+        expect(rawOf(incoming())).toBe(frames[3]);
+        expect(isSliding(incoming())).toBe(true);
+
+        vi.advanceTimersByTime(1);
+        expect(rawOf(current())).toBe(frames[3]);
+        expect(isSliding(current())).toBe(false);
+      });
+
+      // The step starts 21ms after the failure, so its slide ends 29ms before the move-on falls due
+      it('never steps past the target of a step whose slide ends before the move-on was due', async () => {
+        const { frames, navigate, current, incoming, fail404 } =
+          mountHeld('short');
+
+        navigate(1);
+        vi.advanceTimersByTime(299);
+        await fail404();
+        vi.advanceTimersByTime(21);
+        navigate(1);
+
+        vi.advanceTimersByTime(300);
+        expect(rawOf(current())).toBe(frames[2]);
+
+        // Well past the move-on's due time and any slide it could have started
+        vi.advanceTimersByTime(1000);
+        expect(rawOf(current())).toBe(frames[2]);
+        expect(rawOf(incoming())).toBeUndefined();
+      });
+
+      // The 404 lands while a step away from the still-waiting frame runs, so that step began before any move-on could be armed
+      it('never steps past the target of a step taken while the failed frame was still waiting', async () => {
+        const { frames, navigate, current, incoming, fail404 } =
+          mountHeld('early');
+
+        navigate(1);
+        vi.advanceTimersByTime(300);
+        navigate(1);
+        vi.advanceTimersByTime(100);
+        await fail404();
+
+        vi.advanceTimersByTime(200);
+        expect(rawOf(current())).toBe(frames[2]);
+        expect(incoming().classList.contains('dynamic-views-hidden')).toBe(
+          false
+        );
+
+        vi.advanceTimersByTime(1000);
+        expect(rawOf(current())).toBe(frames[2]);
+        expect(rawOf(incoming())).toBeUndefined();
+      });
+
+      // Once the superseding step ends, the element the move-on hid is idle, waiting to bring in the next step's frame
+      it('unhides the failed frame once a step supersedes its move-on', async () => {
+        const { navigate, incoming, fail404 } = mountHeld('unhide');
+
+        navigate(1);
+        vi.advanceTimersByTime(299);
+        await fail404();
+        vi.advanceTimersByTime(88);
+        navigate(1);
+        vi.advanceTimersByTime(300);
+
+        expect(incoming().classList.contains('dynamic-views-hidden')).toBe(
+          false
+        );
+      });
+
+      it('drops a pending move-on on reset', async () => {
+        const { frames, navigate, reset, current, incoming, fail404 } =
+          mountHeld('reset');
+
+        navigate(1);
+        vi.advanceTimersByTime(300);
+        await fail404();
+        reset();
+
+        vi.advanceTimersByTime(1000);
+        expect(rawOf(current())).toBe(frames[0]);
+        expect(current().classList.contains('dynamic-views-hidden')).toBe(
+          false
+        );
+        expect(rawOf(incoming())).toBeUndefined();
+      });
+
+      // A reset during a slide changes nothing, so the move-on is still what takes the cover off the broken frame
+      it('keeps a pending move-on through a reset that finds a slide still running', async () => {
+        const { frames, navigate, reset, current, fail404 } = mountHeld('mid');
+
+        navigate(1);
+        vi.advanceTimersByTime(100);
+        await fail404();
+        reset();
+
+        vi.advanceTimersByTime(350 + 300);
+        expect(rawOf(current())).toBe(frames[2]);
+        expect(isSliding(current())).toBe(false);
+      });
     });
   });
 });
