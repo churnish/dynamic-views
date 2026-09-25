@@ -168,8 +168,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     lastMethod: null,
   };
   private focusState: FocusState = { cardIndex: 0, hoveredEl: null };
-  private lastTitleProperty: string | null = null;
-  private lastSubtitleProperty: string | null = null;
   private focusCleanup: (() => void) | null = null;
 
   // Public accessors for sortState (used by randomize.ts)
@@ -988,18 +986,14 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // Property reorder only: settings changed but only property ORDER differs.
       // Card heights are invariant under reorder — skip masonry layout.
       // Guard: invertPropertyPairing makes pairing position-dependent.
+      // A title or subtitle property change needs no guard of its own: both ride in settingsHashExcludingOrder.
       const propertySetUnchanged =
         this.renderState.lastPropertySetHash !== null &&
         this.renderState.lastPropertySetHash === propertySetHash;
-      const titleSubtitleUnchanged =
-        this.lastTitleProperty !== null &&
-        settings.titleProperty === this.lastTitleProperty &&
-        settings.subtitleProperty === this.lastSubtitleProperty;
       const isPropertyReorderOnly =
         settingsChanged &&
         propertySetUnchanged &&
         !settings.invertPropertyPairing &&
-        titleSubtitleUnchanged &&
         pathsUnchanged &&
         changedPaths.size === 0 &&
         settingsHashExcludingOrder ===
@@ -1014,8 +1008,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.renderState.lastPropertySetHash = propertySetHash;
         this.renderState.lastSettingsHashExcludingOrder =
           settingsHashExcludingOrder;
-        this.lastTitleProperty = settings.titleProperty;
-        this.lastSubtitleProperty = settings.subtitleProperty;
         return;
       }
 
@@ -1090,8 +1082,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.renderState.lastPropertySetHash = propertySetHash;
       this.renderState.lastSettingsHashExcludingOrder =
         settingsHashExcludingOrder;
-      this.lastTitleProperty = settings.titleProperty;
-      this.lastSubtitleProperty = settings.subtitleProperty;
 
       // Recompute anchor index against current entry set (order may have changed)
       if (configChangeAnchor) {

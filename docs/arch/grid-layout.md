@@ -209,7 +209,7 @@ Triggered when only property **order** changed (not the set of properties, not o
 3. Reinitialize scroll gradients (property widths may have changed).
 4. Restore scroll position.
 
-**Grid vs. masonry difference**: Both `updatePropertyOrder()` implementations re-render properties only — title and subtitle are left untouched by either. Masonry's detection also requires `titleSubtitleUnchanged`; Grid's does not. Grid iterates all mounted cards (unmounted cards get fresh data on next mount).
+**Grid vs. masonry difference**: Both `updatePropertyOrder()` implementations re-render properties only — title and subtitle are left untouched by either. Grid iterates all mounted cards (unmounted cards get fresh data on next mount).
 
 ### 4. Batch append (infinite scroll)
 

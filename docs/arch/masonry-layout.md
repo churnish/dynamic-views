@@ -178,19 +178,18 @@ When image is unchanged, `updateCardContent()` handles surgical DOM updates incl
 1. `settingsChanged` — settings hash differs from last render.
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
 3. `!settings.invertPropertyPairing` — pairing is position-dependent; reorder changes row count.
-4. `titleSubtitleUnchanged` — `lastTitleProperty`/`lastSubtitleProperty` instance fields are set and match the current `titleProperty`/`subtitleProperty`.
-5. `settingsHashExcludingOrder === last` — the settings hash without property order (like `settingsHash`, it leaves out CSS-only fields such as `textPreviewLines`, `imageRatio` and `thumbnailSize`).
-6. `pathsUnchanged && changedPaths.size === 0` — no file additions/removals/modifications.
+4. `settingsHashExcludingOrder === last` — the settings hash without property order (like `settingsHash`, it leaves out CSS-only fields such as `textPreviewLines`, `imageRatio` and `thumbnailSize`). `titleProperty` and `subtitleProperty` ride in it, so a title or subtitle change fails this check.
+5. `pathsUnchanged && changedPaths.size === 0` — no file additions/removals/modifications.
 
 **Execution** (`updatePropertyOrder()`):
 
 1. For each `VirtualItem`: rebuild `cardData` via `basesEntryToCardData()` (preserves cached `textPreview`/`imageUrl`).
-2. For mounted cards (`item.el`): call `rerenderProperties()` only — title/subtitle unchanged by guard.
+2. For mounted cards (`item.el`): call `rerenderProperties()` only — detection has already ruled out a title or subtitle change.
 3. Unmounted cards: `cardData` updated; next mount uses new order.
 4. Reinitialize scroll gradients. Restore scroll position.
 5. **No masonry layout recalculation** — card heights are invariant under property reorder (property rows have constant height regardless of order).
 
-**Grid view difference**: Grid's `updatePropertyOrder()` also re-renders properties only — title and subtitle are left untouched by either view. Grid has no `titleSubtitleUnchanged` guard, unlike Masonry. Grid iterates all mounted cards via its own virtual-item array (unmounted cards get fresh data on next mount).
+**Grid view difference**: Grid's `updatePropertyOrder()` also re-renders properties only — title and subtitle are left untouched by either view. Grid iterates all mounted cards via its own virtual-item array (unmounted cards get fresh data on next mount).
 
 ### 5. Resize
 
