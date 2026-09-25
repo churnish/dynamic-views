@@ -83,14 +83,15 @@
   }
 }
 
-/* Desktop: scroll gated by hover intent to prevent capturing view scroll */
+/* Scroll gated behind a reveal to prevent capturing view scroll. The tap-reveal state is named alongside hover intent because an iPad with a hover-capable input matches any-hover while its finger reveals through poster-revealed (measured), which left tapped cards unscrollable. */
 @media (any-hover: hover) {
   .dynamic-views:not(.poster-static) {
     .card.image-format-poster .card-content {
       overflow-y: hidden;
     }
 
-    .card.image-format-poster.poster-hover-active .card-content {
+    .card.image-format-poster.poster-hover-active .card-content,
+    .card.image-format-poster.poster-revealed .card-content {
       overflow-y: auto;
     }
   }
