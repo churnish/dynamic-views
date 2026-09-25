@@ -666,6 +666,35 @@ image: https://example.com/cover.png
         vi.doUnmock('../../src/core/constants');
       });
 
+      // Slots an earlier image already fills for certain come off the budget, so
+      // a probe past it could only answer for a slot nothing is left to hold
+      it('should pre-start no more probes than the slots the budget leaves', async () => {
+        const VIDEO_C = 'CCCCCCCCCCC';
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) => ({
+          extension: 'png',
+          path,
+        })) as any;
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(
+            `![[one.png]]\n![[two.png]]\n![](https://youtu.be/${VIDEO_A})\n![](https://youtu.be/${VIDEO_B})\n![](https://youtu.be/${VIDEO_C})`
+          );
+
+        const promise = extractImageEmbeds(mockFile, mockApp, undefined, 3);
+        await waitForProbe(VIDEO_A, 'maxresdefault');
+        expect(mockImages()).toHaveLength(1);
+        await succeedProbe(VIDEO_A);
+
+        expect(await promise).toEqual([
+          'app://local/one.png',
+          'app://local/two.png',
+          thumbnail(VIDEO_A),
+        ]);
+      });
+
       it('should start no probes when YouTube is disabled', async () => {
         mockApp.vault.cachedRead = vi
           .fn()
@@ -793,6 +822,55 @@ image: https://example.com/cover.png
           'https://example.org/a.png'
         );
       });
+    });
+
+    // A Markdown destination may be wrapped in angle brackets, the form that
+    // admits spaces without percent-encoding them
+    describe('angle-bracket destinations', () => {
+      it('should resolve a vault path written in angle brackets', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue('![](<Attachments/my image.png>)');
+        const getDest = vi.fn().mockReturnValue({ extension: 'png' });
+        mockApp.metadataCache.getFirstLinkpathDest = getDest;
+        mockApp.vault.getResourcePath = vi
+          .fn()
+          .mockReturnValue('app://local/my-image.png');
+
+        const result = await extractImageEmbeds(mockFile, mockApp);
+
+        expect(getDest).toHaveBeenCalledWith(
+          'Attachments/my image.png',
+          'note.md'
+        );
+        expect(result).toEqual(['app://local/my-image.png']);
+      });
+
+      it('should read a URL written in angle brackets as external, title and all', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue('![](<https://example.org/a b.png> "Title")');
+
+        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([
+          'https://example.org/a%20b.png',
+        ]);
+      });
+    });
+
+    // Both readers of note content strip frontmatter the same way, including a
+    // closing line that ends the file
+    it('should not read an embed out of frontmatter whose closing line ends the file', async () => {
+      mockApp.vault.cachedRead = vi
+        .fn()
+        .mockResolvedValue('---\nbanner: "![[hero.png]]"\n---');
+      mockApp.metadataCache.getFirstLinkpathDest = vi
+        .fn()
+        .mockReturnValue({ extension: 'png' });
+      mockApp.vault.getResourcePath = vi
+        .fn()
+        .mockReturnValue('app://local/hero.png');
+
+      expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
     });
   });
 });

@@ -56,13 +56,12 @@ const SWIPE_SURFACE_SELECTOR =
 
 /** Whether any connected pointer supports hover, as `(any-hover: hover)` reports it. Popout-safe when element provided. An iPad with only an Apple Pencil reports this FALSE even though the Pencil hovers — measured on-device — so gate hover wiring that must reach the Pencil on canHoverInput() instead. */
 export function canHover(el?: Element | null): boolean {
-  const win = el ? getOwnerWindow(el) : window;
-  return win.matchMedia('(any-hover: hover)').matches;
+  return getOwnerWindow(el).matchMedia('(any-hover: hover)').matches;
 }
 
 /** Whether any connected input can deliver hover events: a mouse or trackpad (`any-hover`) or a fine pointer. The second clause is the Apple Pencil, which on iPad leaves `any-hover` false yet sends `pen` pointer events with pressure 0 while hovering, and makes `(any-pointer: fine)` true — a finger-only phone matches neither, so it stays free of hover listeners. Popout-safe when element provided. */
 export function canHoverInput(el?: Element | null): boolean {
-  const win = el ? getOwnerWindow(el) : window;
+  const win = getOwnerWindow(el);
   return (
     win.matchMedia('(any-hover: hover)').matches ||
     win.matchMedia('(any-pointer: fine)').matches
@@ -71,8 +70,7 @@ export function canHoverInput(el?: Element | null): boolean {
 
 /** Whether the primary pointer supports hover (mouse/trackpad only, excludes pen). For sustained hover interactions like poster reveal where pen hover is too transient. */
 export function canPrimaryHover(el?: Element | null): boolean {
-  const win = el ? getOwnerWindow(el) : window;
-  return win.matchMedia('(hover: hover)').matches;
+  return getOwnerWindow(el).matchMedia('(hover: hover)').matches;
 }
 
 /** Whether a pointer event comes from a hover-capable input (mouse, trackpad, or pen in hover range — not touch or pen contact). */

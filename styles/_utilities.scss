@@ -124,18 +124,3 @@ body.dynamic-views-dragging .tooltip {
 .dynamic-views-scale-probe {
   display: none;
 }
-
-/* Card width debug badge — main.ts debugWidths(), a console-only dev tool. */
-.dynamic-views-debug-width-badge {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  background: rgba(0, 0, 0, 0.75);
-  color: #fff;
-  font-size: 11px;
-  padding: 1px 4px;
-  border-radius: 3px;
-  z-index: 9999;
-  pointer-events: none;
-  font-family: monospace;
-}

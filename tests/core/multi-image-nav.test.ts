@@ -1027,6 +1027,69 @@ describe('setupTouchSwipeNavigation', () => {
     expect(setPointerCapture).toHaveBeenCalledWith(7);
   });
 
+  /** A pen pressing on the surface and swiping left past the direction threshold. */
+  function penSwipeLeft(pointerId: number): void {
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      pointerId,
+      clientX: 50,
+    });
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      pointerId,
+      clientX: 38,
+    });
+  }
+
+  // A lifted pen reports pressure 0, which the swipe filter reads as hovering
+  // rather than pressing — yet it is this gesture's own lift
+  it('ends a pen swipe on a lift that reports pressure 0', () => {
+    mountSurface();
+    penSwipeLeft(7);
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      true
+    );
+
+    firePointer(thumbEl, 'pointerup', {
+      pointerType: 'pen',
+      pressure: 0,
+      pointerId: 7,
+    });
+
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      false
+    );
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
+  });
+
+  it('ends a pen swipe on a cancel that reports pressure 0', () => {
+    mountSurface();
+    penSwipeLeft(7);
+
+    firePointer(thumbEl, 'pointercancel', {
+      pointerType: 'pen',
+      pressure: 0,
+      pointerId: 7,
+    });
+
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      false
+    );
+  });
+
+  it('leaves a swipe under way to its own pointer when another one lifts', () => {
+    mountSurface();
+    penSwipeLeft(7);
+
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch', pointerId: 9 });
+
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      true
+    );
+  });
+
   it('drops a swipe whose lift never arrived at the next press', () => {
     mountSurface();
     firePointer(thumbEl, 'pointerdown', {

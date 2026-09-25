@@ -1,14 +1,5 @@
 /**
  * Shared validation constants and repair predicates for ViewDefaults cleanup.
- *
- * Consumers: cleanupTemplateSettings (persistence.ts) and planViewConfigRepair
- * (bases/view-config-repair.ts) for enum/type repair on load and config
- * cleanup; settings-schema.ts for getValidEnum, the slider ranges in
- * getBasesViewOptions, the fractional-keys list, and parseEmbeddedHeight;
- * view-colors.ts for its per-setting option lists; shared-renderer.ts for its
- * own enum reads and class-group derivation; and youtube-preview.ts, which
- * reads VIEW_DEFAULTS_RANGES.thumbnailSize as the thumbnail's CSS width
- * ceiling.
  */
 
 import type { SettingsTemplate, ViewDefaults, ViewKind } from '../types';
@@ -132,6 +123,7 @@ export const VIEW_DEFAULTS_RANGES: Record<string, [number, number]> = {
   textPreviewLines: [1, 10],
   cardGap: [0, 64],
   cardBorderThickness: [0, 16],
+  // The max is also the YouTube thumbnail's CSS width ceiling (youtube-preview.ts)
   thumbnailSize: [64, 128],
   imageRatio: [0.25, 2.5],
 };

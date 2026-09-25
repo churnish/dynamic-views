@@ -21,6 +21,7 @@
  */
 
 import type { App } from 'obsidian';
+import { isPlainRecord } from '../utils/plain-record';
 import { sanitizeString } from '../utils/sanitize';
 
 const KEY_PREFIX = 'dynamic-views-group-fold-';
@@ -60,9 +61,7 @@ type GroupFoldRecord = Record<string, unknown>;
 function readRecord(app: App, basePath: string): GroupFoldRecord | null {
   // loadLocalStorage is typed `any` — narrow at the boundary before touching it
   const raw = app.loadLocalStorage(KEY_PREFIX + basePath) as unknown;
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
-    return null;
-  return raw as GroupFoldRecord;
+  return isPlainRecord(raw) ? raw : null;
 }
 
 /**

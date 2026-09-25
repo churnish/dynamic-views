@@ -167,6 +167,8 @@ export function setupTouchSwipeNavigation(
   let touchStartX = 0;
   let touchStartY = 0;
   let swipeActive = false;
+  /** The pointer whose swipe is under way — only its own lift or cancel ends it. */
+  let swipePointerId: number | null = null;
   /** Once gesture direction is decided (horizontal or vertical), lock it for the touch. */
   let directionLocked = false;
   /** The frame on screen's index as of the last swipe or recovery — only the fallback a swipe steps from once the set no longer holds that frame. */
@@ -197,6 +199,7 @@ export function setupTouchSwipeNavigation(
     scrubEl.classList.remove('scrub-hover');
     scrollContainer?.classList.remove('dynamic-views-scroll-locked');
     swipeActive = false;
+    swipePointerId = null;
     directionLocked = false;
   };
 
@@ -253,6 +256,7 @@ export function setupTouchSwipeNavigation(
       // One swipe = one image change, then lock until pointerup
       // Swipe left (negative deltaX) = next, swipe right = previous (natural scrolling)
       swipeActive = true;
+      swipePointerId = e.pointerId;
       // Held to the surface so the lift is delivered here even off it: a finger is captured implicitly, a pen is not, and a pen lifted elsewhere left the scroll lock behind.
       try {
         scrubEl.setPointerCapture(e.pointerId);
@@ -332,12 +336,13 @@ export function setupTouchSwipeNavigation(
   scrubEl.addEventListener(
     'pointerup',
     (e: PointerEvent) => {
-      if (!canPointerSwipe(e, isMobile)) return;
-      // A touch that never swiped holds no lock and no scrub state — only its direction decision ends here
       if (!swipeActive) {
-        directionLocked = false;
+        // A touch that never swiped holds no lock and no scrub state — only its direction decision ends here
+        if (canPointerSwipe(e, isMobile)) directionLocked = false;
         return;
       }
+      // Matched by id rather than filtered like a press: a pen reports pressure 0 once lifted, which the swipe filter reads as hovering, so its lift would leave the scroll lock on
+      if (e.pointerId !== swipePointerId) return;
       endSwipe();
       // Suppress the click synthesized from this touch (card open / image viewer).
       // Auto-removed — swipes don't always generate a click on WebKit,
@@ -364,7 +369,13 @@ export function setupTouchSwipeNavigation(
   scrubEl.addEventListener(
     'pointercancel',
     (e: PointerEvent) => {
-      if (!canPointerSwipe(e, isMobile)) return;
+      // A swipe under way ends on its own pointer's cancel, whatever that pointer reports — see the lift above
+      if (
+        swipeActive
+          ? e.pointerId !== swipePointerId
+          : !canPointerSwipe(e, isMobile)
+      )
+        return;
       endSwipe();
     },
     { signal, passive: true }

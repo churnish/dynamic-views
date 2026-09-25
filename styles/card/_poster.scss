@@ -467,11 +467,12 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
 /* ============================================
    POSTER MODE — OVERLAY (img filter)
    Dark uses brightness(); light uses invert-brightness-invert
-   (mathematically identical to a color overlay). Default state uses
-   identity filter with matching function list for smooth CSS transitions.
+   (mathematically identical to a color overlay). The dark rest state is
+   none, which easing pads with each function's identity; the light rest
+   state spells its identity chain out, for the reason on its rule.
    ============================================ */
 
-/* Dark overlay defaults (unrevealed — identity filter with matching function list) */
+/* Dark overlay defaults (unrevealed — easing pads none to brightness(1) blur(0px)) */
 .dynamic-views.tint-dark.poster-mode-overlay
   .card.image-format-poster
   .card-poster
@@ -481,7 +482,7 @@ body.theme-dark
   .card.image-format-poster
   .card-poster
   img {
-  filter: brightness(1) blur(0px);
+  filter: none;
 }
 
 /* Light overlay defaults (unrevealed — double invert = identity) */
@@ -494,6 +495,7 @@ body.theme-light
   .card.image-format-poster
   .card-poster
   img {
+  /* Not none: padded from none, each invert eases up from invert(0) and passes invert(0.5), a grey flash */
   filter: invert(1) brightness(1) invert(1) blur(0px);
 }
 
