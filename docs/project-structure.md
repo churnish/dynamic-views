@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-23
+updated: 2026-09-25
 ---
 # Project structure
 
@@ -18,7 +18,7 @@ dynamic-views/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
-│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, per-view-name YAML cleanup gate, group fold load, new-view template overrides, embed-context record
+│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-view.ts              # Grid layout view
@@ -27,6 +27,7 @@ dynamic-views/
 │   │   ├── shared-renderer.ts        # Shared card rendering (deduplicates grid/masonry)
 │   │   ├── stale-views.ts            # Rebuilds card views a previous module load created, on the first plugin reload after
 │   │   ├── utils.ts                  # Context menus, toolbar, property management
+│   │   ├── view-config-repair.ts     # `planViewConfigRepair()` — pure `.base` view config repair-patch computation: retired-marker mapping, template gap-fill, title seeding, key/type/enum cleanup, `embeddedHeight` normalization
 │   │   └── view-context.ts           # Per-config record of whether a view last rendered in an embed — the one thing the settings schema cannot see for itself
 │   │
 │   ├── core/                         # Core logic (shared across views)
@@ -136,7 +137,6 @@ dynamic-views/
 │   ├── bases/
 │   │   ├── batch-slicing.test.ts
 │   │   ├── change-detection.test.ts
-│   │   ├── cleanup.test.ts
 │   │   ├── correction-guards.test.ts
 │   │   ├── full-screen-factory.test.ts
 │   │   ├── grid-equalize.test.ts
@@ -147,7 +147,8 @@ dynamic-views/
 │   │   ├── shared-renderer.test.ts
 │   │   ├── stale-views.test.ts
 │   │   ├── sync-responsive-classes.test.ts
-│   │   └── utils.test.ts
+│   │   ├── utils.test.ts
+│   │   └── view-config-repair.test.ts
 │   ├── core/
 │   │   ├── constants.test.ts
 │   │   ├── content-loader.test.ts

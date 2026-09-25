@@ -113,6 +113,8 @@ declare module 'obsidian' {
   interface BasesViewConfig {
     /** Back-reference to the query this config belongs to; `config.set` is `data[k]=v; this.query.save()` (undocumented API). Optional because a ```base code block is parsed from note text and never gets a file. */
     query?: { file?: TFile };
+    /** Every stored key except the own properties `type`, `name`, `filters`, `groupBy`, `order`, `sort`, `limit`, `summaries` — the live `data` object, or a fresh `{}` while none is stored (undocumented API). */
+    getAll?(): Record<string, unknown>;
   }
   interface MetadataCache {
     /** Get incoming links to a file (undocumented API) */

@@ -414,12 +414,12 @@ export default class DynamicViews extends Plugin {
    * Create a `.base` carrying one card view and open it.
    *
    * The file is written deliberately incomplete — `newView: true` and nothing
-   * else — because the first render is what runs `cleanUpBaseFile`, which seeds
-   * the title and fills the view's gaps from the saved template. A caller that
-   * creates a base without opening it standalone no longer misses that pass: it
-   * runs against the config's own `.base` file, so an embed initializes itself.
-   * Writing the file complete here is still the better option for such a caller,
-   * since it spares the view a rewrite on its first render.
+   * else — because the first visible render runs repairConfig(), which seeds
+   * the title and fills the view's gaps from the saved template through the
+   * view's own config, in an embed as much as in a tab. A caller that embeds
+   * the base without opening it standalone would still do better to write the
+   * file complete here: every live instance of a `![[…]]` embed that renders
+   * the new view would otherwise initialize and save its own copy.
    */
   async createBaseFile(
     viewType: typeof GRID_VIEW_TYPE | typeof MASONRY_VIEW_TYPE,
@@ -441,7 +441,7 @@ export default class DynamicViews extends Plugin {
       // switch — a Grid base turned Masonry stayed at one column, overriding
       // Masonry's own default. Persisting across the switch was the stated point
       // of e847688; the reverse case is why it was given up.
-      // A template still governs it: cleanUpBaseFile fills a new view's absent
+      // A template still governs it: planViewConfigRepair fills a new view's absent
       // keys from the template, converting minimumColumns 1|2 to one|two. An
       // absent key is now the only kind it fills, so writing one here would take
       // the template out of the picture as well.

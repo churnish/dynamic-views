@@ -745,7 +745,7 @@ export function applyCssOnlySettings(
     // string becomes a class name: one containing a space throws
     // InvalidCharacterError out of classList.add, synchronously inside
     // onDataUpdated and before the render is queued — so the render never runs,
-    // cleanUpBaseFile never repairs the value, and the view stays blank for
+    // repairConfig() never repairs the value, and the view stays blank for
     // good. Anything else outside the enum would stick as a class the removal
     // loop, which walks that same enum, can never reach.
     const allowed: readonly string[] = VALID_VIEW_VALUES[setting.key];

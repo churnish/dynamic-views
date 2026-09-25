@@ -2,7 +2,7 @@
 title: Config reactivity
 description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, and Style Settings reactivity.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-30
+updated: 2026-09-25
 ---
 # Config reactivity
 
@@ -22,7 +22,7 @@ Obsidian fires onDataUpdated()
        │
        ├─ shouldProcessDataUpdate()  ← hybrid throttle (may reject)
        ├─ guards: !data, isLoading   ← bail if no data yet
-       ├─ cleanUpBaseFile()          ← first render of each view name only
+       ├─ repairConfig()             ← first visible render of each config object
        ├─ readBasesSettings()        ← 3-layer merge + stale guards
        ├─ build renderHash           ← 9-component config composite
        ├─ detectEntryChanges()       ← entry adds/removes/reorders/edits

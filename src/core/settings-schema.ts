@@ -156,7 +156,7 @@ export function getBasesViewOptions(
   persistenceManager?: Pick<PersistenceManager, 'getSettingsTemplate'>
 ): BasesAllOptions[] {
   // Merge settings template into defaults for NEW views only.
-  // Existing views (stamped `newView: false` by cleanUpBaseFile) use plain
+  // Existing views (stamped `newView: false` by planViewConfigRepair) use plain
   // defaults — otherwise template-polluted defaults override user-cleared settings.
   const d = { ...VIEW_DEFAULTS, ...BASES_DEFAULTS };
   // Apply view-type-specific defaults before template merge so template can override them
@@ -165,10 +165,11 @@ export function getBasesViewOptions(
   // No config at all is Obsidian asking for plain schema defaults, which is the new-view answer.
   const isNewView = !config || isUninitializedViewConfig(config);
 
-  // cleanUpBaseFile seeds the title, but its `.base` write lands up to a save
-  // debounce later, so the picker would read empty while the card already shows a
-  // title. newViewOverrides seeds it and lets a resolvable template win over the
-  // seed. The lookup is gated on viewType exactly like the call it wraps.
+  // repairConfig() seeds the title into the config, but it may not have run
+  // against this config yet, so the picker would read empty while the card
+  // already shows a title. newViewOverrides seeds it and lets a resolvable
+  // template win over the seed. The lookup is gated on viewType exactly like
+  // the call it wraps.
   if (isNewView) {
     const template = viewType
       ? persistenceManager?.getSettingsTemplate(viewType)
@@ -1409,8 +1410,8 @@ export function readBasesSettings(
   templateOverrides?: Partial<ViewDefaults>
 ): ResolvedSettings {
   // Template overrides serve as fallbacks for a new view, whose config holds none
-  // of these keys yet: Obsidian creates the view with no data, and the values
-  // cleanUpBaseFile writes reach `config` only on a later update.
+  // of these keys yet: Obsidian creates the view with no data, and repairConfig()
+  // may not have run against this config yet to fill them in.
   // View-type-specific defaults applied before template so template can override them.
   const defaults = {
     ...VIEW_DEFAULTS,
@@ -1506,8 +1507,8 @@ export function readBasesSettings(
  * returns would let a bare and a qualified spelling of one property hold two
  * roles, since they compare unequal as strings.
  *
- * Resolution-time only: the correction is never written back with
- * `config.set()`, which would be a write to a user's file from a render path.
+ * Resolution-time only: the correction is a derived view over stored keys, not
+ * persisted.
  */
 export function claimTextRoles(settings: {
   titleProperty: string;

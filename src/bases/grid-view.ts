@@ -808,8 +808,6 @@ export class DynamicViewsGridView extends CardViewShared {
 
     void (async () => {
       const viewName = this.config?.name;
-      const isNewView = this.isUninitializedView();
-      this.cleanUpForView(viewName);
 
       this.loadCollapsedGroupsForView(viewName);
 
@@ -836,6 +834,7 @@ export class DynamicViewsGridView extends CardViewShared {
       }
       // Rendering now, so any reveal watch left from an earlier hidden update is moot — and would replay a second time on the pane's next size change.
       this.teardownHiddenRenderReveal();
+      this.repairConfig();
 
       // Increment render version to cancel any in-flight stale renders
       this.renderState.version++;
@@ -850,7 +849,9 @@ export class DynamicViewsGridView extends CardViewShared {
       const groupedData = this.data.groupedData;
       const allEntries = this.data.data;
 
-      const templateOverrides = this.newViewTemplateOverrides(isNewView);
+      const templateOverrides = this.newViewTemplateOverrides(
+        this.isUninitializedView()
+      );
 
       // templateOverrides so new views render with template values immediately
       const settings = this.readNormalizedSettings(templateOverrides);

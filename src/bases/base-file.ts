@@ -29,9 +29,9 @@ export function getConfigBaseFile(
 /**
  * Whether a view has never been initialized — it still needs its title seed and its template stamp.
  *
- * `cleanUpBaseFile()` stamps `newView: false` the first time it initializes a view, so any other value — absent or `true` — means the view has never been through that pass.
+ * `planViewConfigRepair()` stamps `newView: false` the first time it initializes a view, so any other value — absent or `true` — means the view has never been through that pass.
  *
- * Takes a key reader rather than an object so the raw YAML view object and a live `BasesViewConfig` answer through one predicate. Three hand-written copies drifted apart before this existed.
+ * Takes a key reader rather than an object so a plain config record and a live `BasesViewConfig` answer through one predicate. Three hand-written copies drifted apart before this existed.
  *
  * Transitional: a view written before `newView` carries the retired `id`, and that is the only evidence it was already initialized — without the clause every existing view reads as new after upgrade, re-seeding cleared titles and stamping the template over chosen settings. Remove the clause once no `.base` file in the wild carries an `id`.
  */

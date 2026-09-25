@@ -49,9 +49,10 @@ export const PLUGIN_SETTINGS: PluginSettings = {
  *
  * NOT `VIEW_DEFAULTS.titleProperty`, which is `''`: the empty default is what
  * makes a cleared picker mean "no title", so the starting value has to be
- * written into the view's YAML instead. `cleanUpBaseFile` does that once, in
- * its `isNew` branch, and both views mirror it through `templateOverrides` so
- * the first paint is already titled rather than titleless.
+ * written into the view's config instead. `planViewConfigRepair` does that
+ * once, in its `isNew` branch, before the view first reads its settings; both
+ * views mirror it through `templateOverrides` for a config the pass has not
+ * reached yet, so no paint is titleless.
  */
 export const SEEDED_TITLE_PROPERTY = 'file.name';
 

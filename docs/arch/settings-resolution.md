@@ -2,7 +2,7 @@
 title: Settings resolution pipeline
 description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, and the new-view gate.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-22
+updated: 2026-09-25
 ---
 # Settings resolution pipeline
 
@@ -20,8 +20,8 @@ The settings resolution pipeline merges static defaults, template overrides, and
 | `src/core/settings-schema.ts` | `readBasesSettings()`, `extractBasesTemplate()`, `getBasesViewOptions()` schema builder                            |
 | `src/core/view-validation.ts` | `VALID_VIEW_VALUES`, `VIEW_DEFAULTS_TYPES` — shared validation constants for YAML cleanup, template cleanup, and runtime enum validation |
 | `src/bases/base-file.ts`        | `isUninitializedViewRecord()` / `isUninitializedViewConfig()` — the single new-view predicate, and the `.base` file lookup its fileless guard reads |
-| `src/bases/utils.ts`            | `cleanUpBaseFile()` — YAML cleanup, template injection, new-view initialization                                    |
-| `src/bases/card-view-shared.ts` | `cleanUpForView()` — the per-view-name gate that decides when `cleanUpBaseFile()` runs                             |
+| `src/bases/view-config-repair.ts` | `planViewConfigRepair()` — pure repair-patch computation: retired-marker mapping, template gap-fill, title seeding, key/type/enum cleanup, `embeddedHeight` normalization |
+| `src/bases/card-view-shared.ts` | `repairConfig()` — applies the repair patch to a config object, once per config, on its first visible render |
 
 ## Core data structures
 
@@ -126,7 +126,7 @@ Return type: `ResolvedSettings`.
 3. template (if uninitialized view)            (Object.assign onto merged defaults)
 ```
 
-New view detection: `!config || isUninitializedViewConfig(config)`. `cleanUpBaseFile()` writes `newView: false` the first time it initializes a view, so any other value — absent or `true` — means the view has never been initialized. A missing config is Obsidian asking for plain schema defaults, which takes the new-view answer.
+New view detection: `!config || isUninitializedViewConfig(config)`. `repairConfig()` writes `newView: false` the first time it initializes a view, so any other value — absent or `true` — means the view has never been initialized. A missing config is Obsidian asking for plain schema defaults, which takes the new-view answer.
 
 ## Resolution algorithm
 
@@ -191,69 +191,55 @@ Enum fields (`imageFormat`, `propertyNamePosition`, `showFileImages`, etc.) use 
 | `pluginSettings` | Always (separate key namespace) | Always | Always | Always |
 | `previousSettings` | Not available (no prior render) | Stale enum fallback only | Not available | Passed from `lastRenderedSettings` |
 
-On first render of a **new view**, the `.base` YAML carries only what the user set — Obsidian does not seed schema defaults into it (see [Obsidian does not pre-populate schema defaults](#obsidian-does-not-pre-populate-schema-defaults)). `cleanUpBaseFile()` then fills the YAML's absent keys from the template, so `config.get()` returns template-injected values, and `templateOverrides` in `readBasesSettings()` serves as a belt-and-suspenders fallback for any keys that `cleanUpBaseFile()` missed.
+On first render of a **new view**, the `.base` YAML carries only what the user set — Obsidian does not seed schema defaults into it (see [Obsidian does not pre-populate schema defaults](#obsidian-does-not-pre-populate-schema-defaults)). `repairConfig()` applies the repair patch — including template gap-fill — to the live config via `config.set()` before settings are read, so `config.get()` already returns the template-injected values directly. `templateOverrides` in `readBasesSettings()` is now only a fallback for a config `repairConfig()` has not processed — a ` ```base ` code block, which the repair pass skips because it has no `.base` file to patch safely.
 
 On first render of an **existing view** (app restart), `config.get()` returns the user's saved YAML values directly. No template overrides are applied — `isNew` is `false` because the view already carries `newView: false`.
 
-## Cleanup lifecycle
+## Config repair lifecycle
 
-`cleanUpBaseFile()` in [utils.ts](../../src/bases/utils.ts) is the YAML maintenance function. It processes ALL Dynamic Views view entries in a `.base` file at once.
+`planViewConfigRepair()` in [view-config-repair.ts](../../src/bases/view-config-repair.ts) is the pure function that computes what a view's config needs; `CardViewShared.repairConfig()` in [card-view-shared.ts](../../src/bases/card-view-shared.ts) applies the result. Together they replace the old file-wide YAML cleanup pass: repair now runs against one config object at a time, through `config.set()`, and never reads or writes the `.base` file's text directly.
 
 ### When it runs
 
-Called from `processDataUpdate()` (inside `onDataUpdated()`) through `cleanUpForView(viewName)` on `CardViewShared`, which gates on a single field, `cleanedUpForViewName`: the cleanup runs when the name it holds differs from the view name being rendered, and the field is then set to that name.
+Grid and Masonry both call `repairConfig()` from `processDataUpdate()`, immediately after the hidden-pane bail and before settings are read. The gate is the view's `repairedConfig` field — the config object the last run handled, recorded before planning. A render whose config is that same object skips the pass. A config with no backing `.base` file — a ` ```base ` code block — is skipped outright: any `config.set()` there rewrites the host note's code block text on a 100ms debounce, an automatic write to a note.
 
-The file it processes is `getConfigBaseFile(this.config)` — the `.base` the view's own config is saved into, never the owning leaf's file. For an embed the leaf's file is the HOST note, which `cleanUpBaseFile()` rejects at its extension check, so a view only ever rendered inside a note used to skip initialization entirely: it re-resolved the template on every render and could not hold a cleared title. A ` ```base ` code block resolves to `null`, which that same first line rejects, so the code-block guard comes free.
-
-An embed therefore pays for the pass. One `![[file.base]]` line yields several live instances — preview, hidden Live Preview editor, sometimes a detached one — each issuing its own `vault.process()` round trip on first render. One writes; the rest are read-only no-ops on the serialized adapter queue. Idempotent and latched, so it is a one-off per view name.
-
-A view with no name returns before the pass. It could never be seeded or stamped — `cleanUpBaseFile()` gates both on the name — and the latch keys off the name too, so the pass would rewrite the file on every update without ever latching.
-
-The gate is **name-keyed, not once-per-instance**. Three consequences follow:
+The gate is **per config object, not per file or per view name**. Consequences:
 
 | Situation | Behavior |
 |---|---|
-| Same view re-renders | Skipped — the field already holds that name |
-| User switches view within one base | Runs again — Obsidian reuses the instance and swaps the config, so the new name has not been cleaned up yet |
-| View added to an already-open base | Runs again, which is the only reason the new view gets seeded and stamped at all |
-| View renamed | Runs again — a rename is indistinguishable from a different name. Nothing beyond ordinary key cleanup happens, because the view already carries `newView: false` |
+| Same config re-renders | Skipped — it is already the view's `repairedConfig` |
+| A sibling view in the same `.base` that has never rendered | Repaired on its own first visible render, not when another view in the file renders — the two views hold different config objects |
+| A config swapped out from under a view (e.g., an outside file reload) | The new config object has never been repaired, so the pass runs again for it, independently of what the previous config held |
 
-It is intentionally skipped on subsequent renders to avoid `vault.process()` racing with Obsidian's debounced `config.set()` file writes. Re-running it for a name is harmless in any case: seeding and template injection are gated on `newView`, not on the cleanup itself.
+Re-running the pass on an already-initialized config is harmless regardless of the gate: the uninitialized-branch logic re-checks `newView` every time, so seeding and gap-fill are self-guarding, not merely gate-dependent.
+
+A standalone tab and a visible embed of the same file can each hold a different config object and run their own repair pass independently; see [write-path-safety.md](write-path-safety.md) (write path 1) for the measured concurrency numbers.
 
 ### What it does (in order)
 
-1. **Caller guard**: Returns the file content unchanged — from **inside** `vault.process()` — if the calling view's name isn't in the on-disk YAML yet (Obsidian may not have flushed a newly created view). The function itself still resolves with a Map; it is simply empty, so the caller finds no entry for its view name and passes no template overrides.
-2. **Retired marker mapping**: A view still carrying an `id` from the retired scheme is mapped to `newView: false` in the same pass that deletes the key, so an existing view is never re-seeded or re-stamped. The inference itself is the `id` clause in `isUninitializedViewRecord()`; this stamp only persists it. Both are transitional and deletable once no `.base` in the wild carries an `id`. `_dynamic-views-initialized: true` — the marker `newView` replaced — is mapped the same way. Gap-fill already protects such a view's settings, but not a title its user cleared by deleting the key; without the mapping the seed puts `file.name` back.
-3. **Initialization check**: For each Dynamic Views view entry, `newView` decides everything:
-   - **`newView: false`** — initialized. Nothing further happens, ever.
-   - **Absent or `true`** — uninitialized. Template values fill the keys the view does NOT carry (see [Template application](#template-system)), the title is seeded (step 7), and `newView: false` is written. Uninitialized is not the same as new: a view only ever rendered inside a note stays uninitialized until it is opened standalone, and the keys it carries by then are its user's own, set through the embed toolbar.
-   - A **duplicated view** carries `newView: false` forward with the rest of the copied YAML, so it keeps the settings it was duplicated from instead of being re-detected as new and stamped over.
-4. **Stale key removal**: Deletes any key not in `ALLOWED_VIEW_KEYS` (a union of Bases-native keys, `ViewDefaults` keys, `isTemplate`, and `newView`).
-5. **Type validation**: Deletes values whose type doesn't match `VIEW_DEFAULTS_TYPES` (skipping `minimumColumns` — YAML stores strings, defaults store numbers).
-6. **Enum validation**: Resets invalid enum values to the first entry in `VALID_VIEW_VALUES`.
-7. **Title seeding**: In the uninitialized branch only, and **after** template injection, writes `titleProperty: file.name` when the key is ABSENT — key presence is tested, not the value. A template naming a title therefore still wins, by having filled the key first. A stored `''` never came from a property picker, which clears by deleting the key; it reaches a file only by hand edit or an older build, and such a view is left titleless. The sparse pass then drops the `''` as well, since it matches `VIEW_DEFAULTS.titleProperty` — absent resolves to `''` at read time, the same user-visible outcome.
-8. **Sparse cleanup**: Deletes YAML keys whose value matches `VIEW_DEFAULTS`, with two exceptions:
-   - Keys in `BASES_DEFAULTS` are preserved (the `VIEW_DEFAULTS` value is a meaningful non-default choice in Bases context).
-   - Keys present in the active template are preserved (the `VIEW_DEFAULTS` value is an explicit user choice that differs from the template-modified effective default).
-
-### Return value
-
-Returns `Promise<Map<string, boolean> | null>` — view name to `isNew`. `null` means the function never opened a file at all (no file, or not a `.base` file). The caller guard is NOT a `null`: it returns from inside `vault.process()`, so the Map resolves normally but is empty. Callers use optional chaining (`result?.get(viewName)`) and pass `templateOverrides` to `readBasesSettings()` only when it reads `true`; `cleanUpForView()` additionally uses `result?.has(viewName)` to tell "processed, not new" from "not processed at all".
+1. **Read the current record**: `readViewConfigRecord(config)` calls `config.getAll()` (undocumented; the plugin augments it as an optional method) when available, falling back to `config.get()` over the known keys — the fallback loses the ability to strip a key the repair logic does not itself recognize.
+2. **`planViewConfigRepair(record, viewKind, template)`** runs, purely, against a clone of that record:
+   - **Retired marker mapping**: a view still carrying the retired `id` field, or `_dynamic-views-initialized: true`, is mapped to `newView: false` — transitional and deletable once no `.base` file in the wild carries either marker.
+   - **Uninitialized branch** (`isUninitializedViewRecord()` reads the record as not yet initialized): gap-fills the template's keys the record does not already carry — including the `minimumColumns` `1 | 2` → `'one' | 'two'` conversion — seeds `titleProperty: file.name` when that key is absent, and marks `newView: false`. A duplicated view carries `newView: false` forward with the rest of its copied record, so it keeps the settings it was duplicated from instead of being re-detected as new.
+   - **Title seeding** tests key **presence, not value** — it fills `titleProperty` only when the key is absent from the record entirely, so a template naming a title still wins by having filled the key first during gap-fill. This is where clearing a property picker now matters: `config.set(key, undefined)` assigns `undefined` rather than deleting the key, so a record read via `config.getAll()` sees the key as present, just `undefined` — which blocks both the template's value and the title seed. The old file-based pass read a cleared key as absent instead, because YAML serialization drops an `undefined` value on the way to disk. The user's clear now beats the template.
+   - **`repairViewSettingsRecord()`** (`store: 'yaml'`) strips keys outside `ALLOWED_VIEW_KEYS`, deletes wrong-typed values, resets invalid enums, preserves keys the active template overrides, and normalizes `embeddedHeight` (the `normalizeEmbeddedHeight` option).
+   - Returns a `Map<string, unknown>` diff against the original record: a changed or added key maps to its new value, a removed key maps to `null`, and a key that would have been removed but was already `undefined` is skipped.
+3. **`repairConfig()`** applies that diff to the live config with `config.set(key, value)` per entry, in patch order, persisting it through the owning instance's own save (see `odkb/obsidian-api-quirks.md` for the save/reload model of each open `.base` form).
 
 ## Role of view-validation.ts
 
-[view-validation.ts](../../src/core/view-validation.ts) exports two shared validation constants consumed by both `cleanupTemplateSettings()` (persistence) and `cleanUpBaseFile()` (YAML cleanup):
+[view-validation.ts](../../src/core/view-validation.ts) exports two shared validation constants consumed by both `cleanupTemplateSettings()` (persistence) and `planViewConfigRepair()` (`.base` view repair):
 
 | Export | Type | Purpose |
 |---|---|---|
-| `VALID_VIEW_VALUES` | `Partial<Record<keyof ViewDefaults, readonly string[]>>` | Valid enum values for string-enum fields. Used by `getValidEnum()` in settings reading, `cleanUpBaseFile()` for YAML enum reset, and `cleanupTemplateSettings()` for template enum reset. |
-| `VIEW_DEFAULTS_TYPES` | `Record<string, string>` | Expected `typeof` for each `VIEW_DEFAULTS` key (computed at module load from `VIEW_DEFAULTS`). Used by `cleanUpBaseFile()` and `cleanupTemplateSettings()` to delete wrong-typed values. |
+| `VALID_VIEW_VALUES` | `Partial<Record<keyof ViewDefaults, readonly string[]>>` | Valid enum values for string-enum fields. Used by `getValidEnum()` in settings reading, `planViewConfigRepair()` for enum reset, and `cleanupTemplateSettings()` for template enum reset. |
+| `VIEW_DEFAULTS_TYPES` | `Record<string, string>` | Expected `typeof` for each `VIEW_DEFAULTS` key (computed at module load from `VIEW_DEFAULTS`). Used by `planViewConfigRepair()` and `cleanupTemplateSettings()` to delete wrong-typed values. |
 
-These constants are extracted into a shared module to ensure that YAML cleanup, template cleanup, and runtime config reading all validate against the same set of valid values and types. Without this, adding a new enum option would require updating multiple files.
+These constants are extracted into a shared module to ensure that config repair, template cleanup, and runtime config reading all validate against the same set of valid values and types. Without this, adding a new enum option would require updating multiple files.
 
 `VIEW_DEFAULTS_RANGES` sits alongside them and must agree with the schema's slider bounds — a hand-edited `.base` file can carry any number. `embeddedHeight` is clamped to `[200, 800]` there, matching its slider.
 
-The colour entries lead with their own default because `cleanUpBaseFile()` resets an invalid enum to `validValues[0]`. Since that value IS the default, the sparse pass immediately drops the key — so an invalid colour is observed as an absent key, not as a rewritten one.
+The colour entries lead with their own default because `planViewConfigRepair()` resets an invalid enum to `validValues[0]`. Since that value IS the default, the sparse pass immediately drops the key — so an invalid colour is observed as an absent key, not as a rewritten one.
 
 ## Sparse storage pattern
 
@@ -336,8 +322,8 @@ Bases YAML stores dropdown values as strings (`"one"`, `"two"`), but `ViewDefaul
 | `extractBasesTemplate()`    | YAML string -> number   | Same coercion, stores number in template                                            |
 | `cleanupTemplateSettings()` | Skip type check         | `minimumColumns` excluded from type validation (YAML string !== default number)     |
 | `getBasesViewOptions()`     | Number -> YAML string   | Schema `default` uses `'one'`/`'two'` strings for the dropdown                      |
-| `cleanUpBaseFile()` cleanup | YAML string validation  | Enum validation via `VALID_VIEW_VALUES` (compares against `['one', 'two']` strings) |
-| `cleanUpBaseFile()` inject  | Template number -> YAML | `1` -> `'one'`, `2` -> `'two'` when injecting template into new view YAML           |
+| `planViewConfigRepair()` cleanup | YAML string validation  | Enum validation via `VALID_VIEW_VALUES` (compares against `['one', 'two']` strings) |
+| `planViewConfigRepair()` inject  | Template number -> YAML | `1` -> `'one'`, `2` -> `'two'` when gap-filling template into an uninitialized view's record |
 | View-type-specific default  | Masonry: `2`, Grid: `1` | Via `getMinimumColumnsDefault(viewType)` — single source of truth                   |
 
 ## Template system
@@ -353,7 +339,7 @@ Bases YAML stores dropdown values as strings (`"one"`, `"two"`), but `ViewDefaul
 
 **Schema defaults** (GUI population): `getBasesViewOptions()` applies template values via `Object.assign(d, template)` before building the schema. Only applies when `isNewView` (`!config || config.get('newView') !== false`).
 
-**YAML injection** (`cleanUpBaseFile()`): When an uninitialized view is detected (`newView` absent or `true`), template values are written directly into the YAML object, **filling only the keys the view does not carry**:
+**Template gap-fill** (`planViewConfigRepair()` in [view-config-repair.ts](../../src/bases/view-config-repair.ts)): When an uninitialized view is detected (`newView` absent or `true`), template values are written into a clone of the config's record, **filling only the keys the view does not carry** — the result is diffed against the original and applied to the live config with `config.set()`:
 
 ```ts
 for (const [key, value] of Object.entries(template)) {
@@ -389,28 +375,28 @@ Templates participate in the resolution chain at three points, each serving a di
 | Point | Function | Purpose |
 |---|---|---|
 | Schema defaults | `getBasesViewOptions()` | Populates the settings GUI with template values for new views |
-| YAML injection | `cleanUpBaseFile()` | Writes template values directly into the `.base` file YAML |
+| Template gap-fill | `planViewConfigRepair()` (applied via `repairConfig()`) | Writes template values into the live config through `config.set()` |
 | Config fallback | `readBasesSettings()` | Ensures `config.get()` falls back to template values before static defaults |
 
-All three use the same new-view detection (`newView` not `false`) and the same template source (`persistenceManager.getSettingsTemplate()`). The redundancy is intentional — YAML injection is the primary mechanism, but config fallbacks cover any keys that `cleanUpBaseFile()` didn't write (e.g., if `vault.process()` failed silently).
+All three use the same new-view detection (`newView` not `false`) and the same template source (`persistenceManager.getSettingsTemplate()`). The redundancy is intentional — template gap-fill is the primary mechanism, and by the time settings are read it has already written through `config.set()`, so `config.get()` already carries the template's values. Config fallback in `readBasesSettings()` now matters only for a config `repairConfig()` has not processed — a ` ```base ` code block, which the repair pass skips because it has no `.base` file to patch safely.
 
 ### New view detection
 
-`!config || isUninitializedViewConfig(config)` — `cleanUpBaseFile()` writes `newView: false` the first time it initializes a view, so any other value means the view has never been initialized. The `!config` guard handles the case where Obsidian doesn't pass config.
+`!config || isUninitializedViewConfig(config)` — `repairConfig()` writes `newView: false` the first time it initializes a view, so any other value means the view has never been initialized. The `!config` guard handles the case where Obsidian doesn't pass config.
 
-The predicate itself lives in `base-file.ts` and is shared by all three call sites. Its config-shaped form adds a guard the raw YAML form does not need: a view whose config resolves to no `.base` file — a ```base code block — reads as NOT new. Before the guard was shared, the settings panel read a code block as new while the render path read it as existing, so the panel offered a seeded title and the template's values for settings the cards never received.
+The predicate itself lives in `base-file.ts` and is shared by all three call sites. Its config-shaped form adds a guard the plain-record form does not need: a view whose config resolves to no `.base` file — a ```base code block — reads as NOT new. Before the guard was shared, the settings panel read a code block as new while the render path read it as existing, so the panel offered a seeded title and the template's values for settings the cards never received.
 
 ## Migration
 
-### Retired marker mapping (`cleanUpBaseFile()`)
+### Retired marker mapping (`planViewConfigRepair()`)
 
-A view written before `newView` carries the retired `id` field, and that is the only evidence it was already initialized. `isUninitializedViewRecord()` reads it as initialized, and `cleanUpBaseFile()` stamps `newView: false` in the same pass that strips the key, so no existing view is re-seeded or re-stamped on upgrade. Those two lines are the only transitional code, and both are deletable once no `.base` file in the wild carries an `id`.
+A view written before `newView` carries the retired `id` field, and that is the only evidence it was already initialized. `isUninitializedViewRecord()` reads it as initialized, and `planViewConfigRepair()` stamps `newView: false` in the same pass that strips the key, so no existing view is re-seeded or re-stamped on upgrade. Those two lines are the only transitional code, and both are deletable once no `.base` file in the wild carries an `id`.
 
 `_dynamic-views-initialized: true`, the marker `newView` replaced, is mapped to `newView: false` the same way — and, like the `id` strip, the allowlist deletes the key in the same pass. It was removed without a mapping in `c0adf0ba`. Gap-fill protects such a view's settings on its own, but not a title its user cleared by deleting the key, which the seed would otherwise put back.
 
 There is no migration for the collapsed-group state the `id` used to key. It moved from synced `data.json` to per-device localStorage, and a stale `basesStates` key in `data.json` is simply never read again and drops on the next save.
 
-### Legacy YAML cleanup (`cleanUpBaseFile()`)
+### Legacy YAML cleanup (`planViewConfigRepair()`)
 
 One cleanup mechanism: the **ALLOWED_VIEW_KEYS filter** removes keys not in the allowed set, which is spread from `Object.keys(VIEW_DEFAULTS)`. A retired setting therefore needs no per-key deletion block — dropping it from `VIEW_DEFAULTS` is what strips it from every `.base` file. This is how the `displayFirstAsTitle` / `displaySecondAsSubtitle` toggles left, with **no migration**: every pre-existing view loses its title on upgrade and recovers per view by setting `Title property`.
 
@@ -418,21 +404,21 @@ Invalid enum values are reset to the first valid value from `VALID_VIEW_VALUES`.
 
 **Hardcoded Bases fields**: `showPropertiesAbove` and `invertPropertyPosition` bypass `config.get()` in `readBasesSettings()` and always use the static default. They have no schema entries in `getBasesViewOptions()`, making them invisible to Bases users.
 
-**Template-aware sparse cleanup**: After the above, `cleanUpBaseFile` runs a sparse pass that deletes YAML keys matching `VIEW_DEFAULTS`. However, when a template overrides a `VIEW_DEFAULTS` value, the `VIEW_DEFAULTS` value becomes a meaningful user choice (differs from the effective default). These keys are preserved — the sparse pass skips deletion when the key exists in the active template.
+**Template-aware sparse cleanup**: After the above, `planViewConfigRepair()` runs a sparse pass that deletes YAML keys matching `VIEW_DEFAULTS`. However, when a template overrides a `VIEW_DEFAULTS` value, the `VIEW_DEFAULTS` value becomes a meaningful user choice (differs from the effective default). These keys are preserved — the sparse pass skips deletion when the key exists in the active template.
 
 ## Key invariants
 
 1. **Template is read-only until explicitly toggled.** The `isTemplate` toggle is the only way to snapshot current settings as a template. Templates are never auto-updated.
-2. **New view detection is one predicate, read three times.** `isUninitializedViewRecord()` answers for the raw YAML object in `cleanUpBaseFile()`; `isUninitializedViewConfig()` answers for a live config in both `CardViewShared` and `getBasesViewOptions()`, adding the fileless guard. Config fallbacks then follow from the `isNew` flag `cleanUpBaseFile()` returns.
+2. **New view detection is one predicate, read three times.** `isUninitializedViewRecord()` answers for the record `planViewConfigRepair()` computes against; `isUninitializedViewConfig()` answers for a live config in both `CardViewShared` and `getBasesViewOptions()`, adding the fileless guard. Config fallbacks in `readBasesSettings()` follow from that same config-shaped check, not from a value `planViewConfigRepair()` returns — its return is a patch `Map`, not an `isNew` flag.
 3. **One property, one text role.** `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` are de-duplicated in that fixed precedence at resolution, so no id is ever held by two roles — `getPropertiesRenderedElsewhere()` would otherwise suppress one row against two claims.
 4. **A subtitle never renders without a title.** `readBasesSettings()` blanks `subtitleProperty` whenever `titleProperty` is empty, as the last step after order-set blanking, so `hasTitle === false` implies `hasSubtitle === false`.
-5. **A title is seeded only where there is no `titleProperty` key at all.** `cleanUpBaseFile()` stamps `newView: false` on first render, so an initialized view is never revisited; and within the uninitialized branch the seed tests key presence, so a picker-cleared title — cleared by deleting the key — cannot be re-seeded by a later standalone open either.
+5. **A title is seeded only where there is no `titleProperty` key at all.** `planViewConfigRepair()`'s patch stamps `newView: false` on first render, so an initialized view is never revisited; and within the uninitialized branch the seed tests key presence, so a title cleared before the first repair — a picker assigns `undefined`, which still counts as present — is not re-seeded either.
 6. **Stale config guards prevent reverts from duplicate callbacks.** `imageFormat` and `propertyNamePosition` fall back to `previousSettings` when config returns invalid values.
 7. **`minimumColumns` requires coercion at every boundary.** Bases YAML stores `"one"`/`"two"` strings; internal types use `1 | 2` numbers. Masonry defaults to `2`, Grid to `1`. All sites use `getMinimumColumnsDefault(viewType)` as single source of truth.
 8. **Sparse storage ensures new defaults propagate.** Only non-default values are persisted, so adding a new default or changing an existing one automatically applies to all users who haven't overridden it.
 9. **Template cleanup runs on every plugin load.** Stale keys, wrong types, and invalid enum values are removed from templates before use.
-10. **Template injection fills gaps, never overwrites.** Obsidian does NOT pre-populate schema defaults into new `.base` YAML, so a genuinely new view is unaffected — every template key is absent. The guard exists for the view that is uninitialized without being new: an embed-only view, whose keys its user set through the embed toolbar.
-11. **`getBasesViewOptions()` is NOT called on view creation.** Only called when the settings panel is opened. Template injection for new views happens in `cleanUpBaseFile()`, not via schema defaults.
-12. **`cleanUpBaseFile()` runs once per view name an instance has served.** Subsequent renders of that name skip it to avoid `vault.process()` racing with Obsidian's debounced config writes. `cleanUpForView()` compares the incoming name against `cleanedUpForViewName`, latches only on a pass that actually processed the view, and skips a nameless view outright.
-13. **`VALID_VIEW_VALUES` and `VIEW_DEFAULTS_TYPES` are the single source of truth for validation.** `VALID_VIEW_VALUES` is shared by `cleanUpBaseFile()`, `cleanupTemplateSettings()`, and `getValidEnum()`. `VIEW_DEFAULTS_TYPES` is shared by `cleanUpBaseFile()` and `cleanupTemplateSettings()` (not used by `getValidEnum()`). Adding a new enum option or field type requires updating only `view-validation.ts` and `constants.ts`.
-14. **Templates participate at three resolution points.** Schema defaults (GUI), YAML injection (`cleanUpBaseFile`), and config fallbacks (`readBasesSettings`). All three use the same new-view detection and template source. The redundancy is a safety net — YAML injection is primary.
+10. **Template injection fills gaps, never overwrites.** Obsidian does NOT pre-populate schema defaults into new `.base` YAML, so a genuinely new view is unaffected — every template key is absent. The guard exists for a view that is uninitialized without being new — a hand-edited file, or a picker cleared before the first visible render reached the view. A key the user cleared through a picker counts as present, not absent — `config.set()` assigns `undefined` rather than deleting the key, so gap-fill and the title seed both skip it. The user's clear beats the template.
+11. **`getBasesViewOptions()` is NOT called on view creation.** Only called when the settings panel is opened. Template gap-fill for new views happens in `planViewConfigRepair()`, not via schema defaults.
+12. **`repairConfig()` runs once per config object, not per view name.** A config with no `.base` file (a ` ```base ` code block) is skipped entirely rather than patched, since its own save rewrites the host note's code block text on a short debounce after any `config.set()`. The gate is the view's `repairedConfig` field — the config object the last run handled — so a sibling view in the same file that has never rendered is repaired on its own first visible render, not when another view's render already ran the pass.
+13. **`VALID_VIEW_VALUES` and `VIEW_DEFAULTS_TYPES` are the single source of truth for validation.** `VALID_VIEW_VALUES` is shared by `planViewConfigRepair()`, `cleanupTemplateSettings()`, and `getValidEnum()`. `VIEW_DEFAULTS_TYPES` is shared by `planViewConfigRepair()` and `cleanupTemplateSettings()` (not used by `getValidEnum()`). Adding a new enum option or field type requires updating only `view-validation.ts` and `constants.ts`.
+14. **Templates participate at three resolution points.** Schema defaults (GUI), template gap-fill (`planViewConfigRepair`), and config fallbacks (`readBasesSettings`). All three use the same new-view detection and template source. The redundancy is a safety net — template gap-fill is primary, since it patches the live config via `config.set()` before settings are read.

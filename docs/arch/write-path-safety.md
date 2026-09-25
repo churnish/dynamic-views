@@ -2,7 +2,7 @@
 title: Write path safety
 description: Inventories all file write operations, documents allowed APIs, and lists invariants that prevent data corruption.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-22
+updated: 2026-09-25
 ---
 # Write path safety
 
@@ -14,12 +14,11 @@ All file write operations in Dynamic Views, the APIs they use, and the invariant
 
 | API                                            | Use case                                             | Safety                                |
 | ---------------------------------------------- | ---------------------------------------------------- | ------------------------------------- |
-| `vault.process()`                              | Atomic read-modify-write for `.base` and `.md` files | Atomic, serialized                    |
 | `processFrontMatter()`                         | YAML property changes in `.md` files                 | Atomic, Obsidian-managed YAML         |
 | `Plugin.saveData()`                            | Plugin config (`data.json`)                          | Obsidian-managed                      |
 | `app.saveLocalStorage()`                       | Per-device UI state and caches (no file touched)     | Obsidian-managed, vault-scoped        |
 | `vault.create()`                               | New file creation only                               | Collision-safe via `getAvailablePath` |
-| `config.set()`                                 | Bases-native YAML keys in `.base` files              | Delegates to Obsidian's writer, but per-instance and debounced — see path 5 |
+| `config.set()`                                 | Bases-native YAML keys in `.base` files              | Delegates to Obsidian's writer, but per-instance and debounced — see paths 1 and 5 |
 | `editor.replaceRange()` / `replaceSelection()` | Cursor-position insertions                           | Reversible via undo                   |
 
 ## Prohibited APIs
@@ -43,14 +42,16 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 
 ## Write path inventory
 
-### 1. `.base` file cleanup — `vault.process()` + `stringifyYaml()`
+### 1. `.base` view initialization and repair — `config.set()`
 
-- **Location**: [src/bases/utils.ts](../../src/bases/utils.ts), `cleanUpBaseFile()`
-- **Trigger**: Automatic on the first render of each view name a view instance serves (`cleanUpForView()` in `card-view-shared.ts`)
-- **Target**: `getConfigBaseFile(this.config)` — the `.base` the view's own config is saved into, NOT the file the rendering leaf owns. For an embed those differ: the leaf owns the host note, and the view initializes only because the pass follows the config. A ` ```base ` code block resolves to `null` and is rejected on the function's first line
-- **Scope**: Parses `.base` YAML, removes stale Dynamic Views keys, resets invalid enums, and — for a view not yet marked initialized — fills absent keys from the template, seeds `titleProperty` when that key too is absent, and stamps `newView: false`, then re-serializes
-- **Guards**: `try/catch` on `parseYaml` returns original content; `changeCount === 0` skips rewrite; caller-view guard prevents race with an unflushed new view
-- **Concurrency**: One `![[file.base]]` line yields several live view instances, each running its own pass against the same file. `vault.process()` is a read-modify-write on a single serialized adapter queue, so they converge — the first writes and the rest find nothing to do
+- **Location**: [src/bases/view-config-repair.ts](../../src/bases/view-config-repair.ts), `planViewConfigRepair()`; applied by [src/bases/card-view-shared.ts](../../src/bases/card-view-shared.ts), `CardViewShared.repairConfig()`
+- **Trigger**: The first visible render of each config object — Grid and Masonry both call `repairConfig()` from `processDataUpdate()` right after the hidden-pane bail, before settings are read
+- **Target**: The live config object, patched key by key with `config.set(key, value)` and persisted through the owning instance's own save — never an outside write to the file it lives in. An outside write makes Obsidian reload the open file into a new query (see `odkb/obsidian-api-quirks.md`): unsaved edits are replaced rather than merged, and the view settings menu keeps writing to the config it was opened with, restoring the old query on its next edit. Measured as lost initialization, a cleared title returning, and a first change snapping back. Skipped for a config with no `.base` file backing it — a ` ```base ` code block, whose own save rewrites the host note's code block text 100ms after any `set`, an automatic write to a note that invariant 1 forbids
+- **Scope**: `planViewConfigRepair()` runs, purely, against a clone of the config's current record: maps the retired `id` marker and `_dynamic-views-initialized: true` to `newView: false`; for a still-uninitialized record, gap-fills absent template keys (with the `minimumColumns` `1 | 2` → `'one' | 'two'` conversion), seeds `titleProperty: file.name` when that key is absent, and marks `newView: false`; then strips unrecognized keys, invalid types and invalid enums, and normalizes `embeddedHeight`. The returned diff (changed/added key → value, removed key → `null`) is applied to the live config in order
+- **Guards**: skipped for a fileless config; applied once per config object (field `repairedConfig`); only reachable from a visible render
+- **Scope is per config, not per file**: a sibling card view in the same `.base` that has never rendered is initialized and repaired on its own first visible render, not when another view in the file renders
+- **Concurrency**: measured residual — a standalone tab and a visible embed opened together on a view that is uninitialized on disk both initialize it (the embed's hidden Live Preview instance is skipped by the visible-render guard). A `cardSize` edit made in the tab at +825ms was lost when the embed's flush at +1375ms, carrying only the embed's own initialization, reloaded the tab. Needs two visible instances initializing the same view together plus an edit inside the embed's flush window; no human-paced flow reaches it
+- **Behavior change from the old file-wide pass**: a picker-cleared key — present in the live config with value `undefined` — now counts as present, so on an uninitialized view it blocks both its template value and the title seed. The user's clear beats the template
 - **Accepted risk**: `ALLOWED_VIEW_KEYS` allowlist strips unrecognized keys — forward-compatibility risk if Obsidian adds new Bases-native view keys, accepted to prevent stale key accumulation
 
 ### 2. Markdown checkbox toggle — `processFrontMatter()`
@@ -79,8 +80,9 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 
 - **Location**: [src/bases/utils.ts](../../src/bases/utils.ts), `handleTemplateToggle()`
 - **Trigger**: Template toggle reset on render, user toggle
-- **Scope**: Sets `isTemplate` key in `.base` YAML — the only remaining `config.set()` writer
-- **Why only one**: `config.set()` does not write a key. Each live instance holds its own config and its own 1000ms-debounced `requestSave`, which serializes the whole-file query object that instance captured — so a flush lands a pre-change snapshot over anything written meanwhile, including path 1's marker, seed and template. Measured: a `cardSize` set 503ms after a `vault.process()` pass was gone by the time the debounce flushed at 1005ms. An `embeddedHeight` normalizer that wrote through `config.set()` on the same file in the same render was deleted for exactly this; `cleanUpBaseFile()`'s sparse pass already normalizes that key
+- **Scope**: Sets `isTemplate` key in `.base` YAML — one of two `config.set()` writers left in the plugin, alongside the view repair patch in path 1
+- **Save model**: A standalone `.base` tab debounces its save 2000ms from the first pending change and, at flush, serializes whatever its query currently holds — a `set()` reaches disk only if it is still live in that query when the debounce fires. An embedded view (`![[file.base]]`) debounces 1000ms and writes the query object its last change belonged to — even after a write from elsewhere has reloaded it into a newer one — and reloads on every change to the file, its own writes included. See `odkb/obsidian-api-quirks.md` for the full save/reload model of each open form
+- **Concurrency**: measured residual — two visible instances of the same file, both initializing at once, each flush on their own schedule; an edit in one can be reloaded away by the other's earlier flush before its own debounce fires. See path 1 for the measured numbers
 
 ### 6. Per-device state — `app.saveLocalStorage()`
 
@@ -103,5 +105,4 @@ Two stores, neither of which touches a file. Both are vault-scoped by Obsidian a
 ## Invariants
 
 1. **All writes to user `.md` files MUST be user-initiated.** No automatic background writes to notes.
-2. **`parseYaml` failures MUST return original content unchanged.** Never propagate parse errors into file writes.
-3. **Fire-and-forget writes MUST have `.catch()` handlers** to prevent silent UI/data desync.
+2. **Fire-and-forget writes MUST have `.catch()` handlers** to prevent silent UI/data desync.

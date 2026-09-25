@@ -32,11 +32,15 @@ vi.mock('../../src/core/group-fold-store', () => ({
   loadGroupFolds,
 }));
 
-// cleanUpForView's contract is the latch — which pass counts as having processed this view — not the YAML rewrite, which tests/bases/cleanup.test.ts drives against the real function.
-const cleanUpBaseFile = vi.hoisted(() => vi.fn());
-vi.mock('../../src/bases/utils', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/bases/utils')>()),
-  cleanUpBaseFile,
+// repairConfig's contract is which patch it applies through config.set, and in
+// what order — not planViewConfigRepair's own repair logic, which
+// tests/bases/view-config-repair.test.ts drives against the real function.
+const planViewConfigRepair = vi.hoisted(() => vi.fn());
+vi.mock('../../src/bases/view-config-repair', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../src/bases/view-config-repair')
+  >()),
+  planViewConfigRepair,
 }));
 
 // The re-clip pass's contract is which cards it hands the clipper, not the clip
@@ -295,11 +299,11 @@ describe('syncEmbedScrollFade', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * Asking the `.base` file instead costs a visible flash. A new Bases view is always
- * created as `type: table`, and the user's switch to Grid or Masonry reaches disk
- * only after Obsidian's save debounce — until then cleanUpBaseFile's type filter
- * skips it. Measured at 2058ms of titleless cards, `file.name` rendering as a
- * property row.
+ * Asking the `.base` file instead costs a visible flash. A new Bases view is
+ * always created as `type: table`, and the user's switch to Grid or Masonry
+ * reaches disk only after Obsidian's save debounce — until then a file-based
+ * read would still see `table` and skip the view. Measured at 2058ms of
+ * titleless cards, `file.name` rendering as a property row.
  */
 describe('isUninitializedView', () => {
   const isUninitializedView = (
@@ -617,283 +621,108 @@ describe('teardownTemplateCooldown', () => {
 });
 
 // ---------------------------------------------------------------------------
-// cleanUpForView — the once-per-view-name latch over the YAML cleanup pass
+// repairConfig — the once-per-config-object initialization and repair pass
 // ---------------------------------------------------------------------------
 
 /**
- * The pass runs `vault.process()`, which races Obsidian's 2s debounced config
- * write, so it must run once per view name and no more. But "ran" is not the same
- * as "processed this view": both the caller-name guard and the type filter return
- * the file untouched while still producing a Map, so the latch has to read the Map
- * rather than the call.
- *
- * The pass is also not awaited by the render any more, so every latch assertion
- * here has to settle it first — and the two calls that make up a burst have to be
- * made without settling in between, which is the case the dedup covers.
+ * repairConfig() gates on config identity — once per config object, and again
+ * once a reload or view switch hands the view a new one — then applies
+ * planViewConfigRepair()'s patch to config.set(), in order.
  */
-describe('cleanUpForView', () => {
-  const cleanUpForView = (
+describe('repairConfig', () => {
+  const repairConfig = (
     CardViewShared.prototype as unknown as {
-      cleanUpForView: (this: LatchStub, viewName: string | undefined) => void;
+      repairConfig: (this: RepairStub) => void;
     }
-  ).cleanUpForView;
+  ).repairConfig;
 
-  interface LatchStub {
-    cleanedUpForViewName: string | undefined;
-    cleanUpPass: Promise<void> | null;
-    cleanUpPassViewName: string | undefined;
+  interface RepairStub {
+    repairedConfig: unknown;
+    config: { get: Mock; set: Mock; query: { file?: TFile } };
+    viewKind: 'grid' | 'masonry';
   }
 
-  /** Real prototype so the `plugin`, file and marker readers all run. */
-  function latchStub(
-    values: Record<string, unknown> = {},
-    query: { file?: TFile } = {}
-  ) {
-    if (!('file' in query)) {
+  /** Real prototype so the `plugin` getter and the file/repair readers all run. */
+  function repairStub(hasFile = true): RepairStub {
+    const query: { file?: TFile } = {};
+    if (hasFile) {
       const file = new TFile();
       file.path = 'Bases/Cards.base';
-      query = { file };
+      query.file = file;
     }
     return Object.assign(Object.create(CardViewShared.prototype), {
-      app: { plugins: { plugins: { 'dynamic-views': {} } } },
-      cleanedUpForViewName: undefined,
-      cleanUpPass: null,
-      cleanUpPassViewName: undefined,
-      config: { get: (k: string) => values[k], query },
-    }) as LatchStub;
+      app: {
+        plugins: {
+          plugins: {
+            'dynamic-views': {
+              persistenceManager: { getSettingsTemplate: vi.fn() },
+            },
+          },
+        },
+      },
+      repairedConfig: null,
+      viewKind: 'grid',
+      config: { get: vi.fn(), set: vi.fn(), query },
+    }) as RepairStub;
   }
 
-  /** Wait out the pass the last call started. It writes the latch and clears the
-   *  in-flight field as it finishes, so a test that asks what the NEXT update
-   *  does must come through here first. */
-  const settlePass = (view: LatchStub) => view.cleanUpPass ?? Promise.resolve();
+  beforeEach(() => planViewConfigRepair.mockReset());
 
-  /** A pass held open, so the burst case can make its second call while the first is still in flight. */
-  function heldPass() {
-    let release!: (result: Map<string, boolean> | null) => void;
-    cleanUpBaseFile.mockReturnValue(
-      new Promise((resolve) => {
-        release = resolve;
-      })
+  it('applies the planned patch to config.set, in order', () => {
+    const view = repairStub();
+    planViewConfigRepair.mockReturnValue(
+      new Map<string, unknown>([
+        ['titleProperty', 'file.name'],
+        ['newView', false],
+      ])
     );
-    return release;
-  }
 
-  beforeEach(() => cleanUpBaseFile.mockReset());
+    repairConfig.call(view);
 
-  // The whole point of the split: cleanUpForView only starts the pass — it no
-  // longer reports isNew itself, so nothing here waits on a `.base` read (a
-  // Capacitor bridge hop on iOS) before the latch settles.
-  it('leaves the latch unset until the pass it started settles', async () => {
-    const release = heldPass();
-    const view = latchStub();
-
-    cleanUpForView.call(view, 'Grid');
-    expect(view.cleanedUpForViewName).toBeUndefined();
-
-    release(new Map([['Grid', true]]));
-    await settlePass(view);
-    expect(view.cleanedUpForViewName).toBe('Grid');
+    expect(view.config.set.mock.calls).toEqual([
+      ['titleProperty', 'file.name'],
+      ['newView', false],
+    ]);
   });
 
-  // Updates arrive in bursts. Without the in-flight field the second one would
-  // queue its own vault.process behind the first, serializing a read-modify-write
-  // cycle per update against Obsidian's own debounced config write.
-  it('joins the pass already in flight instead of queueing a second', async () => {
-    const release = heldPass();
-    const view = latchStub();
+  // A reload or view switch hands the view a new config object, so a file
+  // changed from outside is repaired again rather than latched out forever.
+  it('runs once per config object, and again for a new one', () => {
+    const view = repairStub();
+    planViewConfigRepair.mockReturnValue(new Map([['newView', false]]));
 
-    cleanUpForView.call(view, 'Grid');
-    cleanUpForView.call(view, 'Grid');
+    repairConfig.call(view);
+    repairConfig.call(view);
+    expect(view.config.set).toHaveBeenCalledTimes(1);
 
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(1);
+    const nextFile = new TFile();
+    nextFile.path = 'Bases/Cards.base';
+    view.config = { get: vi.fn(), set: vi.fn(), query: { file: nextFile } };
+    repairConfig.call(view);
 
-    release(new Map([['Grid', true]]));
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(1);
-    expect(view.cleanedUpForViewName).toBe('Grid');
+    expect(view.config.set).toHaveBeenCalledTimes(1);
   });
 
-  // Nothing awaits the pass now, so a throw would surface as an unhandled
-  // rejection and take the latch with it either way — it is not an answer about
-  // this view, so the next update has to ask again.
-  it('logs a pass that threw and retries it on the next update', async () => {
-    const consoleError = vi
-      .spyOn(console, 'error')
-      .mockImplementation(() => {});
-    cleanUpBaseFile.mockRejectedValueOnce(new Error('vault busy'));
-    cleanUpBaseFile.mockResolvedValue(new Map([['Grid', true]]));
-    const view = latchStub();
+  // A ```base code block is parsed from note text and never gets a file — its
+  // saveFn rewrites the host note's code block text 100ms after any set, so
+  // this never writes into one.
+  it('does not repair a fileless config', () => {
+    const view = repairStub(false);
+    planViewConfigRepair.mockReturnValue(new Map([['newView', false]]));
 
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-    expect(view.cleanedUpForViewName).toBeUndefined();
-    expect(consoleError).toHaveBeenCalled();
+    repairConfig.call(view);
 
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(2);
-    expect(view.cleanedUpForViewName).toBe('Grid');
-    consoleError.mockRestore();
+    expect(planViewConfigRepair).not.toHaveBeenCalled();
+    expect(view.config.set).not.toHaveBeenCalled();
   });
 
-  it('runs the pass once for a view the pass reports on', async () => {
-    cleanUpBaseFile.mockResolvedValue(new Map([['Grid', true]]));
-    const view = latchStub();
+  it('makes no config.set call for a clean, initialized config', () => {
+    const view = repairStub();
+    planViewConfigRepair.mockReturnValue(new Map());
 
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
+    repairConfig.call(view);
 
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(1);
-    expect(cleanUpBaseFile).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ path: 'Bases/Cards.base' }),
-      expect.anything(),
-      'Grid'
-    );
-  });
-
-  // The caller-name guard returns from inside vault.process before the view loop,
-  // so the Map is built and never filled — truthy, but not an answer about this
-  // view. A view still typed `table` on disk goes missing the same way. Both
-  // windows last up to the save debounce and must be retried.
-  it('retries after a pass that produced an empty map', async () => {
-    cleanUpBaseFile.mockResolvedValue(new Map());
-    const view = latchStub();
-
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(2);
-    expect(view.cleanedUpForViewName).toBeUndefined();
-  });
-
-  // null is the no-file answer — a code block, or a leaf whose file has not
-  // resolved yet. Neither is a reason to stop asking.
-  it('retries after a pass that returned nothing at all', async () => {
-    cleanUpBaseFile.mockResolvedValue(null);
-    const view = latchStub();
-
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(2);
-  });
-
-  // A Map naming OTHER views is still not an answer about this one.
-  it('retries when the map reports only the base’s other views', async () => {
-    cleanUpBaseFile.mockResolvedValue(new Map([['Masonry', false]]));
-    const view = latchStub();
-
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(2);
-  });
-
-  // Switching views inside one base reuses this instance and swaps config, and a
-  // view added to an open base is seeded only because the latch is name-keyed.
-  it('runs again for a second view name on the same instance', async () => {
-    cleanUpBaseFile.mockImplementation(
-      async (_a, _f, _p, name: string) => new Map([[name, true]])
-    );
-    const view = latchStub();
-
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-    cleanUpForView.call(view, 'Masonry');
-    await settlePass(view);
-    cleanUpForView.call(view, 'Masonry');
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).toHaveBeenCalledTimes(2);
-    expect(view.cleanedUpForViewName).toBe('Masonry');
-  });
-
-  // The file tracks the config, not the leaf. For an embed the leaf's file is the
-  // HOST note, which cleanUpBaseFile rejects at its extension check — so an
-  // embedded view was never initialized at all until the pass read this instead.
-  it('hands the pass the .base file the config is saved into', async () => {
-    cleanUpBaseFile.mockResolvedValue(new Map([['Grid', true]]));
-    const embedded = new TFile();
-    embedded.path = 'Bases/Embedded.base';
-    const view = latchStub({}, { file: embedded });
-
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).toHaveBeenCalledWith(
-      expect.anything(),
-      embedded,
-      expect.anything(),
-      'Grid'
-    );
-  });
-
-  // A ```base code block is parsed from note text and never gets a file. null is
-  // what cleanUpBaseFile already rejects on its first line, so cleanUpForView
-  // now short-circuits before ever starting a pass into it — no round trip, and
-  // still no latch.
-  it('never calls cleanUpBaseFile for a config with no file, and does not latch', async () => {
-    const view = latchStub({}, { file: undefined });
-
-    cleanUpForView.call(view, 'Grid');
-    await settlePass(view);
-
-    expect(cleanUpBaseFile).not.toHaveBeenCalled();
-    expect(view.cleanedUpForViewName).toBeUndefined();
-  });
-
-  // A view switch mid-flight starts a second pass before the first settles —
-  // its own .finally guard (`if (this.cleanUpPass === pass)`) must leave the
-  // newer pass's bookkeeping alone once the older, superseded one resolves.
-  //
-  // The two held promises are built OUTSIDE mockReturnValueOnce's callback —
-  // vi.fn().mockImplementation(() => new Promise(...)) hangs the test runner
-  // in this Vitest version, even though the test body itself completes and
-  // every assertion inside it passes (confirmed with diagnostic logging).
-  // mockReturnValueOnce with a pre-built promise does not.
-  it("does not clear the newer pass's fields when an older, superseded pass settles later", async () => {
-    let releaseGrid!: (result: Map<string, boolean> | null) => void;
-    let releaseMasonry!: (result: Map<string, boolean> | null) => void;
-    const gridPass = new Promise<Map<string, boolean> | null>((resolve) => {
-      releaseGrid = resolve;
-    });
-    const masonryPass = new Promise<Map<string, boolean> | null>((resolve) => {
-      releaseMasonry = resolve;
-    });
-    cleanUpBaseFile
-      .mockReturnValueOnce(gridPass)
-      .mockReturnValueOnce(masonryPass);
-    const view = latchStub();
-
-    cleanUpForView.call(view, 'Grid');
-    const firstPass = view.cleanUpPass;
-    cleanUpForView.call(view, 'Masonry');
-    const secondPass = view.cleanUpPass;
-
-    expect(firstPass).not.toBe(secondPass);
-
-    // The Grid pass settles after Masonry's has already taken over the fields.
-    releaseGrid(new Map([['Grid', true]]));
-    await firstPass;
-
-    expect(view.cleanUpPass).toBe(secondPass);
-    expect(view.cleanUpPassViewName).toBe('Masonry');
-
-    releaseMasonry(new Map([['Masonry', true]]));
-    await settlePass(view);
-    expect(view.cleanedUpForViewName).toBe('Masonry');
+    expect(view.config.set).not.toHaveBeenCalled();
   });
 });
 

@@ -1,18 +1,17 @@
 /**
  * Behavior the Grid and Masonry card views share.
  *
- * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the Style Settings observer binding and the poster re-clip it drives, the `.base` cleanup pass, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, and ephemeral scroll intake.
+ * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the Style Settings observer binding and the poster re-clip it drives, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, and ephemeral scroll intake.
  *
  * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
 
-import { BasesView } from 'obsidian';
+import { BasesView, type BasesViewConfig } from 'obsidian';
 import {
   FullScreenController,
   createFullScreenController,
 } from './full-screen';
 import {
-  cleanUpBaseFile,
   getSortMethod,
   hasGroupBy,
   serializeGroupKey,
@@ -21,6 +20,10 @@ import {
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
 import { getConfigBaseFile, isUninitializedViewConfig } from './base-file';
+import {
+  planViewConfigRepair,
+  readViewConfigRecord,
+} from './view-config-repair';
 import { recordConfigEmbedded } from './view-context';
 import { loadGroupFolds, saveGroupFolds } from '../core/group-fold-store';
 import { getCardSpacing } from '../utils/style-settings';
@@ -108,11 +111,8 @@ export abstract class CardViewShared extends BasesView {
   protected pendingHiddenRender = false;
   /** One-shot reveal watch for a hidden render skipped before any container observer existed — see armHiddenRenderReveal. */
   private hiddenRenderRevealObserver: ResizeObserver | null = null;
-  /** View name the last COMPLETED cleanUpBaseFile pass ran for. Cleanup runs on the first render of each view name this instance has served — a view switch within one base reuses the instance and swaps config, and a view added to an open base is seeded only because this is name-keyed rather than a boolean. Keeping it to that cadence is what stops vault.process() racing Obsidian's debounced config writes. */
-  protected cleanedUpForViewName: string | undefined = undefined;
-  /** The cleanup pass currently in flight, and the view name it was started for. Null between passes. */
-  private cleanUpPass: Promise<void> | null = null;
-  private cleanUpPassViewName: string | undefined = undefined;
+  /** Config the last repairConfig() call ran against — a reload or view switch hands the view a new object, which repairConfig() then repairs again. */
+  private repairedConfig: BasesViewConfig | null = null;
   /** Settings the last completed render resolved, and the config identifying the view they were resolved for. Written only by recordRenderedSettings so they can never drift apart. */
   protected lastRenderedSettings: ResolvedSettings | null = null;
   private lastRenderedConfig: unknown = null;
@@ -167,95 +167,31 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Start the `.base` YAML cleanup pass for this view name, unless it has
-   * already run.
+   * Initialize and repair this view's config in memory, once per config object.
    *
-   * Nothing the render does after this point reads the file: folds come from
-   * localStorage, settings from `this.config`, and Obsidian re-reads the file
-   * through its own watcher either way. So the pass runs unawaited — awaiting
-   * it put a `.base` disk round trip in front of every first render, which on
-   * iOS is a Capacitor bridge hop.
+   * Writes through `config.set`, so every change rides Obsidian's own save of the instance holding this config. A `vault.process` on the open file made Obsidian reload it into a new query while the view settings menu kept writing to the config it was opened with — dropping the new-view marker and the title seed, and reloading over edits not yet saved.
    *
-   * An embed takes the same pass, and one `![[file.base]]` line yields several
-   * live instances — preview, hidden Live Preview editor, sometimes a detached
-   * one — so the first render costs one `vault.process` round trip per instance.
-   * All but one are read-only no-ops on the serialized adapter queue, and the
-   * latch keeps even that to a one-off per view name.
+   * Once per config object: a reload or a view switch hands the view a new one, so a file changed from outside is repaired again. Callers run it only from a visible render, after the hidden-pane bail, because an embed's hidden Live Preview instance holds its own copy of the query and would flush that too.
+   *
+   * Residual: two visible instances of one uninitialized view each write their own copy, and an embed's flush 1s later reloads a standalone tab over an edit made there within that second.
    */
-  protected cleanUpForView(viewName: string | undefined): void {
-    // An unnamed view has nothing to gain and a write to lose: cleanUpBaseFile gates seeding and stamping on the name, and the latch below keys off it too, so the pass would rewrite the file on every single update without ever latching.
-    if (!viewName) return;
-    // A ```base code block has no file for cleanUpBaseFile to open — its first line already rejects a null file, so skip the round trip into it entirely.
-    if (!getConfigBaseFile(this.config)) return;
-    if (this.cleanedUpForViewName !== viewName) {
-      this.startCleanUpPass(viewName);
-    }
-  }
-
-  /**
-   * Start one cleanup pass for this view name, unless one is already running
-   * for it.
-   *
-   * The dedup is what the render no longer awaiting the pass costs: updates
-   * arrive in bursts, and without it every update inside one round trip would
-   * queue its own `vault.process`, serializing a read-modify-write cycle each
-   * against Obsidian's own debounced config write.
-   */
-  private startCleanUpPass(viewName: string): void {
-    if (this.cleanUpPass && this.cleanUpPassViewName === viewName) return;
-    const pass = this.runCleanUpPass(viewName).finally(() => {
-      // Only while it is still the current pass — a view switch mid-flight starts a second one, which owns the field from then on.
-      if (this.cleanUpPass === pass) {
-        this.cleanUpPass = null;
-        this.cleanUpPassViewName = undefined;
-      }
-    });
-    this.cleanUpPass = pass;
-    this.cleanUpPassViewName = viewName;
-  }
-
-  /**
-   * Hand `cleanUpBaseFile` the `.base` file the config is saved into, never the
-   * owning leaf's file.
-   *
-   * For an embed the leaf's file is the HOST note, which `cleanUpBaseFile`
-   * rejects at its extension check — so a view only ever rendered inside a note
-   * was never initialized at all, and re-resolved its template on every render
-   * while refusing to hold a cleared title.
-   *
-   * A ```base code block resolves to null, which that same first line rejects,
-   * so the code-block guard comes free.
-   */
-  private async runCleanUpPass(viewName: string): Promise<void> {
-    try {
-      const result = await cleanUpBaseFile(
-        this.app,
-        getConfigBaseFile(this.config),
-        (viewType) =>
-          this.plugin.persistenceManager.getSettingsTemplate(viewType),
-        viewName
-      );
-      // Latch only on a pass that actually processed THIS view. The callerViewName guard returns the file unchanged from inside vault.process, so cleanUpBaseFile still returns a Map — an empty one, which is truthy.
-      // A view is also absent from the Map while it is still typed `table` on disk, since the type filter skips it. Both windows last up to the 2s save debounce and must be retried on the next update.
-      if (result?.has(viewName)) this.cleanedUpForViewName = viewName;
-    } catch (error) {
-      // No caller awaits this pass any more, so a throw would reach the console as an unhandled rejection instead. The latch stays unset, which is already the retry path.
-      console.error('Dynamic Views: .base cleanup pass failed', error);
-    }
+  protected repairConfig(): void {
+    const config = this.config;
+    if (config === this.repairedConfig) return;
+    this.repairedConfig = config;
+    // A ```base code block's saveFn rewrites the host note's code block text 100ms after any set — never write into one
+    if (!getConfigBaseFile(config)) return;
+    const patch = planViewConfigRepair(
+      readViewConfigRecord(config),
+      this.viewKind,
+      this.plugin.persistenceManager.getSettingsTemplate(this.viewKind)
+    );
+    for (const [key, value] of patch) config.set(key, value);
   }
 
   /**
    * Whether this view still needs its title seed and template stamp, read from
    * the in-memory config rather than from the `.base` file.
-   *
-   * Asking the file instead costs a visible flash. A view added through
-   * Obsidian's own Add view is created as `type: table` — the default layout,
-   * which the user then changes to Grid or Masonry — and that change reaches
-   * disk only after Obsidian's save
-   * debounce, like any other config edit. Until it lands the file still reads
-   * `table`, so `cleanUpBaseFile`'s type filter skips the view. Measured on that
-   * path: 2058ms with no title, during which `file.name` holds no title role and
-   * renders as an ordinary property row instead.
    */
   protected isUninitializedView(): boolean {
     return isUninitializedViewConfig(this.config);
@@ -1044,9 +980,9 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Settings a genuinely new view renders with before its YAML carries them, or undefined for an existing view — whose choices are already in the YAML and must not be overridden by the template.
+   * Settings a genuinely new view renders with before its config carries them, or undefined for an existing view — whose choices are already in its config and must not be overridden by the template.
    *
-   * The title seed rides along: cleanUpBaseFile writes it to disk, but Obsidian re-points this.config only on a later onDataUpdated, so without it a new view paints titleless and then re-renders titled. Template spread last — a template that names a title must win over the seed.
+   * Normally a no-op: repairConfig() has already written the template and the title seed into the config before the settings read. It covers a config repairConfig() has not reached yet — a group expansion between a config swap and the next update, for instance. Template spread last — a template that names a title must win over the seed.
    */
   protected newViewTemplateOverrides(
     isNewView: boolean

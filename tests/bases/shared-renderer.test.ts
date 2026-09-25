@@ -2479,7 +2479,7 @@ describe('applyCssOnlySettings — colour fast path', () => {
   // A hand-edited .base file can carry anything. A value with a space threw
   // InvalidCharacterError out of classList.add, synchronously inside
   // onDataUpdated and before the render was queued — so the render never ran,
-  // cleanUpBaseFile never repaired the value, and the view stayed blank.
+  // repairConfig() never repaired the value, and the view stayed blank.
   it('ignores a value classList cannot accept instead of throwing', () => {
     const { container } = mountView();
     applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);

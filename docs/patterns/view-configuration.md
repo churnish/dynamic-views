@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-09-22
+updated: 2026-09-25
 ---
 # View configuration
 
@@ -245,4 +245,4 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 - **Hardcoded fields**: `showPropertiesAbove` and `invertPropertyPosition` bypass `config.get()` and always use static defaults. They have no schema entries, making them invisible to users.
 - **One setting, one property**: `imageProperty` and `iconProperty` each name a single property. A picker only ever writes one; a comma in a hand-edited `.base` resolves to the first name and the rest are ignored, with no fall-through when that first property is empty.
 - **One property, one text role**: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` each render the property's own text on the card, so the pickers are mutually exclusive — choosing a property for one removes it from the other three. A subtitle stored while the title is empty is inert and reserves nothing. A collision that reaches storage anyway — via that inert window, or a hand-edited `.base` — is resolved at read time in the fixed precedence title, subtitle, text preview, URL: the first role keeps the property, the later ones resolve to empty. The file is not rewritten.
-- **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `cleanUpBaseFile()` seeds `titleProperty: file.name` on the first render that initializes a view — embedded or standalone, since the pass runs against the view's own `.base` file either way — marks it initialized in the same pass, and never seeds it again. A cleared title stays cleared: the seed runs only on a view that has never been initialized, which — now that an embed initializes too — means one that has never rendered at all.
+- **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `repairConfig()` seeds `titleProperty: file.name` on the first visible render that initializes a view — embedded or standalone, since the pass runs against the view's own config either way — marks it initialized in the same pass, and never seeds it again. A cleared title stays cleared: the seed runs only on a view that has never been initialized, and the view carries `newView: false` from then on.

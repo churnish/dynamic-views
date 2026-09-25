@@ -1,9 +1,9 @@
 /**
  * Shared validation constants and repair predicates for ViewDefaults cleanup.
  *
- * Consumers: cleanupTemplateSettings (persistence.ts) and cleanUpBaseFile
- * (bases/utils.ts) for enum/type repair on load and YAML cleanup;
- * settings-schema.ts for getValidEnum, the slider ranges in
+ * Consumers: cleanupTemplateSettings (persistence.ts) and planViewConfigRepair
+ * (bases/view-config-repair.ts) for enum/type repair on load and config
+ * cleanup; settings-schema.ts for getValidEnum, the slider ranges in
  * getBasesViewOptions, the fractional-keys list, and parseEmbeddedHeight;
  * view-colors.ts for its per-setting option lists; shared-renderer.ts for its
  * own enum reads and class-group derivation; and youtube-preview.ts, which
@@ -198,9 +198,9 @@ export interface RepairViewSettingsOptions {
 
 /**
  * Shared per-key repair pass for a Dynamic Views settings record — one view's
- * YAML entry in a `.base` file (cleanUpBaseFile, bases/utils.ts) or a stored
- * template (cleanupTemplateSettings, persistence.ts). Mutates `record` in
- * place and returns whether anything changed.
+ * config record (planViewConfigRepair, bases/view-config-repair.ts) or a
+ * stored template (cleanupTemplateSettings, persistence.ts). Mutates `record`
+ * in place and returns whether anything changed.
  *
  * Skeleton: an allowlist filter, a type check, enum repair, then a sparse pass
  * that drops VIEW_DEFAULTS-matching keys — skipping BASES_DEFAULTS keys, and

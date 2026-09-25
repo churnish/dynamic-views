@@ -1791,10 +1791,10 @@ describe('extractBasesTemplate — embedded height', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * cleanUpBaseFile seeds `titleProperty` into the `.base` file, but that write lands
- * up to a save debounce later. Without a matching schema default the picker reads
- * empty while the card already shows a title, which is what the user sees as
- * "Title property stays blank until I reopen the view".
+ * repairConfig() seeds `titleProperty` into the view's config, but it may not
+ * have run against this config yet. Without a matching schema default the
+ * picker reads empty while the card already shows a title, which is what the
+ * user sees as "Title property stays blank until I reopen the view".
  *
  * These pass no persistence manager, so the template lookup is skipped — which
  * is the point: seeding a title must not depend on a template being reachable.
