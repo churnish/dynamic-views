@@ -10,13 +10,19 @@
  */
 
 import { describe, it, expect, vi, type Mock } from 'vitest';
-import { Notice, TFile } from 'obsidian';
-import { CardViewShared } from '../../src/bases/card-view-shared';
-import { isUninitializedViewConfig } from '../../src/bases/base-file';
+import { Notice, Platform, TFile } from 'obsidian';
+import {
+  CardViewShared,
+  findGroupFirstIndex,
+} from '../../src/bases/card-view-shared';
 import { getCardSpacing } from '../../src/utils/style-settings';
 import { sanitizeString } from '../../src/utils/sanitize';
 import type { PendingDeleteFocus, ResolvedSettings } from '../../src/types';
 import { createBasesConfigStub } from '../helpers/bases-config';
+import {
+  lastRenderedKind,
+  recordConfigKind,
+} from '../../src/bases/view-context';
 
 // syncEmbedScrollFade's contract is when it builds and releases a controller, not
 // what the controller does — the real one needs a laid-out scroller jsdom cannot give.
@@ -49,6 +55,14 @@ const clipPosterStaticOverflowBatch = vi.hoisted(() => vi.fn());
 vi.mock('../../src/core/poster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/poster')>()),
   clipPosterStaticOverflowBatch,
+}));
+
+// The settings listener's contract is when it drops the width cache, not the
+// cache itself, which tests/core/property-measure.test.ts covers.
+const resetPersistentWidthCache = vi.hoisted(() => vi.fn());
+vi.mock('../../src/core/property-measure', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/property-measure')>()),
+  resetPersistentWidthCache,
 }));
 
 // ---------------------------------------------------------------------------
@@ -295,36 +309,6 @@ describe('syncEmbedScrollFade', () => {
 });
 
 // ---------------------------------------------------------------------------
-// isUninitializedView — the render-side answer to "does this view need seeding"
-// ---------------------------------------------------------------------------
-
-/**
- * Asking the `.base` file instead costs a visible flash. A new Bases view is
- * always created as `type: table`, and the user's switch to Grid or Masonry
- * reaches disk only after Obsidian's save debounce — until then a file-based
- * read would still see `table` and skip the view. Measured at 2058ms of
- * titleless cards, `file.name` rendering as a property row.
- */
-describe('isUninitializedView', () => {
-  const isUninitializedView = (
-    CardViewShared.prototype as unknown as {
-      isUninitializedView: (this: { config: unknown }) => boolean;
-    }
-  ).isUninitializedView;
-
-  // Every behavioral case — neither marker, newView true/false, the retired
-  // id, and the fileless code-block form — is isUninitializedViewConfig's own
-  // to prove (see base-file.ts). This only has to show the render-side method
-  // is a pure delegation to it, for an arbitrary config.
-  it("delegates to isUninitializedViewConfig with the view's own config", () => {
-    const config = createBasesConfigStub({ newView: true });
-    expect(isUninitializedView.call({ config })).toBe(
-      isUninitializedViewConfig(config as never)
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
 // getCollapseKey — the one place fold keys are sanitized before use
 // ---------------------------------------------------------------------------
 
@@ -491,17 +475,53 @@ describe('handleTemplateToggle', () => {
   });
 
   describe('cooldown suppression', () => {
-    it('should reset isTemplate but skip save/notice during cooldown', () => {
-      const view = toggleStub(
-        { isTemplate: true },
-        { initialized: true, cooldownTimer: window.setTimeout(() => {}, 9999) }
-      );
+    // Bases' debounced write races the file reload, so the toggle can read ON
+    // again with nothing changed — the snapshot it would save is the one just saved
+    it('skips a phantom re-fire inside the cooldown that reproduces the snapshot just saved', () => {
+      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      handleTemplateToggle.call(view);
 
+      view.config.set('isTemplate', true);
       handleTemplateToggle.call(view);
 
       // Still resets the toggle (one-shot)
-      expect(view.config.set).toHaveBeenCalledWith('isTemplate', null);
-      // But does NOT save or show notice
+      expect(view.config.get('isTemplate')).toBeUndefined();
+      expect(
+        view.plugin.persistenceManager.setSettingsTemplate
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    // The notice promises "Enable again to update"
+    it('saves a second toggle inside the cooldown once a setting changed', () => {
+      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      handleTemplateToggle.call(view);
+
+      view.config.set('cardSize', 400);
+      view.config.set('isTemplate', true);
+      handleTemplateToggle.call(view);
+
+      expect(
+        view.plugin.persistenceManager.setSettingsTemplate
+      ).toHaveBeenCalledTimes(2);
+      expect(
+        view.plugin.persistenceManager.setSettingsTemplate
+      ).toHaveBeenLastCalledWith(
+        'grid',
+        expect.objectContaining({ cardSize: 400 })
+      );
+    });
+
+    // The first-call reset of a stale toggle saved nothing, so its cooldown has
+    // no snapshot to tell a phantom from a real toggle, and saves nothing either
+    it('saves nothing inside the cooldown the first-call reset starts', () => {
+      const view = toggleStub({ isTemplate: true });
+      handleTemplateToggle.call(view);
+
+      view.config.set('cardSize', 400);
+      view.config.set('isTemplate', true);
+      handleTemplateToggle.call(view);
+
+      expect(view.config.get('isTemplate')).toBeUndefined();
       expect(
         view.plugin.persistenceManager.setSettingsTemplate
       ).not.toHaveBeenCalled();
@@ -638,18 +658,17 @@ describe('repairConfig', () => {
 
   interface RepairStub {
     repairedConfig: unknown;
-    config: { get: Mock; set: Mock; query: { file?: TFile } };
+    config: {
+      get: (key: string) => unknown;
+      set: Mock;
+      getAll?: () => Record<string, unknown>;
+      query: { file?: TFile };
+    };
     viewKind: 'grid' | 'masonry';
   }
 
   /** Real prototype so the `plugin` getter and the file/repair readers all run. */
   function repairStub(hasFile = true): RepairStub {
-    const query: { file?: TFile } = {};
-    if (hasFile) {
-      const file = new TFile();
-      file.path = 'Bases/Cards.base';
-      query.file = file;
-    }
     return Object.assign(Object.create(CardViewShared.prototype), {
       app: {
         plugins: {
@@ -662,7 +681,10 @@ describe('repairConfig', () => {
       },
       repairedConfig: null,
       viewKind: 'grid',
-      config: { get: vi.fn(), set: vi.fn(), query },
+      config: createBasesConfigStub(
+        {},
+        { file: hasFile ? undefined : false, live: true }
+      ),
     }) as RepairStub;
   }
 
@@ -695,12 +717,21 @@ describe('repairConfig', () => {
     repairConfig.call(view);
     expect(view.config.set).toHaveBeenCalledTimes(1);
 
-    const nextFile = new TFile();
-    nextFile.path = 'Bases/Cards.base';
-    view.config = { get: vi.fn(), set: vi.fn(), query: { file: nextFile } };
+    view.config = createBasesConfigStub({}, { live: true });
     repairConfig.call(view);
 
     expect(view.config.set).toHaveBeenCalledTimes(1);
+  });
+
+  // No getAll means no trustworthy record to diff, so the pass skips rather than guess from get().
+  it('skips the repair when the config exposes no getAll', () => {
+    const view = repairStub();
+    view.config = createBasesConfigStub({}) as never;
+    planViewConfigRepair.mockReturnValue(new Map([['newView', false]]));
+
+    repairConfig.call(view);
+
+    expect(planViewConfigRepair).not.toHaveBeenCalled();
   });
 
   // A ```base code block is parsed from note text and never gets a file — its
@@ -723,6 +754,45 @@ describe('repairConfig', () => {
     repairConfig.call(view);
 
     expect(view.config.set).not.toHaveBeenCalled();
+  });
+
+  // previousKind — the layout view-context.ts recorded this config as last
+  // rendering, handed to planViewConfigRepair so a layout switch can carry
+  // minimumColumns over. Uses the real view-context functions, not a mock: the
+  // question here is the wiring between repairConfig and that module.
+  it('hands the previously recorded kind to planViewConfigRepair as previousKind', () => {
+    const view = repairStub();
+    recordConfigKind(view.config, 'masonry');
+    planViewConfigRepair.mockReturnValue(new Map());
+
+    repairConfig.call(view);
+
+    expect(planViewConfigRepair).toHaveBeenCalledWith(
+      {},
+      'grid',
+      undefined,
+      'masonry'
+    );
+  });
+
+  it('records its own kind once the patch is applied', () => {
+    const view = repairStub();
+    planViewConfigRepair.mockReturnValue(new Map());
+
+    repairConfig.call(view);
+
+    expect(lastRenderedKind(view.config)).toBe('grid');
+  });
+
+  // A code block never gets writes, so it must neither carry a previous kind
+  // into planViewConfigRepair nor record one of its own — both guarded by the
+  // same fileless bail this suite already covers for config.set.
+  it('does not record a fileless config', () => {
+    const view = repairStub(false);
+
+    repairConfig.call(view);
+
+    expect(lastRenderedKind(view.config)).toBeUndefined();
   });
 });
 
@@ -760,7 +830,7 @@ describe('loadCollapsedGroupsForView', () => {
       config: { name: 'Grid', query: hasFile ? { file } : {} },
       collapsedGroups: new Set<string>(),
       collapsedGroupsLoaded: false,
-      collapsedGroupsViewName: null,
+      collapsedGroupsViewName: undefined,
     }) as FoldStub;
   }
 
@@ -1040,8 +1110,17 @@ interface SettleView {
   settleAnchorPath: string | null;
   lastSettleWidth: number;
   resizeSettleRafId: number | null;
+  idleTopLeftPath: string | null;
+  motionTopLeftPath: string | null;
+  motionAtReflow: boolean;
+  motionBurst: boolean;
   scheduleResizeSettle(width: number): void;
   teardownResizeSettle(): void;
+  trackResizeScrollState(): void;
+  resizeRestoreAnchorPath(): string | null;
+  resizeAnchorPath(): string | null;
+  recordIdleTopLeft(): void;
+  getKeyboardNavContainer(): HTMLElement | null;
 }
 
 /** Built on the real prototype so topmostVisibleCardPath, viewTopInset and
@@ -1065,10 +1144,25 @@ function settleView(): SettleView & { scrollTopValue: () => number } {
     scrollEl,
     containerEl,
     settleAnchorPath: null,
+    idleTopLeftPath: null,
+    idleTopLeftTimer: null,
+    scrollMotionAt: -Infinity,
+    scrollMotionWidth: -1,
+    scrollMotionTop: 0,
+    scrollMotionPrevAt: -Infinity,
+    scrollMotionPrevTop: 0,
+    motionTopLeftPath: null,
+    motionRecordFrozen: false,
+    motionAtReflow: false,
+    motionBurst: false,
+    momentumKillRestore: null,
+    landedAnchorPath: null,
     lastSettleWidth: -1,
     resizeEventSeq: 0,
     resizeSettleRafId: null,
     resizeSettleIntentDispose: null,
+    // Nothing visibly focused in these tests — resizeAnchorPath falls through to the DOM read.
+    getKeyboardNavContainer: () => null,
   }) as SettleView;
   return Object.assign(view, { scrollTopValue: () => scrollTop });
 }
@@ -1080,6 +1174,21 @@ function addCard(view: SettleView, path: string, rect: Rect): HTMLElement {
   stubRect(card, rect);
   view.containerEl.appendChild(card);
   return card;
+}
+
+/** Stubs `scrollEl.clientWidth` as a value the test can change mid-run, returning the setter. */
+function stubClientWidth(
+  el: HTMLElement,
+  initial: number
+): (width: number) => void {
+  let width = initial;
+  Object.defineProperty(el, 'clientWidth', {
+    configurable: true,
+    get: () => width,
+  });
+  return (next: number) => {
+    width = next;
+  };
 }
 
 describe('scheduleResizeSettle', () => {
@@ -1189,6 +1298,175 @@ describe('scheduleResizeSettle', () => {
     expect(view.scrollTopValue()).toBe(1000 + 150 - gap + 90 - gap);
   });
 
+  // Landing even a fraction of a pixel below the mark left the row above a
+  // sliver on screen; the sliver still counts as the top-left card, so the next
+  // resize anchored that row and the view climbed one.
+  describe('landing at the mark', () => {
+    /** Replaces the harness scrollTop with one that stores what `store` makes of each write, like an engine rounding or clamping it. */
+    function scrollTopStoring(
+      view: SettleView,
+      store: (written: number) => number
+    ): { value: () => number; writes: () => number } {
+      let value = 1000;
+      let writes = 0;
+      Object.defineProperty(view.scrollEl, 'scrollTop', {
+        configurable: true,
+        get: () => value,
+        set: (v: number) => {
+          value = store(v);
+          writes++;
+        },
+      });
+      return { value: () => value, writes: () => writes };
+    }
+
+    function startBurst(): {
+      view: ReturnType<typeof settleView>;
+      card: HTMLElement;
+      gap: number;
+    } {
+      const view = settleView();
+      const card = addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
+      view.scheduleResizeSettle(800);
+      view.scheduleResizeSettle(700);
+      return { view, card, gap: getCardSpacing(view.containerEl) };
+    }
+
+    it('parks a mark a fraction of a pixel away on the next whole pixel, never below it', () => {
+      const { view, card, gap } = startBurst();
+
+      stubRect(card, { top: gap + 0.4, left: 0, height: 100 });
+      frames.step();
+
+      expect(view.scrollTopValue()).toBe(1001);
+    });
+
+    it('leaves an anchor under a pixel above its mark alone', () => {
+      const { view, card, gap } = startBurst();
+      const scroll = scrollTopStoring(view, (v) => v);
+
+      stubRect(card, { top: gap - 0.6, left: 0, height: 100 });
+      frames.step();
+
+      expect(scroll.writes()).toBe(0);
+    });
+
+    it('still pulls down an anchor sitting well above its mark', () => {
+      const { view, card, gap } = startBurst();
+
+      stubRect(card, { top: gap - 3, left: 0, height: 100 });
+      frames.step();
+
+      expect(view.scrollTopValue()).toBe(997);
+    });
+
+    // Chromium rounds a write to the nearest device pixel, so at a fractional
+    // ratio a whole-pixel write can still fall short of the mark.
+    it('steps one pixel further when the engine rounds the write short of the mark', () => {
+      const { view, card, gap } = startBurst();
+      const scroll = scrollTopStoring(
+        view,
+        (v) => Math.round(v * 2.625) / 2.625
+      );
+
+      // Mark 1100.98: a write of 1101 is stored as 1100.952
+      stubRect(card, { top: gap + 100.98, left: 0, height: 100 });
+      frames.step();
+
+      expect(scroll.value()).toBeGreaterThanOrEqual(1100.98);
+      expect(scroll.value()).toBeLessThan(1102.5);
+    });
+
+    // Per the user, back-and-forth resizes keep one card at the top until the
+    // view scrolls away from it: in Masonry the 1px rule picked a card
+    // overhanging from another column after every landing, and four resizes
+    // pushed the original card 276px down.
+    describe('the landed anchor', () => {
+      function landWithOverhang(): {
+        view: ReturnType<typeof settleView>;
+        landed: HTMLElement;
+        gap: number;
+      } {
+        const view = settleView();
+        const gap = getCardSpacing(view.containerEl);
+        const landed = addCard(view, 'landed.md', {
+          top: gap,
+          left: 0,
+          height: 100,
+        });
+        // Another column's card, starting above the pane top and overhanging it
+        addCard(view, 'overhang.md', { top: -80, left: 200, height: 200 });
+        view.idleTopLeftPath = 'landed.md';
+        view.scheduleResizeSettle(800);
+        view.scheduleResizeSettle(700);
+        return { view, landed, gap };
+      }
+
+      function runToRelease(view: SettleView): void {
+        for (let i = 0; i < 200 && view.settleAnchorPath !== null; i++) {
+          frames.step();
+        }
+      }
+
+      it('stays the top-left record while it sits at its mark', () => {
+        const { view } = landWithOverhang();
+        runToRelease(view);
+
+        view.recordIdleTopLeft();
+
+        expect(view.idleTopLeftPath).toBe('landed.md');
+        expect(view.resizeAnchorPath()).toBe('landed.md');
+      });
+
+      it('yields to the 1px rule for good once the view scrolls away from it', () => {
+        const { view, landed, gap } = landWithOverhang();
+        runToRelease(view);
+
+        stubRect(landed, { top: gap + 40, left: 0, height: 100 });
+        view.recordIdleTopLeft();
+        expect(view.idleTopLeftPath).toBe('overhang.md');
+
+        // Scrolling back does not bring the hold back
+        stubRect(landed, { top: gap, left: 0, height: 100 });
+        view.recordIdleTopLeft();
+        expect(view.idleTopLeftPath).toBe('overhang.md');
+      });
+
+      it('is not held when the user cuts the pass short', () => {
+        const { view } = landWithOverhang();
+
+        view.scrollEl.dispatchEvent(new WheelEvent('wheel'));
+        view.recordIdleTopLeft();
+
+        expect(view.idleTopLeftPath).toBe('overhang.md');
+      });
+
+      it('is dropped at teardown', () => {
+        const { view } = landWithOverhang();
+        runToRelease(view);
+
+        view.teardownResizeSettle();
+        view.recordIdleTopLeft();
+
+        expect(view.idleTopLeftPath).toBe('overhang.md');
+      });
+    });
+
+    // A clamped write at the end of the content moves nothing; counted as
+    // steady, the pass releases instead of writing every frame to its hard cap.
+    it('releases when the mark lies past the end of the content', () => {
+      const { view, card } = startBurst();
+      scrollTopStoring(view, (v) => Math.min(v, 1000));
+
+      stubRect(card, { top: 200, left: 0, height: 100 });
+      for (let i = 0; i < 150 && view.settleAnchorPath !== null; i++) {
+        frames.step();
+      }
+
+      expect(view.settleAnchorPath).toBeNull();
+    });
+  });
+
   // The poll runs every frame of the burst, so a container-wide attribute query
   // per frame was wasted while the same element stayed mounted.
   it('queries the anchor element once and re-queries only after it is replaced', () => {
@@ -1241,6 +1519,382 @@ describe('scheduleResizeSettle', () => {
     view.scrollEl.dispatchEvent(new WheelEvent('wheel'));
     // The watch is already gone, so the wheel reaches no disposer
     expect(removeListener).not.toHaveBeenCalled();
+  });
+
+  // A rotation mid-scroll must not anchor on idleTopLeftPath, which the trailing
+  // timer keeps stale until the scroll quiets — so the settle pass needs its own,
+  // per-scroll top-left record and a velocity-based verdict for "a scroll just
+  // moved this view".
+  describe('trackResizeScrollState / scrollWasInMotion', () => {
+    // 16ms apart, 8px moved — 0.5px/ms, above the motion threshold.
+    it('freezes the pre-reflow top-left card through a width change and starts the pass on it', () => {
+      Platform.isMobile = true;
+      try {
+        const view = settleView();
+        const setWidth = stubClientWidth(view.scrollEl, 800);
+        view.scheduleResizeSettle(800);
+        const pre = addCard(view, 'pre.md', { top: 10, left: 0, height: 100 });
+        const post = addCard(view, 'post.md', {
+          top: 200,
+          left: 0,
+          height: 100,
+        });
+
+        const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+        view.trackResizeScrollState(); // bootstrap: width -1 -> 800
+        view.trackResizeScrollState(); // first same-width scroll
+
+        now.mockReturnValue(1016);
+        view.scrollEl.scrollTop = 1008; // +8px over 16ms
+        view.trackResizeScrollState(); // second same-width scroll
+
+        // The reflow reorders which card is topmost.
+        stubRect(pre, { top: 300, left: 0, height: 100 });
+        stubRect(post, { top: 5, left: 0, height: 100 });
+
+        now.mockReturnValue(1020);
+        setWidth(700);
+        view.trackResizeScrollState(); // the reflow's own scroll, at the new width
+
+        expect(view.motionAtReflow).toBe(true);
+        expect(view.motionTopLeftPath).toBe('pre.md');
+
+        view.scheduleResizeSettle(700); // first width callback
+        expect(view.motionBurst).toBe(true);
+        expect(view.settleAnchorPath).toBe('pre.md');
+
+        view.scheduleResizeSettle(650); // second width callback, same burst
+        expect(view.settleAnchorPath).toBe('pre.md');
+
+        view.teardownResizeSettle();
+      } finally {
+        Platform.isMobile = false;
+      }
+    });
+
+    // Control: 0.3px over the same 16ms — below the motion threshold.
+    it('does not classify a slow scroll as motion, and the pass still starts on the record', () => {
+      Platform.isMobile = true;
+      try {
+        const view = settleView();
+        const setWidth = stubClientWidth(view.scrollEl, 800);
+        view.scheduleResizeSettle(800);
+        addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
+
+        const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+        view.trackResizeScrollState(); // bootstrap
+        view.trackResizeScrollState(); // first same-width scroll
+
+        now.mockReturnValue(1016);
+        view.scrollEl.scrollTop = 1000.3; // +0.3px over 16ms
+        view.trackResizeScrollState(); // second same-width scroll
+
+        now.mockReturnValue(1020);
+        setWidth(700);
+        view.trackResizeScrollState(); // the reflow's own scroll, at the new width
+        expect(view.motionAtReflow).toBe(false);
+
+        view.scheduleResizeSettle(700);
+
+        expect(view.motionBurst).toBe(false);
+        expect(view.settleAnchorPath).toBe('a.md');
+
+        view.teardownResizeSettle();
+      } finally {
+        Platform.isMobile = false;
+      }
+    });
+
+    // A velocity is only meaningful within one width — the pair is discarded across a width change.
+    it('does not count a single same-width scroll after a width change as motion', () => {
+      const view = settleView();
+      const setWidth = stubClientWidth(view.scrollEl, 800);
+      view.scheduleResizeSettle(800);
+      addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
+
+      const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+      view.trackResizeScrollState(); // bootstrap at 800
+
+      now.mockReturnValue(1010);
+      setWidth(700);
+      view.trackResizeScrollState(); // width change: discards the sample pair
+
+      now.mockReturnValue(1026);
+      view.scrollEl.scrollTop = 1100;
+      view.trackResizeScrollState(); // one same-width scroll at 700 — no partner to pair with
+
+      expect(
+        (
+          view as unknown as { scrollWasInMotion(): boolean }
+        ).scrollWasInMotion()
+      ).toBe(false);
+
+      view.teardownResizeSettle();
+    });
+
+    it('does not freeze the record on the first scroll at width -1, so the next same-width scroll updates it', () => {
+      Platform.isMobile = true;
+      try {
+        const view = settleView();
+        stubClientWidth(view.scrollEl, 800);
+        view.scheduleResizeSettle(800);
+        addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
+        vi.spyOn(performance, 'now').mockReturnValue(1000);
+
+        view.trackResizeScrollState(); // first-ever call: width -1 -> 800
+        expect(view.motionTopLeftPath).toBeNull();
+
+        view.trackResizeScrollState(); // genuine same-width scroll
+        expect(view.motionTopLeftPath).toBe('a.md');
+
+        view.teardownResizeSettle();
+      } finally {
+        Platform.isMobile = false;
+      }
+    });
+  });
+
+  describe('killMomentum', () => {
+    const killMomentum = (view: SettleView) =>
+      (view as unknown as { killMomentum(): void }).killMomentum();
+
+    it('hides the scroller overflow for two frames on mobile, then restores', () => {
+      Platform.isMobile = true;
+      try {
+        const view = settleView();
+        killMomentum(view);
+
+        expect(
+          view.scrollEl.classList.contains('dynamic-views-momentum-kill')
+        ).toBe(true);
+        frames.step();
+        expect(
+          view.scrollEl.classList.contains('dynamic-views-momentum-kill')
+        ).toBe(true);
+        frames.step();
+        expect(
+          view.scrollEl.classList.contains('dynamic-views-momentum-kill')
+        ).toBe(false);
+      } finally {
+        Platform.isMobile = false;
+      }
+    });
+
+    it('never adds the class on desktop', () => {
+      const view = settleView();
+      killMomentum(view);
+
+      expect(
+        view.scrollEl.classList.contains('dynamic-views-momentum-kill')
+      ).toBe(false);
+    });
+  });
+
+  describe('momentum fuse', () => {
+    // Deceleration re-basing onto the pinned position on every poll: the pre-write
+    // scrollTop reads 300px past the last write once one exists, tripping the
+    // "far" arm on the second poll after the first write.
+    it('stops writing once a surviving glide keeps overriding the pin, and drops the anchor', () => {
+      const view = settleView();
+      stubClientWidth(view.scrollEl, 800);
+      view.scheduleResizeSettle(800);
+      addCard(view, 'a.md', { top: 400, left: 0, height: 100 });
+      view.motionAtReflow = true;
+
+      let lastWrittenExternally: number | null = null;
+      let writeCount = 0;
+      Object.defineProperty(view.scrollEl, 'scrollTop', {
+        configurable: true,
+        get: () =>
+          lastWrittenExternally === null ? 1000 : lastWrittenExternally + 300,
+        set: (v: number) => {
+          lastWrittenExternally = v;
+          writeCount++;
+        },
+      });
+
+      view.scheduleResizeSettle(700);
+      expect(writeCount).toBe(0);
+
+      frames.step(); // poll 1 — first write
+      expect(writeCount).toBe(1);
+
+      frames.step(); // poll 2 — second write; the far arm reaches its first frame
+      expect(writeCount).toBe(2);
+
+      frames.step(); // poll 3 — the far arm trips; no write
+      expect(writeCount).toBe(2);
+      expect(view.settleAnchorPath).toBeNull();
+
+      frames.step(); // poll 4 — still tripped
+      expect(writeCount).toBe(2);
+
+      view.teardownResizeSettle();
+    });
+  });
+
+  describe('resizeAnchorPath mid-scroll', () => {
+    it('desktop: prefers the live top-left over a stale idle record during a motion burst', () => {
+      Platform.isMobile = false;
+      const view = settleView();
+      addCard(view, 'live.md', { top: 10, left: 0, height: 100 });
+      view.idleTopLeftPath = 'stale.md';
+      view.motionBurst = true;
+
+      expect(view.resizeAnchorPath()).toBe('live.md');
+    });
+  });
+
+  describe('resizeRestoreAnchorPath', () => {
+    it('returns a held settleAnchorPath over anything else', () => {
+      const view = settleView();
+      addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
+      view.settleAnchorPath = 'held.md';
+
+      expect(view.resizeRestoreAnchorPath()).toBe('held.md');
+    });
+
+    it('falls through to the visibly focused card when nothing is held', () => {
+      const view = settleView();
+      const card = addCard(view, 'focused.md', {
+        top: 10,
+        left: 0,
+        height: 100,
+      });
+      card.tabIndex = -1;
+      card.focus();
+      (
+        view.containerEl as HTMLElement & { _keyboardNavActive?: boolean }
+      )._keyboardNavActive = true;
+      view.getKeyboardNavContainer = () => view.containerEl;
+
+      expect(view.resizeRestoreAnchorPath()).toBe('focused.md');
+    });
+
+    it('returns null with nothing held and nothing visibly focused', () => {
+      const view = settleView();
+      addCard(view, 'a.md', { top: 10, left: 0, height: 100 });
+
+      expect(view.resizeRestoreAnchorPath()).toBeNull();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// visiblyFocusedCardPath — DOM focus gated on the ring actually showing
+// ---------------------------------------------------------------------------
+
+describe('visiblyFocusedCardPath', () => {
+  interface FocusView {
+    containerEl: HTMLElement;
+    getKeyboardNavContainer(): HTMLElement | null;
+    visiblyFocusedCardPath(): string | null;
+  }
+
+  /** A DOM-focused card inside a container carrying `_keyboardNavActive` as given — the same flag setKeyboardNavActive toggles. */
+  function focusView(navActive: boolean): {
+    view: FocusView;
+    card: HTMLElement;
+  } {
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.tabIndex = -1;
+    card.dataset.path = 'a.md';
+    containerEl.appendChild(card);
+    card.focus();
+    (
+      containerEl as HTMLElement & { _keyboardNavActive?: boolean }
+    )._keyboardNavActive = navActive;
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      containerEl,
+      getKeyboardNavContainer: () => containerEl,
+    }) as FocusView;
+    return { view, card };
+  }
+
+  afterEach(() => document.body.replaceChildren());
+
+  // A tap leaves the card with DOM focus but no ring — must not win a resize anchor race.
+  it('ignores a DOM-focused card while keyboard nav is not visibly active', () => {
+    const { view, card } = focusView(false);
+    expect(document.activeElement).toBe(card);
+    expect(view.visiblyFocusedCardPath()).toBeNull();
+  });
+
+  it('returns the focused card while keyboard nav is visibly active', () => {
+    const { view, card } = focusView(true);
+    expect(document.activeElement).toBe(card);
+    expect(view.visiblyFocusedCardPath()).toBe('a.md');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resizeAnchorPath — the idle top-left record vs. a live DOM read
+// ---------------------------------------------------------------------------
+
+describe('resizeAnchorPath', () => {
+  interface AnchorView {
+    containerEl: HTMLElement;
+    scrollEl: HTMLElement;
+    idleTopLeftPath: string | null;
+    getKeyboardNavContainer(): HTMLElement | null;
+    resizeAnchorPath(): string | null;
+  }
+
+  // tests/setup.ts installs a CSS stub carrying only supports(); the anchor query escapes its path
+  const cssGlobal = CSS as unknown as { escape?: (value: string) => string };
+
+  function anchorView(): AnchorView {
+    const scrollEl = document.createElement('div');
+    const containerEl = document.createElement('div');
+    scrollEl.appendChild(containerEl);
+    document.body.appendChild(scrollEl);
+    stubRect(scrollEl, { top: 0, left: 0, height: 500 });
+    return Object.assign(Object.create(CardViewShared.prototype), {
+      scrollEl,
+      containerEl,
+      idleTopLeftPath: null,
+      // Nothing visibly focused in any test in this block.
+      getKeyboardNavContainer: () => null,
+    }) as AnchorView;
+  }
+
+  function mountCard(containerEl: HTMLElement, path: string): HTMLElement {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.dataset.path = path;
+    containerEl.appendChild(card);
+    return card;
+  }
+
+  beforeEach(() => {
+    cssGlobal.escape = (value) => value.replace(/["\\]/g, '\\$&');
+  });
+
+  afterEach(() => {
+    delete cssGlobal.escape;
+    document.body.replaceChildren();
+  });
+
+  it('prefers the idle record while its card is still mounted', () => {
+    const view = anchorView();
+    view.idleTopLeftPath = 'idle.md';
+    mountCard(view.containerEl, 'idle.md');
+    const other = mountCard(view.containerEl, 'other.md');
+    stubRect(other, { top: 10, left: 0, height: 100 });
+
+    expect(view.resizeAnchorPath()).toBe('idle.md');
+  });
+
+  it('falls back to a live DOM read once the idle record unmounts', () => {
+    const view = anchorView();
+    view.idleTopLeftPath = 'gone.md';
+    const other = mountCard(view.containerEl, 'other.md');
+    stubRect(other, { top: 10, left: 0, height: 100 });
+
+    expect(view.resizeAnchorPath()).toBe('other.md');
   });
 });
 
@@ -1477,6 +2131,7 @@ describe('restoreFocusAfterDelete', () => {
     resolveInGroupSuccessor: Mock;
     getKeyboardNavContainer: Mock;
     mountVirtualItemByIndex: Mock;
+    deferredDeleteFocus: HTMLElement | null;
   }
 
   const restoreFocusAfterDelete = (
@@ -1497,6 +2152,7 @@ describe('restoreFocusAfterDelete', () => {
     x: 10,
     y: 20,
     scrollTop: 50,
+    settled: true,
   };
 
   function restoreStub(): RestoreStub {
@@ -1506,7 +2162,28 @@ describe('restoreFocusAfterDelete', () => {
       resolveInGroupSuccessor: vi.fn(),
       getKeyboardNavContainer: vi.fn(() => null),
       mountVirtualItemByIndex: vi.fn(() => null),
+      deferredDeleteFocus: null,
     };
+  }
+
+  const focusDeferredDeleteSuccessor = (
+    CardViewShared.prototype as unknown as {
+      focusDeferredDeleteSuccessor: (this: {
+        deferredDeleteFocus: HTMLElement | null;
+      }) => void;
+    }
+  ).focusDeferredDeleteSuccessor;
+
+  /** A focusable card in the document, returned as the successor the mount hook yields. */
+  function stubSuccessor(view: RestoreStub): HTMLElement {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.tabIndex = -1;
+    document.body.appendChild(card);
+    view.virtualItemsByGroup.set(PENDING.groupKey, [{ index: 5 }]);
+    view.resolveInGroupSuccessor.mockReturnValue(5);
+    view.mountVirtualItemByIndex.mockReturnValue(card);
+    return card;
   }
 
   it("asks the subclass's in-group rule when the group still has cards", () => {
@@ -1545,5 +2222,409 @@ describe('restoreFocusAfterDelete', () => {
     restoreFocusAfterDelete.call(view, PENDING);
 
     expect(view.mountVirtualItemByIndex).not.toHaveBeenCalled();
+  });
+
+  it('focuses the successor straight away once the prompt has settled', () => {
+    const view = restoreStub();
+    const card = stubSuccessor(view);
+
+    restoreFocusAfterDelete.call(view, PENDING);
+
+    expect(document.activeElement).toBe(card);
+    expect(card.classList.contains('dynamic-views-ring-held')).toBe(false);
+    expect(view.deferredDeleteFocus).toBeNull();
+    card.remove();
+  });
+
+  // Obsidian's unlinked-attachment question opens before the delete's render and holds the keyboard until it closes
+  it('holds the ring on the successor without taking focus while the prompt is still open', () => {
+    const view = restoreStub();
+    const card = stubSuccessor(view);
+
+    restoreFocusAfterDelete.call(view, { ...PENDING, settled: false });
+
+    expect(document.activeElement).not.toBe(card);
+    expect(card.classList.contains('dynamic-views-ring-held')).toBe(true);
+    expect(view.deferredDeleteFocus).toBe(card);
+    card.remove();
+  });
+
+  it('hands a held successor focus once the prompt settles, then drops the held ring', () => {
+    const view = restoreStub();
+    const card = stubSuccessor(view);
+    restoreFocusAfterDelete.call(view, { ...PENDING, settled: false });
+
+    focusDeferredDeleteSuccessor.call(view);
+
+    expect(document.activeElement).toBe(card);
+    expect(card.classList.contains('dynamic-views-ring-held')).toBe(false);
+    expect(view.deferredDeleteFocus).toBeNull();
+    card.remove();
+  });
+
+  it('drops the held ring without focusing a successor a later render detached', () => {
+    const view = restoreStub();
+    const card = stubSuccessor(view);
+    restoreFocusAfterDelete.call(view, { ...PENDING, settled: false });
+    card.remove();
+
+    focusDeferredDeleteSuccessor.call(view);
+
+    expect(document.activeElement).not.toBe(card);
+    expect(card.classList.contains('dynamic-views-ring-held')).toBe(false);
+    expect(view.deferredDeleteFocus).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// bindPluginSettingsListener — what a settings tab change redoes
+// ---------------------------------------------------------------------------
+
+describe('bindPluginSettingsListener', () => {
+  type SettingsListener = (changedKeys?: ReadonlySet<string>) => void;
+
+  /** Real prototype, so the listener resolves the plugin through the registry as a view does. */
+  function listenerStub(): {
+    fire: SettingsListener;
+    onDataUpdated: Mock;
+  } {
+    let listener: SettingsListener | null = null;
+    const onDataUpdated = vi.fn();
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      app: {
+        isMobile: false,
+        workspace: {
+          on: vi.fn((_name: string, callback: SettingsListener) => {
+            listener = callback;
+            return {};
+          }),
+        },
+        plugins: {
+          plugins: {
+            'dynamic-views': {
+              persistenceManager: {
+                getPluginSettings: () => ({
+                  fullScreen: true,
+                  preventSidebarSwipe: true,
+                }),
+              },
+            },
+          },
+        },
+      },
+      containerEl: document.createElement('div'),
+      fullScreen: null,
+      onDataUpdated,
+    }) as { bindPluginSettingsListener: () => void };
+    view.bindPluginSettingsListener();
+    return {
+      fire: (changedKeys) => listener?.(changedKeys),
+      onDataUpdated,
+    };
+  }
+
+  beforeEach(() => resetPersistentWidthCache.mockClear());
+
+  it.each(['smartTimestamp', 'createdTimeProperty', 'modifiedTimeProperty'])(
+    'drops the width cache and re-renders when %s changes',
+    (key) => {
+      const { fire, onDataUpdated } = listenerStub();
+
+      fire(new Set([key]));
+
+      expect(resetPersistentWidthCache).toHaveBeenCalledTimes(1);
+      expect(onDataUpdated).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('re-renders against the cached widths for a key that prints no property text', () => {
+    const { fire, onDataUpdated } = listenerStub();
+
+    fire(new Set(['openOnTitle']));
+
+    expect(resetPersistentWidthCache).not.toHaveBeenCalled();
+    expect(onDataUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('does neither for a render-inert key', () => {
+    const { fire, onDataUpdated } = listenerStub();
+
+    fire(new Set(['folderCommands']));
+
+    expect(resetPersistentWidthCache).not.toHaveBeenCalled();
+    expect(onDataUpdated).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Pending delete expiry — the record's TTL timer, armed and cleared
+// ---------------------------------------------------------------------------
+
+/**
+ * Timer ids belong to the window that armed them, so a clear sent to another window cancels nothing there. For a view in a popout, the stranded timer fires later and clobbers whatever expiry handle came after it.
+ */
+describe('pending delete expiry', () => {
+  interface ExpiryStub {
+    containerEl: { ownerDocument: { defaultView: unknown } };
+    pendingDeleteFocus: PendingDeleteFocus | null;
+    pendingDeleteExpiry: number | undefined;
+    deferredDeleteFocus: HTMLElement | null;
+  }
+
+  const expiryProto = CardViewShared.prototype as unknown as {
+    expirePendingDeleteFocus: (this: ExpiryStub, path: string) => void;
+    clearPendingDeleteFocus: (this: ExpiryStub) => void;
+  };
+
+  /** A popout stand-in keeping its own timer list, as every real window does. */
+  function popoutWindow(): {
+    timers: Map<number, () => void>;
+    setTimeout: (callback: () => void) => number;
+    clearTimeout: (id?: number) => void;
+  } {
+    const timers = new Map<number, () => void>();
+    let nextId = 0;
+    return {
+      timers,
+      setTimeout: (callback) => {
+        timers.set(++nextId, callback);
+        return nextId;
+      },
+      clearTimeout: (id) => {
+        if (id !== undefined) timers.delete(id);
+      },
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('leaves no expiry timer armed in any window once a popout view clears its record', () => {
+    const popout = popoutWindow();
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      containerEl: { ownerDocument: { defaultView: popout } },
+      pendingDeleteFocus: { path: 'deleted.md', settled: false },
+      pendingDeleteExpiry: undefined,
+      deferredDeleteFocus: null,
+    }) as ExpiryStub;
+
+    expiryProto.expirePendingDeleteFocus.call(view, 'deleted.md');
+    expiryProto.clearPendingDeleteFocus.call(view);
+
+    expect(popout.timers.size + vi.getTimerCount()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// takeDeletionOnlyChange — a delete from anywhere keeps the pane in place
+// ---------------------------------------------------------------------------
+
+/**
+ * A render that only loses files the vault reported deleted is a delete, which
+ * must leave the pane where it was. Losing any other file is a search or filter
+ * change, which returns to the top. Only the vault's delete event can tell the
+ * two apart: a narrowed search drops entries in the same order a delete does.
+ */
+describe('takeDeletionOnlyChange', () => {
+  interface DeletionStub {
+    deletedPaths: Set<string>;
+    renderState: { lastMtimes: Map<string, number> };
+  }
+
+  const takeDeletionOnlyChange = (
+    CardViewShared.prototype as unknown as {
+      takeDeletionOnlyChange: (
+        this: DeletionStub,
+        allEntries: readonly { file: { path: string } }[]
+      ) => boolean;
+    }
+  ).takeDeletionOnlyChange;
+
+  const entries = (...paths: string[]) =>
+    paths.map((path) => ({ file: { path } }));
+
+  function deletionStub(shown: string[], deleted: string[]): DeletionStub {
+    return {
+      deletedPaths: new Set(deleted),
+      renderState: { lastMtimes: new Map(shown.map((path) => [path, 1])) },
+    };
+  }
+
+  it('recognizes a render that only lost deleted files, and consumes them', () => {
+    const view = deletionStub(['a.md', 'b.md', 'c.md'], ['b.md']);
+
+    expect(takeDeletionOnlyChange.call(view, entries('a.md', 'c.md'))).toBe(
+      true
+    );
+    expect(view.deletedPaths.size).toBe(0);
+  });
+
+  it('treats losing a file nobody deleted as a search or filter change', () => {
+    const view = deletionStub(['a.md', 'b.md', 'c.md'], ['b.md']);
+
+    expect(takeDeletionOnlyChange.call(view, entries('a.md'))).toBe(false);
+  });
+
+  it('treats a render that also gained a file as more than a delete', () => {
+    const view = deletionStub(['a.md', 'b.md'], ['b.md']);
+
+    expect(takeDeletionOnlyChange.call(view, entries('a.md', 'd.md'))).toBe(
+      false
+    );
+  });
+
+  it('keeps a deleted path the data still carries, for the render that drops it', () => {
+    const view = deletionStub(['a.md', 'b.md'], ['b.md']);
+
+    expect(takeDeletionOnlyChange.call(view, entries('a.md', 'b.md'))).toBe(
+      false
+    );
+    expect(view.deletedPaths.has('b.md')).toBe(true);
+  });
+
+  it('forgets a deleted path the view never showed', () => {
+    const view = deletionStub(['a.md'], ['elsewhere.md']);
+
+    expect(takeDeletionOnlyChange.call(view, entries('a.md'))).toBe(false);
+    expect(view.deletedPaths.size).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// propertyLabelsKey — the labels a render prints, for the settings hash
+// ---------------------------------------------------------------------------
+
+describe('propertyLabelsKey', () => {
+  const propertyLabelsKey = (
+    CardViewShared.prototype as unknown as {
+      propertyLabelsKey: (
+        this: { config: { getDisplayName: (id: string) => string } },
+        visibleProperties: readonly string[],
+        groupByProperty: string | undefined
+      ) => string;
+    }
+  ).propertyLabelsKey;
+
+  const view = (names: Record<string, string>) => ({
+    config: { getDisplayName: (id: string) => names[id] ?? id },
+  });
+
+  it('ignores the order of the shown properties', () => {
+    const v = view({ 'note.a': 'A', 'note.b': 'B' });
+    expect(propertyLabelsKey.call(v, ['note.a', 'note.b'], undefined)).toBe(
+      propertyLabelsKey.call(v, ['note.b', 'note.a'], undefined)
+    );
+  });
+
+  it("moves when a shown property's label is renamed", () => {
+    const before = propertyLabelsKey.call(
+      view({ 'note.a': 'A' }),
+      ['note.a'],
+      undefined
+    );
+    const after = propertyLabelsKey.call(
+      view({ 'note.a': 'Renamed' }),
+      ['note.a'],
+      undefined
+    );
+    expect(after).not.toBe(before);
+  });
+
+  it("carries the group-by property's label, which the group headings print", () => {
+    const before = propertyLabelsKey.call(
+      view({ 'note.g': 'Status' }),
+      ['note.a'],
+      'note.g'
+    );
+    const after = propertyLabelsKey.call(
+      view({ 'note.g': 'Stage' }),
+      ['note.a'],
+      'note.g'
+    );
+    expect(after).not.toBe(before);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// consumeSearchChange — the search-box baseline for the grouped-search scroll exception
+// ---------------------------------------------------------------------------
+
+describe('consumeSearchChange', () => {
+  interface SearchStub {
+    queryController?: { getSearchQuery?: () => string | null };
+    lastSearchQuery: string | null;
+  }
+
+  const consumeSearchChange = (
+    CardViewShared.prototype as unknown as {
+      consumeSearchChange: (this: SearchStub) => boolean;
+    }
+  ).consumeSearchChange;
+
+  const stub = (query: string | null): SearchStub => ({
+    queryController: { getSearchQuery: () => query },
+    lastSearchQuery: null,
+  });
+
+  it('reports no change on the first render, which only records the baseline', () => {
+    const view = stub('fiction');
+    expect(consumeSearchChange.call(view)).toBe(false);
+    expect(view.lastSearchQuery).toBe('fiction');
+  });
+
+  it('reports no change when the query is the same as last render', () => {
+    const view = stub('fiction');
+    consumeSearchChange.call(view);
+    expect(consumeSearchChange.call(view)).toBe(false);
+  });
+
+  it('reports a change when the query differs from last render', () => {
+    const view = stub('fiction');
+    consumeSearchChange.call(view);
+    view.queryController = { getSearchQuery: () => 'nonfiction' };
+    expect(consumeSearchChange.call(view)).toBe(true);
+  });
+
+  it('treats a null query and an empty string as the same query', () => {
+    const view = stub(null);
+    consumeSearchChange.call(view);
+    view.queryController = { getSearchQuery: () => '' };
+    expect(consumeSearchChange.call(view)).toBe(false);
+
+    view.queryController = { getSearchQuery: () => null };
+    expect(consumeSearchChange.call(view)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// findGroupFirstIndex — flat render-order index of a group's first entry
+// ---------------------------------------------------------------------------
+
+describe('findGroupFirstIndex', () => {
+  const groups = [
+    { key: 'Fiction', count: 3 },
+    { key: 'Nonfiction', count: 2 },
+    { key: undefined, count: 4 },
+  ];
+
+  it('returns 0 for the first group', () => {
+    expect(findGroupFirstIndex(groups, 'Fiction')).toBe(0);
+  });
+
+  it('sums the entry counts of every group before a later one', () => {
+    expect(findGroupFirstIndex(groups, 'Nonfiction')).toBe(3);
+  });
+
+  it('finds a group keyed undefined the same way as any other key', () => {
+    expect(findGroupFirstIndex(groups, undefined)).toBe(5);
+  });
+
+  it('returns -1 for a key no group carries', () => {
+    expect(findGroupFirstIndex(groups, 'Poetry')).toBe(-1);
   });
 });

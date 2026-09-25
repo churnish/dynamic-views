@@ -70,7 +70,7 @@ Per-view visual settings. 50 fields covering card size, title, text preview, ima
 | `cardShadowColor`         | enum                            | `'default'`     | CSS-only                                                                            |
 | `viewBackgroundColor`          | enum                            | `'default'`     | Preset class on `.bases-view`, not the container; CSS-only                          |
 | `*Custom` (×9)            | `string`                        | `''`            | Free-form CSS colour, written inline as `--dynamic-views-{stem}-custom`; CSS-only   |
-| `embeddedHeight`          | `number`                        | `400`           | 200–800. NOT CSS-only — resizes the pane, so it takes the render path               |
+| `embeddedHeight`          | `number`                        | `0`             | Text field, no ceiling; `0` means no cap. NOT CSS-only — resizes the pane, so it takes the render path |
 
 ### BasesDefaults (`src/types.ts`)
 
@@ -237,7 +237,7 @@ A standalone tab and a visible embed of the same file can each hold a different 
 
 These constants are extracted into a shared module to ensure that config repair, template cleanup, and runtime config reading all validate against the same set of valid values and types. Without this, adding a new enum option would require updating multiple files.
 
-`VIEW_DEFAULTS_RANGES` sits alongside them and must agree with the schema's slider bounds — a hand-edited `.base` file can carry any number. `embeddedHeight` is clamped to `[200, 800]` there, matching its slider.
+`VIEW_DEFAULTS_RANGES` sits alongside them and must agree with the schema's slider bounds — a hand-edited `.base` file can carry any number. `embeddedHeight` is deliberately absent: it is a text field with no ceiling, and `parseEmbeddedHeight()` reads any whole pixel count of 1 or more as the cap and everything else — blank, `0`, negative, free text — as no cap.
 
 The colour entries lead with their own default because `planViewConfigRepair()` resets an invalid enum to `validValues[0]`. Since that value IS the default, the sparse pass immediately drops the key — so an invalid colour is observed as an absent key, not as a rewritten one.
 

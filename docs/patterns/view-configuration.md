@@ -74,8 +74,8 @@ pm.setPluginSettings(settings);  // Merges sparse — only non-default values pe
 | `titleColor` | `string` | `'normal'` | `faint`, `muted`, `normal`, `accent`, 8 colours, `custom` |
 | `titleColorCustom` | `string` | `''` | Any CSS colour. Shown only when `titleColor` is `custom` |
 | `subtitleProperty` | `string` | `''` | Property rendered as the card subtitle. Blanked when absent from the view's property order, and whenever `titleProperty` resolves to empty — a subtitle never renders without a title |
-| `subtitlePosition` | `string` | `'below'` | `above`, `inline`, `below`. Under `Inline` the subtitle follows the title on the same line — starting after the title's last word and wrapping onto the line below when it does not fit there whole, including when the title itself wrapped. Each keeps its own line limit. A subtitle beside a title that was cut short with "…" takes the next line instead. Row hidden unless both `titleProperty` and `subtitleProperty` are set |
-| `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `titleProperty` and `subtitleProperty` are set. Clamps the subtitle to its own N lines under every position, `inline` included — `titleLines` never lends it room and never takes any away |
+| `subtitlePosition` | `string` | `'below'` | `above`, `below`. Both leave the subtitle a sibling of the title inside the title block and differ only by flex `order`, so the setting is CSS-only. Row hidden unless both `titleProperty` and `subtitleProperty` are set |
+| `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `titleProperty` and `subtitleProperty` are set |
 | `subtitleColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `subtitleColorCustom` | `string` | `''` | Shown only when `subtitleColor` is `custom` |
 | `iconProperty` | `string` | `''` | Property naming a Lucide icon, or holding an emoji, rendered in place of the file-type icon. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
@@ -173,7 +173,7 @@ Shadows apply in standalone `.base` files only — an embed's `overflow: hidden`
 |---|---|---|---|---|---|
 | `minimumColumns` | `1 \| 2` | `1` | `2` | `1`, `2` | Bases YAML: `'one'`/`'two'` strings |
 | `cardGap` | `number` | `8` | `8` | 0–64 px | Gap between cards. Also sets the view edge inset, floored at 12px. Slider hidden on phone |
-| `embeddedHeight` | `number` | `0` | `0` | 0–1000 px, step 10 | **Not** CSS-only. Applies only inside `.bases-embed`, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. `0` is the no-limit position and the default: the cap is cleared rather than set to zero, matching native Bases embeds, which carry no cap at all |
+| `embeddedHeight` | `number` | `0` | `0` | Whole px, no ceiling | **Not** CSS-only. A text field, not a slider. Applies only inside `.bases-embed`, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. The default `0`, a blank field, a negative number or free text all mean no cap, matching native Bases embeds, which carry no cap at all. A trailing `px` and thousands separators are accepted |
 | `viewBackgroundColor` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colours, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
 | `viewBackgroundColorCustom` | `string` | `''` | `''` | — | Shown only when `viewBackgroundColor` is `custom` |
 | `cssclasses` | `string` | `''` | `''` | — | Comma-separated CSS classes |
@@ -184,11 +184,9 @@ The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`
 
 These only affect CSS custom properties — changing them does NOT trigger a card re-render:
 
-`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, and all colour keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowDepthHover`, `cardShadowColor`, `viewBackground`, and each one's `*Custom` and `*Property` partners).
+`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, `subtitlePosition`, and all colour keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowDepthHover`, `cardShadowColor`, `viewBackgroundColor`, and each one's `*Custom` and `*Property` partners).
 
 `iconProperty` and `iconPosition` are deliberately NOT in this set: both change card DOM, so they take the normal render path.
-
-`subtitlePosition` is deliberately NOT in this set either: `inline` reparents the subtitle into `.card-title`, so the whole setting takes the render path. Its container class (`dynamic-views-subtitle-position-{value}`) is written by `applyViewContainerStyles()` alone — `applyCssOnlySettings()` never writes it, so the class can never describe DOM that has not been rebuilt yet.
 
 `embeddedHeight` is deliberately NOT in this set: it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read, so it takes the normal render path like `cardSize`.
 

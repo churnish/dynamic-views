@@ -169,10 +169,10 @@
        the cap-top clamp below pushes it down — so the reservation has to carry
        that offset too, or the degenerate card is 4.46px short of holding it.
        Approximate on purpose: 1lh and 1cap resolve against .card-content's own
-       font here, not the title's, and the two only diverge once the Title size
-       setting moves. Matching them would mean restyling the box every text child
-       inherits from, to buy a few pixels in a case the card's own padding
-       already absorbs.
+       font here, not the title's, and the two can diverge: in a base in a note,
+       .card-content takes the note's text size and line height. Matching them
+       would mean restyling the box every text child inherits from, to buy a few
+       pixels in a case the card's own padding already absorbs.
        The gutter is one declaration for both sides — only the side the padding
        lands on differs, so the two arms below say only that. */
     --dynamic-views-icon-gutter: calc(
@@ -291,12 +291,13 @@
     padding-block: 0;
   }
 
-  /* The three font declarations are what make the units above resolve against the
+  /* The two font declarations are what make the units above resolve against the
      right metrics. 1lh and 1cap read the element the rule sits on, and this row
-     otherwise inherits .card-content's font, which diverges from the title's as
-     soon as the Title size or font style setting moves — measured: at a 24px
-     title every box above .card-title still computes 15px/19.5px, so no choice of
-     host would have supplied these on its own.
+     otherwise inherits .card-content's size and line height, which are not the
+     title's in a base in a note: there .card-content takes the note's text size
+     and line height, so no choice of host would have supplied these on its own.
+     The font family needs no declaration — the title declares none either, so the
+     row and the title inherit the same one.
      The .card-content host only. A .card-body host is clamping to a text preview
      or a property row, whose metrics are the body's own, and pointing the row at
      the title's there would push the glyph below the text it aligns to.
@@ -307,11 +308,7 @@
     .card
     .card-content
     > .card-title-markers {
-    font-family: var(--dynamic-views-title-font, inherit);
-    font-size: var(
-      --dynamic-views-title-size-value,
-      var(--dynamic-views-font-ui-medium)
-    );
+    font-size: var(--dynamic-views-font-ui-medium);
     line-height: var(--dynamic-views-line-height-tight);
   }
 
@@ -408,21 +405,11 @@
   }
 
   .card-title {
-    font-weight: var(
-      --dynamic-views-title-weight,
-      calc(
-        var(--dynamic-views-font-weight) + var(--dynamic-views-bold-modifier)
-      )
+    font-weight: calc(
+      var(--dynamic-views-font-weight) + var(--dynamic-views-bold-modifier)
     );
-    font-style: var(--dynamic-views-title-style, normal);
-    font-variant: var(--dynamic-views-title-variant, normal);
-    text-transform: var(--dynamic-views-title-case, none);
     color: var(--dynamic-views-title-color, var(--dynamic-views-text-normal));
-    font-family: var(--dynamic-views-title-font, inherit);
-    font-size: var(
-      --dynamic-views-title-size-value,
-      var(--dynamic-views-font-ui-medium)
-    );
+    font-size: var(--dynamic-views-font-ui-medium);
     max-width: 100%;
     word-break: break-word;
     text-align: left;
@@ -574,10 +561,7 @@ body.dynamic-views-file-type-flair .dynamic-views .card-title-ext::before {
   color: color-mix(in srgb, currentColor 80%, transparent);
   font-family: var(--dynamic-views-font-interface);
   font-size: var(--dynamic-views-font-ui-smaller);
-  line-height: var(
-    --dynamic-views-title-size-value,
-    var(--dynamic-views-font-ui-medium)
-  );
+  line-height: var(--dynamic-views-font-ui-medium);
   padding: 0 0.33em 0 0.38em; /* Extra 0.05em left to offset letter-spacing trailing space */
   border-radius: var(--dynamic-views-radius-s);
   background-color: color-mix(
@@ -710,19 +694,9 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
 
 .dynamic-views {
   .card-subtitle {
-    font-weight: var(
-      --dynamic-views-subtitle-weight,
-      var(--dynamic-views-font-weight)
-    );
-    font-style: var(--dynamic-views-subtitle-style, normal);
-    font-variant: var(--dynamic-views-subtitle-variant, normal);
-    text-transform: var(--dynamic-views-subtitle-case, none);
+    font-weight: var(--dynamic-views-font-weight);
     color: var(--dynamic-views-text-faint);
-    font-family: var(--dynamic-views-subtitle-font);
-    font-size: var(
-      --dynamic-views-subtitle-size-value,
-      var(--dynamic-views-font-ui-small)
-    );
+    font-size: var(--dynamic-views-font-ui-small);
     max-width: 100%;
     word-break: break-word;
     text-align: left;
@@ -736,9 +710,8 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
     line-height: var(--dynamic-views-line-height-tight);
   }
 
-  /* Subtitle property content inherits color from subtitle (exclude links) */
-  .card-subtitle .property-content,
-  .card-subtitle .property-content *:not(.internal-link, .external-link, a) {
+  /* Subtitle property content inherits the subtitle's color, and its descendants inherit in turn. No descendant arm: the plugin's own separator and segment colors are either inherit or deliberate overrides that would outrank such an arm anyway, and a trailing `*` arm would put the rule in Blink's universal bucket. */
+  .card-subtitle .property-content {
     color: inherit;
   }
 
@@ -746,29 +719,6 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
   .card-subtitle .property-content {
     min-height: 0;
   }
-}
-
-/* Title bold defaults ON, so the base rule's fallback is the bold weight and only the
-   unbold branch needs a rule — a body class cannot express "unset the variable".
-   Gating on .dynamic-views-ss-ready separates "user unchecked it" from "Style Settings
-   absent" — without the plugin the rule is inert and the bold fallback stands. That
-   flag is set by the plugin, NOT .css-settings-manager, which Style Settings adds a
-   second before its per-setting classes: gating on it un-bolds titles until they land. */
-body.dynamic-views-ss-ready:not(.dynamic-views-title-bold)
-  .dynamic-views
-  .card-title {
-  font-weight: var(--dynamic-views-font-weight);
-}
-
-/* Subtitle alignment */
-/* text-align alone is not enough: _text-selection.scss shrinks the subtitle to
-   its text in open-on-title mode, and carries the matching margin rules. */
-body.dynamic-views-subtitle-align-center .dynamic-views .card-subtitle {
-  text-align: center;
-}
-
-body.dynamic-views-subtitle-align-right .dynamic-views .card-subtitle {
-  text-align: right;
 }
 
 /* Title hyphenation */
@@ -817,17 +767,22 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   overflow-wrap: break-word;
 }
 
+/* A list, tags included, inherits the nowrap .property-content keeps for scrolling rows, so without this it ran on one line past the card edge, clipped with no ellipsis, instead of wrapping to the line limit (measured). */
+.dynamic-views:not(.subtitle-scroll) .card-subtitle .list-wrapper {
+  white-space: normal;
+}
+
+/* Three arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket. The span arm keeps its (0,4,1); the other two drop to (0,3,0), still above the (0,2,0) .property-content and .text-wrapper rules they override. */
 .dynamic-views {
-  .card-subtitle
-    :is(
-      .property-content,
-      .text-wrapper,
-      .text-wrapper > span:not(.internal-link, .external-link, .tag)
-    ) {
-    display: block;
-    width: 100%;
-    height: auto;
-    word-break: break-word;
+  .card-subtitle {
+    .property-content,
+    .text-wrapper,
+    .text-wrapper > span:not(.internal-link, .external-link, .tag) {
+      display: block;
+      width: 100%;
+      height: auto;
+      word-break: break-word;
+    }
   }
 }
 
@@ -885,11 +840,13 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   display: inline;
 }
 
-/* The wrap-mode path rules above re-enable wrapping so the multi-line clamp can count path segments as lines. With no clamp in the one-line case, a path would wrap freely, so it is held to one line here. */
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
-  .card-subtitle
-  :is(.path-wrapper, .path-segment) {
-  white-space: nowrap;
+/* The wrap-mode path and list rules above re-enable wrapping so the multi-line clamp can count them as lines. With no clamp in the one-line case, a path or a list would wrap freely, so both are held to one line here. */
+.dynamic-views.subtitle-single-line:not(.subtitle-scroll) .card-subtitle {
+  .path-wrapper,
+  .path-segment,
+  .list-wrapper {
+    white-space: nowrap;
+  }
 }
 
 /* Disable fade gradient in wrap mode */
@@ -925,16 +882,14 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   flex-wrap: nowrap;
 }
 
-.dynamic-views.subtitle-scroll
-  .card-subtitle
-  :is(
-    .property-content,
-    .text-wrapper,
-    .text-wrapper > span:not(.internal-link, .external-link, .tag)
-  ) {
-  display: flex;
-  width: max-content;
-  white-space: nowrap;
+.dynamic-views.subtitle-scroll .card-subtitle {
+  .property-content,
+  .text-wrapper,
+  .text-wrapper > span:not(.internal-link, .external-link, .tag) {
+    display: flex;
+    width: max-content;
+    white-space: nowrap;
+  }
 }
 
 /* Title divider line — only when card has content below title (excludes cover-bottom-only cards) */
@@ -1076,17 +1031,6 @@ body.dynamic-views-title-divider
   .card-title-block
   .card-subtitle {
   order: 1;
-}
-
-/* Title alignment */
-/* text-align alone is not enough: _text-selection.scss shrinks the title to its
-   text in desktop open-on-title mode, and carries the matching margin rules. */
-body.dynamic-views-title-align-center .dynamic-views .card-title {
-  text-align: center;
-}
-
-body.dynamic-views-title-align-right .dynamic-views .card-title {
-  text-align: right;
 }
 
 /* Title scroll mode — scoped to single-line titles, so the view's title lines

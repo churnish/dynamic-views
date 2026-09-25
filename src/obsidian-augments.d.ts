@@ -8,6 +8,7 @@ import {
   Plugin,
   LinkCache,
   EventRef,
+  KeymapContext,
   Menu,
   PluginManifest,
   PaneType,
@@ -89,7 +90,6 @@ declare module 'obsidian' {
           };
         }
       >;
-      getPluginById(id: string): { instance?: unknown } | null;
       /** Returns the plugin's instance when enabled, else null (undocumented API) */
       getEnabledPluginById(id: 'webviewer'): {
         options?: { openExternalURLs?: boolean };
@@ -102,6 +102,10 @@ declare module 'obsidian' {
       getEnabledPluginById(id: string): unknown;
     };
   }
+  interface View {
+    /** The query controller behind a Bases leaf's view (undocumented API). Declared on every view because the Bases leaf's view class is not exported; only a Bases leaf's view is known to carry it, so narrow the result before trusting it. */
+    controller?: QueryController;
+  }
   interface Workspace {
     /** Appends native's URL actions (Copy URL, Open link in default browser) to an existing menu and fires `url-menu`. Undocumented — verified present in 1.13.7. */
     handleExternalLinkContextMenu(menu: Menu, url: string): boolean;
@@ -109,6 +113,8 @@ declare module 'obsidian' {
   interface BasesView {
     /** Shared global that can return the wrong file — `getConfigBaseFile()` reads the config's own query instead (undocumented API) */
     file: TFile;
+    /** Stamped onto every view by Obsidian's own BasesView constructor (undocumented API) — see stale-views.ts's isStaleCardViewController, which reads it as a back-reference to identify a view's owning controller. */
+    queryController?: QueryController;
   }
   interface BasesViewConfig {
     /** Back-reference to the query this config belongs to; `config.set` is `data[k]=v; this.query.save()` (undocumented API). Optional because a ```base code block is parsed from note text and never gets a file. */
@@ -116,12 +122,18 @@ declare module 'obsidian' {
     /** Every stored key except the own properties `type`, `name`, `filters`, `groupBy`, `order`, `sort`, `limit`, `summaries` — the live `data` object, or a fresh `{}` while none is stored (undocumented API). */
     getAll?(): Record<string, unknown>;
   }
+  interface QueryController {
+    /** Raw Bases search box query string, or null when the box is empty (undocumented API). */
+    getSearchQuery?(): string | null;
+    /** The view the controller currently drives — core's own or a plugin's (undocumented API). Null or absent while none is built, as when its view type is not registered. */
+    view?: BasesView | null;
+  }
   interface MetadataCache {
     /** Get incoming links to a file (undocumented API) */
     getBacklinksForFile(file: TFile): { data: Map<string, LinkCache[]> } | null;
   }
-  interface DataAdapter {
-    /** Get absolute filesystem path (undocumented API) */
-    getFullPath(path: string): string | undefined;
+  interface Scope {
+    /** The dispatch `Keymap.onKeyEvent` calls on the top scope, walking `parent` when nothing matches (undocumented API). Returns whatever the matched listener returned: `false` or `undefined` from the hotkey catch-all, anything at all from a third-party listener. */
+    handleKey(evt: KeyboardEvent, ctx: KeymapContext): unknown;
   }
 }

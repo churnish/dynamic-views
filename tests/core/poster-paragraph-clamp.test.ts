@@ -7,10 +7,7 @@ vi.mock('../../src/utils/owner-window', () => ({
 // Deliberately NOT mocking text-preview-dom — this suite exists to prove the
 // real per-paragraph clamp produces identical clip decisions through the poster
 // pipeline. Reachable only with keep-newlines ON and multi-paragraph bodies.
-import {
-  clipPosterStaticOverflow,
-  clipPosterStaticOverflowBatch,
-} from '../../src/core/poster';
+import { clipPosterStaticOverflowBatch } from '../../src/core/poster';
 
 const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
 const TITLE_LINES_VAR = '--dynamic-views-title-lines';
@@ -222,7 +219,7 @@ describe('poster clipping with multi-paragraph text previews', () => {
     const fixture = makePosterCard(container, [40, 20, 40]);
     mockStyles(container, '5');
 
-    clipPosterStaticOverflow(fixture.card);
+    clipPosterStaticOverflowBatch([fixture.card]);
 
     expectFittedClipState(fixture);
   });
@@ -270,7 +267,7 @@ describe('poster clipping with multi-paragraph text previews', () => {
     const fixture = makePosterCard(container, [40, 20, 40]);
     mockStyles(container, '2');
 
-    clipPosterStaticOverflow(fixture.card);
+    clipPosterStaticOverflowBatch([fixture.card]);
 
     expect(
       fixture.textPreviewEl.style.getPropertyValue(TEXT_PREVIEW_LINES_VAR)

@@ -2,7 +2,7 @@
 title: CSS variable wrapping
 description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, and resolution semantics.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-28
+updated: 2026-09-25
 ---
 # CSS variable wrapping
 
@@ -39,16 +39,8 @@ Organized into groups: Typography, Border radius, Icons, Animation, Shadows, Lay
 
 These do not wrap an Obsidian variable. They compute a value from other `--dynamic-views-*` variables using `calc()`, `clamp()`, `color-mix()`, or `hsl()`.
 
-```scss
-// Composed from HSL components set by Style Settings (hsl-split format)
---dynamic-views-tag-color-custom: hsl(
-  var(--dynamic-views-tag-color-custom-h),
-  var(--dynamic-views-tag-color-custom-s),
-  var(--dynamic-views-tag-color-custom-l)
-);
-```
-
-The per-view text colours do NOT use this shape. Their custom values arrive as a whole colour string written inline on `.dynamic-views` by `applyColorSetting()`, so there is nothing to compose — the hover derivation is a `color-mix()` in `hover-color-vars` (`_property-colors.scss`) instead, scoped to `.card` for the reason given under [Second-order case](#second-order-case-variables-derived-from-wrappers).
+- **None on `body` today**: [_variables.scss](../../styles/_variables.scss) declares no derived variable. The last one, a custom tag colour composed from Style Settings HSL components, was retired with the tag colour option.
+- **Derived values live beside their consumers**: for example, the per-view text colours' custom values arrive as a whole colour string written inline on `.dynamic-views` by `applyColorSetting()`, so there is nothing to compose — the hover derivation is a `color-mix()` in `hover-color-vars` (`_property-colors.scss`), scoped to `.card` for the reason given under [Second-order case](#second-order-case-variables-derived-from-wrappers).
 
 ### 3. Plugin-owned variables (SCSS string values)
 
@@ -93,7 +85,7 @@ Defined in `shared-renderer.ts`. Called on every `onDataUpdated()` callback, out
 |---|---|---|
 | `--dynamic-views-card-spacing-desktop` / `-phone` | `settings.cardGap` / the fixed `PHONE_CARD_GAP` constant | Only the current platform's variable is written (`Platform.isPhone`). Feeds both the `gap` rules in `_grid-view.scss` and `getCardSpacing()`. Written only when the value changes, because each write must be followed by `clearStyleSettingsCache()` |
 
-These are per-view — each Bases leaf's container gets its own values. `textPreviewLines`, `imageRatio`, and `thumbnailSize` are in `CSS_ONLY_SETTINGS_KEYS` (excluded from the render hash — CSS-only changes skip full DOM rebuild). `titleLines` and `subtitleLines` are NOT in that set — they also trigger a full re-render because they toggle the `title-single-line` and `subtitle-scroll` classes, which affect card layout and, for the subtitle, which scroll gradients get wired up at render time. The function also toggles classes for `posterDisplayMode` (`poster-mode-fade`/`poster-mode-overlay`) and `imageFit` (`image-fit-crop`/`image-fit-contain`), which are in `CSS_ONLY_SETTINGS_KEYS` despite being class toggles rather than CSS variables.
+These are per-view — each Bases leaf's container gets its own values. `textPreviewLines`, `imageRatio`, and `thumbnailSize` are in `CSS_ONLY_SETTINGS_KEYS` (excluded from the render hash — CSS-only changes skip full DOM rebuild). `titleLines` and `subtitleLines` are NOT in that set — they also trigger a full re-render because they toggle the `title-single-line` and `subtitle-scroll` classes, which affect card layout and, for the subtitle, which scroll gradients get wired up at render time. The function also toggles classes for `posterDisplayMode` (`poster-mode-fade`/`poster-mode-overlay`), `imageFit` (`image-fit-crop`/`image-fit-contain`) and `subtitlePosition` (`dynamic-views-subtitle-position-above`/`-below`), which are in `CSS_ONLY_SETTINGS_KEYS` despite being class toggles rather than CSS variables.
 
 ### `style-settings.ts` (body-level reads)
 
@@ -182,7 +174,7 @@ On a poster card the resting text is `#fafafa` (set at the card) but this hover 
 
 Named-color presets are exempt: they resolve to literal palette colors that are card-independent by design, so they stay at the container. The same split already exists on the non-hover side — `color-setting` applies its semantic arm as a `color` declaration on the target element, which is why resting colors were never affected. It is also why moving the preset classes from `body` to the container changed nothing here: the container is above `.card` just as `body` was.
 
-Tag colors show the correct shape from the other direction: `--tag-text-color` is declared on `:is(.card-properties, .card-subtitle)` and every tag color, hover included, derives from it at the element.
+Tag colors show the correct shape from the other direction: `--tag-text-color` is declared on the property-row `.tag` itself, and every tag color, hover included, derives from it at the element. Subtitle tags render as plain list text instead and take the subtitle's own colors.
 
 ### Override sites
 

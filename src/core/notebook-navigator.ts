@@ -104,3 +104,17 @@ export function navigateToTagInNotebookNavigator(
   void revealThenNavigate(app, () => api.navigation.navigateToTag(tag));
   return true;
 }
+
+/** Open a tag the way every tag press does: in Notebook Navigator when the setting routes tags there and the plugin answers, otherwise as a `tag:` global search. */
+export function openTagSearch(app: App, tag: string): void {
+  if (
+    shouldUseNotebookNavigator(app, 'tag') &&
+    navigateToTagInNotebookNavigator(app, tag)
+  ) {
+    return;
+  }
+  const searchPlugin = app.internalPlugins.plugins['global-search'];
+  if (searchPlugin?.instance?.openGlobalSearch) {
+    searchPlugin.instance.openGlobalSearch('tag:' + tag);
+  }
+}

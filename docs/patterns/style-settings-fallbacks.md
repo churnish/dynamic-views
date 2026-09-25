@@ -2,7 +2,7 @@
 title: Style Settings fallback selectors
 description: Patterns for CSS defaults that work with or without the Style Settings plugin installed.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-02
+updated: 2026-09-25
 ---
 # Style Settings fallback selectors
 
@@ -104,7 +104,7 @@ When converting a `variable-text` setting to a `class-select`, the `class-select
 
 Allocating a new id sidesteps this: `setConfig()` deletes orphaned stored settings on load, so the old text value is discarded without migration code. The trade-off is that the user's old custom value is lost — mention it in the release notes.
 
-Example: `dynamic-views-title-font-size` (`variable-text`) was retired and replaced by `dynamic-views-title-size` (`class-select`) plus `dynamic-views-title-size-custom` (`variable-text`).
+Example: `dynamic-views-title-font-size` (`variable-text`) was retired and replaced by `dynamic-views-title-size` (`class-select`) plus `dynamic-views-title-size-custom` (`variable-text`). Both of those have since been retired with the rest of the typography options.
 
 ## `class-select` — `allowEmpty` gotcha
 
@@ -259,22 +259,22 @@ Re-renders from Style Settings changes are disruptive — they reset scroll posi
 - **CSS-only toggles** (hover zoom, poster mode, cursor) — body class changes are picked up by CSS automatically.
 - **JS event listener targets** — design listeners to work without rebinding. Example: `setupHoverZoomEligibility` always listens on `cardEl`.
 
-### Geometry-only settings: `getStyleSettingsLayoutHash()`
+### Layout-only settings: `getStyleSettingsLayoutHash()`
 
-Some settings change card *geometry* without changing card *content*. Masonry has no per-card `ResizeObserver`, so such a change leaves stale card positions until something forces a relayout.
+Some settings change card *geometry or DOM* without changing card *content*. Masonry has no per-card `ResizeObserver`, so such a change leaves stale card positions until something forces a relayout.
 
-Everything that alters text metrics qualifies: font size presets, and the Bold / Italic / Small caps / Case toggles on every text element. `TEXT_METRIC_CLASS_PATTERN` matches all of them. Colour, alignment and visibility settings do NOT belong here — they repaint without changing box sizes.
+One setting qualifies today: the File type indicator, which decides whether a titleless card builds its promoted marker row at all. `LAYOUT_HASH_CLASS_PATTERN` matches its classes. Colour, alignment and visibility settings do NOT belong here — they repaint without changing box sizes.
 
 These belong in `getStyleSettingsLayoutHash()` ([style-settings.ts](../../src/utils/style-settings.ts)), NOT in `getStyleSettingsHash()`:
 
-- `getStyleSettingsHash()` gates the text preview cache wipe in [grid-view.ts](../../src/bases/grid-view.ts) and [masonry-view.ts](../../src/bases/masonry-view.ts). Adding a geometric setting there would force re-extraction of every card's text preview from file content.
+- `getStyleSettingsHash()` gates the text preview cache wipe in [grid-view.ts](../../src/bases/grid-view.ts) and [masonry-view.ts](../../src/bases/masonry-view.ts). Adding a layout setting there would force re-extraction of every card's text preview from file content.
 - `getStyleSettingsLayoutHash()` is appended to `renderHash` only, so the layout re-runs while cached previews survive.
 
-Both hashes are concatenated in `setupStyleSettingsObserver` so either kind of change fires the callback. The layout hash reads `document.body.className` and regex-matches the classes — no `getComputedStyle` calls per render cycle. Custom values typed into the `-custom` text fields are already covered by the stylesheet observer.
+Both hashes are concatenated in `setupStyleSettingsObserver` so either kind of change fires the callback. The layout hash reads `document.body.className` and regex-matches the classes — no `getComputedStyle` calls per render cycle.
 
-When adding a metric-affecting setting to a new element, extend the element-stem alternation in `TEXT_METRIC_CLASS_PATTERN`. Longer stems MUST precede their own prefixes (`property-name` before `property`, the `group-*` stems before `property`/`title`), otherwise the shorter alternative matches first and the class is missed.
+When adding a layout-affecting `class-select` or `class-toggle`, extend `LAYOUT_HASH_CLASS_PATTERN`. If it grows an alternation, longer stems MUST precede their own prefixes, otherwise the shorter alternative matches first and the class is missed.
 
-Font *family* settings are still not covered: they are `variable-text`, so they set a CSS variable rather than a body class and are invisible to a `className` match. They reach the plugin through the stylesheet observer, which fires `onStyleChange()` unconditionally.
+A `variable-*` setting is invisible to a `className` match: it sets a CSS variable rather than a body class, and reaches the plugin through the stylesheet observer instead, which fires `onStyleChange()` on any change to a Dynamic Views declaration.
 
 ## Current fallbacks
 
@@ -289,8 +289,6 @@ Font *family* settings are still not covered: they are `variable-text`, so they 
 | Fixed cover height       | Grid (slider)  | [_grid-view.scss](../../styles/_grid-view.scss), [_cover-elements.scss](../../styles/card/_cover-elements.scss) — `:not(-masonry, -none)` exclusion (fires for `-grid`, `-both`, and no class) |
 | Fixed poster height      | Grid (slider)  | [_poster.scss](../../styles/card/_poster.scss) — `:not(-masonry, -none)` exclusion (fires for `-grid`, `-both`, and no class) |
 | Omit first line           | ifMatchesTitle | No CSS fallback needed — JS default via `getOmitFirstLineMode()` |
-| Font size (8 settings)    | per element    | No CSS fallback needed — natural baseline, `var(--…-size-value, <theme default>)` resolves when no class is present |
-| Group header color (3 settings) | per element | No CSS fallback needed — natural baseline, `var(--…-color-value, <theme default>)` resolves when no class is present |
 
 Note: "Show cover placeholder" uses the fallback only in Grid sections. Masonry sections intentionally omit the `:not()` arm because Masonry's default is "no placeholders" — the natural CSS baseline (no rule needed).
 

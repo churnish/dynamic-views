@@ -7,6 +7,7 @@ import {
   normalizePropertyName,
   normalizeSettingsPropertyNames,
   parsePropertyList,
+  splitPropertyNames,
   toDisplayName,
   toSyntaxName,
 } from '../../src/core/property-display';
@@ -202,30 +203,18 @@ describe('property-display', () => {
   });
 
   describe('normalizePropertyName', () => {
-    let mockApp: App;
-
-    beforeEach(() => {
-      mockApp = new App();
-      // Mock workspace.getLeavesOfType to return empty (API unavailable)
-      mockApp.workspace.getLeavesOfType = vi.fn().mockReturnValue([]);
-    });
-
     it('should pass through syntax format properties', () => {
-      expect(normalizePropertyName(mockApp, 'file.path')).toBe('file.path');
-      expect(normalizePropertyName(mockApp, 'file.mtime')).toBe('file.mtime');
-      expect(normalizePropertyName(mockApp, 'formula.test')).toBe(
-        'formula.test'
-      );
-      expect(normalizePropertyName(mockApp, 'note.title')).toBe('note.title');
+      expect(normalizePropertyName('file.path')).toBe('file.path');
+      expect(normalizePropertyName('file.mtime')).toBe('file.mtime');
+      expect(normalizePropertyName('formula.test')).toBe('formula.test');
+      expect(normalizePropertyName('note.title')).toBe('note.title');
     });
 
     it('should use hardcoded fallback when no reverseMap', () => {
-      expect(normalizePropertyName(mockApp, 'file name')).toBe('file.name');
-      expect(normalizePropertyName(mockApp, 'created time')).toBe('file.ctime');
-      expect(normalizePropertyName(mockApp, 'modified time')).toBe(
-        'file.mtime'
-      );
-      expect(normalizePropertyName(mockApp, 'folder')).toBe('file.folder');
+      expect(normalizePropertyName('file name')).toBe('file.name');
+      expect(normalizePropertyName('created time')).toBe('file.ctime');
+      expect(normalizePropertyName('modified time')).toBe('file.mtime');
+      expect(normalizePropertyName('folder')).toBe('file.folder');
     });
 
     it('should use reverseMap when provided (Bases path)', () => {
@@ -234,13 +223,11 @@ describe('property-display', () => {
         'smile more': 'formula.Untitled',
         filename123: 'file.name',
       };
-      expect(normalizePropertyName(mockApp, 'my title', reverseMap)).toBe(
-        'note.title'
-      );
-      expect(normalizePropertyName(mockApp, 'smile more', reverseMap)).toBe(
+      expect(normalizePropertyName('my title', reverseMap)).toBe('note.title');
+      expect(normalizePropertyName('smile more', reverseMap)).toBe(
         'formula.Untitled'
       );
-      expect(normalizePropertyName(mockApp, 'filename123', reverseMap)).toBe(
+      expect(normalizePropertyName('filename123', reverseMap)).toBe(
         'file.name'
       );
     });
@@ -249,32 +236,26 @@ describe('property-display', () => {
       const reverseMap = {};
       // "file name" normally maps to "file.name" via hardcoded defaults
       // but with an empty reverseMap, it should return as-is
-      expect(normalizePropertyName(mockApp, 'file name', reverseMap)).toBe(
-        'file name'
-      );
+      expect(normalizePropertyName('file name', reverseMap)).toBe('file name');
     });
 
     it('should return custom properties as-is', () => {
-      expect(normalizePropertyName(mockApp, 'customProp')).toBe('customProp');
-      expect(normalizePropertyName(mockApp, 'my_property')).toBe('my_property');
+      expect(normalizePropertyName('customProp')).toBe('customProp');
+      expect(normalizePropertyName('my_property')).toBe('my_property');
     });
 
     it('should handle empty/whitespace input', () => {
-      expect(normalizePropertyName(mockApp, '')).toBe('');
-      expect(normalizePropertyName(mockApp, '   ')).toBe('   ');
+      expect(normalizePropertyName('')).toBe('');
+      expect(normalizePropertyName('   ')).toBe('   ');
     });
 
     it('should trim input', () => {
-      expect(normalizePropertyName(mockApp, '  file.path  ')).toBe('file.path');
+      expect(normalizePropertyName('  file.path  ')).toBe('file.path');
     });
   });
 
   describe('normalizeSettingsPropertyNames', () => {
-    let mockApp: App;
-
-    beforeEach(() => {
-      mockApp = new App();
-    });
+    const mockApp = new App();
 
     it('should normalize all property settings fields', () => {
       const reverseMap = {
@@ -331,6 +312,28 @@ describe('property-display', () => {
     });
   });
 
+  describe('splitPropertyNames', () => {
+    it('should return an empty list for an empty property string', () => {
+      expect(splitPropertyNames('')).toEqual([]);
+      expect(splitPropertyNames('   ')).toEqual([]);
+    });
+
+    it('should split comma-separated properties in order', () => {
+      expect(splitPropertyNames('a, b, c')).toEqual(['a', 'b', 'c']);
+    });
+
+    it('should trim property names', () => {
+      expect(splitPropertyNames('  prop1  ,  prop2  ')).toEqual([
+        'prop1',
+        'prop2',
+      ]);
+    });
+
+    it('should drop empty names', () => {
+      expect(splitPropertyNames('a,, ,b,')).toEqual(['a', 'b']);
+    });
+  });
+
   describe('parsePropertyList', () => {
     it('should parse comma-separated names into a Set', () => {
       expect(parsePropertyList('a, b, c')).toEqual(new Set(['a', 'b', 'c']));
@@ -352,6 +355,32 @@ describe('property-display', () => {
 
     it('should handle a single value', () => {
       expect(parsePropertyList('single')).toEqual(new Set(['single']));
+    });
+  });
+
+  // The name maps are plain objects, so `in` and bare indexing also answer for
+  // members inherited from Object.prototype
+  describe('property names that shadow Object.prototype members', () => {
+    const NAMES = ['constructor', 'toString', 'hasOwnProperty', 'valueOf'];
+
+    it.each(NAMES)('normalizes %s to itself through a reverse map', (name) => {
+      expect(normalizePropertyName(name, { 'my title': 'note.title' })).toBe(
+        name
+      );
+    });
+
+    it.each(NAMES)('normalizes %s to itself without a reverse map', (name) => {
+      expect(normalizePropertyName(name)).toBe(name);
+    });
+
+    it.each(NAMES)('displays %s as itself', (name) => {
+      expect(getPropertyDisplayName(name, {})).toBe(name);
+      expect(getPropertyDisplayName(name)).toBe(name);
+    });
+
+    it.each(NAMES)('maps %s to itself in both label directions', (name) => {
+      expect(toDisplayName(name)).toBe(name);
+      expect(toSyntaxName(name)).toBe(name);
     });
   });
 

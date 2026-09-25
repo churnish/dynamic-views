@@ -55,22 +55,12 @@
   }
 
   .card-text-preview {
-    font-weight: var(
-      --dynamic-views-text-preview-weight,
-      var(--dynamic-views-font-weight)
-    );
-    font-style: var(--dynamic-views-text-preview-style, normal);
-    font-variant: var(--dynamic-views-text-preview-variant, normal);
-    text-transform: var(--dynamic-views-text-preview-case, none);
+    font-weight: var(--dynamic-views-font-weight);
     color: var(
       --dynamic-views-text-preview-color,
       var(--dynamic-views-text-muted)
     );
-    font-family: var(--dynamic-views-text-preview-font, inherit);
-    font-size: var(
-      --dynamic-views-text-preview-size-value,
-      var(--dynamic-views-font-ui-small)
-    );
+    font-size: var(--dynamic-views-font-ui-small);
     display: -webkit-box;
     -webkit-line-clamp: var(--dynamic-views-text-preview-lines, 5);
     -webkit-box-orient: vertical;
@@ -82,20 +72,6 @@
     -webkit-user-select: text;
     user-select: text;
   }
-}
-
-body.dynamic-views-text-preview-align-center .dynamic-views .card-text-preview {
-  text-align: center;
-}
-
-body.dynamic-views-text-preview-align-right .dynamic-views .card-text-preview {
-  text-align: right;
-}
-
-body.dynamic-views-text-preview-align-justify
-  .dynamic-views
-  .card-text-preview {
-  text-align: justify;
 }
 
 body.dynamic-views-text-preview-hyphenate .dynamic-views .card-text-preview {
@@ -286,7 +262,8 @@ body.dynamic-views-show-thumbnail-placeholder
     user-select: none;
   }
 
-  .card.image-ready .card-thumbnail img {
+  /* Lifts the fade at the first of first rows (image-has-pixels) or load (image-ready) */
+  .card:is(.image-ready, .image-has-pixels) .card-thumbnail img {
     opacity: 1;
   }
 

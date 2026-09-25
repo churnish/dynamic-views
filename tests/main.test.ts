@@ -1,12 +1,17 @@
 /**
- * The three vault listeners main.ts registers, driven through the real onload() so a listener that is dropped, renamed or re-scoped fails here.
+ * The three vault listeners main.ts registers, and the stale view heal it wires up, driven through the real onload() so a listener that is dropped, renamed or re-scoped fails here.
  *
  * The caches they invalidate are mocked: each cache's own behavior is covered in its module's suite, and the question here is only which invalidators each vault event reaches.
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { TFile } from 'obsidian';
-import { VALID_IMAGE_EXTENSIONS } from '../src/constants';
+import { noticeLog, resetNoticeLog } from './__mocks__/obsidian';
+import {
+  CARD_VIEWS,
+  VALID_IMAGE_EXTENSIONS,
+  VIEW_KINDS,
+} from '../src/constants';
 import {
   invalidateContentCacheForFile,
   invalidateImageResultsForFile,
@@ -14,6 +19,7 @@ import {
 } from '../src/core/content-loader';
 import { evictWidthCacheForFile } from '../src/core/property-measure';
 import { invalidateCacheForFile } from '../src/core/image-loader';
+import { rebuildStaleCardViews } from '../src/bases/stale-views';
 
 vi.mock('../src/core/content-loader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/content-loader')>()),
@@ -28,6 +34,10 @@ vi.mock('../src/core/property-measure', async (importOriginal) => ({
 vi.mock('../src/core/image-loader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/image-loader')>()),
   invalidateCacheForFile: vi.fn(),
+}));
+// The rebuild walks live workspace internals, covered in tests/bases/stale-views.test.ts; here the question is only when onload triggers it.
+vi.mock('../src/bases/stale-views', () => ({
+  rebuildStaleCardViews: vi.fn(),
 }));
 // onload patches the window's DataTransfer, which would outlive the test — nothing here drags.
 vi.mock('../src/core/drag', async (importOriginal) => ({
@@ -136,5 +146,205 @@ describe('onload — vault listeners', () => {
     fire('rename', file, 'Notes/note.md');
 
     expect(invalidateImageResultsForFile).toHaveBeenCalledWith(file);
+  });
+});
+
+// onload itself cannot rebuild: Obsidian inserts the plugin stylesheet only after
+// onload resolves, so the rebuild waits for the `changed` the enable fires next
+describe('onload — stale view heal', () => {
+  /** Load a fresh plugin against `app`, with a plugin registry that hands back one listener ref. */
+  async function loadInto(layoutReady: boolean) {
+    const { app } = makeApp();
+    app.workspace.layoutReady = layoutReady;
+    const ref = { name: 'changed' };
+    let onChanged: (() => void) | undefined;
+    const plugins = {
+      on: vi.fn((_name: string, callback: () => void) => {
+        onChanged = callback;
+        return ref;
+      }),
+      offref: vi.fn(),
+    };
+    Object.assign(app, { plugins });
+    const { default: DynamicViews } =
+      await vi.importActual<typeof import('../main')>('../main.ts');
+    const plugin = new DynamicViews(app as never, {} as never);
+    const registerEvent = vi.fn();
+    Object.assign(plugin, {
+      app,
+      addSettingTab: vi.fn(),
+      registerBasesView: vi.fn(() => true),
+      registerEvent,
+    });
+    await plugin.onload();
+    return { app, plugins, ref, registerEvent, fire: () => onChanged?.() };
+  }
+
+  beforeEach(() => {
+    vi.mocked(rebuildStaleCardViews).mockClear();
+  });
+
+  it('rebuilds on the first plugin change after loading into a ready layout, then unsubscribes', async () => {
+    const { app, plugins, ref, registerEvent, fire } = await loadInto(true);
+
+    expect(plugins.on).toHaveBeenCalledTimes(1);
+    expect(plugins.on).toHaveBeenCalledWith('changed', expect.any(Function));
+    expect(registerEvent).toHaveBeenCalledWith(ref);
+    expect(rebuildStaleCardViews).not.toHaveBeenCalled();
+
+    fire();
+
+    expect(rebuildStaleCardViews).toHaveBeenCalledTimes(1);
+    expect(rebuildStaleCardViews).toHaveBeenCalledWith(app);
+    expect(plugins.offref).toHaveBeenCalledWith(ref);
+  });
+
+  // At a normal app start community plugins load before the layout exists, so
+  // no card view can predate this module
+  it('subscribes to nothing when loading before the layout is ready', async () => {
+    const { plugins } = await loadInto(false);
+
+    expect(plugins.on).not.toHaveBeenCalled();
+  });
+});
+
+describe('createBaseFile', () => {
+  let DynamicViewsCtor: typeof import('../main').default;
+
+  beforeAll(async () => {
+    ({ default: DynamicViewsCtor } =
+      await vi.importActual<typeof import('../main')>('../main.ts'));
+  });
+
+  beforeEach(() => resetNoticeLog());
+
+  /** A vault stub whose getFileByPath reflects whatever create() has written
+   *  — matching Bases' own resolve-after-write behavior, and the collision
+   *  check getAvailableBasePath runs before create() ever does. */
+  function makeVaultStub() {
+    const files = new Map<string, TFile>();
+    return {
+      getFileByPath: vi.fn((path: string) => files.get(path) ?? null),
+      create: vi.fn(async (path: string, _content: string) => {
+        const file = Object.assign(new TFile(), { path });
+        files.set(path, file);
+        return file;
+      }),
+    };
+  }
+
+  function makePlugin(
+    options: {
+      activeFile?: TFile | null;
+      template?: Record<string, unknown>;
+    } = {}
+  ) {
+    const vault = makeVaultStub();
+    const leaf = { openFile: vi.fn().mockResolvedValue(undefined) };
+    const app = {
+      workspace: {
+        getActiveFile: vi.fn(() => options.activeFile ?? null),
+        getLeaf: vi.fn(() => leaf),
+      },
+      fileManager: {
+        getNewFileParent: vi.fn((path: string) => ({
+          path: `parent-of(${path})`,
+        })),
+      },
+      vault,
+    };
+    const plugin = Object.assign(Object.create(DynamicViewsCtor.prototype), {
+      app,
+      persistenceManager: {
+        getSettingsTemplate: vi.fn(() => options.template),
+      },
+    }) as InstanceType<typeof DynamicViewsCtor>;
+    return { plugin, app, vault, leaf };
+  }
+
+  it.each(VIEW_KINDS)(
+    'creates a complete %s base with no template: no minimumColumns, titleProperty seeded, newView false',
+    async (kind) => {
+      const { plugin, vault } = makePlugin();
+
+      await plugin.createBaseFile(kind, false);
+
+      const [, content] = vault.create.mock.calls[0];
+      const written = JSON.parse(content);
+      expect(written.views).toEqual([
+        {
+          type: CARD_VIEWS[kind].type,
+          name: CARD_VIEWS[kind].label,
+          newView: false,
+          titleProperty: 'file.name',
+        },
+      ]);
+    }
+  );
+
+  it.each(VIEW_KINDS)(
+    "gap-fills a %s base from the saved template, converting minimumColumns to the YAML 'one'/'two' string",
+    async (kind) => {
+      const { plugin, vault } = makePlugin({
+        template: { cardSize: 500, minimumColumns: 2 },
+      });
+
+      await plugin.createBaseFile(kind, false);
+
+      const [, content] = vault.create.mock.calls[0];
+      const written = JSON.parse(content);
+      expect(written.views[0]).toMatchObject({
+        cardSize: 500,
+        minimumColumns: 'two',
+      });
+    }
+  );
+
+  it("falls back to the active file's folder when none is given", async () => {
+    const activeFile = Object.assign(new TFile(), { path: 'Folder/Note.md' });
+    const { plugin, app } = makePlugin({ activeFile });
+
+    await plugin.createBaseFile('grid', false);
+
+    expect(app.fileManager.getNewFileParent).toHaveBeenCalledWith(
+      'Folder/Note.md'
+    );
+  });
+
+  it('falls back to the vault root when there is no active file', async () => {
+    const { plugin, app } = makePlugin({ activeFile: null });
+
+    await plugin.createBaseFile('grid', false);
+
+    expect(app.fileManager.getNewFileParent).toHaveBeenCalledWith('');
+  });
+
+  it('opens the created file with rename eState', async () => {
+    const { plugin, leaf, vault } = makePlugin();
+
+    await plugin.createBaseFile('grid', false);
+
+    const [path] = vault.create.mock.calls[0];
+    expect(leaf.openFile).toHaveBeenCalledWith(
+      expect.objectContaining({ path }),
+      { eState: { rename: 'all' } }
+    );
+  });
+
+  it('shows a notice and logs the error, opening nothing, when vault.create is rejected', async () => {
+    const { plugin, app, leaf, vault } = makePlugin();
+    vault.create.mockRejectedValueOnce(new Error('disk full'));
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+
+    await plugin.createBaseFile('grid', false);
+
+    expect(noticeLog).toEqual(['Failed to create file.']);
+    expect(consoleError).toHaveBeenCalled();
+    expect(app.workspace.getLeaf).not.toHaveBeenCalled();
+    expect(leaf.openFile).not.toHaveBeenCalled();
+
+    consoleError.mockRestore();
   });
 });

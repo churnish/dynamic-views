@@ -3,6 +3,8 @@
  * a view type and a config.
  */
 
+import type { ViewKind } from '../types';
+
 /**
  * Whether the view a config belongs to last rendered inside an embed.
  *
@@ -31,4 +33,28 @@ export function recordConfigEmbedded(
 /** Whether this config's view last rendered in an embed. False when unseen — a setting hides only on positive evidence. */
 export function isConfigEmbedded(config: object | null | undefined): boolean {
   return !!config && embeddedByConfig.get(config) === true;
+}
+
+/**
+ * Which Dynamic Views layout (Grid or Masonry) a config's view last rendered as.
+ *
+ * Bases swaps a view's `type` in place on a layout switch and keeps the same config object, so this is the only way to tell, after the swap, what the view was showing a moment ago — read by `getBasesViewOptions` (the settings menu redraws before the new view exists) and by the new view's own `repairConfig()` (to carry over `minimumColumns`).
+ *
+ * WeakMap so a closed view's config does not pin the entry.
+ */
+const kindByConfig = new WeakMap<object, ViewKind>();
+
+/** Record which layout a config's view just rendered as. Called from repairConfig(), after its patch is applied. */
+export function recordConfigKind(
+  config: object | null | undefined,
+  kind: ViewKind
+): void {
+  if (config) kindByConfig.set(config, kind);
+}
+
+/** The layout this config's view last rendered as, or undefined when unseen. */
+export function lastRenderedKind(
+  config: object | null | undefined
+): ViewKind | undefined {
+  return config ? kindByConfig.get(config) : undefined;
 }

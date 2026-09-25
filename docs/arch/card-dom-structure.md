@@ -2,7 +2,7 @@
 title: Card DOM structure
 description: Card DOM hierarchy, class names, and property rows for Grid and Masonry views.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-24
+updated: 2026-09-25
 ---
 # Card DOM structure
 
@@ -28,7 +28,7 @@ div.card                                    ← data-path="{path}"
 │              has-poster, has-backdrop, has-cover, has-cover-placeholder,
 │              has-cover-wrapper-placeholder, has-image-icon, has-image-emoji]
 │ [state: clickable-card, compact-mode, thumbnail-stack]
-│ [transient: interact, poster-hover-active, poster-revealed]
+│ [transient: interact, image-unpainted, poster-hover-active, poster-revealed]
 │
 ├─ div.card-cover-wrapper                   ← cover format, position=top|left (before .card-content)
 │   ├─ div.card-cover                       ← single image
@@ -73,14 +73,12 @@ div.card                                    ← data-path="{path}"
 │   │   │   │   │       ├─ span.card-title-ext      ← format badge (Flair mode); data-ext="{ext}"
 │   │   │   │   │       ├─ (text: title)
 │   │   │   │   │       └─ span.card-title-ext-suffix   ← ".ext" (Extension mode)
-│   │   │   │   ├─ [openOnTitle off]:
-│   │   │   │   │   └─ span.card-title-text
-│   │   │   │   │       ├─ span.card-title-icon | span.card-title-emoji
-│   │   │   │   │       ├─ span.card-title-ext
-│   │   │   │   │       ├─ (text: title)
-│   │   │   │   │       └─ span.card-title-ext-suffix
-│   │   │   │   ├─ (text: " ")           ← subtitlePosition: inline ONLY; collapsible gap + wrap opportunity
-│   │   │   │   └─ div.card-subtitle        ← subtitlePosition: inline ONLY
+│   │   │   │   └─ [openOnTitle off]:
+│   │   │   │       └─ span.card-title-text
+│   │   │   │           ├─ span.card-title-icon | span.card-title-emoji
+│   │   │   │           ├─ span.card-title-ext
+│   │   │   │           ├─ (text: title)
+│   │   │   │           └─ span.card-title-ext-suffix
 │   │   │   └─ div.card-subtitle            ← subtitlePosition: above | below
 │   │   └─ a.card-title-url-icon            ← .text-icon-button.svg-icon; URL button; href, aria-label
 │   │
@@ -120,25 +118,17 @@ Only the **glyph** promotes. `appendTitleMarkers()` takes an `includeGlyph` flag
 
 The elements are the **same ones** the title carries, so the three File type indicator modes gate them through the rules they already have, and only the Lucide glyph and the emoji are enlarged to `--icon-xl`. The row is built only when a marker will actually show: `resolvePromotedMarkers()` reads the File type indicator mode, because a file-type glyph shows only in `Icon`, and an all-hidden header would be a phantom gap that also suppresses the cover-only padding reset. An Icon property value shows in every mode and is never gated. A marker-only card sets `has-title-block` but not `has-title`; a card whose glyph sits above a real title sets both.
 
-**Subtitle placement note**: `.card-subtitle` has **two** possible parents, decided by `subtitlePosition`. `above` and `below` leave it a sibling of `.card-title` inside `.card-title-block` and differ only by flex `order`. `inline` moves it **inside** `.card-title`, after `.card-title-text` and separated from it by a single space text node, so the two share one inline formatting context. After that element and never inside it: `.card-title-text` **is** the `<a>` under open-on-title, so a subtitle within it would inherit the link's hover fade, click target and drag handle. The class stays `.card-subtitle` in every position and `renderSubtitleContent()` emits the same subtree, so every colour, font and tag rule keyed on it still applies; only the parent changes.
+**Subtitle placement note**: `.card-subtitle` has one parent — it is a sibling of `.card-title` inside `.card-title-block`. `above` and `below` differ only by flex `order`. The class stays `.card-subtitle` in both positions and `renderSubtitleContent()` emits the same subtree, so every colour, font and tag rule keyed on it still applies; only the order changes.
 
-Under `inline` both boxes start **atomic and independently clamped**. Each is a `-webkit-inline-box` — inline-level and a block container at once — so `titleLines` clamps `.card-title-text` and `subtitleLines` clamps `.card-subtitle`, each counting only its own line boxes. `.card-title` drops its `max-height` here: a cap on the pair could not attribute lines to either box, and would clip a subtitle that has moved to the line below. The subtitle's three wrappers (`.property-content-wrapper`, `.property-content`, `.text-wrapper`) go to `display: contents` in this mode — each otherwise establishes its own formatting context, whose lines an ancestor clamp cannot count.
+`core/poster.ts` treats the subtitle as an ordinary clip target — its rect is real and it reads `--dynamic-views-subtitle-lines` — and measures the title clip against `.card-title-text` rather than `.card-title`.
 
-The space text node is load-bearing three times over: it renders as the gap between the boxes on a shared line, it collapses away at a line end so a dropped subtitle sits flush left, and it is the soft-wrap opportunity that lets the subtitle move to its own line without dragging the title's last word with it. It is a child of `.card-title`, not of `.card-title-text`, so `updateTitleText()` — which rewrites the first text node of the latter — never touches it. `rerenderSubtitle()` adds and removes it alongside the subtitle.
-
-**Ragged continuation** lifts the atomic arm's main cost. A subtitle that does not fit the title's last line whole would otherwise drop to the next line entire, and a **wrapped** title would always send it there, because a wrapping inline-block's shrink-to-fit width resolves to the full container and leaves no line end to sit at. `core/subtitle-continuation.ts` measures the title's last visible line end and, when the first word of the subtitle fits after it, adds `subtitle-continued` to `.card-subtitle` with a `--dynamic-views-subtitle-indent`. The CSS arm then swaps the box to a block-level `-webkit-box`, pulls it up by `-1lh` and indents its first line — so the subtitle begins on the title's last line and wraps below it, still under its own clamp.
-
-The class is written **only** after a successful measurement, so an unmeasured card renders exactly as the atomic arm does. A **truncated** title is excluded by design: Blink paints the clamp ellipsis after the last range rect, so an indent computed from that rect would land the subtitle on the "…".
-
-`core/poster.ts` treats an inline subtitle as an ordinary clip target in either state — its rect is real and it reads `--dynamic-views-subtitle-lines` — and measures the title clip against `.card-title-text` rather than `.card-title`, which in this mode also boxes the subtitle.
-
-**Image marker note**: When the image property resolves to something other than a path, the surface element — `.card-cover`, `.card-thumbnail`, `.card-poster` or `.card-backdrop` — carries one extra class instead of an embed. `.image-color` paints `--dynamic-views-image-color` as a flat fill; `.image-icon` holds a `setIcon()` SVG sized and centred against the same box; `.image-emoji` holds the two-span emoji structure below. None of them builds a `div.dynamic-views-image-embed`, an `img`, a multi-image corner icon or a viewer trigger, so every img-scoped affordance is inert by construction rather than by suppression. The card also gains `has-image-icon` or `has-image-emoji`: the forced-tint text overrides in [_poster.scss](../../styles/card/_poster.scss) and [_backdrop.scss](../../styles/card/_backdrop.scss) key on the card class alone, and neither surface is a tinted image, so they need a card-level class to exclude — `:has()` is barred on card-quantity selectors. See [_image-color.scss](../../styles/card/_image-color.scss).
+**Image marker note**: When the image property resolves to something other than a path, the surface element — `.card-cover`, `.card-thumbnail`, `.card-poster` or `.card-backdrop` — carries one extra class instead of an embed. `.image-color` paints `--dynamic-views-image-color` as a flat fill; `.image-icon` holds a `setIcon()` SVG sized and centred against the same box; `.image-emoji` holds the two-span emoji structure below. None of them builds a `div.dynamic-views-image-embed`, an `img`, a multi-image corner icon or an image viewer trigger, so every img-scoped affordance is inert by construction rather than by suppression. The card also gains `has-image-icon` or `has-image-emoji`: the forced-tint text overrides in [_poster.scss](../../styles/card/_poster.scss) and [_backdrop.scss](../../styles/card/_backdrop.scss) key on the card class alone, and neither surface is a tinted image, so they need a card-level class to exclude — `:has()` is barred on card-quantity selectors. See [_image-color.scss](../../styles/card/_image-color.scss).
 
 **Image emoji note**: The emoji surface holds **two** elements, and that is measured rather than stylistic. `container-type: size` on the surface itself resolves `cqmin` to `0px`, because `.card-cover` is padding-driven (`height: 0` plus `padding-top`) and its content box has no height. An absolutely positioned `inset: 0` child does get the full box — 68px on a cover measured at 67.67px padding-top — so that child is the query container and its own child carries `font-size: 55cqmin`. The icon arm needs only one element because an SVG sizes on `width`/`height` percentages instead. The emoji arm declares no `color`: the detector normalises to emoji presentation, where CSS `color` is inert, and the `--dynamic-views-image-icon-color` rule selects `.image-icon svg`, which this arm has neither of.
 
 **Poster format note**: In poster format, `.card-content` is the scroll container (not `.card-body`). Both `.card-title-area` and `.card-body` are direct children of `.card-content` and scroll together when content overflows.
 
-**Image viewer note**: Opening a `.dynamic-views-image-embed` deep-clones it out of the card and mounts the copy on `body` or on the `.workspace-leaf`. The copy grows three children the card's own embed never has — `.dynamic-views-viewer-backdrop`, `.dynamic-views-viewer-titlebar` and `.dynamic-views-viewer-close` — so a search that finds those class names has left the card DOM. See [image-viewer.md](image-viewer.md).
+**Image viewer note**: Opening a `.dynamic-views-image-embed` deep-clones it out of the card and mounts the copy on `body`. The copy grows a `.dynamic-views-viewer-media` wrapper around the image — the inset box the gesture backend listens on and measures — plus three sibling children the card's own embed never has: `.dynamic-views-viewer-backdrop`, `.dynamic-views-viewer-titlebar` and `.dynamic-views-viewer-close`. A search that finds any of those class names has left the card DOM. See [image-viewer.md](image-viewer.md).
 
 ## Property rows
 
@@ -171,7 +161,7 @@ div.property-pair.property-pair-{N}
   └─ div.property.property-{N+1}.pair-right
 ```
 
-**Subtitles use the same renderer**: `.card-subtitle` is filled by `renderPropertyContent` with property names forced to `hide`, so it hosts the same subtree as an unpaired property row — including `span.list-wrapper` for list values, `span.date-wrapper` for date values, and styled `a.tag` pills for tag properties. Tag pills in the subtitle take their chrome (border, radius, padding, background) from the Tags style settings but every typographic trait from Subtitle; see [styles/_tags.scss](../../styles/_tags.scss).
+**Subtitles use the same renderer**: `.card-subtitle` is filled by `renderPropertyContent` with property names forced to `hide`, so it hosts the same subtree as an unpaired property row — including `span.list-wrapper` for list values and `span.date-wrapper` for date values. Tag properties are the one difference: a subtitle tag list renders through that same `span.list-wrapper` structure — `span.list-item` per tag, `span.list-separator` between them, from `getListSeparator()` — rather than through `.tags-wrapper`/`a.tag`. The items are plain text, not anchors, so a subtitle tag carries no click-to-search, drag, link cursor or hover styling, and it takes the subtitle's own color, font and weight. `renderPropertyContent`'s `role` argument selects this branch for `'subtitle'`; property-row tags keep the interactive `a.tag` anchors — see [styles/_tags.scss](../../styles/_tags.scss).
 
 ## Structural content classes
 

@@ -5,6 +5,19 @@
 
 import { App, TFile } from 'obsidian';
 import { scanOpaque, INLINE_CODE_REGEX } from './opaque-scan';
+import {
+  stripFrontmatter,
+  truncateAtLineBoundary,
+} from '../utils/note-content';
+
+/** How a note's text preview is read — the one options object threaded from a view's settings through content-loader to `loadNotePreview`. */
+export interface TextPreviewOptions {
+  /** Fall back to the note's own content when the text preview property holds nothing */
+  showNoteContent: boolean;
+  omitFirstLine: 'always' | 'ifMatchesTitle' | 'never';
+  preserveHeadings?: boolean;
+  preserveNewlines?: boolean;
+}
 
 /**
  * Markdown patterns for syntax stripping
@@ -357,13 +370,12 @@ function findUnclosedFenceStart(text: string): number {
  * credential-shaped string on a card.
  */
 function truncateForPreview(content: string): string {
+  // The fence back-off below applies only to a cut, never to content that fits
   if (content.length <= MAX_TEXT_PREVIEW_CONTENT_SIZE) return content;
 
-  // Cut at a line boundary so no wikilink, fence, or comment is split mid-syntax
-  const lastNewline = content.lastIndexOf('\n', MAX_TEXT_PREVIEW_CONTENT_SIZE);
-  const truncated = content.slice(
-    0,
-    lastNewline !== -1 ? lastNewline : MAX_TEXT_PREVIEW_CONTENT_SIZE
+  const truncated = truncateAtLineBoundary(
+    content,
+    MAX_TEXT_PREVIEW_CONTENT_SIZE
   );
 
   const unclosedFence = findUnclosedFenceStart(truncated);
@@ -446,8 +458,7 @@ export function sanitizeForTextPreview(
   titleValue?: string,
   options?: { preserveHeadings?: boolean; preserveNewlines?: boolean }
 ): string {
-  // Remove frontmatter (supports both LF and CRLF line endings)
-  const cleaned = content.replace(/^---\r?\n[\s\S]*?\r?\n---/, '').trim();
+  const cleaned = stripFrontmatter(content).trim();
   let stripped = stripMarkdownSyntax(truncateForPreview(cleaned), {
     preserveHeadings: options?.preserveHeadings,
   });
@@ -537,12 +548,7 @@ export async function loadNotePreview(
   file: TFile,
   app: App,
   propertyValue: unknown,
-  settings: {
-    showNoteContent: boolean;
-    omitFirstLine: 'always' | 'ifMatchesTitle' | 'never';
-    preserveHeadings?: boolean;
-    preserveNewlines?: boolean;
-  },
+  settings: TextPreviewOptions,
   fileName?: string,
   titleValue?: string
 ): Promise<string> {

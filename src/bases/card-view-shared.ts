@@ -6,28 +6,57 @@
  * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
 
-import { BasesView, type BasesViewConfig } from 'obsidian';
+import {
+  BasesView,
+  Platform,
+  type BasesEntry,
+  type BasesPropertyId,
+  type BasesViewConfig,
+  type Events,
+} from 'obsidian';
 import {
   FullScreenController,
   createFullScreenController,
 } from './full-screen';
 import {
+  getGroupKeyDataset,
   getSortMethod,
+  getTopmostVisibleGroupIndex,
   hasGroupBy,
+  scrollToGroupIndex,
   serializeGroupKey,
   setGroupHeadingCollapsed,
-  setupStyleSettingsObserver,
+  setupBasesSwipePrevention,
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
+import {
+  allChangesRenderInert,
+  anyChangeAffectsWidths,
+} from './change-detection';
 import { getConfigBaseFile, isUninitializedViewConfig } from './base-file';
 import {
   planViewConfigRepair,
   readViewConfigRecord,
 } from './view-config-repair';
-import { recordConfigEmbedded } from './view-context';
+import {
+  lastRenderedKind,
+  recordConfigEmbedded,
+  recordConfigKind,
+} from './view-context';
 import { loadGroupFolds, saveGroupFolds } from '../core/group-fold-store';
-import { getCardSpacing } from '../utils/style-settings';
-import { newViewOverrides } from '../constants';
+import {
+  clearStyleSettingsCache,
+  getCardSpacing,
+  getStyleSettingsHash,
+  setupStyleSettingsObserver,
+} from '../utils/style-settings';
+import {
+  CARD_VIEWS,
+  PLUGIN_SETTINGS,
+  PLUGIN_SETTINGS_CHANGE,
+  newViewOverrides,
+} from '../constants';
+import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
 import { showNotice } from '../utils/notice';
 import { sanitizeString } from '../utils/sanitize';
@@ -52,27 +81,51 @@ import { normalizeSettingsPropertyNames } from '../core/property-display';
 import { buildPropertyNameMaps } from '../core/property-mapping';
 import type { SelectionScoping } from '../core/text-selection';
 import type DynamicViews from '../../main';
-import { PENDING_DELETE_FOCUS_TTL_MS } from '../core/constants';
+import {
+  PENDING_DELETE_FOCUS_TTL_MS,
+  SCROLL_IDLE_SYNC_MS,
+} from '../core/constants';
 import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
 import {
   resolveEmptiedGroupSuccessor,
   revealIfClipped,
+  setCardRingHeld,
   setKeyboardNavActive,
+  type FocusManagedContainer,
 } from '../core/keyboard-nav';
 import type {
   AnchorScrollState,
+  ContentCache,
   LegacyScrollState,
   PendingDeleteFocus,
+  PluginSettings,
   RenderState,
   ResolvedSettings,
   ScrollRestoreState,
+  SettingsTemplate,
   ViewDefaults,
   ViewKind,
 } from '../types';
 
-/** Ceiling on the settle poll, so a layout that never stops cannot spin a rAF
- *  loop forever. Reached only pathologically — a resize settles in a few frames. */
+/** Quiet period: the settle pass pins for at least this many frames after the last resize event. */
 const RESIZE_SETTLE_MAX_FRAMES = 120;
+/** After the quiet period, the pass keeps pinning until the anchor has needed no correction for this many frames: on an iPhone the view's own post-resize remeasures moved the page by hundreds of px after a 2s cutoff had released the anchor. */
+const RESIZE_SETTLE_STEADY_FRAMES = 30;
+/** Hard ceiling on the steady extension, so an anchor that never settles cannot keep the poll alive. */
+const RESIZE_SETTLE_HARD_CAP_FRAMES = 600;
+/** How recent the last scroll at an unchanged width must be for a width change to count as landing mid-scroll. iPhone: mid-scroll it came 65-143ms before the first width callback; still, 292ms or more. */
+const MOTION_RECENCY_MS = 400;
+/** Velocity between the last two scroll samples above which the view is still scrolling. iPhone, from sample timestamps: momentum's dying tail is 0.03px/ms or less, a scroll under way 0.24px/ms or more. */
+const MOTION_VELOCITY_PX_PER_MS = 0.1;
+/** Momentum fuse: pre-write scrollTop this far from the last written value, two polls running, means deceleration is overriding every write. */
+const MOMENTUM_FUSE_FAR_PX = 200;
+/** Momentum fuse: three consecutive same-direction pre-write drifts in this band mean deceleration re-based onto the pinned position and still gliding. */
+const MOMENTUM_FUSE_DRIFT_MIN_PX = 2;
+const MOMENTUM_FUSE_DRIFT_MAX_PX = 60;
+/** Hides the scroller's overflow on both axes for two frames — see killMomentum. */
+const MOMENTUM_KILL_CLASS = 'dynamic-views-momentum-kill';
+/** How far a landed anchor may sit from its mark and still count as where the settle pass left it: wider than the landing's own band (up to a pixel plus one device pixel above the mark), narrower than any real scroll. */
+const LANDED_ANCHOR_TOLERANCE_PX = 2;
 
 /** Container class for a render that displayed no cards. styles/_container.scss releases the container's min-height under it, so an embed with no results collapses instead of holding an empty box. */
 const EMPTY_VIEW_CLASS = 'dynamic-views-empty';
@@ -82,6 +135,24 @@ const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
 
 /** Cooldown after each isTemplate transition (ms) — see handleTemplateToggle's own doc comment for why it exists. */
 const TEMPLATE_TOGGLE_COOLDOWN_MS = 3000;
+
+/** The group a search-driven render ends scrolled to, read from the DOM before the render and matched back by its serialized key, undefined included. */
+export interface SearchGroupTarget {
+  key: string | undefined;
+}
+
+/** Render-order index of the first entry in the group carrying `key`, or -1 when none does. Pure, so the item-count expansion can size itself without the DOM. */
+export function findGroupFirstIndex(
+  groups: { key: string | undefined; count: number }[],
+  key: string | undefined
+): number {
+  let index = 0;
+  for (const group of groups) {
+    if (group.key === key) return index;
+    index += group.count;
+  }
+  return -1;
+}
 
 export abstract class CardViewShared extends BasesView {
   /** Which view registration this instance is — passed to settings/template
@@ -98,9 +169,21 @@ export abstract class CardViewShared extends BasesView {
    *  fade. */
   protected isEmbedded: boolean;
 
-  /** Resolves from registry each time — survives hot-reload / plugin re-enable */
-  protected get plugin(): DynamicViews {
-    return this.app.plugins.plugins['dynamic-views'] as DynamicViews;
+  /** Resolves from registry each time — survives hot-reload / plugin re-enable. Undefined while the plugin is disabled: Bases never tears down a view whose type was deregistered, so the view outlives it. */
+  protected get plugin(): DynamicViews | undefined {
+    return this.app.plugins.plugins['dynamic-views'] as
+      DynamicViews | undefined;
+  }
+
+  /** The plugin, for the constructors. Bases constructs a card view only through the factory the loaded plugin registered, so it is always present there — unlike later calls, which can land while the plugin is disabled. */
+  protected requirePlugin(): DynamicViews {
+    const plugin = this.plugin;
+    if (!plugin) {
+      throw new Error(
+        'Dynamic Views: a card view was constructed while the plugin is not loaded'
+      );
+    }
+    return plugin;
   }
 
   protected collapsedGroups: Set<string> = new Set();
@@ -130,6 +213,12 @@ export abstract class CardViewShared extends BasesView {
     lastMtimes: new Map(),
   };
 
+  /** Declared here rather than per view: refreshStyleSettingsHash resets its text previews. */
+  protected contentCache: ContentCache = {
+    textPreviews: new WeakMap(),
+    images: new WeakMap(),
+  };
+
   protected scrollRestoreState: ScrollRestoreState = null;
   /** Separate copy of ephemeral scroll state for deferred mount decisions.
    *  `scrollRestoreState` is consumed by `restoreEphemeralScroll`, making it
@@ -141,6 +230,8 @@ export abstract class CardViewShared extends BasesView {
   private templateInitialized = false;
   /** Pending cooldown after an isTemplate transition, or null outside one. Timers must be main-window timers, so the handle is always a number. */
   private templateCooldownTimer: number | null = null;
+  /** The template the running cooldown began by saving, or null — as for the first-call reset, which saves nothing. */
+  private templateCooldownSnapshot: SettingsTemplate | null = null;
 
   protected currentDoc: Document = document;
   protected disconnectStyleObserver: (() => void) | null = null;
@@ -174,27 +265,30 @@ export abstract class CardViewShared extends BasesView {
    * Once per config object: a reload or a view switch hands the view a new one, so a file changed from outside is repaired again. Callers run it only from a visible render, after the hidden-pane bail, because an embed's hidden Live Preview instance holds its own copy of the query and would flush that too.
    *
    * Residual: two visible instances of one uninitialized view each write their own copy, and an embed's flush 1s later reloads a standalone tab over an edit made there within that second.
+   *
+   * Also records this view's own kind against the config (view-context.ts), so a later layout switch's repair — a new view instance, same config object — can read what the view was just showing.
    */
   protected repairConfig(): void {
     const config = this.config;
     if (config === this.repairedConfig) return;
+    // Left unrecorded, so the pass still runs once the plugin is back: without it the template is unreadable, and a repair would initialize the view without its gap-fill
+    const plugin = this.plugin;
+    if (!plugin) return;
     this.repairedConfig = config;
     // A ```base code block's saveFn rewrites the host note's code block text 100ms after any set — never write into one
     if (!getConfigBaseFile(config)) return;
+    const record = readViewConfigRecord(config);
+    if (!record) return;
     const patch = planViewConfigRepair(
-      readViewConfigRecord(config),
+      record,
       this.viewKind,
-      this.plugin.persistenceManager.getSettingsTemplate(this.viewKind)
+      plugin.persistenceManager.getSettingsTemplate(this.viewKind),
+      lastRenderedKind(config)
     );
+    // One public set per key: batching through getAll()'s live object would save a few milliseconds once per new view, but skip anything Obsidian's set() checks
     for (const [key, value] of patch) config.set(key, value);
-  }
-
-  /**
-   * Whether this view still needs its title seed and template stamp, read from
-   * the in-memory config rather than from the `.base` file.
-   */
-  protected isUninitializedView(): boolean {
-    return isUninitializedViewConfig(this.config);
+    // After the patch lands, so a later layout switch reads what THIS render showed rather than the one before it.
+    recordConfigKind(config, this.viewKind);
   }
 
   /** Get the collapse key for a group (sentinel for undefined keys).
@@ -232,6 +326,10 @@ export abstract class CardViewShared extends BasesView {
    *  which moves the ring to whichever card takes its place. */
   protected pendingDeleteFocus: PendingDeleteFocus | null = null;
   protected pendingDeleteExpiry: number | undefined;
+  /** A successor the delete's render found while that delete's prompt was still open. It shows the ring without taking focus, and takes focus once the prompt settles. */
+  protected deferredDeleteFocus: HTMLElement | null = null;
+  /** Paths the vault reported deleted that no render has dropped yet. Kept until a render drops them, never on a timer: a hidden view replays its render on reveal, however late. */
+  private deletedPaths = new Set<string>();
 
   /** This group's successor to the deleted card, by whichever rule the view
    *  uses — Grid by entry order, Masonry by nearest x/y. Only called when
@@ -264,6 +362,8 @@ export abstract class CardViewShared extends BasesView {
    *  intervened and the lookup cannot miss in practice. */
   protected recordPendingDeleteFocus(path: string | null): void {
     if (path === null) {
+      // A delete that fails after its render has already held the successor back.
+      this.focusDeferredDeleteSuccessor();
       this.clearPendingDeleteFocus();
       return;
     }
@@ -281,6 +381,7 @@ export abstract class CardViewShared extends BasesView {
       x: item.x,
       y: item.y,
       scrollTop: this.scrollEl.scrollTop,
+      settled: false,
     };
   }
 
@@ -292,11 +393,13 @@ export abstract class CardViewShared extends BasesView {
    *  render needs — which the plugin's 250ms trailing timer makes routine on
    *  chained deletes. */
   protected expirePendingDeleteFocus(path: string): void {
+    this.focusDeferredDeleteSuccessor();
     const record = this.pendingDeleteFocus;
     if (record?.path !== path) return;
-    const win = getOwnerWindow(this.containerEl);
-    win.clearTimeout(this.pendingDeleteExpiry);
-    this.pendingDeleteExpiry = win.setTimeout(() => {
+    record.settled = true;
+    // Main window, like clearPendingDeleteFocus: timer ids belong to the window that armed them, and a popout's timers die with it
+    window.clearTimeout(this.pendingDeleteExpiry);
+    this.pendingDeleteExpiry = window.setTimeout(() => {
       if (this.pendingDeleteFocus === record) this.pendingDeleteFocus = null;
       this.pendingDeleteExpiry = undefined;
     }, PENDING_DELETE_FOCUS_TTL_MS);
@@ -337,7 +440,13 @@ export abstract class CardViewShared extends BasesView {
     setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
       animate: false,
     });
-    el.focus({ preventScroll: true });
+    if (pending.settled) {
+      el.focus({ preventScroll: true });
+    } else {
+      // Obsidian's unlinked-attachment question is open and holds the keyboard. Focusing the card here routed that question's Escape and Enter to the card: Escape dropped the ring and Enter opened the note.
+      setCardRingHeld(el, true);
+      this.deferredDeleteFocus = el;
+    }
     // Any successor can land off screen: the card before a group's deleted last
     // card sits a row up, Masonry's nearest card may reach past the pane in
     // another column, and a neighboring group's card can lie beyond it. One
@@ -347,16 +456,32 @@ export abstract class CardViewShared extends BasesView {
     // focusState.cardIndex is left alone: the card's own focus listener reports
     // the same index through onFocusChange.
   }
+
+  /** Give focus to a successor held back while its delete's prompt was open. Focus first, then drop the held ring, so no frame goes without one. */
+  protected focusDeferredDeleteSuccessor(): void {
+    const el = this.deferredDeleteFocus;
+    if (!el) return;
+    this.deferredDeleteFocus = null;
+    if (el.isConnected) el.focus({ preventScroll: true });
+    setCardRingHeld(el, false);
+  }
   // #endregion Delete restore
 
-  /** Path of the card holding DOM focus in this view, or null. Used to anchor a
-   *  resize on the focused card so the ring stays on screen. */
+  /** Path of the card holding DOM focus in this view, or null — raw DOM focus, regardless of whether the ring is showing; see visiblyFocusedCardPath for the gated version resize anchoring uses. */
   protected focusedCardPath(): string | null {
     const active = this.containerEl?.ownerDocument?.activeElement as
       HTMLElement | null | undefined;
     const card = active?.closest?.<HTMLElement>('.card');
     if (!card || !this.containerEl.contains(card)) return null;
     return card.dataset.path ?? null;
+  }
+
+  /** focusedCardPath(), but only while this view's keyboard navigation is visibly active — a card that merely holds DOM focus after a tap, with no ring showing, must not count. */
+  protected visiblyFocusedCardPath(): string | null {
+    const container: FocusManagedContainer | null =
+      this.getKeyboardNavContainer();
+    if (container?._keyboardNavActive !== true) return null;
+    return this.focusedCardPath();
   }
 
   private resizeSettleRafId: number | null = null;
@@ -383,6 +508,23 @@ export abstract class CardViewShared extends BasesView {
     return `${group}\0\0${sort}`;
   }
 
+  /** The labels a render prints for property names — each shown property's on the cards, and the group-by property's in the group headings — as one order-independent key for the settings hash. Read from the base's config, never from the properties present in the notes, so only a rename moves it. Order-independent so a pure reorder still reaches the reorder fast path. */
+  protected propertyLabelsKey(
+    visibleProperties: readonly string[],
+    groupByProperty: string | undefined
+  ): string {
+    const ids = groupByProperty
+      ? [...visibleProperties, groupByProperty]
+      : visibleProperties;
+    return ids
+      .map(
+        (id) =>
+          `${id}\u0001${this.config.getDisplayName(id as BasesPropertyId)}`
+      )
+      .sort()
+      .join('\0');
+  }
+
   /**
    * Whether this render's ordering — group-by property, group-by direction, or any sort entry's property or direction — differs from the SAME config's last full render, and records the key for the next comparison.
    *
@@ -399,6 +541,65 @@ export abstract class CardViewShared extends BasesView {
     this.lastOrderingConfig = this.config;
     return changed;
   }
+
+  /** Search query the last render saw; null until the first render sets the baseline. */
+  private lastSearchQuery: string | null = null;
+
+  /** Whether the search query differs from the previous render's, recording it for the next. An empty box reads as null or '', which count as the same. */
+  protected consumeSearchChange(): boolean {
+    const query = this.queryController?.getSearchQuery?.() ?? '';
+    const changed =
+      this.lastSearchQuery !== null && this.lastSearchQuery !== query;
+    this.lastSearchQuery = query;
+    return changed;
+  }
+
+  /** This update's Style Settings content hash, read fresh, with the text preview cache dropped when the hash moved since the previous update. */
+  protected refreshStyleSettingsHash(): string {
+    // The CSS text cache is module-wide and outlives every view, so a hash-bearing option changed while no card view was open, or a CSS snippet setting one of those variables, leaves a stale read in it: hashing through it stores a stale hash, and the next update wipes every preview and renders again.
+    clearStyleSettingsCache();
+    const styleSettingsHash = getStyleSettingsHash();
+    // styleSettingsHash feeds renderHash but not settingsHash, so a toggle such as keep headings never registers as a settings change — the cached previews were extracted under the old value.
+    if (
+      this.renderState.lastStyleSettingsHash !== null &&
+      this.renderState.lastStyleSettingsHash !== styleSettingsHash
+    ) {
+      this.contentCache.textPreviews = new WeakMap();
+    }
+    this.renderState.lastStyleSettingsHash = styleSettingsHash;
+    return styleSettingsHash;
+  }
+
+  /** Key of the group at the pane top, or null when ungrouped. Read before the render empties the container, which leaves no group DOM to query. */
+  protected captureSearchGroupTarget(): SearchGroupTarget | null {
+    const index = getTopmostVisibleGroupIndex(this.scrollEl, this.containerEl);
+    if (index === null) return null;
+    const sections = this.containerEl.querySelectorAll<HTMLElement>(
+      '.dynamic-views-group-section'
+    );
+    const groupEl = sections[index]?.querySelector<HTMLElement>(
+      '.dynamic-views-group'
+    );
+    if (!groupEl) return null;
+    return { key: getGroupKeyDataset(groupEl) };
+  }
+
+  /** Scroll the target group's section to the pane top. The first group, or one the search emptied, needs nothing: the render's reset already put the pane at 0. */
+  protected scrollToSearchGroupTarget(target: SearchGroupTarget): void {
+    const sections = this.containerEl.querySelectorAll<HTMLElement>(
+      '.dynamic-views-group-section'
+    );
+    for (let i = 0; i < sections.length; i++) {
+      const groupEl = sections[i].querySelector<HTMLElement>(
+        '.dynamic-views-group'
+      );
+      if (groupEl && getGroupKeyDataset(groupEl) === target.key) {
+        if (i > 0) scrollToGroupIndex(this.scrollEl, this.containerEl, i);
+        return;
+      }
+    }
+  }
+
   /**
    * Anchor of a resize settle currently in flight, read by both views' cull
    * guards.
@@ -414,6 +615,30 @@ export abstract class CardViewShared extends BasesView {
    */
   protected settleAnchorPath: string | null = null;
 
+  /** Path of the card at the pane's top-left the last time scrolling was idle, refreshed by recordIdleTopLeft — the resize settle's pre-reflow fallback when nothing is visibly focused. */
+  protected idleTopLeftPath: string | null = null;
+  private idleTopLeftTimer: number | null = null;
+  /** When ordinary scrolling — a drag, momentum, a wheel — last moved this view; stamped by trackResizeScrollState, read by scrollWasInMotion. */
+  private scrollMotionAt = -Infinity;
+  /** The scroller's width at the previous scroll event, so the scroll a width change's own reflow fires is never mistaken for motion. */
+  private scrollMotionWidth = -1;
+  /** The last two same-width scroll samples the motion verdict measures velocity from. */
+  private scrollMotionTop = 0;
+  private scrollMotionPrevAt = -Infinity;
+  private scrollMotionPrevTop = 0;
+  /** Top-left card at the last same-width scroll (mobile) or the last idle record, whichever is later. The cull guards spare it. */
+  protected motionTopLeftPath: string | null = null;
+  /** Set by the first scroll at a new width, cleared when a width callback or idle record consumes it, so a new-width scroll can't overwrite the pre-reflow read. */
+  private motionRecordFrozen = false;
+  /** Verdict taken at the reflow's own scroll, for the first width callback to consume. */
+  private motionAtReflow = false;
+  /** Held for a burst that began mid-scroll, so later width callbacks inherit it. */
+  private motionBurst = false;
+  /** Undoes killMomentum, or null. */
+  private momentumKillRestore: (() => void) | null = null;
+  /** The card the last settle pass released at its mark. Per the user, it stays the top-left record while it still sits there, so back-and-forth resizes keep one card at the top until the view scrolls away from it, even where the 1px rule would pick a card overhanging from another Masonry column (measured: four resizes pushed the original card 276px down). */
+  private landedAnchorPath: string | null = null;
+
   /** Disposer for the in-flight settle's user-scroll-intent watch, or null
    *  between settles — see scheduleResizeSettle and teardownResizeSettle. */
   private resizeSettleIntentDispose: (() => void) | null = null;
@@ -427,6 +652,8 @@ export abstract class CardViewShared extends BasesView {
    */
   private topmostVisibleCardPath(): string | null {
     const portRect = this.scrollEl.getBoundingClientRect();
+    // In full screen a card showing only inside the notch band is hidden behind it, so visibility starts below the band.
+    const visibleTop = this.fullScreenNotchInset();
     let bestTop = Infinity;
     let bestLeft = Infinity;
     let bestPath: string | null = null;
@@ -435,7 +662,8 @@ export abstract class CardViewShared extends BasesView {
     for (const card of cards) {
       const rect = card.getBoundingClientRect();
       const top = rect.top - portRect.top;
-      if (rect.bottom - portRect.top <= 0 || top >= portRect.height) continue;
+      if (rect.bottom - portRect.top <= visibleTop || top >= portRect.height)
+        continue;
       if (
         top < bestTop - 0.5 ||
         (top <= bestTop + 0.5 && rect.left < bestLeft)
@@ -448,6 +676,147 @@ export abstract class CardViewShared extends BasesView {
     return bestPath;
   }
 
+  /** What the top-left records read: the card the last settle pass landed while it still sits at its mark, else the 1px rule's pick. */
+  private readTopLeftPath(): string | null {
+    const landed = this.landedAnchorPath;
+    if (landed !== null) {
+      if (this.isAtResizeMark(landed)) return landed;
+      // The view has scrolled away from it; from here the 1px rule picks, even if the view comes back.
+      this.landedAnchorPath = null;
+    }
+    return this.topmostVisibleCardPath();
+  }
+
+  /** Whether a card still sits where the settle pass parks an anchor: one gap below the pane top, within LANDED_ANCHOR_TOLERANCE_PX. */
+  private isAtResizeMark(path: string): boolean {
+    const card = this.containerEl?.querySelector<HTMLElement>(
+      `.card[data-path="${CSS.escape(path)}"]`
+    );
+    if (!card) return false;
+    const offset =
+      card.getBoundingClientRect().top -
+      this.scrollEl.getBoundingClientRect().top -
+      this.resizeTopGap();
+    return Math.abs(offset) < LANDED_ANCHOR_TOLERANCE_PX;
+  }
+
+  /** Refresh idleTopLeftPath from the DOM, at the end of every full render and wherever a view's layout has just settled. */
+  protected recordIdleTopLeft(): void {
+    this.idleTopLeftPath = this.readTopLeftPath();
+    // Layout has settled, so this read is at least as fresh as any per-scroll one, and a frozen pre-reflow record nobody consumed is stale by now.
+    this.motionTopLeftPath = this.idleTopLeftPath;
+    this.motionRecordFrozen = false;
+    this.motionAtReflow = false;
+  }
+
+  /** Both views call this on every scroll. It stamps the velocity samples and per-scroll top-left record that scrollWasInMotion and resizeAnchorPath read, then schedules the idle top-left record — trailing, so a rotation's own reflow scroll cannot overwrite the record before the first width-change callback reads it. */
+  protected trackResizeScrollState(): void {
+    const width = this.scrollEl.clientWidth;
+    if (width === this.scrollMotionWidth) {
+      this.scrollMotionPrevAt = this.scrollMotionAt;
+      this.scrollMotionPrevTop = this.scrollMotionTop;
+      this.scrollMotionAt = performance.now();
+      this.scrollMotionTop = this.scrollEl.scrollTop;
+      // Mobile only: rotation and split view are where a resize lands mid-scroll, and the read measured 0.1-0.2ms per scroll on iPhone.
+      if (Platform.isMobile && !this.motionRecordFrozen)
+        this.motionTopLeftPath = this.readTopLeftPath();
+    } else {
+      // A width change's own scroll. On iPhone it comes before the first width callback, so take the verdict and freeze the pre-reflow record here, killing so the hidden overflow shares that callback's commit with the view's restore write. On Chromium it comes after the callback (measured in a popout), and a running pass means the burst is already classified, so nothing is set then.
+      if (this.scrollMotionWidth !== -1 && this.resizeSettleRafId === null) {
+        if (this.scrollWasInMotion()) {
+          this.motionAtReflow = true;
+          this.killMomentum();
+        }
+        this.motionRecordFrozen = true;
+      }
+      // Discard the whole pair: a velocity measured across a width change reads the reflow's scroll anchoring and the restore write as motion.
+      this.scrollMotionAt = -Infinity;
+      this.scrollMotionPrevAt = -Infinity;
+    }
+    this.scrollMotionWidth = width;
+    if (this.idleTopLeftTimer !== null)
+      window.clearTimeout(this.idleTopLeftTimer);
+    this.idleTopLeftTimer = window.setTimeout(() => {
+      this.idleTopLeftTimer = null;
+      if (this.containerEl?.isConnected) this.recordIdleTopLeft();
+    }, SCROLL_IDLE_SYNC_MS);
+  }
+
+  /** Whether the last two same-width scroll samples are recent and faster than momentum's dying tail. */
+  private scrollWasInMotion(): boolean {
+    if (performance.now() - this.scrollMotionAt > MOTION_RECENCY_MS)
+      return false;
+    const dt = this.scrollMotionAt - this.scrollMotionPrevAt;
+    if (!(dt > 0) || dt > MOTION_RECENCY_MS) return false;
+    return (
+      Math.abs(this.scrollMotionTop - this.scrollMotionPrevTop) / dt >=
+      MOTION_VELOCITY_PX_PER_MS
+    );
+  }
+
+  /**
+   * Kill a mobile momentum scroll so the settle pass has nothing to pin against.
+   *
+   * The failure: measured on iPhone, a scrollTop write during momentum is overridden by the deceleration the next frame, while two frames of overflow: hidden end it and keep the offset.
+   * Android is unverified; the fuse covers a fling that survives.
+   */
+  private killMomentum(): void {
+    if (!Platform.isMobile || this.momentumKillRestore) return;
+    const el = this.scrollEl;
+    el.classList.add(MOMENTUM_KILL_CLASS);
+    const restore = () => {
+      if (this.momentumKillRestore !== restore) return;
+      this.momentumKillRestore = null;
+      el.classList.remove(MOMENTUM_KILL_CLASS);
+    };
+    this.momentumKillRestore = restore;
+    // This is THE restore, not a safety net — two frames is the measured duration overflow needs to be hidden for the deceleration to end.
+    const win = getOwnerWindow(this.containerEl);
+    win.requestAnimationFrame(() => win.requestAnimationFrame(restore));
+  }
+
+  /** The card a view's own column-change restore keeps in place: the settle pass's anchor while one is held, else the visibly focused card. The old mid-scroll live-read fallback is gone — a motion burst now holds an anchor for that case, so every other caller (Masonry's own initial-render and expand-group sources included) is back to its pre-mid-scroll behavior of preserving position rather than reading live. */
+  protected resizeRestoreAnchorPath(): string | null {
+    return this.settleAnchorPath ?? this.visiblyFocusedCardPath();
+  }
+
+  /** The card a resize burst should anchor on: the visibly focused card first, then the idle top-left record while its card is still mounted, else a live DOM read — the record exists because a live read inside the first width-change callback already reflects WebKit's own post-rotation scroll anchoring rather than the card the user was looking at before it. */
+  protected resizeAnchorPath(): string | null {
+    const visiblyFocused = this.visiblyFocusedCardPath();
+    if (visiblyFocused) return visiblyFocused;
+    // Desktop keeps no per-scroll record, so mid-scroll its record predates the scroll; the live read, taken after the browser's own scroll anchoring, is the closer pick.
+    if (this.motionBurst && !Platform.isMobile)
+      return this.topmostVisibleCardPath();
+    // The motion record is refreshed by every idle record too, so it is never older than the idle one; it is newer exactly when a scroll ran after the last idle read, which is the case the idle record gets wrong.
+    const recorded = this.motionTopLeftPath ?? this.idleTopLeftPath;
+    if (
+      recorded &&
+      this.containerEl?.querySelector(
+        `.card[data-path="${CSS.escape(recorded)}"]`
+      )
+    ) {
+      return recorded;
+    }
+    return this.topmostVisibleCardPath();
+  }
+
+  /** Height of the notch band over the pane top, nonzero only while full screen runs the pane under it. */
+  private fullScreenNotchInset(): number {
+    if (!this.scrollEl.closest('.full-screen-active')) return 0;
+    return (
+      parseFloat(
+        getOwnerWindow(this.containerEl)
+          .getComputedStyle(this.containerEl.ownerDocument.body)
+          .getPropertyValue('--safe-area-inset-top')
+      ) || 0
+    );
+  }
+
+  /** How far below the pane top a resize parks its anchor: one card gap, plus the notch band in full screen. */
+  protected resizeTopGap(): number {
+    return getCardSpacing(this.containerEl) + this.fullScreenNotchInset();
+  }
+
   /** The scroll port's own top inset, which is what sits above a first card. */
   private viewTopInset(): number {
     return (
@@ -457,6 +826,23 @@ export abstract class CardViewShared extends BasesView {
           .getPropertyValue('--dynamic-views-bases-view-padding')
       ) || 0
     );
+  }
+
+  /** Scroll so the settle anchor sits at its mark, `mark` being the scrollTop that puts it one gap below the pane top, or up to a pixel above it, never below: there the row above keeps a sliver on screen, a sliver still makes its card the top-left one, and the next resize climbed a row (measured: 0.42px on desktop, 1px on iPhone). Returns the value written, or null when the anchor already sits there. */
+  private parkAnchorAtMark(mark: number): number | null {
+    const el = this.scrollEl;
+    const shortfall = mark - el.scrollTop;
+    // The step up below can leave the anchor a pixel plus the engine's rounding above the mark; that rounding is under one device pixel, so a band this wide never rewrites its own landing.
+    const slack = 1 + 1 / getOwnerWindow(this.containerEl).devicePixelRatio;
+    if (shortfall <= 0 && shortfall > -slack) return null;
+    // WebKit stores whole pixels and rounds a write down (Safari reads 100.9 back as 100), and Chromium rounds to the nearest device pixel, so aim at the next whole pixel and go one further if the engine still fell short.
+    let target = Math.ceil(mark);
+    el.scrollTop = target;
+    if (el.scrollTop < mark) {
+      target += 1;
+      el.scrollTop = target;
+    }
+    return target;
   }
 
   /**
@@ -498,6 +884,13 @@ export abstract class CardViewShared extends BasesView {
     if (seeding) return;
     this.resizeEventSeq++;
     if (this.resizeSettleRafId !== null) return;
+    // Classified once per burst, at its first width callback, where the pre-resize samples are still fresh; later callbacks inherit the held anchor and this verdict. Measured: a rotation's callbacks arrive 50-315ms apart with no motion sample between them.
+    if (this.settleAnchorPath === null) {
+      this.motionBurst = this.motionAtReflow || this.scrollWasInMotion();
+      if (this.motionBurst) this.killMomentum();
+    }
+    this.motionAtReflow = false;
+    this.motionRecordFrozen = false;
     const win = getOwnerWindow(this.containerEl);
     // Chosen once per resize BURST and held for its duration. Re-picking each poll
     // follows the drag instead of resisting it: the anchor scrolls away, a later
@@ -507,14 +900,23 @@ export abstract class CardViewShared extends BasesView {
     // A focused card outranks the topmost one — losing sight of the ring is worse
     // than losing the scroll position. With nothing focused, the card the user is
     // looking at is the one at the top of the pane.
-    this.settleAnchorPath ??=
-      this.focusedCardPath() ?? this.topmostVisibleCardPath();
+    // resizeAnchorPath also prefers the idle top-left record over a live DOM read here, since a plain DOM-focused but not visibly focused card must not win either.
+    this.settleAnchorPath ??= this.resizeAnchorPath();
+    // Consumed: the records named it if it still sat at its mark, and this burst lands its own.
+    this.landedAnchorPath = null;
     const settlingPath = this.settleAnchorPath;
     if (!settlingPath) return;
     let seenSeq = this.resizeEventSeq;
     let frames = 0;
+    let steadyFrames = 0;
     // Held across frames: the poll runs every frame of the burst, and a container-wide attribute query per frame is wasted while the same element is still mounted. A remount or card replacement disconnects it, which is what triggers the re-query.
     let anchorEl: HTMLElement | null = null;
+    // Momentum fuse, live only for a burst that began mid-scroll: if the deceleration survived the kill, stop pinning rather than jitter against it. The anchor is already the right card, so the glide carries on from a mapped position.
+    let pinning = true;
+    let lastWritten: number | null = null;
+    let farFrames = 0;
+    let driftFrames = 0;
+    let driftSign = 0;
     const measure = (): number | null => {
       if (!anchorEl?.isConnected) {
         anchorEl =
@@ -526,13 +928,15 @@ export abstract class CardViewShared extends BasesView {
       return (
         anchorEl.getBoundingClientRect().top -
         this.scrollEl.getBoundingClientRect().top -
-        getCardSpacing(this.containerEl)
+        this.resizeTopGap()
       );
     };
     const poll = () => {
       this.resizeSettleRafId = null;
+      // The pass's own first-poll write lands while the overflow is still hidden — intended: a hidden scroller still takes programmatic scroll, so the write need not wait for killMomentum's own restore.
       const release = () => {
         this.settleAnchorPath = null;
+        this.motionBurst = false;
         // Reached from inside the frame this poll's own id already fired for, so there is no pending frame left to cancel — only the watch to drop.
         this.resizeSettleIntentDispose?.();
         this.resizeSettleIntentDispose = null;
@@ -540,7 +944,7 @@ export abstract class CardViewShared extends BasesView {
       if (!this.containerEl?.isConnected) return release();
       // An arrow press has placed a different card deliberately; that outranks
       // this pass. A null focus is not a move — it is the unfocused resize case.
-      const focused = this.focusedCardPath();
+      const focused = this.visiblyFocusedCardPath();
       if (focused !== null && focused !== settlingPath) return release();
       const offset = measure();
 
@@ -549,6 +953,25 @@ export abstract class CardViewShared extends BasesView {
       if (this.resizeEventSeq !== seenSeq) {
         seenSeq = this.resizeEventSeq;
         frames = 0;
+        steadyFrames = 0;
+      }
+
+      // Momentum fuse: a surviving deceleration re-based onto the pinned position turns into per-frame jitter, measured in rounds 3 and 4 — no time window, since those rounds showed no late sequence of same-direction 2-60px drift for one to guard against.
+      if (this.motionBurst && pinning && lastWritten !== null) {
+        const delta = this.scrollEl.scrollTop - lastWritten;
+        const magnitude = Math.abs(delta);
+        farFrames = magnitude > MOMENTUM_FUSE_FAR_PX ? farFrames + 1 : 0;
+        const drifting =
+          magnitude >= MOMENTUM_FUSE_DRIFT_MIN_PX &&
+          magnitude <= MOMENTUM_FUSE_DRIFT_MAX_PX;
+        const sign = Math.sign(delta);
+        driftFrames = !drifting ? 0 : sign === driftSign ? driftFrames + 1 : 1;
+        driftSign = drifting ? sign : 0;
+        if (farFrames >= 2 || driftFrames >= 3) {
+          pinning = false;
+          // A later width callback in this burst would otherwise restore to a card the glide has left; the poll keeps its own settlingPath.
+          this.settleAnchorPath = null;
+        }
       }
 
       // Re-assert EVERY frame, including mid-relayout, so the card stays pinned
@@ -557,26 +980,53 @@ export abstract class CardViewShared extends BasesView {
       // drift and then snap — measured at a 1110px single-frame jump. A partial
       // layout just means the next frame corrects again. Skipped only when the
       // anchor is momentarily culled; it remounts as the layout settles.
-      if (offset !== null) {
-        const byCardEdge = this.scrollEl.scrollTop + offset;
+      if (offset !== null && pinning) {
+        const scrollTop = this.scrollEl.scrollTop;
+        const byCardEdge = scrollTop + offset;
         // Below the container's own top inset there is nothing above the anchor
         // but that inset, so it is the first card in its column: park at the very
         // top rather than leaving a strip of empty inset above it. Computed
         // OUTSIDE the "needs correcting" test — a view whose own restore already
         // satisfied the card-edge rule still needs this snap, which is why the
         // clamp did nothing while it sat behind that guard.
-        const target = byCardEdge <= this.viewTopInset() ? 0 : byCardEdge;
-        if (Math.abs(target - this.scrollEl.scrollTop) > 1) {
-          this.scrollEl.scrollTop = target;
+        let written: number | null = null;
+        if (byCardEdge <= this.viewTopInset()) {
+          if (scrollTop > 1) {
+            this.scrollEl.scrollTop = 0;
+            written = 0;
+          }
+        } else {
+          written = this.parkAnchorAtMark(byCardEdge);
         }
+        // A write the scroller clamps at the end of the content moves nothing, so it counts as steady; otherwise an anchor that cannot reach its mark would hold the pass to its hard cap.
+        if (written !== null && this.scrollEl.scrollTop !== scrollTop) {
+          steadyFrames = 0;
+        } else {
+          steadyFrames++;
+        }
+        lastWritten = written ?? scrollTop;
+      } else if (!pinning) {
+        // Nothing to hold steady once the fuse has tripped; the quiet budget alone ends the burst.
+        steadyFrames++;
+      } else {
+        steadyFrames = 0;
       }
 
       // NEVER stop early on a stable measurement. A drag's gap between steps is
       // indistinguishable from a settled layout, and releasing there let the next
       // event adopt a different anchor mid-drag — traced ending 1240px off.
-      if (++frames < RESIZE_SETTLE_MAX_FRAMES) {
+      frames++;
+      const settled =
+        frames >= RESIZE_SETTLE_MAX_FRAMES &&
+        steadyFrames >= RESIZE_SETTLE_STEADY_FRAMES;
+      if (!settled && frames < RESIZE_SETTLE_HARD_CAP_FRAMES) {
         this.resizeSettleRafId = win.requestAnimationFrame(poll);
       } else {
+        // The records last read the 1px rule's pick during the hold; the card this pass held takes over while it sits at its mark. Not after a tripped fuse, whose glide has already carried the view on.
+        if (pinning) {
+          this.landedAnchorPath = settlingPath;
+          this.recordIdleTopLeft();
+        }
         release();
       }
     };
@@ -592,6 +1042,7 @@ export abstract class CardViewShared extends BasesView {
           this.resizeSettleRafId = null;
         }
         this.settleAnchorPath = null;
+        this.motionBurst = false;
         this.resizeSettleIntentDispose = null;
       }
     );
@@ -604,6 +1055,8 @@ export abstract class CardViewShared extends BasesView {
    *  caught mid-poll at view close would leak the watch's listeners past the
    *  view's lifetime. */
   protected teardownResizeSettle(): void {
+    this.momentumKillRestore?.();
+    this.motionBurst = false;
     if (this.resizeSettleRafId !== null) {
       getOwnerWindow(this.containerEl).cancelAnimationFrame(
         this.resizeSettleRafId
@@ -611,8 +1064,13 @@ export abstract class CardViewShared extends BasesView {
       this.resizeSettleRafId = null;
     }
     this.settleAnchorPath = null;
+    this.landedAnchorPath = null;
     this.resizeSettleIntentDispose?.();
     this.resizeSettleIntentDispose = null;
+    if (this.idleTopLeftTimer !== null) {
+      window.clearTimeout(this.idleTopLeftTimer);
+      this.idleTopLeftTimer = null;
+    }
   }
 
   /** Recalculate totalEntries excluding collapsed groups. Called on
@@ -707,7 +1165,7 @@ export abstract class CardViewShared extends BasesView {
   /**
    * One-shot template snapshot — saves current settings as defaults for new views. On first render, resets stale toggles from previous sessions or duplicated files. User toggles OFF→ON to re-save. No auto-update between saves.
    *
-   * A 3s cooldown after each transition prevents phantom flicker from Bases' debounced config writes racing with file-watcher-triggered config reloads.
+   * A 3s cooldown after each transition prevents phantom flicker from Bases' debounced config writes racing with file-watcher-triggered config reloads. A phantom re-fire reproduces the snapshot the cooldown began with, so a toggle inside it is saved only when the settings changed since — a real "Enable again to update". The first-call reset saves nothing, leaving its cooldown no snapshot to tell the two apart, so that one suppresses every fire.
    *
    * Called from onDataUpdated() since Obsidian calls that for config changes.
    */
@@ -735,22 +1193,35 @@ export abstract class CardViewShared extends BasesView {
     // One-shot: immediately reset (transient action, not persistent state)
     this.config.set('isTemplate', null);
 
-    // During cooldown, skip — phantom re-fires from debounced-write/file-reload race
-    if (this.templateCooldownTimer !== null) return;
+    const plugin = this.plugin;
+    if (!plugin) return;
+    const extracted = extractBasesTemplate(this.config, this.viewKind);
 
+    // During cooldown, skip a phantom re-fire from the debounced-write/file-reload race — the only kind that reproduces the snapshot just saved
+    if (this.templateCooldownTimer !== null) {
+      const snapshot = this.templateCooldownSnapshot;
+      if (
+        !snapshot ||
+        diffSparseSettingsKeys<ViewDefaults>(extracted, snapshot).size === 0
+      ) {
+        return;
+      }
+      window.clearTimeout(this.templateCooldownTimer);
+    }
+
+    this.templateCooldownSnapshot = extracted;
     this.templateCooldownTimer = window.setTimeout(() => {
       this.templateCooldownTimer = null;
+      this.templateCooldownSnapshot = null;
     }, TEMPLATE_TOGGLE_COOLDOWN_MS);
 
-    const extracted = extractBasesTemplate(this.config, this.viewKind);
-    void this.plugin.persistenceManager
+    void plugin.persistenceManager
       .setSettingsTemplate(this.viewKind, extracted)
       .catch((error) =>
         console.error('Dynamic Views: settings template save failed', error)
       );
-    const label = this.viewKind === 'grid' ? 'Grid' : 'Masonry';
     showNotice(
-      `Saved as default settings for new ${label} views. Enable again to update.`
+      `Saved as default settings for new ${CARD_VIEWS[this.viewKind].label} views. Enable again to update.`
     );
   }
 
@@ -760,6 +1231,7 @@ export abstract class CardViewShared extends BasesView {
       window.clearTimeout(this.templateCooldownTimer);
       this.templateCooldownTimer = null;
     }
+    this.templateCooldownSnapshot = null;
   }
 
   /**
@@ -776,10 +1248,12 @@ export abstract class CardViewShared extends BasesView {
    *  construction time (FUSE filesystem delays DOM assembly). */
   protected initFullScreen(): void {
     if (this.fullScreen) return;
+    const plugin = this.plugin;
+    if (!plugin) return;
     this.fullScreen = createFullScreenController(
       this.scrollEl,
       this.containerEl,
-      this.plugin,
+      plugin,
       (c) => this.register(c)
     );
   }
@@ -815,7 +1289,8 @@ export abstract class CardViewShared extends BasesView {
     this.disconnectStyleObserver?.();
     this.disconnectStyleObserver = setupStyleSettingsObserver(
       () => {
-        resetPersistentWidthCache(); // Invalidate persistent width cache on settings change
+        // Measured pair widths depend on Style Settings-driven metrics, so the widths cached per file no longer hold
+        resetPersistentWidthCache();
         this.onDataUpdated();
       },
       this.containerEl,
@@ -843,12 +1318,75 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
+  /** Record every file the vault deletes, so a render can tell a delete from a search or filter change. On desktop the card menu's Delete is Obsidian's own file-menu item, which the plugin cannot tag the way it tags the keyboard delete. Registered once per view. */
+  protected bindDeletedPathTracking(): void {
+    this.registerEvent(
+      this.app.vault.on('delete', (file) => {
+        this.deletedPaths.add(file.path);
+      })
+    );
+  }
+
+  /** Re-render when plugin settings change from the settings tab. Registered once per view, from each constructor. */
+  protected bindPluginSettingsListener(): void {
+    this.registerEvent(
+      (this.app.workspace as Events).on(
+        PLUGIN_SETTINGS_CHANGE,
+        (changedKeys?: ReadonlySet<keyof PluginSettings>) => {
+          const plugin = this.plugin;
+          if (!plugin) return;
+          const newSettings = plugin.persistenceManager.getPluginSettings();
+          setupBasesSwipePrevention(this.containerEl, this.app, newSettings);
+          if (this.fullScreen) {
+            if (newSettings.fullScreen) {
+              this.fullScreen.mount();
+            } else {
+              this.fullScreen.unmount();
+            }
+          }
+          // Every changed key is render-inert — the swipe and full-screen sync
+          // above already applied them, and nothing else needs redoing.
+          if (changedKeys && allChangesRenderInert(changedKeys)) return;
+          // Widths are measured from the property text, which only these keys change — any other re-render reuses them
+          if (!changedKeys || anyChangeAffectsWidths(changedKeys)) {
+            resetPersistentWidthCache();
+          }
+          this.onDataUpdated();
+        }
+      )
+    );
+  }
+
+  /** Whether this render's only entry change is losing files the vault reported deleted, whatever deleted them — the card menu, the file explorer or sync. Such a render keeps the pane where it was, as a keyboard delete does, rather than returning to the top like a new search. Call before the render commits its mtimes; it consumes the paths it settles. */
+  protected takeDeletionOnlyChange(allEntries: readonly BasesEntry[]): boolean {
+    if (this.deletedPaths.size === 0) return false;
+    const previous = this.renderState.lastMtimes;
+    // A path the view never showed explains nothing here
+    for (const path of this.deletedPaths) {
+      if (!previous.has(path)) this.deletedPaths.delete(path);
+    }
+    const present = new Set<string>();
+    let onlyDeletions = true;
+    for (const entry of allEntries) {
+      // An entry the last render lacked is an addition, which no delete explains
+      if (!previous.has(entry.file.path)) onlyDeletions = false;
+      present.add(entry.file.path);
+    }
+    let removed = false;
+    for (const path of previous.keys()) {
+      if (present.has(path)) continue;
+      removed = true;
+      if (this.deletedPaths.has(path)) this.deletedPaths.delete(path);
+      else onlyDeletions = false;
+    }
+    return removed && onlyDeletions;
+  }
+
   /**
    * Re-clip the container's poster cards after a change that moves title or
    * subtitle text metrics without changing card DOM.
    *
-   * The interface font reaches `.card-title` through
-   * `var(--dynamic-views-title-font, inherit)`, so a theme switch re-metrics the
+   * `.card-title` inherits its font family, so a theme switch re-metrics the
    * text with no body class change, no plugin stylesheet mutation and no card
    * resize unless the line count changed — nothing else would re-clip.
    */
@@ -982,14 +1520,18 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Settings a genuinely new view renders with before its config carries them, or undefined for an existing view — whose choices are already in its config and must not be overridden by the template.
    *
+   * Reads the in-memory config rather than the `.base` file: a new Bases view is
+   * always created as `type: table`, and the user's switch to Grid or Masonry
+   * reaches disk only after Obsidian's save debounce — a file-based read would
+   * still see `table` and skip the view until then. Measured at 2058ms of
+   * titleless cards, `file.name` rendering as a property row.
+   *
    * Normally a no-op: repairConfig() has already written the template and the title seed into the config before the settings read. It covers a config repairConfig() has not reached yet — a group expansion between a config swap and the next update, for instance. Template spread last — a template that names a title must win over the seed.
    */
-  protected newViewTemplateOverrides(
-    isNewView: boolean
-  ): Partial<ViewDefaults> | undefined {
-    if (!isNewView) return undefined;
+  protected newViewTemplateOverrides(): Partial<ViewDefaults> | undefined {
+    if (!isUninitializedViewConfig(this.config)) return undefined;
     return newViewOverrides(
-      this.plugin.persistenceManager.getSettingsTemplate(this.viewKind)
+      this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
     );
   }
 
@@ -999,7 +1541,8 @@ export abstract class CardViewShared extends BasesView {
   ): ResolvedSettings {
     const settings = readBasesSettings(
       this.config,
-      this.plugin.persistenceManager.getPluginSettings(),
+      // Defaults for a render already under way when the plugin was disabled — the view is rebuilt on re-enable
+      this.plugin?.persistenceManager.getPluginSettings() ?? PLUGIN_SETTINGS,
       this.viewKind,
       this.staleConfigFallback(),
       templateOverrides
@@ -1038,6 +1581,11 @@ export abstract class CardViewShared extends BasesView {
     settings.titleProperty = swapped.titleProperty;
     settings.subtitleProperty = swapped.subtitleProperty;
     return settings;
+  }
+
+  /** Settings for the current render — readNormalizedSettings with new-view template overrides applied, the render path's ordinary way to read settings. */
+  protected readCurrentSettings(): ResolvedSettings {
+    return this.readNormalizedSettings(this.newViewTemplateOverrides());
   }
 
   /** Record a completed render's settings, paired with the config they came from — an unpaired assignment would silently restore the cross-view leak staleConfigFallback exists to prevent. */

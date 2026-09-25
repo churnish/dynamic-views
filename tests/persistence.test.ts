@@ -1,6 +1,8 @@
 import { vi } from 'vitest';
 import type { Mock } from 'vitest';
-import { PersistenceManager } from '../src/persistence';
+import { PersistenceManager, diffSparseSettingsKeys } from '../src/persistence';
+import { PLUGIN_SETTINGS_CHANGE } from '../src/constants';
+import type { PluginSettings } from '../src/types';
 import { Plugin } from 'obsidian';
 
 // Mock dependencies
@@ -28,7 +30,7 @@ describe('PersistenceManager', () => {
       const settings = manager.getPluginSettings();
       expect(settings).toBeDefined();
       // Returns defaults merged with empty stored data
-      expect(settings.randomizeAction).toBe('shuffle');
+      expect(settings.createdTimeProperty).toBe('created time');
     });
   });
 
@@ -56,14 +58,14 @@ describe('PersistenceManager', () => {
 
     it('should handle partial loaded data', async () => {
       const mockData = {
-        pluginSettings: { randomizeAction: 'random' },
+        pluginSettings: { createdTimeProperty: 'made on' },
       };
 
       mockPlugin.loadData = vi.fn().mockResolvedValue(mockData);
       await manager.load();
 
       const settings = manager.getPluginSettings();
-      expect(settings.randomizeAction).toBe('random');
+      expect(settings.createdTimeProperty).toBe('made on');
       // Default value preserved
       expect(settings.smartTimestamp).toBe(false);
     });
@@ -78,7 +80,9 @@ describe('PersistenceManager', () => {
       });
       await manager.load();
 
-      expect(manager.getPluginSettings().randomizeAction).toBe('shuffle');
+      expect(manager.getPluginSettings().createdTimeProperty).toBe(
+        'created time'
+      );
     });
 
     it('falls back to empty pluginSettings when the stored value is an array', async () => {
@@ -87,7 +91,9 @@ describe('PersistenceManager', () => {
       });
       await manager.load();
 
-      expect(manager.getPluginSettings().randomizeAction).toBe('shuffle');
+      expect(manager.getPluginSettings().createdTimeProperty).toBe(
+        'created time'
+      );
     });
 
     it('falls back to empty templates when the stored value is not an object', async () => {
@@ -226,12 +232,12 @@ describe('PersistenceManager', () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         pluginSettings: {
           someRemovedSetting: 'whatever',
-          randomizeAction: 'random',
+          createdTimeProperty: 'made on',
         },
       });
       await manager.load();
 
-      expect(savedPluginSettings()).toEqual({ randomizeAction: 'random' });
+      expect(savedPluginSettings()).toEqual({ createdTimeProperty: 'made on' });
     });
 
     it('should strip a key whose value equals its default but keep one that differs', async () => {
@@ -306,6 +312,66 @@ describe('PersistenceManager', () => {
     });
   });
 
+  // Views read the broadcast keys to skip work a render-inert key never needs,
+  // so a key must be reported whichever way its stored entry moved
+  describe('setPluginSettings — change broadcast', () => {
+    it('broadcasts exactly the keys that changed', async () => {
+      await manager.setPluginSettings({
+        smartTimestamp: true,
+        folderCommands: false,
+      });
+
+      expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
+        PLUGIN_SETTINGS_CHANGE,
+        new Set(['smartTimestamp', 'folderCommands'])
+      );
+    });
+
+    it('broadcasts a key a reset to its default removed from storage', async () => {
+      await manager.setPluginSettings({
+        smartTimestamp: true,
+        folderCommands: false,
+      });
+      vi.mocked(mockPlugin.app.workspace.trigger).mockClear();
+
+      await manager.setPluginSettings({ smartTimestamp: false });
+
+      expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
+        PLUGIN_SETTINGS_CHANGE,
+        new Set(['smartTimestamp'])
+      );
+    });
+  });
+
+  describe('diffSparseSettingsKeys', () => {
+    it('reports a key whose value differs', () => {
+      expect(
+        diffSparseSettingsKeys<PluginSettings>(
+          { smartTimestamp: true },
+          { smartTimestamp: false }
+        )
+      ).toEqual(new Set(['smartTimestamp']));
+    });
+
+    it('reports a key present on one side only, in either direction', () => {
+      expect(
+        diffSparseSettingsKeys<PluginSettings>(
+          { smartTimestamp: true },
+          { folderCommands: false }
+        )
+      ).toEqual(new Set(['smartTimestamp', 'folderCommands']));
+    });
+
+    it('reports nothing for equivalent objects, whatever their key order', () => {
+      expect(
+        diffSparseSettingsKeys<PluginSettings>(
+          { smartTimestamp: true, folderCommands: false },
+          { folderCommands: false, smartTimestamp: true }
+        ).size
+      ).toBe(0);
+    });
+  });
+
   describe('save', () => {
     it('should save sparse data to plugin', async () => {
       await manager.setPluginSettings({ smartTimestamp: true });
@@ -320,7 +386,7 @@ describe('PersistenceManager', () => {
   describe('getPluginSettings', () => {
     it('should return merged defaults with stored settings', () => {
       const settings = manager.getPluginSettings();
-      expect(settings.randomizeAction).toBe('shuffle');
+      expect(settings.createdTimeProperty).toBe('created time');
     });
   });
 
@@ -345,7 +411,7 @@ describe('PersistenceManager', () => {
     });
 
     it('should save after updating', async () => {
-      await manager.setPluginSettings({ randomizeAction: 'random' });
+      await manager.setPluginSettings({ createdTimeProperty: 'made on' });
 
       expect(mockPlugin.saveData).toHaveBeenCalled();
     });
@@ -353,7 +419,7 @@ describe('PersistenceManager', () => {
     it('should sanitize settings', async () => {
       const { sanitizeObject } = (await import('../src/utils/sanitize')) as any;
 
-      await manager.setPluginSettings({ randomizeAction: 'test' });
+      await manager.setPluginSettings({ createdTimeProperty: 'test' });
 
       expect(sanitizeObject).toHaveBeenCalled();
     });

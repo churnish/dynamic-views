@@ -75,6 +75,8 @@ vi.mock('../../src/utils/link-parser', async (importOriginal) => ({
 }));
 vi.mock('../../src/core/image-viewer', () => ({
   handleImageViewerTrigger: vi.fn(),
+  // Live by default, so a click inside an embed reaches the card handler's ordinary image exclusion unless a test says otherwise
+  isImageViewerTriggerLive: vi.fn(() => true),
   cleanupAllViewers: vi.fn(),
   setViewerImageSet: vi.fn(),
 }));
@@ -118,6 +120,8 @@ vi.mock('../../src/core/hover-and-touch', () => ({
   canPrimaryHover: vi.fn(),
   deferContainerHoverDrop: vi.fn(),
   isHoverPointer: vi.fn(),
+  // The real tag drag handler releases the card's hover source through this
+  setInteractSource: vi.fn(),
   setupHoverIntent: vi.fn(),
   setupTouchPress: vi.fn(),
 }));
@@ -129,24 +133,25 @@ vi.mock('../../src/core/keyboard-nav', () => ({
 // src/core/constants is deliberately NOT mocked — a hardcoded copy of
 // VISIBLE_BODY_SELECTOR would let the structural-class tests pass against a
 // selector the production module no longer uses.
-vi.mock('../../src/core/notebook-navigator', () => ({
+// openTagSearch stays real so the tag click suite can assert the global search it falls back to. Its own Notebook Navigator check reads the plugin setting off `app`, which no test app carries.
+vi.mock('../../src/core/notebook-navigator', async (importOriginal) => ({
+  openTagSearch: (
+    await importOriginal<typeof import('../../src/core/notebook-navigator')>()
+  ).openTagSearch,
   shouldUseNotebookNavigator: vi.fn(),
-  navigateToTagInNotebookNavigator: vi.fn(),
   navigateToFolderInNotebookNavigator: vi.fn(),
   revealFileInNotebookNavigator: vi.fn(),
 }));
 vi.mock('../../src/core/property-measure', () => ({
-  measurePropertyFields: vi.fn(),
+  measureCardPairsBatch: vi.fn(),
   registerCardMeasurementIdentity: vi.fn(),
-  remeasureCardPairs: vi.fn(),
 }));
 vi.mock('../../src/core/content-visibility', () => ({
   CONTENT_HIDDEN_CLASS: 'content-hidden',
 }));
-vi.mock('../../src/core/property-helpers', () => ({
-  isTagProperty: vi.fn(),
-  isFileProperty: vi.fn(),
-  isFormulaProperty: vi.fn(),
+// The property-name predicates stay real: the renderer resolves which tag list a property shows through them, and stubs would render no tags at all.
+vi.mock('../../src/core/property-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/property-helpers')>()),
   shouldCollapseField: vi.fn(),
   computeInvertPairs: vi.fn(),
 }));
@@ -156,8 +161,9 @@ vi.mock('../../src/utils/owner-window', () => ({
   // failing with an opaque "Cannot read properties of undefined" instead.
   getOwnerWindow: vi.fn(() => globalThis.window),
 }));
-vi.mock('../../src/core/poster', () => ({
-  clipPosterStaticOverflow: vi.fn(),
+// isClippablePosterCard stays real: the card size observer suite asserts on which cards reach the clipper, and a stubbed predicate would let it pass against a selection the production code no longer makes.
+vi.mock('../../src/core/poster', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/poster')>()),
   clipPosterStaticOverflowBatch: vi.fn(),
   handlePosterTapReveal: vi.fn(),
   resetPosterClipping: vi.fn(),
@@ -177,9 +183,13 @@ import { getOwnerWindow } from '../../src/utils/owner-window';
 import {
   clearStyleSettingsCache,
   getEmptyValueMarker,
+  getHideEmptyMode,
+  getListSeparator,
   isCoverScrubMode,
   isSlideshowEnabled,
   isThumbnailScrubbingDisabled,
+  shouldHideMissingProperties,
+  showTagHashPrefix,
 } from '../../src/utils/style-settings';
 import {
   createPreloadState,
@@ -194,10 +204,13 @@ import {
   markImageBroken,
   scheduleAllImagesFailed,
 } from '../../src/core/image-loader';
-import { measurePropertyFields } from '../../src/core/property-measure';
+import { measureCardPairsBatch } from '../../src/core/property-measure';
 import { findLinksInText } from '../../src/utils/link-parser';
 import { createPreloadBrokenHandler } from '../../src/core/slideshow';
-import { setViewerImageSet } from '../../src/core/image-viewer';
+import {
+  isImageViewerTriggerLive,
+  setViewerImageSet,
+} from '../../src/core/image-viewer';
 import {
   getFileExtInfo,
   getFileTypeIcon,
@@ -207,7 +220,8 @@ import { showFileContextMenu } from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { ResolvedSettings } from '../../src/types';
 import type { ParsedLink } from '../../src/utils/link-parser';
-import { canHover } from '../../src/core/hover-and-touch';
+import { canHover, canHoverInput } from '../../src/core/hover-and-touch';
+import { computeInvertPairs } from '../../src/core/property-helpers';
 import { Platform, TFile } from 'obsidian';
 import type { BasesEntry, BasesViewConfig } from 'obsidian';
 
@@ -294,9 +308,8 @@ function useCardContainer(): () => HTMLElement {
   return () => container;
 }
 
-/** Property rows reach two mocked modules: the measurement pass wants an observer list back, and text renders through the link parser. */
+/** Property rows render their text through the mocked link parser, which returns nothing unless stubbed. */
 function stubPropertyRendering(): void {
-  vi.mocked(measurePropertyFields).mockReturnValue([]);
   vi.mocked(findLinksInText).mockImplementation((text: string) => [
     { type: 'text', content: text },
   ]);
@@ -3930,7 +3943,8 @@ describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
   const makeStub = () => ({
     iconAlignmentMeasured: true,
     releaseModNavSuppression: vi.fn(),
-    propertyObservers: [],
+    cardSizeObserver: null,
+    cardSizeObserverWin: null,
     slideshowCleanups: [],
     activeScope: null,
     app: {},
@@ -3956,63 +3970,213 @@ describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
   });
 });
 
-describe('rerenderProperties — measurement observer replacement', () => {
+describe('SharedCardRenderer — card size observer', () => {
   const app = makeRenderApp();
   const cardData = (): CardData =>
     ({
       path: 'Note.md',
       title: 'Note',
-      properties: [{ name: 'note.status', value: 'Active' }],
+      properties: [],
     }) as unknown as CardData;
-  const settings = () => ({ ...VIEW_DEFAULTS }) as ResolvedSettings;
+  const posterSettings = () => viewSettings({ imageFormat: 'poster' });
 
-  /** Mints a real instance of the owner window's ResizeObserver per call, so
-   *  each one has its own spyable `disconnect` — the one thing this test needs
-   *  to exist, since the real measurePropertyFields is mocked module-wide. */
-  class SpyResizeObserver {
-    disconnect = vi.fn();
+  /** Records every instance the renderer builds, with the callback it was handed, so a test can deliver entries by hand. */
+  class RecordingResizeObserver {
+    static instances: RecordingResizeObserver[] = [];
     observe = vi.fn();
     unobserve = vi.fn();
+    disconnect = vi.fn();
+
+    constructor(readonly callback: ResizeObserverCallback) {
+      RecordingResizeObserver.instances.push(this);
+    }
+
+    /** One entry per card, as a real delivery hands over for the cards that resized. */
+    deliver(cards: HTMLElement[]): void {
+      this.callback(
+        cards.map((target) => ({ target }) as unknown as ResizeObserverEntry),
+        this
+      );
+    }
+  }
+
+  /** jsdom lays nothing out, so every size the observer reads is pinned per card. */
+  function setCardSize(el: HTMLElement, width: number, height: number): void {
+    Object.defineProperty(el, 'offsetWidth', {
+      configurable: true,
+      get: () => width,
+    });
+    Object.defineProperty(el, 'offsetHeight', {
+      configurable: true,
+      get: () => height,
+    });
+  }
+
+  /** The renderer's one observer — asserting the count is part of every test that reads it. */
+  function onlyObserver(): RecordingResizeObserver {
+    expect(RecordingResizeObserver.instances).toHaveLength(1);
+    return RecordingResizeObserver.instances[0];
+  }
+
+  /** The cards the one call to a batch mock received. */
+  function onlyBatch(mock: Mock): unknown[] {
+    expect(mock).toHaveBeenCalledTimes(1);
+    return [...(mock.mock.calls[0][0] as Iterable<unknown>)];
+  }
+
+  /** By identity: toEqual compares DOM nodes with isEqualNode, which cannot tell two identically rendered cards apart. */
+  function expectSameCards(actual: unknown[], expected: HTMLElement[]): void {
+    expect(actual).toHaveLength(expected.length);
+    expected.forEach((el, i) => expect(actual[i]).toBe(el));
   }
 
   const container = useCardContainer();
 
   beforeEach(() => {
+    RecordingResizeObserver.instances = [];
     (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
-      SpyResizeObserver;
+      RecordingResizeObserver;
     stubPropertyRendering();
-    // Cleared, not just reimplemented — the test below reads every call's result by position, and suites above render property rows too.
-    vi.mocked(measurePropertyFields).mockClear();
-    vi.mocked(measurePropertyFields).mockImplementation(
-      (cardEl: HTMLElement) => [
-        new (
-          getOwnerWindow(cardEl).ResizeObserver as typeof SpyResizeObserver
-        )(),
-      ]
+    vi.mocked(measureCardPairsBatch).mockClear();
+    vi.mocked(clipPosterStaticOverflowBatch).mockClear();
+    // An imageless poster card is clippable only inside a Grid
+    container().classList.add('dynamic-views-grid');
+  });
+
+  it('builds one observer for every card it renders and observes each', () => {
+    const renderer = rendererFor(app);
+    const els = [0, 1, 2].map(
+      () =>
+        renderer.renderCard(container(), cardData(), NOTE_ENTRY, viewSettings())
+          .el
+    );
+
+    expectSameCards(
+      onlyObserver().observe.mock.calls.map(([el]) => el),
+      els
     );
   });
 
-  it("disconnects the card's previous measurement observer on every call, leaving exactly one live", () => {
+  it("stops observing a card on the card's own cleanup", () => {
     const renderer = rendererFor(app);
-    const { el } = renderer.renderCard(
+    const handle = renderer.renderCard(
       container(),
       cardData(),
       NOTE_ENTRY,
-      settings()
+      viewSettings()
     );
 
-    renderer.rerenderProperties(el, cardData(), NOTE_ENTRY, settings());
-    renderer.rerenderProperties(el, cardData(), NOTE_ENTRY, settings());
+    handle.cleanup();
 
-    const observers = vi
-      .mocked(measurePropertyFields)
-      .mock.results.map((r) => r.value[0] as SpyResizeObserver);
+    const { unobserve } = onlyObserver();
+    expect(unobserve).toHaveBeenCalledTimes(1);
+    expect(unobserve.mock.calls[0][0]).toBe(handle.el);
+  });
 
-    // Initial render + two rerenderProperties() calls
-    expect(observers).toHaveLength(3);
-    expect(observers[0].disconnect).toHaveBeenCalledTimes(1);
-    expect(observers[1].disconnect).toHaveBeenCalledTimes(1);
-    expect(observers[2].disconnect).not.toHaveBeenCalled();
+  it('disconnects the observer on renderer cleanup', () => {
+    const renderer = rendererFor(app);
+    renderer.renderCard(container(), cardData(), NOTE_ENTRY, viewSettings());
+
+    renderer.cleanup();
+
+    expect(onlyObserver().disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('measures every resized card in one batch, and clips only the clippable cards whose size changed', () => {
+    const renderer = rendererFor(app);
+    const render = (settings: ResolvedSettings) =>
+      renderer.renderCard(container(), cardData(), NOTE_ENTRY, settings).el;
+    const grown = render(posterSettings());
+    const unchanged = render(posterSettings());
+    const notPoster = render(viewSettings({ imageFormat: 'cover' }));
+    for (const el of [grown, unchanged, notPoster]) setCardSize(el, 300, 400);
+    const observer = onlyObserver();
+    // The first delivery records each poster card's clip size
+    observer.deliver([grown, unchanged, notPoster]);
+    vi.mocked(measureCardPairsBatch).mockClear();
+    vi.mocked(clipPosterStaticOverflowBatch).mockClear();
+
+    setCardSize(grown, 320, 420);
+    observer.deliver([grown, unchanged, notPoster]);
+
+    expectSameCards(onlyBatch(vi.mocked(measureCardPairsBatch)), [
+      grown,
+      unchanged,
+      notPoster,
+    ]);
+    expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [
+      grown,
+    ]);
+  });
+
+  it('leaves content-hidden and unsized cards out of a delivery', () => {
+    const renderer = rendererFor(app);
+    const render = () =>
+      renderer.renderCard(container(), cardData(), NOTE_ENTRY, posterSettings())
+        .el;
+    const visible = render();
+    const hidden = render();
+    const unsized = render();
+    setCardSize(visible, 300, 400);
+    setCardSize(hidden, 300, 400);
+    setCardSize(unsized, 0, 0);
+    hidden.classList.add('content-hidden');
+
+    onlyObserver().deliver([visible, hidden, unsized]);
+
+    expectSameCards(onlyBatch(vi.mocked(measureCardPairsBatch)), [visible]);
+    expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [
+      visible,
+    ]);
+  });
+
+  it('skips the first delivery for a card clipPosterCards already clipped at that size', () => {
+    const renderer = rendererFor(app);
+    const el = renderer.renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      posterSettings()
+    ).el;
+    setCardSize(el, 300, 400);
+
+    renderer.clipPosterCards([el]);
+    expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [el]);
+    vi.mocked(clipPosterStaticOverflowBatch).mockClear();
+
+    onlyObserver().deliver([el]);
+
+    expectSameCards(onlyBatch(vi.mocked(measureCardPairsBatch)), [el]);
+    expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
+  });
+
+  it('clipPosterCards leaves content-hidden and non-poster cards out of the batch', () => {
+    const renderer = rendererFor(app);
+    const poster = renderer.renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      posterSettings()
+    ).el;
+    const hiddenPoster = renderer.renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      posterSettings()
+    ).el;
+    const notPoster = renderer.renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      viewSettings({ imageFormat: 'cover' })
+    ).el;
+    hiddenPoster.classList.add('content-hidden');
+
+    renderer.clipPosterCards([poster, hiddenPoster, notPoster]);
+
+    expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [
+      poster,
+    ]);
   });
 });
 
@@ -4199,5 +4363,363 @@ describe('applyViewContainerStyles — line and mode variables', () => {
     expect(
       container.classList.contains('dynamic-views-icon-position-top')
     ).toBe(true);
+  });
+});
+
+describe('SharedCardRenderer render context', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  const cardData = (names: string[] = []): CardData =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: names.map((name) => ({ name, value: 'value' })),
+    }) as unknown as CardData;
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    for (const mock of [
+      canHover,
+      canHoverInput,
+      shouldHideMissingProperties,
+      getHideEmptyMode,
+      computeInvertPairs,
+    ]) {
+      vi.mocked(mock).mockClear();
+    }
+  });
+
+  it('reads hover capability and the hide flags once for every card sharing a settings object', () => {
+    const renderer = rendererFor(app);
+    const settings = viewSettings();
+
+    for (let i = 0; i < 3; i++) {
+      renderer.renderCard(
+        container(),
+        cardData(['note.a']),
+        NOTE_ENTRY,
+        settings
+      );
+    }
+
+    expect(canHoverInput).toHaveBeenCalledTimes(1);
+    expect(canHover).toHaveBeenCalledTimes(1);
+    expect(shouldHideMissingProperties).toHaveBeenCalledTimes(1);
+    expect(getHideEmptyMode).toHaveBeenCalledTimes(1);
+  });
+
+  // Settings are re-resolved into a new object on every data update, and every full render runs cleanup — either one must re-read
+  it('reads them again for a new settings object, and after cleanup', () => {
+    const renderer = rendererFor(app);
+    const settings = viewSettings();
+
+    renderer.renderCard(container(), cardData(), NOTE_ENTRY, settings);
+    renderer.renderCard(container(), cardData(), NOTE_ENTRY, viewSettings());
+    renderer.cleanup();
+    renderer.renderCard(container(), cardData(), NOTE_ENTRY, settings);
+
+    expect(canHoverInput).toHaveBeenCalledTimes(3);
+  });
+
+  it('pairs a shared row list once, and again for a card whose rows differ', () => {
+    const renderer = rendererFor(app);
+    const settings = viewSettings({
+      showPropertiesSideBySide: false,
+      invertPropertyPairing: 'note.a',
+    });
+
+    for (let i = 0; i < 3; i++) {
+      renderer.renderCard(
+        container(),
+        cardData(['note.a', 'note.b']),
+        NOTE_ENTRY,
+        settings
+      );
+    }
+    renderer.renderCard(
+      container(),
+      cardData(['note.b', 'note.a']),
+      NOTE_ENTRY,
+      settings
+    );
+
+    expect(computeInvertPairs).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('renderCard — tag classes', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(getListSeparator).mockReturnValue(', ');
+  });
+
+  it('renders subtitle tags as plain list text, with no anchor or tag class', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        subtitle: 'alpha',
+        yamlTags: ['alpha', 'beta'],
+        tags: [],
+        properties: [],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({
+        titleProperty: 'note.title',
+        subtitleProperty: 'note.tags',
+      })
+    );
+
+    const items = [
+      ...el.querySelectorAll<HTMLElement>(
+        '.card-subtitle .list-wrapper .list-item'
+      ),
+    ];
+    expect(items.map((item) => item.textContent)).toEqual(['alpha', 'beta']);
+    expect(el.querySelectorAll('.card-subtitle a')).toHaveLength(0);
+    expect(
+      el.querySelectorAll('.card-subtitle .tag, .card-subtitle .subtitle-tag')
+    ).toHaveLength(0);
+  });
+
+  it('keeps the tag class on property-row tags', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        yamlTags: ['alpha'],
+        tags: [],
+        properties: [{ name: 'note.tags', value: 'alpha' }],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({ titleProperty: 'note.title' })
+    );
+
+    const tagEls = [...el.querySelectorAll('.card-properties .tags-wrapper a')];
+    expect(tagEls).toHaveLength(1);
+    expect(tagEls[0].classList.contains('tag')).toBe(true);
+    expect(tagEls[0].classList.contains('subtitle-tag')).toBe(false);
+  });
+
+  /** Both lists set and different, so a test can tell which one a tag property read. */
+  const TAGGED_CARD = {
+    path: 'Note.md',
+    title: 'Note',
+    subtitle: 'alpha',
+    yamlTags: ['alpha', 'beta'],
+    tags: ['alpha', 'beta', 'body'],
+    properties: [],
+  } as unknown as CardData;
+
+  const subtitleSettings = (subtitleProperty: string) =>
+    viewSettings({ titleProperty: 'note.title', subtitleProperty });
+
+  const subtitleTags = (el: HTMLElement) => [
+    ...el.querySelectorAll<HTMLElement>(
+      '.card-subtitle .list-wrapper .list-item'
+    ),
+  ];
+
+  // file.tags includes the tags written in the note body, so it reads the other list
+  it('renders file tags in a subtitle from the full tag list', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      TAGGED_CARD,
+      NOTE_ENTRY,
+      subtitleSettings('file.tags')
+    );
+
+    expect(subtitleTags(el).map((item) => item.textContent)).toEqual([
+      'alpha',
+      'beta',
+      'body',
+    ]);
+  });
+
+  it('separates subtitle tag items with list separators, and property-row tags with none', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      { ...TAGGED_CARD, properties: [{ name: 'file.tags', value: 'alpha' }] },
+      NOTE_ENTRY,
+      subtitleSettings('note.tags')
+    );
+
+    const separators = [
+      ...el.querySelectorAll('.card-subtitle .list-wrapper .list-separator'),
+    ];
+    expect(separators.map((sep) => sep.textContent)).toEqual([', ']);
+    const rowWrapper = el.querySelector('.card-properties .tags-wrapper');
+    expect(rowWrapper?.childElementCount).toBe(3);
+    expect(rowWrapper?.childNodes).toHaveLength(3);
+  });
+
+  // Starts with no subtitle, so the re-render builds one rather than replacing one
+  it('builds a subtitle with plain-text tag items on a surgical re-render', () => {
+    const renderer = rendererFor(app);
+    const settings = subtitleSettings('note.tags');
+    const { el } = renderer.renderCard(
+      container(),
+      { ...TAGGED_CARD, subtitle: undefined },
+      NOTE_ENTRY,
+      settings
+    );
+    expect(el.querySelector('.card-subtitle')).toBeNull();
+
+    renderer.rerenderSubtitle(
+      el,
+      { ...TAGGED_CARD, yamlTags: ['gamma'] },
+      NOTE_ENTRY,
+      settings
+    );
+
+    expect(subtitleTags(el).map((item) => item.textContent)).toEqual(['gamma']);
+    expect(el.querySelectorAll('.card-subtitle a')).toHaveLength(0);
+  });
+
+  it('replaces the tags of an existing subtitle on a surgical re-render', () => {
+    const renderer = rendererFor(app);
+    const settings = subtitleSettings('note.tags');
+    const { el } = renderer.renderCard(
+      container(),
+      TAGGED_CARD,
+      NOTE_ENTRY,
+      settings
+    );
+    expect(subtitleTags(el)).toHaveLength(2);
+
+    renderer.rerenderSubtitle(
+      el,
+      { ...TAGGED_CARD, yamlTags: ['gamma', 'delta'] },
+      NOTE_ENTRY,
+      settings
+    );
+
+    expect(el.querySelectorAll('.card-subtitle')).toHaveLength(1);
+    expect(subtitleTags(el).map((item) => item.textContent)).toEqual([
+      'gamma',
+      'delta',
+    ]);
+  });
+
+  it('calls no tag search when a subtitle tag item is clicked', () => {
+    const openGlobalSearch = vi.fn();
+    const searchApp = {
+      ...makeRenderApp(),
+      internalPlugins: {
+        plugins: {
+          'global-search': { enabled: true, instance: { openGlobalSearch } },
+        },
+      },
+    };
+    const { el } = rendererFor(searchApp).renderCard(
+      container(),
+      TAGGED_CARD,
+      NOTE_ENTRY,
+      subtitleSettings('note.tags')
+    );
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    subtitleTags(el)[1].dispatchEvent(click);
+
+    expect(openGlobalSearch).not.toHaveBeenCalled();
+  });
+
+  // Show tag hash styles property-row tags only; subtitle tags are plain text and never carry the #
+  it.each([false, true])(
+    'leaves # off subtitle tags and follows the tag hash setting (%s) on row tags',
+    (hashOn) => {
+      vi.mocked(showTagHashPrefix).mockReturnValue(hashOn);
+      const { el } = rendererFor(app).renderCard(
+        container(),
+        { ...TAGGED_CARD, properties: [{ name: 'file.tags', value: 'alpha' }] },
+        NOTE_ENTRY,
+        subtitleSettings('note.tags')
+      );
+      vi.mocked(showTagHashPrefix).mockReset();
+
+      expect(subtitleTags(el).map((item) => item.textContent)).toEqual([
+        'alpha',
+        'beta',
+      ]);
+      const rowTags = [
+        ...el.querySelectorAll<HTMLElement>('.card-properties .tags-wrapper a'),
+      ];
+      expect(rowTags.map((tagEl) => tagEl.textContent)).toEqual(
+        ['alpha', 'beta', 'body'].map((tag) => (hashOn ? `#${tag}` : tag))
+      );
+    }
+  );
+});
+
+// A card image with no pixels on screen is a placeholder: the embed handler lets its press through, and the card handler must then treat it as a press on a card with no image
+describe('renderCard — placeholder image click', () => {
+  const openFile = vi.fn();
+  const file = Object.assign(new TFile(), { path: 'Note.md' });
+  const app = {
+    ...makeRenderApp(),
+    vault: { getAbstractFileByPath: vi.fn(() => file) },
+    workspace: { trigger: vi.fn(), getLeaf: vi.fn(() => ({ openFile })) },
+  };
+
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    vi.mocked(filterBrokenUrls).mockImplementation((urls) => urls);
+    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
+    vi.mocked(isSlideshowEnabled).mockReturnValue(false);
+    vi.mocked(isThumbnailScrubbingDisabled).mockReturnValue(true);
+    openFile.mockClear();
+  });
+
+  afterEach(() => {
+    // Back to the factory's live default for every suite after this one
+    vi.mocked(isImageViewerTriggerLive).mockReset();
+  });
+
+  /** Clicks a cover card's image and returns a spy on the ancestor a third-party image plugin would listen from. The embed's own handler is mocked, so the card handler is the only one acting on the press. */
+  function clickCoverImage(): Mock {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        imageUrl: ['https://example.com/placeholder-cover.png'],
+        properties: [],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({
+        imageFormat: 'cover',
+        imagePosition: 'top',
+        imageProperty: 'note.image',
+        openOnTitle: false,
+      })
+    );
+    const outerClick = vi.fn();
+    container().addEventListener('click', outerClick);
+    el.querySelector('.dynamic-views-image-embed img')!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true })
+    );
+    return outerClick;
+  }
+
+  it("opens the card's file for a press on an unpainted image, and stops propagation", () => {
+    vi.mocked(isImageViewerTriggerLive).mockReturnValue(false);
+
+    const outerClick = clickCoverImage();
+
+    expect(openFile).toHaveBeenCalledWith(file);
+    expect(outerClick).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing for a press on a painted image', () => {
+    clickCoverImage();
+
+    expect(openFile).not.toHaveBeenCalled();
   });
 });

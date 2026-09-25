@@ -376,10 +376,12 @@ function isClipped(card: HTMLElement, port: HTMLElement): boolean {
  *  emitted at all. Worse, the instant scroll's own `scrollend` arrives before
  *  the drift, finds nothing wrong and cancels the check.
  *
- *  `expectedOffset` is where the element sat immediately after the scroll, so
- *  the test is "has it moved since", needing no knowledge of scroll padding or
- *  margins. At most one correction, taken instantly so it cannot restart the
- *  race. */
+ *  The aligned modes are judged against the edge the scroll was aiming for, not
+ *  against where the element sat when the scroll was issued: every reveal is
+ *  smooth, so at that moment it had not moved yet, and the old "has it moved
+ *  since" test fired after every smooth `start`, snapping a landing that was
+ *  only 0.5px off — one device pixel, seen as an overshoot and snap back. At
+ *  most one correction, taken instantly so it cannot restart the race. */
 /**
  * The correction scheduled by the most recent reveal, so the next reveal can
  * cancel it.
@@ -408,8 +410,7 @@ function cancelPendingCorrection(): void {
 function correctAfterScroll(
   el: HTMLElement,
   port: HTMLElement,
-  block: ScrollLogicalPosition,
-  expectedOffset: number
+  block: ScrollLogicalPosition
 ): void {
   const win = getOwnerWindow(el);
   let remaining = SCROLL_SETTLE_SAMPLES;
@@ -444,9 +445,14 @@ function correctAfterScroll(
     // of 8 before this branch existed.
     let needed: boolean;
     if (block === 'start') {
+      // `start` puts the top of the element's scroll-margin box on the port's
+      // padding edge, so a group section, whose scroll margin cancels part of
+      // the padding, is judged against its own landing line.
+      const target =
+        (parseFloat(win.getComputedStyle(port).scrollPaddingTop) || 0) +
+        (parseFloat(win.getComputedStyle(el).scrollMarginTop) || 0);
       needed =
-        Math.abs(elRect.top - portRect.top - expectedOffset) >
-        SCROLL_DRIFT_TOLERANCE;
+        Math.abs(elRect.top - portRect.top - target) > SCROLL_DRIFT_TOLERANCE;
     } else if (block === 'end') {
       // An oversized card never reaches here — planCardReveal sends it to
       // `start` — so this can never fight a card that cannot fit.
@@ -498,15 +504,10 @@ export function revealIfClipped(card: HTMLElement): void {
 function revealCard(card: HTMLElement, block: ScrollLogicalPosition): void {
   cancelPendingCorrection();
   const port = findScrollPort(card);
-  const offsetIn = (el: HTMLElement) =>
-    Math.abs(
-      el.getBoundingClientRect().top -
-        (port as HTMLElement).getBoundingClientRect().top
-    );
 
   if (block === 'nearest') {
     card.scrollIntoView({ block, behavior: 'smooth' });
-    if (port) correctAfterScroll(card, port, 'nearest', offsetIn(card));
+    if (port) correctAfterScroll(card, port, 'nearest');
     return;
   }
   const win = getOwnerWindow(card);
@@ -534,7 +535,7 @@ function revealCard(card: HTMLElement, block: ScrollLogicalPosition): void {
       // as random. Chromium caps smooth-scroll duration rather than scaling it
       // with distance, so the long case it protected costs little.
       anchor.scrollIntoView({ block, behavior: 'smooth' });
-      if (port) correctAfterScroll(anchor, port, block, offsetIn(anchor));
+      if (port) correctAfterScroll(anchor, port, block);
     });
   });
 }
@@ -1011,13 +1012,13 @@ export function isImageViewerBlockingNav(
   container: HTMLElement | null
 ): boolean {
   // O(1) module state before a document-wide query: this runs on every arrow
-  // keypress, once per open card view, and no viewer open is the common case
+  // keypress, once per open Grid or Masonry view, and no image viewer open is the common case
   if (!hasOpenViewer()) return false;
   const doc = container?.ownerDocument ?? document;
   // A closing clone stays mounted, and keeps `.is-zoomed`, for the length of its
   // close animation — but its keys are already gone, so it must not keep
   // blocking card navigation for those frames.
-  // Any open viewer blocks every view in its document: it covers the whole
+  // Any open image viewer blocks every view in its document: it covers the whole
   // window, so no card behind it is reachable whichever view owns it.
   return !!doc.querySelector(
     '.dynamic-views-image-embed.is-zoomed:not([data-closing])'
@@ -1034,15 +1035,16 @@ export function isImageViewerBlockingNav(
  * @property _focusCleanup - Cleanup function for focusout listener, used to
  *   prevent duplicate handler registration on re-initialization.
  * @property _ringFadeTimer - Closes the window in which the ring may animate in.
- * @property _navDeleteHold - Timer id while a delete is in flight; its presence
- *   is what suppresses the focusout reset. See holdKeyboardNavAcrossDelete.
+ * @property _navDeleteHold - True while a delete is in flight, which suppresses the focusout reset. See holdKeyboardNavAcrossDelete.
+ * @property _navDeleteHoldTimer - Ceiling on a completed delete's hold. See lapseKeyboardNavHold.
  */
 export interface FocusManagedContainer extends HTMLElement {
   _keyboardNavActive?: boolean;
   _intentionalFocus?: boolean;
   _focusCleanup?: () => void;
   _ringFadeTimer?: number;
-  _navDeleteHold?: number;
+  _navDeleteHold?: boolean;
+  _navDeleteHoldTimer?: number;
 }
 
 /**
@@ -1071,10 +1073,7 @@ const RING_FADE_CLASS = 'dynamic-views-keyboard-nav-fading';
  *  unparseable — the same 140ms the stylesheet falls back to. */
 const RING_FADE_FALLBACK_MS = 140;
 
-/** Ceiling on the delete hold, in case neither of the two paths that normally end
- *  it is reached — the cancelled delete that releases it, or the completed one
- *  whose render replaces the container outright. Long enough to outlast a
- *  confirmation modal the user is reading. */
+/** Ceiling on a completed delete's hold, in case its render never replaces the container. Counted from the prompt settling, never from the keypress: Obsidian can follow the confirmation with a second prompt about unlinked attachments, and a ceiling that ran out while the user read the first let the second one's focusout switch navigation off. */
 const NAV_DELETE_HOLD_MS = 2000;
 
 /** The ring's fade length, in milliseconds, as the stylesheet resolves it. Read
@@ -1135,17 +1134,26 @@ export function setKeyboardNavActive(
  *  A confirmation modal takes focus off the card, and that focusout carries a
  *  null relatedTarget, so the container's own handler would deactivate nav —
  *  leaving a cancelled delete's card ringless once the modal hands focus back.
- *  Released by the cancel path; a completed delete's render replaces the
- *  container instead, which is why this also arms a safety timer. */
+ *  Holds for as long as the prompt is open. The cancel path releases it; a completed delete's render replaces the container instead, so completion only starts a ceiling — see lapseKeyboardNavHold. */
 export function holdKeyboardNavAcrossDelete(
   container: HTMLElement | null
 ): void {
   if (!container) return;
   const el = container as FocusManagedContainer;
+  window.clearTimeout(el._navDeleteHoldTimer);
+  el._navDeleteHoldTimer = undefined;
+  el._navDeleteHold = true;
+}
+
+/** Let a completed delete's hold run out. Its render normally replaces the container first, so this is only a ceiling. */
+export function lapseKeyboardNavHold(container: HTMLElement | null): void {
+  if (!container) return;
+  const el = container as FocusManagedContainer;
   // Main window, never the popout's — see the note in setKeyboardNavActive.
-  window.clearTimeout(el._navDeleteHold);
-  el._navDeleteHold = window.setTimeout(() => {
-    el._navDeleteHold = undefined;
+  window.clearTimeout(el._navDeleteHoldTimer);
+  el._navDeleteHoldTimer = window.setTimeout(() => {
+    el._navDeleteHold = false;
+    el._navDeleteHoldTimer = undefined;
   }, NAV_DELETE_HOLD_MS);
 }
 
@@ -1153,8 +1161,17 @@ export function holdKeyboardNavAcrossDelete(
 export function releaseKeyboardNavHold(container: HTMLElement | null): void {
   if (!container) return;
   const el = container as FocusManagedContainer;
-  window.clearTimeout(el._navDeleteHold);
-  el._navDeleteHold = undefined;
+  window.clearTimeout(el._navDeleteHoldTimer);
+  el._navDeleteHoldTimer = undefined;
+  el._navDeleteHold = false;
+}
+
+/** Stands in for `:focus` in the ring's selector. Obsidian's delete confirmation takes focus the moment it opens, so a ring keyed on focus alone left the card being decided about ringless under the dialog. */
+const RING_HELD_CLASS = 'dynamic-views-ring-held';
+
+/** Keep drawing `card`'s ring while something else holds focus, or stop. Still shows only while nav is active, like the ring itself. */
+export function setCardRingHeld(card: HTMLElement, held: boolean): void {
+  card.classList.toggle(RING_HELD_CLASS, held);
 }
 
 /** The card that takes a deleted card's place inside its own group.
@@ -1241,9 +1258,9 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
 
   // Reset keyboard nav mode when focus leaves all cards
   const handleFocusout = (e: FocusEvent) => {
-    // A delete in flight has parked focus on its confirmation modal, so this
+    // A delete in flight has parked focus on one of its prompts, so this
     // would strip the ring from a card the user may yet decide to keep.
-    if (el._navDeleteHold !== undefined) return;
+    if (el._navDeleteHold) return;
     const relatedTarget = e.relatedTarget as HTMLElement | null;
     // Only reset if focus is leaving to something that's not a card
     // Use optional chaining for defensive access to classList
@@ -1299,7 +1316,7 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
  * 4. Otherwise, do nothing (let arrow keys scroll the page, etc.)
  *
  * Uses capture phase to intercept before individual card handlers.
- * @returns Cleanup function to remove event listener
+ * @returns `cleanup` to remove the event listener, and `reattach` — call once the container exists and again after the view changes document; idempotent.
  */
 export function setupHoverKeyboardNavigation(
   getHoveredCard: () => HTMLElement | null,
@@ -1312,7 +1329,7 @@ export function setupHoverKeyboardNavigation(
 ): { cleanup: () => void; reattach: () => void } {
   const handleKeydown = (e: KeyboardEvent) => {
     // Cheapest test first: this listener is document-level and capture-phase,
-    // one instance per open card view, so it sees every keystroke in the
+    // one instance per open Grid or Masonry view, so it sees every keystroke in the
     // window — including typing in an editor in another pane
     if (!isArrowKey(e.key)) return;
 
@@ -1387,14 +1404,12 @@ export function setupHoverKeyboardNavigation(
     // Case 4: Not hovering and no card has DOM focus → do nothing
   };
 
-  // Deferred attach — container ref is null at init for all 3 call sites.
-  // Polls until mounted, then binds to the correct document (popout-safe).
+  // Binds to the container's own document (popout-safe), and only once the container exists: the view calls reattach() when it creates it. Never poll for it — a view Bases feeds no data never renders, and a zero-delay poll spun ~210 times a second for as long as such a view stayed loaded.
   let listenerDoc: Document | null = null;
-  let timeoutId: number | null = null;
 
   const attach = () => {
-    const doc = getContainerRef()?.ownerDocument ?? document;
-    if (listenerDoc === doc) return; // Already on correct document
+    const doc = getContainerRef()?.ownerDocument;
+    if (!doc || listenerDoc === doc) return;
     if (listenerDoc)
       listenerDoc.removeEventListener('keydown', handleKeydown, {
         capture: true,
@@ -1402,21 +1417,10 @@ export function setupHoverKeyboardNavigation(
     doc.addEventListener('keydown', handleKeydown, { capture: true });
     listenerDoc = doc;
   };
-
-  // Polls until the container mounts (typically <1 frame). Cleanup
-  // cancels the timeout if the view is destroyed before mount.
-  const waitForContainer = () => {
-    if (getContainerRef()) {
-      attach();
-    } else {
-      timeoutId = window.setTimeout(waitForContainer, 0);
-    }
-  };
-  waitForContainer();
+  attach();
 
   return {
     cleanup: () => {
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
       if (listenerDoc)
         listenerDoc.removeEventListener('keydown', handleKeydown, {
           capture: true,

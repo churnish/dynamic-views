@@ -18,7 +18,7 @@ vi.mock('../../src/core/data-transform', () => ({
   resolveCardTitle: vi.fn(() => ''),
 }));
 vi.mock('../../src/core/property-extraction', () => ({
-  getFirstBasesPropertyValue: vi.fn(),
+  getBasesPropertyValue: vi.fn(),
   getAllPropertyValueStrings: vi.fn(),
 }));
 vi.mock('../../src/core/content-loader', () => ({
@@ -32,8 +32,8 @@ vi.mock('../../src/core/render-utils', () => ({
 }));
 vi.mock('../../src/core/notebook-navigator', () => ({
   shouldUseNotebookNavigator: vi.fn(),
-  navigateToTagInNotebookNavigator: vi.fn(),
   navigateToFolderInNotebookNavigator: vi.fn(),
+  openTagSearch: vi.fn(),
 }));
 
 describe('serializeGroupKey', () => {
@@ -498,7 +498,7 @@ describe('processGroups', () => {
 
 describe('loadContentForEntries — date-typed text preview', () => {
   it('formats a Bases DateValue text preview property instead of falling through to note content', async () => {
-    const { getFirstBasesPropertyValue } =
+    const { getBasesPropertyValue } =
       (await import('../../src/core/property-extraction')) as any;
     const { extractTimestamp } =
       (await import('../../src/core/render-utils')) as any;
@@ -516,7 +516,7 @@ describe('loadContentForEntries — date-typed text preview', () => {
       date: new Date(7777),
       time: true,
     };
-    getFirstBasesPropertyValue.mockReturnValue(dateValue);
+    getBasesPropertyValue.mockReturnValue(dateValue);
     extractTimestamp.mockReturnValueOnce({
       timestamp: 7777,
       isDateOnly: false,
@@ -547,5 +547,64 @@ describe('loadContentForEntries — date-typed text preview', () => {
     const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls[0];
     expect(textPreviewEntries).toHaveLength(1);
     expect(textPreviewEntries[0].textPreviewData).toBe('formatted-7777');
+  });
+});
+
+describe('loadContentForEntries — property lists', () => {
+  it('walks the split text preview list and hands the title list over split', async () => {
+    const { getBasesPropertyValue } =
+      (await import('../../src/core/property-extraction')) as any;
+    const { resolveCardTitle } =
+      (await import('../../src/core/data-transform')) as any;
+    const { loadTextPreviewsForEntries } =
+      (await import('../../src/core/content-loader')) as any;
+
+    const resolvedFile = new TFile();
+    resolvedFile.path = 'note.md';
+
+    const app = new App();
+    app.vault.getAbstractFileByPath = vi.fn().mockReturnValue(resolvedFile);
+
+    getBasesPropertyValue.mockReset();
+    getBasesPropertyValue.mockImplementation(
+      (_app: unknown, _entry: unknown, name: string) =>
+        name === 'note.summary' ? { data: 'Second wins' } : null
+    );
+
+    const entry: any = {
+      file: { path: 'note.md', basename: 'note', stat: { ctime: 1, mtime: 2 } },
+      getValue: vi.fn(),
+    };
+    const settings: any = {
+      textPreviewProperty: ' note.blurb , , note.summary ',
+      showNoteContent: false,
+      titleProperty: 'note.title, file.name',
+      imageProperty: '',
+      showFileImages: 'never',
+    };
+
+    await loadContentForEntries(
+      [entry],
+      settings,
+      app,
+      new WeakMap(),
+      new WeakMap(),
+      1
+    );
+
+    // Trimmed, empties dropped, walked in order until one holds a value
+    expect(
+      getBasesPropertyValue.mock.calls.map((call: unknown[]) => call[2])
+    ).toEqual(['note.blurb', 'note.summary']);
+    const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls.at(-1);
+    expect(textPreviewEntries[0].textPreviewData).toBe('Second wins');
+    expect(resolveCardTitle).toHaveBeenLastCalledWith(
+      app,
+      entry,
+      ['note.title', 'file.name'],
+      1,
+      2,
+      settings
+    );
   });
 });

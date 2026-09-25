@@ -1,23 +1,24 @@
 import {
   Plugin,
   Notice,
-  QueryController,
   TFile,
   TFolder,
   PaneType,
   stringifyYaml,
+  type BasesView,
   type BasesViewConfig,
+  type BasesViewFactory,
   type MenuItem,
 } from 'obsidian';
 import { PersistenceManager } from './src/persistence';
-import {
-  VALID_IMAGE_EXTENSIONS,
-  GRID_VIEW_TYPE,
-  MASONRY_VIEW_TYPE,
-  isCardViewType,
-} from './src/constants';
+import { VALID_IMAGE_EXTENSIONS, CARD_VIEWS } from './src/constants';
+import type { ViewKind } from './src/types';
 import { getAvailableBasePath } from './src/core/file';
 import { getBasesViewOptions } from './src/core/settings-schema';
+import {
+  applyViewConfigPatch,
+  planViewConfigRepair,
+} from './src/bases/view-config-repair';
 import { DynamicViewsGridView } from './src/bases/grid-view';
 import { DynamicViewsMasonryView } from './src/bases/masonry-view';
 import { rebuildStaleCardViews } from './src/bases/stale-views';
@@ -38,7 +39,7 @@ import {
 } from './src/core/randomize';
 import { getPaneType } from './src/core/pane-target';
 import {
-  clearInFlightLoads,
+  clearContentCaches,
   invalidateContentCacheForFile,
   invalidateImageResultsForFile,
   invalidateImageResultsReferencing,
@@ -52,24 +53,41 @@ import {
 } from './src/core/image-loader';
 import { getNotebookNavigatorAPI } from './src/core/notebook-navigator';
 import { closeAllViewers } from './src/core/image-viewer';
-import { getOwnerWindow } from './src/utils/owner-window';
 import { pruneGroupFolds } from './src/core/group-fold-store';
 
-/** Undocumented Bases view shape — used only by __slowMount debug utility */
-interface DebugBasesView {
-  controller?: {
-    view?: {
-      virtualItems?: unknown[];
-      debugSlowMount?: boolean;
-    };
-  };
+/** Card view fields only the __slowMount debug utility touches — protected or absent on the view classes, so reached structurally */
+interface SlowMountFields {
+  /** Undefined on core Bases views, which is what the utility skips them by */
+  virtualItems: unknown[] | undefined;
+  debugSlowMount?: boolean;
 }
 
-// Plugin/feature names (proper nouns, not subject to sentence case)
-const GRID = 'Grid';
-const MASONRY = 'Masonry';
-const NEW_GRID_BASE = 'New Grid base';
-const NEW_MASONRY_BASE = 'New Masonry base';
+/** The class behind each card view, keyed like CARD_VIEWS — kept here because src/constants.ts sits below the views that import it. */
+const CARD_VIEW_FACTORIES: Record<ViewKind, BasesViewFactory> = {
+  grid: (controller, scrollEl) =>
+    new DynamicViewsGridView(controller, scrollEl),
+  masonry: (controller, scrollEl) =>
+    new DynamicViewsMasonryView(controller, scrollEl),
+};
+
+/**
+ * Move menu items Notebook Navigator appended near the bottom of a folder menu into its creation group.
+ *
+ * Obsidian's Menu.addItem pushes to items[] before calling the callback, so every item is in the array when the last callback runs. Splices synchronously — before the menu is shown. Uses undocumented MenuItem.menu and Menu.items (stable since 1.0).
+ */
+function moveIntoCreationGroup(item: MenuItem, added: MenuItem[]): void {
+  const menu = (item as MenuItem & { menu?: { items: MenuItem[] } }).menu;
+  if (!menu) return;
+  const items = menu.items as (MenuItem & { titleEl?: HTMLElement })[];
+  for (const a of added) {
+    const idx = items.indexOf(a);
+    if (idx >= 0) items.splice(idx, 1);
+  }
+  const firstSep = items.findIndex((i) => !i.titleEl);
+  if (firstSep >= 0) {
+    items.splice(firstSep, 0, ...added);
+  }
+}
 
 export default class DynamicViews extends Plugin {
   persistenceManager: PersistenceManager;
@@ -110,24 +128,15 @@ export default class DynamicViews extends Plugin {
     this.addSettingTab(new DynamicViewsSettingTab(this.app, this));
 
     // Register Bases views
-    // Note: Named "Grid" to differentiate from built-in Bases "Cards" view
-    this.registerBasesView(GRID_VIEW_TYPE, {
-      name: 'Grid',
-      icon: 'lucide-grid-2x-2',
-      factory: (controller: QueryController, scrollEl: HTMLElement) =>
-        new DynamicViewsGridView(controller, scrollEl),
-      options: (config: BasesViewConfig) =>
-        getBasesViewOptions('grid', config, this.persistenceManager),
-    });
-
-    this.registerBasesView(MASONRY_VIEW_TYPE, {
-      name: 'Masonry',
-      icon: 'panels-right-bottom',
-      factory: (controller: QueryController, scrollEl: HTMLElement) =>
-        new DynamicViewsMasonryView(controller, scrollEl),
-      options: (config: BasesViewConfig) =>
-        getBasesViewOptions('masonry', config, this.persistenceManager),
-    });
+    for (const view of Object.values(CARD_VIEWS)) {
+      this.registerBasesView(view.type, {
+        name: view.label,
+        icon: view.icon,
+        factory: CARD_VIEW_FACTORIES[view.kind],
+        options: (config: BasesViewConfig) =>
+          getBasesViewOptions(view.kind, config, this.persistenceManager),
+      });
+    }
 
     // Skips a pointless walk at a normal app start, where community plugins load before the layout exists, so no Grid or Masonry view can predate this module; any later load (reload, Lazy Plugins delay) subscribes below.
     if (this.app.workspace.layoutReady) {
@@ -147,7 +156,8 @@ export default class DynamicViews extends Plugin {
     this.app.__slowMount = (on = true) => {
       let count = 0;
       for (const leaf of this.app.workspace.getLeavesOfType('bases')) {
-        const view = (leaf.view as unknown as DebugBasesView).controller?.view;
+        const view = leaf.view.controller?.view as
+          (BasesView & SlowMountFields) | null | undefined;
         if (view && view.virtualItems && view.virtualItems.length > 0) {
           view.debugSlowMount = on;
           count++;
@@ -159,29 +169,15 @@ export default class DynamicViews extends Plugin {
     };
 
     // Add ribbon icons
-    this.addRibbonIcon(
-      'lucide-grid-2x-2',
-      `Create new ${GRID} base`,
-      async (evt: MouseEvent) => {
-        await this.createBaseFile(
-          GRID_VIEW_TYPE,
-          'Grid',
-          getPaneType(evt, false)
-        );
-      }
-    );
-
-    this.addRibbonIcon(
-      'panels-right-bottom',
-      `Create new ${MASONRY} base`,
-      async (evt: MouseEvent) => {
-        await this.createBaseFile(
-          MASONRY_VIEW_TYPE,
-          'Masonry',
-          getPaneType(evt, false)
-        );
-      }
-    );
+    for (const view of Object.values(CARD_VIEWS)) {
+      this.addRibbonIcon(
+        view.icon,
+        `Create new ${view.label} base`,
+        async (evt: MouseEvent) => {
+          await this.createBaseFile(view.kind, getPaneType(evt, false));
+        }
+      );
+    }
 
     this.addRibbonIcon('shuffle', 'Shuffle base', () => {
       closeAllViewers();
@@ -257,23 +253,17 @@ export default class DynamicViews extends Plugin {
       },
     });
 
-    this.addCommand({
-      id: 'create-grid-base',
-      name: `Create new ${GRID} base`,
-      icon: 'lucide-grid-2x-2',
-      callback: async () => {
-        await this.createBaseFile(GRID_VIEW_TYPE, 'Grid', false);
-      },
-    });
-
-    this.addCommand({
-      id: 'create-masonry-base',
-      name: `Create new ${MASONRY} base`,
-      icon: 'panels-right-bottom',
-      callback: async () => {
-        await this.createBaseFile(MASONRY_VIEW_TYPE, 'Masonry', false);
-      },
-    });
+    for (const view of Object.values(CARD_VIEWS)) {
+      this.addCommand({
+        // create-grid-base, create-masonry-base — ids users' hotkeys are bound to
+        id: `create-${view.kind}-base`,
+        name: `Create new ${view.label} base`,
+        icon: view.icon,
+        callback: async () => {
+          await this.createBaseFile(view.kind, false);
+        },
+      });
+    }
 
     // Invalidate image metadata cache when vault files are modified (#17)
     // Only invalidate for image files to avoid unnecessary cache clears
@@ -356,35 +346,17 @@ export default class DynamicViews extends Plugin {
         if (!(file instanceof TFolder)) return;
         if (!this.persistenceManager.getPluginSettings().folderCommands) return;
 
-        menu.addItem((item) =>
-          item
-            .setTitle(NEW_GRID_BASE)
-            .setIcon('lucide-grid-2x-2')
-            .setSection('action-primary')
-            .onClick(async () => {
-              await this.createBaseFile(
-                GRID_VIEW_TYPE,
-                'Grid',
-                false,
-                file.path
-              );
-            })
-        );
-
-        menu.addItem((item) =>
-          item
-            .setTitle(NEW_MASONRY_BASE)
-            .setIcon('panels-right-bottom')
-            .setSection('action-primary')
-            .onClick(async () => {
-              await this.createBaseFile(
-                MASONRY_VIEW_TYPE,
-                'Masonry',
-                false,
-                file.path
-              );
-            })
-        );
+        for (const view of Object.values(CARD_VIEWS)) {
+          menu.addItem((item) =>
+            item
+              .setTitle(`New ${view.label} base`)
+              .setIcon(view.icon)
+              .setSection('action-primary')
+              .onClick(async () => {
+                await this.createBaseFile(view.kind, false, file.path);
+              })
+          );
+        }
       })
     );
 
@@ -411,22 +383,23 @@ export default class DynamicViews extends Plugin {
   }
 
   /**
-   * Create a `.base` carrying one card view and open it.
+   * Create a `.base` carrying one Grid or Masonry view and open it.
    *
-   * The file is written deliberately incomplete — `newView: true` and nothing
-   * else — because the first visible render runs repairConfig(), which seeds
-   * the title and fills the view's gaps from the saved template through the
-   * view's own config, in an embed as much as in a tab. A caller that embeds
-   * the base without opening it standalone would still do better to write the
-   * file complete here: every live instance of a `![[…]]` embed that renders
-   * the new view would otherwise initialize and save its own copy.
+   * The file is written complete rather than create-then-save:
+   * `planViewConfigRepair()` plans the same initialization `repairConfig()`
+   * would otherwise apply on the new view's first visible render — the title
+   * seed and the saved template's gap-fill — and `applyViewConfigPatch()`
+   * folds that patch into the view object before it is serialized. One write
+   * instead of two, and no first-render `config.set()` burst: every live
+   * instance of a `![[…]]` embed that renders the new view would otherwise
+   * initialize and save its own copy.
    */
   async createBaseFile(
-    viewType: typeof GRID_VIEW_TYPE | typeof MASONRY_VIEW_TYPE,
-    viewName: string,
+    kind: ViewKind,
     paneType: PaneType | boolean,
     folderPath?: string
   ) {
+    const { type, label } = CARD_VIEWS[kind];
     try {
       if (!folderPath) {
         const activeFile = this.app.workspace.getActiveFile();
@@ -435,18 +408,19 @@ export default class DynamicViews extends Plugin {
         ).path;
       }
       const filePath = getAvailableBasePath(this.app, folderPath, 'Untitled');
-      // minimumColumns is deliberately absent: getMinimumColumnsDefault() gives
-      // Grid 1 and Masonry 2, and an absent key re-resolves that on every view
-      // type switch. Writing it pinned the creating type's value across a later
-      // switch — a Grid base turned Masonry stayed at one column, overriding
-      // Masonry's own default. Persisting across the switch was the stated point
-      // of e847688; the reverse case is why it was given up.
-      // A template still governs it: planViewConfigRepair fills a new view's absent
-      // keys from the template, converting minimumColumns 1|2 to one|two. An
-      // absent key is now the only kind it fills, so writing one here would take
-      // the template out of the picture as well.
+      // Planned over the view's data alone: type and name are Bases' own properties, never part of the record repairConfig() repairs
+      const data: Record<string, unknown> = { newView: true };
+      // minimumColumns is deliberately left for the gap-fill below to decide: a later layout switch now carries over the value the view was showing (CardViewShared.repairConfig), so there is nothing to pin at creation — a template naming it still governs it, converting minimumColumns 1|2 to one|two.
+      applyViewConfigPatch(
+        data,
+        planViewConfigRepair(
+          data,
+          kind,
+          this.persistenceManager.getSettingsTemplate(kind)
+        )
+      );
       const content = stringifyYaml({
-        views: [{ type: viewType, name: viewName, newView: true }],
+        views: [{ type, name: label, ...data }],
       });
 
       await this.app.vault.create(filePath, content);
@@ -480,53 +454,22 @@ export default class DynamicViews extends Plugin {
     const dispose = nnApi.menus.registerFolderMenu(({ addItem, folder }) => {
       if (!this.persistenceManager.getPluginSettings().folderCommands) return;
 
+      const views = Object.values(CARD_VIEWS);
       const added: MenuItem[] = [];
-      addItem((item) => {
-        item
-          .setTitle(NEW_GRID_BASE)
-          .setIcon('lucide-grid-2x-2')
-          .onClick(async () => {
-            await this.createBaseFile(
-              GRID_VIEW_TYPE,
-              'Grid',
-              false,
-              folder.path
-            );
-          });
-        added.push(item);
-      });
-      addItem((item) => {
-        item
-          .setTitle(NEW_MASONRY_BASE)
-          .setIcon('panels-right-bottom')
-          .onClick(async () => {
-            await this.createBaseFile(
-              MASONRY_VIEW_TYPE,
-              'Masonry',
-              false,
-              folder.path
-            );
-          });
-        added.push(item);
-
-        // NN's extension API appends items near the bottom of the menu.
-        // Obsidian's Menu.addItem pushes to items[] before calling the
-        // callback, so both items are in the array now. Splice them into
-        // the creation group (before the first separator) synchronously
-        // — before the menu is shown.
-        // Uses undocumented MenuItem.menu and Menu.items (stable since 1.0).
-        const menu = (item as MenuItem & { menu?: { items: MenuItem[] } }).menu;
-        if (!menu) return;
-        const items = menu.items as (MenuItem & { titleEl?: HTMLElement })[];
-        for (const a of added) {
-          const idx = items.indexOf(a);
-          if (idx >= 0) items.splice(idx, 1);
-        }
-        const firstSep = items.findIndex((i) => !i.titleEl);
-        if (firstSep >= 0) {
-          items.splice(firstSep, 0, ...added);
-        }
-      });
+      for (const view of views) {
+        addItem((item) => {
+          item
+            .setTitle(`New ${view.label} base`)
+            .setIcon(view.icon)
+            .onClick(async () => {
+              await this.createBaseFile(view.kind, false, folder.path);
+            });
+          added.push(item);
+          // NN's extension API appends items near the bottom of the menu, so
+          // once the last one is in, move them all before the first separator
+          if (added.length === views.length) moveIntoCreationGroup(item, added);
+        });
+      }
     });
 
     this.nnMenuDispose = dispose;
@@ -550,52 +493,14 @@ export default class DynamicViews extends Plugin {
 
   private getActiveDynamicViewsGroupedView():
     DynamicViewsGridView | DynamicViewsMasonryView | null {
-    const leaf = this.app.workspace.getMostRecentLeaf();
-    if (!leaf) return null;
-    const view = leaf.view as unknown as {
-      controller?: {
-        view?: DynamicViewsGridView | DynamicViewsMasonryView;
-      };
-    };
-    const dynamicViewsView = view?.controller?.view;
-    if (!dynamicViewsView) return null;
-    if (isCardViewType(dynamicViewsView.type) && dynamicViewsView.isGrouped) {
-      return dynamicViewsView;
+    const view = this.app.workspace.getMostRecentLeaf()?.view.controller?.view;
+    if (!(
+      view instanceof DynamicViewsGridView ||
+      view instanceof DynamicViewsMasonryView
+    )) {
+      return null;
     }
-    return null;
-  }
-
-  /** Refresh card width debug badges (idempotent, live-updating via ResizeObserver) */
-  debugWidths() {
-    const ATTR = 'data-dynamic-views-debug-widths';
-    // Collect documents from all windows (main + popouts)
-    const docs = [document, ...this.getAllPopoutDocuments()];
-
-    // Remove existing badges before reapplying (idempotent)
-    docs.forEach((d) =>
-      d.querySelectorAll(`[${ATTR}]`).forEach((badge) => {
-        (badge as HTMLElement & { _ro?: ResizeObserver })._ro?.disconnect();
-        badge.remove();
-      })
-    );
-
-    let count = 0;
-    docs.forEach((d) =>
-      d.querySelectorAll('.dynamic-views .card').forEach((card) => {
-        const badge = card.createDiv('dynamic-views-debug-width-badge');
-        badge.setAttribute(ATTR, '');
-        const update = () => {
-          badge.textContent = `${(card as HTMLElement).offsetWidth}px`;
-        };
-        const win = getOwnerWindow(card);
-        const ro = new win.ResizeObserver(update);
-        ro.observe(card);
-        (badge as HTMLElement & { _ro?: ResizeObserver })._ro = ro;
-        update();
-        count++;
-      })
-    );
-    console.debug(`refreshed width badges (${count} cards)`);
+    return view.isGrouped ? view : null;
   }
 
   getAllPopoutDocuments(): Document[] {
@@ -612,7 +517,7 @@ export default class DynamicViews extends Plugin {
 
     clearColorScales([document, ...this.getAllPopoutDocuments()]);
 
-    clearInFlightLoads();
+    clearContentCaches();
     cleanupImageCaches();
     flushAspectRatioPersistence();
   }

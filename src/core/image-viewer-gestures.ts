@@ -1,21 +1,20 @@
 /**
- * Gesture backends for the image viewer overlay: a hand-rolled desktop
- * wheel-zoom/pointer-pan implementation, and a native-style mobile touch
- * handler.
+ * The image viewer's gesture backend: wheel zoom and pan, pointer-drag pan and double-click zoom, and native-style touch gestures — pinch, pan with momentum, swipe navigation, drag-down dismiss and pinch-to-close.
  *
- * Both backends write native's transform order — `translate(Ppx) scale(z)` —
- * so pan is in screen pixels throughout and native's pinch, pan and clamp
- * formulas port between them verbatim.
+ * One backend on every platform, with input routed by pointer type as native routes it: a mouse, trackpad or pen takes the pointer route wherever it is attached, and only finger touches reach the touch route. Every path writes native's transform order — `translate(Ppx) scale(z)` — so pan is in screen pixels throughout and native's pinch, pan and clamp formulas port verbatim.
  */
 
 import { Platform } from 'obsidian';
 
+import { isTouchSynthesizedMouseEvent } from './hover-and-touch';
 import {
   classifyHorizontalDrag,
   computeExitDurationMs,
+  computeKeyZoom,
   decideSwipeCommit,
   EXIT_OVERSHOOT_PX,
   GESTURE_MIN_TRAVEL_PX,
+  VIEWER_MAX_ZOOM,
 } from './viewer-navigation';
 import type { OwnerWindow } from '../utils/owner-window';
 
@@ -23,21 +22,15 @@ import type { OwnerWindow } from '../utils/owner-window';
 const WHEEL_OPTIONS: AddEventListenerOptions = { passive: false };
 
 /**
- * Constants replicating the native lightbox's `handleWheelZoom`. Native
- * normalises `deltaY` by `deltaMode`, converts it to an **additive** zoom step,
- * and pans by a flat multiple of the raw delta once zoomed.
+ * Constants replicating the native image viewer's `handleWheelZoom`. Native normalises `deltaY` by `deltaMode`, converts it to an **additive** zoom step, and pans by a flat multiple of the raw delta once zoomed.
  */
 const WHEEL_DELTA_LINE_SCALE = 40;
 const WHEEL_DELTA_PAGE_SCALE = 800;
 const WHEEL_ZOOM_DIVISOR = 150;
 const WHEEL_PAN_MULTIPLIER = 1.5;
-const VIEWER_MAX_ZOOM = 10;
 
 /**
- * Pan and momentum constants, ported from the native lightbox's `applyPanMove`
- * and `startMomentum`. Velocities are screen px/ms — they derive from raw
- * client-coordinate deltas and integrate straight into the pan, which is in
- * screen pixels under native's transform order.
+ * Pan and momentum constants, ported from the native image viewer's `applyPanMove` and `startMomentum`. Velocities are screen px/ms — they derive from raw client-coordinate deltas and integrate straight into the pan, which is in screen pixels under native's transform order.
  */
 const PAN_THRESHOLD_PX = 5;
 /** Native weights the fresh sample and the running average equally. */
@@ -50,11 +43,7 @@ const MOMENTUM_DECAY_HALF_LIFE_MS = 200;
 const MOMENTUM_FIRST_FRAME_MS = 16;
 
 /**
- * Double-tap and double-click zoom, from the native lightbox's `checkDoubleTap`
- * and `applyDoubleTapZoom`. The zoom is an absolute toggle rather than a step:
- * above 1x it returns to exactly 1x with the pan dropped, otherwise it goes to
- * exactly 2.5x — `VIEWER_MAX_ZOOM` never bounds it and the wheel's additive step
- * plays no part.
+ * Double-tap and double-click zoom, from the native image viewer's `checkDoubleTap` and `applyDoubleTapZoom`. The zoom is an absolute toggle rather than a step: above 1x it returns to exactly 1x with the pan dropped, otherwise it goes to exactly 2.5x — `VIEWER_MAX_ZOOM` never bounds it and the wheel's additive step plays no part.
  */
 const DOUBLE_TAP_ZOOM = 2.5;
 const DOUBLE_TAP_MAX_INTERVAL_MS = 300;
@@ -64,8 +53,7 @@ const DOUBLE_TAP_MAX_MOVE_PX = 10;
 /** Native's duration for every animated zoom transition (`applyZoomAnimated`). */
 const ZOOM_ANIM_DURATION_MS = 250;
 /**
- * Native refuses a double-click within this long of the viewer opening, so the
- * click that opened it cannot pair with the next one and immediately zoom it.
+ * Native refuses a double-click within this long of the image viewer opening, so the click that opened it cannot pair with the next one and immediately zoom it.
  */
 const DOUBLE_CLICK_OPEN_GUARD_MS = 300;
 
@@ -73,10 +61,7 @@ const DOUBLE_CLICK_OPEN_GUARD_MS = 300;
 const DISMISS_AXIS_DOMINANCE = 1.5;
 
 /**
- * Drag-down dismiss, from `applyDismissTransform`, `commitDismiss` and
- * `animateDismiss`. Release commits on either test; otherwise the image springs
- * back. The exit slides past the bottom edge and shortens with the distance the
- * finger already covered.
+ * Drag-down dismiss, from `applyDismissTransform`, `commitDismiss` and `animateDismiss`. Release commits on either test; otherwise the image springs back. The exit slides past the bottom edge and shortens with the distance the finger already covered.
  */
 const DISMISS_COMMIT_VELOCITY = 0.4;
 const DISMISS_COMMIT_HEIGHT_FRACTION = 0.33;
@@ -85,15 +70,13 @@ const DISMISS_FADE_HEIGHT_FRACTION = 0.6;
 const DISMISS_CHROME_MIN_OPACITY = 0.1;
 const DISMISS_SPRING_BACK_MS = 200;
 
-/** Swipe navigation, from `resetSwipeTransform` and the slide `navigateMedia` runs: the spring-back for a swipe that does not commit, and the incoming image's slide-in, which starts this fraction of the container width off center and fades up as it lands. */
+/** Swipe navigation, from `resetSwipeTransform` and the slide `navigateMedia` runs: the spring-back for a swipe that does not commit, and the incoming image's slide-in, which starts this fraction of the media box width off center and fades up as it lands. */
 const SWIPE_SPRING_BACK_MS = 200;
 const SLIDE_IN_MS = 250;
 const SLIDE_IN_OFFSET_FRACTION = 0.2;
 
 /**
- * Pinch-to-close, from `handlePinchMove`'s close branch, `endPinch` and
- * `animatePinchClose`. The chrome fade is a straight line through zoom, floored
- * at the same minimum the drag-down dismiss uses.
+ * Pinch-to-close, from `handlePinchMove`'s close branch, `endPinch` and `animatePinchClose`. The chrome fade is a straight line through zoom, floored at the same minimum the drag-down dismiss uses.
  */
 const PINCH_CLOSE_MIN_ZOOM = 0.1;
 const PINCH_CLOSE_FADE_OFFSET = 0.3;
@@ -104,10 +87,7 @@ const PINCH_CLOSE_EXIT_SCALE = 0.25;
 const PINCH_CLOSE_SPRING_BACK_MS = 250;
 
 /**
- * Native's easing for every viewer animation, `cubic-bezier(0.4, 0, 0.22, 1)`
- * (app.js:95127). Native animates through CSS transitions and gets the curve for
- * free; a rAF tween has to evaluate it, so the control points are split out.
- * Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
+ * Native's easing for every image viewer animation, `cubic-bezier(0.4, 0, 0.22, 1)` (app.js:97330). Native animates through CSS transitions and gets the curve for free; a rAF tween has to evaluate it, so the control points are split out. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
  */
 const VIEWER_EASE_X1 = 0.4;
 const VIEWER_EASE_Y1 = 0;
@@ -118,6 +98,9 @@ const VIEWER_EASING_CSS = `cubic-bezier(${VIEWER_EASE_X1}, ${VIEWER_EASE_Y1}, ${
 /** 12 bisections resolve the curve to ~1/4000 of its duration — under a frame. */
 const VIEWER_EASE_STEPS = 12;
 
+/** lib.dom declares `touchType` only on `TouchInit`, though WebKit exposes it on every `Touch`; Chromium leaves it undefined. */
+type TypedTouch = Touch & { readonly touchType?: TouchType };
+
 /** One axis of a unit cubic Bézier whose endpoints are fixed at 0 and 1. */
 function unitBezier(t: number, p1: number, p2: number): number {
   const inverse = 1 - t;
@@ -127,10 +110,7 @@ function unitBezier(t: number, p1: number, p2: number): number {
 /**
  * Maps linear progress onto the native easing curve.
  *
- * The curve is parametric, so the parameter that produces the requested x has
- * to be found before y can be read off it. Bisection rather than
- * Newton-Raphson: the derivative approaches zero at both ends of this
- * particular curve, which is exactly where Newton diverges.
+ * The curve is parametric, so the parameter that produces the requested x has to be found before y can be read off it. Bisection rather than Newton-Raphson: the derivative approaches zero at both ends of this particular curve, which is exactly where Newton diverges.
  */
 function easeViewerAnimation(progress: number): number {
   if (progress <= 0) return 0;
@@ -149,14 +129,9 @@ function easeViewerAnimation(progress: number): number {
 /**
  * A single-slot, cancellable rAF tween.
  *
- * Native animates through CSS transitions on inline styles, which leaves its
- * `zoomLevel`/`panX`/`panY` at the target from the first frame while only the
- * paint lags. Driving the same numbers per frame keeps state and paint in step
- * instead, so a gesture that interrupts an animation reads a coherent transform
- * rather than one the compositor is still holding.
+ * Native animates through CSS transitions on inline styles, which leaves its `zoomLevel`/`panX`/`panY` at the target from the first frame while only the paint lags. Driving the same numbers per frame keeps state and paint in step instead, so a gesture that interrupts an animation reads a coherent transform rather than one the compositor is still holding.
  *
- * `settle` exists for that interruption: it applies the end state and completes,
- * so no caller can strand a half-faded backdrop or a sub-1x zoom.
+ * `settle` exists for that interruption: it applies the end state and completes, so no caller can strand a half-faded backdrop or a sub-1x zoom.
  */
 interface ViewerTween {
   run(
@@ -189,8 +164,7 @@ function createViewerTween(win: OwnerWindow): ViewerTween {
       clear();
       onFrame = frameCallback;
       onDone = doneCallback ?? null;
-      // Seeded from the first rAF timestamp rather than a clock read, so the
-      // frame the animation is measured against is the one it paints in
+      // Seeded from the first rAF timestamp rather than a clock read, so the frame the animation is measured against is the one it paints in
       let startTime: number | null = null;
       const tick = (now: number): void => {
         frameId = 0;
@@ -202,8 +176,7 @@ function createViewerTween(win: OwnerWindow): ViewerTween {
           frameId = win.requestAnimationFrame(tick);
           return;
         }
-        // Read and cleared before the callback runs: a completion that tears the
-        // viewer down re-enters this tween's `cancel`
+        // Read and cleared before the callback runs: a completion that tears the image viewer down re-enters this tween's `cancel`
         const finish = onDone;
         onFrame = null;
         onDone = null;
@@ -230,16 +203,12 @@ interface ViewerZoomTarget {
 }
 
 /**
- * Native's `applyDoubleTapZoom` (app.js:96124), verbatim.
+ * Native's `applyDoubleTapZoom` (app.js:98327), verbatim.
  *
- * Above 1x it is an absolute return to 1x with the pan dropped. Below it, the
- * image point under the tap is resolved in unscaled image space and then
- * **centred**: pan becomes `2.5 * -offset`, which lands that point at screen
- * offset zero — the container's centre — rather than keeping it under the
- * finger. Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
+ * Above 1x it is an absolute return to 1x with the pan dropped. Below it, the image point under the tap is resolved in unscaled image space and then **centred**: pan becomes `2.5 * -offset`, which lands that point at screen offset zero — the media box's centre — rather than keeping it under the finger. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
  */
 function computeDoubleTapZoomTarget(
-  container: HTMLElement,
+  mediaEl: HTMLElement,
   clientX: number,
   clientY: number,
   scale: number,
@@ -247,7 +216,7 @@ function computeDoubleTapZoomTarget(
   panY: number
 ): ViewerZoomTarget {
   if (scale > 1) return { scale: 1, panX: 0, panY: 0 };
-  const rect = container.getBoundingClientRect();
+  const rect = mediaEl.getBoundingClientRect();
   const offsetX = clientX - rect.left - rect.width / 2;
   const offsetY = clientY - rect.top - rect.height / 2;
   const imageX = (offsetX - panX) / scale;
@@ -259,341 +228,75 @@ function computeDoubleTapZoomTarget(
   };
 }
 
-export type GestureMode = 'mobile' | 'desktop';
+/** What a close needs to know from the gestures, read before the close tears them down. */
+interface ViewerCloseState {
+  /** The zoom the close would animate from. Only 1x can land on the card. */
+  zoom: number;
+  /** A drag-down or pinch-to-close exit is already carrying the clone off. */
+  exiting: boolean;
+}
 
 export interface ViewerGestureControls {
   cleanup: () => void;
   /** Drop zoom/pan instantly so a newly navigated image starts at 1x. */
   resetZoom: () => void;
-  /** Attach gestures that initial load never got (first image was broken). */
+  /** Attach the gestures — the image viewer's only attachment path, called once the open animation is done or skipped and on every navigation load, and a no-op once attached or while the image has no pixels. */
   ensureGestures: () => void;
+  /** Native's `=`/`-` key zoom: one step in (1) or out (-1), unanimated. A no-op before attach and during an exit. */
+  zoomByStep: (direction: 1 | -1) => void;
+  /** 1x and not exiting before attach, when nothing has moved. */
+  getCloseState: () => ViewerCloseState;
 }
 
 /**
- * Setup zoom and pan gestures for an image in the viewer
- * @param imgEl - The image element
- * @param container - The container element (overlay or embed)
- * @param mode - 'mobile' for touch devices, 'desktop' otherwise. The mode decides which
- *   backend attaches; they never coexist.
- * @param autoAttach - whether a backend may attach as soon as the image is ready. The viewer
- *   passes false so gestures land only once its open animation is done: a gesture writes
- *   `imgEl.style.transform`, which a running WAAPI animation outranks, so an early write would
- *   be swallowed and then jump into effect the moment the animation ends. The caller is then
- *   responsible for calling `ensureGestures()` on every path that finishes or skips the
- *   animation.
- * @param onDismiss - destroys the viewer. Drag-down dismiss and pinch-to-close animate the
- *   clone away themselves before calling it, so the caller must skip its own close
- *   animation — otherwise the shrink-back plays on top of the exit that just ran.
- * @param onSwipeNavigate - steps the viewer one image for a committed swipe (1 next, -1 previous) and returns whether it moved to another image. The mobile backend slides the outgoing image off only when it did; left out, every swipe springs back.
+ * Sets up zoom, pan, swipe and dismiss gestures for the image viewer's image.
+ *
+ * Nothing attaches here: a gesture writes `imgEl.style.transform`, which the running open animation outranks, so an early write would be swallowed and then jump into effect the moment the animation ends. The caller attaches through `ensureGestures()` on every path that finishes or skips the animation.
+ * @param imgEl - The image the gestures transform.
+ * @param container - The clone. It carries `is-pannable`, `is-dismissing` and `is-grabbing`, holds the chrome the dismiss gestures fade, takes the touch-synthesis and pen listeners, and supplies the two full-height measurements native takes from its `containerEl`: the dismiss fade and the dismiss exit.
+ * @param mediaEl - The inset media box, native's `mediaContainerEl`, whose box equals the `.lightbox-content` native binds `wheel` to. The touch, wheel and double-click listeners sit on it, and it is what every other measurement reads: the pan clamp, the wheel, double-tap and pinch centres, the swipe commit width, the dismiss commit height, and the slide distances.
+ * @param onDismiss - destroys the image viewer. Drag-down dismiss and pinch-to-close animate the clone away themselves before calling it, so the caller must skip its own close animation — otherwise the shrink-back plays on top of the exit that just ran.
+ * @param onSwipeNavigate - steps the image viewer one image for a committed swipe (1 next, -1 previous) and returns whether it moved to another image. The outgoing image slides off only when it did; left out, every swipe springs back.
  */
 export function setupImageViewerGestures(
   imgEl: HTMLImageElement,
   container: HTMLElement,
-  mode: GestureMode,
-  autoAttach = true,
+  mediaEl: HTMLElement,
   onDismiss?: () => void,
   onSwipeNavigate?: (direction: 1 | -1) => boolean
 ): ViewerGestureControls {
-  const isMobileMode = mode === 'mobile';
-  // Native's `openTime`, capturable here because this runs synchronously inside
-  // the viewer's own open path. Only the desktop double-click guard reads it.
+  // Native's `openTime`, capturable here because this runs synchronously inside the image viewer's own open path. Only the double-click guard reads it.
   const viewerOpenTime = Date.now();
-  // Images are draggable by default, so this has to be written even though the
-  // viewer never allows a drag: the overlay covers the whole window, leaving a
-  // drag started on it nowhere to land. Set here rather than per backend
-  // because neither attaches when the first image is broken.
+  // Images are draggable by default, so this has to be written even though the image viewer never allows a drag: the overlay covers the whole window, leaving a drag started on it nowhere to land. Set here rather than at attach, because nothing attaches while the first image is broken.
   imgEl.draggable = false;
-  let errorHandler: (() => void) | null = null;
-  let initialLoadHandler: (() => void) | null = null;
-  // The desktop backend keeps its transform state in `attachDesktopGestures`'s
-  // closure; these bridges expose it to the returned controls, mirroring the
-  // `mobileResetTransform` pattern below
-  let desktopAttached = false;
-  let desktopResetTransform: (() => void) | null = null;
-  let desktopCleanup: (() => void) | null = null;
-  let mobileTouchHandler: ((e: TouchEvent) => void) | null = null;
-  let mobileAnimFrame = 0;
-  let mobileLoadHandler: (() => void) | null = null;
-  let mobileResetTransform: (() => void) | null = null;
-  let mobileFinishSlide: (() => void) | null = null;
-  // Bridge to whichever backend attached, so teardown can drop an in-flight
-  // zoom/dismiss animation without either backend exposing its whole closure
-  let cancelActiveTween: (() => void) | null = null;
+  // The gesture state lives in `attachGestures`'s closure; these bridges expose it to the returned controls
+  let attached = false;
+  let detach: (() => void) | null = null;
+  let resetTransform: (() => void) | null = null;
+  let finishSlide: (() => void) | null = null;
+  let stepZoom: ((direction: 1 | -1) => void) | null = null;
+  let readCloseState: (() => ViewerCloseState) | null = null;
+  let momentumFrame = 0;
   const gestureDoc = container.ownerDocument;
   const gestureWin = gestureDoc.defaultView ?? window;
 
   /**
-   * Closed-fist cursor while a pointer drag pans the image.
+   * Closed-fist cursor while a pointer drag pans the image, on from the moment the drag crosses its threshold — native's `start` callback — so a plain click on a zoomed image never flashes it.
    *
-   * Native drives Obsidian's app-wide `is-grabbing` body class from its own pan
-   * handler (app.js:95706), and its rule is
-   * `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3244) — a
-   * universal descendant selector, so every toggle invalidates style for the
-   * entire document: measured 5.5ms on add and 5.3ms on remove at 60 cards
-   * (~7,000 elements), i.e. a dropped frame at each end of every drag. It also
-   * wakes the body-class MutationObserver in `style-settings.ts`, which then
-   * bails.
+   * Native drives Obsidian's app-wide `is-grabbing` body class from that callback (app.js:97919), and its rule is `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3282) — a universal descendant selector, so every toggle invalidates style for the entire document: measured 5.5ms on add and 5.3ms on remove at 60 cards (~7,000 elements), i.e. a dropped frame at each end of every drag. It also wakes the body-class MutationObserver in `style-settings.ts`, which then bails.
    *
-   * The clone covers the whole window, so scoping the same cursor to it is
-   * visually identical while the selector can only match the clone's handful of
-   * descendants.
+   * The clone covers the whole window, so scoping the same cursor to it is visually identical while the selector can only match the clone's handful of descendants.
    *
-   * Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
+   * Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
    */
   const setGrabbingCursor = (grabbing: boolean): void => {
     container.classList.toggle('is-grabbing', grabbing);
   };
 
   /**
-   * Desktop gesture backend — wheel zoom/pan plus pointer-drag panning, written
-   * against native's transform order: `translate(Ppx) scale(z)`, so the pan is
-   * in **screen** pixels.
+   * The gesture backend — wheel, pointer and touch against one zoom and pan state, written in native's transform order: `translate(Ppx) scale(z)`, so the pan is in **screen** pixels. Behavior modeled on the native image viewer, touch included: direct touch events with focal-point pinch zoom and momentum.
    */
-  function attachDesktopGestures(): void {
-    let scale = 1;
-    let panX = 0;
-    let panY = 0;
-    let rafId = 0;
-    let wasPannable = false;
-    let activePointerId: number | null = null;
-    let lastX = 0;
-    let lastY = 0;
-
-    const tween = createViewerTween(gestureWin);
-    cancelActiveTween = () => tween.cancel();
-
-    /**
-     * Clamp against live dimensions, as native's `getMaxPanBounds` does. Caching
-     * them would go stale: the container resizes on every window resize, which
-     * fires no `load`. It would also buy nothing — `imgEl.offsetWidth` is read
-     * in the same expression, and the clone's `contain: strict` keeps the read
-     * cheap.
-     */
-    const clampDesktopPan = () => {
-      const maxPanX = Math.max(
-        0,
-        (imgEl.offsetWidth * scale - container.offsetWidth) / 2
-      );
-      const maxPanY = Math.max(
-        0,
-        (imgEl.offsetHeight * scale - container.offsetHeight) / 2
-      );
-      panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
-      panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
-    };
-
-    const writeDesktopTransform = () => {
-      imgEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
-
-      // Guarded like the mobile backend's `syncPannable` — this runs every
-      // gesture frame and the container has `contain: strict`, so a needless
-      // class write would invalidate style on each one
-      const pannable = scale > 1;
-      if (pannable !== wasPannable) {
-        wasPannable = pannable;
-        container.classList.toggle('is-pannable', pannable);
-      }
-    };
-
-    /**
-     * Commit the pending transform on the next frame. Native coalesces the same
-     * way (`applyZoom`), and a single-slot guard keeps a burst of wheel or
-     * pointer events to one write per frame.
-     */
-    const applyDesktopTransform = () => {
-      if (rafId) return;
-      rafId = gestureWin.requestAnimationFrame(() => {
-        rafId = 0;
-        clampDesktopPan();
-        writeDesktopTransform();
-      });
-    };
-
-    /**
-     * Native's `applyZoomAnimated` (app.js:96100). The pan is clamped once,
-     * against the **target** zoom, and the animation then runs straight to it —
-     * re-clamping per frame would bend the path, since the bounds shrink with
-     * the intermediate scale. Line numbers read against Obsidian 1.13.6;
-     * re-resolve by symbol.
-     */
-    const applyDesktopZoomAnimated = (target: ViewerZoomTarget) => {
-      // Native cancels its pending `applyZoom` frame here for the same reason:
-      // it would otherwise land a stale transform on top of the animation
-      if (rafId) {
-        gestureWin.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-      const fromScale = scale;
-      const fromPanX = panX;
-      const fromPanY = panY;
-      scale = target.scale;
-      panX = target.panX;
-      panY = target.panY;
-      clampDesktopPan();
-      const toScale = scale;
-      const toPanX = panX;
-      const toPanY = panY;
-      tween.run(ZOOM_ANIM_DURATION_MS, (eased) => {
-        scale = fromScale + (toScale - fromScale) * eased;
-        panX = fromPanX + (toPanX - fromPanX) * eased;
-        panY = fromPanY + (toPanY - fromPanY) * eased;
-        writeDesktopTransform();
-      });
-    };
-
-    desktopResetTransform = () => {
-      tween.cancel();
-      scale = 1;
-      panX = 0;
-      panY = 0;
-      applyDesktopTransform();
-    };
-
-    const pointerController = new AbortController();
-
-    // Native's three-branch wheel model (`handleWheelZoom`, app.js:95656):
-    // Ctrl/Cmd zooms about the cursor, a plain wheel pans once zoomed, and a
-    // plain wheel at 1x is ignored outright — not even preventDefault, so the
-    // page keeps its normal scroll. Native binds this to the whole viewer with
-    // no target check, so hovering the backdrop behaves the same as the image.
-    // Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
-    const wheelHandler = (e: WheelEvent) => {
-      // A double-click zoom still running owns `scale`/`panX`/`panY`, so it has
-      // to reach its target before the wheel reads them
-      tween.settle();
-      // Trackpad pinch synthesises ctrlKey on every platform, so macOS pinch
-      // lands here too
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        let delta = e.deltaY;
-        if (e.deltaMode === e.DOM_DELTA_LINE) delta *= WHEEL_DELTA_LINE_SCALE;
-        else if (e.deltaMode === e.DOM_DELTA_PAGE)
-          delta *= WHEEL_DELTA_PAGE_SCALE;
-
-        let step = -delta / WHEEL_ZOOM_DIVISOR;
-        // Trackpads emit fractional deltas; native doubles those on macOS only
-        if (Platform.isMacOS && !Number.isInteger(e.deltaY)) step *= 2;
-
-        const nextScale = Math.min(VIEWER_MAX_ZOOM, Math.max(1, scale + step));
-        if (nextScale === scale) return;
-
-        // Native's focal update, verbatim: the cursor offset from the container
-        // centre stays fixed on screen while everything else scales around it
-        const rect = container.getBoundingClientRect();
-        const focalX = e.clientX - rect.left - rect.width / 2;
-        const focalY = e.clientY - rect.top - rect.height / 2;
-        const ratio = nextScale / scale;
-        panX = (panX - focalX) * ratio + focalX;
-        panY = (panY - focalY) * ratio + focalY;
-        scale = nextScale;
-        // Native drops the pan the moment zoom returns to 1x, so the image is
-        // never stranded off-screen at a zoom level that cannot pan it back
-        if (scale <= 1) {
-          panX = 0;
-          panY = 0;
-        }
-        applyDesktopTransform();
-        return;
-      }
-
-      if (scale <= 1) return;
-      e.preventDefault();
-      // Pan is in screen pixels, so native's flat multiplier applies as-is
-      panX -= WHEEL_PAN_MULTIPLIER * e.deltaX;
-      panY -= WHEEL_PAN_MULTIPLIER * e.deltaY;
-      applyDesktopTransform();
-    };
-    container.addEventListener('wheel', wheelHandler, WHEEL_OPTIONS);
-
-    // Armed the moment anything is registered — a throw further down would
-    // otherwise make `cleanup()` skip desktop teardown and leak the wheel
-    // listener
-    desktopAttached = true;
-    desktopCleanup = () => {
-      container.removeEventListener('wheel', wheelHandler, WHEEL_OPTIONS);
-      pointerController.abort();
-      tween.cancel();
-      if (rafId) {
-        gestureWin.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
-
-    // All four listeners live on `imgEl`: `setPointerCapture` retargets the
-    // stream to the capture element, so document-level listeners are
-    // unnecessary and container-level ones would never fire.
-    const onPointerDown = (e: PointerEvent) => {
-      // Same reason as the wheel handler: the pointer must not pan against a
-      // transform an animation is still walking toward
-      tween.settle();
-      // Native's `handleMouseDown` bails on non-primary buttons and at 1x
-      if (e.button !== 0 || scale <= 1) return;
-      activePointerId = e.pointerId;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      imgEl.setPointerCapture(e.pointerId);
-      setGrabbingCursor(true);
-    };
-
-    // The listeners are permanently attached, so without the id gate merely
-    // hovering a zoomed image would pan it
-    const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerId !== activePointerId) return;
-      panX += e.clientX - lastX;
-      panY += e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      applyDesktopTransform();
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (e.pointerId !== activePointerId) return;
-      if (imgEl.hasPointerCapture(e.pointerId)) {
-        imgEl.releasePointerCapture(e.pointerId);
-      }
-      activePointerId = null;
-      setGrabbingCursor(false);
-    };
-
-    const pointerOptions = { signal: pointerController.signal };
-    imgEl.addEventListener('pointerdown', onPointerDown, pointerOptions);
-    imgEl.addEventListener('pointermove', onPointerMove, pointerOptions);
-    imgEl.addEventListener('pointerup', onPointerUp, pointerOptions);
-    imgEl.addEventListener('pointercancel', onPointerUp, pointerOptions);
-
-    // Native binds the double-click to the same `applyDoubleTapZoom` its
-    // double-tap uses (app.js:95264-95269), gated on the target being the active
-    // media element and on the viewer having been open for longer than a
-    // double-click interval — otherwise the click that opened it could pair with
-    // the next one. Its third gate, `jv(e)`, rejects mouse events synthesised
-    // from touch; it is deliberately not ported, because it exists to stop a
-    // touch double-tap reaching this handler *as well as* native's own touch
-    // path, and the desktop backend here has no touch path of its own.
-    // Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
-    const onDoubleClick = (e: MouseEvent) => {
-      if (e.target !== imgEl) return;
-      if (Date.now() - viewerOpenTime < DOUBLE_CLICK_OPEN_GUARD_MS) return;
-      applyDesktopZoomAnimated(
-        computeDoubleTapZoomTarget(
-          container,
-          e.clientX,
-          e.clientY,
-          scale,
-          panX,
-          panY
-        )
-      );
-    };
-    container.addEventListener('dblclick', onDoubleClick, pointerOptions);
-  }
-
-  /**
-   * Native mobile touch handler — behavior modeled after Obsidian's built-in `mobile-image-viewer`.
-   * Direct touch events with focal-point pinch zoom and momentum. Writes
-   * native's transform order (`translate(Ppx) scale(z)`), the same as the
-   * desktop backend above, so its pan is in screen pixels too.
-   */
-  function attachMobileGestures(): void {
+  function attachGestures(): void {
     let panX = 0;
     let panY = 0;
     let scale = 1;
@@ -607,19 +310,15 @@ export function setupImageViewerGestures(
     let outgoingSlide: { wrapper: HTMLElement; animation: Animation } | null =
       null;
     /**
-     * Latched the moment an exit animation starts. The clone is on its way out
-     * from then on, so every entry point below has to go dead — a touch, a
-     * `load` or a zoom reset arriving mid-exit would otherwise fight the
-     * animation for the transform it is writing.
+     * Latched the moment an exit animation starts. The clone is on its way out from then on, so every entry point below has to go dead — a touch, a `load` or a zoom reset arriving mid-exit would otherwise fight the animation for the transform it is writing.
      */
     let isDestroying = false;
+    /** The pending frame `scheduleTransform` coalesces zoom and pan writes into. */
+    let transformFrame = 0;
 
     const tween = createViewerTween(gestureWin);
-    cancelActiveTween = () => tween.cancel();
 
-    // Chrome the dismiss gestures fade by hand, as native fades its own `bgEl`
-    // and `closeButtonEl`. The titlebar is CSS-driven off `.is-dismissing` in
-    // both. Queried once: the viewer builds all three before it wires gestures.
+    // Chrome the dismiss gestures fade by hand, as native fades its own `bgEl` and `closeButtonEl`. The titlebar is CSS-driven off `.is-dismissing` in both. Queried once: the image viewer builds all three before it wires gestures.
     const backdropEl = container.querySelector<HTMLElement>(
       '.dynamic-views-viewer-backdrop'
     );
@@ -627,8 +326,7 @@ export function setupImageViewerGestures(
       '.dynamic-views-viewer-close'
     );
     /**
-     * Tracked so an animation can start its fade from wherever the finger left
-     * it, which is what native's `style.opacity || "1"` reads recover.
+     * Tracked so an animation can start its fade from wherever the finger left it, which is what native's `style.opacity || "1"` reads recover.
      */
     let chromeOpacity = 1;
     /** Per-frame finger-tracked values — the one thing inline styles are for. */
@@ -644,10 +342,7 @@ export function setupImageViewerGestures(
       closeButtonEl?.style.removeProperty('opacity');
     };
 
-    // Mirrors the desktop backend's `.is-pannable` toggle so the zoom-dependent
-    // styling (titlebar hide) works on touch too. Guarded — writeTransform runs every
-    // gesture frame, and the container has `contain: strict`, so a needless
-    // class write would invalidate style on each one.
+    // `.is-pannable` drives the zoom-dependent styling — the titlebar hide and the grab cursor. Guarded: writeTransform runs every gesture frame, and the container has `contain: strict`, so a needless class write would invalidate style on each one.
     let wasPannable = false;
     const syncPannable = () => {
       if (slideHoldsPannable) return;
@@ -659,32 +354,25 @@ export function setupImageViewerGestures(
 
     /** The X half of native's live `getMaxPanBounds`, shared by the clamp and the swipe's edge test so both read one bound. */
     const currentMaxPanX = () =>
-      Math.max(0, (imgEl.offsetWidth * scale - container.offsetWidth) / 2);
+      Math.max(0, (imgEl.offsetWidth * scale - mediaEl.offsetWidth) / 2);
 
     /**
-     * Native's `clampPan` against its live `getMaxPanBounds`. The dimensions are
-     * deliberately not cached: the container resizes without a `load` event on
-     * rotation and on split view, so a cached size would strand the pan.
+     * Native's `clampPan` against its live `getMaxPanBounds`, which measures the media box. The dimensions are deliberately not cached: the box resizes without a `load` event on every window resize, rotation and split view, so a cached size would strand the pan. It would also buy nothing — `imgEl.offsetWidth` is read in the same expression, and the clone's `contain: strict` keeps the read cheap.
      */
     const clampPan = () => {
       const maxPanX = currentMaxPanX();
       const maxPanY = Math.max(
         0,
-        (imgEl.offsetHeight * scale - container.offsetHeight) / 2
+        (imgEl.offsetHeight * scale - mediaEl.offsetHeight) / 2
       );
       panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
       panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
     };
 
     /**
-     * The single transform write, in native's order (`applyZoom`).
+     * The single transform write, in native's order.
      *
-     * Native puts the swipe and dismiss translates on a wrapper element and the zoom on the
-     * image inside it. The clone has no such wrapper, and translating the clone
-     * would drag the backdrop along with the image, so the two are composed here
-     * instead: `translate(P) scale(z)` applies the translate in the parent's
-     * untransformed space, which is what makes a screen-pixel swipe or dismiss offset
-     * simply add to the screen-pixel pan.
+     * Native puts the swipe and dismiss translates on a wrapper element and the zoom on the image inside it. The live image sits in the media box with no wrapper of its own, and translating the media box would carry a running slide's outgoing image along with it, so the two are composed here instead: `translate(P) scale(z)` applies the translate in the parent's untransformed space, which is what makes a screen-pixel swipe or dismiss offset simply add to the screen-pixel pan.
      */
     const writeTransform = () => {
       imgEl.style.transform = `translate(${panX + swipeOffset}px, ${panY + dismissOffset}px) scale(${scale})`;
@@ -692,46 +380,42 @@ export function setupImageViewerGestures(
     };
 
     /**
-     * Native's `applyZoom`: clamp the pan, write. The 1–10 zoom clamp lives in
-     * its callers, not here — pinch-to-close drives zoom down to 0.1 and must
-     * not be clamped back up.
+     * Native's `applyZoom`, which carries every zoom and pan write — wheel, pointer drag, key zoom, pinch, pinch-to-close and touch pan: clamp the pan and write, on the next frame, through a single slot. A burst of events costs one style write per frame, and the callback reads the live state, so a reset issued mid-frame is picked up rather than queued behind a stale write. The 1–10 zoom clamp lives in the callers, not here — pinch-to-close drives zoom down to 0.1 and must not be clamped back up. Scheduled and cancelled through `gestureWin`, never a bare global, which in a popout would schedule on the main window and silently no-op the cancel.
      */
-    const applyZoom = () => {
-      clampPan();
-      writeTransform();
+    const scheduleTransform = () => {
+      if (transformFrame) return;
+      transformFrame = gestureWin.requestAnimationFrame(() => {
+        transformFrame = 0;
+        clampPan();
+        writeTransform();
+      });
     };
 
-    /** Every path that must also honour the zoom range. */
-    const applyTransform = () => {
-      scale = Math.max(1, Math.min(VIEWER_MAX_ZOOM, scale));
-      applyZoom();
+    /** Drops a pending `scheduleTransform` frame, which would otherwise land a stale transform on top of whatever takes the image over next. Native cancels its `applyZoom` frame at the same points. */
+    const cancelScheduledTransform = () => {
+      if (!transformFrame) return;
+      gestureWin.cancelAnimationFrame(transformFrame);
+      transformFrame = 0;
     };
 
-    // Momentum state, per axis as native tracks it. A single magnitude plus an
-    // `atan2` direction cannot carry an exponential moving average: the average
-    // has to survive a change of direction mid-flick, and a scalar collapses
-    // that into a speed that never dips.
+    // Momentum state, per axis as native tracks it. A single magnitude plus an `atan2` direction cannot carry an exponential moving average: the average has to survive a change of direction mid-flick, and a scalar collapses that into a speed that never dips.
     let velocityX = 0;
     let velocityY = 0;
     /** Native's `lastMoveTime` — the timestamp the next velocity sample spans. */
     let lastMoveTime = 0;
 
     /**
-     * Native's `stopMomentum`. Cancelling the frame is only half of it: the
-     * velocities have to be zeroed too, because the moving average carries
-     * across events and would otherwise seed the next gesture's first samples
-     * with the previous flick.
+     * Native's `stopMomentum`. Cancelling the frame is only half of it: the velocities have to be zeroed too, because the moving average carries across events and would otherwise seed the next gesture's first samples with the previous flick.
      */
     const stopMomentum = () => {
-      gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      mobileAnimFrame = 0;
+      gestureWin.cancelAnimationFrame(momentumFrame);
+      momentumFrame = 0;
       velocityX = 0;
       velocityY = 0;
     };
 
     /**
-     * Native's `startMomentum` — a coast that integrates the release velocity
-     * and decays it on a half-life, replacing the previous linear ramp.
+     * Native's `startMomentum` — a coast that integrates the release velocity and decays it on a half-life, replacing the previous linear ramp.
      */
     const startMomentum = () => {
       if (
@@ -740,8 +424,7 @@ export function setupImageViewerGestures(
       ) {
         return;
       }
-      // Scoped to this coast rather than to the closure, so a fling that
-      // follows a long pause cannot integrate the gap between them
+      // Scoped to this coast rather than to the closure, so a fling that follows a long pause cannot integrate the gap between them
       let previousFrameTime: number | null = null;
       const momentumTick = (frameTime: number) => {
         const frameDt =
@@ -749,27 +432,41 @@ export function setupImageViewerGestures(
             ? frameTime - previousFrameTime
             : MOMENTUM_FIRST_FRAME_MS;
         previousFrameTime = frameTime;
-        // Native integrates *before* decaying. The reverse order shortens every
-        // coast by roughly 5% and moves where it comes to rest, so the order is
-        // not cosmetic.
+        // Native integrates *before* decaying. The reverse order shortens every coast by roughly 5% and moves where it comes to rest, so the order is not cosmetic.
         panX += velocityX * frameDt;
         panY += velocityY * frameDt;
         const decay = Math.pow(0.5, frameDt / MOMENTUM_DECAY_HALF_LIFE_MS);
         velocityX *= decay;
         velocityY *= decay;
-        // Clamps and writes the transform, which is what native's `clampPan`
-        // plus its inline transform write do at this point in the frame
-        applyTransform();
+        // Written in place, as native's `clampPan` plus its inline transform write are: the coast already runs in a frame of its own
+        clampPan();
+        writeTransform();
         if (
           velocityX * velocityX + velocityY * velocityY <
           MOMENTUM_STOP_VELOCITY_SQ
         ) {
           stopMomentum();
         } else {
-          mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
+          momentumFrame = gestureWin.requestAnimationFrame(momentumTick);
         }
       };
-      mobileAnimFrame = gestureWin.requestAnimationFrame(momentumTick);
+      momentumFrame = gestureWin.requestAnimationFrame(momentumTick);
+    };
+
+    /**
+     * Native's `applyPanMove` without its write: one sample of the per-axis moving average, then the pan step. A zero `dt` — two events in the same tick, or the touch pan's arming frame — leaves the average untouched rather than dividing by zero. Callers advance their own anchors and schedule the write.
+     */
+    const panBy = (deltaX: number, deltaY: number, dt: number) => {
+      if (dt > 0) {
+        velocityX =
+          VELOCITY_EMA_WEIGHT * (deltaX / dt) +
+          (1 - VELOCITY_EMA_WEIGHT) * velocityX;
+        velocityY =
+          VELOCITY_EMA_WEIGHT * (deltaY / dt) +
+          (1 - VELOCITY_EMA_WEIGHT) * velocityY;
+      }
+      panX += deltaX;
+      panY += deltaY;
     };
 
     /** Removes the outgoing image synchronously. `Animation.finish()` would not: it dispatches `finish` only at the next frame, after a close in the same call has already looked the image up, while `cancel()` queues no `finish` at all. */
@@ -782,13 +479,12 @@ export function setupImageViewerGestures(
       }
     };
 
-    // Arrow keys and swipes both navigate through here, and must drop zoom/pan on the mobile backend too — the load handler below refreshes bounds but deliberately preserves scale, so without this a navigated image would inherit the previous zoom
-    mobileResetTransform = () => {
+    // Arrow keys and swipes both navigate through here, and must drop zoom and pan — the load handler below refreshes bounds but deliberately preserves scale, so without this a navigated image would inherit the previous zoom
+    resetTransform = () => {
       if (isDestroying) return;
       // A broken incoming image retries through here mid-slide, and the retry has to swap in with nothing still sliding over it
       settleSlide();
-      // Settled rather than cancelled: a spring-back caught mid-flight would
-      // otherwise leave the chrome part-faded with nothing left to finish it
+      // Settled rather than cancelled: a spring-back caught mid-flight would otherwise leave the chrome part-faded with nothing left to finish it
       tween.settle();
       stopMomentum();
       scale = 1;
@@ -796,11 +492,12 @@ export function setupImageViewerGestures(
       panY = 0;
       swipeOffset = 0;
       // `slideHoldsPannable` is not cleared here: a running slide-in's completion clears it through the settle above, and the swipe commit navigating right now needs it kept
-      applyTransform();
+      clampPan();
+      writeTransform();
     };
 
     // Stage 1 of every close runs this ahead of dropping the tween: the snapshot would otherwise answer the close's image lookup, and the close animation would measure an image the dropped slide-in left offset and part-faded. An exit animation owns the transform and the image's opacity until it destroys the clone, so it is left alone.
-    mobileFinishSlide = () => {
+    finishSlide = () => {
       settleSlide();
       if (!isDestroying && (swipeOffset !== 0 || slideHoldsPannable)) {
         swipeOffset = 0;
@@ -810,26 +507,19 @@ export function setupImageViewerGestures(
       }
     };
 
-    // A new `src` (arrow navigation, blob swap) can lay out at a different
-    // size, so the pan must be re-clamped against the new bounds. Scale is
-    // deliberately preserved — `resetZoom` is what drops it.
-    mobileLoadHandler = () => {
+    // A new `src` (arrow navigation, blob swap) can lay out at a different size, so the pan must be re-clamped against the new bounds. Scale is deliberately preserved — `resetZoom` is what drops it.
+    const onImageLoad = () => {
       if (isDestroying) return;
-      applyTransform();
+      clampPan();
+      writeTransform();
     };
-    imgEl.addEventListener('load', mobileLoadHandler);
 
     // Touch tracking
     let prevTouch1: Touch | null = null;
     let prevTouch2: Touch | null = null;
 
     /**
-     * Native's pan threshold state (`startSinglePointerGesture` /
-     * `handlePointerMove`). `panThresholdMet` is the single authority behind
-     * three gates: the pan stays put until the finger has travelled
-     * `PAN_THRESHOLD_PX`, momentum starts only for a gesture that armed, and a
-     * sub-threshold wiggle is still a tap — which is what the double-tap
-     * detection reads.
+     * Native's pan threshold state (`startSinglePointerGesture` / `handlePointerMove`). `panThresholdMet` is the single authority behind three gates: the pan stays put until the finger has travelled `PAN_THRESHOLD_PX`, momentum starts only for a gesture that armed, and a sub-threshold wiggle is still a tap — which is what the double-tap detection reads.
      */
     let gestureStartX = 0;
     let gestureStartY = 0;
@@ -838,16 +528,9 @@ export function setupImageViewerGestures(
     /**
      * Native's gesture-arbitration flags.
      *
-     * `isPanning` is armed **only** by a fresh single-pointer down at a zoom
-     * above 1x, and `startPinch` clears it for good — nothing re-arms it, which
-     * is why a finger left over from a pinch cannot pan until it is lifted and
-     * pressed again. Deleting the finger-promotion below would not reproduce
-     * that: promotion re-seeds `prevTouch1` from the survivor a frame later and
-     * panning simply resumes.
+     * `isPanning` is armed **only** by a fresh single-pointer down at a zoom above 1x, and `startPinch` clears it for good — nothing re-arms it, which is why a finger left over from a pinch cannot pan until it is lifted and pressed again. Deleting the finger-promotion below would not reproduce that: promotion re-seeds `prevTouch1` from the survivor a frame later and panning simply resumes.
      *
-     * `isPinching` is the two-finger latch. It gates the pinch branch so a third
-     * finger freezes the gesture outright, and survives a 3 -> 2 drop so the
-     * pinch resumes against its original anchor rather than re-capturing one.
+     * `isPinching` is the two-finger latch. It gates the pinch branch so a third finger freezes the gesture outright, and survives a 3 -> 2 drop so the pinch resumes against its original anchor rather than re-capturing one.
      */
     let isPanning = false;
     let isPinching = false;
@@ -868,11 +551,7 @@ export function setupImageViewerGestures(
     let lastTapX = 0;
     let lastTapY = 0;
 
-    // Pinch anchors. Native's `startPinch` captures these once, when the second
-    // finger lands, and every later frame is derived from them rather than from
-    // the previous frame — accumulating a per-frame ratio instead lets rounding
-    // drift the zoom over a long gesture and never returns to the starting zoom
-    // when the fingers do.
+    // Pinch anchors. Native's `startPinch` captures these once, when the second finger lands, and every later frame is derived from them rather than from the previous frame — accumulating a per-frame ratio instead lets rounding drift the zoom over a long gesture and never returns to the starting zoom when the fingers do.
     let initialPinchDistance = 0;
     let initialPinchZoom = 1;
     let initialPinchCenterX = 0;
@@ -881,13 +560,22 @@ export function setupImageViewerGestures(
     let initialPinchPanY = 0;
 
     /**
-     * Native's `applyZoomAnimated` (app.js:96100). The pan is clamped once,
-     * against the **target** zoom, and the animation then runs straight to it —
-     * re-clamping per frame would bend the path, since the bounds shrink with
-     * the intermediate scale. Line numbers read against Obsidian 1.13.6;
-     * re-resolve by symbol.
+     * Native's touch-synthesis state, the inputs to its `MouseEvent` test: touches down, and when the last one lifted. Every touch type counts, as native's window listeners count Pencil touches too — which is what rejects a Pencil double-tap at the double-click handler.
+     */
+    let touchesDown = 0;
+    let lastTouchEnd = Number.NEGATIVE_INFINITY;
+
+    /** Pen pointers in contact. Tracked on the clone rather than the media box, so a pen lifting over the close button or the safe-area padding is still removed. */
+    const penPointerIds = new Set<number>();
+    /** Touch ids Chromium's compatibility events gave a pen. Chromium dispatches `pointerdown` before `touchstart` (measured), so an untyped touch starting while a pen pointer is down is that pen's. A finger landing while a pen is down on Chromium is taken for the pen until it lifts — an accepted edge. */
+    const penTouchIds = new Set<number>();
+
+    /**
+     * Native's `applyZoomAnimated` (app.js:98303). The pan is clamped once, against the **target** zoom, and the animation then runs straight to it — re-clamping per frame would bend the path, since the bounds shrink with the intermediate scale. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
      */
     const applyZoomAnimated = (target: ViewerZoomTarget) => {
+      // Native cancels its pending `applyZoom` frame here for the same reason: it would otherwise land a stale transform on top of the animation
+      cancelScheduledTransform();
       const fromScale = scale;
       const fromPanX = panX;
       const fromPanY = panY;
@@ -906,7 +594,7 @@ export function setupImageViewerGestures(
       });
     };
 
-    /** Native's `applyDismissTransform`: follow the finger, fade the chrome. */
+    /** Native's `applyDismissTransform`: follow the finger, fade the chrome. Written in place, as native writes it. */
     const applyDismissTransform = () => {
       writeTransform();
       setChromeOpacity(
@@ -920,9 +608,7 @@ export function setupImageViewerGestures(
     };
 
     /**
-     * Native's `resetDismissTransform`. Dropping `is-dismissing` here rather
-     * than at commit is what brings the titlebar back on a spring-back and
-     * leaves it hidden on the way out.
+     * Native's `resetDismissTransform`. Dropping `is-dismissing` here rather than at commit is what brings the titlebar back on a spring-back and leaves it hidden on the way out.
      */
     const resetDismissTransform = () => {
       container.classList.remove('is-dismissing');
@@ -949,13 +635,11 @@ export function setupImageViewerGestures(
     };
 
     /**
-     * Native's `animateDismiss`. The slide target overshoots the bottom edge,
-     * and the duration scales with how much of that target the finger has
-     * already covered — the fraction divides by the slide target, not by the
-     * plain container height.
+     * Native's `animateDismiss`. The slide target overshoots the bottom edge, and the duration scales with how much of that target the finger has already covered — the fraction divides by the slide target, not by the plain container height.
      */
     const animateDismiss = () => {
       isDestroying = true;
+      cancelScheduledTransform();
       stopMomentum();
       const slideTarget = container.offsetHeight + EXIT_OVERSHOOT_PX;
       const duration = computeExitDurationMs(dismissOffset, slideTarget);
@@ -977,7 +661,7 @@ export function setupImageViewerGestures(
       const travelled = releaseY - gestureStartY;
       const flung = dismissVelocityY > DISMISS_COMMIT_VELOCITY;
       const far =
-        travelled > DISMISS_COMMIT_HEIGHT_FRACTION * container.clientHeight;
+        travelled > DISMISS_COMMIT_HEIGHT_FRACTION * mediaEl.clientHeight;
       if (flung || far) animateDismiss();
       else resetDismissTransform();
     };
@@ -988,7 +672,7 @@ export function setupImageViewerGestures(
         releaseX - gestureStartX,
         swipeVelocityX,
         scale,
-        container.clientWidth
+        mediaEl.clientWidth
       );
       // Native arms, tracks and springs back a swipe on a single image too, which is what a missing callback means here. Its reset leaves sibling slides running, so nothing is settled on this path.
       if (direction === 0 || !onSwipeNavigate) {
@@ -999,9 +683,9 @@ export function setupImageViewerGestures(
       // Before navigating, whose zoom reset would otherwise drop `.is-pannable` while the outgoing zoom is still on screen
       slideHoldsPannable = true;
 
-      // Built before navigating, which swaps `imgEl.src`. The snapshot keeps the outgoing zoom and pan while its wrapper carries the swipe offset, as native's wrapper does.
+      // Built before navigating, which swaps `imgEl.src`. The snapshot keeps the outgoing zoom and pan while its wrapper carries the swipe offset, as native's wrapper does. Inside the media box, so the snapshot centres in the same box as the live image.
       const offset = swipeOffset;
-      const wrapper = container.createDiv('dynamic-views-viewer-slide');
+      const wrapper = mediaEl.createDiv('dynamic-views-viewer-slide');
       imgEl.before(wrapper);
       wrapper.style.transform = `translateX(${offset}px)`;
       const snapshot = imgEl.cloneNode(false) as HTMLImageElement;
@@ -1017,7 +701,7 @@ export function setupImageViewerGestures(
         return;
       }
 
-      const width = container.offsetWidth;
+      const width = mediaEl.offsetWidth;
       const exitDistance = width + EXIT_OVERSHOOT_PX;
       const exitTarget = direction === -1 ? exitDistance : -exitDistance;
       const animation = wrapper.animate(
@@ -1061,6 +745,7 @@ export function setupImageViewerGestures(
     /** Native's `animatePinchClose`. */
     const animatePinchClose = () => {
       isDestroying = true;
+      cancelScheduledTransform();
       stopMomentum();
       const fromScale = scale;
       const fromOpacity = chromeOpacity;
@@ -1076,8 +761,9 @@ export function setupImageViewerGestures(
       );
     };
 
-    /** Native's above-threshold branch of `endPinch`: back to 1x, chrome back. */
+    /** Native's above-threshold branch of `endPinch`: back to 1x, chrome back. Native reaches it through `applyZoomAnimated`, which drops the pending frame first. */
     const springBackFromPinchClose = () => {
+      cancelScheduledTransform();
       container.classList.remove('is-dismissing');
       const fromScale = scale;
       const fromOpacity = chromeOpacity;
@@ -1097,20 +783,12 @@ export function setupImageViewerGestures(
     /** Native's `applyDoubleTapZoom`, reached from `checkDoubleTap`. */
     const applyDoubleTapZoom = (clientX: number, clientY: number) => {
       applyZoomAnimated(
-        computeDoubleTapZoomTarget(
-          container,
-          clientX,
-          clientY,
-          scale,
-          panX,
-          panY
-        )
+        computeDoubleTapZoomTarget(mediaEl, clientX, clientY, scale, panX, panY)
       );
     };
 
     /**
-     * Native's `checkDoubleTap`. Each tap must have stayed inside its own
-     * movement budget, and the pair must be close in both time and space.
+     * Native's `checkDoubleTap`. Each tap must have stayed inside its own movement budget, and the pair must be close in both time and space.
      */
     const checkDoubleTap = (
       clientX: number,
@@ -1157,12 +835,9 @@ export function setupImageViewerGestures(
     };
 
     /**
-     * Native's `startPinch`. Captured eagerly, when the second finger lands,
-     * rather than on the first two-finger move frame: a third finger arriving
-     * before that frame freezes the gesture, and the anchor a later 3 -> 2 drop
-     * resumes against has to be the one from the original two-finger moment.
+     * Native's `startPinch`. Captured eagerly, when the second finger lands, rather than on the first two-finger move frame: a third finger arriving before that frame freezes the gesture, and the anchor a later 3 -> 2 drop resumes against has to be the one from the original two-finger moment.
      */
-    const startPinch = (e: TouchEvent) => {
+    const startPinch = (touches: Touch[]) => {
       isPinching = true;
       isPanning = false;
       // Abandoned, not sprung back: native's wrapper keeps the swipe translate here, so `swipeOffset` stays with it
@@ -1171,10 +846,9 @@ export function setupImageViewerGestures(
         isDismissGesture = false;
         resetDismissTransform();
       }
-      const first = e.touches[0];
-      const second = e.touches[1];
-      // Both quantities are symmetric in the two touches, so the TouchList order
-      // — which carries no relation to the tracked slots — does not matter
+      const first = touches[0];
+      const second = touches[1];
+      // Both quantities are symmetric in the two touches, so the list order — which carries no relation to the tracked slots — does not matter
       initialPinchDistance = Math.hypot(
         first.clientX - second.clientX,
         first.clientY - second.clientY
@@ -1187,7 +861,7 @@ export function setupImageViewerGestures(
     };
 
     /** Native's `endPinch`, run when the gesture drops below two fingers. */
-    const endPinch = (e: TouchEvent) => {
+    const endPinch = (touches: Touch[]) => {
       isPinching = false;
       if (isPinchToClose) {
         isPinchToClose = false;
@@ -1195,14 +869,9 @@ export function setupImageViewerGestures(
         else springBackFromPinchClose();
         return;
       }
-      // Native re-anchors the pan threshold on whichever finger a pinch leaves
-      // behind. Without it the anchor is still where the *first* finger landed —
-      // a place the pinch has usually left far behind, and one the promoted
-      // finger was never at — so the next move would jump by that stale
-      // distance. Panning itself stays disarmed: `isPanning` is not restored
-      // here, and only a fresh single-finger press can arm it again.
-      const survivor = e.touches[0];
-      if (e.touches.length === 1 && survivor) {
+      // Native re-anchors the pan threshold on whichever finger a pinch leaves behind. Without it the anchor is still where the *first* finger landed — a place the pinch has usually left far behind, and one the promoted finger was never at — so the next move would jump by that stale distance. Panning itself stays disarmed: `isPanning` is not restored here, and only a fresh single-finger press can arm it again.
+      const survivor = touches[0];
+      if (touches.length === 1 && survivor) {
         gestureStartX = survivor.clientX;
         gestureStartY = survivor.clientY;
       }
@@ -1218,10 +887,7 @@ export function setupImageViewerGestures(
     };
 
     /**
-     * Native's `detectGesture`. Only the vertical test is signed, so a drag-up
-     * arms nothing. The horizontal test comes first and short-circuits the
-     * vertical one even when it arms nothing itself, which is why it is a
-     * separate early return rather than a sibling branch.
+     * Native's `detectGesture`. Only the vertical test is signed, so a drag-up arms nothing. The horizontal test comes first and short-circuits the vertical one even when it arms nothing itself, which is why it is a separate early return rather than a sibling branch.
      */
     const detectGesture = (deltaX: number, deltaY: number) => {
       if (isSwipeGesture || isDismissGesture) return;
@@ -1252,36 +918,45 @@ export function setupImageViewerGestures(
       }
     };
 
-    const handleTouch = (e: TouchEvent) => {
-      // An exit animation owns the transform and the chrome until it destroys
-      // the clone; nothing the user does may write over it
+    /**
+     * The finger touches in a list. WebKit delivers Pencil contact as `stylus` touches alongside `pen` pointers (measured), and Chromium's compatibility touches for a pen carry no type at all, so those are recognised by the id `handleTouch` marked. Native keeps pen out of its touch path, and so does this: a pen takes the pointer route.
+     */
+    const fingerTouches = (list: TouchList): Touch[] =>
+      Array.from(list).filter(
+        (touch) =>
+          (touch as TypedTouch).touchType !== 'stylus' &&
+          !penTouchIds.has(touch.identifier)
+      );
+
+    /** The touch route proper, over finger touches only. */
+    const routeTouch = (e: TouchEvent) => {
+      const touches = fingerTouches(e.touches);
+      const changed = fingerTouches(e.changedTouches);
+      // Nothing a finger did: a pen's touches, which belong to the pointer route
+      if (changed.length === 0) return;
+
+      // An exit animation owns the transform and the chrome until it destroys the clone; nothing the user does may write over it
       if (isDestroying) return;
 
       if (e.type === 'touchstart') {
-        // Native stops momentum on every touch pointerdown, and nowhere else —
-        // momentum is only ever scheduled once the last finger lifts, so the next
-        // event that can reach a running coast is necessarily a `touchstart`
+        // Native stops momentum on every touch pointerdown, and nowhere else in its touch path — a touch coast is only ever scheduled once the last finger lifts, so the next event that can reach it is a `touchstart`
         stopMomentum();
-        // A zoom or spring-back still running owns the transform. Settled rather
-        // than cancelled so the new gesture starts from a coherent state, which
-        // is also where native stands: `applyZoomAnimated` writes its target
-        // into state immediately and animates only the paint.
+        // A zoom or spring-back still running owns the transform. Settled rather than cancelled so the new gesture starts from a coherent state, which is also where native stands: `applyZoomAnimated` writes its target into state immediately and animates only the paint.
         tween.settle();
-        // Native's `handlePointerDown` dispatches on exactly one or two active
-        // pointers (app.js:95700-95703). A third arms nothing, which is what
-        // freezes every gesture while three fingers are down.
-        if (e.touches.length === 1) {
-          startSinglePointerGesture(e.touches[0], e.timeStamp);
-        } else if (e.touches.length === 2) {
-          startPinch(e);
+        // Native's `handlePointerDown` dispatches on exactly one or two active pointers (app.js:97903-97906). A third arms nothing, which is what freezes every gesture while three fingers are down.
+        if (touches.length === 1) {
+          startSinglePointerGesture(touches[0], e.timeStamp);
+        } else if (touches.length === 2) {
+          startPinch(touches);
         }
       }
-      const touches = Array.from(e.touches);
+      // Spliced as touches are matched below, while the gates keep reading `touches`
+      const unmatched = touches.slice();
 
       // Match existing touches by identifier
       let currTouch1: Touch | null = null;
       let currTouch2: Touch | null = null;
-      for (const touch of touches) {
+      for (const touch of unmatched) {
         if (prevTouch1 && touch.identifier === prevTouch1.identifier)
           currTouch1 = touch;
         if (prevTouch2 && touch.identifier === prevTouch2.identifier)
@@ -1298,18 +973,18 @@ export function setupImageViewerGestures(
 
       // Assign remaining unmatched touches
       if (currTouch1) {
-        const idx = touches.indexOf(currTouch1);
-        if (idx !== -1) touches.splice(idx, 1);
-      } else if (touches.length > 0) {
-        currTouch1 = touches[0];
-        touches.splice(0, 1);
+        const idx = unmatched.indexOf(currTouch1);
+        if (idx !== -1) unmatched.splice(idx, 1);
+      } else if (unmatched.length > 0) {
+        currTouch1 = unmatched[0];
+        unmatched.splice(0, 1);
       }
       if (currTouch2) {
-        const idx = touches.indexOf(currTouch2);
-        if (idx !== -1) touches.splice(idx, 1);
-      } else if (touches.length > 0) {
-        currTouch2 = touches[0];
-        touches.splice(0, 1);
+        const idx = unmatched.indexOf(currTouch2);
+        if (idx !== -1) unmatched.splice(idx, 1);
+      } else if (unmatched.length > 0) {
+        currTouch2 = unmatched[0];
+        unmatched.splice(0, 1);
       }
 
       if (
@@ -1319,25 +994,17 @@ export function setupImageViewerGestures(
       ) {
         if (
           isPinching &&
-          e.touches.length === 2 &&
+          touches.length === 2 &&
           prevTouch2 &&
           currTouch2 &&
           prevTouch2.identifier === currTouch2.identifier
         ) {
-          // Two-finger: pinch zoom anchored to the state `startPinch` captured.
-          // The exact-two gate is native's (`handlePointerMove`, app.js:95738) —
-          // a third finger stalls the pinch without disturbing its anchor.
-          const rect = container.getBoundingClientRect();
+          // Two-finger: pinch zoom anchored to the state `startPinch` captured. The exact-two gate is native's (`handlePointerMove`, app.js:97946) — a third finger stalls the pinch without disturbing its anchor.
+          const rect = mediaEl.getBoundingClientRect();
           const cx = rect.left + rect.width / 2;
           const cy = rect.top + rect.height / 2;
 
-          // Two coincident touches give a zero anchor distance, and dividing by
-          // it yields NaN, which poisons `panX`/`scale` permanently: the
-          // resulting transform string is invalid, so the write silently no-ops
-          // and nothing recovers. Native bails on the same condition in
-          // `handlePinchMove` and never recovers; re-capturing once the fingers
-          // separate costs nothing and cannot mask a stale anchor, since a
-          // successful capture is non-zero by definition.
+          // Two coincident touches give a zero anchor distance, and dividing by it yields NaN, which poisons `panX`/`scale` permanently: the resulting transform string is invalid, so the write silently no-ops and nothing recovers. Native bails on the same condition in `handlePinchMove` and never recovers; re-capturing once the fingers separate costs nothing and cannot mask a stale anchor, since a successful capture is non-zero by definition.
           if (initialPinchDistance === 0) {
             initialPinchDistance = Math.hypot(
               prevTouch1.clientX - prevTouch2.clientX,
@@ -1357,15 +1024,15 @@ export function setupImageViewerGestures(
             );
             const ratio = currentDistance / initialPinchDistance;
 
-            // Pinch-to-close, gated on the zoom captured at pinch **start**: a
-            // pinch begun while zoomed in clamps at 1x and can never enter it.
+            // Pinch-to-close, gated on the zoom captured at pinch **start**: a pinch begun while zoomed in clamps at 1x and can never enter it.
             if (initialPinchZoom <= 1 && ratio < 1) {
               isPinchToClose = true;
               container.classList.add('is-dismissing');
+              // Unclamped: the close drives zoom below 1x on purpose
               scale = Math.max(PINCH_CLOSE_MIN_ZOOM, ratio);
               panX = 0;
               panY = 0;
-              applyZoom();
+              scheduleTransform();
               setChromeOpacity(
                 Math.max(
                   DISMISS_CHROME_MIN_OPACITY,
@@ -1373,8 +1040,7 @@ export function setupImageViewerGestures(
                 )
               );
             } else {
-              // Spreading back out mid-gesture leaves close mode and falls
-              // through to the normal pinch below, chrome restored
+              // Spreading back out mid-gesture leaves close mode and falls through to the normal pinch below, chrome restored
               if (isPinchToClose) {
                 isPinchToClose = false;
                 container.classList.remove('is-dismissing');
@@ -1386,8 +1052,7 @@ export function setupImageViewerGestures(
               );
               const midX = (currTouch1.clientX + currTouch2.clientX) / 2;
               const midY = (currTouch1.clientY + currTouch2.clientY) / 2;
-              // The image point that sat under the starting pinch centre, in
-              // unscaled image space — it stays pinned under the moving centre
+              // The image point that sat under the starting pinch centre, in unscaled image space — it stays pinned under the moving centre
               const anchorX =
                 (initialPinchCenterX - cx - initialPinchPanX) /
                 initialPinchZoom;
@@ -1397,12 +1062,11 @@ export function setupImageViewerGestures(
               panX = midX - cx - anchorX * nextScale;
               panY = midY - cy - anchorY * nextScale;
               scale = nextScale;
-              applyTransform();
+              scheduleTransform();
             }
           }
-        } else if (e.touches.length === 1 && !isPinching) {
-          // One-finger. Native runs detection first and then dispatches to
-          // exactly one of swipe, dismiss or pan (`applyGestureMove`).
+        } else if (touches.length === 1 && !isPinching) {
+          // One-finger. Native runs detection first and then dispatches to exactly one of swipe, dismiss or pan (`applyGestureMove`).
           const deltaFromStartX = currTouch1.clientX - gestureStartX;
           const deltaFromStartY = currTouch1.clientY - gestureStartY;
           detectGesture(deltaFromStartX, deltaFromStartY);
@@ -1417,6 +1081,7 @@ export function setupImageViewerGestures(
             swipePrevX = currTouch1.clientX;
             gestureMoveTime = e.timeStamp;
             swipeOffset = deltaFromStartX;
+            // In place, as native's `applySwipeTransform` writes it
             writeTransform();
           } else if (isDismissGesture) {
             const dt = e.timeStamp - gestureMoveTime;
@@ -1428,49 +1093,30 @@ export function setupImageViewerGestures(
             }
             dismissPrevY = currTouch1.clientY;
             gestureMoveTime = e.timeStamp;
-            // Clamped at zero so dragging back above the start rests at the
-            // origin rather than translating the image upward
+            // Clamped at zero so dragging back above the start rests at the origin rather than translating the image upward
             dismissOffset = Math.max(0, deltaFromStartY);
             applyDismissTransform();
           } else if (isPanning) {
-            // Pan with momentum tracking. Screen pixels, with no scale
-            // division — native's `applyPanMove`.
+            // Pan with momentum tracking. Screen pixels, with no scale division — native's `applyPanMove`.
             const armingNow =
               !panThresholdMet &&
               Math.hypot(deltaFromStartX, deltaFromStartY) >= PAN_THRESHOLD_PX;
             if (armingNow) {
               panThresholdMet = true;
-              // Native re-anchors the clock here so the idle time spent below the
-              // threshold cannot dilute the first velocity sample. It also makes
-              // that sample's `dt` zero, which the guard below skips outright.
+              // Native re-anchors the clock here so the idle time spent below the threshold cannot dilute the first velocity sample. It also makes that sample's `dt` zero, which `panBy` skips outright.
               lastMoveTime = e.timeStamp;
             }
             if (panThresholdMet) {
-              // On the arming frame the anchor is still the gesture start, so the
-              // whole threshold distance is applied in one step — native's
-              // `lastPointerX/Y`, which only advance inside `applyPanMove`.
-              // Trailing the finger by the threshold for the rest of the drag is
-              // what the alternative costs.
+              // On the arming frame the anchor is still the gesture start, so the whole threshold distance is applied in one step — native's `lastPointerX/Y`, which only advance inside `applyPanMove`. Trailing the finger by the threshold for the rest of the drag is what the alternative costs.
               const anchorX = armingNow ? gestureStartX : prevTouch1.clientX;
               const anchorY = armingNow ? gestureStartY : prevTouch1.clientY;
-              const deltaX = currTouch1.clientX - anchorX;
-              const deltaY = currTouch1.clientY - anchorY;
-              const dt = e.timeStamp - lastMoveTime;
-              // Per-axis exponential moving average. A zero `dt` — two events in
-              // the same tick, or the arming frame — leaves the average untouched
-              // rather than dividing by zero.
-              if (dt > 0) {
-                velocityX =
-                  VELOCITY_EMA_WEIGHT * (deltaX / dt) +
-                  (1 - VELOCITY_EMA_WEIGHT) * velocityX;
-                velocityY =
-                  VELOCITY_EMA_WEIGHT * (deltaY / dt) +
-                  (1 - VELOCITY_EMA_WEIGHT) * velocityY;
-              }
-              panX += deltaX;
-              panY += deltaY;
+              panBy(
+                currTouch1.clientX - anchorX,
+                currTouch1.clientY - anchorY,
+                e.timeStamp - lastMoveTime
+              );
               lastMoveTime = e.timeStamp;
-              applyTransform();
+              scheduleTransform();
             }
           }
         }
@@ -1479,51 +1125,36 @@ export function setupImageViewerGestures(
       prevTouch2 = currTouch2;
       prevTouch1 = currTouch1;
 
-      // Re-arm the anchors the moment the gesture drops below two fingers, so
-      // the next pinch captures fresh state rather than the previous pinch's
+      // Re-arm the anchors the moment the gesture drops below two fingers, so the next pinch captures fresh state rather than the previous pinch's
       if (!prevTouch2) initialPinchDistance = 0;
 
-      if (e.type === 'touchend' && isPinching && e.touches.length < 2) {
-        endPinch(e);
-        // A committed pinch-to-close is already animating the clone away. Native
-        // still runs its release chain here, so a stray double-tap match would
-        // start a zoom that cancels the exit and strands the viewer shrunken and
-        // faded — rare enough that native has never had to care, and cheap
-        // enough to rule out.
+      if (e.type === 'touchend' && isPinching && touches.length < 2) {
+        endPinch(touches);
+        // A committed pinch-to-close is already animating the clone away. Native still runs its release chain here, so a stray double-tap match would start a zoom that cancels the exit and strands the image viewer shrunken and faded — rare enough that native has never had to care, and cheap enough to rule out.
         if (isDestroying) return;
       }
 
       if (e.type === 'touchcancel') {
-        // Native's `handlePointerCancel` (app.js:95766-95776) drops the pinch
-        // latch and, once the last finger is gone, undoes every transform the
-        // gesture applied. It leaves a pinch-to-close alone, which strands
-        // `is-dismissing`, a shrunken image and faded chrome when the system
-        // takes the gesture away mid-close — WebKit's long-press image drag, a
-        // sidebar swipe, an incoming call. Unwinding it here is a deliberate
-        // divergence. Line numbers read against Obsidian 1.13.6; re-resolve by
-        // symbol.
-        if (e.touches.length < 2) isPinching = false;
+        // Native's `handlePointerCancel` (app.js:97974-97985) drops the pinch latch and, once the last finger is gone, undoes every transform the gesture applied. It leaves a pinch-to-close alone, which strands `is-dismissing`, a shrunken image and faded chrome when the system takes the gesture away mid-close — WebKit's long-press image drag, a sidebar swipe, an incoming call. Unwinding it here is a deliberate divergence. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
+        if (touches.length < 2) isPinching = false;
         if (isPinchToClose) {
           isPinchToClose = false;
           springBackFromPinchClose();
         }
-        if (e.touches.length === 0) {
+        if (touches.length === 0) {
           if (isSwipeGesture) resetSwipeTransform();
           if (isDismissGesture) resetDismissTransform();
-          // Momentum is only ever scheduled on release, so a cancel must never
-          // start one — it stops whatever is already coasting instead
+          // Momentum is only ever scheduled on release, so a cancel must never start one — it stops whatever is already coasting instead
           stopMomentum();
           resetGestureState();
         }
         return;
       }
 
-      if (e.touches.length === 0 && e.type === 'touchend') {
-        // Native's release chain (`handlePointerUp`, app.js:95753-95763): a
-        // committed swipe wins, then a committed dismiss, and only a gesture
-        // that never armed a pan is eligible to be a tap.
+      if (touches.length === 0 && e.type === 'touchend') {
+        // Native's release chain (`handlePointerUp`, app.js:97955-97972): a committed swipe wins, then a committed dismiss, and only a gesture that never armed a pan is eligible to be a tap.
         const armedPan = isPanning && panThresholdMet;
-        const released = e.changedTouches[0];
+        const released = changed[0];
         if (isSwipeGesture) {
           commitHorizontalSwipe(released ? released.clientX : gestureStartX);
         } else if (isDismissGesture) {
@@ -1532,123 +1163,267 @@ export function setupImageViewerGestures(
           checkDoubleTap(released.clientX, released.clientY, e.timeStamp);
         }
         resetGestureState();
-        // Native zeroes `swipeOffset`/`dismissOffset` here (app.js:95760-95762), but in this port both are the visual offset, owned from this point by what the branches above started — a spring-back walks either one home, the slide-in walks the swipe offset in, and the exit slides the dismiss offset off screen — so zeroing them outright would fight those animations.
+        // Native zeroes `swipeOffset`/`dismissOffset` here (app.js:97969-97970), but in this port both are the visual offset, owned from this point by what the branches above started — a spring-back walks either one home, the slide-in walks the swipe offset in, and the exit slides the dismiss offset off screen — so zeroing them outright would fight those animations.
         if (armedPan && scale > 1) startMomentum();
       }
     };
 
-    // Store ref at outer scope for cleanup access
-    mobileTouchHandler = handleTouch;
-
-    container.addEventListener('touchstart', handleTouch, { passive: true });
-    container.addEventListener('touchend', handleTouch, { passive: true });
-    container.addEventListener('touchmove', handleTouch, { passive: true });
-    container.addEventListener('touchcancel', handleTouch, { passive: true });
-  }
-
-  // Under `autoAttach: false` nothing is armed here — not even the load
-  // listener, since firing it mid animation is what the caller deferred to
-  // avoid. Attachment then comes solely from `ensureGestures()`.
-  if (autoAttach && imgEl.complete && imgEl.naturalWidth > 0) {
-    if (isMobileMode) attachMobileGestures();
-    else attachDesktopGestures();
-  } else if (autoAttach) {
-    // Both handlers are hoisted so `cleanup()` can remove them: a detached
-    // `<img>` still fires `load`, so a viewer closed before its image arrived
-    // would otherwise attach gestures to a dead clone after teardown ran — a
-    // pending rAF included, which no later cleanup can reach
-    initialLoadHandler = () => {
-      initialLoadHandler = null;
-      if (errorHandler) {
-        imgEl.removeEventListener('error', errorHandler);
-        errorHandler = null;
+    /** The touch listener: marks pen touches, routes, then forgets the ones that ended — around the route rather than inside it, so no early return can skip either end. */
+    const handleTouch = (e: TouchEvent) => {
+      // Before any filtering: an untyped touch has to be marked on the `touchstart` that introduces it, or the route takes it for a finger
+      if (e.type === 'touchstart' && penPointerIds.size > 0) {
+        for (const touch of Array.from(e.changedTouches)) {
+          if ((touch as TypedTouch).touchType === undefined) {
+            penTouchIds.add(touch.identifier);
+          }
+        }
       }
-      if (isMobileMode) attachMobileGestures();
-      else attachDesktopGestures();
-    };
-    imgEl.addEventListener('load', initialLoadHandler, { once: true });
-
-    errorHandler = () => {
-      errorHandler = null;
-      console.warn('Image failed to load, viewer gestures not attached');
-      if (initialLoadHandler) {
-        imgEl.removeEventListener('load', initialLoadHandler);
-        initialLoadHandler = null;
+      routeTouch(e);
+      // After the route, which still has to filter this event's ending touches
+      if (e.type === 'touchend' || e.type === 'touchcancel') {
+        for (const touch of Array.from(e.changedTouches)) {
+          penTouchIds.delete(touch.identifier);
+        }
       }
     };
-    imgEl.addEventListener('error', errorHandler, { once: true });
+
+    /** Counts touches of every type into native's touch-synthesis state. */
+    const trackTouchCount = (e: TouchEvent) => {
+      touchesDown = e.touches.length;
+      if (e.type !== 'touchstart' && touchesDown === 0) {
+        lastTouchEnd = performance.now();
+      }
+    };
+
+    const trackPenPointer = (e: PointerEvent) => {
+      if (e.pointerType !== 'pen') return;
+      if (e.type === 'pointerdown') penPointerIds.add(e.pointerId);
+      else penPointerIds.delete(e.pointerId);
+    };
+
+    // Native's three-branch wheel model (`handleWheelZoom`, app.js:97864): Ctrl/Cmd zooms about the cursor, a plain wheel pans once zoomed, and a plain wheel at 1x is ignored outright — not even preventDefault, so the page keeps its normal scroll. Native binds it to `.lightbox-content`, whose box the media box shares, with no target check, so the space around the image behaves the same as the image — and on every platform, so a mouse or trackpad on a tablet zooms too. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
+    const wheelHandler = (e: WheelEvent) => {
+      // An exit owns the state, and the settle below would end it early
+      if (isDestroying) return;
+      // A double-click zoom still running owns `scale`/`panX`/`panY`, so it has to reach its target before the wheel reads them
+      tween.settle();
+      // Trackpad pinch synthesises ctrlKey on every platform, so macOS pinch lands here too
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        let delta = e.deltaY;
+        if (e.deltaMode === e.DOM_DELTA_LINE) delta *= WHEEL_DELTA_LINE_SCALE;
+        else if (e.deltaMode === e.DOM_DELTA_PAGE)
+          delta *= WHEEL_DELTA_PAGE_SCALE;
+
+        let step = -delta / WHEEL_ZOOM_DIVISOR;
+        // Trackpads emit fractional deltas; native doubles those on macOS only
+        if (Platform.isMacOS && !Number.isInteger(e.deltaY)) step *= 2;
+
+        const nextScale = Math.min(VIEWER_MAX_ZOOM, Math.max(1, scale + step));
+        if (nextScale === scale) return;
+
+        // Native's focal update, verbatim: the cursor offset from the media box centre stays fixed on screen while everything else scales around it
+        const rect = mediaEl.getBoundingClientRect();
+        const focalX = e.clientX - rect.left - rect.width / 2;
+        const focalY = e.clientY - rect.top - rect.height / 2;
+        const ratio = nextScale / scale;
+        panX = (panX - focalX) * ratio + focalX;
+        panY = (panY - focalY) * ratio + focalY;
+        scale = nextScale;
+        // Native drops the pan the moment zoom returns to 1x, so the image is never stranded off-screen at a zoom level that cannot pan it back
+        if (scale <= 1) {
+          panX = 0;
+          panY = 0;
+        }
+        scheduleTransform();
+        return;
+      }
+
+      if (scale <= 1) return;
+      e.preventDefault();
+      // Pan is in screen pixels, so native's flat multiplier applies as-is
+      panX -= WHEEL_PAN_MULTIPLIER * e.deltaX;
+      panY -= WHEEL_PAN_MULTIPLIER * e.deltaY;
+      scheduleTransform();
+    };
+
+    // Native binds the double-click to the same `applyDoubleTapZoom` its double-tap uses (app.js:97467-97472), gated on the target being the active media element, on the event not being a mouse event synthesised from touch — a double-tap has already zoomed through the touch route, or is a Pencil's — and on the image viewer having been open for longer than a double-click interval, so the click that opened it cannot pair with the next one. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
+    const onDoubleClick = (e: MouseEvent) => {
+      if (e.target !== imgEl || isDestroying) return;
+      if (
+        isTouchSynthesizedMouseEvent(
+          touchesDown,
+          performance.now() - lastTouchEnd
+        )
+      ) {
+        return;
+      }
+      if (Date.now() - viewerOpenTime < DOUBLE_CLICK_OPEN_GUARD_MS) return;
+      applyZoomAnimated(
+        computeDoubleTapZoomTarget(
+          mediaEl,
+          e.clientX,
+          e.clientY,
+          scale,
+          panX,
+          panY
+        )
+      );
+    };
+
+    // The pointer route, native's `handleMouseDown` plus its drag helper (app.js:97909, 53306): every pointer that is not a finger — a mouse, a trackpad, a pen — drags a zoomed image, on every platform, as native routes `pen` to `handleMouseDown` too. The listeners live on `imgEl`, so only the image starts a drag, as native requires, and `setPointerCapture` retargets the rest of the stream to it: no document-level listener is needed. The capture also lands the post-drag click on the image rather than the backdrop (measured), which is why native's click swallow is not ported. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
+    let activePointerId: number | null = null;
+    let pointerDownX = 0;
+    let pointerDownY = 0;
+    let pointerDownTime = 0;
+    let pointerDragStarted = false;
+    let lastPointerX = 0;
+    let lastPointerY = 0;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || isDestroying) return;
+      // Same reason as the wheel handler: the pointer must not pan against a transform an animation is still walking toward
+      tween.settle();
+      // Native's drag helper takes the primary pointer only, and `handleMouseDown` bails on other buttons and at 1x
+      if (!(e.isPrimary && e.button === 0 && scale > 1)) return;
+      stopMomentum();
+      activePointerId = e.pointerId;
+      pointerDownX = e.clientX;
+      pointerDownY = e.clientY;
+      pointerDownTime = e.timeStamp;
+      pointerDragStarted = false;
+      imgEl.setPointerCapture(e.pointerId);
+    };
+
+    // The listeners are permanently attached, so without the id gate merely hovering a zoomed image would pan it — a hovering pen's moves carry another pointer id and never match
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerId !== activePointerId) return;
+      if (!pointerDragStarted) {
+        // Below the threshold the press is still a click, which must neither pan nor flash the grabbing cursor
+        if (
+          Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY) <
+          PAN_THRESHOLD_PX
+        ) {
+          return;
+        }
+        pointerDragStarted = true;
+        setGrabbingCursor(true);
+        // Native's `start` callback seeds the anchors from the press rather than from this move, so the whole threshold distance lands in this first step instead of the image trailing the pointer by it
+        lastPointerX = pointerDownX;
+        lastPointerY = pointerDownY;
+        lastMoveTime = pointerDownTime;
+      }
+      panBy(
+        e.clientX - lastPointerX,
+        e.clientY - lastPointerY,
+        e.timeStamp - lastMoveTime
+      );
+      lastPointerX = e.clientX;
+      lastPointerY = e.clientY;
+      lastMoveTime = e.timeStamp;
+      scheduleTransform();
+    };
+
+    /** Native's drag helper ending: a release coasts on the drag's velocity (`end`), a cancel only cleans up. */
+    const endPointerDrag = (e: PointerEvent, coast: boolean) => {
+      if (e.pointerId !== activePointerId) return;
+      if (imgEl.hasPointerCapture(e.pointerId)) {
+        imgEl.releasePointerCapture(e.pointerId);
+      }
+      activePointerId = null;
+      if (!pointerDragStarted) return;
+      pointerDragStarted = false;
+      setGrabbingCursor(false);
+      if (coast) startMomentum();
+    };
+    const onPointerUp = (e: PointerEvent) => endPointerDrag(e, true);
+    const onPointerCancel = (e: PointerEvent) => endPointerDrag(e, false);
+
+    stepZoom = (direction) => {
+      if (isDestroying) return;
+      // A double-click zoom or spring-back still running owns the state, so it lands before the step reads it
+      tween.settle();
+      const previousScale = scale;
+      scale = computeKeyZoom(scale, direction);
+      // Native drops the pan when the keys bring zoom back to 1x, as the wheel does
+      if (scale <= 1 && previousScale > 1) {
+        panX = 0;
+        panY = 0;
+      }
+      scheduleTransform();
+    };
+
+    readCloseState = () => ({ zoom: scale, exiting: isDestroying });
+
+    const listeners = new AbortController();
+    // Armed before anything registers — a throw part-way through registration would otherwise make `cleanup()` skip teardown and leak the listeners already added
+    detach = () => {
+      cancelScheduledTransform();
+      mediaEl.removeEventListener('wheel', wheelHandler, WHEEL_OPTIONS);
+      listeners.abort();
+      stopMomentum();
+      // Dropped, never settled: teardown runs from the close path, and settling would re-enter `onDismiss` on an image viewer that is already closing
+      tween.cancel();
+      if (
+        activePointerId !== null &&
+        imgEl.hasPointerCapture(activePointerId)
+      ) {
+        imgEl.releasePointerCapture(activePointerId);
+      }
+      activePointerId = null;
+      pointerDragStarted = false;
+      // `pointerup` never fires once the image viewer is torn down mid-drag, and the clone stays mounted for the close animation, so the cursor would otherwise stay closed for those frames
+      setGrabbingCursor(false);
+    };
+    attached = true;
+
+    const { signal } = listeners;
+    // The media box: wheel, double-click and touch, as native binds them. A touch starting on the close button or in the safe-area padding starts nothing, as in native. Touch is passive: nothing here cancels it, since `touch-action: none` already opts the overlay out of every default.
+    mediaEl.addEventListener('wheel', wheelHandler, WHEEL_OPTIONS);
+    mediaEl.addEventListener('dblclick', onDoubleClick, { signal });
+    for (const type of [
+      'touchstart',
+      'touchmove',
+      'touchend',
+      'touchcancel',
+    ] as const) {
+      mediaEl.addEventListener(type, handleTouch, { passive: true, signal });
+    }
+    imgEl.addEventListener('pointerdown', onPointerDown, { signal });
+    imgEl.addEventListener('pointermove', onPointerMove, { signal });
+    imgEl.addEventListener('pointerup', onPointerUp, { signal });
+    imgEl.addEventListener('pointercancel', onPointerCancel, { signal });
+    imgEl.addEventListener('load', onImageLoad, { signal });
+    // The clone, capture phase: the touch count and the pen ids must see every contact, one over the close button or in the padding included, before the media box's own listeners read them
+    for (const type of ['touchstart', 'touchend', 'touchcancel'] as const) {
+      container.addEventListener(type, trackTouchCount, {
+        capture: true,
+        passive: true,
+        signal,
+      });
+    }
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel'] as const) {
+      container.addEventListener(type, trackPenPointer, {
+        capture: true,
+        signal,
+      });
+    }
   }
 
   return {
     cleanup: () => {
-      if (desktopAttached) {
-        desktopCleanup?.();
-      }
-      if (errorHandler) {
-        imgEl.removeEventListener('error', errorHandler);
-      }
-      // Never leave the grabbing cursor behind if the viewer is torn down
-      // mid-drag — pointerup would not fire. The clone outlives this by the
-      // length of the close animation, so the class would otherwise be visible
-      // for those frames.
-      setGrabbingCursor(false);
-      if (mobileTouchHandler) {
-        container.removeEventListener('touchstart', mobileTouchHandler);
-        container.removeEventListener('touchend', mobileTouchHandler);
-        container.removeEventListener('touchmove', mobileTouchHandler);
-        container.removeEventListener('touchcancel', mobileTouchHandler);
-        gestureWin.cancelAnimationFrame(mobileAnimFrame);
-      }
-      if (mobileLoadHandler) {
-        imgEl.removeEventListener('load', mobileLoadHandler);
-      }
-      if (initialLoadHandler) {
-        imgEl.removeEventListener('load', initialLoadHandler);
-        initialLoadHandler = null;
-      }
-      // Before the tween is dropped below, which would strand a slide-in part-way
-      mobileFinishSlide?.();
-      // Dropped, never settled: teardown runs from the close path, and settling
-      // would re-enter `onDismiss` on a viewer that is already closing
-      cancelActiveTween?.();
+      // Before `detach` drops the tween, which would strand a slide-in part-way
+      finishSlide?.();
+      detach?.();
     },
-    resetZoom: () => {
-      desktopResetTransform?.();
-      // Phones and tablets navigate on the mobile backend, by arrow key or swipe
-      mobileResetTransform?.();
-    },
+    resetZoom: () => resetTransform?.(),
     ensureGestures: () => {
-      if (desktopAttached || mobileTouchHandler) return;
-      if (!(imgEl.complete && imgEl.naturalWidth > 0)) return;
-      if (isMobileMode) attachMobileGestures();
-      else attachDesktopGestures();
+      if (attached) return;
+      // Attach once the image has pixels, not once it has finished — an image viewer opened on a still-streaming image pans and zooms on the rows it has; the backend's own `load` listener, registered inside `attachGestures`, re-clamps once the rest arrives, and a failed image (`complete` with `naturalWidth` 0) still refuses.
+      if (!(imgEl.naturalWidth > 0)) return;
+      attachGestures();
     },
+    zoomByStep: (direction) => stepZoom?.(direction),
+    getCloseState: () => readCloseState?.() ?? { zoom: 1, exiting: false },
   };
-}
-
-/**
- * Block single-finger touch propagation on non-IMG elements in the image viewer.
- * Prevents sidebar swipe and pull-down gestures from interfering with pan/pinch.
- */
-export function setupTouchInterceptAll(
-  container: HTMLElement,
-  signal: AbortSignal
-): void {
-  container.addEventListener(
-    'touchmove',
-    (e: TouchEvent) => {
-      if (e.touches.length !== 1) return;
-      const target = e.target as HTMLElement;
-      if (target.tagName !== 'IMG') {
-        e.stopPropagation();
-      }
-    },
-    // Passive on purpose: the handler only ever calls `stopPropagation`, which
-    // needs no opt-out, and a non-passive `touchmove` makes WebKit wait for the
-    // main thread on every move — it also silently negated the mobile backend's
-    // own `{ passive: true }` registrations on this same element. `passive: true`
-    // must be stated: the default-passive intervention covers only
-    // window/document/body, not a regular element.
-    { passive: true, signal }
-  );
 }

@@ -19,13 +19,6 @@ interface BasesViewInstance {
   onDataUpdated?: () => void;
 }
 
-// Internal Obsidian base-view structure
-interface BasesViewWrapper extends View {
-  controller?: {
-    view?: BasesViewInstance;
-  };
-}
-
 /**
  * Fisher-Yates shuffle algorithm
  * Shuffles array in place and returns it
@@ -93,28 +86,23 @@ function getBasesViewFromLeaf(
   const viewType = view.getViewType();
 
   if (viewType === 'bases') {
-    const wrapper = view as BasesViewWrapper;
+    const basesView = view.controller?.view;
 
     // Check controller.view.data.data (standard Bases views)
-    if (
-      wrapper.controller?.view?.data?.data &&
-      Array.isArray(wrapper.controller.view.data.data)
-    ) {
-      const viewInstanceType = wrapper.controller.view.type || 'unknown';
+    if (basesView?.data?.data && Array.isArray(basesView.data.data)) {
+      const viewInstanceType = basesView.type || 'unknown';
 
       // For dynamic-views custom views, return the actual view instance
       // This ensures property modifications (isShuffled, shuffledOrder) persist
       if (isCardViewType(viewInstanceType)) {
-        return wrapper.controller.view;
+        return basesView;
       }
 
       // For standard Bases views, construct a wrapper object
       return {
         type: viewInstanceType,
-        data: wrapper.controller.view.data,
-        onDataUpdated: wrapper.controller.view.onDataUpdated?.bind(
-          wrapper.controller.view
-        ),
+        data: basesView.data,
+        onDataUpdated: basesView.onDataUpdated?.bind(basesView),
       };
     }
   }

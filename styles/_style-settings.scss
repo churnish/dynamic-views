@@ -106,7 +106,7 @@ settings:
     -
         id: dynamic-views-card-hover-no-background-shift
         title: Disable background shift
-        description: Do not change the card background on interaction. Applies when “Press title to open” is off.
+        description: Do not change the card background on interaction. Applies when 'Press title to open' is off.
         type: class-toggle
         default: false
     -
@@ -344,432 +344,6 @@ settings:
         type: class-toggle
         default: false
     -
-        id: groups-heading
-        title: Groups
-        type: heading
-        level: 2
-        collapsed: true
-    -
-        id: dynamic-views-hide-group-divider-line
-        title: Hide divider line
-        description: Do not show horizontal line between groups.
-        type: class-toggle
-        default: false
-    -
-        id: group-value-heading
-        title: Group property value
-        type: heading
-        level: 3
-        collapsed: false
-    -
-        id: dynamic-views-group-value-font
-        title: Font
-        description: Font name for group header property values as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-group-value-size
-        title: Size
-        description: Font size for group header property values.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-value-size-small
-        options:
-            -
-                label: Large
-                value: dynamic-views-group-value-size-large
-            -
-                label: Medium
-                value: dynamic-views-group-value-size-medium
-            -
-                label: Small
-                value: dynamic-views-group-value-size-small
-            -
-                label: Tiny
-                value: dynamic-views-group-value-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-group-value-size-custom
-    -
-        id: dynamic-views-group-value-size-custom
-        title: Custom size
-        description: Set custom font size for group header property values (e.g., 0.9em, 14px, 0.875rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-group-value-color
-        title: Color
-        description: Theme color preset for group header property values.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-value-color-normal
-        options:
-            -
-                label: Faint
-                value: dynamic-views-group-value-color-faint
-            -
-                label: Muted
-                value: dynamic-views-group-value-color-muted
-            -
-                label: Normal
-                value: dynamic-views-group-value-color-normal
-            -
-                label: Accent
-                value: dynamic-views-group-value-color-accent
-            -
-                label: Red
-                value: dynamic-views-group-value-color-red
-            -
-                label: Orange
-                value: dynamic-views-group-value-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-group-value-color-yellow
-            -
-                label: Green
-                value: dynamic-views-group-value-color-green
-            -
-                label: Cyan
-                value: dynamic-views-group-value-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-group-value-color-blue
-            -
-                label: Purple
-                value: dynamic-views-group-value-color-purple
-            -
-                label: Pink
-                value: dynamic-views-group-value-color-pink
-            -
-                label: Custom
-                value: dynamic-views-group-value-color-custom
-    -
-        id: dynamic-views-group-value-color-custom
-        title: Custom color
-        description: Set custom color for group header property values.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-group-value-bold
-        title: Bold
-        description: Make group header property values bold.
-        type: class-toggle
-        default: true
-    -
-        id: dynamic-views-group-value-italic
-        title: Italic
-        description: Make group header property values italic.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-value-small-caps
-        title: Small caps
-        description: Display group header property values in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-value-case
-        title: Case
-        description: Text case transformation for group header property values.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-value-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-group-value-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-group-value-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-group-value-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-group-value-case-title
-    -
-        id: group-property-heading
-        title: Group property name
-        type: heading
-        level: 3
-        collapsed: false
-    -
-        id: dynamic-views-hide-group-property-names
-        title: Hide property names
-        description: Hide names of properties in group headers.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-property-font
-        title: Font
-        description: Font name for group header property names as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-group-property-size
-        title: Size
-        description: Font size for group header property names.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-property-size-tiny
-        options:
-            -
-                label: Large
-                value: dynamic-views-group-property-size-large
-            -
-                label: Medium
-                value: dynamic-views-group-property-size-medium
-            -
-                label: Small
-                value: dynamic-views-group-property-size-small
-            -
-                label: Tiny
-                value: dynamic-views-group-property-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-group-property-size-custom
-    -
-        id: dynamic-views-group-property-size-custom
-        title: Custom size
-        description: Set custom font size for group header property names (e.g., 0.8em, 13px, 0.8125rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-group-property-color
-        title: Color
-        description: Theme color preset for group header property names.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-property-color-muted
-        options:
-            -
-                label: Faint
-                value: dynamic-views-group-property-color-faint
-            -
-                label: Muted
-                value: dynamic-views-group-property-color-muted
-            -
-                label: Normal
-                value: dynamic-views-group-property-color-normal
-            -
-                label: Accent
-                value: dynamic-views-group-property-color-accent
-            -
-                label: Red
-                value: dynamic-views-group-property-color-red
-            -
-                label: Orange
-                value: dynamic-views-group-property-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-group-property-color-yellow
-            -
-                label: Green
-                value: dynamic-views-group-property-color-green
-            -
-                label: Cyan
-                value: dynamic-views-group-property-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-group-property-color-blue
-            -
-                label: Purple
-                value: dynamic-views-group-property-color-purple
-            -
-                label: Pink
-                value: dynamic-views-group-property-color-pink
-            -
-                label: Custom
-                value: dynamic-views-group-property-color-custom
-    -
-        id: dynamic-views-group-property-color-custom
-        title: Custom color
-        description: Set custom color for group header property names.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-group-property-bold
-        title: Bold
-        description: Make group header property names bold.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-property-italic
-        title: Italic
-        description: Make group header property names italic.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-property-small-caps
-        title: Small caps
-        description: Display group header property names in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-property-case
-        title: Case
-        description: Text case transformation for group header property names.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-property-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-group-property-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-group-property-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-group-property-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-group-property-case-title
-    -
-        id: group-count-heading
-        title: Group result count
-        type: heading
-        level: 3
-        collapsed: false
-    -
-        id: dynamic-views-hide-group-result-count
-        title: Hide result count
-        description: Hide number of results for group.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-count-font
-        title: Font
-        description: Font name for group result count as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-group-count-size
-        title: Size
-        description: Font size for the group result count.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-count-size-tiny
-        options:
-            -
-                label: Large
-                value: dynamic-views-group-count-size-large
-            -
-                label: Medium
-                value: dynamic-views-group-count-size-medium
-            -
-                label: Small
-                value: dynamic-views-group-count-size-small
-            -
-                label: Tiny
-                value: dynamic-views-group-count-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-group-count-size-custom
-    -
-        id: dynamic-views-group-count-size-custom
-        title: Custom size
-        description: Set custom font size for the group result count (e.g., 0.8em, 12px, 0.75rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-group-count-color
-        title: Color
-        description: Theme color preset for the group result count.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-count-color-muted
-        options:
-            -
-                label: Faint
-                value: dynamic-views-group-count-color-faint
-            -
-                label: Muted
-                value: dynamic-views-group-count-color-muted
-            -
-                label: Normal
-                value: dynamic-views-group-count-color-normal
-            -
-                label: Accent
-                value: dynamic-views-group-count-color-accent
-            -
-                label: Red
-                value: dynamic-views-group-count-color-red
-            -
-                label: Orange
-                value: dynamic-views-group-count-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-group-count-color-yellow
-            -
-                label: Green
-                value: dynamic-views-group-count-color-green
-            -
-                label: Cyan
-                value: dynamic-views-group-count-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-group-count-color-blue
-            -
-                label: Purple
-                value: dynamic-views-group-count-color-purple
-            -
-                label: Pink
-                value: dynamic-views-group-count-color-pink
-            -
-                label: Custom
-                value: dynamic-views-group-count-color-custom
-    -
-        id: dynamic-views-group-count-color-custom
-        title: Custom color
-        description: Set custom color for the group result count.
-        type: variable-themed-color
-        format: hex
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-group-count-bold
-        title: Bold
-        description: Make the group result count bold.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-count-italic
-        title: Italic
-        description: Make the group result count italic.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-count-small-caps
-        title: Small caps
-        description: Display the group result count in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-group-count-case
-        title: Case
-        description: Text case transformation for the group result count.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-group-count-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-group-count-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-group-count-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-group-count-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-group-count-case-title
-    -
         id: images-heading
         title: Images
         type: heading
@@ -890,14 +464,14 @@ settings:
         title: List item separator
         description: Separator between items in list-type properties. Whitespace preserved.
         type: variable-text
-        default: ''
+        default: ' '
         quotes: true
     -
         id: dynamic-views-empty-value-marker
         title: Empty value marker
         description: What to show for empty property values. Whitespace preserved.
         type: variable-text
-        default: "—"
+        default: '—'
         quotes: true
     -
         id: dynamic-views-hide-missing-properties
@@ -946,274 +520,8 @@ settings:
         max: 800
         step: 10
     -
-        id: dynamic-views-property-font
-        title: Font
-        description: Font name for property values as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-property-size
-        title: Size
-        description: Font size of property values.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-property-size-small
-        options:
-            -
-                label: Large
-                value: dynamic-views-property-size-large
-            -
-                label: Medium
-                value: dynamic-views-property-size-medium
-            -
-                label: Small
-                value: dynamic-views-property-size-small
-            -
-                label: Tiny
-                value: dynamic-views-property-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-property-size-custom
-    -
-        id: dynamic-views-property-size-custom
-        title: Custom size
-        description: Custom font size of property values (e.g., 0.8em, 13px, 0.8125rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-property-bold
-        title: Bold
-        description: Make property values bold.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-property-italic
-        title: Italic
-        description: Make property values italic.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-property-small-caps
-        title: Small caps
-        description: Display property values in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-property-case
-        title: Case
-        description: Text case transformation for property values.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-property-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-property-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-property-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-property-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-property-case-title
-    -
-        id: property-names-heading
-        title: Property names
-        type: heading
-        level: 2
-        collapsed: true
-    -
-        id: dynamic-views-property-name-font
-        title: Font
-        description: Font name for property names as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-property-name-size
-        title: Size
-        description: Font size for property names.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-property-name-size-tiny
-        options:
-            -
-                label: Large
-                value: dynamic-views-property-name-size-large
-            -
-                label: Medium
-                value: dynamic-views-property-name-size-medium
-            -
-                label: Small
-                value: dynamic-views-property-name-size-small
-            -
-                label: Tiny
-                value: dynamic-views-property-name-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-property-name-size-custom
-    -
-        id: dynamic-views-property-name-size-custom
-        title: Custom size
-        description: Custom font size for property names (e.g., 0.8em, 13px, 0.8125rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-property-name-bold
-        title: Bold
-        description: Make property names bold.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-property-name-italic
-        title: Italic
-        description: Make property names italic.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-property-name-small-caps
-        title: Small caps
-        description: Use small caps for property names.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-property-name-case
-        title: Case
-        description: Text case transformation for property names.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-property-name-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-property-name-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-property-name-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-property-name-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-property-name-case-title
-    -
-        id: subtitle-heading
-        title: Subtitle
-        type: heading
-        level: 2
-        collapsed: true
-    -
-        id: dynamic-views-subtitle-alignment
-        title: Alignment
-        description: Horizontal subtitle alignment.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-subtitle-align-left
-        options:
-            -
-                label: Left
-                value: dynamic-views-subtitle-align-left
-            -
-                label: Center
-                value: dynamic-views-subtitle-align-center
-            -
-                label: Right
-                value: dynamic-views-subtitle-align-right
-    -
-        id: dynamic-views-subtitle-overflow-scroll
-        title: Scroll one-line subtitles
-        description: Scroll long subtitles horizontally instead of truncating them. Applies when subtitle lines is set to 1 in view settings.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-subtitle-hyphenate
-        title: Hyphenate
-        description: Break subtitle words at syllable boundaries when wrapping. Not supported on Windows or Linux.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-subtitle-font
-        title: Font
-        description: Font name for subtitle as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-subtitle-size
-        title: Size
-        description: Subtitle font size.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-subtitle-size-small
-        options:
-            -
-                label: Large
-                value: dynamic-views-subtitle-size-large
-            -
-                label: Medium
-                value: dynamic-views-subtitle-size-medium
-            -
-                label: Small
-                value: dynamic-views-subtitle-size-small
-            -
-                label: Tiny
-                value: dynamic-views-subtitle-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-subtitle-size-custom
-    -
-        id: dynamic-views-subtitle-size-custom
-        title: Custom size
-        description: Custom subtitle font size (e.g., 0.9em, 14px).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-subtitle-bold
-        title: Bold
-        description: Make subtitle text bold.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-subtitle-italic
-        title: Italic
-        description: Make subtitle text italic.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-subtitle-small-caps
-        title: Small caps
-        description: Display subtitle text in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-subtitle-case
-        title: Case
-        description: Text case transformation for subtitle.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-subtitle-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-subtitle-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-subtitle-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-subtitle-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-subtitle-case-title
-    -
-        id: tags-heading
-        title: Tags
-        type: heading
-        level: 2
-        collapsed: true
-    -
         id: dynamic-views-tag-style
-        title: Style
+        title: Tag style
         description: Visual appearance of tags.
         type: class-select
         allowEmpty: false
@@ -1233,164 +541,34 @@ settings:
                 value: dynamic-views-tag-style-theme
     -
         id: dynamic-views-show-tag-hash
-        title: Show hash
-        description: Prefix tags with ​#​.
+        title: Show tag hash
+        description: 'Prefix tags with #.'
         type: class-toggle
         default: false
     -
-        id: dynamic-views-tag-font
-        title: Font
-        description: Font name for tags as it appears on your system.
-        type: variable-text
-        default: ''
+        id: subtitle-heading
+        title: Subtitle
+        type: heading
+        level: 2
+        collapsed: true
     -
-        id: dynamic-views-tag-size
-        title: Size
-        description: Font size for tags.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-tag-size-tiny
-        options:
-            -
-                label: Large
-                value: dynamic-views-tag-size-large
-            -
-                label: Medium
-                value: dynamic-views-tag-size-medium
-            -
-                label: Small
-                value: dynamic-views-tag-size-small
-            -
-                label: Tiny
-                value: dynamic-views-tag-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-tag-size-custom
-    -
-        id: dynamic-views-tag-size-custom
-        title: Custom size
-        description: Set custom font size for tags (e.g., 0.8em, 13px, 0.8125rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-tag-color
-        title: Color
-        description: Color preset for tags.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-tag-color-faint
-        options:
-            -
-                label: Faint
-                value: dynamic-views-tag-color-faint
-            -
-                label: Muted
-                value: dynamic-views-tag-color-muted
-            -
-                label: Normal
-                value: dynamic-views-tag-color-normal
-            -
-                label: Accent
-                value: dynamic-views-tag-color-accent
-            -
-                label: Red
-                value: dynamic-views-tag-color-red
-            -
-                label: Orange
-                value: dynamic-views-tag-color-orange
-            -
-                label: Yellow
-                value: dynamic-views-tag-color-yellow
-            -
-                label: Green
-                value: dynamic-views-tag-color-green
-            -
-                label: Cyan
-                value: dynamic-views-tag-color-cyan
-            -
-                label: Blue
-                value: dynamic-views-tag-color-blue
-            -
-                label: Purple
-                value: dynamic-views-tag-color-purple
-            -
-                label: Pink
-                value: dynamic-views-tag-color-pink
-            -
-                label: Custom
-                value: dynamic-views-tag-color-custom
-    -
-        id: dynamic-views-tag-color-custom
-        title: Custom color
-        description: Set custom color for tags.
-        type: variable-themed-color
-        format: hsl-split
-        default-light: '#'
-        default-dark: '#'
-    -
-        id: dynamic-views-tag-bold
-        title: Bold
-        description: Make tags bold.
+        id: dynamic-views-subtitle-overflow-scroll
+        title: Scroll one-line subtitles
+        description: Scroll long subtitles horizontally instead of truncating them. Applies when subtitle lines is set to 1 in view settings.
         type: class-toggle
         default: false
     -
-        id: dynamic-views-tag-italic
-        title: Italic
-        description: Make tags italic.
+        id: dynamic-views-subtitle-hyphenate
+        title: Hyphenate
+        description: Break subtitle words at syllable boundaries when wrapping. Not supported on Windows or Linux.
         type: class-toggle
         default: false
-    -
-        id: dynamic-views-tag-small-caps
-        title: Small caps
-        description: Display tags in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-tag-case
-        title: Case
-        description: Text case transformation for tags.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-tag-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-tag-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-tag-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-tag-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-tag-case-title
     -
         id: text-preview-heading
         title: Text preview
         type: heading
         level: 2
         collapsed: true
-    -
-        id: dynamic-views-text-preview-alignment
-        title: Alignment
-        description: Horizontal alignment of text preview.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-text-preview-align-left
-        options:
-            -
-                label: Left
-                value: dynamic-views-text-preview-align-left
-            -
-                label: Center
-                value: dynamic-views-text-preview-align-center
-            -
-                label: Right
-                value: dynamic-views-text-preview-align-right
-            -
-                label: Justify
-                value: dynamic-views-text-preview-align-justify
     -
         id: dynamic-views-text-preview-hyphenate
         title: Hyphenate
@@ -1426,79 +604,6 @@ settings:
         description: Do not collapse newlines in text preview when showing note content.
         type: class-toggle
         default: false
-    -
-        id: dynamic-views-text-preview-font
-        title: Font
-        description: Font name for text preview as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-text-preview-size
-        title: Size
-        description: Font size for text preview.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-text-preview-size-small
-        options:
-            -
-                label: Large
-                value: dynamic-views-text-preview-size-large
-            -
-                label: Medium
-                value: dynamic-views-text-preview-size-medium
-            -
-                label: Small
-                value: dynamic-views-text-preview-size-small
-            -
-                label: Tiny
-                value: dynamic-views-text-preview-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-text-preview-size-custom
-    -
-        id: dynamic-views-text-preview-size-custom
-        title: Custom size
-        description: Custom font size for text preview (e.g., 0.9em, 14px, 0.875rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-text-preview-bold
-        title: Bold
-        description: Make text preview bold.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-text-preview-italic
-        title: Italic
-        description: Italicize text preview.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-text-preview-small-caps
-        title: Small caps
-        description: Display text preview in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-text-preview-case
-        title: Case
-        description: Text case transformation for text preview.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-text-preview-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-text-preview-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-text-preview-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-text-preview-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-text-preview-case-title
     -
         id: thumbnail-heading
         title: Thumbnail
@@ -1580,23 +685,6 @@ settings:
         type: class-toggle
         default: false
     -
-        id: dynamic-views-title-alignment
-        title: Alignment
-        description: Horizontal title alignment.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-title-align-left
-        options:
-            -
-                label: Left
-                value: dynamic-views-title-align-left
-            -
-                label: Center
-                value: dynamic-views-title-align-center
-            -
-                label: Right
-                value: dynamic-views-title-align-right
-    -
         id: dynamic-views-title-overflow-scroll
         title: Scroll one-line titles
         description: Scroll long titles horizontally instead of truncating them. Applies when title lines is set to 1 in view settings.
@@ -1608,79 +696,6 @@ settings:
         description: Break title words at syllable boundaries when wrapping. Not supported on Windows or Linux.
         type: class-toggle
         default: false
-    -
-        id: dynamic-views-title-font
-        title: Font
-        description: Font name for title as it appears on your system.
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-title-size
-        title: Size
-        description: Font size for title.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-title-size-medium
-        options:
-            -
-                label: Large
-                value: dynamic-views-title-size-large
-            -
-                label: Medium
-                value: dynamic-views-title-size-medium
-            -
-                label: Small
-                value: dynamic-views-title-size-small
-            -
-                label: Tiny
-                value: dynamic-views-title-size-tiny
-            -
-                label: Custom
-                value: dynamic-views-title-size-custom
-    -
-        id: dynamic-views-title-size-custom
-        title: Custom size
-        description: Custom font size for title (e.g., 1em, 16px, 1.2rem).
-        type: variable-text
-        default: ''
-    -
-        id: dynamic-views-title-bold
-        title: Bold
-        description: Make title text bold.
-        type: class-toggle
-        default: true
-    -
-        id: dynamic-views-title-italic
-        title: Italic
-        description: Make title text italic.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-title-small-caps
-        title: Small caps
-        description: Display title text in small caps.
-        type: class-toggle
-        default: false
-    -
-        id: dynamic-views-title-case
-        title: Case
-        description: Text case transformation for title.
-        type: class-select
-        allowEmpty: false
-        default: dynamic-views-title-case-preserve
-        options:
-            -
-                label: Preserve
-                value: dynamic-views-title-case-preserve
-            -
-                label: Lowercase
-                value: dynamic-views-title-case-lowercase
-            -
-                label: Uppercase
-                value: dynamic-views-title-case-uppercase
-            -
-                label: Title case
-                value: dynamic-views-title-case-title
     -
         id: view-heading
         title: View
@@ -1699,93 +714,37 @@ settings:
         description: Do not show horizontal rule at view bottom.
         type: class-toggle
         default: false
+    -
+        id: dynamic-views-hide-group-divider-line
+        title: Hide group divider line
+        description: Do not show horizontal line between groups.
+        type: class-toggle
+        default: false
+    -
+        id: dynamic-views-show-group-result-count
+        title: Show group result count
+        description: Show number of results for group.
+        type: class-toggle
+        default: false
 
 */
 
 /* Conditional Style Settings visibility */
+/* Every arm here names its row explicitly rather than reaching for
+   `[data-id='…'] ~ .setting-item`: a sibling sweep hides every row added after
+   the anchor, which once took out an unrelated row further down the group. */
 body:not(.dynamic-views-cover-bg-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-cover-background-color-custom'],
 body:not(.dynamic-views-poster-bg-custom)
   .style-settings-container
   .setting-item[data-id='dynamic-views-poster-background-color-custom'],
-body:not(.dynamic-views-group-property-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-group-property-size-custom'],
-body:not(.dynamic-views-group-value-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-group-value-size-custom'],
-body:not(.dynamic-views-group-count-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-group-count-size-custom'],
-body:not(.dynamic-views-tag-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-tag-size-custom'],
-body:not(.dynamic-views-group-property-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-group-property-color-custom'],
-body:not(.dynamic-views-group-value-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-group-value-color-custom'],
-body:not(.dynamic-views-group-count-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-group-count-color-custom'],
-body.dynamic-views-hide-group-result-count
-  .style-settings-container
-  .setting-item:is(
-    [data-id='dynamic-views-group-count-font'],
-    [data-id='dynamic-views-group-count-size'],
-    [data-id='dynamic-views-group-count-size-custom'],
-    [data-id='dynamic-views-group-count-bold'],
-    [data-id='dynamic-views-group-count-italic'],
-    [data-id='dynamic-views-group-count-small-caps'],
-    [data-id='dynamic-views-group-count-case'],
-    [data-id='dynamic-views-group-count-color'],
-    [data-id='dynamic-views-group-count-color-custom']
-  ),
-body.dynamic-views-hide-group-property-names
-  .style-settings-container
-  .setting-item:is(
-    [data-id='dynamic-views-group-property-font'],
-    [data-id='dynamic-views-group-property-size'],
-    [data-id='dynamic-views-group-property-size-custom'],
-    [data-id='dynamic-views-group-property-bold'],
-    [data-id='dynamic-views-group-property-italic'],
-    [data-id='dynamic-views-group-property-small-caps'],
-    [data-id='dynamic-views-group-property-case'],
-    [data-id='dynamic-views-group-property-color'],
-    [data-id='dynamic-views-group-property-color-custom']
-  ),
-/* Every arm here names its row explicitly rather than reaching for
-   `[data-id='…'] ~ .setting-item`: a sibling sweep hides every row added after
-   the anchor, which once took out an unrelated row further down the group. */
-body:not(.dynamic-views-property-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-property-size-custom'],
-body:not(.dynamic-views-property-name-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-property-name-size-custom'],
 body.dynamic-views-cover-disable-navigation
   .style-settings-container
   .setting-item:is(
     [data-id='dynamic-views-cover-navigation'],
     [data-id='dynamic-views-hide-cover-icon']
   ),
-body:not(.dynamic-views-subtitle-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-subtitle-size-custom'],
-body.dynamic-views-tag-style-theme
-  .style-settings-container
-  .setting-item:is(
-    [data-id='dynamic-views-tag-color'],
-    [data-id='dynamic-views-tag-color-custom']
-  ),
-body:not(.dynamic-views-tag-color-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-tag-color-custom'],
-body:not(.dynamic-views-text-preview-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-text-preview-size-custom'],
 body.dynamic-views-round-covers
   .style-settings-container
   .setting-item[data-id='dynamic-views-cover-border-radius'],
@@ -1810,30 +769,13 @@ body.is-mobile
   ),
 body.dynamic-views-thumbnail-disable-navigation
   .style-settings-container
-  .setting-item[data-id='dynamic-views-hide-thumbnail-icon'],
-body:not(.dynamic-views-title-size-custom)
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-title-size-custom'] {
+  .setting-item[data-id='dynamic-views-hide-thumbnail-icon'] {
   display: none !important;
 }
 
 // Border-radius fixes for items that become visually first/last when a neighbor is hidden.
 // :nth-child(... of S) counts DOM position, not visibility — hidden items steal radius from visible neighbors.
 // When adding a new display:none rule for a setting that can be first or last in its group, add a compensating border-radius rule here.
-
-// Each Groups sub-heading is its own container, so each needs its own visually-last row.
-// Every typography section now ends with Case, which is never hidden, so no compensation is
-// needed there. Only the two hide toggles still matter: they suppress every row below them,
-// collapsing the sub-section to the toggle itself.
-body.dynamic-views-hide-group-property-names
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-hide-group-property-names'],
-body.dynamic-views-hide-group-result-count
-  .style-settings-container
-  .setting-item[data-id='dynamic-views-hide-group-result-count'] {
-  border-bottom-right-radius: var(--setting-items-radius);
-  border-bottom-left-radius: var(--setting-items-radius);
-}
 
 // Cover: the navigation mode and hide-icon rows both hide when navigation is
 // disabled → cover-disable-navigation becomes visually last

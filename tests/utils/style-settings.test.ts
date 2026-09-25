@@ -22,8 +22,6 @@ import {
   isFixedHeightForMasonry,
   isCoverScrubMode,
   setupStyleSettingsObserver,
-  syncStyleSettingsReadyFlag,
-  STYLE_SETTINGS_READY_CLASS,
 } from '../../src/utils/style-settings';
 import {
   TRIM_COVER_BARS_GRID,
@@ -66,6 +64,8 @@ describe('style-settings', () => {
   afterEach(() => {
     mockGetComputedStyle.mockRestore();
     mockClassList.clear();
+    // The stub is an own property on the one document.body every suite shares, so deleting it is what lets the prototype's real classList answer again
+    delete (document.body as unknown as Record<string, unknown>).classList;
   });
 
   describe('getCardSpacing', () => {
@@ -581,6 +581,14 @@ describe('style-settings', () => {
       clearStyleSettingsCache();
       expect(getStyleSettingsHash()).toBe(before);
     });
+
+    // The prefix is text on every rendered tag, so a toggle must reach a render
+    it('should change when the tag hash prefix is toggled', () => {
+      const before = getStyleSettingsHash();
+      mockClassList.add('dynamic-views-show-tag-hash');
+      clearStyleSettingsCache();
+      expect(getStyleSettingsHash()).not.toBe(before);
+    });
   });
 
   // getStyleSettingsLayoutHash reads body.className directly, which the shared
@@ -590,102 +598,26 @@ describe('style-settings', () => {
       document.body.className = '';
     });
 
-    it('should return an empty string when no preset classes are present', () => {
+    it('should return an empty string when no file type indicator class is present', () => {
       document.body.className = 'theme-dark is-phone';
       expect(getStyleSettingsLayoutHash()).toBe('');
     });
 
-    it('should return the single preset class that is present', () => {
-      document.body.className = 'theme-dark dynamic-views-title-size-large';
+    it('should pick the file type indicator class out of the other body classes', () => {
+      document.body.className = 'theme-dark dynamic-views-file-type-flair';
       expect(getStyleSettingsLayoutHash()).toBe(
-        'dynamic-views-title-size-large'
+        'dynamic-views-file-type-flair'
       );
     });
 
-    it('should return multiple preset classes sorted and comma-joined', () => {
-      document.body.className =
-        'dynamic-views-title-size-large dynamic-views-property-name-size-tiny';
-      expect(getStyleSettingsLayoutHash()).toBe(
-        'dynamic-views-property-name-size-tiny,dynamic-views-title-size-large'
-      );
-    });
-
-    it('should change when a preset is switched', () => {
-      document.body.className = 'dynamic-views-title-size-large';
-      const before = getStyleSettingsLayoutHash();
-      document.body.className = 'dynamic-views-title-size-small';
-      expect(getStyleSettingsLayoutHash()).not.toBe(before);
-    });
-
-    // group-property must not be swallowed by the shorter `property` alternative
-    it('should match group header presets without colliding with the property preset', () => {
-      document.body.className =
-        'dynamic-views-group-property-size-large dynamic-views-group-count-size-tiny';
-      expect(getStyleSettingsLayoutHash()).toBe(
-        'dynamic-views-group-count-size-tiny,dynamic-views-group-property-size-large'
-      );
-    });
-
-    it('should match the group value preset', () => {
-      document.body.className = 'dynamic-views-group-value-size-medium';
-      expect(getStyleSettingsLayoutHash()).toBe(
-        'dynamic-views-group-value-size-medium'
-      );
-    });
-
+    // Tag style, hyphenate and group heading settings repaint without changing card DOM.
     it.each([
-      ['dynamic-views-title-bold'],
-      ['dynamic-views-subtitle-italic'],
-      ['dynamic-views-text-preview-small-caps'],
-      ['dynamic-views-property-bold'],
-      ['dynamic-views-property-name-italic'],
-      ['dynamic-views-tag-small-caps'],
-      ['dynamic-views-group-value-bold'],
-      ['dynamic-views-group-property-italic'],
-      ['dynamic-views-group-count-small-caps'],
-    ])('should match the metric-affecting toggle %s', (cls) => {
-      document.body.className = cls;
-      expect(getStyleSettingsLayoutHash()).toBe(cls);
-    });
-
-    it.each([
-      ['dynamic-views-title-case-uppercase'],
-      ['dynamic-views-property-name-case-title'],
-      ['dynamic-views-tag-case-lowercase'],
-      ['dynamic-views-group-count-case-preserve'],
-    ])('should match the case transform %s', (cls) => {
-      document.body.className = cls;
-      expect(getStyleSettingsLayoutHash()).toBe(cls);
-    });
-
-    // Colour, style and alignment settings do not change text metrics.
-    // Text colour presets are per-view classes now, so only body-scoped ones qualify.
-    it.each([
-      ['dynamic-views-group-value-color-red'],
-      ['dynamic-views-group-property-color-accent'],
       ['dynamic-views-tag-style-outline'],
-      ['dynamic-views-tag-color-faint'],
-      ['dynamic-views-subtitle-align-left'],
-      ['dynamic-views-hide-group-result-count'],
-    ])('should ignore the non-metric class %s', (cls) => {
+      ['dynamic-views-subtitle-hyphenate'],
+      ['dynamic-views-show-group-result-count'],
+    ])('should ignore the non-layout class %s', (cls) => {
       document.body.className = cls;
       expect(getStyleSettingsLayoutHash()).toBe('');
-    });
-
-    it('should combine size, toggle and case classes for one element', () => {
-      document.body.className =
-        'dynamic-views-title-bold dynamic-views-title-size-large dynamic-views-title-case-uppercase';
-      expect(getStyleSettingsLayoutHash()).toBe(
-        'dynamic-views-title-bold,dynamic-views-title-case-uppercase,dynamic-views-title-size-large'
-      );
-    });
-
-    it('should not let the subtitle stem swallow the title toggle', () => {
-      document.body.className =
-        'dynamic-views-subtitle-bold dynamic-views-title-bold';
-      expect(getStyleSettingsLayoutHash()).toBe(
-        'dynamic-views-subtitle-bold,dynamic-views-title-bold'
-      );
     });
 
     it.each([
@@ -706,18 +638,12 @@ describe('style-settings', () => {
   });
 });
 
-// Outside the suite above: setupStyleSettingsObserver() calls
-// syncStyleSettingsReadyFlag(), which needs a real classList.toggle() — the
-// shared beforeEach's classList mock only implements contains/add/remove.
+// Outside the suite above, whose beforeEach replaces body.classList with a stub
+// that ignores the className these tests write.
 describe('setupStyleSettingsObserver — stylesheet observer', () => {
   let mockGetComputedStyle: MockInstance;
 
   beforeEach(() => {
-    // The suite above installs a classList stub (contains/add/remove only, no
-    // toggle) as an own property on the single shared document.body and never
-    // restores it — delete the shadow so the real prototype classList (with a
-    // working toggle(), which syncStyleSettingsReadyFlag needs) answers again.
-    delete (document.body as unknown as Record<string, unknown>).classList;
     clearStyleSettingsCache();
     mockGetComputedStyle = vi
       .spyOn(window, 'getComputedStyle')
@@ -866,38 +792,307 @@ describe('setupStyleSettingsObserver — stylesheet observer', () => {
   });
 });
 
-describe('syncStyleSettingsReadyFlag', () => {
+// The pair lives in module state keyed by document, so every test releases what
+// it subscribed — otherwise the next test inherits a live pair and its counts.
+describe('setupStyleSettingsObserver — one observer pair per document', () => {
+  let mockGetComputedStyle: MockInstance;
+  let constructed: RecordingMutationObserver[];
+  const unsubscribes: Array<() => void> = [];
+
+  /** Delegates to the real observer so mutations still deliver, recording what it was asked to watch and when it was disconnected. */
+  class RecordingMutationObserver extends MutationObserver {
+    readonly targets: Node[] = [];
+    disconnectCount = 0;
+
+    constructor(callback: MutationCallback) {
+      super(callback);
+      constructed.push(this);
+    }
+
+    observe(target: Node, options?: MutationObserverInit): void {
+      this.targets.push(target);
+      super.observe(target, options);
+    }
+
+    disconnect(): void {
+      this.disconnectCount += 1;
+      super.disconnect();
+    }
+  }
+
   beforeEach(() => {
-    // See the comment in the suite above — restore the real classList shadowed
-    // by an earlier suite's un-restored mock.
-    delete (document.body as unknown as Record<string, unknown>).classList;
+    clearStyleSettingsCache();
+    mockGetComputedStyle = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockReturnValue({
+        getPropertyValue: () => '',
+      } as unknown as CSSStyleDeclaration);
+    constructed = [];
+    vi.stubGlobal('MutationObserver', RecordingMutationObserver);
   });
 
   afterEach(() => {
+    for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
+    vi.unstubAllGlobals();
+    mockGetComputedStyle.mockRestore();
     document.body.className = '';
   });
 
-  it('adds the ready class once an initialization sentinel is present', () => {
-    document.body.className = 'dynamic-views-title-case-preserve';
-    syncStyleSettingsReadyFlag(document);
-    expect(document.body.classList.contains(STYLE_SETTINGS_READY_CLASS)).toBe(
-      true
+  function subscribe(
+    onStyleChange: () => void,
+    doc = document,
+    onMeasureOnlyChange?: () => void
+  ): () => void {
+    const unsubscribe = setupStyleSettingsObserver(
+      onStyleChange,
+      doc.createElement('div'),
+      onMeasureOnlyChange
     );
+    unsubscribes.push(unsubscribe);
+    return unsubscribe;
+  }
+
+  function flushMutations(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  /** A layout-hash class, so setting it alone changes the hash. */
+  const HASHED_CLASS = 'dynamic-views-file-type-icon';
+
+  it('builds one body observer and one head observer for two views on one document', () => {
+    subscribe(vi.fn());
+    subscribe(vi.fn());
+
+    expect(constructed).toHaveLength(2);
+    expect(constructed.flatMap((observer) => observer.targets)).toEqual([
+      document.body,
+      document.head,
+    ]);
   });
 
-  it('leaves the ready class off with no sentinel present', () => {
-    document.body.className = 'theme-dark';
-    syncStyleSettingsReadyFlag(document);
-    expect(document.body.classList.contains(STYLE_SETTINGS_READY_CLASS)).toBe(
-      false
-    );
+  it('notifies each view once when a body class change alters the hash', async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    subscribe(first);
+    subscribe(second);
+
+    document.body.className = HASHED_CLASS;
+    await flushMutations();
+
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
   });
 
-  it('removes a stale ready class once every sentinel is gone', () => {
-    document.body.className = `theme-dark ${STYLE_SETTINGS_READY_CLASS}`;
-    syncStyleSettingsReadyFlag(document);
-    expect(document.body.classList.contains(STYLE_SETTINGS_READY_CLASS)).toBe(
-      false
-    );
+  it('keeps the other view notified after one unsubscribes, even twice', async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const unsubscribeFirst = subscribe(first);
+    subscribe(second);
+
+    unsubscribeFirst();
+    unsubscribeFirst();
+    document.body.className = HASHED_CLASS;
+    await flushMutations();
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(constructed.map((observer) => observer.disconnectCount)).toEqual([
+      0, 0,
+    ]);
   });
+
+  it('disconnects the pair when the last view unsubscribes', () => {
+    const unsubscribeFirst = subscribe(vi.fn());
+    const unsubscribeSecond = subscribe(vi.fn());
+
+    unsubscribeFirst();
+    expect(constructed.map((observer) => observer.disconnectCount)).toEqual([
+      0, 0,
+    ]);
+
+    unsubscribeSecond();
+    unsubscribeSecond();
+    expect(constructed.map((observer) => observer.disconnectCount)).toEqual([
+      1, 1,
+    ]);
+
+    // The entry went with the pair, so the next view gets live observers
+    // rather than joining the disconnected ones.
+    subscribe(vi.fn());
+    expect(constructed).toHaveLength(4);
+  });
+
+  it('gives a second document its own pair', async () => {
+    const otherDoc = document.implementation.createHTMLDocument('popout');
+    const mainView = vi.fn();
+    const otherView = vi.fn();
+    const unsubscribeMain = subscribe(mainView);
+    subscribe(otherView, otherDoc);
+
+    expect(constructed.flatMap((observer) => observer.targets)).toEqual([
+      document.body,
+      document.head,
+      otherDoc.body,
+      otherDoc.head,
+    ]);
+
+    unsubscribeMain();
+    expect(constructed.map((observer) => observer.disconnectCount)).toEqual([
+      1, 1, 0, 0,
+    ]);
+
+    // The hashes read the main window's body, so it changes too — the other
+    // document's own mutation is what delivers the update there.
+    document.body.className = HASHED_CLASS;
+    otherDoc.body.className = HASHED_CLASS;
+    await flushMutations();
+
+    expect(mainView).not.toHaveBeenCalled();
+    expect(otherView).toHaveBeenCalledTimes(1);
+  });
+
+  it('still notifies the next view when one throws', async () => {
+    const error = new Error('render failed');
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const second = vi.fn();
+    subscribe(() => {
+      throw error;
+    });
+    subscribe(second);
+
+    document.body.className = HASHED_CLASS;
+    await flushMutations();
+
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(consoleSpy).toHaveBeenCalledWith(
+      'Dynamic Views: Style Settings subscriber failed',
+      error
+    );
+    consoleSpy.mockRestore();
+  });
+
+  // Per-view observers behaved this way: a disconnected observer delivered
+  // nothing more, and a new one never saw records queued before it existed.
+  it('skips a view unsubscribed mid-fan-out and holds a view subscribed mid-fan-out for the next change', async () => {
+    const removed = vi.fn();
+    const added = vi.fn();
+    let unsubscribeRemoved: () => void = () => {};
+    subscribe(
+      vi.fn().mockImplementationOnce(() => {
+        unsubscribeRemoved();
+        subscribe(added);
+      })
+    );
+    unsubscribeRemoved = subscribe(removed);
+
+    document.body.className = HASHED_CLASS;
+    await flushMutations();
+    expect(removed).not.toHaveBeenCalled();
+    expect(added).not.toHaveBeenCalled();
+
+    document.body.className = 'dynamic-views-file-type-flair';
+    await flushMutations();
+    expect(added).toHaveBeenCalledTimes(1);
+  });
+
+  it('rebaselines the hash on a stylesheet change, so a following unrelated body class change notifies nobody', async () => {
+    const styleEl = document.createElement('style');
+    styleEl.id = 'css-settings-manager';
+    styleEl.textContent = 'body{--dynamic-views-list-separator: " ";}';
+    document.head.appendChild(styleEl);
+    let separator = '" "';
+    mockGetComputedStyle.mockReturnValue({
+      getPropertyValue: (name: string) =>
+        name === '--dynamic-views-list-separator' ? separator : '',
+    });
+    const onStyleChange = vi.fn();
+    subscribe(onStyleChange);
+
+    separator = '","';
+    styleEl.textContent = 'body{--dynamic-views-list-separator: ",";}';
+    await flushMutations();
+    expect(onStyleChange).toHaveBeenCalledTimes(1);
+
+    // A Dynamic Views class in neither hash: the body observer diffs it and finds the hash unchanged since the stylesheet write
+    document.body.className = 'dynamic-views-probe';
+    await flushMutations();
+    expect(onStyleChange).toHaveBeenCalledTimes(1);
+
+    styleEl.remove();
+  });
+
+  // Hyphenation sits in neither hash: it moves text metrics, which a poster re-clip answers without a render
+  it.each([
+    'dynamic-views-title-hyphenate',
+    'dynamic-views-subtitle-hyphenate',
+  ])('re-measures without re-rendering when %s is set', async (cls) => {
+    const onStyleChange = vi.fn();
+    const onMeasureOnlyChange = vi.fn();
+    subscribe(onStyleChange, document, onMeasureOnlyChange);
+
+    document.body.className = cls;
+    await flushMutations();
+
+    expect(onMeasureOnlyChange).toHaveBeenCalledTimes(1);
+    expect(onStyleChange).not.toHaveBeenCalled();
+  });
+
+  // The alignment setting is gone — a class carrying its old name must not trigger a measure-only re-clip anymore
+  it('does not re-measure when a class named for the removed alignment setting is set', async () => {
+    const onStyleChange = vi.fn();
+    const onMeasureOnlyChange = vi.fn();
+    subscribe(onStyleChange, document, onMeasureOnlyChange);
+
+    document.body.className = 'dynamic-views-title-align-center';
+    await flushMutations();
+
+    expect(onMeasureOnlyChange).not.toHaveBeenCalled();
+  });
+
+  // Control for the two cases below: a rehash reads the stylesheet variables, so the getComputedStyle count is what tells a skipped change from a rehashed one
+  it('rehashes, without notifying, for a Dynamic Views class in neither hash', async () => {
+    const onStyleChange = vi.fn();
+    subscribe(onStyleChange);
+    mockGetComputedStyle.mockClear();
+
+    document.body.className = 'dynamic-views-probe';
+    await flushMutations();
+
+    expect(mockGetComputedStyle).toHaveBeenCalled();
+    expect(onStyleChange).not.toHaveBeenCalled();
+  });
+
+  it('neither rehashes nor notifies for a body class outside the plugin prefix', async () => {
+    const onStyleChange = vi.fn();
+    const onMeasureOnlyChange = vi.fn();
+    subscribe(onStyleChange, document, onMeasureOnlyChange);
+    mockGetComputedStyle.mockClear();
+
+    document.body.className = 'is-grabbing';
+    await flushMutations();
+
+    expect(mockGetComputedStyle).not.toHaveBeenCalled();
+    expect(onStyleChange).not.toHaveBeenCalled();
+    expect(onMeasureOnlyChange).not.toHaveBeenCalled();
+  });
+
+  // The plugin's own runtime classes carry the prefix but are no Style Settings option, and they toggle on every drag and every image viewer open and close
+  it.each(['dynamic-views-dragging', 'dynamic-views-image-zoomed'])(
+    'neither rehashes nor notifies when %s is added and removed',
+    async (cls) => {
+      const onStyleChange = vi.fn();
+      const onMeasureOnlyChange = vi.fn();
+      subscribe(onStyleChange, document, onMeasureOnlyChange);
+      mockGetComputedStyle.mockClear();
+
+      document.body.className = cls;
+      await flushMutations();
+      document.body.className = '';
+      await flushMutations();
+
+      expect(mockGetComputedStyle).not.toHaveBeenCalled();
+      expect(onStyleChange).not.toHaveBeenCalled();
+      expect(onMeasureOnlyChange).not.toHaveBeenCalled();
+    }
+  );
 });

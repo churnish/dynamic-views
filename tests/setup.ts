@@ -43,8 +43,7 @@
 // (DocumentFragment gets them too, and HTMLElement inherits).
 //
 // Deliberately partial: cls, text, href, attr, type, prepend, addClass,
-// removeClass, toggleClass, hasClass and setText only. empty() is not here —
-// nothing under test reaches it yet.
+// removeClass, toggleClass, hasClass, setText, appendText and empty only.
 //
 // These five go on Element, not Node: obsidian.d.ts declares them on
 // `interface Element`, and only the create* trio on `interface Node`. Declaring
@@ -188,6 +187,14 @@ Node.prototype.createSpan = function (
   callback?: (el: HTMLSpanElement) => void
 ): HTMLSpanElement {
   return createChild(this, 'span', info, callback);
+};
+
+Node.prototype.appendText = function (this: Node, val: string): void {
+  this.appendChild((this.ownerDocument ?? document).createTextNode(val));
+};
+
+Node.prototype.empty = function (this: Node): void {
+  while (this.firstChild) this.removeChild(this.firstChild);
 };
 
 // Polyfill PointerEvent for jsdom (extends MouseEvent with pointer-specific fields)

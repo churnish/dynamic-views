@@ -115,6 +115,11 @@ $view-bg-schemes: (
   contain: paint;
 }
 
+/* Two-frame momentum kill on mobile for a resize mid-scroll — see killMomentum() in card-view-shared.ts. Both axes: WebKit keeps the async scrolling node while either axis is scroll or auto. !important: .bases-view is Obsidian-owned. */
+.bases-view.dynamic-views-momentum-kill {
+  overflow: hidden !important;
+}
+
 /* View background theme presets — standalone Bases files only (not embeds).
    Declared on .bases-view rather than body: the preset is a per-view setting
    written by applyColorSetting(), so two views in one window can differ. Each
@@ -403,30 +408,11 @@ $embed-fade-distance: 28px;
   );
 }
 
-/* Hide group result count when toggle enabled */
-body.dynamic-views-hide-group-result-count .dynamic-views .bases-group-count {
-  display: none;
-}
-
-/* Hide group property names when toggle enabled */
-body.dynamic-views-hide-group-property-names
+// Group result count is opt-in through the Show group result count style setting
+body:not(.dynamic-views-show-group-result-count)
   .dynamic-views
-  .bases-group-property {
+  .bases-group-count {
   display: none;
-}
-
-/* Property values are semibold in Obsidian's own Bases styling, so this toggle
-   defaults ON and the unbold branch must override app.css. The base rule therefore
-   declares no font-weight at all — no var() fallback can express "declare nothing".
-   Gating on .dynamic-views-ss-ready distinguishes "user unchecked it" from "Style
-   Settings absent" — without the plugin the rule is inert and the Bases weight stands.
-   NOT .css-settings-manager: Style Settings adds that a second before its per-setting
-   classes, so the rule would fire while the toggle's class is still missing. */
-body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
-  .dynamic-views
-  .bases-group-heading
-  .bases-group-value {
-  font-weight: var(--dynamic-views-font-weight);
 }
 
 /* Last group section has no divider */
@@ -507,58 +493,23 @@ body.dynamic-views-ss-ready:not(.dynamic-views-group-value-bold)
 
   /* Group header property name */
   .bases-group-property {
-    font-weight: var(
-      --dynamic-views-group-property-weight,
-      var(--dynamic-views-font-weight)
-    );
-    font-style: var(--dynamic-views-group-property-style, normal);
-    font-variant: var(--dynamic-views-group-property-variant, normal);
-    text-transform: var(--dynamic-views-group-property-case, none);
-    color: var(
-      --dynamic-views-group-property-color-value,
-      var(--dynamic-views-text-muted)
-    );
-    font-size: var(
-      --dynamic-views-group-property-size-value,
-      var(--dynamic-views-font-ui-smaller)
-    );
-    font-family: var(--dynamic-views-group-property-font, inherit);
+    font-weight: var(--dynamic-views-font-weight);
+    color: var(--dynamic-views-text-muted);
+    font-size: var(--dynamic-views-font-ui-smaller);
   }
 
   /* Group header result count - match property name style */
   .bases-group-count {
-    font-weight: var(
-      --dynamic-views-group-count-weight,
-      var(--dynamic-views-font-weight)
-    );
-    font-style: var(--dynamic-views-group-count-style, normal);
-    font-variant: var(--dynamic-views-group-count-variant, normal);
-    text-transform: var(--dynamic-views-group-count-case, none);
-    color: var(
-      --dynamic-views-group-count-color-value,
-      var(--dynamic-views-text-muted)
-    );
-    font-size: var(
-      --dynamic-views-group-count-size-value,
-      var(--dynamic-views-font-ui-smaller)
-    );
-    font-family: var(--dynamic-views-group-count-font, inherit);
+    font-weight: var(--dynamic-views-font-weight);
+    text-transform: lowercase;
+    color: var(--dynamic-views-text-muted);
+    font-size: var(--dynamic-views-font-ui-smaller);
   }
 
-  /* Group header property value — .bases-group-heading included to outrank the app.css rule */
+  /* Group header property value — .bases-group-heading included to outrank the app.css rule. No font-weight: the value keeps Obsidian's own semibold Bases weight. */
   .bases-group-heading .bases-group-value {
-    font-style: var(--dynamic-views-group-value-style, normal);
-    font-variant: var(--dynamic-views-group-value-variant, normal);
-    text-transform: var(--dynamic-views-group-value-case, none);
-    color: var(
-      --dynamic-views-group-value-color-value,
-      var(--dynamic-views-text-normal)
-    );
-    font-size: var(
-      --dynamic-views-group-value-size-value,
-      var(--dynamic-views-font-ui-small)
-    );
-    font-family: var(--dynamic-views-group-value-font, inherit);
+    color: var(--dynamic-views-text-normal);
+    font-size: var(--dynamic-views-font-ui-small);
   }
 
   /* Group header value containers - match vanilla Bases structure */

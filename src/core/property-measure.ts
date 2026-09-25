@@ -1,11 +1,9 @@
-/**
- * Shared utility for measuring side-by-side property field widths
- */
+/** Batched measurement of side-by-side property pair widths. Every guard, cache decision and width allocation runs phase by phase across all the cards passed rather than card by card, so a batch pays the forced layouts of a single card however many it holds. */
 
 import type { TFile } from 'obsidian';
 import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
-import { updateScrollGradient } from './scroll-gradient';
+import { updateScrollGradients } from './scroll-gradient';
 
 /** Cache of last measured container width per card (auto-cleans via WeakMap) */
 const cardWidthCache = new WeakMap<HTMLElement, number>();
@@ -72,9 +70,6 @@ export function evictWidthCacheForFile(file: TFile): void {
   persistentWidthCache.delete(file);
 }
 
-/** Event name for masonry relayout coordination */
-export const PROPERTY_MEASURED = 'dynamic-views:property-measured';
-
 /** Width cache tolerance to avoid redundant measurements from rounding */
 const WIDTH_TOLERANCE = 0.5;
 
@@ -84,391 +79,388 @@ const LEFT_FIELD_SELECTOR = '.pair-left';
 /** Field selector for right side of pair */
 const RIGHT_FIELD_SELECTOR = '.pair-right';
 
+/** A card that passed the measurement guards, with the pairs it holds. */
+interface PairedCard {
+  card: HTMLElement;
+  identity: CardMeasurementIdentity;
+  sets: HTMLElement[];
+  /** The card's first `.card-properties`, whose width keys both width caches. */
+  cardProps: HTMLElement;
+}
+
+/** A card whose pairs are re-applied or re-measured at `width`. */
+interface CardToMeasure extends PairedCard {
+  width: number;
+}
+
+/** A pair put into the measuring state, with the elements its reads need. */
+interface PairMeasureTarget {
+  set: HTMLElement;
+  /** The pair's own `.card-properties` — a top and a bottom row each measure against theirs. */
+  setProps: HTMLElement;
+  field1: HTMLElement;
+  field2: HTMLElement;
+}
+
+/** A card that missed the persistent cache, with the pairs it put into the measuring state. */
+interface CardInMeasure extends CardToMeasure {
+  targets: PairMeasureTarget[];
+}
+
+/** The widths allocated to one pair, and which of its fields hold no content. */
+interface PairAllocation {
+  field1Width: string;
+  field2Width: string;
+  field1Empty: boolean;
+  field2Empty: boolean;
+}
+
+/** What the last phase touches once every width is set. */
+interface PairScrollQueue {
+  /** Content wrappers to scroll back to the start. */
+  wrappers: HTMLElement[];
+  /** Non-empty fields to refresh scroll gradients on. */
+  fields: HTMLElement[];
+}
+
 /**
- * Resets a measured pair's scroll position and collects its non-empty fields as
- * gradient targets. Shared by measureSideBySideSet's fresh-measure path and
- * measureCardPairsSynchronous's persistent-cache-hit path — both end a pair the
- * same way once widths are known, whichever measured them.
+ * Measures and applies the side-by-side widths of every property pair in the cards passed, in phases that span the whole batch:
+ *
+ * 1. Filter — the guards that need no layout read.
+ * 2. Read — each card's properties width, against the width cache.
+ * 3. Write — reset every pair, apply persistent-cache hits outright, and put every remaining pair into the measuring state.
+ * 4. Read — every measuring pair's natural widths, under one forced layout.
+ * 5. Write — the allocated widths, and each card's persistent cache entry.
+ * 6. Scroll resets, then one gradient refresh over every measured field.
  */
-function resetPairScrollAndCollectGradients(
-  wrapper1: HTMLElement | null,
-  wrapper2: HTMLElement | null,
+export function measureCardPairsBatch(cards: Iterable<HTMLElement>): void {
+  const toMeasure = selectCardsToMeasure(collectPairedCards(cards));
+  if (toMeasure.length === 0) return;
+
+  const queue: PairScrollQueue = { wrappers: [], fields: [] };
+  const measuring = prepareCards(toMeasure, queue);
+
+  try {
+    // The first read forces the one layout every pair in the batch shares
+    const allocations = measuring.map((entry) =>
+      entry.targets.map(readPairAllocation)
+    );
+    applyAllocations(measuring, allocations, queue);
+  } finally {
+    // A throw mid-read must not strand a pair in the measuring state, which lifts its width constraints
+    for (const { targets } of measuring) {
+      for (const { set } of targets) set.classList.remove('property-measuring');
+    }
+  }
+
+  // Written after every width is set, so only the first scroll reset forces layout and the gradient reads that follow find it clean
+  for (const wrapper of queue.wrappers) wrapper.scrollLeft = 0;
+  updateScrollGradients(queue.fields);
+}
+
+/** Phase 1 — the guards that need no layout read. */
+function collectPairedCards(cards: Iterable<HTMLElement>): PairedCard[] {
+  // A batch usually spans one view, so the column-mode test runs once per container rather than once per card
+  const columnModeByContainer = new Map<Element | null, boolean>();
+  const paired: PairedCard[] = [];
+
+  for (const card of cards) {
+    if (!card.isConnected) continue;
+    // Compact mode: CSS overrides measurement with 100% width. Content-hidden: dimension reads trigger Chromium warnings and return nothing usable.
+    if (
+      card.classList.contains('compact-mode') ||
+      card.classList.contains(CONTENT_HIDDEN_CLASS)
+    )
+      continue;
+
+    const viewContainer = card.closest('.dynamic-views');
+    let isColumnMode = columnModeByContainer.get(viewContainer);
+    if (isColumnMode === undefined) {
+      isColumnMode =
+        viewContainer?.classList.contains(
+          'dynamic-views-paired-property-column'
+        ) ?? false;
+      columnModeByContainer.set(viewContainer, isColumnMode);
+    }
+    // Column mode's 50-50 split is CSS-only
+    if (isColumnMode) continue;
+
+    // An empty pair key means the card rendered no paired set and so holds no `.property-pair` — the lookup spares a DOM query per pairless card
+    const identity = cardMeasurementIdentity.get(card);
+    if (!identity || identity.pairKey === '') continue;
+    const sets = Array.from(
+      card.querySelectorAll<HTMLElement>('.property-pair')
+    );
+    if (sets.length === 0) continue;
+    const cardProps = card.querySelector<HTMLElement>('.card-properties');
+    if (!cardProps) continue;
+
+    paired.push({ card, identity, sets, cardProps });
+  }
+  return paired;
+}
+
+/** Phase 2 — read each card's properties width and keep the cards whose pairs need work. */
+function selectCardsToMeasure(paired: PairedCard[]): CardToMeasure[] {
+  const toMeasure: CardToMeasure[] = [];
+
+  for (const entry of paired) {
+    const width = entry.cardProps.clientWidth;
+    if (width <= 0) continue;
+
+    const lastWidth = cardWidthCache.get(entry.card);
+    if (
+      lastWidth !== undefined &&
+      Math.abs(lastWidth - width) < WIDTH_TOLERANCE
+    ) {
+      if (
+        entry.sets.every((set) => set.classList.contains('property-measured'))
+      )
+        continue;
+      // Same element at the same width with an unmeasured pair: an in-place update rebuilt the rows, so the persistent entry may hold widths from before the value change. A re-mount arrives with no width cache entry and keeps trusting it.
+      persistentWidthCache
+        .get(entry.identity.file)
+        ?.delete(entry.identity.pairKey);
+    }
+    toMeasure.push({ ...entry, width });
+  }
+  return toMeasure;
+}
+
+/** Phase 3 — reset every pair, apply persistent-cache hits, and put the rest into the measuring state. Returns the cards left to measure. */
+function prepareCards(
+  toMeasure: CardToMeasure[],
+  queue: PairScrollQueue
+): CardInMeasure[] {
+  const measuring: CardInMeasure[] = [];
+
+  for (const entry of toMeasure) {
+    cardWidthCache.set(entry.card, entry.width);
+
+    // A pair still marked from the old width would otherwise keep its stale widths
+    for (const set of entry.sets) {
+      set.classList.remove('property-measured');
+      set.style.removeProperty('--field1-width');
+      set.style.removeProperty('--field2-width');
+    }
+
+    const cached = persistentWidthCache
+      .get(entry.identity.file)
+      ?.get(entry.identity.pairKey);
+    if (
+      cached &&
+      cached.pairs.length === entry.sets.length &&
+      Math.abs(cached.containerWidth - entry.width) < WIDTH_TOLERANCE
+    ) {
+      applyCachedWidths(entry.sets, cached.pairs, queue);
+      continue;
+    }
+
+    const targets: PairMeasureTarget[] = [];
+    for (const set of entry.sets) {
+      if (!set.isConnected) continue;
+      const setProps = set.closest<HTMLElement>('.card-properties');
+      const field1 = set.querySelector<HTMLElement>(LEFT_FIELD_SELECTOR);
+      const field2 = set.querySelector<HTMLElement>(RIGHT_FIELD_SELECTOR);
+      if (!setProps || !field1 || !field2) continue;
+      // Lifts the pair's width constraints so phase 4 reads natural widths
+      set.classList.add('property-measuring');
+      targets.push({ set, setProps, field1, field2 });
+    }
+    measuring.push({ ...entry, targets });
+  }
+  return measuring;
+}
+
+/** Persistent-cache hit: widths measured when the same file last mounted at this width, applied with no layout read. */
+function applyCachedWidths(
+  sets: HTMLElement[],
+  pairs: CachedPairWidths[],
+  queue: PairScrollQueue
+): void {
+  for (let i = 0; i < sets.length; i++) {
+    const set = sets[i];
+    if (!set.isConnected) continue;
+    const pair = pairs[i];
+    set.style.setProperty('--field1-width', pair.field1);
+    set.style.setProperty('--field2-width', pair.field2);
+    set.classList.add('property-measured');
+    queuePairScrollAndGradients(
+      set.querySelector<HTMLElement>(LEFT_FIELD_SELECTOR),
+      set.querySelector<HTMLElement>(RIGHT_FIELD_SELECTOR),
+      pair.field1 === '0px',
+      pair.field2 === '0px',
+      queue
+    );
+  }
+}
+
+/** Phase 4 — read one pair in the measuring state and allocate its widths. Null when the pair has no room, which leaves it unmeasured. */
+function readPairAllocation(target: PairMeasureTarget): PairAllocation | null {
+  const { set, setProps, field1, field2 } = target;
+
+  // The content, not its wrapper, which may be flex-grown. A field with no content element, or one of zero width, is empty.
+  const contentWidth1 =
+    field1.querySelector<HTMLElement>('.property-content')?.scrollWidth ?? 0;
+  const contentWidth2 =
+    field2.querySelector<HTMLElement>('.property-content')?.scrollWidth ?? 0;
+  const field1Empty = contentWidth1 === 0;
+  const field2Empty = contentWidth2 === 0;
+
+  // Already net of card padding and side cover constraints
+  const containerWidth = setProps.clientWidth;
+  if (containerWidth <= 0) return null;
+
+  // A lone field takes the full width, with no gap to leave
+  if (field1Empty) {
+    return {
+      field1Width: '0px',
+      field2Width: `${containerWidth}px`,
+      field1Empty,
+      field2Empty,
+    };
+  }
+  if (field2Empty) {
+    return {
+      field1Width: `${containerWidth}px`,
+      field2Width: '0px',
+      field1Empty,
+      field2Empty,
+    };
+  }
+
+  // A label above the value widens its field to the wider of label and content
+  let width1 = Math.max(
+    contentWidth1,
+    field1.querySelector<HTMLElement>('.property-name')?.scrollWidth ?? 0
+  );
+  let width2 = Math.max(
+    contentWidth2,
+    field2.querySelector<HTMLElement>('.property-name')?.scrollWidth ?? 0
+  );
+
+  // An inline label adds its own width plus the gap before the value
+  if (cachedLabelGap === undefined) {
+    cachedLabelGap =
+      parseFloat(getOwnerWindow(field1).getComputedStyle(field1).gap) || 4;
+  }
+  const inlineLabel1 = field1.querySelector<HTMLElement>(
+    '.property-name-inline'
+  );
+  const inlineLabel2 = field2.querySelector<HTMLElement>(
+    '.property-name-inline'
+  );
+  if (inlineLabel1) width1 += inlineLabel1.scrollWidth + cachedLabelGap;
+  if (inlineLabel2) width2 += inlineLabel2.scrollWidth + cachedLabelGap;
+
+  if (cachedFieldGap === undefined) {
+    cachedFieldGap =
+      parseFloat(getOwnerWindow(set).getComputedStyle(set).gap) || 8;
+  }
+  const availableWidth = containerWidth - cachedFieldGap;
+  if (availableWidth <= 0) return null;
+
+  return {
+    ...allocatePairWidths(width1, width2, availableWidth),
+    field1Empty,
+    field2Empty,
+  };
+}
+
+/** Splits `availableWidth` between two non-empty fields that need `width1` and `width2`. */
+function allocatePairWidths(
+  width1: number,
+  width2: number,
+  availableWidth: number
+): Pick<PairAllocation, 'field1Width' | 'field2Width'> {
+  // Both fit at natural width, or field1 fits in half: field1 exact, field2 fills the remainder
+  if (width1 + width2 <= availableWidth || width1 <= availableWidth / 2) {
+    return {
+      field1Width: `${width1}px`,
+      field2Width: `${availableWidth - width1}px`,
+    };
+  }
+  // Field2 fits in half: field2 exact, field1 fills the remainder
+  if (width2 <= availableWidth / 2) {
+    return {
+      field1Width: `${availableWidth - width2}px`,
+      field2Width: `${width2}px`,
+    };
+  }
+  // Both need more than half: split 50-50
+  const half = availableWidth / 2;
+  return { field1Width: `${half}px`, field2Width: `${half}px` };
+}
+
+/** Phase 5 — apply every allocation, and store each card's widths in the persistent cache. */
+function applyAllocations(
+  measuring: CardInMeasure[],
+  allocations: (PairAllocation | null)[][],
+  queue: PairScrollQueue
+): void {
+  for (let c = 0; c < measuring.length; c++) {
+    const { identity, sets, targets, width } = measuring[c];
+    const widthsBySet = new Map<HTMLElement, CachedPairWidths>();
+
+    for (let i = 0; i < targets.length; i++) {
+      const allocation = allocations[c][i];
+      if (!allocation) continue;
+      const { set, field1, field2 } = targets[i];
+      set.style.setProperty('--field1-width', allocation.field1Width);
+      set.style.setProperty('--field2-width', allocation.field2Width);
+      set.classList.add('property-measured');
+      widthsBySet.set(set, {
+        field1: allocation.field1Width,
+        field2: allocation.field2Width,
+      });
+      queuePairScrollAndGradients(
+        field1,
+        field2,
+        allocation.field1Empty,
+        allocation.field2Empty,
+        queue
+      );
+    }
+
+    // A pair that could not be measured is stored as '0px' on both sides, so a later cache hit still lines up index for index with the card's sets
+    storePersistentWidths(identity, {
+      containerWidth: width,
+      pairs: sets.map(
+        (set) => widthsBySet.get(set) ?? { field1: '0px', field2: '0px' }
+      ),
+    });
+  }
+}
+
+function storePersistentWidths(
+  identity: CardMeasurementIdentity,
+  measurement: CachedCardMeasurement
+): void {
+  const byPairKey = persistentWidthCache.get(identity.file);
+  if (byPairKey) byPairKey.set(identity.pairKey, measurement);
+  else
+    persistentWidthCache.set(
+      identity.file,
+      new Map([[identity.pairKey, measurement]])
+    );
+}
+
+/** Queues a pair's wrappers for the scroll reset and its non-empty fields for the gradient refresh — how both the measured and the cached path end a pair once its widths are set. */
+function queuePairScrollAndGradients(
   field1: HTMLElement | null,
   field2: HTMLElement | null,
   field1Empty: boolean,
   field2Empty: boolean,
-  gradientTargets: HTMLElement[]
+  queue: PairScrollQueue
 ): void {
-  if (wrapper1) wrapper1.scrollLeft = 0;
-  if (wrapper2) wrapper2.scrollLeft = 0;
-  if (field1 && !field1Empty) gradientTargets.push(field1);
-  if (field2 && !field2Empty) gradientTargets.push(field2);
-}
-
-/**
- * Measures all property pairs in a card synchronously.
- * One forced reflow per set via measureSideBySideSet.
- */
-function measureCardPairsSynchronous(
-  cardEl: HTMLElement,
-  sets: NodeListOf<Element>,
-  cardProps: HTMLElement
-): void {
-  // Skip compact mode
-  if (cardEl.classList.contains('compact-mode')) return;
-
-  // Skip column mode
-  const viewContainer = cardEl.closest('.dynamic-views');
-  if (viewContainer?.classList.contains('dynamic-views-paired-property-column'))
-    return;
-
-  // Skip content-hidden cards
-  if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) return;
-
-  // Width cache check
-  const currentWidth = cardProps.clientWidth;
-  if (currentWidth <= 0) return;
-  const lastWidth = cardWidthCache.get(cardEl);
-  if (
-    lastWidth !== undefined &&
-    Math.abs(lastWidth - currentWidth) < WIDTH_TOLERANCE
-  ) {
-    // Width unchanged — but if any set lacks .property-measured (fresh DOM
-    // from re-render), fall through to measure them.
-    let allMeasured = true;
-    for (let i = 0; i < sets.length; i++) {
-      if (!sets[i].classList.contains('property-measured')) {
-        allMeasured = false;
-        break;
-      }
-    }
-    if (allMeasured) return;
-    // Card element reused (in-place update) with fresh DOM — persistent cache
-    // may have stale widths from before the property value change.
-    // Re-mount (virtual scroll) has lastWidth undefined — cache is trusted.
-    const staleId = cardMeasurementIdentity.get(cardEl);
-    if (staleId)
-      persistentWidthCache.get(staleId.file)?.delete(staleId.pairKey);
-  }
-  cardWidthCache.set(cardEl, currentWidth);
-
-  // Clear stale measurement state — container width changed (or first mount).
-  // Without this, measureSideBySideSet skips sets that still have
-  // .property-measured from the old width, leaving stale CSS vars.
-  for (let i = 0; i < sets.length; i++) {
-    const set = sets[i] as HTMLElement;
-    set.classList.remove('property-measured');
-    set.style.removeProperty('--field1-width');
-    set.style.removeProperty('--field2-width');
-  }
-
-  // Try persistent cache — zero forced reflows
-  const identity = cardMeasurementIdentity.get(cardEl);
-  if (identity) {
-    const cached = persistentWidthCache
-      .get(identity.file)
-      ?.get(identity.pairKey);
-    if (
-      cached &&
-      cached.pairs.length === sets.length &&
-      Math.abs(cached.containerWidth - currentWidth) < WIDTH_TOLERANCE
-    ) {
-      const gradientTargets: HTMLElement[] = [];
-      for (let i = 0; i < sets.length; i++) {
-        const set = sets[i] as HTMLElement;
-        if (!set.isConnected) continue;
-        const pair = cached.pairs[i];
-        set.style.setProperty('--field1-width', pair.field1);
-        set.style.setProperty('--field2-width', pair.field2);
-        set.classList.add('property-measured');
-
-        // Reset scroll position (defensive — fresh DOM has scrollLeft 0)
-        const w1: HTMLElement | null = set.querySelector(
-          LEFT_FIELD_SELECTOR + ' .property-content-wrapper'
-        );
-        const w2: HTMLElement | null = set.querySelector(
-          RIGHT_FIELD_SELECTOR + ' .property-content-wrapper'
-        );
-        const field1: HTMLElement | null = set.querySelector(
-          LEFT_FIELD_SELECTOR
-        );
-        const field2: HTMLElement | null = set.querySelector(
-          RIGHT_FIELD_SELECTOR
-        );
-        resetPairScrollAndCollectGradients(
-          w1,
-          w2,
-          field1,
-          field2,
-          pair.field1 === '0px',
-          pair.field2 === '0px',
-          gradientTargets
-        );
-      }
-      gradientTargets.forEach((field) => updateScrollGradient(field));
-      cardEl.ownerDocument.dispatchEvent(new CustomEvent(PROPERTY_MEASURED));
-      return;
-    }
-  }
-
-  // Measure each set synchronously (gradient targets collected inline)
-  const gradientTargets: HTMLElement[] = [];
-  for (const setEl of sets) {
-    const set = setEl as HTMLElement;
-    if (!set.isConnected) continue;
-    measureSideBySideSet(set, gradientTargets);
-  }
-
-  // Store in persistent cache
-  if (identity) {
-    const pairs: CachedPairWidths[] = [];
-    for (const setEl of sets) {
-      const set = setEl as HTMLElement;
-      pairs.push({
-        field1: set.style.getPropertyValue('--field1-width') || '0px',
-        field2: set.style.getPropertyValue('--field2-width') || '0px',
-      });
-    }
-    const measurement = { containerWidth: currentWidth, pairs };
-    const byPairKey = persistentWidthCache.get(identity.file);
-    if (byPairKey) byPairKey.set(identity.pairKey, measurement);
-    else
-      persistentWidthCache.set(
-        identity.file,
-        new Map([[identity.pairKey, measurement]])
-      );
-  }
-
-  // Apply gradients synchronously (cheap — just class toggles)
-  gradientTargets.forEach((field) => updateScrollGradient(field));
-
-  // Dispatch PROPERTY_MEASURED for masonry relayout (debounced at 100ms in listener)
-  cardEl.ownerDocument.dispatchEvent(new CustomEvent(PROPERTY_MEASURED));
-}
-
-/**
- * Measures and applies optimal widths for a side-by-side property set
- * @param set - The property set element to measure
- * @param gradientTargets - Optional array to collect fields needing gradient updates (for batching)
- */
-export function measureSideBySideSet(
-  set: HTMLElement,
-  gradientTargets?: HTMLElement[]
-): void {
-  try {
-    const card = set.closest('.card') as HTMLElement;
-    const cardProperties = set.closest('.card-properties');
-    if (!card || !cardProperties) return;
-
-    // Skip content-hidden cards (dimension reads trigger Chromium warnings)
-    if (card.classList.contains(CONTENT_HIDDEN_CLASS)) return;
-
-    // Skip if already measured
-    if (set.classList.contains('property-measured')) return;
-
-    // Skip in compact mode - CSS overrides measurement with 100% width
-    if (card.classList.contains('compact-mode')) return;
-
-    // Query fields fresh each time (avoids stale references)
-    const field1 = set.querySelector(LEFT_FIELD_SELECTOR) as HTMLElement;
-    const field2 = set.querySelector(RIGHT_FIELD_SELECTOR) as HTMLElement;
-    if (!field1 || !field2) return;
-
-    // Enter measuring state to remove constraints
-    set.classList.add('property-measuring');
-
-    // Force reflow
-    void set.offsetWidth;
-
-    // Get wrapper references for scroll reset later
-    const wrapper1 = field1.querySelector(
-      '.property-content-wrapper'
-    ) as HTMLElement;
-    const wrapper2 = field2.querySelector(
-      '.property-content-wrapper'
-    ) as HTMLElement;
-
-    // Measure property-content (actual content, not wrapper which may be flex-grown)
-    const content1 = field1.querySelector('.property-content') as HTMLElement;
-    const content2 = field2.querySelector('.property-content') as HTMLElement;
-
-    // Check if either field is truly empty (no content element or zero width)
-    const field1Empty = !content1 || content1.scrollWidth === 0;
-    const field2Empty = !content2 || content2.scrollWidth === 0;
-
-    // Use cardProperties.clientWidth directly - it already accounts for
-    // card padding and side cover constraints
-    const containerWidth = cardProperties.clientWidth;
-
-    // Guard against negative or zero width
-    if (containerWidth <= 0) return;
-
-    // Calculate optimal widths
-    let field1Width: string;
-    let field2Width: string;
-
-    if (field1Empty) {
-      // Only field2 has content: field2 gets full width (no gap needed)
-      field1Width = '0px';
-      field2Width = `${containerWidth}px`;
-    } else if (field2Empty) {
-      // Only field1 has content: field1 gets full width (no gap needed)
-      field1Width = `${containerWidth}px`;
-      field2Width = '0px';
-    } else {
-      // Both fields have content - measure and allocate
-
-      // Measure inline labels if present
-      const inlineLabel1 = field1.querySelector(
-        '.property-name-inline'
-      ) as HTMLElement;
-      const inlineLabel2 = field2.querySelector(
-        '.property-name-inline'
-      ) as HTMLElement;
-
-      // Measure above labels if present (need max of label vs content width)
-      const aboveLabel1 = field1.querySelector('.property-name') as HTMLElement;
-      const aboveLabel2 = field2.querySelector('.property-name') as HTMLElement;
-
-      // Total width = content width + inline label width + gap (if inline label exists)
-      let width1 = content1.scrollWidth;
-      let width2 = content2.scrollWidth;
-
-      // Account for above labels - field must fit the wider of label or content
-      if (aboveLabel1) {
-        width1 = Math.max(width1, aboveLabel1.scrollWidth);
-      }
-      if (aboveLabel2) {
-        width2 = Math.max(width2, aboveLabel2.scrollWidth);
-      }
-
-      // Add inline label width + gap (use cached value)
-      if (cachedLabelGap === undefined) {
-        cachedLabelGap =
-          parseFloat(getOwnerWindow(field1).getComputedStyle(field1).gap) || 4;
-      }
-      if (inlineLabel1) {
-        width1 += inlineLabel1.scrollWidth + cachedLabelGap;
-      }
-      if (inlineLabel2) {
-        width2 += inlineLabel2.scrollWidth + cachedLabelGap;
-      }
-
-      // Read field gap from CSS variable (use cached value)
-      if (cachedFieldGap === undefined) {
-        cachedFieldGap =
-          parseFloat(getOwnerWindow(set).getComputedStyle(set).gap) || 8;
-      }
-      const fieldGap = cachedFieldGap;
-      const availableWidth = containerWidth - fieldGap;
-
-      // Guard against zero/negative available width
-      if (availableWidth <= 0) return;
-
-      if (width1 + width2 <= availableWidth) {
-        // Both fit at natural width: field1 exact, remainder to field2
-        field1Width = `${width1}px`;
-        field2Width = `${availableWidth - width1}px`;
-      } else if (width1 <= availableWidth / 2) {
-        // Field1 fits in half: field1 exact, field2 fills remainder
-        field1Width = `${width1}px`;
-        field2Width = `${availableWidth - width1}px`;
-      } else if (width2 <= availableWidth / 2) {
-        // Field2 fits in half: field2 exact, field1 fills remainder
-        field1Width = `${availableWidth - width2}px`;
-        field2Width = `${width2}px`;
-      } else {
-        // Both > 50%: split 50-50
-        const half = availableWidth / 2;
-        field1Width = `${half}px`;
-        field2Width = `${half}px`;
-      }
-    }
-
-    // Apply calculated values
-    set.style.setProperty('--field1-width', field1Width);
-    set.style.setProperty('--field2-width', field2Width);
-    set.classList.add('property-measured');
-
-    // Collect gradient targets for batched update, or schedule immediately
-    if (gradientTargets) {
-      resetPairScrollAndCollectGradients(
-        wrapper1,
-        wrapper2,
-        field1,
-        field2,
-        field1Empty,
-        field2Empty,
-        gradientTargets
-      );
-    } else {
-      // Reset scroll position to 0 for both wrappers
-      if (wrapper1) wrapper1.scrollLeft = 0;
-      if (wrapper2) wrapper2.scrollLeft = 0;
-      // Fallback: schedule own RAF (for single-set calls)
-      getOwnerWindow(field1).requestAnimationFrame(() => {
-        if (!field1Empty) updateScrollGradient(field1);
-        if (!field2Empty) updateScrollGradient(field2);
-      });
-    }
-  } finally {
-    // Always exit measuring state, even if error occurs
-    set.classList.remove('property-measuring');
-  }
-}
-
-/**
- * Measures all side-by-side property sets in a card element.
- * Performs synchronous initial measurement, then sets up a ResizeObserver
- * for resize-triggered remeasurement. Returns observers for cleanup.
- */
-export function measurePropertyFields(cardEl: HTMLElement): ResizeObserver[] {
-  // Skip measurement if column mode — default CSS is already 50-50
-  const viewContainer = cardEl.closest('.dynamic-views');
-  if (
-    viewContainer?.classList.contains('dynamic-views-paired-property-column')
-  ) {
-    return [];
-  }
-
-  const sets = cardEl.querySelectorAll('.property-pair');
-  if (sets.length === 0) return [];
-
-  // Card-properties container is inside the card
-  const cardProps = cardEl.querySelector('.card-properties') as HTMLElement;
-  if (!cardProps) return [];
-
-  // Derive window from card element for cross-window observer safety
-  if (!cardEl.ownerDocument.defaultView) return [];
-  const cardWindow = getOwnerWindow(cardEl);
-
-  // Synchronous initial measurement (card is already in DOM with layout)
-  if (
-    !cardEl.classList.contains(CONTENT_HIDDEN_CLASS) &&
-    cardProps.clientWidth > 0
-  ) {
-    measureCardPairsSynchronous(cardEl, sets, cardProps);
-  }
-
-  // ResizeObserver for subsequent resize-triggered remeasurement
-  const observer = new cardWindow.ResizeObserver(() => {
-    if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) return;
-    measureCardPairsSynchronous(cardEl, sets, cardProps);
-  });
-  observer.observe(cardEl);
-
-  return [observer];
-}
-
-/**
- * Triggers property measurement on an existing card (e.g., after compact-mode removal).
- * Queries pairs fresh — safe after DOM mutations.
- */
-export function remeasureCardPairs(cardEl: HTMLElement): void {
-  const sets = cardEl.querySelectorAll('.property-pair');
-  if (sets.length === 0) return;
-  const cardProps = cardEl.querySelector('.card-properties') as HTMLElement;
-  if (!cardProps || cardProps.clientWidth <= 0) return;
-  if (!cardEl.ownerDocument.defaultView) return;
-  measureCardPairsSynchronous(cardEl, sets, cardProps);
+  const wrapper1 = field1?.querySelector<HTMLElement>(
+    '.property-content-wrapper'
+  );
+  const wrapper2 = field2?.querySelector<HTMLElement>(
+    '.property-content-wrapper'
+  );
+  if (wrapper1) queue.wrappers.push(wrapper1);
+  if (wrapper2) queue.wrappers.push(wrapper2);
+  if (field1 && !field1Empty) queue.fields.push(field1);
+  if (field2 && !field2Empty) queue.fields.push(field2);
 }

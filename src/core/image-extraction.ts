@@ -14,6 +14,10 @@ import {
   WIKILINK_TARGET,
 } from './image';
 import { scanOpaque } from './opaque-scan';
+import {
+  stripFrontmatter,
+  truncateAtLineBoundary,
+} from '../utils/note-content';
 
 /**
  * Maximum content size to parse for image extraction (100KB)
@@ -38,13 +42,64 @@ const MD_IMAGE_TITLE_REGEX = /\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*$/;
 // Auto Card Link image field (inside cardlink code blocks)
 const CARDLINK_IMAGE_REGEX = /^image:\s*(.+?)\s*$/im;
 
+/** Which embed kinds a note's images are read from, and the width the YouTube rung is picked for. */
+export interface EmbedExtractionOptions {
+  includeYoutube?: boolean;
+  includeCardLink?: boolean;
+  /** Widest the card can render, in device px — picks the YouTube rung. Absent means the full ladder. */
+  youtubeTargetWidth?: number;
+}
+
+/** Every option with its default filled in. `youtubeTargetWidth` stays optional: absent is itself the full-ladder answer. */
+export type ResolvedEmbedExtractionOptions = Required<
+  Omit<EmbedExtractionOptions, 'youtubeTargetWidth'>
+> &
+  Pick<EmbedExtractionOptions, 'youtubeTargetWidth'>;
+
+/**
+ * `options` with the defaults applied — the one place they are spelled. content-loader applies them before it builds its cache key, so a caller passing nothing and one passing these values share a key, as they always shared a result.
+ */
+export function withEmbedExtractionDefaults(
+  options?: EmbedExtractionOptions
+): ResolvedEmbedExtractionOptions {
+  return {
+    includeYoutube: options?.includeYoutube ?? true,
+    includeCardLink: options?.includeCardLink ?? true,
+    youtubeTargetWidth: options?.youtubeTargetWidth,
+  };
+}
+
 /**
  * Represents an embed found in content
  */
 interface EmbedMatch {
-  type: 'wikilink' | 'markdown' | 'cardlink';
   path: string;
   position: number;
+}
+
+/** What one embed contributes to the card: a URL that fills a slot for certain, a YouTube video whose thumbnail may not exist, or nothing. */
+type EmbedCandidate = { url: string } | { videoId: string } | null;
+
+/** Resolve one embed path to what it contributes. The internal-path lookup is the costly part, which is why callers memoize the answer. */
+function resolveEmbedCandidate(
+  path: string,
+  sourcePath: string,
+  app: App,
+  includeYoutube: boolean
+): EmbedCandidate {
+  if (isExternalUrl(path)) {
+    // A YouTube URL is a video page, not an image — it contributes only its thumbnail
+    const videoId = getYouTubeVideoId(path);
+    if (videoId) return includeYoutube ? { videoId } : null;
+    // Serialized to the form img.src reads back — see processImagePaths in image.ts
+    return { url: toSerializedUrl(path) };
+  }
+  // Internal path - resolve via metadata cache
+  const targetFile = app.metadataCache.getFirstLinkpathDest(path, sourcePath);
+  if (targetFile && VALID_IMAGE_EXTENSIONS.includes(targetFile.extension)) {
+    return { url: app.vault.getResourcePath(targetFile) };
+  }
+  return null;
 }
 
 /**
@@ -54,58 +109,25 @@ interface EmbedMatch {
  * @param file - TFile to extract embeds from
  * @param app - Obsidian App instance
  * @param options - Extraction options
+ * @param maxImages - Slots left for embeds once the caller's own images are counted; bounds both the result and the YouTube probes started ahead of it
  * @returns Array of validated image resource URLs in document order
  */
 export async function extractImageEmbeds(
   file: TFile,
   app: App,
-  options?: {
-    includeYoutube?: boolean;
-    includeCardLink?: boolean;
-    /** Widest the card can render, in device px — picks the YouTube rung */
-    youtubeTargetWidth?: number;
-  }
+  options?: EmbedExtractionOptions,
+  maxImages: number = MAX_MULTI_IMAGES
 ): Promise<string[]> {
-  const includeYoutube = options?.includeYoutube ?? true;
-  const includeCardLink = options?.includeCardLink ?? true;
-  const youtubeTargetWidth = options?.youtubeTargetWidth;
+  const { includeYoutube, includeCardLink, youtubeTargetWidth } =
+    withEmbedExtractionDefaults(options);
 
-  // Read and truncate content at line boundary to avoid splitting wikilinks
-  let content = await app.vault.cachedRead(file);
-  if (content.length > MAX_IMAGE_EXTRACTION_CONTENT_SIZE) {
-    // Find last newline before limit to avoid cutting mid-syntax
-    const lastNewline = content.lastIndexOf(
-      '\n',
+  // Truncated at a line boundary to avoid splitting wikilinks
+  const content = stripFrontmatter(
+    truncateAtLineBoundary(
+      await app.vault.cachedRead(file),
       MAX_IMAGE_EXTRACTION_CONTENT_SIZE
-    );
-    content = content.slice(
-      0,
-      lastNewline !== -1 ? lastNewline : MAX_IMAGE_EXTRACTION_CONTENT_SIZE
-    );
-  }
-
-  // Strip frontmatter (handle both Unix \n and Windows \r\n newlines)
-  if (content.startsWith('---\n') || content.startsWith('---\r\n')) {
-    // Match either newline style for frontmatter end
-    const frontmatterEndUnix = content.indexOf('\n---\n', 4);
-    const frontmatterEndWin = content.indexOf('\r\n---\r\n', 4);
-    // Use whichever is found first (or -1 if neither)
-    let frontmatterEnd = -1;
-    let skipLength = 0;
-    if (
-      frontmatterEndUnix !== -1 &&
-      (frontmatterEndWin === -1 || frontmatterEndUnix < frontmatterEndWin)
-    ) {
-      frontmatterEnd = frontmatterEndUnix;
-      skipLength = 5; // \n---\n
-    } else if (frontmatterEndWin !== -1) {
-      frontmatterEnd = frontmatterEndWin;
-      skipLength = 7; // \r\n---\r\n
-    }
-    if (frontmatterEnd !== -1) {
-      content = content.slice(frontmatterEnd + skipLength);
-    }
-  }
+    )
+  );
 
   // Code and comment regions: an embed inside either one never renders, so it is
   // not a card image
@@ -130,11 +152,7 @@ export async function extractImageEmbeds(
         // Strip wikilink syntax if present
         imagePath = stripWikilinkSyntax(imagePath);
         if (imagePath) {
-          embeds.push({
-            type: 'cardlink',
-            path: imagePath,
-            position: block.start,
-          });
+          embeds.push({ path: imagePath, position: block.start });
         }
       }
     }
@@ -144,11 +162,7 @@ export async function extractImageEmbeds(
   for (const match of content.matchAll(WIKILINK_EMBED_REGEX)) {
     const position = match.index;
     if (!scan.isOpaque(position)) {
-      embeds.push({
-        type: 'wikilink',
-        path: match[1].trim(),
-        position,
-      });
+      embeds.push({ path: match[1].trim(), position });
     }
   }
 
@@ -158,6 +172,8 @@ export async function extractImageEmbeds(
     if (!scan.isOpaque(position)) {
       // Strip optional title from URL
       let url = match[1].trim().replace(MD_IMAGE_TITLE_REGEX, '');
+      // The angle-bracket destination form, which admits spaces unencoded: ![](<my image.png>)
+      if (url.startsWith('<') && url.endsWith('>')) url = url.slice(1, -1);
       // Decode URL-encoded characters (e.g., %20 -> space) for local paths
       if (!isExternalUrl(url)) {
         try {
@@ -166,11 +182,7 @@ export async function extractImageEmbeds(
           // Keep original if decode fails
         }
       }
-      embeds.push({
-        type: 'markdown',
-        path: url,
-        position,
-      });
+      embeds.push({ path: url, position });
     }
   }
 
@@ -185,30 +197,57 @@ export async function extractImageEmbeds(
     return true;
   });
 
+  // Filled in document order by whichever pass below reaches an embed first, so each embed is resolved once
+  const candidates: EmbedCandidate[] = [];
+  const candidateAt = (index: number): EmbedCandidate => {
+    while (candidates.length <= index) {
+      candidates.push(
+        resolveEmbedCandidate(
+          uniqueEmbeds[candidates.length].path,
+          file.path,
+          app,
+          includeYoutube
+        )
+      );
+    }
+    return candidates[index];
+  };
+
   // Pre-start YouTube probes so their network waits overlap. Each probe walks up
   // to three quality levels with a 5s timeout apiece, and resolving them one at a
   // time inside the loop below serialises every one of those waits.
   //
-  // Bounded by `MAX_MULTI_IMAGES` rather than started for every embed: a 100KB link
-  // dump admits roughly two thousand YouTube embeds, and firing three requests for
-  // each would compete with real card images on a phone when at most that many of
-  // them can ever be shown. The trade-off is that probes start for embeds the cap
-  // may never reach — bounded waste in exchange for bounded load.
+  // Stopped once the slots earlier images fill for certain, plus the probes
+  // started, reach `maxImages`: a 100KB link dump admits roughly two thousand
+  // YouTube embeds, and a probe past that point could only answer for a slot an
+  // earlier embed already holds. A probe that fails frees its slot, and the loop
+  // below resolves the next video lazily.
   //
   // Keyed by video ID rather than path, because the dedup above is by path and
   // `youtu.be/X` and `watch?v=X` are two embeds sharing one thumbnail.
   const youtubeProbes = new Map<string, Promise<string | null>>();
   if (includeYoutube) {
-    for (const embed of uniqueEmbeds) {
-      if (youtubeProbes.size >= MAX_MULTI_IMAGES) break;
-      if (!isExternalUrl(embed.path)) continue;
-      const videoId = getYouTubeVideoId(embed.path);
-      if (!videoId || youtubeProbes.has(videoId)) continue;
+    let certainSlots = 0;
+    for (
+      let index = 0;
+      index < uniqueEmbeds.length &&
+      certainSlots + youtubeProbes.size < maxImages;
+      index++
+    ) {
+      const candidate = candidateAt(index);
+      if (!candidate) continue;
+      if ('url' in candidate) {
+        certainSlots++;
+        continue;
+      }
+      if (youtubeProbes.has(candidate.videoId)) continue;
       // A probe the loop below never reaches is abandoned with nothing awaiting
       // it, so attach the handler here rather than leave a rejection unobserved
       youtubeProbes.set(
-        videoId,
-        getYouTubeThumbnailUrl(videoId, youtubeTargetWidth).catch(() => null)
+        candidate.videoId,
+        getYouTubeThumbnailUrl(candidate.videoId, youtubeTargetWidth).catch(
+          () => null
+        )
       );
     }
   }
@@ -216,40 +255,23 @@ export async function extractImageEmbeds(
   // Process embeds and resolve to URLs
   const resultUrls: string[] = [];
 
-  for (const embed of uniqueEmbeds) {
-    if (resultUrls.length >= MAX_MULTI_IMAGES) break;
-
-    const path = embed.path;
-
-    if (isExternalUrl(path)) {
-      // Check for YouTube - skip if it's a YouTube URL (video page, not image)
-      const videoId = getYouTubeVideoId(path);
-      if (videoId) {
-        if (includeYoutube) {
-          // A YouTube embed resolving to null fills no result slot, so this loop
-          // can run past the last pre-started probe — resolve those lazily
-          const thumbnailUrl = await (youtubeProbes.get(videoId) ??
-            getYouTubeThumbnailUrl(videoId, youtubeTargetWidth));
-          if (thumbnailUrl) {
-            resultUrls.push(thumbnailUrl);
-          }
-        }
-        // Skip raw YouTube URLs - they're not images
-        continue;
-      }
-
-      // Serialized to the form img.src reads back — see processImagePaths in image.ts
-      resultUrls.push(toSerializedUrl(path));
-    } else {
-      // Internal path - resolve via metadata cache
-      const targetFile = app.metadataCache.getFirstLinkpathDest(
-        path,
-        file.path
-      );
-      if (targetFile && VALID_IMAGE_EXTENSIONS.includes(targetFile.extension)) {
-        const resourcePath = app.vault.getResourcePath(targetFile);
-        resultUrls.push(resourcePath);
-      }
+  for (
+    let index = 0;
+    index < uniqueEmbeds.length && resultUrls.length < maxImages;
+    index++
+  ) {
+    const candidate = candidateAt(index);
+    if (!candidate) continue;
+    if ('url' in candidate) {
+      resultUrls.push(candidate.url);
+      continue;
+    }
+    // A YouTube embed resolving to null fills no result slot, so this loop
+    // can run past the last pre-started probe — resolve those lazily
+    const thumbnailUrl = await (youtubeProbes.get(candidate.videoId) ??
+      getYouTubeThumbnailUrl(candidate.videoId, youtubeTargetWidth));
+    if (thumbnailUrl) {
+      resultUrls.push(thumbnailUrl);
     }
   }
 

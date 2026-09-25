@@ -1,9 +1,17 @@
 import { vi } from 'vitest';
 import { syncResponsiveClasses } from '../../src/bases/shared-renderer';
+import { measureCardPairsBatch } from '../../src/core/property-measure';
+import { getCompactBreakpoint } from '../../src/utils/style-settings';
 
 // Mock getCompactBreakpoint to return a fixed value (avoids CSS variable reads)
 vi.mock('../../src/utils/style-settings', () => ({
-  getCompactBreakpoint: () => 390,
+  getCompactBreakpoint: vi.fn(() => 390),
+}));
+
+// Pair measurement has its own suite in property-measure.test.ts; here only which cards reach it, and when, matters.
+vi.mock('../../src/core/property-measure', () => ({
+  measureCardPairsBatch: vi.fn(),
+  registerCardMeasurementIdentity: vi.fn(),
 }));
 
 function createCard(opts: {
@@ -145,6 +153,50 @@ describe('syncResponsiveClasses', () => {
 
     it('returns false for empty array', () => {
       expect(syncResponsiveClasses([])).toBe(false);
+    });
+  });
+
+  describe('property pair measurement', () => {
+    beforeEach(() => {
+      vi.mocked(measureCardPairsBatch).mockReset();
+    });
+
+    /** The cards the one measurement call received, by identity — toEqual compares DOM nodes with isEqualNode. */
+    function measuredCards(): unknown[] {
+      expect(measureCardPairsBatch).toHaveBeenCalledTimes(1);
+      return [...vi.mocked(measureCardPairsBatch).mock.calls[0][0]];
+    }
+
+    it('measures every card passed, after the compact toggles', () => {
+      const narrow = createCard({ width: 300 });
+      const wide = createCard({ width: 400 });
+      // A card leaving compact mode must already have lost the class, or the measurement skips it
+      let compactWhenMeasured: boolean[] = [];
+      vi.mocked(measureCardPairsBatch).mockImplementation((cards) => {
+        compactWhenMeasured = [...cards].map((card) =>
+          card.classList.contains('compact-mode')
+        );
+      });
+
+      syncResponsiveClasses([narrow, wide]);
+
+      const cards = measuredCards();
+      expect(cards).toHaveLength(2);
+      expect(cards[0]).toBe(narrow);
+      expect(cards[1]).toBe(wide);
+      expect(compactWhenMeasured).toEqual([true, false]);
+    });
+
+    it('still measures at a zero breakpoint, where the class sync is skipped', () => {
+      vi.mocked(getCompactBreakpoint).mockReturnValueOnce(0);
+      const card = createCard({ width: 300 });
+
+      expect(syncResponsiveClasses([card])).toBe(false);
+
+      expect(card.classList.contains('compact-mode')).toBe(false);
+      const cards = measuredCards();
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toBe(card);
     });
   });
 });

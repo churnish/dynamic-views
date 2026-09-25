@@ -6,19 +6,23 @@ import {
   loadImagesForEntries,
   loadTextPreviewForEntry,
   loadTextPreviewsForEntries,
-  clearInFlightLoads,
+  clearContentCaches,
   invalidateContentCacheForFile,
   invalidateImageResultsForFile,
   invalidateImageResultsReferencing,
 } from '../../src/core/content-loader';
 import type { ImageOutcome } from '../../src/types';
+import { MAX_MULTI_IMAGES } from '../../src/core/constants';
 
-// Mock image utilities
-vi.mock('../../src/core/image', () => ({
+// Mock image utilities — the rest stays real, since the real image-extraction module below reads it
+vi.mock('../../src/core/image', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/image')>()),
   processImagePaths: vi.fn(),
   resolveInternalImagePaths: vi.fn(),
 }));
-vi.mock('../../src/core/image-extraction', () => ({
+// Real option defaults: the loader applies them before it builds a cache key
+vi.mock('../../src/core/image-extraction', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/image-extraction')>()),
   extractImageEmbeds: vi.fn(),
 }));
 
@@ -47,7 +51,7 @@ describe('content-loader', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    clearInFlightLoads();
+    clearContentCaches();
 
     mockApp = new App();
 
@@ -194,8 +198,45 @@ describe('content-loader', () => {
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
         mockFile,
         mockApp,
-        undefined
+        { includeYoutube: true, includeCardLink: true },
+        MAX_MULTI_IMAGES - 1
       );
+    });
+
+    // Pre-started YouTube probes are bounded by this budget, so the slots the
+    // property images already hold must come off it
+    it('hands embed extraction only the slots the property images leave', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['a.png', 'b.png', 'c.png'],
+      });
+
+      await loadImageForEntry(
+        mockFile,
+        mockApp,
+        ['a.png', 'b.png', 'c.png'],
+        'always',
+        new WeakMap()
+      );
+
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
+        mockFile,
+        mockApp,
+        expect.anything(),
+        MAX_MULTI_IMAGES - 3
+      );
+    });
+
+    // Extraction reads absent options as their defaults, so the two requests
+    // below always produced the same result under two different keys
+    it('keys absent embed options the same as the defaults they extract with', async () => {
+      await loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
+      await loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap(), {
+        includeYoutube: true,
+        includeCardLink: true,
+      });
+
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
     });
 
     it('should use embeds only when unavailable with showFileImages "if-unavailable"', async () => {
@@ -392,6 +433,45 @@ describe('content-loader', () => {
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(2);
       expect(imageCache.get(file1)?.images).toBe('image.png');
       expect(imageCache.get(file2)?.images).toBe('image.png');
+    });
+
+    // The same pool as the text preview loader: one slow note holds up only its
+    // own worker, so the 33rd starts the moment any of the first 32 settles
+    it('keeps 32 image loads in flight and starts the next as soon as any one settles', async () => {
+      const settleEmbeds: Array<(urls: string[]) => void> = [];
+      mockImageUtils.extractImageEmbeds.mockImplementation(
+        () =>
+          new Promise<string[]>((resolve) => {
+            settleEmbeds.push(resolve);
+          })
+      );
+      const flushMicrotasks = async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      };
+      const entries = Array.from({ length: 40 }, (_, i) => {
+        const file = new TFile();
+        file.path = `pool/${i}.md`;
+        file.extension = 'md';
+        return { file, imagePropertyValues: [] };
+      });
+      const imageCache = new WeakMap<TFile, ImageOutcome>();
+
+      const done = loadImagesForEntries(entries, 'always', mockApp, imageCache);
+      await flushMicrotasks();
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(32);
+
+      settleEmbeds[5]([]);
+      await flushMicrotasks();
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(33);
+
+      mockImageUtils.extractImageEmbeds.mockResolvedValue([]);
+      settleEmbeds.forEach((settle) => settle([]));
+      await done;
+
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(40);
+      for (const { file } of entries) {
+        expect(imageCache.has(file)).toBe(true);
+      }
     });
   });
 
@@ -690,11 +770,9 @@ describe('content-loader', () => {
       ]);
 
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache
       );
 
@@ -705,11 +783,9 @@ describe('content-loader', () => {
       const textPreviewCache = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: 'preview property' },
         mockApp,
-        'preview property',
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache
       );
 
@@ -728,14 +804,15 @@ describe('content-loader', () => {
       const textPreviewCache = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
-        mockFile,
+        {
+          file: mockFile,
+          textPreviewData: 'preview property',
+          fileName: 'myFile',
+          titleString: 'My Title',
+        },
         mockApp,
-        'preview property',
-        true,
-        'always',
-        textPreviewCache,
-        'myFile',
-        'My Title'
+        { showNoteContent: true, omitFirstLine: 'always' },
+        textPreviewCache
       );
 
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledWith(
@@ -756,11 +833,9 @@ describe('content-loader', () => {
       pdfFile.extension = 'pdf';
 
       await loadTextPreviewForEntry(
-        pdfFile,
+        { file: pdfFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache
       );
 
@@ -779,11 +854,9 @@ describe('content-loader', () => {
         .mockImplementation(() => {});
 
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache
       );
 
@@ -810,9 +883,8 @@ describe('content-loader', () => {
           { file: file1, textPreviewData: 'preview1' },
           { file: file2, textPreviewData: 'preview2' },
         ],
-        true,
-        'never',
         mockApp,
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache
       );
 
@@ -830,12 +902,14 @@ describe('content-loader', () => {
 
       await loadTextPreviewsForEntries(
         [{ file: file1, textPreviewData: null }],
-        true,
-        'never',
         mockApp,
-        textPreviewCache,
-        true,
-        true
+        {
+          showNoteContent: true,
+          omitFirstLine: 'never',
+          preserveHeadings: true,
+          preserveNewlines: true,
+        },
+        textPreviewCache
       );
 
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledWith(
@@ -876,9 +950,8 @@ describe('content-loader', () => {
 
       const done = loadTextPreviewsForEntries(
         entries,
-        true,
-        'never',
         mockApp,
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache
       );
       await flushMicrotasks();
@@ -911,23 +984,24 @@ describe('content-loader', () => {
       const cache1 = new WeakMap<TFile, string>();
       await loadTextPreviewsForEntries(
         [{ file: file1, textPreviewData: null }],
-        true,
-        'never',
         mockApp,
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache1
       );
 
       // Load with preserve params (fresh cache, cleared in-flight)
-      clearInFlightLoads();
+      clearContentCaches();
       const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewsForEntries(
         [{ file: file1, textPreviewData: null }],
-        true,
-        'never',
         mockApp,
-        cache2,
-        true,
-        true
+        {
+          showNoteContent: true,
+          omitFirstLine: 'never',
+          preserveHeadings: true,
+          preserveNewlines: true,
+        },
+        cache2
       );
 
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
@@ -1042,12 +1116,14 @@ describe('content-loader', () => {
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
         mockFile,
         mockApp,
-        { includeYoutube: true, includeCardLink: false }
+        { includeYoutube: true, includeCardLink: false },
+        MAX_MULTI_IMAGES
       );
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
         mockFile,
         mockApp,
-        { includeYoutube: false, includeCardLink: true }
+        { includeYoutube: false, includeCardLink: true },
+        MAX_MULTI_IMAGES
       );
     });
 
@@ -1078,19 +1154,15 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with same path and settings
       const promise1 = loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache2
       );
 
@@ -1113,19 +1185,15 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with different omitFirstLine
       const promise1 = loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'always',
+        { showNoteContent: true, omitFirstLine: 'always' },
         textPreviewCache2
       );
 
@@ -1147,24 +1215,26 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with same omitFirstLine="ifMatchesTitle" but different titleStrings
       const promise1 = loadTextPreviewForEntry(
-        mockFile,
+        {
+          file: mockFile,
+          textPreviewData: null,
+          fileName: 'file.md',
+          titleString: 'Title A',
+        },
         mockApp,
-        null,
-        true,
-        'ifMatchesTitle',
-        textPreviewCache1,
-        'file.md',
-        'Title A'
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
-        mockFile,
+        {
+          file: mockFile,
+          textPreviewData: null,
+          fileName: 'file.md',
+          titleString: 'Title B',
+        },
         mockApp,
-        null,
-        true,
-        'ifMatchesTitle',
-        textPreviewCache2,
-        'file.md',
-        'Title B'
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        textPreviewCache2
       );
 
       await Promise.all([promise1, promise2]);
@@ -1187,24 +1257,26 @@ describe('content-loader', () => {
 
       // Launch concurrent loads with same omitFirstLine="ifMatchesTitle" and same titleString
       const promise1 = loadTextPreviewForEntry(
-        mockFile,
+        {
+          file: mockFile,
+          textPreviewData: null,
+          fileName: 'file.md',
+          titleString: 'Same Title',
+        },
         mockApp,
-        null,
-        true,
-        'ifMatchesTitle',
-        textPreviewCache1,
-        'file.md',
-        'Same Title'
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
-        mockFile,
+        {
+          file: mockFile,
+          textPreviewData: null,
+          fileName: 'file.md',
+          titleString: 'Same Title',
+        },
         mockApp,
-        null,
-        true,
-        'ifMatchesTitle',
-        textPreviewCache2,
-        'file.md',
-        'Same Title'
+        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        textPreviewCache2
       );
 
       await Promise.all([promise1, promise2]);
@@ -1254,11 +1326,9 @@ describe('content-loader', () => {
 
       // First load completes and populates module cache
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache1
       );
 
@@ -1268,11 +1338,9 @@ describe('content-loader', () => {
       const textPreviewCache2 = new WeakMap<TFile, string>();
 
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         textPreviewCache2
       );
 
@@ -1455,11 +1523,9 @@ describe('content-loader', () => {
     it('should re-load text preview after invalidateContentCacheForFile', async () => {
       const cache1 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache1
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
@@ -1468,11 +1534,9 @@ describe('content-loader', () => {
 
       const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache2
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
@@ -1489,21 +1553,17 @@ describe('content-loader', () => {
 
       mockPreviewUtils.loadNotePreview.mockResolvedValue('foo preview');
       await loadTextPreviewForEntry(
-        fooFile,
+        { file: fooFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         new WeakMap()
       );
 
       mockPreviewUtils.loadNotePreview.mockResolvedValue('foobar preview');
       await loadTextPreviewForEntry(
-        foobarFile,
+        { file: foobarFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         new WeakMap()
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
@@ -1515,11 +1575,9 @@ describe('content-loader', () => {
       mockPreviewUtils.loadNotePreview.mockResolvedValue('foo updated');
       const cache3 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        fooFile,
+        { file: fooFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache3
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
@@ -1527,18 +1585,16 @@ describe('content-loader', () => {
       // foobar.md should still be cached (no re-load)
       const cache4 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        foobarFile,
+        { file: foobarFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache4
       );
       // Still 3 — foobar served from module cache
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
     });
 
-    it('should re-load after clearInFlightLoads clears module caches', async () => {
+    it('should re-load after clearContentCaches clears module caches', async () => {
       const imageCache1 = new WeakMap<TFile, ImageOutcome>();
       mockImageUtils.processImagePaths.mockReturnValue({
         internalPaths: [],
@@ -1554,7 +1610,7 @@ describe('content-loader', () => {
       );
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
 
-      clearInFlightLoads();
+      clearContentCaches();
 
       const imageCache2 = new WeakMap<TFile, ImageOutcome>();
       await loadImageForEntry(
@@ -1576,22 +1632,18 @@ describe('content-loader', () => {
         .mockResolvedValueOnce('second value');
 
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: 'first property' },
         mockApp,
-        'first property',
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache1
       );
       expect(cache1.get(mockFile)).toBe('first value');
 
       const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: 'second property' },
         mockApp,
-        'second property',
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache2
       );
 
@@ -1615,38 +1667,217 @@ describe('content-loader', () => {
 
       // Start a load — it suspends on the deferred promise above
       const pending = loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache1
       );
 
       // The note changes while the load above is still in flight
       invalidateContentCacheForFile(mockFile);
 
-      // The in-flight load now settles with its (pre-invalidation) result. The
-      // caller that started it still gets that result — only the module cache
-      // write is guarded.
+      // The in-flight load now settles with its (pre-invalidation) result, which
+      // it writes nowhere — not even into the cache of the caller that started
+      // it, where it could land on top of the answer that caller's own re-render
+      // of the edited note loads next.
       resolveFirst('stale preview');
       await pending;
-      expect(cache1.get(mockFile)).toBe('stale preview');
+      expect(cache1.has(mockFile)).toBe(false);
 
       // A fresh load must not be served the stale result from the module cache
       mockPreviewUtils.loadNotePreview.mockResolvedValueOnce('fresh preview');
       const cache2 = new WeakMap<TFile, string>();
       await loadTextPreviewForEntry(
-        mockFile,
+        { file: mockFile, textPreviewData: null },
         mockApp,
-        null,
-        true,
-        'never',
+        { showNoteContent: true, omitFirstLine: 'never' },
         cache2
       );
 
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
       expect(cache2.get(mockFile)).toBe('fresh preview');
+    });
+  });
+
+  // An edit invalidates a note while a load that read it is still in flight. The
+  // load started after the edit is the one whose answer must survive — in the
+  // module cache and in a view cache both loads write into.
+  describe('a load in flight across an invalidation that names its file', () => {
+    /** A promise the test settles by hand. */
+    function deferred<T>(): {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+    } {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((settle) => {
+        resolve = settle;
+      });
+      return { promise, resolve };
+    }
+
+    const loadImage = (cache: WeakMap<TFile, ImageOutcome>) =>
+      loadImageForEntry(mockFile, mockApp, ['property.png'], 'always', cache);
+
+    const loadText = (cache: WeakMap<TFile, string>) =>
+      loadTextPreviewForEntry(
+        { file: mockFile, textPreviewData: null },
+        mockApp,
+        { showNoteContent: true, omitFirstLine: 'never' },
+        cache
+      );
+
+    beforeEach(() => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['property.png'],
+      });
+    });
+
+    it('promotes the image load started after the invalidation, even when the earlier one settles first', async () => {
+      const before = deferred<string[]>();
+      const after = deferred<string[]>();
+      mockImageUtils.extractImageEmbeds
+        .mockReturnValueOnce(before.promise)
+        .mockReturnValueOnce(after.promise);
+
+      const pendingBefore = loadImage(new WeakMap());
+      invalidateContentCacheForFile(mockFile);
+      const pendingAfter = loadImage(new WeakMap());
+      before.resolve(['old.png']);
+      await pendingBefore;
+      after.resolve(['new.png']);
+      await pendingAfter;
+
+      const later = new WeakMap<TFile, ImageOutcome>();
+      await loadImage(later);
+
+      // Served from the module cache: the load after the invalidation was promoted
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(2);
+      expect(later.get(mockFile)?.images).toEqual(['property.png', 'new.png']);
+    });
+
+    it('keeps the fresh image in a view cache the stale load settles into last', async () => {
+      const before = deferred<string[]>();
+      const after = deferred<string[]>();
+      mockImageUtils.extractImageEmbeds
+        .mockReturnValueOnce(before.promise)
+        .mockReturnValueOnce(after.promise);
+      const viewCache = new WeakMap<TFile, ImageOutcome>();
+
+      const pendingBefore = loadImage(viewCache);
+      invalidateContentCacheForFile(mockFile);
+      // The view drops the edited file's entry and loads it again into the same cache
+      viewCache.delete(mockFile);
+      const pendingAfter = loadImage(viewCache);
+      after.resolve(['new.png']);
+      await pendingAfter;
+      before.resolve(['old.png']);
+      await pendingBefore;
+
+      expect(viewCache.get(mockFile)?.images).toEqual([
+        'property.png',
+        'new.png',
+      ]);
+    });
+
+    it('promotes the text preview load started after the invalidation, even when the earlier one settles first', async () => {
+      const before = deferred<string>();
+      const after = deferred<string>();
+      mockPreviewUtils.loadNotePreview
+        .mockReturnValueOnce(before.promise)
+        .mockReturnValueOnce(after.promise);
+
+      const pendingBefore = loadText(new WeakMap());
+      invalidateContentCacheForFile(mockFile);
+      const pendingAfter = loadText(new WeakMap());
+      before.resolve('old text');
+      await pendingBefore;
+      after.resolve('new text');
+      await pendingAfter;
+
+      const later = new WeakMap<TFile, string>();
+      await loadText(later);
+
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
+      expect(later.get(mockFile)).toBe('new text');
+    });
+
+    it('keeps the fresh text preview in a view cache the stale load settles into last', async () => {
+      const before = deferred<string>();
+      const after = deferred<string>();
+      mockPreviewUtils.loadNotePreview
+        .mockReturnValueOnce(before.promise)
+        .mockReturnValueOnce(after.promise);
+      const viewCache = new WeakMap<TFile, string>();
+
+      const pendingBefore = loadText(viewCache);
+      invalidateContentCacheForFile(mockFile);
+      viewCache.delete(mockFile);
+      const pendingAfter = loadText(viewCache);
+      after.resolve('new text');
+      await pendingAfter;
+      before.resolve('old text');
+      await pendingBefore;
+
+      expect(viewCache.get(mockFile)).toBe('new text');
+    });
+
+    // An image edit cannot name the notes it reaches, so it withholds promotion
+    // from the loads under way instead of dropping every note's registration
+    it('lets a caller join an image load in flight across an image edit', async () => {
+      const inFlight = deferred<string[]>();
+      mockImageUtils.extractImageEmbeds.mockReturnValueOnce(inFlight.promise);
+      const second = new WeakMap<TFile, ImageOutcome>();
+
+      const pendingFirst = loadImage(new WeakMap());
+      invalidateImageResultsReferencing('Images/unrelated.png');
+      const pendingSecond = loadImage(second);
+      inFlight.resolve(['embed.png']);
+      await Promise.all([pendingFirst, pendingSecond]);
+
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+      expect(second.get(mockFile)?.images).toEqual([
+        'property.png',
+        'embed.png',
+      ]);
+    });
+  });
+
+  // Every settings combination a file was ever shown under used to stay resident
+  describe('module cache bound', () => {
+    it('keeps only the two most recently written image results per file', async () => {
+      const load = (value: string) =>
+        loadImageForEntry(mockFile, mockApp, [value], 'never', new WeakMap());
+
+      await load('one.png');
+      await load('two.png');
+      await load('three.png');
+      await load('two.png');
+      await load('three.png');
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(3);
+
+      await load('one.png');
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(4);
+    });
+
+    it('keeps only the two most recently written text previews per file', async () => {
+      const load = (value: string) =>
+        loadTextPreviewForEntry(
+          { file: mockFile, textPreviewData: value },
+          mockApp,
+          { showNoteContent: true, omitFirstLine: 'never' },
+          new WeakMap()
+        );
+
+      await load('one');
+      await load('two');
+      await load('three');
+      await load('two');
+      await load('three');
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
+
+      await load('one');
+      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(4);
     });
   });
 });

@@ -15,38 +15,33 @@ $hue-presets: ();
 // Color setting mixin — generates semantic, preset, and custom color rules.
 // CSS variable for preset/custom values: --dynamic-views-{var-stem}-value.
 //
-// $scope picks where the preset class lives:
-//   'view' — .dynamic-views.dynamic-views-{class-stem}-{variant}. The class is a
-//            per-view setting written by applyColorSetting(), so two views in one
-//            window can carry different colours.
-//   'body' — body.dynamic-views-{class-stem}-{variant} .dynamic-views. Still used
-//            by the three group colours, which remain Style Settings.
+// The preset class lives on the view container —
+// .dynamic-views.dynamic-views-{class-stem}-{variant}. The class is a per-view
+// setting written by applyColorSetting(), so two views in one window can carry
+// different colours.
 //
 // The semantic arms deliberately emit `color` directly on the target element
 // rather than a container variable: they read var(--dynamic-views-text-*), which
 // the poster and backdrop formats re-point per card, and a custom property
 // substitutes its var() references at the element that declares it.
+//
+// $selector is nested inside the gate rule rather than appended to it, so a selector list expands to one arm per argument instead of needing a trailing :is() — Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket, tested against every element on every style recalc.
 @mixin color-setting(
   $class-stem,
   $var-stem: $class-stem,
   $selector: null,
   $fallback: --text-faint,
-  $property: color,
-  $scope: 'view'
+  $property: color
 ) {
   $gate: '.dynamic-views';
-  $descend: '';
-  @if $scope == 'body' {
-    $gate: 'body';
-    $descend: ' .dynamic-views';
-  }
 
   // Semantic text variants — applied directly on target elements
   @if $selector {
     @each $variant in faint, muted, normal {
-      #{$gate}.dynamic-views-#{$class-stem}-#{$variant}#{$descend}
+      #{$gate}.dynamic-views-#{$class-stem}-#{$variant} {
         #{$selector} {
-        #{$property}: var(--dynamic-views-text-#{$variant});
+          #{$property}: var(--dynamic-views-text-#{$variant});
+        }
       }
     }
   }
@@ -71,14 +66,14 @@ $hue-presets: ();
   // so a declaration on the container could only ever resolve to the fallback:
   // a custom property substitutes its var() references at the element that
   // declares it, and the card sits below the gate.
-  // Gated on $scope == 'view' because only per-view settings offer Property —
-  // the three body-scoped group colours would emit dead CSS.
-  @if $scope == 'view' and $selector {
-    #{$gate}.dynamic-views-#{$class-stem}-property #{$selector} {
-      #{$property}: var(
-        --dynamic-views-#{$class-stem}-property,
-        var(#{$namespaced-fallback})
-      );
+  @if $selector {
+    #{$gate}.dynamic-views-#{$class-stem}-property {
+      #{$selector} {
+        #{$property}: var(
+          --dynamic-views-#{$class-stem}-property,
+          var(#{$namespaced-fallback})
+        );
+      }
     }
   }
 
@@ -90,38 +85,20 @@ $hue-presets: ();
     );
   }
   @if $selector {
-    #{$gate}.dynamic-views-#{$class-stem}-custom#{$descend} #{$selector} {
-      #{$property}: var(
-        --dynamic-views-#{$class-stem}-custom,
-        var(#{$namespaced-fallback})
-      );
+    #{$gate}.dynamic-views-#{$class-stem}-custom {
+      #{$selector} {
+        #{$property}: var(
+          --dynamic-views-#{$class-stem}-custom,
+          var(#{$namespaced-fallback})
+        );
+      }
     }
   }
 }
 
-// Group colours stay Style Settings, so they keep the body scope.
-@include color-setting(
-  'group-property-color',
-  $selector: '.bases-group-property',
-  $fallback: --text-muted,
-  $scope: 'body'
-);
-// .bases-group-heading included to outrank the app.css rule on .bases-group-value
-@include color-setting(
-  'group-value-color',
-  $selector: '.bases-group-heading .bases-group-value',
-  $fallback: --text-normal,
-  $scope: 'body'
-);
-@include color-setting(
-  'group-count-color',
-  $selector: '.bases-group-count',
-  $fallback: --text-muted,
-  $scope: 'body'
-);
 @include color-setting(
   'property-name-color',
-  $selector: ':is(.property-name, .property-name-inline)'
+  $selector: '.property-name, .property-name-inline'
 );
 // One setting for every property row: has-name/has-name-inline is set uniformly
 // from settings.propertyNamePosition, so the old with-names/without-names split was
@@ -265,37 +242,34 @@ $hue-presets: ();
   opacity: 0.5;
 }
 
-/* Subtitle hover — exclude real links which keep default hover.
+/* Subtitle path segment hover — the only bare elements left in .card-subtitle
+   now that tag lists are plain text; internal and external links keep their
+   own default hover.
    No preset gate: the container always carries a colour class and every value
    declares the hover variable (normal maps to itself), so IACVT cannot occur. */
-.dynamic-views
-  .card.interact
-  .card-subtitle
-  :is(
-    a:not(.internal-link, .external-link),
-    .folder-segment,
-    .filename-segment
-  ):is(:hover, :active) {
-  color: var(--dynamic-views-subtitle-color-hover-color);
+/* The segment arms stay bare, unlike the property rule's below: at (0,6,0) they still lose to the over-image dim rule in card/_poster.scss (0,7,0), where a .path-wrapper would tie it and hand the winner to source order. */
+.dynamic-views .card.interact .card-subtitle {
+  .folder-segment:is(:hover, :active),
+  .filename-segment:is(:hover, :active) {
+    color: var(--dynamic-views-subtitle-color-hover-color);
+  }
 }
 
 /* Property hover — one rule for every property row, named or not. */
-.dynamic-views
-  .card.interact
-  .property
-  .property-content
-  :is(
-    a:not(.tag):not(.internal-link):not(.external-link),
-    .folder-segment,
-    .filename-segment
-  ):is(:hover, :active) {
-  color: var(--dynamic-views-property-value-color-hover-color);
+/* The segment arms go through .path-wrapper, which holds every property-row segment, to stay at (0,8,0): bare they would drop to (0,7,0) and tie the over-image dim rule in card/_poster.scss, which this rule has always outranked. */
+.dynamic-views .card.interact .property .property-content {
+  a:not(.tag):not(.internal-link):not(.external-link):is(:hover, :active),
+  .path-wrapper .folder-segment:is(:hover, :active),
+  .path-wrapper .filename-segment:is(:hover, :active) {
+    color: var(--dynamic-views-property-value-color-hover-color);
+  }
 }
 
-/* Color application rules (moved from _properties.scss) */
+/* Color application rules */
 .dynamic-views {
   /* Property name color application */
-  :is(.property-name, .property-name-inline) {
+  .property-name,
+  .property-name-inline {
     color: var(
       --dynamic-views-property-name-color-value,
       var(--dynamic-views-text-faint)

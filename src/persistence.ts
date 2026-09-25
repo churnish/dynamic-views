@@ -9,8 +9,10 @@ import {
   PLUGIN_SETTINGS,
   PLUGIN_SETTINGS_CHANGE,
   VIEW_DEFAULTS,
+  VIEW_KINDS,
 } from './constants';
 import { sanitizeObject } from './utils/sanitize';
+import { isPlainRecord } from './utils/plain-record';
 import { repairViewSettingsRecord } from './core/view-validation';
 
 const VIEW_DEFAULTS_KEYS = new Set(Object.keys(VIEW_DEFAULTS));
@@ -22,22 +24,10 @@ for (const [key, value] of Object.entries(PLUGIN_SETTINGS)) {
   PLUGIN_SETTINGS_TYPES[key] = typeof value;
 }
 
-/** Whether `value` is a plain object suitable for the sparse settings maps this
- *  module reads and mutates. Malformed data.json (a string or array where an
- *  object is expected) must not reach Object.keys()/delete — deleting an index
- *  of a string primitive throws TypeError in strict mode and would stop the
- *  plugin enabling. */
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
  * Migrate a stale string `preventSidebarSwipe` ('disabled' / any other legacy
  * string) to the current boolean shape. Returns whether a migration ran.
- *
- * MUST run before cleanupPluginSettings(): that cleaner would otherwise delete
- * the stale string outright, silently reverting the user's choice to the
- * default `true` instead of the `false` this migration maps 'disabled' to.
+ * Ordered against cleanupPluginSettings() at its call site in load().
  */
 function migratePreventSidebarSwipe(
   settings: Record<string, unknown>
@@ -107,18 +97,19 @@ function cleanupTemplateSettings(
   });
 }
 
-/** Keys where two sparse PluginSettings objects disagree — present with a
+/** Keys where two sparse settings objects disagree — present with a
  *  different value in one, or present in only one. An empty result means the
- *  two are equivalent. */
-function diffSparseSettingsKeys(
-  a: Partial<PluginSettings>,
-  b: Partial<PluginSettings>
-): Set<keyof PluginSettings> {
-  const keys = new Set<keyof PluginSettings>([
-    ...(Object.keys(a) as (keyof PluginSettings)[]),
-    ...(Object.keys(b) as (keyof PluginSettings)[]),
+ *  two are equivalent. Shared by plugin settings and view templates alike, both
+ *  of which store only the keys that differ from their defaults. */
+export function diffSparseSettingsKeys<T extends object>(
+  a: Partial<T>,
+  b: Partial<T>
+): Set<keyof T> {
+  const keys = new Set<keyof T>([
+    ...(Object.keys(a) as (keyof T)[]),
+    ...(Object.keys(b) as (keyof T)[]),
   ]);
-  const changed = new Set<keyof PluginSettings>();
+  const changed = new Set<keyof T>();
   for (const key of keys) {
     if (a[key] !== b[key]) changed.add(key);
   }
@@ -160,8 +151,8 @@ export class PersistenceManager {
     );
 
     // Must run AFTER the preventSidebarSwipe migration above: the cleaner would
-    // delete the stale string, silently reverting the user's choice to the
-    // default `true` instead of the `false` the migration maps it to.
+    // delete the stale string outright, silently reverting the user's choice to
+    // the default `true` instead of the `false` the migration maps 'disabled' to.
     if (cleanupPluginSettings(this.data.pluginSettings)) {
       pluginSettingsDirty = true;
     }
@@ -174,12 +165,12 @@ export class PersistenceManager {
     // loop below only ever looks at 'grid'/'masonry', so a third key would
     // otherwise survive untouched forever.
     for (const key of Object.keys(this.data.templates)) {
-      if (key === 'grid' || key === 'masonry') continue;
+      if ((VIEW_KINDS as readonly string[]).includes(key)) continue;
       delete (this.data.templates as Record<string, unknown>)[key];
       templatesDirty = true;
     }
 
-    for (const viewType of ['grid', 'masonry'] as const) {
+    for (const viewType of VIEW_KINDS) {
       const template = this.data.templates[viewType];
       if (template === undefined) continue;
       if (!isPlainRecord(template)) {
@@ -243,7 +234,7 @@ export class PersistenceManager {
     this.data.pluginSettings = sparse;
     await this.save();
     // Carries which keys changed so a listener can skip work a render-inert
-    // key (e.g. randomizeAction) never needs.
+    // key (e.g. folderCommands) never needs.
     this.plugin.app.workspace.trigger(PLUGIN_SETTINGS_CHANGE, changedKeys);
   }
 
@@ -268,8 +259,7 @@ export class PersistenceManager {
    *  button used to run (two setSettingsTemplate(..., null) calls) invited
    *  exactly that split. */
   async clearSettingsTemplates(): Promise<void> {
-    delete this.data.templates.grid;
-    delete this.data.templates.masonry;
+    for (const kind of VIEW_KINDS) delete this.data.templates[kind];
     await this.save();
   }
 }

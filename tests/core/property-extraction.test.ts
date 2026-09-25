@@ -1,11 +1,61 @@
 import { vi } from 'vitest';
 import {
+  getBasesPropertyValue,
   getFirstBasesPropertyValue,
   getAllPropertyValueStrings,
 } from '../../src/core/property-extraction';
 import { App, TFile } from 'obsidian';
 
 describe('property-extraction', () => {
+  describe('getBasesPropertyValue', () => {
+    let mockApp: App;
+    let mockEntry: any;
+
+    beforeEach(() => {
+      mockApp = new App();
+      mockEntry = {
+        getValue: vi.fn(),
+      };
+    });
+
+    it('should not try formula prefix for bare names', () => {
+      mockEntry.getValue = vi.fn().mockReturnValue({ icon: 'error' });
+
+      const result = getBasesPropertyValue(mockApp, mockEntry, 'customProp');
+      expect(mockEntry.getValue).toHaveBeenCalledWith('customProp');
+      expect(mockEntry.getValue).not.toHaveBeenCalledWith('formula.customProp');
+      expect(result).toBeNull();
+    });
+
+    it('should return null when getValue throws', () => {
+      mockEntry.getValue = vi.fn(() => {
+        throw new Error('null property data');
+      });
+
+      expect(getBasesPropertyValue(mockApp, mockEntry, 'prop')).toBeNull();
+    });
+
+    it('should return file-typed value carrying the file on .file', () => {
+      const file = new TFile();
+      file.path = 'Notes/Test.md';
+      file.basename = 'Test';
+      const fileValue = { icon: 'file', app: mockApp, file };
+      mockEntry.getValue = vi.fn().mockReturnValue(fileValue);
+
+      const result = getBasesPropertyValue(mockApp, mockEntry, 'formula.file');
+      expect(result).toBe(fileValue);
+    });
+
+    it('should not treat a non-TFile .file value as a file-typed value', () => {
+      mockEntry.getValue = vi
+        .fn()
+        .mockReturnValue({ icon: 'file', file: { path: 'Notes/Test.md' } });
+
+      const result = getBasesPropertyValue(mockApp, mockEntry, 'formula.file');
+      expect(result).toBeNull();
+    });
+  });
+
   describe('getFirstBasesPropertyValue', () => {
     let mockApp: App;
     let mockEntry: any;
@@ -17,9 +67,9 @@ describe('property-extraction', () => {
       };
     });
 
-    it('should return null for empty property string', () => {
-      expect(getFirstBasesPropertyValue(mockApp, mockEntry, '')).toBeNull();
-      expect(getFirstBasesPropertyValue(mockApp, mockEntry, '   ')).toBeNull();
+    it('should return null for an empty name list', () => {
+      expect(getFirstBasesPropertyValue(mockApp, mockEntry, [])).toBeNull();
+      expect(mockEntry.getValue).not.toHaveBeenCalled();
     });
 
     it('should return first property with valid value', () => {
@@ -28,86 +78,60 @@ describe('property-extraction', () => {
         .mockReturnValueOnce(null) // First property doesn't exist
         .mockReturnValueOnce({ data: 'test value' }); // Second property exists
 
-      const result = getFirstBasesPropertyValue(
-        mockApp,
-        mockEntry,
-        'prop1, prop2'
-      );
+      const result = getFirstBasesPropertyValue(mockApp, mockEntry, [
+        'prop1',
+        'prop2',
+      ]);
       expect(result).toEqual({ data: 'test value' });
     });
 
-    it('should not try formula prefix for bare names', () => {
-      mockEntry.getValue = vi.fn().mockReturnValue({ icon: 'error' });
-
-      const result = getFirstBasesPropertyValue(
-        mockApp,
-        mockEntry,
-        'customProp'
-      );
-      expect(mockEntry.getValue).toHaveBeenCalledWith('customProp');
-      expect(mockEntry.getValue).not.toHaveBeenCalledWith('formula.customProp');
-      expect(result).toBeNull();
-    });
-
-    it('should handle comma-separated properties', () => {
+    it('should walk every name in order', () => {
       mockEntry.getValue = vi
         .fn()
         .mockReturnValueOnce(null)
         .mockReturnValueOnce(null)
         .mockReturnValueOnce({ data: 'third value' });
 
-      const result = getFirstBasesPropertyValue(mockApp, mockEntry, 'a, b, c');
+      const result = getFirstBasesPropertyValue(mockApp, mockEntry, [
+        'a',
+        'b',
+        'c',
+      ]);
       expect(result).toEqual({ data: 'third value' });
+      expect(
+        mockEntry.getValue.mock.calls.map((call: unknown[]) => call[0])
+      ).toEqual(['a', 'b', 'c']);
     });
 
     it('should return null when no properties have values', () => {
       mockEntry.getValue = vi.fn().mockReturnValue(null);
 
-      const result = getFirstBasesPropertyValue(
-        mockApp,
-        mockEntry,
-        'prop1, prop2, prop3'
-      );
+      const result = getFirstBasesPropertyValue(mockApp, mockEntry, [
+        'prop1',
+        'prop2',
+        'prop3',
+      ]);
       expect(result).toBeNull();
     });
 
-    it('should trim property names', () => {
-      mockEntry.getValue = vi.fn().mockReturnValue({ data: 'value' });
-
-      getFirstBasesPropertyValue(mockApp, mockEntry, '  prop1  ,  prop2  ');
-      expect(mockEntry.getValue).toHaveBeenCalledWith('prop1');
-    });
-
-    it('should return file-typed value carrying the file on .file', () => {
-      const file = new TFile();
-      file.path = 'Notes/Test.md';
-      file.basename = 'Test';
-      const fileValue = { icon: 'file', app: mockApp, file };
-      mockEntry.getValue = vi.fn().mockReturnValue(fileValue);
-
-      const result = getFirstBasesPropertyValue(
-        mockApp,
-        mockEntry,
-        'formula.file'
-      );
-      expect(result).toBe(fileValue);
-    });
-
-    it('should not treat a non-TFile .file value as a file-typed value', () => {
+    // A throw costs that one name, never the rest of the list
+    it('should move on to the next name when getValue throws', () => {
       mockEntry.getValue = vi
         .fn()
-        .mockReturnValue({ icon: 'file', file: { path: 'Notes/Test.md' } });
+        .mockImplementationOnce(() => {
+          throw new Error('null property data');
+        })
+        .mockReturnValueOnce({ data: 'second value' });
 
-      const result = getFirstBasesPropertyValue(
-        mockApp,
-        mockEntry,
-        'formula.file'
-      );
-      expect(result).toBeNull();
+      const result = getFirstBasesPropertyValue(mockApp, mockEntry, [
+        'broken',
+        'fine',
+      ]);
+      expect(result).toEqual({ data: 'second value' });
     });
   });
 
-  describe('getFirstBasesPropertyValue date validation', () => {
+  describe('getBasesPropertyValue date validation', () => {
     let mockApp: App;
     let mockEntry: any;
 
@@ -127,7 +151,7 @@ describe('property-extraction', () => {
         time: null,
       });
 
-      const result = getFirstBasesPropertyValue(mockApp, mockEntry, 'dateProp');
+      const result = getBasesPropertyValue(mockApp, mockEntry, 'dateProp');
       expect(result).toEqual({ icon: 'calendar', date: validDate, time: null });
     });
 
@@ -139,7 +163,7 @@ describe('property-extraction', () => {
       });
 
       // Should fall through to other checks, not return malformed value
-      const result = getFirstBasesPropertyValue(mockApp, mockEntry, 'dateProp');
+      const result = getBasesPropertyValue(mockApp, mockEntry, 'dateProp');
       expect(result).not.toEqual(
         expect.objectContaining({ date: '2024-01-01' })
       );
@@ -153,7 +177,7 @@ describe('property-extraction', () => {
         time: null,
       });
 
-      const result = getFirstBasesPropertyValue(mockApp, mockEntry, 'dateProp');
+      const result = getBasesPropertyValue(mockApp, mockEntry, 'dateProp');
       // Invalid date should not be returned as valid date value
       expect(result).not.toEqual(
         expect.objectContaining({ date: invalidDate })

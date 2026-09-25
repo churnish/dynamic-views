@@ -4,12 +4,13 @@
  */
 
 import type { TFile } from 'obsidian';
-import { BasesEntry, Events, Platform, QueryController } from 'obsidian';
+import { BasesEntry, Platform, QueryController } from 'obsidian';
 import { CardData } from '../core/card-data';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import {
   basesEntryToCardData,
+  createCardDataContext,
   transformBasesEntries,
 } from '../core/data-transform';
 import {
@@ -19,7 +20,7 @@ import {
   getStyleSettingsLayoutHash,
 } from '../utils/style-settings';
 import { applyHoverScale, cardReadsHoverScale } from '../core/hover-and-touch';
-import { PLUGIN_SETTINGS_CHANGE, GRID_VIEW_TYPE } from '../constants';
+import { GRID_VIEW_TYPE } from '../constants';
 import {
   computeRenderHashes,
   detectEntryChanges,
@@ -27,9 +28,8 @@ import {
   scheduleLateConfigRechecks,
   cancelLateConfigRechecks,
   applyCustomClasses,
-  allChangesRenderInert,
 } from './change-detection';
-import { CardViewShared } from './card-view-shared';
+import { CardViewShared, findGroupFirstIndex } from './card-view-shared';
 import {
   initializeScrollGradients,
   initializeScrollGradientsForCards,
@@ -40,7 +40,7 @@ import {
 } from '../core/poster';
 import {
   evictWidthCacheForFile,
-  resetPersistentWidthCache,
+  measureCardPairsBatch,
 } from '../core/property-measure';
 import {
   SharedCardRenderer,
@@ -70,7 +70,6 @@ import {
 import {
   setupBasesSwipePrevention,
   setupIndicatorRestoreTriggers,
-  getStyleSettingsHash,
   getSortMethod,
   loadContentForEntries,
   processGroups,
@@ -93,14 +92,12 @@ import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
 import type {
   ResolvedSettings,
-  ContentCache,
   LastGroupState,
   ScrollThrottleState,
   SortState,
   FocusState,
   AnchorScrollState,
   PendingDeleteFocus,
-  PluginSettings,
 } from '../types';
 import {
   VirtualItem,
@@ -146,10 +143,6 @@ export class DynamicViewsGridView extends CardViewShared {
   private cardRenderer: SharedCardRenderer;
 
   // Consolidated state objects (shared patterns with masonry-view)
-  private contentCache: ContentCache = {
-    textPreviews: new WeakMap(),
-    images: new WeakMap(),
-  };
   private lastGroup: LastGroupState = { key: undefined, container: null };
   private scrollThrottle: ScrollThrottleState = {
     listener: null,
@@ -359,11 +352,7 @@ export class DynamicViewsGridView extends CardViewShared {
     });
     if (!group) return;
 
-    const settings =
-      this.staleConfigFallback() ??
-      this.readNormalizedSettings(
-        this.newViewTemplateOverrides(this.isUninitializedView())
-      );
+    const settings = this.staleConfigFallback() ?? this.readCurrentSettings();
 
     const sortMethod = getSortMethod(this.config);
 
@@ -455,6 +444,7 @@ export class DynamicViewsGridView extends CardViewShared {
       initializeScrollGradients(groupEl);
       initializeTextPreviewClamp(groupEl);
       setHoverScaleForCards(groupCards);
+      this.cardRenderer.clipPosterCards(groupCards);
 
       // Measure new card positions
       for (const item of newItems) {
@@ -556,15 +546,17 @@ export class DynamicViewsGridView extends CardViewShared {
       cls: 'dynamic-views dynamic-views-bases-container',
     });
 
+    const plugin = this.requirePlugin();
+
     // Initialize shared card renderer
     this.cardRenderer = new SharedCardRenderer(
       this.app,
-      this.plugin,
+      plugin,
       this.updateLayoutRef
     );
 
     // Get plugin settings for feature flags
-    const pluginSettings = this.plugin.persistenceManager.getPluginSettings();
+    const pluginSettings = plugin.persistenceManager.getPluginSettings();
 
     // Placeholder - calculated dynamically on first render
     this.virtualItemCount = 0;
@@ -580,6 +572,7 @@ export class DynamicViewsGridView extends CardViewShared {
     this.register(() => this.disconnectStyleObserver?.());
     // Obsidian-level font and theme changes reach no Style Settings observer.
     this.bindFontChangeRemeasure();
+    this.bindDeletedPathTracking();
 
     // Detect popout move: sync body classes + rebind observer to new document
     this.registerEvent(
@@ -595,29 +588,7 @@ export class DynamicViewsGridView extends CardViewShared {
       })
     );
 
-    // Re-render when plugin settings change from the settings tab
-    this.registerEvent(
-      (this.app.workspace as Events).on(
-        PLUGIN_SETTINGS_CHANGE,
-        (changedKeys?: ReadonlySet<keyof PluginSettings>) => {
-          const newSettings =
-            this.plugin.persistenceManager.getPluginSettings();
-          setupBasesSwipePrevention(this.containerEl, this.app, newSettings);
-          if (this.fullScreen) {
-            if (newSettings.fullScreen) {
-              this.fullScreen.mount();
-            } else {
-              this.fullScreen.unmount();
-            }
-          }
-          // Every changed key is render-inert — the swipe and full-screen sync
-          // above already applied them, and nothing else needs redoing.
-          if (changedKeys && allChangesRenderInert(changedKeys)) return;
-          resetPersistentWidthCache();
-          this.onDataUpdated();
-        }
-      )
-    );
+    this.bindPluginSettingsListener();
 
     // Setup hover-to-start keyboard navigation
     this.keyboardNav = setupHoverKeyboardNavigation(
@@ -849,12 +820,7 @@ export class DynamicViewsGridView extends CardViewShared {
       const groupedData = this.data.groupedData;
       const allEntries = this.data.data;
 
-      const templateOverrides = this.newViewTemplateOverrides(
-        this.isUninitializedView()
-      );
-
-      // templateOverrides so new views render with template values immediately
-      const settings = this.readNormalizedSettings(templateOverrides);
+      const settings = this.readCurrentSettings();
       this.recordRenderedSettings(settings);
 
       // Apply per-view CSS classes and variables to container
@@ -870,18 +836,7 @@ export class DynamicViewsGridView extends CardViewShared {
       const sortMethod = getSortMethod(this.config);
       const orderingKey = this.orderingKey();
       const visibleProperties = this.config.getOrder();
-      const styleSettingsHash = getStyleSettingsHash();
-
-      // Clear text preview cache when style settings change (e.g., keep headings/newlines toggled)
-      // without a full settings change — styleSettingsHash is part of renderHash but not settingsHash,
-      // so settingsChanged won't fire for these toggles
-      if (
-        this.renderState.lastStyleSettingsHash !== null &&
-        this.renderState.lastStyleSettingsHash !== styleSettingsHash
-      ) {
-        this.contentCache.textPreviews = new WeakMap();
-      }
-      this.renderState.lastStyleSettingsHash = styleSettingsHash;
+      const styleSettingsHash = this.refreshStyleSettingsHash();
 
       const {
         settingsHash,
@@ -900,10 +855,17 @@ export class DynamicViewsGridView extends CardViewShared {
         styleSettingsHash,
         styleSettingsLayoutHash: getStyleSettingsLayoutHash(),
         orderingKey,
+        propertyLabels: this.propertyLabelsKey(
+          visibleProperties,
+          groupByProperty
+        ),
       });
 
       const { changedPaths, pathsUnchanged, orderUnchanged } =
         detectEntryChanges(allEntries, this.renderState.lastMtimes);
+
+      // Before the early-return guard: a render that returns early must still record the query, or the next comparison runs against a stale one.
+      const searchChanged = this.consumeSearchChange();
 
       // Whether THIS render is the one a delete is waiting for. Resolved here,
       // from the full result: virtualItems holds only the rendered window — 40 of
@@ -912,6 +874,8 @@ export class DynamicViewsGridView extends CardViewShared {
       const pending = this.pendingDeleteFocus;
       const deleteRenderPending =
         !!pending && !allEntries.some((e) => e.file.path === pending.path);
+      // A delete made anywhere else — the card menu, the file explorer, sync — must not move the pane either. Read before commitMtimes, which forgets the previous path set.
+      const deletionOnly = this.takeDeletionOnlyChange(allEntries);
       // Entry churn no longer feeds renderHash, so the early-exit has to test it
       // directly — detectEntryChanges is now the only thing that sees it.
       const entriesUnchanged =
@@ -1042,14 +1006,22 @@ export class DynamicViewsGridView extends CardViewShared {
         );
       }
 
+      // Read from the DOM before this render clears it. An ordering change keeps the plain reset to the top.
+      const searchGroupTarget =
+        searchChanged && !pathsUnchanged && !orderingChanged
+          ? this.captureSearchGroupTarget()
+          : null;
+
       // Scroll to top when card set or order changed (search results differ,
       // or sort/group flipped). pathsUnchanged is false when file list differs;
-      // orderUnchanged is false when same files appear in different order.
+      // orderingChanged is true when the view's sort or grouping changed.
       // A delete changes the path set too, but throwing the pane to the top is
       // exactly what the successor focus exists to avoid.
+      // A reorder the data alone caused, such as an edit lifting its note to the front of a modified-time sort, keeps the pane where it was, as native Bases does.
       if (
-        (!pathsUnchanged || !orderUnchanged || orderingChanged) &&
-        !deleteRenderPending
+        (!pathsUnchanged || orderingChanged) &&
+        !deleteRenderPending &&
+        !deletionOnly
       ) {
         this.scrollEl.scrollTop = 0;
         this.scrollPreservation?.clearSavedPosition();
@@ -1060,13 +1032,17 @@ export class DynamicViewsGridView extends CardViewShared {
       if (settingsChanged) {
         this.contentCache.textPreviews = new WeakMap();
         this.contentCache.images = new WeakMap();
-        // A delete can reach here: settingsHash serialises the display name map,
-        // built from allProperties, so removing the last note carrying a property
-        // moves the hash. Holding virtualItemCount keeps the successor in the
+        // A delete can still reach here when a view setting names a property by its
+        // display name: normalization resolves that through the properties present in
+        // the view's notes, so removing the last note carrying one moves the hash. Holding virtualItemCount keeps the successor in the
         // window — at the cost of reloading text and images for that whole window
         // instead of the initial batch, which is the one case where the cache
         // clear above buys nothing.
-        if (this.virtualItemCount > initialCount && !deleteRenderPending) {
+        if (
+          this.virtualItemCount > initialCount &&
+          !deleteRenderPending &&
+          !deletionOnly
+        ) {
           this.virtualItemCount = 0;
           this.scrollEl.scrollTop = 0;
           this.scrollPreservation?.clearSavedPosition();
@@ -1140,6 +1116,35 @@ export class DynamicViewsGridView extends CardViewShared {
           allEntries.length,
           configChangeAnchor.index + 2 * paneItems
         );
+      }
+
+      // Widening or clearing the search can push the target group's first card past the loaded count; narrowing never does.
+      if (searchGroupTarget) {
+        const searchTargetGroups = groupedData.map((g) => {
+          const key = g.hasKey() ? serializeGroupKey(g.key) : undefined;
+          const collapsed = this.collapsedGroups.has(this.getCollapseKey(key));
+          return { key, count: collapsed ? 0 : g.entries.length };
+        });
+        const searchTargetIndex = findGroupFirstIndex(
+          searchTargetGroups,
+          searchGroupTarget.key
+        );
+        if (
+          searchTargetIndex >= 0 &&
+          this.virtualItemCount < searchTargetIndex + 1
+        ) {
+          const paneHeight = this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
+          const totalItems = Math.max(
+            1,
+            this.virtualItems.length || searchTargetIndex
+          );
+          const scrollHeight = this.scrollEl.scrollHeight || 1;
+          const paneItems = Math.ceil(paneHeight / (scrollHeight / totalItems));
+          this.virtualItemCount = Math.min(
+            allEntries.length,
+            searchTargetIndex + 2 * paneItems
+          );
+        }
       }
 
       // Use deferredMountState (persists across render cycles) instead of
@@ -1290,6 +1295,8 @@ export class DynamicViewsGridView extends CardViewShared {
         `dynamic-views-grid${isGrouped ? ' bases-cards-container' : ''}`
       );
       this.feedContainerRef.current = feedEl;
+      // Hover-to-start binds here, the first point its container exists; later renders make this a no-op.
+      this.keyboardNav?.reattach();
 
       // Set min-height to match saved scroll height so scrollTop isn't clamped.
       // Grid has no explicit container height (unlike Masonry's --masonry-height).
@@ -1437,6 +1444,8 @@ export class DynamicViewsGridView extends CardViewShared {
         initializeScrollGradients(feedEl);
         initializeTextPreviewClamp(feedEl);
         setHoverScaleForCards(renderedCards);
+        // Last in every post-insert pass: the text clamp above rewrites a poster's paragraph budget, and a card left for the card size observer could be content-hidden by virtual scroll first — the observer skips hidden cards and nothing re-clips on reveal.
+        this.cardRenderer.clipPosterCards(renderedCards);
       }
 
       this.rebuildGroupIndex();
@@ -1536,7 +1545,7 @@ export class DynamicViewsGridView extends CardViewShared {
                   this.cachedGroupOffsets,
                   this.scrollEl.scrollTop,
                   this.scrollEl.clientHeight,
-                  this.focusedCardPath()
+                  this.resizeRestoreAnchorPath()
                 );
                 this.lastColumnCount = cols;
                 this.committedRow = null;
@@ -1641,8 +1650,7 @@ export class DynamicViewsGridView extends CardViewShared {
                     );
                     if (anchorTop !== null) {
                       // Offset by gap so card sits below spacing, not flush with pane top
-                      const resizeGap = getCardSpacing(this.containerEl);
-                      this.scrollEl.scrollTop = anchorTop - resizeGap;
+                      this.scrollEl.scrollTop = anchorTop - this.resizeTopGap();
                     }
                   }
 
@@ -1690,14 +1698,6 @@ export class DynamicViewsGridView extends CardViewShared {
                     syncResponsiveClasses(cards);
                     setHoverScaleForCards(cards);
                     initializeScrollGradients(feed);
-                    // The per-card observer re-clips inside the resize frame using
-                    // the old indent (its own measure is skipped on a width
-                    // change by design), and this batch runs a frame later — so
-                    // without a clip here a poster-static card's hide and clamp
-                    // decisions stay a line wrong until the next dimension change.
-                    const clippableCards = cards.filter(isClippablePosterCard);
-                    if (clippableCards.length > 0)
-                      clipPosterStaticOverflowBatch(clippableCards);
                   });
                 }
               }
@@ -1790,6 +1790,9 @@ export class DynamicViewsGridView extends CardViewShared {
         }
       }
 
+      // After the scroll restore above, so nothing overwrites it.
+      if (searchGroupTarget) this.scrollToSearchGroupTarget(searchGroupTarget);
+
       if (useDeferredMount) {
         this.hasUserScrolled = true;
         this.refreshGroupOffsets();
@@ -1801,6 +1804,8 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Remove height preservation now that scroll is restored
       this.containerEl.removeClass('dynamic-views-height-preserved');
+      // Refreshed here too, not only at scroll-idle — a render can land the pane somewhere the user never scrolled to.
+      this.recordIdleTopLeft();
 
       // Both values are the gate's, never re-read here: an unconditional clear
       // would discard a record whose own render has not happened yet, and running
@@ -1880,6 +1885,11 @@ export class DynamicViewsGridView extends CardViewShared {
     sortMethod: string
   ): void {
     const rebuiltPropertyCardEls: HTMLElement[] = [];
+    const cardDataContext = createCardDataContext(
+      settings,
+      sortMethod,
+      visibleProperties
+    );
 
     for (const item of this.virtualItems) {
       // Read straight off the item, as masonry does. The path-keyed side map
@@ -1889,9 +1899,7 @@ export class DynamicViewsGridView extends CardViewShared {
       item.cardData = basesEntryToCardData(
         this.app,
         item.entry,
-        settings,
-        sortMethod,
-        visibleProperties,
+        cardDataContext,
         item.cardData.textPreview,
         item.cardData.imageUrl,
         // Dropping the colour, the icon or the emoji would make the next
@@ -1926,7 +1934,10 @@ export class DynamicViewsGridView extends CardViewShared {
       }
     }
 
-    // Property DOM was rebuilt in place, so neither renderCard's clip nor the dimension-gated card ResizeObserver re-clips — the card's outer box never changed.
+    // The rebuilt rows keep the card's size, so no card size observer delivery would measure their pairs. Before the clip, which reads the rows at their final widths.
+    measureCardPairsBatch(rebuiltPropertyCardEls);
+
+    // Property DOM was rebuilt in place, so the dimension-gated card size observer does not re-clip — the card's outer box never changed.
     const clippableCards = rebuiltPropertyCardEls.filter(isClippablePosterCard);
     if (clippableCards.length > 0)
       clipPosterStaticOverflowBatch(clippableCards);
@@ -1983,6 +1994,11 @@ export class DynamicViewsGridView extends CardViewShared {
 
     // Rebuild CardData and update DOM for each changed card
     const contentUpdatedCardEls: HTMLElement[] = [];
+    const cardDataContext = createCardDataContext(
+      settings,
+      sortMethod,
+      visibleProperties
+    );
 
     for (const path of changedPaths) {
       const freshEntry = entriesByPath.get(path);
@@ -1993,9 +2009,7 @@ export class DynamicViewsGridView extends CardViewShared {
       const newCard = basesEntryToCardData(
         this.app,
         freshEntry,
-        settings,
-        sortMethod,
-        visibleProperties,
+        cardDataContext,
         this.contentCache.textPreviews.get(file),
         outcome?.images ?? undefined,
         outcome?.color ?? undefined,
@@ -2061,7 +2075,10 @@ export class DynamicViewsGridView extends CardViewShared {
       }
     }
 
-    // Property DOM was rebuilt in place, so neither renderCard's clip nor the dimension-gated card ResizeObserver re-clips — the card's outer box never changed. Replaced cards are excluded: renderCard already clipped them.
+    // The rebuilt rows keep the card's size, so no card size observer delivery would measure their pairs. Before the clip, which reads the rows at their final widths. Replaced cards are excluded: their syncResponsiveClasses call above already measured them.
+    measureCardPairsBatch(contentUpdatedCardEls);
+
+    // Property DOM was rebuilt in place, so the dimension-gated card size observer does not re-clip — the card's outer box never changed. Replaced cards are excluded: the deferred mount pass clips them.
     const clippableCards = contentUpdatedCardEls.filter(isClippablePosterCard);
     if (clippableCards.length > 0)
       clipPosterStaticOverflowBatch(clippableCards);
@@ -2344,6 +2361,7 @@ export class DynamicViewsGridView extends CardViewShared {
         initializeScrollGradientsForCards(newCardEls);
         initializeTextPreviewClampForCards(newCardEls);
         setHoverScaleForCards(newCardEls);
+        this.cardRenderer.clipPosterCards(newCardEls);
       }
 
       this.rebuildGroupIndex();
@@ -2439,6 +2457,7 @@ export class DynamicViewsGridView extends CardViewShared {
       }
 
       this.scheduleVirtualScrollSync();
+      this.trackResizeScrollState();
 
       // Scroll-idle fallback: velocity gate suppresses budgetExhausted reschedule
       // during fast scroll. When scroll stops, no more events fire — this timeout
@@ -2460,6 +2479,8 @@ export class DynamicViewsGridView extends CardViewShared {
         this.scrollIdleTimeout = window.setTimeout(() => {
           this.scrollIdleTimeout = null;
           this.releaseScrollMountLocks();
+          // Layout is settled now that the mount locks are released — a fair read for the resize settle's idle fallback.
+          this.recordIdleTopLeft();
         }, MOUNT_REMEASURE_MS);
       }
 
@@ -2478,7 +2499,7 @@ export class DynamicViewsGridView extends CardViewShared {
     });
 
     // WebKit momentum guard — track touch state to suppress scrollTop writes
-    // during inertial deceleration (kills compositor momentum)
+    // during inertial deceleration (a write mid-momentum is overridden by the deceleration)
     if (Platform.isIosApp) {
       this.touchAbort?.abort();
       this.touchActive = true;
@@ -2651,10 +2672,15 @@ export class DynamicViewsGridView extends CardViewShared {
     // body, and the focusout handler then clears the ring. One extra mounted
     // card is far cheaper than the state a post-hoc focus restore would need.
     // holdsFocus covers a focused link inside the card, not just the card.
+    // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
     if (
       holdsFocus(item.el) ||
       (this.settleAnchorPath != null &&
-        item.el.dataset.path === this.settleAnchorPath)
+        item.el.dataset.path === this.settleAnchorPath) ||
+      (this.idleTopLeftPath != null &&
+        item.el.dataset.path === this.idleTopLeftPath) ||
+      (this.motionTopLeftPath != null &&
+        item.el.dataset.path === this.motionTopLeftPath)
     )
       return;
     if (this.focusState.hoveredEl === item.el) {
@@ -3085,6 +3111,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // Phase 2: Content-hidden, unmount, restore, budgetExhausted detection.
     // Order-independent — forward scan.
     let budgetExhausted = false;
+    const revealedUnmeasuredEls: HTMLElement[] = [];
 
     for (let i = 0; i < len; i++) {
       const item = this.virtualItems[i];
@@ -3102,6 +3129,10 @@ export class DynamicViewsGridView extends CardViewShared {
         } else if (item.el.classList.contains(CONTENT_HIDDEN_CLASS)) {
           item.el.classList.remove(CONTENT_HIDDEN_CLASS);
           item.el.style.removeProperty('contain-intrinsic-height');
+          // Pairs rebuilt while the card was hidden were skipped by every measuring path, and a reveal changes no size, so no card size observer delivery would measure them. The selector match forces no layout, so a card with measured or no pairs adds no layout work.
+          if (item.el.querySelector('.property-pair:not(.property-measured)')) {
+            revealedUnmeasuredEls.push(item.el);
+          }
         }
       } else if (
         useContentHidden &&
@@ -3121,6 +3152,10 @@ export class DynamicViewsGridView extends CardViewShared {
         }
       }
       // Items between mount zone and unmount zone: leave as-is (hysteresis)
+    }
+
+    if (revealedUnmeasuredEls.length > 0) {
+      measureCardPairsBatch(revealedUnmeasuredEls);
     }
 
     // Run deferred passes inline (same RAF) so height changes + scroll
@@ -3386,8 +3421,8 @@ export class DynamicViewsGridView extends CardViewShared {
       const newAbsY = newOffset + anchorItem.y;
       const delta = newAbsY - anchorOldY;
       if (Math.abs(delta) > 1) {
-        // WebKit: skip scrollTop writes during momentum — kills compositor deceleration.
-        // DOM mutations are safe (confirmed empirically), only scrollTop writes kill momentum.
+        // WebKit: skip scrollTop writes during momentum — the write would be overridden by the deceleration, so compensation waits for lock release.
+        // DOM mutations are safe (confirmed empirically); a scrollTop write is the one that would be overridden.
         if (
           this.measureLane &&
           !this.touchActive &&
@@ -3507,6 +3542,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
       initializeScrollGradientsForCards(newEls);
       initializeTextPreviewClampForCards(newEls);
+      this.cardRenderer.clipPosterCards(newEls);
     }
 
     this.remeasureMountedCards();
@@ -3641,7 +3677,7 @@ export class DynamicViewsGridView extends CardViewShared {
     this.renderState.abortController?.abort();
     this.clearPendingDeleteFocus();
     this.focusCleanup?.();
-    this.cardRenderer.cleanup(true); // Force viewer cleanup on view destruction
+    this.cardRenderer.cleanup(true); // Force image viewer cleanup on view destruction
   }
 
   focus(): void {

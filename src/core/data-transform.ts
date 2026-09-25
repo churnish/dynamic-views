@@ -8,6 +8,7 @@ import type { CardData } from './card-data';
 import type { ImageOutcome, ResolvedSettings } from '../types';
 import {
   getAllPropertyValueStrings,
+  getBasesPropertyValue,
   getFirstBasesPropertyValue,
 } from './property-extraction';
 import { getFirstImageCandidate } from './content-loader';
@@ -15,6 +16,7 @@ import { isCssColor } from './css-color';
 import { colorPropertyVar, VIEW_COLOR_SETTINGS } from './view-colors';
 import {
   isCheckboxProperty,
+  splitPropertyNames,
   stripNotePrefix,
   toDisplayName,
   toSyntaxName,
@@ -284,33 +286,32 @@ export function resolveTimestampProperty(
 
 /**
  * Resolve the title Bases would show for a card: the first non-empty value
- * across the (comma-separated) title property list, trying the timestamp
- * shortcut first, then a Bases DateValue, then an array join, then a scalar,
- * for each property in turn. Empty when the property is unset or every
- * candidate resolves to nothing.
+ * across the title property list, trying the timestamp shortcut first, then a
+ * Bases DateValue, then an array join, then a scalar, for each property in
+ * turn. Empty when the list is empty or every candidate resolves to nothing.
  *
  * Shared by `basesEntryToCardData` and `loadContentForEntries`'s first-line
  * comparison so the rendered title and the "does the first line already match
  * the title" check can never disagree.
+ *
+ * @param titleProperties - `titleProperty` through `splitPropertyNames`, split
+ *   once per batch by the caller.
  */
 export function resolveCardTitle(
   app: App,
   entry: BasesEntry,
-  titleProperty: string,
+  titleProperties: readonly string[],
   ctime: number,
   mtime: number,
   settings: ResolvedSettings
 ): string {
-  if (!titleProperty) return '';
-
-  const titleProps = titleProperty.split(',').map((p) => p.trim());
-  for (const prop of titleProps) {
+  for (const prop of titleProperties) {
     // Try timestamp property first
     const specialValue = resolveTimestampProperty(prop, ctime, mtime);
     if (specialValue) return specialValue;
 
     // Try regular property via Bases API
-    const titleValue = getFirstBasesPropertyValue(app, entry, prop);
+    const titleValue = getBasesPropertyValue(app, entry, prop);
 
     // Bases DateValue objects carry .date/.time and no .data, so they must be
     // read here or a date-typed title falls through the .data checks below and
@@ -378,21 +379,85 @@ function resolveColorOverrides(
 }
 
 /**
+ * Everything `basesEntryToCardData` derives from the settings, the sort and the
+ * view's property order rather than from the entry — identical for every card in
+ * a batch, so built once per batch by `createCardDataContext`.
+ */
+export interface CardDataContext {
+  settings: ResolvedSettings;
+  /** The title property list, in fallback order. */
+  titleProperties: readonly string[];
+  /** The property rows after the smart timestamp swap, de-duplicated. */
+  rowProperties: readonly string[];
+  /** The subtitle property list after the smart timestamp swap, in fallback order. */
+  subtitleProperties: readonly string[];
+  /** The URL property list, in fallback order. */
+  urlProperties: readonly string[];
+  /** Whether a row or the subtitle can show tags, so tag values are read at all. */
+  needsTags: boolean;
+}
+
+/** Derive a batch's `CardDataContext` — every list split and the smart timestamp swap resolved once, not once per card. */
+export function createCardDataContext(
+  settings: ResolvedSettings,
+  sortMethod: string,
+  visibleProperties: readonly string[]
+): CardDataContext {
+  // Resolve properties from config.getOrder() visible list. No leading slice:
+  // the title and subtitle name their own properties now, and dropping their
+  // rows is getPropertiesRenderedElsewhere's job, downstream of here.
+
+  // Include subtitle properties for smart timestamp check
+  const subtitlePropsList = splitPropertyNames(settings.subtitleProperty);
+
+  // Apply smart timestamp logic (includes subtitle fallbacks)
+  const props = applySmartTimestamp(
+    [...visibleProperties, ...subtitlePropsList],
+    sortMethod,
+    settings
+  );
+
+  // Deduplicate (earlier properties take priority)
+  const seen = new Set<string>();
+  const rowProperties = props
+    .slice(0, visibleProperties.length)
+    .filter((prop) => {
+      if (!prop || prop === '') return false;
+      if (seen.has(prop)) return false;
+      seen.add(prop);
+      return true;
+    });
+
+  return {
+    settings,
+    titleProperties: splitPropertyNames(settings.titleProperty),
+    rowProperties,
+    // Extract processed subtitle props back out
+    subtitleProperties: props.slice(visibleProperties.length),
+    urlProperties: splitPropertyNames(settings.urlProperty),
+    // Only fetch tags when needed for display or subtitle
+    needsTags:
+      visibleProperties.some(isTagProperty) ||
+      isTagProperty(settings.subtitleProperty),
+  };
+}
+
+/**
  * Transform Bases entry into CardData
  * Handles Bases-specific API (entry.getValue(), entry.file.path, etc.)
  */
 export function basesEntryToCardData(
   app: App,
   entry: BasesEntry,
-  settings: ResolvedSettings,
-  sortMethod: string,
-  visibleProperties: string[],
+  context: CardDataContext,
   textPreview?: string,
   imageUrl?: string | string[],
   imageColor?: string,
   imageIcon?: string,
   imageEmoji?: string
 ): CardData {
+  const { settings } = context;
+
   // Use file.basename directly (file name without extension)
   const fileName = entry.file.basename || entry.file.name;
 
@@ -404,26 +469,21 @@ export function basesEntryToCardData(
   const ctime = entry.file.stat.ctime;
   const mtime = entry.file.stat.mtime;
 
-  // Get title from property (first available from comma-separated list); empty
-  // when the property is unset or every candidate resolves to nothing
+  // Get title from property (first available from the title list); empty when
+  // the property is unset or every candidate resolves to nothing
   const title = resolveCardTitle(
     app,
     entry,
-    settings.titleProperty,
+    context.titleProperties,
     ctime,
     mtime,
     settings
   );
 
-  // Only fetch tags when needed for display or subtitle
-  const needsTags =
-    visibleProperties.some(isTagProperty) ||
-    isTagProperty(settings.subtitleProperty);
-
   let yamlTags: string[] = [];
   let tags: string[] = [];
 
-  if (needsTags) {
+  if (context.needsTags) {
     // Bases getValue can throw on malformed property data (e.g. null in tags array)
     try {
       const yamlTagsValue = entry.getValue('note.tags') as {
@@ -518,78 +578,47 @@ export function basesEntryToCardData(
   const colorOverrides = resolveColorOverrides(app, entry, settings);
   if (colorOverrides) cardData.colorOverrides = colorOverrides;
 
-  // Resolve properties from config.getOrder() visible list. No leading slice:
-  // the title and subtitle name their own properties now, and dropping their
-  // rows is getPropertiesRenderedElsewhere's job, downstream of here.
-
-  // Include subtitle properties for smart timestamp check
-  const subtitlePropsList =
-    settings.subtitleProperty
-      ?.split(',')
-      .map((p) => p.trim())
-      .filter((p) => p) || [];
-
-  let props = [...visibleProperties, ...subtitlePropsList];
-
-  // Apply smart timestamp logic (includes subtitle fallbacks)
-  props = applySmartTimestamp(props, sortMethod, settings);
-
-  // Extract processed subtitle props back out
-  const processedSubtitleProps = props.slice(visibleProperties.length);
-  props = props.slice(0, visibleProperties.length);
-
-  // Deduplicate (earlier properties take priority)
-  const seen = new Set<string>();
-  cardData.properties = props
-    .filter((prop) => {
-      if (!prop || prop === '') return false;
-      if (seen.has(prop)) return false;
-      seen.add(prop);
-      return true;
-    })
-    .map((prop) => {
-      const meta: { isDate?: boolean } = {};
-      const value = resolveBasesProperty(
-        app,
-        prop,
-        entry,
-        cardData,
-        settings,
-        meta
-      );
-      return { name: prop, value, isDate: meta.isDate === true };
-    });
+  cardData.properties = context.rowProperties.map((prop) => {
+    const meta: { isDate?: boolean } = {};
+    const value = resolveBasesProperty(
+      app,
+      prop,
+      entry,
+      cardData,
+      settings,
+      meta
+    );
+    return { name: prop, value, isDate: meta.isDate === true };
+  });
 
   // Resolve subtitle property (supports comma-separated list).
   // File timestamps are not special-cased here: resolveFileProperty already formats
   // them, so one resolution path covers every property type the subtitle can hold.
-  if (settings.subtitleProperty && processedSubtitleProps.length > 0) {
-    for (const prop of processedSubtitleProps) {
-      const meta: { isDate?: boolean } = {};
-      const resolved = resolveBasesProperty(
-        app,
-        prop,
-        entry,
-        cardData,
-        settings,
-        meta
-      );
-      if (resolved !== null && resolved !== '') {
-        // Marker strings (tags, array JSON) are passed through untouched so the
-        // renderer rebuilds pills and list separators exactly as it does for rows
-        cardData.subtitle = resolved;
-        cardData.subtitleIsDate = meta.isDate === true;
-        break;
-      }
+  for (const prop of context.subtitleProperties) {
+    const meta: { isDate?: boolean } = {};
+    const resolved = resolveBasesProperty(
+      app,
+      prop,
+      entry,
+      cardData,
+      settings,
+      meta
+    );
+    if (resolved !== null && resolved !== '') {
+      // Marker strings (tags, array JSON) are passed through untouched so the
+      // renderer rebuilds pills and list separators exactly as it does for rows
+      cardData.subtitle = resolved;
+      cardData.subtitleIsDate = meta.isDate === true;
+      break;
     }
   }
 
   // Resolve URL property
-  if (settings.urlProperty) {
+  if (context.urlProperties.length > 0) {
     const urlValue = getFirstBasesPropertyValue(
       app,
       entry,
-      settings.urlProperty
+      context.urlProperties
     );
 
     if (urlValue && typeof urlValue === 'object' && 'data' in urlValue) {
@@ -620,14 +649,17 @@ export function transformBasesEntries(
   textPreviews: WeakMap<TFile, string>,
   images: WeakMap<TFile, ImageOutcome>
 ): CardData[] {
+  const context = createCardDataContext(
+    settings,
+    sortMethod,
+    visibleProperties
+  );
   return entries.map((entry) => {
     const outcome = images.get(entry.file);
     return basesEntryToCardData(
       app,
       entry,
-      settings,
-      sortMethod,
-      visibleProperties,
+      context,
       textPreviews.get(entry.file),
       outcome?.images ?? undefined,
       outcome?.color ?? undefined,
@@ -708,7 +740,7 @@ export function resolveBasesProperty(
   if (fileResult !== undefined) return fileResult;
 
   // Generic property: read from frontmatter
-  const value = getFirstBasesPropertyValue(app, entry, propertyName);
+  const value = getBasesPropertyValue(app, entry, propertyName);
 
   // No value - property missing or empty
   if (!value) {

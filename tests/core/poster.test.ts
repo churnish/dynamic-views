@@ -20,7 +20,6 @@ vi.mock('../../src/core/text-preview-dom', () => ({
 import { setInteractSource } from '../../src/core/hover-and-touch';
 import {
   handlePosterTapReveal,
-  clipPosterStaticOverflow,
   clipPosterStaticOverflowBatch,
   resetPosterClipping,
   resetPosterScroll,
@@ -367,10 +366,11 @@ describe('handlePosterTapReveal', () => {
       expect(handlePosterTapReveal(e, card, false)).toBe(false);
     });
 
-    it('returns false when clicking .tag element', () => {
+    // Every tag the plugin renders is an anchor, so the `a` arm is what lets it through
+    it('returns false when clicking a tag', () => {
       const card = makeCardWithPoster(true);
       card.classList.add('interact');
-      const tag = document.createElement('span');
+      const tag = document.createElement('a');
       tag.className = 'tag';
       card.appendChild(tag);
       const e = makeMouseEvent(tag);
@@ -539,16 +539,16 @@ describe('resetPosterClipping', () => {
 });
 
 // ---------------------------------------------------------------------------
-// clipPosterStaticOverflow
+// clipPosterStaticOverflowBatch — single card
 // ---------------------------------------------------------------------------
 
-describe('clipPosterStaticOverflow', () => {
+describe('clipPosterStaticOverflowBatch — single card', () => {
   it('early return: no card-content', () => {
     const card = document.createElement('div');
     card.classList.add('has-poster');
 
     // Should not throw
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
   });
 
   it('early return: card-content has nothing to clip (no title, no clippable children)', () => {
@@ -557,7 +557,7 @@ describe('clipPosterStaticOverflow', () => {
     content.className = 'card-content';
     card.appendChild(content);
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     // No elements should be hidden
     expect(card.querySelector('.poster-clip-hidden')).toBeNull();
@@ -570,7 +570,7 @@ describe('clipPosterStaticOverflow', () => {
       stubRect: false,
     });
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(card.querySelector('.poster-clip-hidden')).toBeNull();
   });
@@ -601,7 +601,7 @@ describe('clipPosterStaticOverflow', () => {
     propsBottom.appendChild(propChild);
     content.appendChild(propsBottom);
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(subtitle.classList.contains('poster-clip-hidden')).toBe(true);
     expect(propChild.classList.contains('poster-clip-hidden')).toBe(true);
@@ -626,7 +626,7 @@ describe('clipPosterStaticOverflow', () => {
       transitionDuration: '0.3s',
     });
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     // 50px available / 20px line height = 2 lines
     expect(
@@ -654,7 +654,7 @@ describe('clipPosterStaticOverflow', () => {
       transitionDuration: '0.3s',
     });
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     // 40px / 20px = 2 lines
     expect(
@@ -700,7 +700,7 @@ describe('clipPosterStaticOverflow', () => {
       transitionDuration: '0.3s',
     });
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     // Stale state should be cleared
     expect(staleHidden.classList.contains('poster-clip-hidden')).toBe(false);
@@ -730,7 +730,7 @@ describe('clipPosterStaticOverflow', () => {
       transitionDuration: '0.3s',
     });
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     // 100px available / 24px = 4 lines
     expect(title.style.getPropertyValue('--dynamic-views-title-lines')).toBe(
@@ -767,10 +767,10 @@ describe('clipPosterStaticOverflow', () => {
     });
 
     const unscaled = buildFixture(false);
-    clipPosterStaticOverflow(unscaled.card);
+    clipPosterStaticOverflowBatch([unscaled.card]);
 
     const scaled = buildFixture(true);
-    clipPosterStaticOverflow(scaled.card);
+    clipPosterStaticOverflowBatch([scaled.card]);
 
     expect(
       scaled.textPreview.style.getPropertyValue(
@@ -791,7 +791,7 @@ describe('clipPosterStaticOverflow', () => {
 // Inherited line-count cap
 // ---------------------------------------------------------------------------
 
-describe('clipPosterStaticOverflow — inherited line-count cap', () => {
+describe('clipPosterStaticOverflowBatch — inherited line-count cap', () => {
   /** Title overflows by 20px inside a .dynamic-views container. 100px / 24px = 4 lines fit. */
   function makeTitleOverflowCard(): HTMLElement {
     const { card, content } = makeClipCard({
@@ -819,7 +819,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
       { '--dynamic-views-title-lines': '2' }
     );
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(titleLinesOf(card)).toBe('2');
   });
@@ -831,7 +831,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
       { '--dynamic-views-title-lines': '8' }
     );
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(titleLinesOf(card)).toBe('4');
   });
@@ -840,7 +840,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
     const card = makeTitleOverflowCard();
     mockComputedStyle({ lineHeight: '24px', transitionDuration: '0.3s' });
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(titleLinesOf(card)).toBe('4');
   });
@@ -852,7 +852,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
       { '--dynamic-views-title-lines': 'auto' }
     );
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(titleLinesOf(card)).toBe('4');
   });
@@ -886,7 +886,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
       { '--dynamic-views-subtitle-lines': '1' }
     );
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(subtitleLinesOf(card)).toBe('1');
   });
@@ -898,7 +898,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
       { '--dynamic-views-subtitle-lines': '5' }
     );
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(subtitleLinesOf(card)).toBe('2');
   });
@@ -907,7 +907,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
     const card = makeSubtitleOverflowCard();
     mockComputedStyle({ lineHeight: '20px', transitionDuration: '0.3s' });
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(subtitleLinesOf(card)).toBe('2');
   });
@@ -919,7 +919,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
       { '--dynamic-views-subtitle-lines': 'auto' }
     );
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(subtitleLinesOf(card)).toBe('2');
   });
@@ -941,7 +941,7 @@ describe('clipPosterStaticOverflow — inherited line-count cap', () => {
       { '--dynamic-views-text-preview-lines': '5' }
     );
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(
       textPreview.style.getPropertyValue('--dynamic-views-text-preview-lines')
@@ -1019,7 +1019,7 @@ describe('clipPosterStaticOverflowBatch', () => {
 // content-hidden guard
 // ---------------------------------------------------------------------------
 
-describe('clipPosterStaticOverflow — content-hidden cards', () => {
+describe('clipPosterStaticOverflowBatch — content-hidden cards', () => {
   it('skips a content-hidden card without reading its geometry', () => {
     const { card, content } = makeClipCard({ stubRect: false });
     card.classList.add('content-hidden');
@@ -1033,7 +1033,7 @@ describe('clipPosterStaticOverflow — content-hidden cards', () => {
     propsBottom.appendChild(propChild);
     content.appendChild(propsBottom);
 
-    clipPosterStaticOverflow(card);
+    clipPosterStaticOverflowBatch([card]);
 
     expect(contentRect).not.toHaveBeenCalled();
     expect(propChild.classList.contains('poster-clip-hidden')).toBe(true);

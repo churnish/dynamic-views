@@ -109,7 +109,6 @@
     position: relative;
     direction: ltr;
     color: var(--dynamic-views-text-faint);
-    font-family: var(--dynamic-views-property-font, inherit);
   }
 
   /* Collapsed field: hidden entirely */
@@ -247,18 +246,8 @@
 
   /* Property name (above mode) */
   .property-name {
-    font-weight: var(
-      --dynamic-views-property-name-weight,
-      var(--dynamic-views-font-weight)
-    );
-    font-style: var(--dynamic-views-property-name-style, normal);
-    font-variant: var(--dynamic-views-property-name-variant, normal);
-    text-transform: var(--dynamic-views-property-name-case, none);
-    font-size: var(
-      --dynamic-views-property-name-size-value,
-      var(--dynamic-views-font-ui-smaller)
-    );
-    font-family: var(--dynamic-views-property-name-font, inherit);
+    font-weight: var(--dynamic-views-font-weight);
+    font-size: var(--dynamic-views-font-ui-smaller);
     color: var(--dynamic-views-text-faint);
     margin-bottom: var(--size-2-1);
     white-space: nowrap;
@@ -267,18 +256,8 @@
 
   /* Property name inline - as sibling of property-content */
   .property-name-inline {
-    font-weight: var(
-      --dynamic-views-property-name-weight,
-      var(--dynamic-views-font-weight)
-    );
-    font-style: var(--dynamic-views-property-name-style, normal);
-    font-variant: var(--dynamic-views-property-name-variant, normal);
-    text-transform: var(--dynamic-views-property-name-case, none);
-    font-size: var(
-      --dynamic-views-property-name-size-value,
-      var(--dynamic-views-font-ui-smaller)
-    );
-    font-family: var(--dynamic-views-property-name-font, inherit);
+    font-weight: var(--dynamic-views-font-weight);
+    font-size: var(--dynamic-views-font-ui-smaller);
     color: var(--dynamic-views-text-faint);
     white-space: nowrap;
     flex-shrink: 0;
@@ -311,10 +290,7 @@ body.dynamic-views-full-row-align-right
 .dynamic-views {
   /* Properties container */
   .card-properties {
-    font-size: var(
-      --dynamic-views-property-size-value,
-      var(--dynamic-views-font-ui-small)
-    );
+    font-size: var(--dynamic-views-font-ui-small);
     color: var(--dynamic-views-text-faint);
     line-height: var(--dynamic-views-line-height-tight);
     white-space: nowrap;
@@ -329,18 +305,9 @@ body.dynamic-views-full-row-align-right
     }
   }
 
-  /* Property value traits stay scoped to the property rows: a property-driven
-     subtitle also renders .property-content and must follow the Subtitle settings
-     instead. Consuming on .card-properties would leak text-transform into
-     .property-name, which has its own settings. */
+  /* Scoped to the property rows: a property-driven subtitle also renders .property-content and takes the subtitle's weight instead. Outline, Fill and Plain text tags inherit this weight through their `all: unset` reset. */
   .card-properties .property-content {
-    font-weight: var(
-      --dynamic-views-property-weight,
-      var(--dynamic-views-font-weight)
-    );
-    font-style: var(--dynamic-views-property-style, normal);
-    font-variant: var(--dynamic-views-property-variant, normal);
-    text-transform: var(--dynamic-views-property-case, none);
+    font-weight: var(--dynamic-views-font-weight);
   }
 
   /* Timestamp wrapper - flex container for icon positioning */
@@ -487,32 +454,40 @@ body.dynamic-views-date-separators-solid
 }
 
 /* Segment underline hover: card (hover/touch intent) */
-.dynamic-views
-  .card.interact
-  :is(.folder-segment, .filename-segment):is(:hover, :active) {
-  text-decoration: underline;
+.dynamic-views .card.interact {
+  .folder-segment:is(:hover, :active),
+  .filename-segment:is(:hover, :active) {
+    text-decoration: underline;
+  }
 }
 
 /* Segment underline hover: list (immediate) */
 @media (any-hover: hover) {
-  .dynamic-views .list-item :is(.folder-segment, .filename-segment):hover {
-    text-decoration: underline;
+  .dynamic-views .list-item {
+    .folder-segment:hover,
+    .filename-segment:hover {
+      text-decoration: underline;
+    }
   }
 }
 
 /* Group headings use Obsidian's breadcrumb affordance instead of an underline — */
 /* matches .view-header-title-parent .view-header-breadcrumb. */
-.dynamic-views .bases-group-heading :is(.folder-segment, .filename-segment) {
-  padding: 2px 4px;
-  border-radius: var(--dynamic-views-radius-s);
+.dynamic-views .bases-group-heading {
+  .folder-segment,
+  .filename-segment {
+    padding: 2px 4px;
+    border-radius: var(--dynamic-views-radius-s);
+  }
 }
 
 @media (any-hover: hover) {
-  .dynamic-views
-    .bases-group-heading
-    :is(.folder-segment, .filename-segment):hover {
-    background-color: var(--dynamic-views-background-modifier-hover);
-    color: var(--dynamic-views-text-normal);
+  .dynamic-views .bases-group-heading {
+    .folder-segment:hover,
+    .filename-segment:hover {
+      background-color: var(--dynamic-views-background-modifier-hover);
+      color: var(--dynamic-views-text-normal);
+    }
   }
 }
 

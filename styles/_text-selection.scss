@@ -87,40 +87,9 @@ body:not(.is-mobile) .dynamic-views.dynamic-views-open-on-title .card-title {
   max-width: 100%;
 }
 
-/* A shrunk box is exactly as wide as its text, so the Title/Subtitle alignment
-   settings (_title-area.scss) have no free space left to distribute and silently do
-   nothing — visibly so on text short enough to fit one line, since anything that
-   wraps hits max-width: 100% and fills the box again. Moving the box with auto
-   inline margins reads identically and keeps the dead zone beside the text.
-   Each rule repeats the gate of the shrink rule it answers: where the box is not
-   shrunk it is a stretched flex item, and an auto cross-axis margin would
-   suppress that stretch — on mobile collapsing the very tap target the
-   desktop-only gate above exists to preserve.
-   The alignment classes are Style Settings class-selects, so they stay on the
-   body while the open file action gate moves to the container. */
-body.dynamic-views-subtitle-align-center
-  .dynamic-views.dynamic-views-open-on-title
-  .card-subtitle {
-  margin-inline: auto;
-}
-
-body.dynamic-views-subtitle-align-right
-  .dynamic-views.dynamic-views-open-on-title
-  .card-subtitle {
-  margin-inline-start: auto;
-}
-
-body:not(.is-mobile).dynamic-views-title-align-center
-  .dynamic-views.dynamic-views-open-on-title
-  .card-title {
-  margin-inline: auto;
-}
-
-body:not(.is-mobile).dynamic-views-title-align-right
-  .dynamic-views.dynamic-views-open-on-title
-  .card-title {
-  margin-inline-start: auto;
-}
+/* A shrunk box is exactly as wide as its text, so it has no free space left
+   inside it for anything that only repositions text, rather than the box
+   itself, to work with. */
 
 /* Property values: selectable when title acts as link.
    Already flex children — don't span full width, no fit-content needed. */
@@ -141,22 +110,27 @@ body:not(.is-mobile).dynamic-views-title-align-right
 }
 
 /* Path display: not selectable — segments are interactive (click opens
-   folder, long press shows context menu). Covers wrapper spans too. */
-.dynamic-views.dynamic-views-open-on-title .path-wrapper,
-.dynamic-views.dynamic-views-open-on-title .path-wrapper * {
+   folder, long press shows context menu). */
+/* The spans inside inherit it, since user-select inherits and none of them grants text — so no `*` arm, which would sit in Blink's universal bucket. */
+.dynamic-views.dynamic-views-open-on-title .path-wrapper {
   -webkit-user-select: none !important;
   user-select: none !important;
 }
 
 /* During active text selection: block selection on all cards except the
-   origin. Prevents drag-selection from spanning across multiple cards.
-   Targets card AND descendants — child user-select: text overrides
-   the parent in the cascade, so both levels need !important. */
+   origin. Prevents drag-selection from spanning across multiple cards. */
+/* Targets the card and the only elements that declare user-select: text — their own declaration beats the value they would inherit, so each is named here, and every other descendant inherits none. Naming them keeps the rule out of Blink's universal bucket, where a `*` arm would test it against every element on every style recalc. */
 /* .is-selecting-text is set on the container too, so all three classes compound. */
 .dynamic-views.dynamic-views-open-on-title.is-selecting-text
   .card:not(.is-selection-origin) {
   &,
-  & * {
+  .card-subtitle,
+  .property-name,
+  .property-name-inline,
+  .property-content,
+  .card-text-preview,
+  .card-text-preview-text,
+  .card-text-preview p {
     -webkit-user-select: none !important;
     user-select: none !important;
   }

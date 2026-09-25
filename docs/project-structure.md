@@ -44,12 +44,14 @@ dynamic-views/
 │   │   ├── file.ts                   # File timestamps + path resolution
 │   │   ├── frame-state.ts            # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
 │   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
+│   │   ├── history-back.ts           # Registers a PopoverSuggest-based entry on the main window's history stack so a back press closes the image viewer
 │   │   ├── hover-and-touch.ts        # Shared hover and touch interaction utilities
 │   │   ├── icon-alignment.ts         # Timestamp icon optical vertical alignment (live DOM measurement + boost ratio)
 │   │   ├── image.ts                  # Image path processing, wikilink stripping, URL validation
 │   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink)
 │   │   ├── image-loader.ts           # Image aspect ratio caching + fallbacks
-│   │   ├── image-viewer.ts           # Image viewer (hand-rolled zoom/pan gestures)
+│   │   ├── image-viewer.ts           # Image viewer clone lifecycle, open/close FLIP animation, keyboard scope, history-back wiring
+│   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
 │   │   ├── keyboard-nav.ts           # Keyboard focus management for cards
 │   │   ├── multi-image-icon.ts       # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
 │   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery) + shared visibility reset IO for multi-image covers and thumbnails
@@ -74,7 +76,6 @@ dynamic-views/
 │   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
 │   │   ├── view-colors.ts            # Per-view colour settings: preset class swap + custom colour write
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
-│   │   ├── image-viewer-gestures.ts        # Image viewer gesture backends: hand-rolled desktop wheel/pointer zoom-pan, native-style mobile touch handler
 │   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
 │   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
@@ -86,11 +87,13 @@ dynamic-views/
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
+│   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
 │   │   ├── owner-window.ts           # Popout-safe window reference from DOM element
+│   │   ├── plain-record.ts           # Plain-object guard for untrusted stored data (data.json, localStorage)
 │   │   ├── sanitize.ts               # Control character removal (localStorage safety)
 │   │   └── style-settings.ts         # CSS variable reading with cache
 │   │
-│   ├── constants.ts                  # Default settings, view defaults
+│   ├── constants.ts                  # Default settings, view defaults, the Grid/Masonry card view table
 │   ├── obsidian-augments.d.ts        # Obsidian module augmentations for undocumented APIs
 │   ├── persistence.ts                # Plugin data persistence and settings resolution
 │   ├── plugin-settings.ts            # Plugin settings tab UI
@@ -125,7 +128,7 @@ dynamic-views/
 │   ├── _property-colors.scss         # Color presets for labels, text, subtitle, title
 │   ├── _scroll-gradient.scss         # Horizontal/vertical gradient masks for scrollable content
 │   ├── _style-settings.scss          # @settings YAML comment block (Style Settings)
-│   ├── _tags.scss                    # Tag styles (outline/fill/plaintext/theme) + color presets
+│   ├── _tags.scss                    # Tag styles (outline/fill/plaintext/theme)
 │   ├── _text-interaction.scss        # Text selectability + cursor rules (open-on-title, poster-revealed)
 │   ├── _utilities.scss               # Utility classes
 │   ├── _variables.scss               # Derived CSS custom properties
@@ -159,15 +162,18 @@ dynamic-views/
 │   │   ├── embed-scroll-fade.test.ts
 │   │   ├── file.test.ts
 │   │   ├── group-fold-store.test.ts
+│   │   ├── history-back.test.ts
 │   │   ├── hover-and-touch.test.ts
 │   │   ├── hover-zoom-eligibility.test.ts
 │   │   ├── image-extraction.test.ts
 │   │   ├── image-loader.test.ts
+│   │   ├── image-viewer-gestures.test.ts
 │   │   ├── image-viewer-hover.test.ts
 │   │   ├── image-viewer-preload.test.ts
 │   │   ├── image.test.ts
 │   │   ├── keyboard-nav-cull-guard.test.ts
 │   │   ├── keyboard-nav-delete-focus.test.ts
+│   │   ├── keyboard-nav-hover-attach.test.ts
 │   │   ├── keyboard-nav-ring.test.ts
 │   │   ├── keyboard-nav-scroll-cancel.test.ts
 │   │   ├── multi-image-icon.test.ts
@@ -179,11 +185,13 @@ dynamic-views/
 │   │   ├── property-extraction.test.ts
 │   │   ├── property-helpers.test.ts
 │   │   ├── property-mapping.test.ts
+│   │   ├── property-measure.test.ts
 │   │   ├── randomize.test.ts
 │   │   ├── render-utils.test.ts
 │   │   ├── scroll-gradient.test.ts
 │   │   ├── settings-schema.test.ts
 │   │   ├── slideshow-blob-cache.test.ts
+│   │   ├── slideshow-navigator.test.ts
 │   │   ├── slideshow-wheel-guard.test.ts
 │   │   ├── text-preview-dom.test.ts
 │   │   ├── text-preview.test.ts
@@ -194,7 +202,10 @@ dynamic-views/
 │   │   ├── virtual-scroll.test.ts
 │   │   └── youtube-preview.test.ts
 │   ├── helpers/                      # Shared test fixture factories
-│   │   └── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks, mountDualImageEmbed
+│   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
+│   │   ├── blob-cache-fixtures.ts    # External blob cache stubs: SizedBlob, LoadingImage, object-URL stubs, mockFrame, deferred
+│   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks, mountDualImageEmbed
+│   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, setup/teardown
 │   ├── utils/
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts

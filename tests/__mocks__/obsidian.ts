@@ -347,7 +347,7 @@ export function getIconIds(): string[] {
 // nothing here reproduces Obsidian's keymap dispatch.
 export class Scope {
   parent: Scope | undefined;
-  handlers: Array<(e: KeyboardEvent) => false | undefined> = [];
+  handlers: Array<(e: KeyboardEvent, ctx?: unknown) => unknown> = [];
 
   constructor(parent?: Scope) {
     this.parent = parent;
@@ -356,13 +356,35 @@ export class Scope {
   register(
     _modifiers: string[] | null,
     _key: string | null,
-    func: (e: KeyboardEvent) => false | undefined
+    func: (e: KeyboardEvent, ctx?: unknown) => unknown
   ): unknown {
     this.handlers.push(func);
     return func;
   }
 
   unregister(): void {}
+}
+
+// Mock PopoverSuggest — `open` and `close` are plain no-ops on the prototype, spy-able via `PopoverSuggest.prototype` since callers hold no reference to the entry instance. The real pair also pushes and pops a keymap scope and a history entry; these must never touch `app.keymap` on their own, because the image viewer tests take its scope to be the last `pushScope` call, which a pushing mock would displace.
+export abstract class PopoverSuggest<T> {
+  app: App;
+  scope: Scope;
+
+  constructor(app: App, scope?: Scope) {
+    this.app = app;
+    this.scope = new Scope(scope);
+  }
+
+  open(): void {
+    // Real PopoverSuggest attaches DOM and pushes a keymap scope; this mock does neither
+  }
+
+  close(): void {
+    // Real PopoverSuggest detaches DOM and pops its keymap scope; this mock does neither
+  }
+
+  abstract renderSuggestion(value: T, el: HTMLElement): void;
+  abstract selectSuggestion(value: T, evt: MouseEvent | KeyboardEvent): void;
 }
 
 // Mock YAML helpers — use JSON for test simplicity

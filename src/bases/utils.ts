@@ -19,9 +19,10 @@ import {
 } from '../core/data-transform';
 import { restoreActiveIndicator } from '../core/multi-image-icon';
 import {
-  getFirstBasesPropertyValue,
+  getBasesPropertyValue,
   getAllPropertyValueStrings,
 } from '../core/property-extraction';
+import { splitPropertyNames } from '../core/property-display';
 import {
   loadTextPreviewsForEntries,
   loadImagesForEntries,
@@ -34,8 +35,8 @@ import {
 import { getYouTubeTargetWidth } from '../core/youtube-preview';
 import {
   shouldUseNotebookNavigator,
-  navigateToTagInNotebookNavigator,
   navigateToFolderInNotebookNavigator,
+  openTagSearch,
 } from '../core/notebook-navigator';
 import type { ImageOutcome, PluginSettings, ResolvedSettings } from '../types';
 import { getOwnerWindow } from '../utils/owner-window';
@@ -210,11 +211,6 @@ export function setupIndicatorRestoreTriggers(
   );
 }
 
-// Re-export from shared location
-export {
-  setupStyleSettingsObserver,
-  getStyleSettingsHash,
-} from '../utils/style-settings';
 import {
   preserveTextPreviewHeadings,
   preserveTextPreviewNewlines,
@@ -437,29 +433,7 @@ function renderGroupValue(
       if (!target.hasClass('tag')) return;
       e.preventDefault();
 
-      const tagText = target.textContent ?? '';
-      // Use Notebook Navigator if configured for tags
-      if (
-        shouldUseNotebookNavigator(app, 'tag') &&
-        navigateToTagInNotebookNavigator(app, tagText)
-      ) {
-        return;
-      }
-      // Fallback to global search
-      const searchPlugin = (
-        app as unknown as {
-          internalPlugins: {
-            plugins: {
-              'global-search'?: {
-                instance?: { openGlobalSearch?: (query: string) => void };
-              };
-            };
-          };
-        }
-      ).internalPlugins.plugins['global-search'];
-      if (searchPlugin?.instance?.openGlobalSearch) {
-        searchPlugin.instance.openGlobalSearch('tag:' + tagText);
-      }
+      openTagSearch(app, target.textContent ?? '');
     });
     return;
   }
@@ -511,17 +485,8 @@ function renderGroupValue(
                 return;
               }
             }
-            const fileExplorer = (
-              app as unknown as {
-                internalPlugins?: {
-                  plugins?: {
-                    'file-explorer'?: {
-                      instance?: { revealInFolder?: (file: unknown) => void };
-                    };
-                  };
-                };
-              }
-            ).internalPlugins?.plugins?.['file-explorer'];
+            const fileExplorer =
+              app.internalPlugins?.plugins?.['file-explorer'];
             if (fileExplorer?.instance?.revealInFolder && folderFile) {
               fileExplorer.instance.revealInFolder(folderFile);
             }
@@ -689,6 +654,11 @@ export async function loadContentForEntries(
 ): Promise<void> {
   // Load text previews
   if (settings.textPreviewProperty || settings.showNoteContent) {
+    // Split once for the batch — every entry walks the same two lists
+    const textPreviewProperties = splitPropertyNames(
+      settings.textPreviewProperty
+    );
+    const titleProperties = splitPropertyNames(settings.titleProperty);
     const textPreviewEntries = entries
       // The primary corruption gate: an entry already in the cache never reaches
       // the loaders at all, so keying this on the file rather than the path is
@@ -706,10 +676,7 @@ export async function loadContentForEntries(
         // Resolve text preview property - check timestamps first
         let textPreviewData: unknown = null;
         if (settings.textPreviewProperty) {
-          const textPreviewProps = settings.textPreviewProperty
-            .split(',')
-            .map((p) => p.trim());
-          for (const prop of textPreviewProps) {
+          for (const prop of textPreviewProperties) {
             // Try timestamp property first
             const timestamp = resolveTimestampProperty(
               prop,
@@ -721,7 +688,7 @@ export async function loadContentForEntries(
               break;
             }
             // Try regular property
-            const textPreviewValue = getFirstBasesPropertyValue(
+            const textPreviewValue = getBasesPropertyValue(
               app,
               entry,
               prop
@@ -760,7 +727,7 @@ export async function loadContentForEntries(
         const resolvedTitle = resolveCardTitle(
           app,
           entry,
-          settings.titleProperty,
+          titleProperties,
           entry.file.stat.ctime,
           entry.file.stat.mtime,
           settings
@@ -778,12 +745,14 @@ export async function loadContentForEntries(
 
     await loadTextPreviewsForEntries(
       textPreviewEntries,
-      settings.showNoteContent,
-      getOmitFirstLineMode(),
       app,
-      textPreviews,
-      preserveTextPreviewHeadings(),
-      preserveTextPreviewNewlines()
+      {
+        showNoteContent: settings.showNoteContent,
+        omitFirstLine: getOmitFirstLineMode(),
+        preserveHeadings: preserveTextPreviewHeadings(),
+        preserveNewlines: preserveTextPreviewNewlines(),
+      },
+      textPreviews
     );
   }
 

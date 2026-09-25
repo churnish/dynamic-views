@@ -6,6 +6,7 @@
  * - isHoverPointer(): per-event pointer type filter (mouse/pen hover only)
  * - isTouchPointer(): per-event touch/pen-contact filter (inverse of isHoverPointer)
  * - canPointerSwipe(): per-event, per-platform gate for multi-image swipe (mobile: finger only)
+ * - isTouchSynthesizedMouseEvent(): whether a mouse event was synthesised from touch rather than made by a mouse
  * - setInteractSource(): per-source ownership of the derived `.interact` class
  * - setupHoverIntent(): requires pointermove after pointerenter to activate
  * - setupTouchPress(): activates on pointerdown, deactivates on pointerup with min duration.
@@ -100,6 +101,21 @@ export function canPointerSwipe(e: PointerEvent, mobile: boolean): boolean {
   return isTouchPointer(e);
 }
 
+/** How long after the last touch lifts a mouse event still counts as synthesised from it — native's window. */
+const TOUCH_SYNTHESIS_WINDOW_MS = 400;
+
+/**
+ * Whether a mouse event was synthesised from touch rather than made by a mouse, from the touches still down and the time since the last one lifted — native's test for a plain `MouseEvent`, which its image viewer's double-click handler uses to leave a double-tap to the touch path that already handled it.
+ *
+ * Native's `PointerEvent` branch is not ported: `dblclick` is a plain `MouseEvent` in both Chromium and WebKit (measured), so it is unreachable. Its third clause, a mouse event within 100ms of an iOS scroll, is moot for the image viewer: nothing scrolls under the full-window clone.
+ */
+export function isTouchSynthesizedMouseEvent(
+  touchesDown: number,
+  msSinceTouchEnd: number
+): boolean {
+  return touchesDown > 0 || msSinceTouchEnd < TOUCH_SYNTHESIS_WINDOW_MS;
+}
+
 /** The independent interactions that can hold a card in its `.interact` state. */
 export type InteractSource = 'hover' | 'press' | 'reveal';
 
@@ -141,14 +157,6 @@ export function setInteractSource(
     'interact',
     INTERACT_SOURCE_CLASS_LIST.some((cls) => el.classList.contains(cls))
   );
-}
-
-/** Whether one specific source holds the card. For reads that must not answer to the union — a finger press must not satisfy a hover-only guard. */
-export function hasInteractSource(
-  el: Element,
-  source: InteractSource
-): boolean {
-  return el.classList.contains(INTERACT_SOURCE_CLASSES[source]);
 }
 
 /**

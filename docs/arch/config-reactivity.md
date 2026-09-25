@@ -68,6 +68,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 | `thumbnailSize` | `--dynamic-views-thumbnail-size` |
 | `posterDisplayMode` | `.poster-mode-fade` / `.poster-mode-overlay` class toggle |
 | `imageFit` | `.image-fit-crop` / `.image-fit-contain` class toggle |
+| `subtitlePosition` | `.dynamic-views-subtitle-position-above` / `-below` class toggle, which flips flex `order` inside `.card-title-block` |
 
 These are excluded from the settings hash so they don't trigger a full DOM rebuild.
 
@@ -125,6 +126,8 @@ Two consequences worth knowing:
 
 Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS`. Also includes `visibleProperties`, `sortMethod`, and `groupByProperty` for redundancy (these affect both hash and settings).
 
+`_displayNameMap` is excluded as well. It names every property present in the view's notes, so hashing it made a property appearing on or vanishing from any note pass for a settings change, which restarted a deep scroll from the first batch. The labels a render actually prints ride in `propertyLabels` instead: `propertyLabelsKey()` reads each shown property's display name, plus the group-by property's, from the base's config, sorted so a pure reorder still reaches the reorder fast path. Only a rename moves it.
+
 ### `settingsHashExcludingOrder`
 
 A further-filtered hash that excludes `ORDER_DERIVED_SETTINGS_KEYS` (`titleProperty`, `subtitleProperty`, `_skipLeadingProperties`). Used to detect property-reorder-only changes — when `displayFirstAsTitle` derives title/subtitle from property positions, reordering properties changes these derived settings even though no "real" setting changed.
@@ -142,9 +145,8 @@ Computed by `getStyleSettingsHash()` in `style-settings.ts`. Captures JS-readabl
 
 ### `styleSettingsLayoutHash`
 
-Computed by `getStyleSettingsLayoutHash()` in `style-settings.ts`, which regex-matches `document.body.className` against `LAYOUT_HASH_CLASS_PATTERN`. Two kinds of setting qualify:
+Computed by `getStyleSettingsLayoutHash()` in `style-settings.ts`, which regex-matches `document.body.className` against `LAYOUT_HASH_CLASS_PATTERN`. One setting qualifies:
 
-- **Text metrics** — font size presets and the Bold / Italic / Small caps / Case toggles on every text element. They change how tall a text element measures.
 - **File type indicator** (`dynamic-views-file-type-*`) — it decides whether a titleless card builds its promoted marker row at all, so a mode switch changes card DOM. It belongs here rather than in `getStyleSettingsHash()` because that hash gates the text preview cache wipe, and no card's extracted text changes with the mode.
 
 **Adding new body-class toggles**: Any `class-toggle` that affects rendering (JS behavior, not just CSS) MUST be added to `getStyleSettingsHash()` via `hasBodyClass()`. The body class observer detects the `dynamic-views-*` class change but uses hash-based deduplication — if the hash doesn't change, `onStyleChange()` never fires and the re-render pipeline is never triggered.
@@ -190,6 +192,8 @@ Two derived flags control the update path:
 
 Triggered when settings changed, files were added/removed, or order changed. Clears all card DOM, rebuilds from scratch.
 
+The pane returns to the top only when the card set changed or the view's own sort or grouping did (`orderingChanged`). A reorder the data alone caused, such as an edit lifting its note to the front of a modified-time sort, keeps the scroll position, as native Bases does. A delete keeps it too. In a grouped view, when the card set changed because the search box query changed — narrowing, widening or clearing alike — the render ends at the top of the group that was topmost before the change instead of the view top. That target falls back to the ordinary view-top reset when the group no longer has cards, or when `orderingChanged` is also true.
+
 ### Incremental content update (`updateCardsInPlace`)
 
 **Conditions**: `changedPaths > 0` AND `!settingsChanged` AND `pathsUnchanged` AND `orderUnchanged`.
@@ -214,11 +218,11 @@ Rebuilds `CardData` and updates DOM title/subtitle/properties without full re-re
 `setupStyleSettingsObserver()` in `style-settings.ts` watches two mutation sources:
 
 1. **Body class mutations**: `MutationObserver` on `document.body` with `attributeFilter: ['class']`. Detects `class-toggle` and `class-select` changes (body classes prefixed with `dynamic-views-*`).
-2. **Stylesheet mutations**: `MutationObserver` on `#css-settings-manager` style element. Detects changes to any setting that writes a CSS variable — `variable-text`, `variable-number-slider` and `variable-themed-color` alike.
+2. **Stylesheet mutations**: `MutationObserver` on `<head>`, filtered to the `#css-settings-manager` style element. Detects changes to any setting that writes a CSS variable — `variable-text`, `variable-number-slider` and `variable-themed-color` alike.
 
-The **body class observer** uses hash-based deduplication: filters for `dynamic-views-*` class changes, then calls `clearStyleSettingsCache()` and compares `getStyleSettingsHash()` against the previous hash. Only fires `onDataUpdated()` if JS-relevant values actually changed.
+The **body class observer** uses hash-based deduplication: filters for `dynamic-views-*` class changes, then calls `clearStyleSettingsCache()` and compares `getStyleSettingsHash()` plus `getStyleSettingsLayoutHash()` against the previous pair. Only fires `onDataUpdated()` if JS-relevant values actually changed. Title and subtitle hyphenation (`TEXT_METRICS_CLASS_PATTERN`) sits in neither hash: a change to it fires `onMeasureOnlyChange` instead, which re-clips poster cards without a render.
 
-The **stylesheet observer** uses a simpler check: fires `onDataUpdated()` whenever the style element mutates and its `textContent` contains `'--dynamic-views-'`. No hash comparison — stylesheet mutations are infrequent enough that dedup is unnecessary.
+The **stylesheet observer** snapshots every `--dynamic-views-*` declaration in the style element's text and fires `onDataUpdated()` only when that snapshot changes. Style Settings rewrites the whole element on every write of any plugin or theme, so a presence check would re-run the pipeline on unrelated writes. It watches `<head>` rather than the element because a popout's copy is replaced on every write.
 
 **Popout safety**: Observers derive `MutationObserver` from `containerEl.ownerDocument.defaultView` so popout windows observe their own body, not the main window's.
 
@@ -229,4 +233,4 @@ The **stylesheet observer** uses a simpler check: fires `onDataUpdated()` whenev
 - `lastMtimes` insertion order MUST match `allEntries` order for `orderUnchanged` to work — `detectEntryChanges()` now reads that order directly from the map's key iterator.
 - The render hash carries NO entry data. Any new early-exit condition MUST consult `detectEntryChanges()` output, never the hash, to learn about entry churn.
 - Stale config guards only protect `imageFormat` and `propertyNamePosition` — other enum settings are not known to produce stale callbacks.
-- Body class observer hash deduplication prevents observer storms when Style Settings writes multiple class changes in rapid succession. The stylesheet observer uses a simpler content-contains check.
+- Body class observer hash deduplication prevents observer storms when Style Settings writes multiple class changes in rapid succession. The stylesheet observer deduplicates by diffing the Dynamic Views declarations in the stylesheet text.

@@ -2,7 +2,7 @@
 title: SCSS organization
 description: SCSS partial structure, loading order rationale, dependency relationships, and file categories — documents the stylesheet architecture and why partials are organized as they are.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-14
+updated: 2026-09-25
 ---
 # SCSS organization
 
@@ -32,7 +32,7 @@ The plugin's styles are authored as SCSS partials compiled via Dart Sass (`npm r
 
 1. **`_style-settings` must be first.** It contains the `/* @settings */` YAML comment block that the Style Settings plugin parses. Sass `--style=expanded` output preserves it as-is. The block defines `class-toggle` and `class-select` options that set body classes, and `variable-text`, `variable-number-slider` and `variable-themed-color` options that set CSS variables — all consumed by every other partial.
 
-2. **`_variables` must precede all consumers.** It declares ~78 plugin-namespaced CSS variable wrappers on `body` (e.g., `--dynamic-views-text-normal: var(--text-normal, #222222)`) plus derived values (clamped aspect ratios, HSL color compositions, title hover color resolution). Nearly every other partial references these wrappers. See [css-variable-wrapping.md](../patterns/css-variable-wrapping.md) for the wrapping pattern.
+2. **`_variables` must precede all consumers.** It declares ~78 plugin-namespaced CSS variable wrappers on `body` (e.g., `--dynamic-views-text-normal: var(--text-normal, #222222)`) plus a handful of plugin-owned tokens (separator spacing, list separator, card shadow reach and the like). Nearly every other partial references these wrappers. See [css-variable-wrapping.md](../patterns/css-variable-wrapping.md) for the wrapping pattern.
 
 3. **`_focus` and `_container` establish core element rules.** `_focus` normalizes focus rings and box-shadow resets. `_container` sets the `.dynamic-views` width system, embed padding, phone bottom spacing, and full-screen scroll range.
 
@@ -42,7 +42,7 @@ The plugin's styles are authored as SCSS partials compiled via Dart Sass (`npm r
 
 6. **Image formats are ordered by dependency.** `_cover` defines the flexbox system and wrapper positioning. `_cover-elements` adds hover zoom and border. `_cover-placeholders` and `_cover-side` handle Grid-specific placeholder visibility and side layout adjustments. `_images` provides shared styles across all formats. `_backdrop` and `_poster` are self-contained full-bleed formats that build on `_core` card rules. `_slideshow` adds animation layers on top of cover elements.
 
-7. **Data display after card structure.** Properties, tags, and interaction styles reference card dimensions and wrapper variables. `_property-colors` uses a Sass mixin to generate color preset rules for labels, text, subtitles, and titles — it depends on the `.card` and `.card-properties` selectors established earlier. `_hover-and-touch` consumes color variables defined by `_property-colors` body-class rules.
+7. **Data display after card structure.** Properties, tags, and interaction styles reference card dimensions and wrapper variables. `_property-colors` uses a Sass mixin to generate color preset rules for labels, text, subtitles, and titles — it depends on the `.card` and `.card-properties` selectors established earlier.
 
 8. **View types specialize layout.** `_masonry-view` overrides Grid-oriented defaults with masonry-specific rules (absolute positioning, `overflow: clip`).
 

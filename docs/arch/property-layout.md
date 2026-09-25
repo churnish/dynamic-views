@@ -2,7 +2,7 @@
 title: Property layout system
 description: Property pairing, width measurement, scroll gradients, and vertical positioning inside cards for both backends.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-10
+updated: 2026-09-25
 ---
 # Property layout system
 
@@ -16,9 +16,9 @@ The property layout system controls how property rows are arranged inside cards 
 
 | File                             | Role                                                                   |
 | -------------------------------- | ---------------------------------------------------------------------- |
-| `src/core/property-measure.ts` | Width measurement pipeline, synchronous measurement, ResizeObserver.   |
+| `src/core/property-measure.ts` | Batched width measurement pipeline (filter, read and write phases across a card batch). |
 | `src/core/scroll-gradient.ts`  | Horizontal/vertical gradient indicators for overflowing content.       |
-| `src/core/property-helpers.ts` | `computeInvertPairs()`, `shouldCollapseField()`, property type checks, batched compact-stacked detection. |
+| `src/core/property-helpers.ts` | `computeInvertPairs()`, `shouldCollapseField()`, property type checks. |
 | `src/bases/shared-renderer.ts`   | Property rendering, container class application, measurement.          |
 | `src/core/property-mapping.ts`          | `parsePropertyList()` — comma-separated string to `Set<string>`.       |
 | `styles/_properties.scss`        | All property CSS: pairs, measurement states, alignment, compact mode.  |
@@ -92,33 +92,41 @@ Paired property widths are measured by JavaScript to allocate space proportional
 
 ### Entry point
 
-`measurePropertyFields(cardEl)` is called per card after rendering. Returns a `ResizeObserver[]` for cleanup. It:
+`measureCardPairsBatch(cards)` is the single entry point, called with every card that needs its property pairs measured — a fresh render, a resize batch, or an in-place content update. It takes an `Iterable<HTMLElement>` and returns `void`; there is no per-card return value and no `ResizeObserver` inside this file. Resize-triggered remeasurement is each view's own shared card-size observer (in `grid-view.ts`/`masonry-view.ts`), which calls back into `measureCardPairsBatch()` for the cards it batches.
 
-1. Skips if column mode (`.dynamic-views-paired-property-column` on view container).
-2. Finds all `.property-pair` elements and the `.card-properties` container.
-3. Performs synchronous initial measurement via `measureCardPairsSynchronous()` — completes before first paint.
-4. Creates a `ResizeObserver` on the card element for resize-triggered remeasurement.
+The function runs six phases across the whole batch rather than card by card:
+
+1. **Filter** — `collectPairedCards()` drops disconnected, compact-mode, content-hidden, and column-mode cards, and any card with no registered pairs.
+2. **Read** — `selectCardsToMeasure()` reads each remaining card's `.card-properties` width against `cardWidthCache`.
+3. **Write** — `prepareCards()` resets every pair's measured state, applies persistent-cache hits directly, and puts the rest into `.property-measuring`.
+4. **Read** — `readPairAllocation()` reads each remaining pair's natural widths; the first read forces the one layout the whole batch shares.
+5. **Write** — `applyAllocations()` applies the allocated widths and stores each card's persistent-cache entry.
+6. Scroll positions reset, then a single batched `updateScrollGradients()` call runs over every affected field.
 
 ### Synchronous measurement
 
-`measureCardPairsSynchronous(cardEl, sets, cardProps)` measures all property pairs in a card synchronously. Guards skip compact mode, column mode, content-hidden cards, and cards whose width hasn't changed (width cache with 0.5px tolerance). Each set triggers one forced reflow via `measureSideBySideSet()`. Gradient updates and `PROPERTY_MEASURED` event dispatch happen inline after all sets are measured.
+`collectPairedCards()` (phase 1) drops any card that is disconnected, in compact mode, content-hidden, or under column mode — the column-mode test is memoized once per `.dynamic-views` container rather than re-run per card. `selectCardsToMeasure()` (phase 2) then reads each surviving card's `.card-properties` width and skips it outright when that width is unchanged from `cardWidthCache` (0.5px `WIDTH_TOLERANCE`) and every pair already carries `.property-measured`.
 
-This replaced an earlier async queue system (`SETS_PER_FRAME = 5` per RAF, `IntersectionObserver` visibility gating). Virtual scrolling bounds the DOM-resident card count tightly enough that synchronous measurement completes within a single frame without perceptible jank. The async queue caused 2-3 frames of visible flicker as the unmeasured CSS state (`flex: 0 1 auto; max-width: 50%`) was painted before `.property-measured` was applied.
+Measurement itself is still synchronous — this replaced an earlier async queue system (`SETS_PER_FRAME = 5` per RAF, `IntersectionObserver` visibility gating). Virtual scrolling bounds the DOM-resident card count tightly enough that synchronous measurement completes within a single frame without perceptible jank. The async queue caused 2-3 frames of visible flicker as the unmeasured CSS state (`flex: 0 1 auto; max-width: 50%`) was painted before `.property-measured` was applied.
+
+Batching goes a step further than per-card synchronous measurement: every pair across every card in the batch is put into the measuring state before any width is read, so the whole batch pays only one forced reflow — the first `.property-content` `scrollWidth` read in `readPairAllocation()` flushes layout for every pending pair at once, and every read after it is free.
 
 ### Two-tier width caching
 
 Two caches prevent redundant measurement at different granularities:
 
-- **`cardWidthCache`** (`WeakMap<HTMLElement, number>`): Prevents redundant measurement of the same live DOM element. Stores last measured `clientWidth` per card. Measurements are skipped when width changes by less than 0.5px (`WIDTH_TOLERANCE`). Auto-cleans when card elements are garbage collected.
-- **`persistentWidthCache`** (`Map<string, CachedCardMeasurement>`): Prevents forced reflows on re-mount of previously-measured files. Keyed by file path (`data-path`), stores `{ containerWidth, pairs[] }` where each pair has `field1`/`field2` width strings. On virtual scroll re-mount, cached widths are applied directly (CSS var set + class toggle) — zero forced reflows. Cache is invalidated by `resetPersistentWidthCache()` (settings change), `remeasurePropertyFields()` (label mode change), and in-place card updates (fresh DOM on a reused card element triggers per-path deletion).
+- **`cardWidthCache`** (`WeakMap<HTMLElement, number>`): Prevents redundant measurement of the same live DOM element. Stores last measured `.card-properties` `clientWidth` per card. Measurements are skipped when width changes by less than 0.5px (`WIDTH_TOLERANCE`). Auto-cleans when card elements are garbage collected.
+- **`persistentWidthCache`** (`Map<TFile, Map<string, CachedCardMeasurement>>`): Prevents forced reflows on re-mount of previously-measured files. Keyed by the file's own `TFile` object rather than a path string, so a rename — which mutates `TFile.path` in place — never orphans the entry. The inner key is a pair key: the paired property names in render order, joined into one string, so two views showing the same file with different visible or paired properties never cross-serve each other's widths. Stores `{ containerWidth, pairs[] }` where each pair has `field1`/`field2` width strings. On virtual scroll re-mount, cached widths are applied directly via `applyCachedWidths()` (CSS var set + class toggle) — zero forced reflows.
 
-The persistent cache lookup in `measureCardPairsSynchronous()` runs after the `cardWidthCache` width-change check and before the measurement loop. On cache hit (same pair count, container width within tolerance), it applies cached CSS vars, resets scroll positions, collects gradient targets, and returns early. On cache miss (first measurement or width change), the full measurement loop runs and stores results into the persistent cache before gradient application.
+The whole cache is cleared by `resetPersistentWidthCache()`, called from two places: the Style Settings observer (any Style Settings-driven CSS change can alter measured text metrics) and the plugin-settings-change handler, there gated to `WIDTH_AFFECTING_PLUGIN_KEYS` (`smartTimestamp`, `createdTimeProperty`, `modifiedTimeProperty`) — the only plugin-level settings that change the text measured into property widths. A single file+pair-key entry is instead deleted by `selectCardsToMeasure()`, when it finds a live card element at an unchanged width whose pairs are not all `.property-measured` — a fresh, unmeasured DOM rebuild reusing the same element, meaning the property values changed in place and the cached widths may no longer match.
+
+The persistent cache lookup itself runs in `prepareCards()`, after `selectCardsToMeasure()`'s width-change check and before a pair is put into the measuring state. On a cache hit (same pair count, container width within tolerance), `applyCachedWidths()` applies the cached CSS vars and queues scroll resets and gradient targets — the pair never enters the measuring state. On a cache miss, the pair is queued as a measuring target, and its allocated widths are written back into the persistent cache once every pair in the batch has been read.
 
 ### Two-phase measurement
 
-`measureSideBySideSet(set, gradientTargets)` performs the actual measurement:
-
 **Phase 1: `.property-measuring` state (CSS constraints removed)**
+
+`prepareCards()` adds `.property-measuring` to every pair that missed the persistent cache, across every card in the batch, before any width is read:
 
 ```scss
 .property-pair.property-measuring .property {
@@ -139,15 +147,15 @@ The persistent cache lookup in `measureCardPairsSynchronous()` runs after the `c
 }
 ```
 
-A forced reflow (`void set.offsetWidth`) ensures content dimensions are accurate.
+No call forces a reflow directly. `readPairAllocation()`'s first `.property-content` `scrollWidth` read is what flushes layout — because every pending pair in the batch already has its constraints removed by the time any one of them is read, that single flush covers the whole batch, however many cards it holds.
 
 **Phase 2: Measure and allocate**
 
-Reads `content.scrollWidth` for each field's `.property-content`, then applies allocation via CSS custom properties.
+`readPairAllocation()` reads `content.scrollWidth` for each field's `.property-content`, then `allocatePairWidths()` computes the allocation; `applyAllocations()` applies it via CSS custom properties.
 
 ### Allocation algorithm
 
-Uses `cardProperties.clientWidth` as container width. Subtracts the pair gap (`cachedFieldGap`, read from `getComputedStyle(set).gap`).
+Uses the pair's own `.card-properties` container width (`setProps.clientWidth` — a card whose properties split into top/bottom containers measures each pair against its own). Subtracts the pair gap (`cachedFieldGap`, read from `getComputedStyle(set).gap`).
 
 | Case                  | Condition                      | Field 1 width                    | Field 2 width                    |
 | --------------------- | ------------------------------ | -------------------------------- | -------------------------------- |
@@ -199,10 +207,6 @@ After applying CSS vars, the set gets `property-measured` class. CSS switches fr
 }
 ```
 
-### Remeasurement
-
-`remeasurePropertyFields(container)` clears all `.property-measured` states and CSS vars, then re-measures all sets synchronously. Called when property name mode changes — low frequency, bounded card count due to virtual scrolling.
-
 ## CSS state machine
 
 | Class                 | Element      | Meaning                                                                      |
@@ -215,7 +219,6 @@ After applying CSS vars, the set gets `property-measured` class. CSS switches fr
 | `.property-collapsed` | Field        | Empty/missing field hidden (`display: none`).                                |
 | `.is-scrollable`      | Field        | Content overflows wrapper width (set by scroll gradient system).             |
 | `.compact-mode`       | Card         | Card below compact breakpoint — pairs stack vertically.                      |
-| `.compact-stacked`    | Card         | Set by JS when `hasWrappedPairs()` returns true: all pairs stack vertically. |
 | `.content-hidden`     | Card         | Off-screen card with `content-visibility: hidden` (measurement skipped).     |
 
 **Default unmeasured state**: `.property-pair:not(.property-measured) { visibility: hidden }` hides pairs before measurement completes. Column mode and compact mode override this with `visibility: visible` since they skip JS measurement. Sync measurement applies `.property-measured` before first paint in normal flow, so the hidden state is never visible.
@@ -249,7 +252,7 @@ Class: `dynamic-views-paired-property-left`.
 
 Class: `dynamic-views-paired-property-column`.
 
-- **Skips JS measurement entirely** — `measurePropertyFields()` returns early, `measureCardPairsSynchronous()` returns early.
+- **Skips JS measurement entirely** — `collectPairedCards()` filters out every card under column mode before `measureCardPairsBatch()` reads or writes anything.
 - CSS rule: `.property-pair .property { flex: 1 1 0 }` gives each field equal width.
 - Left-alignment (same CSS overrides as left mode).
 
@@ -281,13 +284,13 @@ When a right-side field (`.pair-right`) gets `.is-scrollable`, its wrapper align
 
 ### Gradient application after measurement
 
-During synchronous measurement, gradient targets are collected into a local array. After all sets are measured, `updateScrollGradient()` is called on each target inline — no RAF deferral. The `PROPERTY_MEASURED` event is dispatched on the card's `ownerDocument` (not necessarily `window.document` — popout windows have their own `Document` instance) after gradient application.
+Both the persistent-cache-hit path (`applyCachedWidths()`) and the freshly-measured path (`applyAllocations()`) queue their non-empty fields into a shared `PairScrollQueue` as they apply each pair's widths. Once every pair in the batch has been handled, `measureCardPairsBatch()` resets each queued wrapper's `scrollLeft` to 0, then calls `updateScrollGradients()` once over every queued field — the batched variant that reads every field before writing any, so the whole batch pays one layout for gradients too, not one per field.
 
-### Masonry relayout coordination
+### Masonry relayout after measurement
 
-> For the full masonry layout guard system and how `"property-measured"` sources are handled, see [masonry-layout.md](masonry-layout.md).
+> For the full masonry layout guard system, see [masonry-layout.md](masonry-layout.md).
 
-The `PROPERTY_MEASURED` custom event (dispatched on each processed card's `ownerDocument` after gradient batch flush) is listened to by masonry views to trigger a relayout — property measurement can change card heights. The masonry listener is bound to `this.containerEl.ownerDocument` at construction time. When a masonry view moves to a popout window, `handleDocumentChange(oldDoc, newDoc)` removes the listener from the old document and rebinds it to the new one — without this, the listener stays on the main window's document and misses events dispatched on the popout's document.
+`measureCardPairsBatch()` does not signal its callers — it measures and returns. Property measurement can still change a card's height, so the callers that rebuild property DOM in place (the content-update passes in `grid-view.ts` and `masonry-view.ts`) capture each changed card's `offsetHeight` beforehand, compare it against the post-measurement height, and call `remeasureAndReposition()` directly when any card grew or shrank. Grid needs no equivalent call — its cards lay out via CSS Grid, which already reflows around a height change on its own.
 
 ### Initialization
 
@@ -306,43 +309,10 @@ Style Settings slider `dynamic-views-compact-breakpoint`, default `390px`. Set t
 
 ### Behavior
 
-- **Content-based stacking via `flex-wrap: wrap` + `flex: 1 1 auto`**: Flexbox line-breaking uses the max-content width as hypothetical main size. Short properties (timestamps, tags) stay side-by-side; long properties (file names, URLs) stack when combined content + gap exceeds card width. No `flex-direction: column` — wrapping is intrinsic.
-- **Width overrides**: `width: auto !important; max-width: 100% !important; flex: 1 1 auto !important`. Overrides measured widths if card was previously in non-compact measured state.
-- **Measurement still skipped**: `measureSideBySideSet()` returns early when card has `.compact-mode`. `measureCardPairsSynchronous()` also skips. CSS flex-wrap handles layout without JS measurement.
-- **Left-aligned**: Compact-mode `.pair-right` content resets to `justify-content: flex-start` — right-alignment on stacked full-width properties would be visually inconsistent.
-
-### Compact stacked
-
-`flex-wrap: wrap` in compact mode produces content-aware wrapping — short pairs stay side-by-side while long ones stack. When any pair wraps, `.compact-stacked` is added to force all pairs to stack vertically, ensuring visual consistency.
-
-**`hasWrappedPairs()` detection** (`property-helpers.ts`): Queries all `.property-pair` elements on the card, compares `getBoundingClientRect().top` of `.pair-left` vs `.pair-right` with +1px tolerance. Returns `true` if any right child is below its left sibling.
-
-**RAF-batched detection**: Detection is batched via `queueCompactStackedCheck()` in `property-helpers.ts`. Per-card `ResizeObserver` callbacks queue cards; a single `requestAnimationFrame` per document processes each document's batch independently (1 forced reflow per document per frame, not N). Cards are partitioned by `ownerDocument` into `pendingCardsByDoc` (`Map<Document, Set<HTMLElement>>`) with separate RAF IDs per document (`batchRafIds`). This prevents cross-window interference: forced reflow only flushes one document's layout, and row sync comparisons are meaningless across different viewports. The `compactWidthCache` (`WeakMap<HTMLElement, number>`) is shared module-level state in `property-helpers.ts`.
-
-**Three-phase batch pattern**:
-
-1. **Write**: Remove `.compact-stacked` from all queued cards.
-2. **Reflow**: Single `void eligible[0].offsetHeight` — collapses N per-card reflows into 1 per document.
-3. **Read**: Call `hasWrappedPairs()` on each card.
-4. **Row sync** (Grid only): Group grid cards by `getBoundingClientRect().top` (1px tolerance). If ANY card in a row wraps, ALL cards in that row get `.compact-stacked`. Cross-group contamination is geometrically impossible — groups are sequential in document flow with intervening headers, so cards in different groups never share the same `.top`.
-5. **Write**: Apply `.compact-stacked` where wrapping detected (including row-synced cards).
-
-**`compactWidthCache` loop prevention**: Toggling `.compact-stacked` changes card height, which fires the `ResizeObserver`, which would re-evaluate wrapping — creating an infinite loop. The cache tracks the last width at which wrapping was evaluated. `queueCompactStackedCheck()` skips re-evaluation when only height changed (same width in cache). `cancelCompactStackedCheck()` removes the card from the batch, clears the class, and deletes the cache entry (used when exiting compact mode). `invalidateCompactStackedCache()` clears the cache entry and removes the card from the pending batch (used when cards become `.content-hidden` so wrapping is re-evaluated when they return to view).
-
-**Detection flow**:
-
-1. Per-card RO fires → `queueCompactStackedCheck(cardEl, cardWidth)` checks cache, queues if width changed.
-2. RAF fires → batch processes all queued cards: remove `.compact-stacked`, force 1 reflow, read `hasWrappedPairs()`, apply `.compact-stacked`.
-3. If not compact: `cancelCompactStackedCheck(cardEl)` removes class and cache entry.
-
-**CSS rules for stacked mode** (`_properties.scss`):
-
-- `.card.compact-stacked .property-pair`: `flex-direction: column; flex-wrap: nowrap; gap: var(--size-2-2)`.
-- Order resets: `.pair-right .property-name-inline` and `.property-content` reset to `order: 0` (label-then-value natural reading order).
-- Alignment resets: `.pair-right .property-content` and `.property-content-wrapper` reset to `justify-content: flex-start`; labels reset to `text-align: left`.
-- Timestamp icon: edge-mode reset flips pair-right icon to left (`order: 0`); right-mode override keeps icon right (`order: 2`, specificity 0,7,1); center-mode override keeps icon right (`order: 2`, specificity 0,7,1).
-
-**Right mode two-layer alignment**: In side-by-side compact, right-alignment is preserved (`flex-end`, order reversal) — compact resets are scoped via `:not(.dynamic-views-paired-property-right)`. In compact-stacked, left-alignment is forced — pair-right spans full width, and right-aligning it creates inconsistency with the pair-left row above.
+- **Unconditional stacking**: `.property-pair` switches to `flex-direction: column; flex-wrap: nowrap` — every pair in a compact card stacks vertically, with no content-based wrapping and no per-pair exceptions.
+- **Width overrides**: `.property` gets `width: auto !important; max-width: 100% !important`. `.pair-left` gets `flex: 1 1 auto !important`; `.pair-right` gets `flex: 0 1 auto !important; margin-left: 0 !important` — both defeat the measured state's fixed flex basis and width. Left and column alignment modes get their own scoped overrides so `.pair-left`/`.pair-right` agree with these base compact rules; right mode needs none.
+- **Measurement skipped**: `collectPairedCards()` filters out any card carrying `.compact-mode` — the same phase-1 filter that skips column mode and content-hidden cards.
+- **Left-aligned**: Compact-mode `.pair-right` content resets to `justify-content: flex-start`, `order: 0` and `text-align: left`, unconditionally — right-alignment or reversed reading order on a stacked, full-width property would be visually inconsistent.
 
 ## Settings reference
 
@@ -354,7 +324,7 @@ Style Settings slider `dynamic-views-compact-breakpoint`, default `390px`. Set t
 | ------------------------ | ------------------------------- | -------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `propertyNamePosition`          | `'hide' \| 'inline' \| 'above'` | `'inline'` (Bases)                            | Name display mode.                                 | Renderer, measurement (label width), CSS.                                                                                  |
 | `showPropertiesSideBySide`         | `boolean`                       | `false`                                      | Whether properties pair by default.                | Renderer (pairing algorithm).                                                                                              |
-| `rightSidePropertyPosition`  | `'left' \| 'column' \| 'right'` | `'column'`                                   | Right-side field alignment mode.                   | `applyViewContainerStyles()`, [_properties.scss](../../styles/_properties.scss), measurement skip in `measurePropertyFields()`/`measureCardPairsSynchronous()`. |
+| `rightSidePropertyPosition`  | `'left' \| 'column' \| 'right'` | `'column'`                                   | Right-side field alignment mode.                   | `applyViewContainerStyles()`, [_properties.scss](../../styles/_properties.scss), measurement skip in `measureCardPairsBatch()`'s `collectPairedCards()` filter. |
 | `invertPropertyPairing`  | `string`                        | `''`                                         | Comma-separated names to invert pairing behavior.  | Renderer via `parsePropertyList()`.                                                                                        |
 
 ### Style Settings (CSS / body classes)
@@ -363,25 +333,18 @@ Style Settings slider `dynamic-views-compact-breakpoint`, default `390px`. Set t
 | ------------------------------------------- | ----------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `dynamic-views-compact-breakpoint`          | `variable-number` | `390px`  | Card width threshold for compact mode.                                                                                            |
 | `dynamic-views-full-row-property-alignment` | `class-select`    | `left`   | Full-row property value alignment (left/right).                                                                                   |
-| `dynamic-views-property-name-case`          | `class-select`    | preserve | Name text-transform (preserve/lowercase/uppercase). Options: `dynamic-views-property-name-case-{preserve,lowercase,uppercase}`. |
-| `dynamic-views-property-name-bold`          | `class-toggle`    | off      | Bold names.                                                                                                                      |
-| `dynamic-views-property-name-small-caps`    | `class-toggle`    | off      | Small caps names.                                                                                                                |
 
 ## Invariants
 
-1. **Measurement requires DOM attachment.** `measureCardPairsSynchronous()` checks `set.isConnected` before calling `measureSideBySideSet()`. Measurement of disconnected elements produces zero widths.
-2. **Column mode must not trigger JS measurement.** Both `measurePropertyFields()` and `measureCardPairsSynchronous()` check for `.dynamic-views-paired-property-column` and return early. Column mode relies on `flex: 1 1 0` CSS only.
-3. **Compact mode must not trigger JS measurement.** Two guards: `measureCardPairsSynchronous()` skips at entry, and `measureSideBySideSet()` returns early. CSS forces `width: 100% !important`.
-4. **Gradients are applied before `PROPERTY_MEASURED` fires.** Both happen synchronously in `measureCardPairsSynchronous()` — gradient updates first, then event dispatch. Masonry relayout handlers can rely on gradients being applied.
-5. **Content-hidden cards must not be measured.** Reading dimensions on cards with `content-visibility: hidden` triggers Chromium console warnings and returns incorrect values. Both `measureCardPairsSynchronous()` and `measureSideBySideSet()` skip `.content-hidden` cards.
+1. **Measurement requires DOM attachment.** `collectPairedCards()` skips any card that is not `.isConnected`; `prepareCards()` and `applyCachedWidths()` additionally skip any individual `.property-pair` set that is not connected. Measurement of disconnected elements produces zero widths.
+2. **Column mode must not trigger JS measurement.** `collectPairedCards()` checks each card's `.dynamic-views` ancestor for `.dynamic-views-paired-property-column` (memoized once per container) and drops the card before any read or write phase runs. Column mode relies on `flex: 1 1 0` CSS only.
+3. **Compact mode must not trigger JS measurement.** `collectPairedCards()` drops any card with `.compact-mode` in the same phase-1 filter as column mode and content-hidden cards — there is no second, per-pair guard downstream. CSS forces `max-width: 100% !important`.
+4. **Gradients are updated only after every pair's width is applied.** Both the cache-hit path and the freshly measured path queue their fields into the same `PairScrollQueue`; `measureCardPairsBatch()` flushes it with one `updateScrollGradients()` call after the whole batch's widths are set, never per pair.
+5. **Content-hidden cards must not be measured.** Reading dimensions on cards with `content-visibility: hidden` triggers Chromium console warnings and returns incorrect values. `collectPairedCards()` skips any card carrying `CONTENT_HIDDEN_CLASS` in the same phase-1 filter as compact and column mode.
 6. **Gap values are read-once constants.** `cachedFieldGap` and `cachedLabelGap` are read from Obsidian's hardcoded `--size-*` CSS vars on first use and never reset.
 7. **Unmeasured pairs are hidden via CSS.** `.property-pair:not(.property-measured) { visibility: hidden }` prevents flicker from the unmeasured flex state. Column mode and compact mode override with `visibility: visible` since they skip JS measurement.
-8. **Width caches prevent redundant measurement.** `cardWidthCache` (WeakMap) prevents re-measuring the same live element; `persistentWidthCache` (Map) prevents forced reflows on re-mount of previously-measured files. Both use 0.5px `WIDTH_TOLERANCE`. The persistent cache is invalidated on settings change (`resetPersistentWidthCache`), label mode change (`remeasurePropertyFields`), and in-place card updates (fresh DOM on a reused element triggers per-path deletion).
+8. **Width caches prevent redundant measurement.** `cardWidthCache` (WeakMap) prevents re-measuring the same live element; `persistentWidthCache` (Map, keyed by `TFile` then pair key) prevents forced reflows on re-mount of previously-measured files. Both use the 0.5px `WIDTH_TOLERANCE`. `resetPersistentWidthCache()` clears the whole persistent cache on a Style Settings change or a width-affecting plugin setting change; `selectCardsToMeasure()` deletes a single file+pair-key entry on an in-place card update that reused the element.
 9. **Scroll position resets after measurement.** Both wrappers have `scrollLeft` reset to 0 after widths are applied, ensuring gradients start in the correct state.
-10. **`property-measuring` is always removed.** The `finally` block in `measureSideBySideSet()` guarantees `property-measuring` is removed even if measurement throws.
-11. **Compact-exit triggers property re-measurement.** `syncResponsiveClasses` collects cards exiting compact mode and calls `remeasureCardPairs()` after all class toggles. This is necessary because the property RO fires before `compact-mode` is removed — measurement skipped at compact guard, no subsequent RO event.
-12. **In-place updates invalidate persistent cache.** When `measureCardPairsSynchronous` detects fresh DOM (unmeasured sets) on a reused card element (`cardWidthCache` hit), it deletes the persistent cache entry for that file path before re-measuring. This prevents stale cached widths from being applied after property value changes.
-13. **`compact-stacked` requires `compact-mode`.** `cancelCompactStackedCheck` always runs on compact exit (via `syncResponsiveClasses`). Batched detection guards on `.compact-mode` presence — non-compact cards are filtered out before measurement.
-14. **Batch state requires no explicit cleanup.** Module-level `pendingCardsByDoc`, `batchRafIds`, and `compactWidthCache` are self-managing. `isConnected` + `compact-mode` guards handle stale entries. WeakMap allows GC of removed card elements. Per-document `Set` entries are cleared after each batch.
-15. **Masonry remount must pre-seed `compactWidthCache`.** When masonry virtual scroll remounts a card, the per-card RO fires → `queueCompactStackedCheck` → if no cache entry, schedules `processCompactStackedBatch` → `getBoundingClientRect()` per pair. On iOS, this forced layout during momentum scroll causes a compositor-to-main-thread sync that kills UIScrollView inertia. Fix: `mountVirtualItem` calls `preseedCompactStackedCache(el, width)` for ALL compact remounts, and caches the `compact-stacked` class state on `VirtualItem.compactStacked` across unmount/remount. The cache hit in `queueCompactStackedCheck` prevents the batch rAF entirely.
-16. **`unmountVirtualItem` must call `invalidateCompactStackedCache`.** Removes the old element from `pendingCardsByDoc` (prevents processing a disconnected element) and clears the `compactWidthCache` entry (prevents stale references from delaying GC).
+10. **`property-measuring` is always removed.** The `finally` block in `measureCardPairsBatch()` guarantees every measuring pair's `.property-measuring` class is removed even if a read throws mid-batch.
+11. **Compact-exit triggers property re-measurement.** `syncResponsiveClasses()` calls `measureCardPairsBatch()` on every card it is given, right after `syncCompactAndStackClasses()` toggles `.compact-mode` — so a card that just exited compact mode is measured in the same pass, since `collectPairedCards()` reads the class after the toggle already applied.
+12. **In-place updates invalidate persistent cache.** When `selectCardsToMeasure()` finds a `cardWidthCache` hit (same element, unchanged width) whose pairs are not all `.property-measured` — a fresh, unmeasured DOM rebuild reusing the same element — it deletes that file's persistent-cache entry for the card's own pair key before the card proceeds to measurement. This prevents stale cached widths from being applied after property value changes.

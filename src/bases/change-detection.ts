@@ -39,10 +39,16 @@ export const RENDER_INERT_PLUGIN_KEYS: ReadonlySet<string> = new Set<
   'fullScreen',
   'preventSidebarSwipe',
   'revealInNotebookNavigator',
-  'randomizeAction',
   'openRandomInNewTab',
   'folderCommands',
 ]);
+
+/**
+ * Plugin-level settings that change the text measured into property widths: whether timestamps print relative, and which properties print as timestamps at all. Only these invalidate the persistent width cache — any other render-affecting key re-renders against widths that still hold.
+ */
+export const WIDTH_AFFECTING_PLUGIN_KEYS: ReadonlySet<string> = new Set<
+  keyof PluginSettings
+>(['smartTimestamp', 'createdTimeProperty', 'modifiedTimeProperty']);
 
 /** Whether every key in `changedKeys` is render-inert — the plugin-settings
  *  change handler skips its width-cache reset and re-render when this is true,
@@ -54,6 +60,16 @@ export function allChangesRenderInert(
     if (!RENDER_INERT_PLUGIN_KEYS.has(key)) return false;
   }
   return true;
+}
+
+/** Whether any key in `changedKeys` changes measured property text — the plugin-settings change handler resets the persistent width cache only then. */
+export function anyChangeAffectsWidths(
+  changedKeys: ReadonlySet<keyof PluginSettings>
+): boolean {
+  for (const key of changedKeys) {
+    if (WIDTH_AFFECTING_PLUGIN_KEYS.has(key)) return true;
+  }
+  return false;
 }
 
 export interface RenderHashes {
@@ -82,6 +98,8 @@ export function computeRenderHashes(params: {
   // a secondary-sort change reach a full render (see consumeOrderingChange for the anchor
   // side of this).
   orderingKey: string;
+  // From CardViewShared.propertyLabelsKey(): the labels a render prints for property names, read from the base's config.
+  propertyLabels: string;
 }): RenderHashes {
   const {
     settings,
@@ -95,6 +113,7 @@ export function computeRenderHashes(params: {
     styleSettingsHash,
     styleSettingsLayoutHash,
     orderingKey,
+    propertyLabels,
   } = params;
 
   // CSS-only settings are applied instantly, elsewhere, via applyCssOnlySettings()
@@ -103,10 +122,13 @@ export function computeRenderHashes(params: {
   // only consumer is the filter here, which keeps settings that need no full
   // re-render — because they're either already applied via CSS, or affect no
   // card DOM at all — out of the hash.
+  // _displayNameMap is left out too: it names every property present in the view's notes, so a property appearing on or vanishing from any note moved this hash and passed for a settings change, restarting a deep scroll from the first batch. The labels a render actually prints ride in propertyLabels instead.
   const hashableSettings = Object.fromEntries(
     Object.entries(settings).filter(
       ([k]) =>
-        !CSS_ONLY_SETTINGS_KEYS.has(k) && !RENDER_INERT_PLUGIN_KEYS.has(k)
+        !CSS_ONLY_SETTINGS_KEYS.has(k) &&
+        !RENDER_INERT_PLUGIN_KEYS.has(k) &&
+        k !== '_displayNameMap'
     )
   );
   // Colour dropdowns and their property keys are CSS-only, but the per-card
@@ -142,7 +164,9 @@ export function computeRenderHashes(params: {
     '\0\0' +
     (groupByProperty ?? '') +
     '\0\0' +
-    orderingKey;
+    orderingKey +
+    '\0\0' +
+    propertyLabels;
   const propertySetHash = [...visibleProperties].sort().join('\0');
   // No settings key is order-derived any more — title and subtitle are stored
   // property names, not positions — so this differs from settingsHash only in
@@ -154,7 +178,9 @@ export function computeRenderHashes(params: {
     '\0\0' +
     (groupByProperty ?? '') +
     '\0\0' +
-    orderingKey;
+    orderingKey +
+    '\0\0' +
+    propertyLabels;
 
   // Include sortMethod and group order in hash so sort/group changes trigger updates
   const collapsedHash = Array.from(collapsedGroups).sort().join('\0');

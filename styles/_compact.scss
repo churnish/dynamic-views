@@ -22,15 +22,19 @@
       flex-grow: 0;
     }
 
-    .card.thumbnail-stack.card-thumbnail-left
-      .card-previews
-      :is(.card-thumbnail, .card-thumbnail-placeholder) {
-      order: -1;
+    // Two arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket, tested against every element on every style recalc. A Sass comment, since a CSS one here would compile into an empty .bases-view rule.
+    .card.thumbnail-stack.card-thumbnail-left .card-previews {
+      .card-thumbnail,
+      .card-thumbnail-placeholder {
+        order: -1;
+      }
     }
   }
 
-  /* Exception: preserve nowrap in subtitle scroll mode */
-  .dynamic-views.subtitle-scroll .card-subtitle .path-wrapper {
-    flex-wrap: nowrap;
+  /* Exception: preserve nowrap in subtitle scroll mode. Outside it the subtitle's path wrapper is inline, where flex-wrap does nothing. */
+  .dynamic-views.subtitle-scroll .card-subtitle {
+    .path-wrapper {
+      flex-wrap: nowrap;
+    }
   }
 }

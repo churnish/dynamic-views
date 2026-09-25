@@ -2,6 +2,7 @@ import { vi } from 'vitest';
 import {
   smartTimestampForTitlePair,
   basesEntryToCardData,
+  createCardDataContext,
   transformBasesEntries,
   resolveBasesProperty,
   applySmartTimestamp,
@@ -10,11 +11,19 @@ import {
 
 import { App, TFile } from 'obsidian';
 import type { ImageOutcome } from '../../src/types';
-import { getAllPropertyValueStrings } from '../../src/core/property-extraction';
+import {
+  getAllPropertyValueStrings,
+  getFirstBasesPropertyValue,
+} from '../../src/core/property-extraction';
+import { toDisplayName } from '../../src/core/property-display';
 
 // Mock dependencies
-vi.mock('../../src/core/property-display', async () => {
+vi.mock('../../src/core/property-display', async (importOriginal) => {
   return {
+    // Real: the context's lists come from it, and they decide which names the per-card reads are asked for
+    splitPropertyNames: (
+      await importOriginal<typeof import('../../src/core/property-display')>()
+    ).splitPropertyNames,
     isCheckboxProperty: vi.fn().mockReturnValue(false),
     isSameProperty: vi.fn((a: string, b: string) => a === b),
     stripNotePrefix: vi.fn((s: string) => s),
@@ -24,6 +33,7 @@ vi.mock('../../src/core/property-display', async () => {
 });
 vi.mock('../../src/core/property-extraction', async () => {
   return {
+    getBasesPropertyValue: vi.fn(),
     getFirstBasesPropertyValue: vi.fn(),
     getAllPropertyValueStrings: vi.fn(() => []),
   };
@@ -68,6 +78,25 @@ function makeSettings(overrides: Record<string, unknown> = {}) {
   } as any;
 }
 
+/** One card through a context of its own — what a batch of one builds. */
+function cardDataFor(
+  app: App,
+  entry: any,
+  settings: any,
+  sortMethod: string,
+  visibleProperties: string[],
+  textPreview?: string,
+  imageUrl?: string | string[]
+) {
+  return basesEntryToCardData(
+    app,
+    entry,
+    createCardDataContext(settings, sortMethod, visibleProperties),
+    textPreview,
+    imageUrl
+  );
+}
+
 describe('data-transform', () => {
   let mockSettings: any;
   let mockApp: App;
@@ -107,7 +136,7 @@ describe('data-transform', () => {
         getValue: vi.fn(),
       };
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         mockEntry,
         mockSettings,
@@ -131,7 +160,7 @@ describe('data-transform', () => {
         getValue: vi.fn(),
       };
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         mockEntry,
         mockSettings,
@@ -152,7 +181,7 @@ describe('data-transform', () => {
         getValue: vi.fn(),
       };
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         mockEntry,
         mockSettings,
@@ -173,7 +202,7 @@ describe('data-transform', () => {
         getValue: vi.fn(),
       };
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         mockEntry,
         mockSettings,
@@ -191,7 +220,7 @@ describe('data-transform', () => {
     // resolving to one must be formatted, not read via the .data checks that
     // follow it (which would see nothing and render an empty title).
     it('should format a date-typed title value instead of rendering it empty', async () => {
-      const { getFirstBasesPropertyValue } =
+      const { getBasesPropertyValue } =
         (await import('../../src/core/property-extraction')) as any;
       const { extractTimestamp } =
         (await import('../../src/core/render-utils')) as any;
@@ -201,7 +230,7 @@ describe('data-transform', () => {
         date: new Date(5000),
         time: true,
       };
-      getFirstBasesPropertyValue.mockReturnValueOnce(dateValue);
+      getBasesPropertyValue.mockReturnValueOnce(dateValue);
       extractTimestamp.mockReturnValueOnce({
         timestamp: 5000,
         isDateOnly: false,
@@ -216,7 +245,7 @@ describe('data-transform', () => {
         getValue: vi.fn(),
       };
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         mockEntry,
         { ...mockSettings, titleProperty: 'due' },
@@ -228,9 +257,9 @@ describe('data-transform', () => {
     });
 
     it('should join an array-valued title with commas', async () => {
-      const { getFirstBasesPropertyValue } =
+      const { getBasesPropertyValue } =
         (await import('../../src/core/property-extraction')) as any;
-      getFirstBasesPropertyValue.mockReturnValueOnce({
+      getBasesPropertyValue.mockReturnValueOnce({
         data: ['Alpha', 'Beta', 'Gamma'],
       });
 
@@ -243,7 +272,7 @@ describe('data-transform', () => {
         getValue: vi.fn(),
       };
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         mockEntry,
         { ...mockSettings, titleProperty: 'authors' },
@@ -285,7 +314,7 @@ describe('data-transform', () => {
         data: 'https://example.com',
       });
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         createUrlEntry(),
         makeUrlSettings(),
@@ -304,7 +333,7 @@ describe('data-transform', () => {
         data: 'obsidian://open?vault=test',
       });
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         createUrlEntry(),
         makeUrlSettings(),
@@ -320,7 +349,7 @@ describe('data-transform', () => {
         (await import('../../src/core/property-extraction')) as any;
       getFirstBasesPropertyValue.mockReturnValueOnce({ data: 'not-a-uri' });
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         createUrlEntry(),
         makeUrlSettings(),
@@ -338,7 +367,7 @@ describe('data-transform', () => {
         data: 'javascript://alert(1)',
       });
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         createUrlEntry(),
         makeUrlSettings(),
@@ -354,7 +383,7 @@ describe('data-transform', () => {
         (await import('../../src/core/property-extraction')) as any;
       getFirstBasesPropertyValue.mockReturnValueOnce({ data: '' });
 
-      const result = basesEntryToCardData(
+      const result = cardDataFor(
         mockApp,
         createUrlEntry(),
         makeUrlSettings(),
@@ -363,6 +392,83 @@ describe('data-transform', () => {
       );
 
       expect(result.hasValidUrl).toBe(false);
+    });
+
+    it('should read the URL through the whole split list', () => {
+      const entry = createUrlEntry();
+
+      cardDataFor(
+        mockApp,
+        entry,
+        makeUrlSettings({ urlProperty: ' url , ,link ' }),
+        'alphabetical',
+        []
+      );
+
+      expect(getFirstBasesPropertyValue).toHaveBeenCalledWith(mockApp, entry, [
+        'url',
+        'link',
+      ]);
+    });
+
+    it('should not read a URL when no URL property is set', () => {
+      cardDataFor(
+        mockApp,
+        createUrlEntry(),
+        makeUrlSettings({ urlProperty: '' }),
+        'alphabetical',
+        []
+      );
+
+      expect(getFirstBasesPropertyValue).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createCardDataContext', () => {
+    const entryFor = (path: string): any => ({
+      file: { path, basename: path, stat: { ctime: 1, mtime: 2 } },
+      getValue: vi.fn(),
+    });
+
+    it('splits every list and resolves the swap into the row and subtitle lists', () => {
+      const context = createCardDataContext(
+        makeSettings({
+          titleProperty: ' note.title , ,file.name',
+          subtitleProperty: 'created time, note.author',
+          urlProperty: 'note.url,note.link',
+        }),
+        'modified time-desc',
+        ['note.tags', 'note.author', 'note.author', '']
+      );
+
+      expect(context.titleProperties).toEqual(['note.title', 'file.name']);
+      expect(context.rowProperties).toEqual(['note.tags', 'note.author']);
+      // The rows name neither timestamp, so the subtitle's created time swaps to the sorted one
+      expect(context.subtitleProperties).toEqual([
+        'modified time',
+        'note.author',
+      ]);
+      expect(context.urlProperties).toEqual(['note.url', 'note.link']);
+      expect(context.needsTags).toBe(true);
+    });
+
+    it('resolves the smart timestamp swap once, however many entries follow', () => {
+      const settings = makeSettings({ titleProperty: '' });
+      const context = createCardDataContext(settings, 'modified time-desc', [
+        'created time',
+      ]);
+      const callsToBuildContext = vi.mocked(toDisplayName).mock.calls.length;
+      expect(callsToBuildContext).toBeGreaterThan(0);
+
+      const cards = ['a.md', 'b.md', 'c.md', 'd.md', 'e.md'].map((path) =>
+        basesEntryToCardData(mockApp, entryFor(path), context)
+      );
+
+      expect(toDisplayName).toHaveBeenCalledTimes(callsToBuildContext);
+      // Each card still shows the swapped row
+      for (const card of cards) {
+        expect(card.properties.map((p) => p.name)).toEqual(['modified time']);
+      }
     });
   });
 
@@ -656,10 +762,10 @@ describe('data-transform', () => {
 
     describe('empty vs missing property detection (Bases)', () => {
       it('should return null for missing property (not in frontmatter)', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         // Missing property returns null
-        getFirstBasesPropertyValue.mockReturnValue(null);
+        getBasesPropertyValue.mockReturnValue(null);
 
         const mockEntry: any = {
           file: { path: 'test.md' },
@@ -688,12 +794,12 @@ describe('data-transform', () => {
       });
 
       it('should return empty string for property that exists but is empty', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const { isCheckboxProperty } =
           (await import('../../src/core/property-display')) as any;
         // Property exists but has null data (empty value in frontmatter)
-        getFirstBasesPropertyValue.mockReturnValue({ data: null });
+        getBasesPropertyValue.mockReturnValue({ data: null });
         // Not a checkbox
         isCheckboxProperty.mockReturnValue(false);
 
@@ -724,12 +830,12 @@ describe('data-transform', () => {
       });
 
       it('should return empty string for property with empty string value', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const { isCheckboxProperty } =
           (await import('../../src/core/property-display')) as any;
         // Property exists with empty string data
-        getFirstBasesPropertyValue.mockReturnValue({ data: '' });
+        getBasesPropertyValue.mockReturnValue({ data: '' });
         isCheckboxProperty.mockReturnValue(false);
 
         const mockEntry: any = {
@@ -758,12 +864,12 @@ describe('data-transform', () => {
       });
 
       it('should return empty string for property with empty array', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const { isCheckboxProperty } =
           (await import('../../src/core/property-display')) as any;
         // Property exists with empty array data
-        getFirstBasesPropertyValue.mockReturnValue({ data: [] });
+        getBasesPropertyValue.mockReturnValue({ data: [] });
         isCheckboxProperty.mockReturnValue(false);
 
         const mockEntry: any = {
@@ -795,9 +901,9 @@ describe('data-transform', () => {
 
     describe('checkbox property handling (Bases)', () => {
       it('should create checkbox marker for boolean true', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
-        getFirstBasesPropertyValue.mockReturnValue({ data: true });
+        getBasesPropertyValue.mockReturnValue({ data: true });
 
         const mockEntry: any = {
           file: { path: 'test.md' },
@@ -825,9 +931,9 @@ describe('data-transform', () => {
       });
 
       it('should create checkbox marker for boolean false', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
-        getFirstBasesPropertyValue.mockReturnValue({ data: false });
+        getBasesPropertyValue.mockReturnValue({ data: false });
 
         const mockEntry: any = {
           file: { path: 'test.md' },
@@ -855,12 +961,12 @@ describe('data-transform', () => {
       });
 
       it('should create indeterminate marker when checkbox property has null data', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const { isCheckboxProperty } =
           (await import('../../src/core/property-display')) as any;
         // Property exists but has null data (empty value)
-        getFirstBasesPropertyValue.mockReturnValue({ data: null });
+        getBasesPropertyValue.mockReturnValue({ data: null });
         // Property is registered as checkbox widget
         isCheckboxProperty.mockReturnValue(true);
 
@@ -890,12 +996,12 @@ describe('data-transform', () => {
       });
 
       it('should return empty string for non-checkbox property with null data', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const { isCheckboxProperty } =
           (await import('../../src/core/property-display')) as any;
         // Property exists but has null data (empty value)
-        getFirstBasesPropertyValue.mockReturnValue({ data: null });
+        getBasesPropertyValue.mockReturnValue({ data: null });
         // Property is not a checkbox
         isCheckboxProperty.mockReturnValue(false);
 
@@ -937,12 +1043,12 @@ describe('data-transform', () => {
       };
 
       it('should render a file-typed value as a wikilink with basename display', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const file = new TFile();
         file.path = 'Notes/Test.md';
         file.basename = 'Test';
-        getFirstBasesPropertyValue.mockReturnValue({
+        getBasesPropertyValue.mockReturnValue({
           icon: 'file',
           app: mockApp,
           file,
@@ -965,9 +1071,9 @@ describe('data-transform', () => {
       });
 
       it('should leave values carrying .data unchanged', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
-        getFirstBasesPropertyValue.mockReturnValue({ data: 'plain value' });
+        getBasesPropertyValue.mockReturnValue({ data: 'plain value' });
 
         const mockEntry: any = {
           file: { path: 'test.md' },
@@ -988,13 +1094,13 @@ describe('data-transform', () => {
 
     describe('date-typed values (Bases)', () => {
       it('should use styled formatting for a property isTimestampProperty recognises', async () => {
-        const { getFirstBasesPropertyValue } =
+        const { getBasesPropertyValue } =
           (await import('../../src/core/property-extraction')) as any;
         const { extractTimestamp, isTimestampProperty } =
           (await import('../../src/core/render-utils')) as any;
 
         const dateValue = { icon: 'lucide-calendar', date: new Date(9999) };
-        getFirstBasesPropertyValue.mockReturnValue(dateValue);
+        getBasesPropertyValue.mockReturnValue(dateValue);
         extractTimestamp.mockReturnValueOnce({
           timestamp: 9999,
           isDateOnly: false,
@@ -1337,7 +1443,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   it('carries the override when the dropdown reads property and the value is a colour', () => {
     vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#111111']);
 
-    const card = basesEntryToCardData(
+    const card = cardDataFor(
       app,
       entry,
       settings({
@@ -1356,7 +1462,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   it('carries nothing when the property value is not a colour', () => {
     vi.mocked(getAllPropertyValueStrings).mockReturnValue(['not a colour']);
 
-    const card = basesEntryToCardData(
+    const card = cardDataFor(
       app,
       entry,
       settings({
@@ -1373,7 +1479,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   it('carries nothing while the dropdown reads a preset, property key or not', () => {
     vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#222222']);
 
-    const card = basesEntryToCardData(
+    const card = cardDataFor(
       app,
       entry,
       settings({
@@ -1389,7 +1495,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('carries nothing in property mode with no property chosen', () => {
-    const card = basesEntryToCardData(
+    const card = cardDataFor(
       app,
       entry,
       settings({
@@ -1410,7 +1516,7 @@ describe('basesEntryToCardData — colour overrides', () => {
         propertyString === 'note.ink' ? ['#333333'] : ['#444444']
     );
 
-    const card = basesEntryToCardData(
+    const card = cardDataFor(
       app,
       entry,
       settings({
@@ -1452,7 +1558,7 @@ describe('basesEntryToCardData — icon property', () => {
   });
 
   const read = (over: Record<string, unknown>) =>
-    basesEntryToCardData(app, entry, settings(over), '', []);
+    cardDataFor(app, entry, settings(over), '', []);
 
   beforeEach(() => {
     vi.clearAllMocks();

@@ -1,5 +1,5 @@
 /**
- * Utility functions to read Style Settings values from CSS variables and body classes
+ * Utility functions to read Style Settings values from CSS variables and body classes, plus the per-document registry of body-class and stylesheet observers that tells subscribed views when those values change.
  */
 
 import {
@@ -25,103 +25,31 @@ const cssTextCache = new Map<string, string>();
  *  closed — until the next render cycle happened to clear it. */
 let containerSpacingCache = new WeakMap<HTMLElement, number>();
 
-/** Matches `dynamic-views-` prefixed class names on body */
-const DYNAMIC_VIEWS_CLASS_PATTERN = /\bdynamic-views-\S+/g;
+/**
+ * Matches `dynamic-views-` prefixed class names on body, except the two the plugin toggles itself: `dynamic-views-dragging` (drag.ts) and `dynamic-views-image-zoomed` (image-viewer.ts).
+ *
+ * Neither is a Style Settings option, and every drag start and end and every image viewer open and close would otherwise clear the CSS text cache and rehash.
+ */
+const STYLE_SETTINGS_CLASS_PATTERN =
+  /\bdynamic-views-(?!(?:dragging|image-zoomed)(?!\S))\S+/g;
 
 /**
- * Set on body once Style Settings has applied its per-setting classes.
- *
- * Style Settings adds `css-settings-manager` to body roughly a second before
- * `initClasses()` runs. CSS that means "Style Settings is installed AND the user
- * unchecked this toggle" cannot gate on `css-settings-manager` alone: during that
- * window the toggle's class is legitimately absent, so the rule fires and the
- * setting reads as switched off. Bold titles visibly dropped to regular weight
- * for the duration. Gate on this class instead.
+ * Matches the File type indicator classes, the one Style Settings option that
+ * changes card DOM without changing card text: it decides whether a titleless
+ * card builds its promoted marker row at all.
  */
-export const STYLE_SETTINGS_READY_CLASS = 'dynamic-views-ss-ready';
-
-/**
- * Class prefixes Style Settings is guaranteed to have applied once `initClasses()`
- * has run — each belongs to a `class-select` with `allowEmpty: false` and a
- * `default:`, so a value is always emitted. Several are listed from different
- * setting groups so retiring any one setting cannot silently break the signal.
- */
-const STYLE_SETTINGS_INITIALIZED_SENTINELS = [
-  'dynamic-views-title-case-',
-  'dynamic-views-title-size-',
-  'dynamic-views-group-value-case-',
-  'dynamic-views-tag-style-',
-];
-
-/**
- * Add or remove {@link STYLE_SETTINGS_READY_CLASS} on the given document's body to
- * match whether Style Settings has finished applying its classes.
- *
- * Idempotent: `classList.toggle` with an explicit force value mutates nothing when
- * the state already matches, so calling this from a body-class observer settles
- * after one extra no-op pass rather than looping.
- */
-export function syncStyleSettingsReadyFlag(doc: Document): void {
-  const { className } = doc.body;
-  const ready = STYLE_SETTINGS_INITIALIZED_SENTINELS.some((prefix) =>
-    className.includes(prefix)
-  );
-  doc.body.classList.toggle(STYLE_SETTINGS_READY_CLASS, ready);
-}
-
-/**
- * Matches Style Settings classes that change card geometry.
- *
- * Two kinds. Text metrics — font size presets, bold, italic, small caps and case
- * transforms — change how tall a text element measures. The File type indicator
- * decides whether a titleless card builds its promoted marker row at all, which
- * changes the card's DOM, not just its paint.
- *
- * Longer element stems precede their prefixes so `property-name` is not
- * consumed by `property`.
- */
-const LAYOUT_HASH_CLASS_PATTERN =
-  /\bdynamic-views-(?:(?:group-property|group-value|group-count|property-name|text-preview|subtitle|property|title|tag)-(?:size-\S+|case-\S+|bold|italic|small-caps)|file-type-\S+)\b/g;
+const LAYOUT_HASH_CLASS_PATTERN = /\bdynamic-views-file-type-\S+\b/g;
 
 /**
  * Matches Style Settings classes that move title or subtitle text metrics without
  * changing card DOM or text.
  *
- * Alignment and hyphenation are `class-select`/`class-toggle` and sit in neither
- * hash, so nothing re-renders for them — deliberately, since a re-render is far
- * more than they need. They do invalidate a measured poster clip.
+ * Hyphenate is a `class-toggle` and sits in neither hash, so nothing re-renders
+ * for it — deliberately, since a re-render is far more than it needs. It does
+ * invalidate a measured poster clip.
  */
 const TEXT_METRICS_CLASS_PATTERN =
-  /\bdynamic-views-(?:title|subtitle)-(?:align-\S+|hyphenate)\b/g;
-
-/**
- * Style Settings variables with the same property, delivered through the
- * stylesheet rather than a body class — the two fonts and the two custom sizes are
- * `variable-text`, so they reach only the stylesheet observer.
- */
-const TEXT_METRICS_VARIABLES = [
-  '--dynamic-views-title-font',
-  '--dynamic-views-subtitle-font',
-  '--dynamic-views-title-size-custom',
-  '--dynamic-views-subtitle-size-custom',
-];
-
-/**
- * Snapshot of the four variables above, for a before/after comparison.
- *
- * Read from computed style directly and never through getCSSVariable or
- * getCSSTextVariable: those memoise into cssTextCache, which only
- * clearStyleSettingsCache() empties and which the stylesheet observer never calls
- * — so a before/after pair taken through them returns the same cached value twice
- * and can never fire.
- */
-function readTextMetricsVariables(doc: Document): string {
-  const win = doc.defaultView ?? window;
-  const style = win.getComputedStyle(doc.body);
-  return TEXT_METRICS_VARIABLES.map((name) =>
-    style.getPropertyValue(name)
-  ).join('\0');
-}
+  /\bdynamic-views-(?:title|subtitle)-hyphenate\b/g;
 
 /** Sorted `dynamic-views-` classes a pattern matches, for comparing two class strings. */
 function matchClasses(className: string, pattern: RegExp): string {
@@ -131,15 +59,7 @@ function matchClasses(className: string, pattern: RegExp): string {
 /** Matches every Dynamic Views custom-property declaration (name AND value) in a stylesheet's text. */
 const DYNAMIC_VIEWS_DECLARATION_PATTERN = /--dynamic-views-[\w-]*:[^;]*/g;
 
-/**
- * Snapshot of every Dynamic Views declaration in `text`, for a before/after
- * comparison against the whole `#css-settings-manager` stylesheet — which
- * Style Settings rewrites in full on every write of ANY plugin or theme, not
- * just this one. A presence-only check (`text.includes('--dynamic-views-')`)
- * is true forever once a single option is set, so it reruns the update
- * pipeline on every unrelated write; diffing the actual declarations catches
- * only genuine Dynamic Views changes.
- */
+/** Id of the <style> element Style Settings writes its CSS variables into. */
 const SETTINGS_STYLE_ID = 'css-settings-manager';
 
 /** Whether a <head> mutation touched the Style Settings stylesheet: its text changed, or an element carrying its id was added or removed. */
@@ -157,6 +77,15 @@ function isSettingsStyleMutation(mutation: MutationRecord): boolean {
   );
 }
 
+/**
+ * Snapshot of every Dynamic Views declaration in `text`, for a before/after
+ * comparison against the whole `#css-settings-manager` stylesheet — which
+ * Style Settings rewrites in full on every write of ANY plugin or theme, not
+ * just this one. A presence-only check (`text.includes('--dynamic-views-')`)
+ * is true forever once a single option is set, so it reruns the update
+ * pipeline on every unrelated write; diffing the actual declarations catches
+ * only genuine Dynamic Views changes.
+ */
 function snapshotDynamicViewsDeclarations(text: string | null): string {
   return (text?.match(DYNAMIC_VIEWS_DECLARATION_PATTERN) ?? []).join(';');
 }
@@ -384,6 +313,8 @@ export function shouldHideMissingProperties(): boolean {
  * off for Masonry, which is when the setting names Grid alone or neither
  * view; with trimming on, contain's height is min(actual aspect ratio,
  * slider) and only the image reveals the actual ratio.
+ *
+ * Takes the owning document's body, not the main window's the hashes read: Style Settings writes the main window first, which is harmless for change detection but would put layout math ahead of a popout's own CSS.
  */
 export function isFixedHeightForMasonry(
   body: Element,
@@ -507,38 +438,66 @@ export function getStyleSettingsHash(): string {
 }
 
 /**
- * Hash of Style Settings that change card geometry but not card text content.
- * Kept separate from getStyleSettingsHash so a size change relayouts without
- * discarding cached text previews. The File type indicator lives here for the
- * same reason: it rebuilds card DOM, but no card's extracted text changes.
+ * Hash of Style Settings that change card DOM but not card text content — the
+ * File type indicator. Kept separate from getStyleSettingsHash so a mode change
+ * re-renders without discarding cached text previews: no card's extracted text
+ * changes with it.
  */
 export function getStyleSettingsLayoutHash(): string {
-  return (document.body.className.match(LAYOUT_HASH_CLASS_PATTERN) ?? [])
-    .sort()
-    .join(',');
+  return matchClasses(document.body.className, LAYOUT_HASH_CLASS_PATTERN);
 }
 
+/** Both hashes as one comparable string, so the body-class observer notifies on a change to either. */
+function combinedStyleSettingsHash(): string {
+  return getStyleSettingsHash() + '\0' + getStyleSettingsLayoutHash();
+}
+
+/** One view's Style Settings callbacks, as registered through {@link setupStyleSettingsObserver}. */
+interface StyleSettingsSubscriber {
+  onStyleChange: () => void;
+  onMeasureOnlyChange?: () => void;
+}
+
+/** The body-class and stylesheet observers one document shares across every view rendered in it. */
+interface DocumentStyleObservers {
+  subscribers: Set<StyleSettingsSubscriber>;
+  disconnect(): void;
+}
+
+/** Keyed weakly so a closed popout's document is never kept alive by an entry a view failed to release. */
+const styleObserversByDocument = new WeakMap<
+  Document,
+  DocumentStyleObservers
+>();
+
 /**
- * Setup MutationObserver for Dynamic Views settings changes
- * Watches body class changes (plugin + Style Settings) and Style Settings stylesheet changes
- * @param onMeasureOnlyChange - Fired for settings that move text metrics without
- * changing card DOM, which need a re-measure but must never trigger a re-render.
- * @returns Cleanup function to disconnect observer
+ * Build the body-class and stylesheet observer pair for one document.
+ *
+ * The change baselines live here, per document, so one mutation is hashed once however many views the document holds.
  */
-export function setupStyleSettingsObserver(
-  onStyleChange: () => void,
-  containerEl: HTMLElement,
-  onMeasureOnlyChange?: () => void
-): () => void {
-  // Derive document/window from containerEl so popout windows observe their own body,
-  // not the main window's body (which updates ~51ms earlier, causing layout glitches)
-  const doc = containerEl.ownerDocument;
+function createDocumentStyleObservers(doc: Document): DocumentStyleObservers {
   const win = doc.defaultView ?? window;
   const MO = win.MutationObserver ?? MutationObserver;
+  const subscribers = new Set<StyleSettingsSubscriber>();
+
+  // Iterates a snapshot so a view subscribing mid-fan-out waits for the next change, as a new observer never received records queued before it existed.
+  const notifySubscribers = (
+    invoke: (subscriber: StyleSettingsSubscriber) => void
+  ): void => {
+    for (const subscriber of [...subscribers]) {
+      // A view unsubscribed mid-fan-out is skipped: its own observer, once disconnected, delivered nothing further.
+      if (!subscribers.has(subscriber)) continue;
+      // Each view used to own its observer callback, so one view's throw could not stop another's update — the try/catch keeps that.
+      try {
+        invoke(subscriber);
+      } catch (error) {
+        console.error('Dynamic Views: Style Settings subscriber failed', error);
+      }
+    }
+  };
 
   // Hash of JS-relevant Style Settings — only fire callback when actual values change
-  let prevHash = getStyleSettingsHash() + '\0' + getStyleSettingsLayoutHash();
-  let prevTextMetricsVars = readTextMetricsVariables(doc);
+  let prevHash = combinedStyleSettingsHash();
 
   // Observer for body class changes (Style Settings class-toggle settings)
   const bodyObserver = new MO((mutations) => {
@@ -547,48 +506,35 @@ export function setupStyleSettingsObserver(
         mutation.type === 'attributes' &&
         mutation.attributeName === 'class'
       ) {
-        // Before the diff below: the ready flag must land in the same frame Style
-        // Settings applies its classes, or the gated rules flash their off state.
-        syncStyleSettingsReadyFlag(doc);
+        // Skip when no Style Settings class changed (e.g., is-grabbing, theme classes, the plugin's own drag and image viewer classes)
+        if (
+          matchClasses(
+            mutation.oldValue ?? '',
+            STYLE_SETTINGS_CLASS_PATTERN
+          ) === matchClasses(doc.body.className, STYLE_SETTINGS_CLASS_PATTERN)
+        ) {
+          break;
+        }
 
-        // Skip when no dynamic-views- class changed (e.g., is-grabbing, theme classes)
-        const oldDV =
-          (mutation.oldValue ?? '')
-            .match(DYNAMIC_VIEWS_CLASS_PATTERN)
-            ?.sort()
-            .join(' ') ?? '';
-        const newDV =
-          doc.body.className
-            .match(DYNAMIC_VIEWS_CLASS_PATTERN)
-            ?.sort()
-            .join(' ') ?? '';
-        if (oldDV === newDV) break;
-
-        // Alignment and hyphenation reach neither hash, so the block below never
-        // fires for them — they get a poster re-clip instead of a render.
+        // Hyphenation reaches neither hash, so the block below never fires for it — it gets a poster re-clip instead of a render.
         if (
           matchClasses(mutation.oldValue ?? '', TEXT_METRICS_CLASS_PATTERN) !==
           matchClasses(doc.body.className, TEXT_METRICS_CLASS_PATTERN)
         ) {
-          onMeasureOnlyChange?.();
+          notifySubscribers((subscriber) => subscriber.onMeasureOnlyChange?.());
         }
 
         // Only fire if JS-relevant settings actually changed
         clearStyleSettingsCache(); // Must clear before re-hashing
-        const newHash =
-          getStyleSettingsHash() + '\0' + getStyleSettingsLayoutHash();
+        const newHash = combinedStyleSettingsHash();
         if (newHash !== prevHash) {
           prevHash = newHash;
-          onStyleChange();
+          notifySubscribers((subscriber) => subscriber.onStyleChange());
         }
         break;
       }
     }
   });
-
-  // Seed the flag for views opened after Style Settings already settled — the
-  // observer only fires on subsequent mutations
-  syncStyleSettingsReadyFlag(doc);
 
   bodyObserver.observe(doc.body, {
     attributes: true,
@@ -596,7 +542,7 @@ export function setupStyleSettingsObserver(
     attributeFilter: ['class'],
   });
 
-  // Observer for Style Settings stylesheet changes (slider/variable settings). Style Settings writes a <style id="css-settings-manager"> into <head>; the main window mutates that element in place, but a popout's copy is replaced by a new element on every write (measured), so the observer watches <head> and re-reads whichever element carries the id now. Watching <head> also catches the element being created after this view set up.
+  // Observer for Style Settings stylesheet changes (slider/variable settings). Style Settings writes a <style id="css-settings-manager"> into <head>; the main window mutates that element in place, but a popout's copy is replaced by a new element on every write (measured), so the observer watches <head> and re-reads whichever element carries the id now. Watching <head> also catches the element being created after the pair set up.
   const readSettingsCss = (): string | null =>
     doc.getElementById(SETTINGS_STYLE_ID)?.textContent ?? null;
   let prevDeclarations = snapshotDynamicViewsDeclarations(readSettingsCss());
@@ -608,20 +554,14 @@ export function setupStyleSettingsObserver(
     if (nextDeclarations === prevDeclarations) return;
     prevDeclarations = nextDeclarations;
 
-    // Compared rather than fired blind: this observer runs on any
-    // `--dynamic-views-` mutation, so an unconditional measure here would run on
-    // every slider tick of every setting.
-    const nextVars = readTextMetricsVariables(doc);
-    if (nextVars !== prevTextMetricsVars) {
-      prevTextMetricsVars = nextVars;
-      onMeasureOnlyChange?.();
-    }
     // getStyleSettingsHash() reads its six text variables through
     // cssTextCache, so a genuine change must invalidate the cache before
     // onStyleChange() rebuilds the hash, or the rebuild reads the stale
     // cached value and early-returns.
     clearStyleSettingsCache();
-    onStyleChange();
+    // Rebaselined here too: the hash reads stylesheet variables, so without it the document's next plugin body class change compares against a pre-write hash and re-notifies every view for a change they have already rendered.
+    prevHash = combinedStyleSettingsHash();
+    notifySubscribers((subscriber) => subscriber.onStyleChange());
   });
 
   styleObserver.observe(doc.head, {
@@ -630,8 +570,53 @@ export function setupStyleSettingsObserver(
     subtree: true,
   });
 
+  return {
+    subscribers,
+    disconnect: () => {
+      bodyObserver.disconnect();
+      styleObserver.disconnect();
+    },
+  };
+}
+
+/**
+ * Subscribe a view to Dynamic Views settings changes: body class changes (plugin + Style Settings) and Style Settings stylesheet changes.
+ *
+ * One observer pair per document, fanning out to every subscribed view — so a body class mutation is diffed and hashed once per document, not once per view.
+ * @param onMeasureOnlyChange - Fired for settings that move text metrics without
+ * changing card DOM, which need a re-measure but must never trigger a re-render.
+ * @returns Unsubscribe function, safe to call more than once. The document's last view out disconnects its pair.
+ */
+export function setupStyleSettingsObserver(
+  onStyleChange: () => void,
+  containerEl: HTMLElement,
+  onMeasureOnlyChange?: () => void
+): () => void {
+  // Derive document/window from containerEl so popout windows observe their own body,
+  // not the main window's body (which updates ~51ms earlier, causing layout glitches)
+  const doc = containerEl.ownerDocument;
+
+  let observers = styleObserversByDocument.get(doc);
+  if (!observers) {
+    observers = createDocumentStyleObservers(doc);
+    styleObserversByDocument.set(doc, observers);
+  }
+  const subscriber: StyleSettingsSubscriber = {
+    onStyleChange,
+    onMeasureOnlyChange,
+  };
+  observers.subscribers.add(subscriber);
+
+  let subscribed = true;
   return () => {
-    bodyObserver.disconnect();
-    styleObserver.disconnect();
+    if (!subscribed) return;
+    subscribed = false;
+    observers.subscribers.delete(subscriber);
+    if (observers.subscribers.size > 0) return;
+    observers.disconnect();
+    // Never evict a newer pair another view has since built for this document
+    if (styleObserversByDocument.get(doc) === observers) {
+      styleObserversByDocument.delete(doc);
+    }
   };
 }

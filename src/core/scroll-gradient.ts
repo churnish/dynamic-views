@@ -356,6 +356,18 @@ export function initializeScrollGradientsForCards(cards: HTMLElement[]): void {
   initializeGradientFields(fields, isColumnMode);
 }
 
+/** Field-scoped batch variant of updateScrollGradient: writes the same classes, but reads every field before writing any, so a batch pays one layout instead of one per field. A paired field is updated only once its pair is measured. */
+export function updateScrollGradients(fields: Iterable<HTMLElement>): void {
+  const visibleFields: HTMLElement[] = [];
+  for (const field of fields) {
+    // Dimension reads inside a content-hidden card trigger Chromium's content-visibility warning
+    if (!field.closest('.card')?.classList.contains(CONTENT_HIDDEN_CLASS)) {
+      visibleFields.push(field);
+    }
+  }
+  initializeGradientFields(visibleFields, false);
+}
+
 /**
  * Determines the vertical gradient class based on scroll position.
  * Returns null if not scrollable or scrolled to both ends.

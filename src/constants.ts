@@ -3,6 +3,7 @@ import type {
   ViewDefaults,
   BasesDefaults,
   ViewKind,
+  SettingsTemplate,
 } from './types';
 
 /** Valid image file extensions supported by the plugin */
@@ -22,15 +23,50 @@ export const VALID_IMAGE_EXTENSIONS: string[] = [
 export const GRID_VIEW_TYPE = 'dynamic-views-grid';
 export const MASONRY_VIEW_TYPE = 'dynamic-views-masonry';
 
-/** Whether `type` is one of Dynamic Views' two Bases card view types. */
+/** Whether `type` is Dynamic Views' Grid or Masonry view type. */
 export function isCardViewType(
   type: string
 ): type is typeof GRID_VIEW_TYPE | typeof MASONRY_VIEW_TYPE {
   return type === GRID_VIEW_TYPE || type === MASONRY_VIEW_TYPE;
 }
 
+/** One card view's identity, as every site that names both views reads it. */
+export interface CardViewDefinition<Kind extends ViewKind = ViewKind> {
+  kind: Kind;
+  type: typeof GRID_VIEW_TYPE | typeof MASONRY_VIEW_TYPE;
+  /** A proper noun, never sentence-cased: the Bases view name, and the view's word in every ribbon, command, menu and notice. "Grid" rather than "Cards", which names the built-in Bases view. */
+  label: string;
+  icon: string;
+}
+
+/**
+ * The card views the plugin registers — the one table registration, ribbons, commands, menus and notices all read.
+ *
+ * Keyed by kind, and the mapped type fails to compile when a kind is missing or a row names another. Iterated through `Object.values`, which keeps insertion order for these non-numeric keys, so Grid comes first everywhere the pair is listed.
+ */
+export const CARD_VIEWS: {
+  readonly [Kind in ViewKind]: Readonly<CardViewDefinition<Kind>>;
+} = {
+  grid: {
+    kind: 'grid',
+    type: GRID_VIEW_TYPE,
+    label: 'Grid',
+    icon: 'lucide-grid-2x-2',
+  },
+  masonry: {
+    kind: 'masonry',
+    type: MASONRY_VIEW_TYPE,
+    label: 'Masonry',
+    icon: 'panels-right-bottom',
+  },
+};
+
+/** Every view kind, in table order — for stores keyed by kind. */
+export const VIEW_KINDS: readonly ViewKind[] = Object.values(CARD_VIEWS).map(
+  (view) => view.kind
+);
+
 export const PLUGIN_SETTINGS: PluginSettings = {
-  randomizeAction: 'shuffle',
   openOnTitle: false,
   openRandomInNewTab: true,
   smartTimestamp: false,
@@ -64,7 +100,7 @@ export const SEEDED_TITLE_PROPERTY = 'file.name';
  * so the seed-then-template order is written once rather than twice.
  */
 export function newViewOverrides(
-  template?: Partial<ViewDefaults>
+  template?: SettingsTemplate
 ): Partial<ViewDefaults> {
   return {
     titleProperty: SEEDED_TITLE_PROPERTY,
@@ -154,6 +190,20 @@ export const VIEW_DEFAULTS: ViewDefaults = {
 /** Masonry defaults to 2 minimum columns; all other view types default to 1. */
 export function getMinimumColumnsDefault(viewType?: ViewKind): 1 | 2 {
   return viewType === 'masonry' ? 2 : 1;
+}
+
+/** Bases YAML's dropdown spelling for a resolved minimumColumns value. */
+export function toMinimumColumnsYaml(value: 1 | 2): 'one' | 'two' {
+  return value === 1 ? 'one' : 'two';
+}
+
+/** The minimumColumns value Bases YAML's dropdown spelling names, or undefined
+ *  for anything else — a hand-edited value has no per-field default to repair
+ *  it to, unlike every other enum field. */
+export function fromMinimumColumnsYaml(value: unknown): 1 | 2 | undefined {
+  if (value === 'one') return 1;
+  if (value === 'two') return 2;
+  return undefined;
 }
 
 export const BASES_DEFAULTS: BasesDefaults = {

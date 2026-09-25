@@ -21,7 +21,6 @@ export type ViewKind = 'grid' | 'masonry';
 
 /** Plugin-level settings (settings tab only, not per-view) */
 export interface PluginSettings {
-  randomizeAction: string;
   openOnTitle: boolean;
   openRandomInNewTab: boolean;
   smartTimestamp: boolean;
@@ -249,7 +248,7 @@ export interface FocusState {
   hoveredEl: HTMLElement | null;
 }
 
-/** What a card view remembers about a card being deleted, so the render that
+/** What a view remembers about a card being deleted, so the render that
  *  follows can put the ring on whichever card takes its place.
  *
  *  Captured before the delete reaches the vault, because afterwards the card is
@@ -272,4 +271,6 @@ export interface PendingDeleteFocus {
   y: number;
   /** Where the pane sat before the delete — a delete must not move it. */
   scrollTop: number;
+  /** Whether promptForDeletion has resolved. It resolves only once Obsidian's unlinked-attachment question closes, and that question opens before the delete's render, so a render can find the record still unsettled. */
+  settled: boolean;
 }

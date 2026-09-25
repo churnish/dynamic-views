@@ -8,27 +8,42 @@
 
 import type { BasesViewConfig } from 'obsidian';
 import type { SettingsTemplate, ViewDefaults, ViewKind } from '../types';
-import { SEEDED_TITLE_PROPERTY, VIEW_DEFAULTS } from '../constants';
+import {
+  getMinimumColumnsDefault,
+  SEEDED_TITLE_PROPERTY,
+  toMinimumColumnsYaml,
+  VIEW_DEFAULTS,
+} from '../constants';
 import { repairViewSettingsRecord } from '../core/view-validation';
 import { isUninitializedViewRecord } from './base-file';
 
 /**
- * Keys allowed in Dynamic Views .base view entries.
- * Intentional allowlist — strips stale keys from older plugin versions.
- * Forward-compatibility risk accepted: if Obsidian adds new Bases-native view
- * keys, they must be added here or they'll be silently removed on first render.
+ * Keys allowed in a view's config record — the `data` a live config's `getAll()` returns, or the same shape `createBaseFile` builds for a new view.
+ *
+ * Bases' own properties (`type`, `name`, `filters`, `groupBy`, `order`, `sort`, `limit`, `summaries`) live on the config itself and never enter that record, so they need no entry.
+ *
+ * The native keys below are what Obsidian's own Table, Cards, List and Board views store in `data`. A layout switch keeps the view's `data`, so they stay allowed: stripping them would reset those settings when the view is switched back. `cardSize` and `imageFit` are also Dynamic Views' own keys and get this plugin's validation.
+ *
+ * Checked against Obsidian 1.14.2 (app.js). Forward-compatibility risk accepted: a native key a later version adds is stripped until it is listed here.
  */
-export const ALLOWED_VIEW_KEYS = new Set<string>([
-  // Bases-native keys
-  'type',
-  'name',
-  'filters',
-  'groupBy',
-  'order',
-  'sort',
+const ALLOWED_VIEW_KEYS = new Set<string>([
+  // Table
   'columnSize',
-  'limit',
-  'summaries',
+  'rowHeight',
+  // Cards
+  'cardSize',
+  // Cards, Board
+  'image',
+  'imageFit',
+  'imageAspectRatio',
+  // List
+  'markers',
+  'indentProperties',
+  'separator',
+  // Board
+  'hideEmptyGroups',
+  'groupOrder',
+  'columnWidth',
   // Dynamic Views settings (ViewDefaults)
   ...(Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]),
   // Internal markers
@@ -46,8 +61,15 @@ export const ALLOWED_VIEW_KEYS = new Set<string>([
  * keys that changed, in clone key order, then removals: a changed or added key
  * maps to its new value, and a key the clone lost maps to `null`, which
  * `config.set()` deletes. A lost key whose original value was already
- * `undefined` — a picker-cleared key — is skipped: it is already effectively
- * absent, so sending `null` would be a no-op `config.set()` call.
+ * `undefined` — a picker-cleared key — is skipped: `config.set(key, null)` on
+ * a key that is already absent is not a no-op — it still serializes the whole
+ * query and runs `controller.update()` (see below) — so skipping it avoids
+ * that wasted save and update rather than avoiding a no-op.
+ *
+ * The order matters beyond readability: `config.set()` appends a new key at
+ * the end of Obsidian's own key order, and Obsidian serializes `data` in that
+ * order when it saves the `.base` file — so the order this function emits the
+ * patch in becomes the order the keys are written to disk.
  *
  * A picker-cleared key (present, value `undefined`) counts as present for the
  * `in` checks below, so on an uninitialized view it blocks its template value
@@ -58,11 +80,14 @@ export const ALLOWED_VIEW_KEYS = new Set<string>([
  * `controller.update()` — measured 22ms for 20 sets on an M4 Pro with a
  * 715-byte base, scaling with file size × patch size, once per config object;
  * no documented batch API exists.
+ *
+ * `previousKind`, when given and different from `viewKind`, is the layout this same config rendered as just before a layout switch — used only to carry `minimumColumns` over, since it is the one setting whose default differs by layout.
  */
 export function planViewConfigRepair(
   record: Readonly<Record<string, unknown>>,
   viewKind: ViewKind,
-  template: SettingsTemplate | undefined
+  template?: SettingsTemplate,
+  previousKind?: ViewKind
 ): Map<string, unknown> {
   const clone: Record<string, unknown> = { ...record };
 
@@ -83,9 +108,7 @@ export function planViewConfigRepair(
         // Bases YAML uses dropdown keys ('one'|'two')
         const yamlValue =
           key === 'minimumColumns' && typeof value === 'number'
-            ? value === 1
-              ? 'one'
-              : 'two'
+            ? toMinimumColumnsYaml(value as 1 | 2)
             : value;
         if (!(key in clone)) {
           clone[key] = yamlValue;
@@ -97,6 +120,17 @@ export function planViewConfigRepair(
       clone.titleProperty = SEEDED_TITLE_PROPERTY;
     }
     clone.newView = false;
+  }
+
+  // A layout switch carries the previous layout's column count into a record that never stored one — minimumColumns is the only setting whose default differs by layout, so leaving this to the new layout's own default would otherwise change the column count of a view that never made that choice.
+  if (
+    previousKind !== undefined &&
+    previousKind !== viewKind &&
+    !('minimumColumns' in clone)
+  ) {
+    clone.minimumColumns = toMinimumColumnsYaml(
+      getMinimumColumnsDefault(previousKind)
+    );
   }
 
   repairViewSettingsRecord(clone, {
@@ -120,28 +154,28 @@ export function planViewConfigRepair(
 }
 
 /**
- * The current in-memory contents of one view's config, as a plain record
- * `planViewConfigRepair` can clone and diff.
+ * Apply a `planViewConfigRepair()` patch to a plain record: `null` deletes the
+ * key, anything else assigns it — the same semantics `BasesViewConfig.set()`
+ * uses on a live config, so this is what `createBaseFile` calls to complete a
+ * brand-new view's data record before the file is written.
+ */
+export function applyViewConfigPatch(
+  record: Record<string, unknown>,
+  patch: Map<string, unknown>
+): void {
+  for (const [key, value] of patch) {
+    if (value === null) delete record[key];
+    else record[key] = value;
+  }
+}
+
+/**
+ * The current in-memory contents of one view's config, as a plain record `planViewConfigRepair` can clone and diff, or undefined when the build has no `getAll()`.
  *
- * `config.getAll()` is the live `data` object — no schema-default fallback,
- * no unknown-key strip — or a fresh `{}` while nothing is stored. When absent
- * (an older Obsidian without the API), rebuild the same shape from `.get()`
- * over the allowed keys plus the two initialization markers this file also
- * reads. The fallback drops the unknown-key strip, and a picker-cleared key
- * vanishes there too, so it no longer blocks the seed or the gap-fill.
+ * `config.getAll()` is the live `data` object, or a fresh `{}` while nothing is stored. It is undocumented but present in Obsidian 1.14.2, and the plugin's minimum app version is 1.14.0, so no fallback rebuilds the record from `get()`: the caller skips the repair instead of guessing.
  */
 export function readViewConfigRecord(
   config: BasesViewConfig
-): Record<string, unknown> {
-  if (config.getAll) return config.getAll();
-  const record: Record<string, unknown> = {};
-  for (const key of [
-    ...ALLOWED_VIEW_KEYS,
-    'id',
-    '_dynamic-views-initialized',
-  ]) {
-    const value = config.get(key);
-    if (value !== undefined) record[key] = value;
-  }
-  return record;
+): Record<string, unknown> | undefined {
+  return config.getAll?.();
 }

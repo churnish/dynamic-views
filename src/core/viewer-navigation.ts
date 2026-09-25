@@ -1,8 +1,13 @@
 /**
- * Pure deciders for image viewer navigation: the index stepper that arrow keys and swipes share, and the swipe arm and commit tests.
+ * Pure deciders for image viewer navigation: the index stepper that arrow keys and swipes share, the swipe arm and commit tests, and the key zoom step.
  *
- * The stepper mirrors the stepping rules of `createSlideshowNavigator` in slideshow.ts: navigation always wraps at the ends, and known-broken entries are skipped with an exhaustion guard. The swipe deciders port the native lightbox's `checkEdges`, `detectGesture` and `commitHorizontalSwipe`.
+ * The stepper mirrors the stepping rules of `createSlideshowNavigator` in slideshow.ts: navigation always wraps at the ends, and known-broken entries are skipped with an exhaustion guard. The swipe deciders port the native image viewer's `checkEdges`, `detectGesture` and `commitHorizontalSwipe`.
  */
+
+/** Native's zoom ceiling, shared by every zoom path — wheel, pinch, keys. */
+export const VIEWER_MAX_ZOOM = 10;
+/** The multiplicative step of native's `=` and `-` keys. */
+const KEY_ZOOM_FACTOR = 1.2;
 
 /** Travel a one-finger drag must exceed before native's `detectGesture` arms anything — the swipe here and the dismiss in image-viewer-gestures.ts share it. */
 export const GESTURE_MIN_TRAVEL_PX = 20;
@@ -111,4 +116,12 @@ export function computeExitDurationMs(
 ): number {
   const remaining = Math.max(0, 1 - Math.abs(travelled) / target);
   return Math.max(EXIT_MIN_MS, Math.round(EXIT_MAX_MS * remaining));
+}
+
+/** Native's `=`/`-` key zoom, verbatim: a 1.2x step rounded to one decimal away from the current zoom, so repeated presses land on 1.2, 1.5, 1.8. The product goes through `toFixed(2)` first so float noise cannot push the ceiling or floor a whole tenth. */
+export function computeKeyZoom(zoom: number, direction: 1 | -1): number {
+  const factor = direction > 0 ? KEY_ZOOM_FACTOR : 1 / KEY_ZOOM_FACTOR;
+  const round = direction > 0 ? Math.ceil : Math.floor;
+  const stepped = round(10 * Number((zoom * factor).toFixed(2))) / 10;
+  return Math.min(VIEWER_MAX_ZOOM, Math.max(1, stepped));
 }

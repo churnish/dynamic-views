@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { BasesEntry, TFile } from 'obsidian';
-import type { ResolvedSettings } from '../../src/types';
+import type { PluginSettings, ResolvedSettings } from '../../src/types';
 import {
   computeRenderHashes,
   detectEntryChanges,
@@ -11,6 +11,8 @@ import {
   cancelLateConfigRechecks,
   CSS_ONLY_SETTINGS_KEYS,
   RENDER_INERT_PLUGIN_KEYS,
+  WIDTH_AFFECTING_PLUGIN_KEYS,
+  anyChangeAffectsWidths,
 } from '../../src/bases/change-detection';
 import {
   VIEW_BACKGROUND_SETTING,
@@ -47,6 +49,7 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     styleSettingsHash: 'ss',
     styleSettingsLayoutHash: 'ssl',
     orderingKey: 'name:ASC',
+    propertyLabels: 'note.a\u0001a\0note.b\u0001b',
     ...overrides,
   };
 }
@@ -56,6 +59,35 @@ describe('computeRenderHashes', () => {
     expect(computeRenderHashes(makeParams())).toEqual(
       computeRenderHashes(makeParams())
     );
+  });
+
+  // The map names every property present in the view's notes, so a property appearing on or vanishing from any note changes it. Hashing it made that edit pass for a settings change.
+  it('a change to the properties present in the notes changes no hash', () => {
+    const before = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({ _displayNameMap: { 'note.a': 'a' } }),
+      })
+    );
+    const after = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({
+          _displayNameMap: { 'note.a': 'a', 'note.new': 'new' },
+        }),
+      })
+    );
+    expect(after).toEqual(before);
+  });
+
+  it('renaming a shown property moves both settings hashes', () => {
+    const before = computeRenderHashes(makeParams());
+    const after = computeRenderHashes(
+      makeParams({ propertyLabels: 'note.a\u0001Renamed\0note.b\u0001b' })
+    );
+    expect(after.settingsHash).not.toBe(before.settingsHash);
+    expect(after.settingsHashExcludingOrder).not.toBe(
+      before.settingsHashExcludingOrder
+    );
+    expect(after.propertySetHash).toBe(before.propertySetHash);
   });
 
   it('changing a CSS-only settings key changes no hash', () => {
@@ -614,7 +646,6 @@ describe('RENDER_INERT_PLUGIN_KEYS', () => {
     'fullScreen',
     'preventSidebarSwipe',
     'revealInNotebookNavigator',
-    'randomizeAction',
     'openRandomInNewTab',
     'folderCommands',
   ])('pins %s as render-inert', (key) => {
@@ -628,10 +659,37 @@ describe('RENDER_INERT_PLUGIN_KEYS', () => {
         settings: makeSettings({
           fullScreen: true,
           preventSidebarSwipe: false,
-          randomizeAction: 'random',
+          folderCommands: false,
         }),
       })
     );
     expect(after).toEqual(before);
+  });
+});
+
+// The persistent width cache holds widths measured from property text, so only a
+// key that changes that text may reset it — any other re-render reuses them
+describe('WIDTH_AFFECTING_PLUGIN_KEYS', () => {
+  it.each<keyof PluginSettings>([
+    'smartTimestamp',
+    'createdTimeProperty',
+    'modifiedTimeProperty',
+  ])('counts %s as changing measured property text', (key) => {
+    expect(WIDTH_AFFECTING_PLUGIN_KEYS.has(key)).toBe(true);
+    expect(anyChangeAffectsWidths(new Set([key]))).toBe(true);
+  });
+
+  it('leaves a render-affecting key that prints no property text out', () => {
+    expect(anyChangeAffectsWidths(new Set(['openOnTitle'] as const))).toBe(
+      false
+    );
+  });
+
+  it('answers for a change set that mixes the two', () => {
+    expect(
+      anyChangeAffectsWidths(
+        new Set(['openOnTitle', 'smartTimestamp'] as const)
+      )
+    ).toBe(true);
   });
 });

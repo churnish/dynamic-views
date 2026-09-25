@@ -5,6 +5,21 @@
 
 import type { App } from 'obsidian';
 import { DEFAULT_DISPLAY_TO_SYNTAX } from './property-mapping';
+import { COLOR_PROPERTY_KEYS } from './preset-values';
+
+/** The prefixes Bases writes a property id with — a name carrying one is already in syntax form. */
+export const BASES_PROPERTY_PREFIXES = ['note.', 'file.', 'formula.'] as const;
+
+/**
+ * A name map's own entry for `key`, or undefined. The maps are plain objects, so `in` and bare indexing also answer for inherited members — a property named `constructor` would otherwise resolve to Object's own function.
+ */
+function ownEntry(
+  map: Readonly<Record<string, string>>,
+  key: string
+): string | undefined {
+  // Not Object.hasOwn, an ES2022 built-in: esbuild's es2018 target lowers syntax only and supplies no missing built-in
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
 
 /**
  * Strip "note." prefix from property name to get frontmatter key
@@ -27,15 +42,21 @@ export function isSameProperty(a: string, b: string): boolean {
   return aStripped === bStripped || aStripped === b || a === bStripped;
 }
 
+/**
+ * The names a comma-separated property setting lists, trimmed, empties dropped,
+ * in fallback order — the one splitter every list-valued setting goes through.
+ */
+export function splitPropertyNames(propertyString: string): string[] {
+  if (!propertyString) return [];
+  return propertyString
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p);
+}
+
 /** Parse comma-separated property names into a Set for O(1) lookup */
 export function parsePropertyList(csv: string): Set<string> {
-  if (!csv) return new Set();
-  return new Set(
-    csv
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s)
-  );
+  return new Set(splitPropertyNames(csv));
 }
 
 /**
@@ -66,13 +87,11 @@ export function isCheckboxProperty(app: App, propertyName: string): boolean {
  * Normalize property name to Bases syntax format
  * Accepts both display names ("file name") and syntax names ("file.name")
  *
- * @param app - Obsidian app instance
  * @param propertyName - User-entered property name
  * @param reverseMap - Optional displayName → syntaxName map from buildPropertyNameMaps (Bases path)
  * @returns Normalized syntax name for Bases getValue()
  */
 export function normalizePropertyName(
-  app: App,
   propertyName: string,
   reverseMap?: Record<string, string>
 ): string {
@@ -80,46 +99,15 @@ export function normalizePropertyName(
 
   const trimmed = propertyName.trim();
 
-  // 1. Already in syntax format - pass through
-  if (
-    trimmed.startsWith('file.') ||
-    trimmed.startsWith('formula.') ||
-    trimmed.startsWith('note.')
-  ) {
+  // Already in syntax format - pass through
+  if (BASES_PROPERTY_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
     return trimmed;
   }
 
-  // 2. Look up in reverse map (Bases path with documented API)
-  if (reverseMap) {
-    if (trimmed in reverseMap) {
-      return reverseMap[trimmed];
-    }
-    // Don't fall back to hardcoded defaults when reverse map is available
-  } else {
-    // 3. Hardcoded fallback
-    if (trimmed in DEFAULT_DISPLAY_TO_SYNTAX) {
-      return DEFAULT_DISPLAY_TO_SYNTAX[trimmed];
-    }
-  }
-
-  // 4. Otherwise return as-is (note property bare name)
-  return trimmed;
-}
-
-/**
- * Normalize a comma-separated property string in-place
- * Each property name is trimmed and normalized via normalizePropertyName
- */
-function normalizePropertyString(
-  app: App,
-  value: string,
-  reverseMap: Record<string, string>
-): string {
-  if (!value) return value;
-  return value
-    .split(',')
-    .map((p) => normalizePropertyName(app, p.trim(), reverseMap))
-    .join(',');
+  // A reverse map (the Bases path, documented API) replaces the hardcoded
+  // defaults rather than adding to them; a name neither knows is a bare note
+  // property, returned as-is
+  return ownEntry(reverseMap ?? DEFAULT_DISPLAY_TO_SYNTAX, trimmed) ?? trimmed;
 }
 
 /**
@@ -139,24 +127,18 @@ const PROPERTY_SETTINGS_KEYS = [
   'urlProperty',
   'invertPropertyPairing',
   'invertPropertyPosition',
-  'titleColorProperty',
-  'iconColorProperty',
-  'subtitleColorProperty',
-  'textPreviewColorProperty',
-  'propertyNameColorProperty',
-  'propertyValueColorProperty',
-  'cardBackgroundColorProperty',
-  'cardBorderColorProperty',
-  'cardShadowColorProperty',
+  ...COLOR_PROPERTY_KEYS,
 ] as const;
 
 /**
  * Normalize all property name fields in settings using the reverse display-name map
  * Also attaches the forward display name map for property name rendering
  * Call once at the top of the render cycle; downstream code uses the pre-normalized values
+ *
+ * @param _app - Unread: kept only while a caller still passes it
  */
 export function normalizeSettingsPropertyNames(
-  app: App,
+  _app: App,
   settings: {
     [K in (typeof PROPERTY_SETTINGS_KEYS)[number]]?: string;
   } & { _displayNameMap?: Record<string, string> },
@@ -166,7 +148,9 @@ export function normalizeSettingsPropertyNames(
   for (const key of PROPERTY_SETTINGS_KEYS) {
     const value = settings[key];
     if (value) {
-      settings[key] = normalizePropertyString(app, value, reverseMap);
+      settings[key] = splitPropertyNames(value)
+        .map((name) => normalizePropertyName(name, reverseMap))
+        .join(',');
     }
   }
   settings._displayNameMap = displayNameMap;
@@ -216,7 +200,7 @@ const PROPERTY_LABEL_MAP: Record<string, string> = {
  * Returns the input unchanged if no mapping exists.
  */
 export function toDisplayName(property: string): string {
-  return PROPERTY_LABEL_MAP[property] ?? property;
+  return ownEntry(PROPERTY_LABEL_MAP, property) ?? property;
 }
 
 /**
@@ -225,7 +209,7 @@ export function toDisplayName(property: string): string {
  * Returns the input unchanged if no mapping exists.
  */
 export function toSyntaxName(property: string): string {
-  return DEFAULT_DISPLAY_TO_SYNTAX[property] ?? property;
+  return ownEntry(DEFAULT_DISPLAY_TO_SYNTAX, property) ?? property;
 }
 
 /**
@@ -237,15 +221,14 @@ export function getPropertyDisplayName(
   propertyName: string,
   displayNameMap?: Record<string, string>
 ): string {
-  if (!propertyName || propertyName === '') return '';
+  if (!propertyName) return '';
 
   // Custom display name from .base YAML takes priority
-  if (displayNameMap && propertyName in displayNameMap) {
-    return displayNameMap[propertyName];
-  }
+  const customName = displayNameMap && ownEntry(displayNameMap, propertyName);
+  if (customName !== undefined) return customName;
 
   // Check if we have a mapped label
-  const mappedLabel = PROPERTY_LABEL_MAP[propertyName.toLowerCase()];
+  const mappedLabel = ownEntry(PROPERTY_LABEL_MAP, propertyName.toLowerCase());
   if (mappedLabel) return mappedLabel;
 
   // Strip note. prefix from YAML properties

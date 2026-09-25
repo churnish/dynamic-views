@@ -17,7 +17,7 @@ const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
 const TITLE_LINES_VAR = '--dynamic-views-title-lines';
 const SUBTITLE_LINES_VAR = '--dynamic-views-subtitle-lines';
 const INTERACTIVE_SELECTOR =
-  'a, button, input, select, textarea, .tag, .path-segment, .path-separator, .clickable-icon, .multi-select-pill, .checkbox-container';
+  'a, button, input, select, textarea, .path-segment, .path-separator, .clickable-icon, .multi-select-pill, .checkbox-container';
 const TEXT_TARGET_SELECTOR =
   '.card-subtitle, .card-text-preview-text, .card-text-preview p, .property-name, .property-name-inline, .property-content';
 
@@ -406,20 +406,12 @@ function applyPosterClipDecisions(
 }
 
 /**
- * Measures card-content and hides bottom-up elements that don't fit.
+ * Measures each card's content and hides bottom-up the elements that don't fit.
  * For partially-visible text elements, reduces line clamp instead of hiding.
  *
- * A single-card call into the batch below — the five phases collapse to the
- * same clear/measure/clamp/measure/clip sequence for one card, so keeping a
- * second hand-rolled copy here bought nothing but drift risk.
- */
-export function clipPosterStaticOverflow(cardEl: HTMLElement): void {
-  clipPosterStaticOverflowBatch([cardEl]);
-}
-
-/**
- * Batched version — five phases across all cards, two forced reflows total:
+ * Five phases across all cards, two forced reflows total:
  * clear → read paragraph metrics → clamp paragraphs → read poster geometry → clip.
+ * The only entry point — a single card is a one-element batch.
  */
 export function clipPosterStaticOverflowBatch(cards: HTMLElement[]): void {
   // Phase 1 (write): clear poster overrides and paragraph clamp state

@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-09-02
+updated: 2026-09-25
 ---
 # Hover and touch interactions
 
@@ -64,7 +64,7 @@ Deriving `.interact` from the flags makes each exit answer for its own source on
 
 `.interact-restore` is **not** a source. It sets `transition: none` and is added and removed around a forced reflow inside one synchronous block in `closeImageViewer` — a transition suppressor, nothing more.
 
-The image viewer is not a source either. `viewer-active` makes the hover-intent and poster-hover deactivations in `shared-renderer.ts` early-return, so the real `pointerleave` is swallowed under the overlay and never fires again; the viewer's close is standing in for that missing exit, and it moves the **hover** source only.
+The image viewer is not a source either. `viewer-active` makes the hover-intent and poster-hover deactivations in `shared-renderer.ts` early-return, so the real `pointerleave` is swallowed under the overlay and never fires again; the image viewer's close is standing in for that missing exit, and it moves the **hover** source only.
 
 ### `.interact` vs `.interact-hover` in CSS
 
@@ -99,7 +99,7 @@ Every one of these goes through `setInteractSource`. A stranded `interact-hover`
 | `drag.ts` card, tag and property-link dragstart | `hover` | Releases on dragstart — a drag captures the pointer, so no `pointerleave` arrives |
 | `drag.ts` URL button dragstart | `hover` | Releases synchronously (`poster-hover-active` stays deferred) |
 
-The viewer close is gated on `canHoverInput(embedEl)`, the same test that wires the card's hover intent, not on `Platform` — a tablet with a trackpad or an Apple Pencil is `Platform.isMobile` **and** hover-capable, and gating on the platform left exactly those devices holding state with no path out of it.
+The image viewer's close is gated on `canHoverInput(embedEl)`, the same test that wires the card's hover intent, not on `Platform` — a tablet with a trackpad or an Apple Pencil is `Platform.isMobile` **and** hover-capable, and gating on the platform left exactly those devices holding state with no path out of it.
 
 The close trusts only a hover pointer's position: a mouse, a trackpad, or a Pencil in hover range, tracked over the overlay and dropped when it leaves. A finger never supplies one, so with no hover pointer left over the card the close releases. See [image-viewer.md](../arch/image-viewer.md) for what the tracker records.
 
@@ -160,7 +160,7 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Cover hover zoom**                                                       | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | --                                   |
 | **Backdrop hover zoom**                                                    | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | --                                   |
 | **Poster image zoom**                                                      | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | -- (tap-to-reveal uses `.poster-revealed`) |
-| **Tag hover colors**                                                       | CSS `.interact .tag:is(:hover, :active)`          | Same                                                 | `.interact` + `:active`             |
+| **Tag hover colors** (property-row tags only; subtitle tags are plain text and have no hover) | CSS `.interact .card-properties .tag:is(:hover, :active)` | Same                                         | `.interact` + `:active`             |
 | **Property link hover**                                                    | CSS `.interact .property a:is(:hover, :active)`   | Same                                                 | `.interact` + `:active`             |
 | **URL button hover bg** (in header, no image behind it)                     | CSS `.card.interact-hover .card-title-url-icon:is(:hover, :active)` | Same                                | -- (never set by touch)             |
 | **URL button hover bg** (over a cover, poster or backdrop)                  | CSS `.interact` scoped, one arm per image format  | Same                                                 | `.interact` + `:active`             |
