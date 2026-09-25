@@ -10,8 +10,6 @@ interface QueryControllerInternals {
   viewContainerEl: HTMLElement;
   removeChild(child: unknown): void;
   update(): void;
-  getEphemeralState(): unknown;
-  setEphemeralState(state: unknown): void;
   /** Set by displayError()/cleared by clearError() — 'view' covers both a
    *  missing view name and an unregistered view type. */
   error?: string | null;
@@ -82,19 +80,10 @@ function isUnknownViewTypeController(
   }
 }
 
-/** Swap one stale controller's view for one built by the current module. */
+/** Swap one stale controller's view for one built by the current module. The replacement starts at the top, with no scroll state handed over: the stale view's scroll drifts while the plugin stylesheet is gone, and Obsidian detaches that stylesheet before any of a plugin's own unload code runs, so a position read at unload or here would restore the drift (measured 1400px → 3669px → 1836px). Keeping the user's place was judged not worth a pre-disable snapshot. */
 function rebuildStaleController(controller: QueryControllerInternals): void {
-  let ephemeralState: unknown;
-  let capturedState = false;
-  // getEphemeralState and removeChild each belong to the UNLOADED module, so either can throw for reasons that have nothing to do with this swap — guarded independently so the rest of the rebuild still runs.
   try {
-    ephemeralState = controller.getEphemeralState();
-    capturedState = true;
-  } catch (error) {
-    console.error('Dynamic Views: stale view rebuild failed', error);
-  }
-
-  try {
+    // removeChild belongs to the UNLOADED module, so it can throw for reasons that have nothing to do with this swap — guarded independently so the rest of the rebuild still runs.
     // Runs the stale view's own unload, detaching its observers and listeners: Component.removeChild splices the child out before calling unload(), and unload() runs registered cleanups and children before its own onunload(), so the child ends up detached even if unload() itself throws.
     controller.removeChild(controller.view);
   } catch (error) {
@@ -112,10 +101,6 @@ function rebuildStaleController(controller: QueryControllerInternals): void {
   try {
     // Re-runs the fresh view's normal first render, including its own .base cleanup pass — a no-op like any reopened view's, since both adapters' process() return early on identical content (measured: 0 writes across 10 rebuilds).
     controller.update();
-    // The replacement's first render waits out requestNotifyView's 50ms debounce, so the state restored here lands before anything paints. Skipped when the capture above failed, or when update() left view null.
-    if (capturedState && controller.view) {
-      controller.setEphemeralState(ephemeralState);
-    }
   } catch (error) {
     // Guarded together with update() so one controller's failure can never block the next controller's rebuild.
     console.error('Dynamic Views: stale view rebuild failed', error);

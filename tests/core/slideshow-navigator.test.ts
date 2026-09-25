@@ -5,27 +5,58 @@
  * never swaps in its placeholder and the cover stays collapsed and empty. The
  * renderer's own first-image handler marks index 0 broken without telling the
  * navigator, so exhaustion has to count the global broken set too.
+ *
+ * A broken download also splices its frame out of the live set, wherever the
+ * user stands, so every step starts from the frame on screen rather than from
+ * an index the splice has moved.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
+// The seam under the blob cache: a navigator handed a preload state claims through it
+const requestUrl = vi.hoisted(() => vi.fn());
+vi.mock('obsidian', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('obsidian')>()),
+  requestUrl,
+}));
+
 import { processImagePaths } from '../../src/core/image';
 import { brokenImageUrls, markImageBroken } from '../../src/core/image-loader';
-import { createSlideshowNavigator } from '../../src/core/slideshow';
+import {
+  cleanupImageCaches,
+  createPreloadBrokenHandler,
+  createPreloadState,
+  createSlideshowNavigator,
+  initImageCaches,
+  stepFromShownFrame,
+  type PreloadState,
+} from '../../src/core/slideshow';
+import {
+  assignFrame,
+  awaitingFrame,
+  frameState,
+} from '../../src/core/frame-state';
+import {
+  deferred,
+  installBlobCacheStubs,
+  type BlobCacheStubs,
+} from '../helpers/blob-cache-fixtures';
 
 /** An embed built the way renderSlideshow builds one, with a navigator over it. */
 function mountNavigator(
   urls: string[],
   signal: AbortSignal,
   onAllFailed: () => void,
-  animationDuration?: number
+  animationDuration?: number,
+  preloadState?: PreloadState
 ) {
   const embed = document.createElement('div');
   embed.className = 'dynamic-views-image-embed';
   const currImg = document.createElement('img');
   currImg.className = 'slideshow-img slideshow-img-current';
-  currImg.src = urls[0];
+  // Through the record, as the renderer shows it: a step finds the frame on screen by it
+  assignFrame(currImg, urls[0], urls[0]);
   const nextImg = document.createElement('img');
   nextImg.className = 'slideshow-img slideshow-img-next';
   embed.append(currImg, nextImg);
@@ -48,10 +79,88 @@ function mountNavigator(
     },
     signal,
     { onAllFailed },
-    animationDuration
+    animationDuration,
+    preloadState
   );
   return { navigate, embed, currImg, nextImg };
 }
+
+// The step both engines share — the Slide navigator and the touch swipe
+describe('stepFromShownFrame', () => {
+  const SET = ['a.png', 'b.png', 'c.png', 'd.png'];
+
+  /** An element showing `raw`, recorded as every display path records it. */
+  function showing(raw: string): HTMLImageElement {
+    const img = document.createElement('img');
+    assignFrame(img, raw, raw);
+    return img;
+  }
+
+  describe('with the frame on screen still in the set', () => {
+    // The stored index is deliberately stale — what an earlier splice leaves behind
+    it('steps forward and back from where the frame sits now', () => {
+      expect(stepFromShownFrame(showing('b.png'), SET, 3, 1)).toEqual({
+        shownIndex: 1,
+        landingIndex: 2,
+      });
+      expect(stepFromShownFrame(showing('b.png'), SET, 3, -1)).toEqual({
+        shownIndex: 1,
+        landingIndex: 0,
+      });
+    });
+
+    it('wraps at either end', () => {
+      expect(stepFromShownFrame(showing('d.png'), SET, 0, 1)).toEqual({
+        shownIndex: 3,
+        landingIndex: 0,
+      });
+      expect(stepFromShownFrame(showing('a.png'), SET, 3, -1)).toEqual({
+        shownIndex: 0,
+        landingIndex: 3,
+      });
+    });
+
+    it('finds a frame the element still waits on', () => {
+      const img = document.createElement('img');
+      awaitingFrame(img, 'c.png');
+
+      expect(stepFromShownFrame(img, SET, 0, 1)).toEqual({
+        shownIndex: 2,
+        landingIndex: 3,
+      });
+    });
+  });
+
+  // No index is the frame on screen, so the stored one — where the frame sat before its splice — is where its successor sits now
+  describe('with the frame on screen spliced out', () => {
+    const WITHOUT_B = ['a.png', 'c.png', 'd.png'];
+
+    it('lands a forward step on its successor', () => {
+      expect(stepFromShownFrame(showing('b.png'), WITHOUT_B, 1, 1)).toEqual({
+        shownIndex: null,
+        landingIndex: 1,
+      });
+    });
+
+    it('lands a backward step on its predecessor', () => {
+      expect(stepFromShownFrame(showing('b.png'), WITHOUT_B, 1, -1)).toEqual({
+        shownIndex: null,
+        landingIndex: 0,
+      });
+    });
+
+    it('wraps at either end', () => {
+      // The last frame went, so its successor is the first
+      expect(
+        stepFromShownFrame(showing('d.png'), ['a.png', 'b.png', 'c.png'], 3, 1)
+      ).toEqual({ shownIndex: null, landingIndex: 0 });
+      // The first frame went, so its predecessor is the last
+      expect(
+        stepFromShownFrame(showing('a.png'), ['b.png', 'c.png', 'd.png'], 0, -1)
+      ).toEqual({ shownIndex: null, landingIndex: 2 });
+    });
+  });
+});
 
 describe('createSlideshowNavigator', () => {
   let controller: AbortController;
@@ -225,6 +334,311 @@ describe('createSlideshowNavigator', () => {
 
       vi.advanceTimersByTime(1);
       expect(embed.querySelector('.slideshow-img-current')).toBe(nextImg);
+    });
+  });
+
+  // The card's broken handler splices a frame out of the set the navigator steps through, whichever frame the user is on
+  describe('a set spliced in place', () => {
+    const SET = [
+      'https://example.com/splice-a.png',
+      'https://example.com/splice-b.png',
+      'https://example.com/splice-c.png',
+      'https://example.com/splice-d.png',
+    ];
+
+    /** A cover on its own copy of SET, stepped forward `steps` times with each slide finished. */
+    function mountStepped(steps: number) {
+      vi.useFakeTimers();
+      const urls = [...SET];
+      const mounted = mountNavigator(urls, controller.signal, onAllFailed);
+      for (let i = 0; i < steps; i++) {
+        mounted.navigate(1);
+        vi.advanceTimersByTime(300);
+      }
+      return { urls, ...mounted };
+    }
+
+    /** The frame the running slide brings in. */
+    const incomingRaw = (embed: HTMLElement): string | undefined =>
+      frameState.get(
+        embed.querySelector<HTMLImageElement>('.slideshow-img-next')!
+      )?.raw;
+
+    it('lands a next step on the successor of the frame on screen once that frame is spliced out', () => {
+      const { urls, navigate, embed } = mountStepped(1);
+
+      urls.splice(1, 1);
+      navigate(1);
+
+      expect(incomingRaw(embed)).toBe(SET[2]);
+    });
+
+    it('lands a previous step on the predecessor of the frame on screen once that frame is spliced out', () => {
+      const { urls, navigate, embed } = mountStepped(1);
+
+      urls.splice(1, 1);
+      navigate(-1);
+
+      expect(incomingRaw(embed)).toBe(SET[0]);
+    });
+
+    // A stored index ran one past the frame on screen here, and wrapped round to the first frame
+    it('lands a next step on the successor of the frame on screen once an earlier frame is spliced out', () => {
+      const { urls, navigate, embed } = mountStepped(2);
+
+      urls.splice(1, 1);
+      navigate(1);
+
+      expect(incomingRaw(embed)).toBe(SET[3]);
+    });
+  });
+
+  describe('a set of one frame', () => {
+    // The guard stops only an empty set, so a step from the only frame must land back on it and stop there
+    it('changes nothing on a user step over a set that has always held one frame', () => {
+      vi.useFakeTimers();
+      const urls = ['https://example.com/only.png'];
+      const { navigate, embed, currImg, nextImg } = mountNavigator(
+        urls,
+        controller.signal,
+        onAllFailed
+      );
+      const cover = embed.parentElement!;
+      const before = cover.outerHTML;
+
+      navigate(1);
+      navigate(-1);
+      navigate(1, true);
+      vi.runAllTimers();
+
+      expect(cover.outerHTML).toBe(before);
+      expect(frameState.get(currImg)).toEqual({ raw: urls[0], src: urls[0] });
+      expect(frameState.has(nextImg)).toBe(false);
+      expect(onAllFailed).not.toHaveBeenCalled();
+    });
+  });
+
+  // Handed the card's preload state, the navigator claims for the user's
+  // navigations — arrows, wheel and touchscreen swipes alike — and never for
+  // the moves recovery makes on its own, which must not take the slot from
+  // the card the user is working.
+  describe('preload claims', () => {
+    let stubs: BlobCacheStubs;
+
+    /** Enough hops for a download's outcome to reach the display path. */
+    async function flush(): Promise<void> {
+      for (let i = 0; i < 50; i++) await Promise.resolve();
+    }
+
+    const requestedUrls = (): unknown[] =>
+      requestUrl.mock.calls.map(([url]) => url);
+
+    beforeEach(() => {
+      stubs = installBlobCacheStubs();
+      requestUrl.mockReset();
+      requestUrl.mockReturnValue(new Promise(() => {}));
+      cleanupImageCaches();
+      initImageCaches();
+    });
+
+    afterEach(() => {
+      controller.abort();
+      cleanupImageCaches();
+      initImageCaches();
+      stubs.restore();
+      vi.unstubAllGlobals();
+    });
+
+    /** A cover on web images, navigated with its card's preload state. */
+    function mountClaiming(tag: string, count = 3) {
+      const urls = Array.from(
+        { length: count },
+        (_, i) => `https://example.com/${tag}-${i}.png`
+      );
+      const state = createPreloadState(urls, controller.signal);
+      return {
+        urls,
+        ...mountNavigator(
+          urls,
+          controller.signal,
+          onAllFailed,
+          undefined,
+          state
+        ),
+      };
+    }
+
+    it('claims an arrow step, its destination the first download', () => {
+      const { urls, navigate, nextImg } = mountClaiming('arrow');
+
+      navigate(1);
+
+      expect(requestedUrls()[0]).toBe(urls[1]);
+      // The incoming frame waits behind the placeholder
+      expect(nextImg.classList.contains('scrub-loading')).toBe(true);
+      expect(frameState.get(nextImg)).toEqual({ raw: urls[1], src: null });
+    });
+
+    it('claims a gesture step the same way', () => {
+      const { urls, navigate } = mountClaiming('gesture');
+
+      navigate(-1, true);
+
+      expect(requestedUrls()[0]).toBe(urls[2]);
+    });
+
+    it('never claims a skip-animation step', () => {
+      const { urls, navigate, currImg } = mountClaiming('skip');
+      markImageBroken(urls[0]);
+
+      navigate(1, false, true);
+
+      // Shown from its raw URL for the engine to fetch, with no download of its own and none for the rest
+      expect(currImg.getAttribute('src')).toBe(urls[1]);
+      expect(currImg.classList.contains('scrub-loading')).toBe(false);
+      expect(requestUrl).not.toHaveBeenCalled();
+    });
+
+    it('never claims the retry after a frame fails mid-slide', () => {
+      vi.useFakeTimers();
+      const urls = [
+        'app://local/retry-0.png',
+        'app://local/retry-1.png',
+        'https://example.com/retry-2.png',
+      ];
+      const state = createPreloadState(urls, controller.signal);
+      const { navigate, currImg, nextImg } = mountNavigator(
+        urls,
+        controller.signal,
+        onAllFailed,
+        undefined,
+        state
+      );
+
+      navigate(1);
+      nextImg.dispatchEvent(new Event('error'));
+      vi.advanceTimersByTime(300 + 50);
+
+      // The retry's destination is shown at once from its raw URL — a claim would have left it waiting on its download
+      expect(currImg.getAttribute('src')).toBe(urls[2]);
+      expect(currImg.classList.contains('scrub-loading')).toBe(false);
+      expect(onAllFailed).not.toHaveBeenCalled();
+    });
+
+    it('moves on from a frame whose download proves broken, as from one that fails to load', async () => {
+      vi.useFakeTimers();
+      const urls = [
+        'app://local/found-0.png',
+        'https://example.com/found-1.png',
+        'app://local/found-2.png',
+      ];
+      requestUrl.mockRejectedValueOnce(
+        Object.assign(new Error('Request failed, status 404'), {
+          status: 404,
+        })
+      );
+      const state = createPreloadState(urls, controller.signal);
+      const { navigate, currImg, nextImg } = mountNavigator(
+        urls,
+        controller.signal,
+        onAllFailed,
+        undefined,
+        state
+      );
+
+      navigate(1);
+      await flush();
+
+      expect(brokenImageUrls.has(urls[1])).toBe(true);
+      expect(nextImg.classList.contains('dynamic-views-hidden')).toBe(true);
+
+      vi.advanceTimersByTime(300 + 50);
+
+      expect(currImg.getAttribute('src')).toBe(urls[2]);
+      expect(onAllFailed).not.toHaveBeenCalled();
+    });
+
+    // The reported card: the arrow onto a frame whose download comes back 404, which the card's broken handler splices out of the set the move-on steps through
+    it('moves on from a frame its broken download spliced out onto the frame after it', async () => {
+      vi.useFakeTimers();
+      const urls = [
+        'app://local/spliced-0.png',
+        'https://example.com/spliced-1.png',
+        'app://local/spliced-2.png',
+        'app://local/spliced-3.png',
+      ];
+      const [, broken, after] = urls;
+      requestUrl.mockRejectedValueOnce(
+        Object.assign(new Error('Request failed, status 404'), {
+          status: 404,
+        })
+      );
+      const state = createPreloadState(
+        urls,
+        controller.signal,
+        createPreloadBrokenHandler(urls, null, () => {})
+      );
+      const { navigate, currImg } = mountNavigator(
+        urls,
+        controller.signal,
+        onAllFailed,
+        undefined,
+        state
+      );
+
+      navigate(1);
+      await flush();
+
+      expect(urls).not.toContain(broken);
+
+      vi.advanceTimersByTime(300 + 50);
+
+      expect(currImg.getAttribute('src')).toBe(after);
+      expect(onAllFailed).not.toHaveBeenCalled();
+    });
+
+    // The reported two-frame card: the slide onto the other frame finishes before its download answers, then the 404 splices that frame out and leaves only the one the user left
+    it('moves on to the one frame left once the frame a finished slide brought in is spliced out', async () => {
+      vi.useFakeTimers();
+      const urls = ['app://local/pair-0.png', 'https://example.com/pair-1.png'];
+      const [kept, broken] = urls;
+      const download = deferred<unknown>();
+      requestUrl.mockReturnValueOnce(download.promise);
+      const state = createPreloadState(
+        urls,
+        controller.signal,
+        createPreloadBrokenHandler(urls, null, () => {})
+      );
+      const { navigate, embed } = mountNavigator(
+        urls,
+        controller.signal,
+        onAllFailed,
+        undefined,
+        state
+      );
+      const current = (): HTMLImageElement =>
+        embed.querySelector<HTMLImageElement>('.slideshow-img-current')!;
+
+      navigate(1);
+      vi.advanceTimersByTime(300);
+
+      // The slide is over, and the frame it brought in still waits on its download
+      expect(frameState.get(current())).toEqual({ raw: broken, src: null });
+
+      download.reject(
+        Object.assign(new Error('Request failed, status 404'), { status: 404 })
+      );
+      await flush();
+
+      expect(urls).toEqual([kept]);
+
+      // The move-on, then the slide it starts
+      vi.advanceTimersByTime(300 + 50);
+      vi.advanceTimersByTime(300);
+
+      expect(current().getAttribute('src')).toBe(kept);
+      expect(current().classList.contains('scrub-loading')).toBe(false);
+      expect(onAllFailed).not.toHaveBeenCalled();
     });
   });
 });

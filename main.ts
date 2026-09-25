@@ -20,7 +20,7 @@ import { getAvailableBasePath } from './src/core/file';
 import { getBasesViewOptions } from './src/core/settings-schema';
 import { DynamicViewsGridView } from './src/bases/grid-view';
 import { DynamicViewsMasonryView } from './src/bases/masonry-view';
-import { rebuildStaleCardViews } from './src/bases/stale-card-views';
+import { rebuildStaleCardViews } from './src/bases/stale-views';
 import { DynamicViewsSettingTab } from './src/plugin-settings';
 import {
   initImageCaches,

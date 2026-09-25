@@ -1,10 +1,11 @@
 /**
- * Tests for rebuildStaleCardViews (src/bases/stale-card-views.ts).
+ * Tests for rebuildStaleCardViews (src/bases/stale-views.ts).
  *
  * Fake QueryControllers record call order and the `view` value visible at
- * empty()/update() time, so the swap's ordering guarantee — getEphemeralState,
- * then removeChild, then view nulled, then the container emptied, then
- * update, then setEphemeralState — is verified rather than assumed.
+ * empty()/update() time, so the swap's ordering guarantee — removeChild, then
+ * view nulled, then the container emptied, then update — is verified rather
+ * than assumed, as is the rebuilt view starting at the top with no scroll
+ * state handed over.
  * Current-module views are built with Object.create(CardViewShared.prototype),
  * the same pattern card-view-shared.test.ts uses; stale views are plain
  * objects carrying only `type` and `queryController`, which is all a previous
@@ -15,7 +16,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { App } from 'obsidian';
 import { CardViewShared } from '../../src/bases/card-view-shared';
 import { GRID_VIEW_TYPE, MASONRY_VIEW_TYPE } from '../../src/constants';
-import { rebuildStaleCardViews } from '../../src/bases/stale-card-views';
+import { rebuildStaleCardViews } from '../../src/bases/stale-views';
 
 // ---------------------------------------------------------------------------
 // Fakes
@@ -37,13 +38,8 @@ function freshLog(): CallLog {
 }
 
 interface ControllerOptions {
-  /** Value getEphemeralState hands back on success. */
-  ephemeralState?: unknown;
-  throwOnGetEphemeralState?: boolean;
   throwOnRemoveChild?: boolean;
   throwOnUpdate?: boolean;
-  /** update() leaves `view` null, simulating a fresh view that failed to mount. */
-  leaveViewNull?: boolean;
 }
 
 /** A fake QueryController. Every member logs to `log.order`; empty() and
@@ -71,15 +67,13 @@ function makeController(
       log.order.push('update');
       log.viewAtUpdateTime = controller.view;
       if (options.throwOnUpdate) throw new Error('update failed');
-      // Simulate the factory mounting a fresh view, unless the test wants the "construction silently failed" case.
-      if (!options.leaveViewNull) controller.view = { rebuilt: true };
+      // Simulate the factory mounting a fresh view
+      controller.view = { rebuilt: true };
     }),
+    // Present only so a test can assert the swap never hands scroll state across
     getEphemeralState: vi.fn(() => {
       log.order.push('getEphemeralState');
-      if (options.throwOnGetEphemeralState) {
-        throw new Error('getEphemeralState failed');
-      }
-      return options.ephemeralState;
+      return { views: {} };
     }),
     setEphemeralState: vi.fn(() => {
       log.order.push('setEphemeralState');
@@ -94,11 +88,10 @@ function makeController(
 function buildStaleController(
   type: string,
   log: CallLog,
-  ephemeralState?: unknown,
   options: ControllerOptions = {}
 ) {
   const view: { type: string; queryController?: unknown } = { type };
-  const controller = makeController(view, log, { ephemeralState, ...options });
+  const controller = makeController(view, log, options);
   view.queryController = controller;
   return { controller, view };
 }
@@ -122,43 +115,36 @@ describe('rebuildStaleCardViews', () => {
       const gridLog = freshLog();
       const masonryLog = freshLog();
       const { controller: gridController, view: gridOldView } =
-        buildStaleController(GRID_VIEW_TYPE, gridLog, { scroll: 'grid-state' });
+        buildStaleController(GRID_VIEW_TYPE, gridLog);
       const { controller: masonryController, view: masonryOldView } =
-        buildStaleController(MASONRY_VIEW_TYPE, masonryLog, {
-          scroll: 'masonry-state',
-        });
+        buildStaleController(MASONRY_VIEW_TYPE, masonryLog);
       const root = { _children: [gridController, masonryController] };
       const app = makeApp([{ view: root }]);
 
       rebuildStaleCardViews(app);
 
-      expect(gridLog.order).toEqual([
-        'getEphemeralState',
-        'removeChild',
-        'empty',
-        'update',
-        'setEphemeralState',
-      ]);
+      expect(gridLog.order).toEqual(['removeChild', 'empty', 'update']);
       expect(gridController.removeChild).toHaveBeenCalledWith(gridOldView);
       expect(gridLog.viewAtEmptyTime).toBeNull();
       expect(gridLog.viewAtUpdateTime).toBeNull();
-      expect(gridController.setEphemeralState).toHaveBeenCalledWith({
-        scroll: 'grid-state',
-      });
 
-      expect(masonryLog.order).toEqual([
-        'getEphemeralState',
-        'removeChild',
-        'empty',
-        'update',
-        'setEphemeralState',
-      ]);
+      expect(masonryLog.order).toEqual(['removeChild', 'empty', 'update']);
       expect(masonryController.removeChild).toHaveBeenCalledWith(
         masonryOldView
       );
-      expect(masonryController.setEphemeralState).toHaveBeenCalledWith({
-        scroll: 'masonry-state',
-      });
+    });
+
+    // The stale view's scroll has already drifted by the time any of our code can read it, so the rebuilt view starts at the top rather than restoring that drift
+    it('hands no scroll state to the rebuilt view', () => {
+      const log = freshLog();
+      const { controller } = buildStaleController(MASONRY_VIEW_TYPE, log);
+      const app = makeApp([{ view: { _children: [controller] } }]);
+
+      rebuildStaleCardViews(app);
+
+      expect(controller.update).toHaveBeenCalledTimes(1);
+      expect(controller.getEphemeralState).not.toHaveBeenCalled();
+      expect(controller.setEphemeralState).not.toHaveBeenCalled();
     });
 
     it('leaves a controller whose view is already a CardViewShared instance untouched', () => {
@@ -242,42 +228,14 @@ describe('rebuildStaleCardViews', () => {
   // -------------------------------------------------------------------------
 
   describe('error isolation during the swap', () => {
-    it('still rebuilds when getEphemeralState throws, skipping setEphemeralState', () => {
-      const consoleError = vi
-        .spyOn(console, 'error')
-        .mockImplementation(() => {});
-      const log = freshLog();
-      const { controller } = buildStaleController(
-        GRID_VIEW_TYPE,
-        log,
-        undefined,
-        {
-          throwOnGetEphemeralState: true,
-        }
-      );
-      const app = makeApp([{ view: { _children: [controller] } }]);
-
-      rebuildStaleCardViews(app);
-
-      expect(controller.update).toHaveBeenCalledTimes(1);
-      expect(controller.setEphemeralState).not.toHaveBeenCalled();
-      expect(consoleError).toHaveBeenCalled();
-      consoleError.mockRestore();
-    });
-
     it('still rebuilds when removeChild throws', () => {
       const consoleError = vi
         .spyOn(console, 'error')
         .mockImplementation(() => {});
       const log = freshLog();
-      const { controller } = buildStaleController(
-        GRID_VIEW_TYPE,
-        log,
-        undefined,
-        {
-          throwOnRemoveChild: true,
-        }
-      );
+      const { controller } = buildStaleController(GRID_VIEW_TYPE, log, {
+        throwOnRemoveChild: true,
+      });
       const app = makeApp([{ view: { _children: [controller] } }]);
 
       rebuildStaleCardViews(app);
@@ -295,42 +253,19 @@ describe('rebuildStaleCardViews', () => {
         .mockImplementation(() => {});
       const log1 = freshLog();
       const log2 = freshLog();
-      const { controller: c1 } = buildStaleController(
-        GRID_VIEW_TYPE,
-        log1,
-        undefined,
-        { throwOnUpdate: true }
-      );
-      const { controller: c2 } = buildStaleController(MASONRY_VIEW_TYPE, log2, {
-        scroll: 'ok',
+      const { controller: c1 } = buildStaleController(GRID_VIEW_TYPE, log1, {
+        throwOnUpdate: true,
       });
+      const { controller: c2 } = buildStaleController(MASONRY_VIEW_TYPE, log2);
       const root = { _children: [c1, c2] };
       const app = makeApp([{ view: root }]);
 
       rebuildStaleCardViews(app);
 
       expect(c1.update).toHaveBeenCalledTimes(1);
-      expect(c1.setEphemeralState).not.toHaveBeenCalled();
       expect(c2.update).toHaveBeenCalledTimes(1);
-      expect(c2.setEphemeralState).toHaveBeenCalledWith({ scroll: 'ok' });
       expect(consoleError).toHaveBeenCalledTimes(1);
       consoleError.mockRestore();
-    });
-
-    it('skips setEphemeralState when update leaves view null', () => {
-      const log = freshLog();
-      const { controller } = buildStaleController(
-        GRID_VIEW_TYPE,
-        log,
-        { scroll: 'x' },
-        { leaveViewNull: true }
-      );
-      const app = makeApp([{ view: { _children: [controller] } }]);
-
-      rebuildStaleCardViews(app);
-
-      expect(controller.update).toHaveBeenCalledTimes(1);
-      expect(controller.setEphemeralState).not.toHaveBeenCalled();
     });
   });
 

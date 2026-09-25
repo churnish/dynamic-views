@@ -1,15 +1,23 @@
 import { vi, type Mock } from 'vitest';
 
-// Mock slideshow before importing the module under test. claimPreload is a
-// plain spy — this file only has to verify the handler calls it with the
-// right state and acts on its return value, not reproduce its real dedup
-// logic (covered separately in slideshow-preload.test.ts). The rest stays
-// real: the role swap and slide classes are shared with the Slide navigator,
-// and createPreloadState is the only way to build a handle.
+// The seam under the blob cache, for the cases that run the real preload scheduler
+const requestUrl = vi.hoisted(() => vi.fn());
+vi.mock('obsidian', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('obsidian')>()),
+  requestUrl,
+}));
+
+// Mock slideshow before importing the module under test. focusFrame is a spy
+// that answers every frame as ready — the swipe cases only have to verify the
+// handler claims with the right state, frame and wrap, not reproduce the
+// demand scheduling behind it (covered in slideshow-preload.test.ts). The
+// applyScrubImage cases swap the real one back in, to run against the blob
+// cache. The rest stays real: the display paths, the role swap and the slide
+// classes are shared with the Slide navigator, and createPreloadState is the
+// only way to build a handle.
 vi.mock('../../src/core/slideshow', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/slideshow')>()),
-  getCachedBlobUrl: vi.fn((url: string) => url),
-  claimPreload: vi.fn(),
+  focusFrame: vi.fn((_state: unknown, url: string) => ({ src: url })),
 }));
 
 // Mock image-loader. markImageBroken is a spy the broken-frame cases assert on;
@@ -23,21 +31,46 @@ vi.mock('../../src/core/image-loader', async (importOriginal) => ({
 import {
   computeScrubIndex,
   applyScrubImage,
+  setupFrameRecovery,
   setupTouchSwipeNavigation,
   observeVisibilityReset,
   unobserveVisibilityReset,
+  type TouchSwipeHandle,
+  type TouchSwipeOptions,
 } from '../../src/core/multi-image-nav';
 import {
   claimPreload,
+  cleanupImageCaches,
+  createPreloadBrokenHandler,
   createPreloadState,
+  focusFrame,
   getCachedBlobUrl,
+  getExternalBlobUrl,
+  initImageCaches,
+  readyFrameSrc,
   type PreloadState,
 } from '../../src/core/slideshow';
+import {
+  assignFrame,
+  awaitingFrame,
+  frameState,
+} from '../../src/core/frame-state';
 import { markImageBroken } from '../../src/core/image-loader';
 import {
   SCROLL_THROTTLE_MS,
   SLIDESHOW_ANIMATION_MS,
 } from '../../src/core/constants';
+import {
+  deferred,
+  frameResponse,
+  installBlobCacheStubs,
+  mockFrame,
+  type BlobCacheStubs,
+  type FrameResponse,
+} from '../helpers/blob-cache-fixtures';
+
+/** Every frame answered as ready, as the focusFrame spy starts out. */
+const readyEverywhere = (_state: PreloadState, url: string) => ({ src: url });
 
 // Obsidian's addClass/removeClass extensions on HTMLElement (not present in jsdom)
 function patchObsidianMethods(el: HTMLElement): void {
@@ -140,51 +173,102 @@ describe('computeScrubIndex', () => {
 
 describe('applyScrubImage', () => {
   let imgEl: HTMLImageElement;
+  let stubs: BlobCacheStubs;
+  let controller: AbortController;
+  let onFrameBroken: Mock;
 
-  beforeEach(() => {
+  /** Enough hops for a download to resolve, validate and cache, and for its display to follow. */
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  }
+
+  /** A card on web images, its first frame shown natively as every card's is. */
+  const webState = (tag: string): PreloadState =>
+    createPreloadState(
+      [`https://example.com/${tag}-0.jpg`, `https://example.com/${tag}-1.jpg`],
+      controller.signal
+    );
+
+  beforeEach(async () => {
     imgEl = document.createElement('img');
     patchObsidianMethods(imgEl);
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
+    stubs = installBlobCacheStubs();
+    requestUrl.mockReset();
+    cleanupImageCaches();
+    initImageCaches();
+    controller = new AbortController();
+    onFrameBroken = vi.fn();
+    // The real one, so readiness comes from the blob cache itself
+    const actual = await vi.importActual<
+      typeof import('../../src/core/slideshow')
+    >('../../src/core/slideshow');
+    vi.mocked(focusFrame).mockClear();
+    vi.mocked(focusFrame).mockImplementation(actual.focusFrame);
   });
 
-  it('adds scrub-loading for uncached external URL', () => {
-    const url = 'https://example.com/img.jpg';
-    applyScrubImage(imgEl, url);
-    expect(imgEl.classList.contains('scrub-loading')).toBe(true);
-    expect(imgEl.src).toContain(url);
+  afterEach(() => {
+    controller.abort();
+    // Re-initialised as well as cleaned: cleanup alone leaves the cache refusing every fetch for the suites after this one
+    cleanupImageCaches();
+    initImageCaches();
+    stubs.restore();
+    vi.unstubAllGlobals();
+    vi.mocked(focusFrame).mockImplementation(readyEverywhere);
   });
 
-  it('removes scrub-loading on img load for external URL', () => {
-    const url = 'https://example.com/img.jpg';
-    applyScrubImage(imgEl, url);
+  it('puts up the loading placeholder while an uncached web frame downloads', () => {
+    const state = webState('uncached');
+    const url = state.imageUrls[1];
+    requestUrl.mockReturnValue(new Promise(() => {}));
+
+    applyScrubImage(imgEl, url, state, onFrameBroken);
+
     expect(imgEl.classList.contains('scrub-loading')).toBe(true);
+    expect(frameState.get(imgEl)).toEqual({ raw: url, src: null });
+    expect(requestUrl).toHaveBeenCalledWith(url);
+  });
+
+  it('shows the downloaded frame, keeping the placeholder until it has loaded', async () => {
+    const state = webState('arrives');
+    const url = state.imageUrls[1];
+    mockFrame(requestUrl, 1);
+
+    applyScrubImage(imgEl, url, state, onFrameBroken);
+    await flush();
+
+    const blobUrl = getCachedBlobUrl(url);
+    expect(blobUrl).toMatch(/^blob:/);
+    expect(imgEl.getAttribute('src')).toBe(blobUrl);
+    expect(imgEl.classList.contains('scrub-loading')).toBe(true);
+
     imgEl.dispatchEvent(new Event('load'));
+
     expect(imgEl.classList.contains('scrub-loading')).toBe(false);
   });
 
-  it('removes scrub-loading and dynamic-views-hidden for cached URL', () => {
-    const url = 'https://example.com/img.jpg';
-    const blobUrl = 'blob:http://localhost/abc';
-    vi.mocked(getCachedBlobUrl).mockReturnValue(blobUrl);
-    imgEl.classList.add('scrub-loading');
-    imgEl.classList.add('dynamic-views-hidden');
+  it('shows a cached frame at once, clearing the placeholder and the hidden state', async () => {
+    const state = webState('cached');
+    const url = state.imageUrls[1];
+    mockFrame(requestUrl, 1);
+    await getExternalBlobUrl(url);
+    imgEl.classList.add('scrub-loading', 'dynamic-views-hidden');
 
-    applyScrubImage(imgEl, url);
+    applyScrubImage(imgEl, url, state, onFrameBroken);
 
     expect(imgEl.classList.contains('scrub-loading')).toBe(false);
     expect(imgEl.classList.contains('dynamic-views-hidden')).toBe(false);
-    expect(imgEl.src).toContain(blobUrl);
+    expect(imgEl.getAttribute('src')).toBe(getCachedBlobUrl(url));
   });
 
-  it('skips src assignment when already set to resolved URL', () => {
-    const url = '/local/img.jpg';
-    imgEl.src = url;
-    const srcBefore = imgEl.src;
+  // Every pointermove inside one frame's band lands here, and only the first
+  // may claim.
+  it('leaves a frame the element already holds alone', () => {
+    const state = webState('same');
+    assignFrame(imgEl, state.imageUrls[0], state.imageUrls[0]);
 
-    applyScrubImage(imgEl, url);
+    applyScrubImage(imgEl, state.imageUrls[0], state, onFrameBroken);
 
-    // src should not have been re-assigned (no side effect)
-    expect(imgEl.src).toBe(srcBefore);
+    expect(focusFrame).not.toHaveBeenCalled();
   });
 
   // Android serves vault files over http://localhost/_capacitor_file_/, which
@@ -192,13 +276,68 @@ describe('applyScrubImage', () => {
   it('treats an Android local file URL as local, with no loading placeholder', () => {
     const url =
       'http://localhost/_capacitor_file_/storage/emulated/0/Vault/img.jpg';
+    const state = createPreloadState(
+      ['app://local/android-0.jpg', url],
+      controller.signal
+    );
     imgEl.classList.add('dynamic-views-hidden');
 
-    applyScrubImage(imgEl, url);
+    applyScrubImage(imgEl, url, state, onFrameBroken);
 
     expect(imgEl.classList.contains('scrub-loading')).toBe(false);
     expect(imgEl.classList.contains('dynamic-views-hidden')).toBe(false);
-    expect(imgEl.src).toBe(url);
+    expect(imgEl.getAttribute('src')).toBe(url);
+    expect(requestUrl).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the raw URL after a transient failure, keeping the placeholder until it loads', async () => {
+    const state = webState('transient');
+    const url = state.imageUrls[1];
+    requestUrl.mockRejectedValueOnce(
+      new Error('Request failed. The request timed out.')
+    );
+
+    applyScrubImage(imgEl, url, state, onFrameBroken);
+    await flush();
+
+    expect(imgEl.getAttribute('src')).toBe(url);
+    expect(imgEl.classList.contains('scrub-loading')).toBe(true);
+    // The engine fetches it from here on, so a later visit waits on nothing
+    expect(readyFrameSrc(state, url)).toBe(url);
+
+    imgEl.dispatchEvent(new Event('load'));
+
+    expect(imgEl.classList.contains('scrub-loading')).toBe(false);
+  });
+
+  it('hands a frame whose download proves broken to the recovery path', async () => {
+    const state = webState('broken');
+    const url = state.imageUrls[1];
+    requestUrl.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed, status 404'), { status: 404 })
+    );
+
+    applyScrubImage(imgEl, url, state, onFrameBroken);
+    await flush();
+
+    expect(onFrameBroken).toHaveBeenCalledWith(url, imgEl);
+  });
+
+  it('drops a late download for a frame the hover has moved off', async () => {
+    const state = webState('moved');
+    const [first, second] = state.imageUrls;
+    const download = deferred<FrameResponse>();
+    requestUrl.mockReturnValueOnce(download.promise);
+
+    applyScrubImage(imgEl, second, state, onFrameBroken);
+    applyScrubImage(imgEl, first, state, onFrameBroken);
+    download.resolve(frameResponse(1));
+    await flush();
+
+    expect(imgEl.getAttribute('src')).toBe(first);
+    expect(imgEl.classList.contains('scrub-loading')).toBe(false);
+    // Still cached for the next visit
+    expect(getCachedBlobUrl(second)).toMatch(/^blob:/);
   });
 });
 
@@ -215,11 +354,15 @@ describe('setupTouchSwipeNavigation', () => {
   let controller: AbortController;
   let preloadState: PreloadState;
   let brokenHandler: Mock;
+  let onReduced: Mock;
+  let onAllFailed: Mock;
 
   beforeEach(() => {
     vi.useFakeTimers();
     ({ thumbEl, currImg, nextImg, cardEl, basesView, indicator } =
       createDualImageThumb());
+    onReduced = vi.fn();
+    onAllFailed = vi.fn();
 
     imageUrls = ['/img/a.jpg', '/img/b.jpg', '/img/c.jpg'];
     controller = new AbortController();
@@ -229,8 +372,8 @@ describe('setupTouchSwipeNavigation', () => {
       controller.signal,
       brokenHandler
     );
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
-    vi.mocked(claimPreload).mockReset();
+    vi.mocked(focusFrame).mockClear();
+    vi.mocked(focusFrame).mockImplementation(readyEverywhere);
     vi.mocked(markImageBroken).mockClear();
 
     // Mock getBoundingClientRect for thumb
@@ -255,24 +398,45 @@ describe('setupTouchSwipeNavigation', () => {
     }
   });
 
+  /**
+   * Wire the surface exactly as renderImage does: the swipe, plus the one
+   * recovery path both elements report into, splicing through the same kind of
+   * broken handler the renderer builds.
+   */
+  function mountSurface(
+    overrides: Partial<TouchSwipeOptions> = {}
+  ): TouchSwipeHandle {
+    const urls = overrides.imageUrls ?? imageUrls;
+    // Through the record, as renderImage shows it: a swipe finds the frame on screen by it
+    if (urls.length > 0) assignFrame(currImg, urls[0], urls[0]);
+    let swipe: TouchSwipeHandle | null = null;
+    const onFrameBroken = setupFrameRecovery({
+      elements: [currImg, nextImg],
+      imageUrls: urls,
+      spliceBroken: createPreloadBrokenHandler(urls, cardEl, onReduced),
+      onAllFailed,
+      recover: (el) => swipe?.recover(el),
+      signal: controller.signal,
+    });
+    swipe = setupTouchSwipeNavigation({
+      scrubEl: thumbEl,
+      cardEl,
+      imageUrls: urls,
+      signal: controller.signal,
+      preloadState,
+      onFrameBroken,
+      ...overrides,
+    });
+    return swipe;
+  }
+
   // ── Preload trigger ─────────────────────────────────────────────────────
   //
   // Entry is not intent. A finger landing on a scrubbable surface is as often
   // the start of a vertical scroll flick as of a swipe, so the claim waits
   // for the first frame the gesture actually commits — even though that costs
   // the first swipe on a cold card a placeholder. Every later commit claims
-  // too; claimPreload's own dedup decides whether that starts new work.
-
-  /** Wire the handler under test with this suite's shared fixtures. */
-  function mountSwipe(): void {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
-  }
+  // too; the claim's own dedup decides whether that starts new work.
 
   /** A left swipe past the direction threshold — one committed frame change. */
   function swipeLeft(): void {
@@ -282,20 +446,20 @@ describe('setupTouchSwipeNavigation', () => {
   }
 
   it('warms nothing when a finger merely lands on the surface', () => {
-    mountSwipe();
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
       clientX: 50,
     });
 
-    expect(claimPreload).not.toHaveBeenCalled();
+    expect(focusFrame).not.toHaveBeenCalled();
   });
 
   // The scroll flick this whole change exists for: the touch lands, the gesture
   // locks vertical, and no frame ever changes.
   it('warms nothing when the gesture locks vertical', () => {
-    mountSwipe();
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -308,39 +472,32 @@ describe('setupTouchSwipeNavigation', () => {
       clientY: 25,
     });
 
-    expect(claimPreload).not.toHaveBeenCalled();
+    expect(focusFrame).not.toHaveBeenCalled();
   });
 
   it('claims the preload slot on the first committed frame change', () => {
-    vi.mocked(claimPreload).mockReturnValue(true);
-    mountSwipe();
+    mountSurface();
 
     swipeLeft();
 
-    expect(claimPreload).toHaveBeenCalledTimes(1);
-    expect(claimPreload).toHaveBeenCalledWith(preloadState);
+    // The destination as focus, wrapping like the swipe itself
+    expect(focusFrame).toHaveBeenCalledTimes(1);
+    expect(focusFrame).toHaveBeenCalledWith(preloadState, '/img/b.jpg', true);
   });
 
-  // Every commit claims — claimPreload's own idempotency, not anything this
+  // Every commit claims — the claim's own idempotency, not anything this
   // handler tracks, is what makes a saturated active card a no-op.
   it('claims again on the next committed frame change', () => {
-    vi.mocked(claimPreload).mockReturnValue(true);
-    mountSwipe();
+    mountSurface();
 
     swipeLeft();
     swipeLeft();
 
-    expect(claimPreload).toHaveBeenCalledTimes(2);
+    expect(focusFrame).toHaveBeenCalledTimes(2);
   });
 
   it('enters scrub mode on pointermove > 10px delta', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -356,13 +513,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('does NOT enter scrub mode when vertical movement dominates', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -397,13 +548,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('does NOT enter scrub mode on pointermove < 10px delta', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -419,12 +564,7 @@ describe('setupTouchSwipeNavigation', () => {
 
   it('fires onFrameChange exactly once for a committed swipe', () => {
     const onFrameChange = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
+    mountSurface({
       onFrameChange,
     });
 
@@ -442,12 +582,7 @@ describe('setupTouchSwipeNavigation', () => {
 
   it('does NOT fire onFrameChange below the movement threshold', () => {
     const onFrameChange = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
+    mountSurface({
       onFrameChange,
     });
 
@@ -464,13 +599,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('applies animation classes on swipe (left swipe → exit-left + enter-left = next)', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -489,13 +618,7 @@ describe('setupTouchSwipeNavigation', () => {
 
   it('applies correct direction for right swipe (exit-right + enter-right = previous)', () => {
     // Advance to index 1 first via left swipe
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     // Left swipe to advance to index 1
     firePointer(thumbEl, 'pointerdown', {
@@ -534,13 +657,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('cancel-and-restart: finishes previous animation before starting new one', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     // First swipe (left — advance)
     firePointer(thumbEl, 'pointerdown', {
@@ -579,13 +696,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('suppresses click after scrub on pointerup', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -609,13 +720,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('does NOT suppress click when no scrub occurred', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -636,13 +741,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('click suppressor expires after 300ms (does not eat next deliberate tap)', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     // Horizontal swipe to enter scrub mode
     firePointer(thumbEl, 'pointerdown', {
@@ -671,13 +770,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('cleans up on pointercancel', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -694,13 +787,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('ignores mouse pointer events', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'mouse',
@@ -712,17 +799,11 @@ describe('setupTouchSwipeNavigation', () => {
     });
 
     expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
-    expect(claimPreload).not.toHaveBeenCalled();
+    expect(focusFrame).not.toHaveBeenCalled();
   });
 
   it('reset function cancels animation, resets index, and restores images', () => {
-    const reset = setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    const { reset } = mountSurface();
 
     // Swipe to advance
     firePointer(thumbEl, 'pointerdown', {
@@ -748,13 +829,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('signal abort mid-scrub restores scroll-locked and removes scrub-hover', () => {
-    const reset = setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    const { reset } = mountSurface();
 
     // Enter scrub mode via horizontal swipe
     firePointer(thumbEl, 'pointerdown', {
@@ -782,13 +857,7 @@ describe('setupTouchSwipeNavigation', () => {
 
   it('wraps from last to first on left swipe at end (looping default)', () => {
     imageUrls = ['/img/a.jpg', '/img/b.jpg'];
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     // Left swipe → advance to index 1
     firePointer(thumbEl, 'pointerdown', {
@@ -819,14 +888,27 @@ describe('setupTouchSwipeNavigation', () => {
     expect(curr.classList.contains('slideshow-exit-left')).toBe(true);
   });
 
+  // The card's broken handler splices a frame out of the set wherever the swipe stands. A stored index then ran one past the frame on screen, and this wrap landed on c.
+  it('wraps from last to first after an earlier frame is spliced out', () => {
+    imageUrls = ['/img/a.jpg', '/img/b.jpg', '/img/c.jpg', '/img/d.jpg'];
+    mountSurface();
+
+    // Right swipe from the first frame wraps back to the last
+    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
+    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 62 });
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    vi.runAllTimers();
+    expect(nextImg.getAttribute('src')).toBe('/img/d.jpg');
+
+    // b's download comes back 404
+    imageUrls.splice(1, 1);
+    swipeLeft();
+
+    expect(currImg.getAttribute('src')).toBe('/img/a.jpg');
+  });
+
   it('hides the corner indicator for the duration of a swipe', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
       false
@@ -841,13 +923,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('restores the hidden indicator on the next scroll of the view', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
     firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
@@ -868,14 +944,7 @@ describe('setupTouchSwipeNavigation', () => {
   // produce NaN on an empty set, so the swipe path bails before committing.
   it('ignores a swipe on a zero-length image set', () => {
     const onFrameChange = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls: [],
-      signal: controller.signal,
-      preloadState,
-      onFrameChange,
-    });
+    mountSurface({ imageUrls: [], onFrameChange });
 
     firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
     firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
@@ -897,13 +966,7 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   it('swaps roles and clears src on timeout completion', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     // Left swipe to advance
     firePointer(thumbEl, 'pointerdown', {
@@ -940,16 +1003,8 @@ describe('setupTouchSwipeNavigation', () => {
   // Finishing the slide used to hand the broken frame the current role, and the
   // splice left the index pointing one past the frame that replaced it.
   it('keeps the shown frame when the destination fails mid-slide, and the next swipe lands on the next valid frame', () => {
-    currImg.src = '/img/a.jpg';
-    const onReduced = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-      onReduced,
-    });
+    assignFrame(currImg, '/img/a.jpg', '/img/a.jpg');
+    mountSurface();
 
     commitLeftSwipe();
     expect(nextImg.src).toContain('/img/b.jpg');
@@ -979,14 +1034,8 @@ describe('setupTouchSwipeNavigation', () => {
   // The error can arrive after the slide already finished — a slow 404 — by
   // which point the broken frame holds the current role and is on screen.
   it('steps to the first valid frame when the destination fails after the slide finished', () => {
-    currImg.src = '/img/a.jpg';
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    assignFrame(currImg, '/img/a.jpg', '/img/a.jpg');
+    mountSurface();
 
     commitLeftSwipe();
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
@@ -999,7 +1048,7 @@ describe('setupTouchSwipeNavigation', () => {
     expect(nextImg.src).toContain('/img/a.jpg');
     expect(imageUrls).toEqual(['/img/a.jpg', '/img/c.jpg']);
 
-    // The index followed the frame on screen, so the next swipe moves on from it
+    // The next swipe moves on from the frame on screen
     commitLeftSwipe();
     expect(currImg.src).toContain('/img/c.jpg');
   });
@@ -1007,13 +1056,7 @@ describe('setupTouchSwipeNavigation', () => {
   // A finished slide clears the outgoing element, and the error that fires must
   // not reach a listener an earlier, successful swipe left on that element.
   it('ignores the error a cleared src fires', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     commitLeftSwipe();
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
@@ -1038,12 +1081,7 @@ describe('setupTouchSwipeNavigation', () => {
 
   it('readies a card whose first frame never loaded once the incoming frame loads', () => {
     const onLayoutUpdate = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
+    mountSurface({
       onLayoutUpdate,
     });
     Object.defineProperty(nextImg, 'naturalWidth', { value: 200 });
@@ -1063,12 +1101,7 @@ describe('setupTouchSwipeNavigation', () => {
     cardEl.classList.add('image-ready');
     cardEl.style.setProperty('--actual-aspect-ratio', '1.5');
     const onLayoutUpdate = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
+    mountSurface({
       onLayoutUpdate,
     });
 
@@ -1084,12 +1117,7 @@ describe('setupTouchSwipeNavigation', () => {
   // incoming frame's load, and the card it readied keeps its ratio.
   it('stands down when the card becomes ready before the incoming frame loads', () => {
     const onLayoutUpdate = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
+    mountSurface({
       onLayoutUpdate,
     });
 
@@ -1106,12 +1134,7 @@ describe('setupTouchSwipeNavigation', () => {
   // The first frame's load sets the ratio flag at once but the ready class two frames later, so a load landing in between must still keep its ratio.
   it('keeps the ratio of a first frame that loaded but has not made the card ready yet', () => {
     const onLayoutUpdate = vi.fn();
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
+    mountSurface({
       onLayoutUpdate,
     });
 
@@ -1123,6 +1146,192 @@ describe('setupTouchSwipeNavigation', () => {
 
     expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe('1.5');
     expect(onLayoutUpdate).not.toHaveBeenCalled();
+  });
+
+  // ── One recovery path ───────────────────────────────────────────────────
+  //
+  // Both elements report every error into setupFrameRecovery, which marks and
+  // splices, then hands the element to the swipe's recover — judged by the
+  // slide running at that moment.
+
+  /** Swipe left once and let the slide finish: the other element now holds the current role. */
+  function swapRoles(): void {
+    commitLeftSwipe();
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+  }
+
+  // A swipe hands the current role to the other element, which only the
+  // swipe's own one-shot listener used to watch — a hover frame failing there
+  // left its loading placeholder up for good.
+  it('takes the loading placeholder down when a frame fails on the element a swipe swapped in', async () => {
+    imageUrls.splice(
+      0,
+      imageUrls.length,
+      '/img/a.jpg',
+      'https://example.com/swapped-b.jpg',
+      'https://example.com/swapped-c.jpg'
+    );
+    mountSurface();
+    swapRoles();
+    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+
+    // The hover's frame waits on a download that fails transiently, so it falls back to its raw URL, still behind the placeholder
+    vi.mocked(focusFrame).mockReturnValueOnce({
+      pending: Promise.resolve({ kind: 'transient' }),
+    });
+    applyScrubImage(nextImg, imageUrls[2], preloadState, vi.fn());
+    await Promise.resolve();
+    expect(nextImg.getAttribute('src')).toBe(imageUrls[2]);
+    expect(nextImg.classList.contains('scrub-loading')).toBe(true);
+    nextImg.dispatchEvent(new Event('error'));
+
+    expect(nextImg.classList.contains('scrub-loading')).toBe(false);
+    expect(nextImg.getAttribute('src')).toBe('/img/a.jpg');
+    expect(imageUrls).toEqual([
+      '/img/a.jpg',
+      'https://example.com/swapped-b.jpg',
+    ]);
+  });
+
+  it('recover abandons a slide whose incoming frame broke, keeping the frame on screen', () => {
+    imageUrls.push('/img/d.jpg');
+    const { recover } = mountSurface();
+    swapRoles();
+    commitLeftSwipe();
+
+    // What onFrameBroken does before it recovers: c goes
+    imageUrls.splice(2, 1);
+    recover(currImg);
+
+    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(nextImg.getAttribute('src')).toBe('/img/b.jpg');
+    expect(currImg.getAttribute('src')).toBe('');
+    expect(frameState.has(currImg)).toBe(false);
+    for (const img of [currImg, nextImg]) {
+      expect(img.className).not.toMatch(/slideshow-(exit|enter)/);
+    }
+
+    // The next swipe steps on from the frame on screen, b, and lands on d
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    commitLeftSwipe();
+    expect(currImg.getAttribute('src')).toBe('/img/d.jpg');
+  });
+
+  it('recover re-finds the destination of a slide already carrying the broken frame out, resetting nothing', () => {
+    const { recover } = mountSurface();
+    swapRoles();
+    commitLeftSwipe();
+
+    imageUrls.splice(1, 1);
+    recover(nextImg);
+
+    // The slide carries on to its destination
+    expect(nextImg.classList.contains('slideshow-exit-left')).toBe(true);
+    expect(currImg.classList.contains('slideshow-enter-left')).toBe(true);
+    expect(currImg.getAttribute('src')).toBe('/img/c.jpg');
+
+    // Once the slide lands, the next swipe steps on from c and wraps round to the first frame
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+    commitLeftSwipe();
+    expect(nextImg.getAttribute('src')).toBe('/img/a.jpg');
+  });
+
+  it('recover shows the first frame when the broken frame is the one on screen', () => {
+    const { recover } = mountSurface();
+    swapRoles();
+
+    imageUrls.splice(1, 1);
+    recover(nextImg);
+
+    expect(nextImg.getAttribute('src')).toBe('/img/a.jpg');
+    expect(currImg.getAttribute('src')).toBe('');
+    // Back on the first frame, so the next swipe lands on the frame after it
+    commitLeftSwipe();
+    expect(currImg.getAttribute('src')).toBe('/img/c.jpg');
+  });
+
+  it('only marks and splices when an error arrives for a frame the element has left', () => {
+    imageUrls.splice(
+      0,
+      imageUrls.length,
+      '/img/a.jpg',
+      'https://example.com/late-b.jpg',
+      'https://example.com/late-c.jpg'
+    );
+    mountSurface();
+    assignFrame(currImg, imageUrls[1], imageUrls[1]);
+    // The hover has moved on to c, which is still downloading
+    awaitingFrame(currImg, imageUrls[2]);
+
+    // b's own load fails late
+    currImg.dispatchEvent(new Event('error'));
+
+    expect(markImageBroken).toHaveBeenCalledWith(
+      'https://example.com/late-b.jpg'
+    );
+    expect(imageUrls).toEqual(['/img/a.jpg', 'https://example.com/late-c.jpg']);
+    expect(frameState.get(currImg)).toEqual({
+      raw: 'https://example.com/late-c.jpg',
+      src: null,
+    });
+    expect(currImg.classList.contains('scrub-loading')).toBe(true);
+  });
+
+  // Recovery can land while the finger that swiped is still down, and that
+  // swipe must still own the rest of its gesture.
+  it('showFirstFrame leaves a swipe still under way', () => {
+    const { showFirstFrame } = mountSurface();
+    commitLeftSwipe();
+    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+
+    showFirstFrame();
+
+    expect(nextImg.getAttribute('src')).toBe('/img/a.jpg');
+    expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
+    expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
+      true
+    );
+    // Still one swipe per touch: moving further commits nothing
+    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 10 });
+    for (const img of [currImg, nextImg]) {
+      expect(img.className).not.toMatch(/slideshow-(exit|enter)/);
+    }
+    // And the lift still swallows the click the swipe synthesizes
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    const onClick = vi.fn();
+    cardEl.addEventListener('click', onClick);
+    cardEl.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true })
+    );
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  // The engine fetches a frame shown from its raw URL itself, so a preload of
+  // it would be the same download a second time.
+  it('never has the preload download a first frame recovery showed from its raw URL', async () => {
+    const urls = [
+      'https://example.com/once-0.png',
+      'https://example.com/once-1.png',
+      'https://example.com/once-2.png',
+      'https://example.com/once-3.png',
+    ];
+    imageUrls.splice(0, imageUrls.length, ...urls);
+    preloadState = createPreloadState(imageUrls, controller.signal);
+    assignFrame(currImg, urls[0], urls[0]);
+    mountSurface();
+
+    // The first frame fails at render, and recovery moves onto once-1, first now
+    currImg.dispatchEvent(new Event('error'));
+    expect(currImg.getAttribute('src')).toBe(urls[1]);
+
+    // The user goes to the far end, and the preload order runs back over it
+    requestUrl.mockReturnValue(new Promise(() => {}));
+    claimPreload(preloadState, { url: urls[3], wraps: false });
+
+    expect(requestUrl).toHaveBeenCalledWith(urls[2]);
+    expect(requestUrl).not.toHaveBeenCalledWith(urls[1]);
   });
 });
 
@@ -1148,7 +1357,7 @@ describe('setupTouchSwipeNavigation on mobile', () => {
     imageUrls = ['/img/a.jpg', '/img/b.jpg', '/img/c.jpg'];
     controller = new AbortController();
     preloadState = createPreloadState(imageUrls, controller.signal);
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
+    vi.mocked(focusFrame).mockImplementation(readyEverywhere);
 
     thumbEl.getBoundingClientRect = vi.fn(() => ({
       x: 0,
@@ -1172,14 +1381,21 @@ describe('setupTouchSwipeNavigation on mobile', () => {
     }
   });
 
-  it('a pen pointer sequence does not change the frame', () => {
-    setupTouchSwipeNavigation({
+  /** These cases never break a frame, so the recovery path is a bare spy. */
+  function mountSurface(): TouchSwipeHandle {
+    assignFrame(currImg, imageUrls[0], imageUrls[0]);
+    return setupTouchSwipeNavigation({
       scrubEl: thumbEl,
       cardEl,
       imageUrls,
       signal: controller.signal,
       preloadState,
+      onFrameBroken: vi.fn(),
     });
+  }
+
+  it('a pen pointer sequence does not change the frame', () => {
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'pen',
@@ -1198,13 +1414,7 @@ describe('setupTouchSwipeNavigation on mobile', () => {
   });
 
   it('a touch sequence still changes the frame', () => {
-    setupTouchSwipeNavigation({
-      scrubEl: thumbEl,
-      cardEl,
-      imageUrls,
-      signal: controller.signal,
-      preloadState,
-    });
+    mountSurface();
 
     firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
     firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
@@ -1223,7 +1433,6 @@ describe('observeVisibilityReset / unobserveVisibilityReset', () => {
 
   beforeEach(() => {
     thumbEl = document.createElement('div');
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
 
     mockObserve = vi.fn();
     mockUnobserve = vi.fn();

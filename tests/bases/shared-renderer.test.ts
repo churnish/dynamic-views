@@ -84,17 +84,33 @@ vi.mock('../../src/utils/file-extension', () => ({
 }));
 vi.mock('../../src/core/slideshow', () => ({
   cancelHoverZoom: vi.fn(),
-  claimPreload: vi.fn(),
-  createPreloadBrokenHandler: vi.fn(),
+  // Reimplemented rather than stubbed: a scrub surface splices a broken frame
+  // through this handler alone, and the degrade case asserts on what its
+  // onReduced does. The real one also reconciles against image-loader's broken
+  // set, which this file mocks away.
+  createPreloadBrokenHandler: vi.fn(
+    (urls: string[], _cardEl: HTMLElement | null, onReduced: () => void) =>
+      (url: string) => {
+        const index = urls.indexOf(url);
+        if (index !== -1) urls.splice(index, 1);
+        if (urls.length <= 1) onReduced();
+      }
+  ),
   createPreloadState: vi.fn((imageUrls: string[]) => ({
     imageUrls,
     signal: new AbortController().signal,
   })),
   createSlideshowNavigator: vi.fn(),
+  focusFrame: vi.fn(),
   getCachedBlobUrl: vi.fn(),
+  markShownNatively: vi.fn(),
+  readyFrameSrc: vi.fn(),
+  releaseFocus: vi.fn(),
   setupHoverZoomEligibility: vi.fn(),
   setupImagePreload: vi.fn(),
   setupSwipeGestures: vi.fn(),
+  showFrameUnclaimed: vi.fn(),
+  showRequestedFrame: vi.fn(),
 }));
 vi.mock('../../src/core/hover-and-touch', () => ({
   canHover: vi.fn(),
@@ -166,9 +182,9 @@ import {
   isThumbnailScrubbingDisabled,
 } from '../../src/utils/style-settings';
 import {
-  claimPreload,
   createPreloadState,
   createSlideshowNavigator,
+  focusFrame,
   getCachedBlobUrl,
   setupHoverZoomEligibility,
   setupSwipeGestures,
@@ -3582,7 +3598,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     // createPreloadState's calls by position, and a call left over from an
     // earlier test would shift that index.
     vi.mocked(createPreloadState).mockClear();
-    vi.mocked(claimPreload).mockClear();
+    vi.mocked(focusFrame).mockClear();
     vi.mocked(setupHoverZoomEligibility).mockClear();
   });
 
@@ -3725,26 +3741,34 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
 
   // The user triggers a preload claim; automatic recovery does not — a card
   // whose first image fails at render time must not take the link from the
-  // card the user is actively navigating.
+  // card the user is actively navigating. The navigator itself claims, for
+  // its user navigations only (slideshow-navigator.test.ts); what the
+  // renderer owes it is the card's preload state, and routing recovery
+  // through a skip-animation step.
   describe('slide cover preload claim', () => {
     beforeEach(() => {
       vi.mocked(isCoverScrubMode).mockReturnValue(false);
     });
 
-    it('claims when the swipe gesture commits a navigation', () => {
+    it("hands the navigator the card's preload state", () => {
       render('cover');
 
-      const userNavigate = vi.mocked(setupSwipeGestures).mock.calls.at(-1)?.[2];
-      expect(userNavigate).toBeTypeOf('function');
-      userNavigate!(1, true);
-
-      expect(claimPreload).toHaveBeenCalledWith(
+      expect(vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[5]).toBe(
         vi.mocked(createPreloadState).mock.results[0].value
       );
+    });
+
+    it('navigates when the swipe gesture commits a navigation', () => {
+      render('cover');
+
+      const navigate = vi.mocked(setupSwipeGestures).mock.calls.at(-1)?.[2];
+      expect(navigate).toBeTypeOf('function');
+      navigate!(1, true);
+
       expect(navigateMock).toHaveBeenCalledWith(1, true);
     });
 
-    it('claims on an arrow click', () => {
+    it('navigates on an arrow click', () => {
       const cardEl = render('cover');
       const rightArrow = cardEl.querySelector<HTMLElement>(
         '.slideshow-nav-right'
@@ -3754,15 +3778,13 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
         new MouseEvent('click', { bubbles: true, cancelable: true })
       );
 
-      expect(claimPreload).toHaveBeenCalledWith(
-        vi.mocked(createPreloadState).mock.results[0].value
-      );
-      expect(navigateMock).toHaveBeenCalledWith(1, false);
+      expect(navigateMock).toHaveBeenCalledWith(1);
     });
 
     // Without the first assertion, the handler's early returns (aborted signal,
     // disconnected card, mismatched src) would pass the negative for the wrong
-    // reason — this proves the handler actually ran and chose plain navigate().
+    // reason — this proves the handler actually ran and chose a skip-animation
+    // step, which never claims.
     it('does not claim when the first image fails at render time', () => {
       const cardEl = render('cover');
       const currentImg = cardEl.querySelector<HTMLImageElement>(
@@ -3772,7 +3794,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       currentImg.dispatchEvent(new Event('error'));
 
       expect(navigateMock).toHaveBeenCalledWith(1, false, true);
-      expect(claimPreload).not.toHaveBeenCalled();
+      expect(focusFrame).not.toHaveBeenCalled();
     });
   });
 

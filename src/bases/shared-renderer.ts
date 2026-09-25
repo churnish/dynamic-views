@@ -116,7 +116,6 @@ import type DynamicViews from '../../main';
 import type { ResolvedSettings, LayoutSource, ViewDefaults } from '../types';
 import {
   cancelHoverZoom,
-  claimPreload,
   createPreloadBrokenHandler,
   createPreloadState,
   createSlideshowNavigator,
@@ -137,12 +136,15 @@ import {
   setupTouchPress,
 } from '../core/hover-and-touch';
 import {
+  setupFrameRecovery,
   setupTouchSwipeNavigation,
   observeVisibilityReset,
   unobserveVisibilityReset,
   computeScrubIndex,
   applyScrubImage,
+  type TouchSwipeHandle,
 } from '../core/multi-image-nav';
+import { assignFrame, frameState } from '../core/frame-state';
 import {
   handleArrowNavigation,
   holdKeyboardNavAcrossDelete,
@@ -3323,8 +3325,10 @@ export class SharedCardRenderer {
     // external-embed img in renderLink().
     const currentImg = imageEmbedContainer.createEl('img', {
       cls: 'slideshow-img slideshow-img-current',
-      attr: { src: imageUrls[0], alt: '', draggable: 'false' },
+      attr: { alt: '', draggable: 'false' },
     });
+    // Before setupImageLoadHandler, which reads the src synchronously
+    assignFrame(currentImg, imageUrls[0], imageUrls[0]);
 
     // Next image starts with empty src (draggable: 'false' as above)
     imageEmbedContainer.createEl('img', {
@@ -3397,17 +3401,10 @@ export class SharedCardRenderer {
           });
         },
       },
-      env.animationDuration
+      env.animationDuration,
+      // The navigator claims for the user's navigations only. Recovery skips the animation, which never claims, or a card whose first image fails while rendering would take the slot from the card the user is swiping.
+      preloadState
     );
-
-    // Only the user claims; recovery navigation does not, or a card whose first image fails while rendering would take the link from the card the user is swiping.
-    const userNavigate = (
-      direction: 1 | -1,
-      honorGestureDirection = false
-    ): void => {
-      claimPreload(preloadState);
-      navigate(direction, honorGestureDirection);
-    };
 
     // Reset to slide 1 when view becomes visible (reading/editing views are separate DOMs)
     observeVisibilityReset(slideshowEl, reset);
@@ -3450,7 +3447,7 @@ export class SharedCardRenderer {
       'click',
       (e) => {
         e.stopPropagation();
-        userNavigate(-1);
+        navigate(-1);
       },
       { signal }
     );
@@ -3459,13 +3456,13 @@ export class SharedCardRenderer {
       'click',
       (e) => {
         e.stopPropagation();
-        userNavigate(1);
+        navigate(1);
       },
       { signal }
     );
 
-    // No claim on touchstart: a finger merely landing on a cover is not intent, so the swipe claims through userNavigate on the navigation it commits.
-    setupSwipeGestures(slideshowEl, cardEl, userNavigate, signal, env.anyHover);
+    // No claim on touchstart: a finger merely landing on a cover is not intent, so the swipe claims through the navigation it commits.
+    setupSwipeGestures(slideshowEl, cardEl, navigate, signal, env.anyHover);
   }
 
   /**
@@ -3511,8 +3508,10 @@ export class SharedCardRenderer {
     // draggable: 'false' retargets the WebKit long-press drag — see the
     // external-embed img in renderLink().
     const imgEl = imageEmbedContainer.createEl('img', {
-      attr: { src: imageUrls[0], alt: '', draggable: 'false' },
+      attr: { alt: '', draggable: 'false' },
     });
+    // Before setupImageLoadHandler, which reads the src synchronously
+    assignFrame(imgEl, imageUrls[0], imageUrls[0]);
 
     // Handle image load for masonry layout
     // Only pass layout callback for covers (thumbnails have fixed CSS height)
@@ -3543,46 +3542,25 @@ export class SharedCardRenderer {
       cancelHoverZoom(imageEmbedContainer);
     };
 
-    // Fallback to next valid image if current fails (for multi-image cards)
-    if (imageUrls.length > 1) {
+    // Fallback to next valid image if current fails (for multi-image cards). A scrub surface recovers through setupFrameRecovery below instead.
+    if (imageUrls.length > 1 && scrubbableUrls === null) {
       // Non-scrubbing fallback uses sequential index (covers, disabled scrubbing)
       let currentUrlIndex = 0;
       const tryNextImage = () => {
         if (signal.aborted) return;
-        // Ignore spurious errors from src='' during slideshow role swap
+        // Ignore spurious errors from a cleared src
         if (isClearedImageSrc(imgEl)) return;
-        // After a swipe swaps roles this element can be the incoming frame. Its error is the swipe's to recover — stepping it to the first frame here would slide that frame in instead.
-        if (
-          scrubbableUrls &&
-          !imgEl.classList.contains('slideshow-img-current')
-        )
-          return;
         const failedSrc = imgEl.src;
-        imgEl.removeClass('scrub-loading');
         markImageBroken(failedSrc);
-        if (scrubbableUrls) {
-          const idx = scrubbableUrls.indexOf(failedSrc);
-          if (idx !== -1) scrubbableUrls.splice(idx, 1);
-          if (scrubbableUrls.length <= 1) {
-            markSingle();
-          }
-          // Show first remaining valid image
-          if (scrubbableUrls.length > 0) {
-            if (signal.aborted || !imgEl.isConnected) return;
-            imgEl.removeClass('dynamic-views-hidden');
-            imgEl.src = getCachedBlobUrl(scrubbableUrls[0]);
-            dropZoomOnFrameChange();
-            return;
-          }
-        } else {
-          // Sequential fallback for covers / disabled scrubbing
-          currentUrlIndex++;
-          if (currentUrlIndex < imageUrls.length) {
-            if (signal.aborted || !imgEl.isConnected) return;
-            imgEl.removeClass('dynamic-views-hidden');
-            imgEl.src = getCachedBlobUrl(imageUrls[currentUrlIndex]);
-            return;
-          }
+        currentUrlIndex++;
+        if (currentUrlIndex < imageUrls.length) {
+          if (signal.aborted || !imgEl.isConnected) return;
+          assignFrame(
+            imgEl,
+            imageUrls[currentUrlIndex],
+            getCachedBlobUrl(imageUrls[currentUrlIndex])
+          );
+          return;
         }
         // All images failed
         scheduleAllImagesFailed(imgEl, cardEl, {
@@ -3635,17 +3613,6 @@ export class SharedCardRenderer {
         cls: ['slideshow-img', 'slideshow-img-next'],
         attr: { src: '', alt: '', draggable: 'false' },
       });
-      nextImg.addEventListener(
-        'error',
-        () => {
-          if (isClearedImageSrc(nextImg)) return;
-          markImageBroken(nextImg.src);
-          const idx = scrubbableUrls.indexOf(nextImg.src);
-          if (idx !== -1) scrubbableUrls.splice(idx, 1);
-          if (scrubbableUrls.length <= 1) markSingle();
-        },
-        { signal }
-      );
 
       // Shared broken handler for both hover preload and touch scrub
       const scrubBrokenHandler = createPreloadBrokenHandler(
@@ -3666,8 +3633,32 @@ export class SharedCardRenderer {
       // Preload on hover — splice broken URLs from scrubbable array immediately
       setupImagePreload(cardEl, preloadState, env.hoverInput);
 
-      // Touch scrub reset — declared before hover handlers so closures can call it
-      let resetSwipeNavigation: (() => void) | null = null;
+      // The touch swipe's handle — declared before the handlers below so their closures can reach it
+      let swipe: TouchSwipeHandle | null = null;
+
+      // The one recovery path for both elements, whichever display path the broken frame came through
+      const onFrameBroken = setupFrameRecovery({
+        elements: [imgEl, nextImg],
+        imageUrls: scrubbableUrls,
+        spliceBroken: scrubBrokenHandler,
+        onAllFailed: () =>
+          scheduleAllImagesFailed(imgEl, cardEl, {
+            signal,
+            onLayoutUpdate,
+            onFailed: onImagesFailed,
+          }),
+        recover: (el) => swipe?.recover(el),
+        onRecovered: dropZoomOnFrameChange,
+        signal,
+      });
+
+      /** The set entry the element on screen holds. */
+      const shownFrameRaw = (): string | undefined => {
+        const curr = imageEmbedContainer.querySelector<HTMLImageElement>(
+          '.slideshow-img-current'
+        );
+        return curr ? frameState.get(curr)?.raw : undefined;
+      };
 
       // Cache bounding rect on pointerenter to avoid layout thrashing on every pointermove
       // Closure and DOMRect freed when event listeners are removed via { signal }
@@ -3762,12 +3753,10 @@ export class SharedCardRenderer {
             '.slideshow-img-current'
           );
           if (!curr) return;
-          // A changed src means a visibly different frame — except when a frame first shown from its raw URL is re-shown from the blob: its preload has since cached, which always has beforeSrc equal to the raw target.
+          // A different wanted frame is a visibly different frame, whether its source is ready or still downloading
           const target = scrubbableUrls[index];
-          const beforeSrc = curr.src;
-          applyScrubImage(curr, target);
-          if (curr.src !== beforeSrc && beforeSrc !== target)
-            dropZoomOnFrameChange();
+          if (frameState.get(curr)?.raw !== target) dropZoomOnFrameChange();
+          applyScrubImage(curr, target, preloadState, onFrameBroken);
         },
         { signal, passive: true }
       );
@@ -3786,42 +3775,32 @@ export class SharedCardRenderer {
           // Invalidate cached rect for next hover (handles resize)
           cachedRect = null;
           cachedDeadRect = undefined;
-          const curr = imageEmbedContainer.querySelector<HTMLImageElement>(
-            '.slideshow-img-current'
-          );
-          if (!curr) return;
-          curr.removeClass('scrub-loading');
-          const firstUrl = scrubbableUrls[0];
-          if (!firstUrl) return;
-          // First image is pre-validated, always show it
-          curr.removeClass('dynamic-views-hidden');
-          const beforeSrc = curr.src;
-          curr.src = getCachedBlobUrl(firstUrl);
-          if (curr.src !== beforeSrc && beforeSrc !== firstUrl)
-            dropZoomOnFrameChange();
-          // Sync touch state back to index 0
-          resetSwipeNavigation?.();
+          // Back to the first frame, touch state included
+          const shownBefore = shownFrameRaw();
+          swipe?.reset();
+          if (shownFrameRaw() !== shownBefore) dropZoomOnFrameChange();
         },
         { signal }
       );
 
       // Touch scrubbing: horizontal swipe across a multi-image cover or thumbnail
-      resetSwipeNavigation = setupTouchSwipeNavigation({
+      const touchSwipe = setupTouchSwipeNavigation({
         scrubEl: imageEl,
         cardEl,
         imageUrls: scrubbableUrls,
         signal,
         preloadState,
+        onFrameBroken,
         animationDuration: env.animationDuration,
-        onReduced: markSingle,
         onFrameChange: dropZoomOnFrameChange,
         onLayoutUpdate,
       });
-      observeVisibilityReset(imageEl, resetSwipeNavigation);
+      swipe = touchSwipe;
+      observeVisibilityReset(imageEl, touchSwipe.reset);
       signal.addEventListener(
         'abort',
         () => {
-          resetSwipeNavigation?.();
+          touchSwipe.reset();
           unobserveVisibilityReset(imageEl);
         },
         { once: true }

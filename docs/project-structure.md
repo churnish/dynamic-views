@@ -25,7 +25,7 @@ dynamic-views/
 │   │   ├── full-screen.ts              # Full screen mobile scrolling + createFullScreenController() factory
 │   │   ├── masonry-view.ts           # Masonry layout view
 │   │   ├── shared-renderer.ts        # Shared card rendering (deduplicates grid/masonry)
-│   │   ├── stale-card-views.ts       # Rebuilds card views a previous module load created, on the first plugin reload after
+│   │   ├── stale-views.ts            # Rebuilds card views a previous module load created, on the first plugin reload after
 │   │   ├── utils.ts                  # Context menus, toolbar, property management
 │   │   └── view-context.ts           # Per-config record of whether a view last rendered in an embed — the one thing the settings schema cannot see for itself
 │   │
@@ -41,6 +41,7 @@ dynamic-views/
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
 │   │   ├── file.ts                   # File timestamps + path resolution
+│   │   ├── frame-state.ts            # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
 │   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
 │   │   ├── hover-and-touch.ts        # Shared hover and touch interaction utilities
 │   │   ├── icon-alignment.ts         # Timestamp icon optical vertical alignment (live DOM measurement + boost ratio)
@@ -50,7 +51,7 @@ dynamic-views/
 │   │   ├── image-viewer.ts           # Image viewer (hand-rolled zoom/pan gestures)
 │   │   ├── keyboard-nav.ts           # Keyboard focus management for cards
 │   │   ├── multi-image-icon.ts       # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
-│   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage) + shared visibility reset IO for multi-image covers and thumbnails
+│   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery) + shared visibility reset IO for multi-image covers and thumbnails
 │   │   ├── notebook-navigator.ts     # Notebook Navigator plugin integration
 │   │   ├── opaque-scan.ts            # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
 │   │   ├── pane-target.ts            # Owning-leaf lookup, pinned-aware pane type resolution for file and URL opens, web viewer routing
@@ -144,7 +145,7 @@ dynamic-views/
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── proportional-layout.test.ts
 │   │   ├── shared-renderer.test.ts
-│   │   ├── stale-card-views.test.ts
+│   │   ├── stale-views.test.ts
 │   │   ├── sync-responsive-classes.test.ts
 │   │   └── utils.test.ts
 │   ├── core/

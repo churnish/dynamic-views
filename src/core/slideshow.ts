@@ -12,6 +12,12 @@ import {
   setupHoverIntent,
 } from './hover-and-touch';
 import { brokenImageUrls, markImageBroken } from './image-loader';
+import {
+  assignFrame,
+  awaitingFrame,
+  clearFrame,
+  frameState,
+} from './frame-state';
 
 // Blob URL cache for external images, fetched once via requestUrl and served as
 // same-origin blob: URLs.
@@ -273,7 +279,33 @@ export function swapSlideshowRoles(
   currImg.classList.add('slideshow-img-next');
   nextImg.classList.remove('slideshow-img-next');
   nextImg.classList.add('slideshow-img-current');
-  currImg.src = '';
+  clearFrame(currImg);
+}
+
+/**
+ * Where one step from the frame on screen lands, wrapping at the ends. Shared by the Slide navigator and the touch swipe, which both step through a set spliced in place as frames prove broken.
+ *
+ * `shownIndex` is where the entry `currImg` holds or waits for sits in the set now, found by value. When the set no longer holds that entry it was spliced out as broken, and its successor sits at the index it held — `storedIndex`, the engine's last known position — so a forward step lands there and a backward one just before it. No index is the frame on screen then, and `shownIndex` is null.
+ *
+ * `imageUrls` must not be empty.
+ */
+export function stepFromShownFrame(
+  currImg: HTMLImageElement,
+  imageUrls: readonly string[],
+  storedIndex: number,
+  direction: 1 | -1
+): { shownIndex: number | null; landingIndex: number } {
+  const raw = frameState.get(currImg)?.raw;
+  const found = raw === undefined ? -1 : imageUrls.indexOf(raw);
+  const shownIndex = found === -1 ? null : found;
+  const target =
+    shownIndex !== null
+      ? shownIndex + direction
+      : direction === 1
+        ? storedIndex
+        : storedIndex - 1;
+  const length = imageUrls.length;
+  return { shownIndex, landingIndex: ((target % length) + length) % length };
 }
 
 /**
@@ -281,13 +313,16 @@ export function swapSlideshowRoles(
  * Returns navigate function and current state
  *
  * `animationDuration` is `--anim-duration-moderate` in ms, read once per render by the caller rather than per card here; omitted or unreadable, it falls back to `SLIDESHOW_ANIMATION_MS`.
+ *
+ * `preloadState` is the card's preload handle. With it, every navigation made through `navigate` shows its frame through `focusFrame`, which claims the slot with that frame as focus; recovery and resets never claim. Without it, frames show from the blob cache or their raw URL, and nothing claims.
  */
 export function createSlideshowNavigator(
   imageUrls: string[],
   getElements: () => SlideshowElements | null,
   signal: AbortSignal,
   callbacks?: SlideshowCallbacks,
-  animationDuration = SLIDESHOW_ANIMATION_MS
+  animationDuration = SLIDESHOW_ANIMATION_MS,
+  preloadState?: PreloadState
 ): {
   navigate: (
     direction: 1 | -1,
@@ -296,6 +331,7 @@ export function createSlideshowNavigator(
   ) => void;
   reset: () => void;
 } {
+  // The frame on screen's index as of the last step — only the fallback a step starts from once the set no longer holds that frame
   let currentIndex = 0;
   let isAnimating = false;
   let lastWrapFromFirstTimestamp: number | null = null;
@@ -349,38 +385,57 @@ export function createSlideshowNavigator(
     { once: true }
   );
 
-  // Track failed image indices to prevent infinite loop when all images fail
-  const failedIndices = new Set<number>();
-
-  // Whether no frame is left to show. A frame the renderer's own first-image handler marked broken never reaches failedIndices, so counting that set alone left a cover whose every image failed collapsed and empty.
+  // Whether no frame is left to show. Read from the global broken set, keyed by URL so a splice cannot shift it, and written by every failure path — the renderer's own first-image handler too, which never tells the navigator.
   const isExhausted = (): boolean =>
-    imageUrls.every(
-      (url, i) => failedIndices.has(i) || brokenImageUrls.has(url)
-    );
+    imageUrls.every((url) => brokenImageUrls.has(url));
 
-  const navigate = (
+  // Frames the user did not ask for never claim
+  const showUnclaimed = (el: HTMLImageElement, url: string): void => {
+    if (preloadState) showFrameUnclaimed(preloadState, el, url);
+    else assignFrame(el, url, getCachedBlobUrl(url));
+  };
+
+  // Whether an error `el` fires is this frame's: it still holds `url`, from the source it was given for it. Compared through the record, not the `src` getter, which reports a serialized form a raw frontmatter URL need not match.
+  const holdsFrame = (el: HTMLImageElement, url: string): boolean => {
+    const shown = frameState.get(el);
+    return (
+      shown?.raw === url &&
+      shown.src !== null &&
+      el.getAttribute('src') === shown.src
+    );
+  };
+
+  // `userInitiated` is false for the moves recovery makes on its own — the retry after a frame fails mid-slide, and the skip-animation steps — which must not take the slot from the card the user is working. A skip-animation step never claims: only recovery skips the animation.
+  const navigateFrame = (
     direction: 1 | -1,
-    honorGestureDirection = false,
-    skipAnimation = false
-  ) => {
-    if (signal.aborted || imageUrls.length <= 1) return;
+    honorGestureDirection: boolean,
+    skipAnimation: boolean,
+    userInitiated: boolean
+  ): void => {
+    // A single frame still navigates: recovery after a splice must land on it. A step from the frame on screen lands back on it and returns below.
+    if (signal.aborted || imageUrls.length === 0) return;
 
     // Cancel-and-restart: snap current animation to end state
     if (isAnimating) {
       finishAnimation();
     }
 
-    // Calculate next index — navigation always wraps
-    const current = currentIndex;
-    let newIndex = current + direction;
-    if (newIndex < 0) newIndex = imageUrls.length - 1;
-    if (newIndex >= imageUrls.length) newIndex = 0;
+    const elements = getElements();
+    if (!elements) return;
 
-    // Skip known-failed indices — local (this navigator) + global (cross-card)
+    // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. Navigation always wraps.
+    const { shownIndex, landingIndex } = stepFromShownFrame(
+      elements.currImg,
+      imageUrls,
+      currentIndex,
+      direction
+    );
+
+    // Skip frames marked broken that the set still holds — a load that fails here, or the renderer's first-image handler, marks without splicing
+    let newIndex = landingIndex;
     let skipped = 0;
     while (
-      (failedIndices.has(newIndex) ||
-        brokenImageUrls.has(imageUrls[newIndex])) &&
+      brokenImageUrls.has(imageUrls[newIndex]) &&
       skipped < imageUrls.length
     ) {
       newIndex += direction;
@@ -388,8 +443,8 @@ export function createSlideshowNavigator(
       if (newIndex >= imageUrls.length) newIndex = 0;
       skipped++;
     }
-    // All alternatives exhausted or landed back on current index
-    if (skipped >= imageUrls.length || newIndex === current) {
+    // All alternatives exhausted, or landed back on the frame on screen — which a null shownIndex, the frame spliced out, never matches
+    if (skipped >= imageUrls.length || newIndex === shownIndex) {
       // Only recovery navigates with skipAnimation, and it runs because the frame on screen just failed — so running out of alternatives there means every image has
       if (skipAnimation && skipped >= imageUrls.length) {
         callbacks?.onAllFailed?.();
@@ -397,8 +452,6 @@ export function createSlideshowNavigator(
       return;
     }
 
-    const elements = getElements();
-    if (!elements) return;
     // Hide slideshow controls when only 1 valid image remains
     if (imageUrls.some((url) => brokenImageUrls.has(url))) {
       const validCount = imageUrls.reduce(
@@ -412,8 +465,6 @@ export function createSlideshowNavigator(
 
     const { currImg, nextImg } = elements;
     const newUrl = imageUrls[newIndex];
-    // Use cached blob URL if available, raw URL otherwise
-    const effectiveUrl = getCachedBlobUrl(newUrl);
 
     isAnimating = true;
     activeNewIndex = newIndex;
@@ -436,23 +487,20 @@ export function createSlideshowNavigator(
       // Error handler on currImg (skipAnimation sets URL on currImg, not nextImg)
       currImg.addEventListener(
         'error',
-        (e) => {
+        () => {
           if (signal.aborted) return;
-          const targetSrc = (e.target as HTMLImageElement).src;
-          if (targetSrc !== effectiveUrl) return;
-          failedIndices.add(newIndex);
-          markImageBroken(imageUrls[newIndex]);
+          if (!holdsFrame(currImg, newUrl)) return;
+          markImageBroken(newUrl);
           if (isExhausted()) {
             callbacks?.onAllFailed?.();
             return;
           }
           currImg.addClass('dynamic-views-hidden');
-          navigate(direction, honorGestureDirection, true);
+          navigateFrame(direction, honorGestureDirection, true, false);
         },
         { once: true, signal }
       );
-      currImg.src = effectiveUrl;
-      currImg.removeClass('dynamic-views-hidden');
+      showUnclaimed(currImg, newUrl);
       currentIndex = newIndex;
       isAnimating = false;
       if (callbacks?.onSlideChange) {
@@ -469,42 +517,52 @@ export function createSlideshowNavigator(
       return;
     }
 
+    // A failed incoming frame: hide it, let the slide finish, then move on without claiming. `loadFailed` records a load that failed here; a download found broken is already in brokenImageUrls, which the skip loop reads.
+    const moveOnFromIncoming = (loadFailed: boolean): void => {
+      if (loadFailed) markImageBroken(newUrl);
+      if (isExhausted()) {
+        isAnimating = false;
+        callbacks?.onAllFailed?.();
+        return;
+      }
+
+      nextImg.addClass('dynamic-views-hidden');
+
+      // After animation completes, try to advance to next slide
+      const timeoutId = window.setTimeout(() => {
+        pendingTimeouts.delete(timeoutId);
+        if (!signal.aborted) {
+          nextImg.removeClass('dynamic-views-hidden');
+          isAnimating = false;
+          navigateFrame(direction, honorGestureDirection, false, false);
+        }
+      }, animationDuration + 50);
+      pendingTimeouts.add(timeoutId);
+    };
+
     // Handle failed images during animated navigation: hide and auto-advance
     nextImg.addEventListener(
       'error',
-      (e) => {
+      () => {
         if (signal.aborted) return;
-        // Ignore errors from src being cleared (resolves to index.html) or changed
-        // Only handle errors for the URL we actually set (use event target, not element ref)
-        const targetSrc = (e.target as HTMLImageElement).src;
-        if (targetSrc !== effectiveUrl) return;
-
-        // Track failed index to prevent infinite loop
-        failedIndices.add(newIndex);
-        markImageBroken(imageUrls[newIndex]);
-        if (isExhausted()) {
-          isAnimating = false;
-          callbacks?.onAllFailed?.();
-          return;
-        }
-
-        nextImg.addClass('dynamic-views-hidden');
-
-        // After animation completes, try to advance to next slide
-        const timeoutId = window.setTimeout(() => {
-          pendingTimeouts.delete(timeoutId);
-          if (!signal.aborted) {
-            nextImg.removeClass('dynamic-views-hidden');
-            isAnimating = false;
-            navigate(direction, honorGestureDirection);
-          }
-        }, animationDuration + 50);
-        pendingTimeouts.add(timeoutId);
+        // Ignore errors from src being cleared or changed — only this frame's own failure counts
+        if (!holdsFrame(nextImg, newUrl)) return;
+        moveOnFromIncoming(true);
       },
       { once: true, signal }
     );
 
-    nextImg.src = effectiveUrl;
+    if (preloadState && userInitiated) {
+      showRequestedFrame(
+        preloadState,
+        nextImg,
+        newUrl,
+        focusFrame(preloadState, newUrl, true),
+        () => moveOnFromIncoming(false)
+      );
+    } else {
+      showUnclaimed(nextImg, newUrl);
+    }
 
     // Check if this is an "undo" of recent First→Last navigation
     // Must check BEFORE updating the timestamp
@@ -512,9 +570,9 @@ export function createSlideshowNavigator(
       lastWrapFromFirstTimestamp !== null &&
       Date.now() - lastWrapFromFirstTimestamp < UNDO_WINDOW_MS;
 
-    // Track wrap from first to last (for detecting "undo" sequences)
+    // Track wrap from first to last (for detecting "undo" sequences). Neither wrap test fires from a spliced-out frame, whose null shownIndex matches no index.
     const isWrapFromFirst =
-      direction === -1 && current === 0 && newIndex === imageUrls.length - 1;
+      direction === -1 && shownIndex === 0 && newIndex === imageUrls.length - 1;
 
     // Update timestamp: set when wrapping First→Last, clear otherwise
     if (isWrapFromFirst) {
@@ -531,7 +589,7 @@ export function createSlideshowNavigator(
       !honorGestureDirection &&
       !isRecentUndo &&
       direction === 1 &&
-      current === imageUrls.length - 1 &&
+      shownIndex === imageUrls.length - 1 &&
       newIndex === 0 &&
       imageUrls.length >= 3;
 
@@ -570,10 +628,10 @@ export function createSlideshowNavigator(
     if (resetIndex >= imageUrls.length) return;
     currentIndex = resetIndex;
     lastWrapFromFirstTimestamp = null;
-    failedIndices.clear();
+    if (preloadState) releaseFocus(preloadState);
     const elements = getElements();
     if (elements) {
-      elements.currImg.src = getCachedBlobUrl(imageUrls[resetIndex]);
+      showUnclaimed(elements.currImg, imageUrls[resetIndex]);
       // Trigger onSlideChange callback on reset
       if (callbacks?.onSlideChange) {
         elements.currImg.addEventListener(
@@ -587,6 +645,13 @@ export function createSlideshowNavigator(
       }
     }
   };
+
+  const navigate = (
+    direction: 1 | -1,
+    honorGestureDirection = false,
+    skipAnimation = false
+  ): void =>
+    navigateFrame(direction, honorGestureDirection, skipAnimation, true);
 
   return { navigate, reset };
 }
@@ -802,6 +867,15 @@ export function setupSwipeGestures(
  */
 const PRELOAD_CONCURRENCY = 2;
 
+/**
+ * How long one preload may hold its slot without a result.
+ *
+ * A desktop `requestUrl` to a server that accepts the connection and never answers was measured still pending after 165s. With no limit it would pin both slots, and the frame on screen with them, since that frame waits for a free one. On iOS such a request fails on its own after about 60s.
+ *
+ * Only the slot is released: `requestUrl` has no cancel, so the request keeps running and a late result is still used. Accepted outcome: a desktop request that never settles leaves its frame stalled — and, when that is the frame on screen, a placeholder until the card re-renders. A raw `<img>` fetch of the same URL hangs the same way.
+ */
+const PRELOAD_STALL_MS = 30_000;
+
 /** One mounted card's preload handle, created once per card by `createPreloadState` and reused across every claim — hover, navigation and scrub — so a preempted card resumes instead of starting over. The worker bookkeeping behind it is private to this module. */
 export interface PreloadState {
   /** The card's live image set — spliced in place as frames prove broken, never replaced. */
@@ -810,18 +884,34 @@ export interface PreloadState {
   readonly signal: AbortSignal;
 }
 
+/** A frame the user navigated to that is waiting on its download. `promise` settles with that fetch's outcome, whichever worker started it. */
+interface FrameDemand {
+  promise: Promise<ExternalBlobResult>;
+  resolve: (result: ExternalBlobResult) => void;
+}
+
 /** The worker bookkeeping behind one preload handle. */
 interface PreloadWork {
   onBroken?: (url: string) => void;
-  /** Built at first claim as a copy of `imageUrls` minus index 0. */
-  queue: string[] | null;
   /** Local frames whose load succeeded — external ones are tracked by the blob cache itself. */
   loaded: Set<string>;
-  /** Frames a worker of this state has taken and not yet settled. */
+  /** Frames a worker of this state has taken and neither settled nor stalled on. */
   inFlight: Set<string>;
   /** Frames cold when the latest claim began, not yet taken — consumed front-first. */
   pending: string[];
   running: number;
+  /** The frame the user last navigated to, and whether that navigation wraps at the ends. The claim orders `pending` outward from it; null orders from index 0. */
+  focus: { url: string; wraps: boolean } | null;
+  /** Frames an element was given the raw URL of. The engine fetches those itself, so a preload would download them twice. Seeded with the first frame, which every card renders that way. */
+  native: Set<string>;
+  /** Frames whose fetch outlived `PRELOAD_STALL_MS`. Their slot is free, but the request still runs, so they are not picked again until it settles. */
+  stalled: Set<string>;
+  /** Preload frames that failed without an HTTP status. Held back until the next claim, which retries them after its other frames, so one host that timed out cannot hold the nearest slots. */
+  deferred: Set<string>;
+  /** Display requests waiting on a frame's fetch, keyed by frame. */
+  demands: Map<string, FrameDemand>;
+  /** The waiting frame on screen. The next free slot takes it ahead of anything in `pending`. */
+  demandUrl: string | null;
 }
 
 /** Keyed by handle so nothing outside this module can reach the bookkeeping; a handle `createPreloadState` did not build has none and never preloads. */
@@ -836,37 +926,84 @@ export function createPreloadState(
   onBroken?: (url: string) => void
 ): PreloadState {
   const state: PreloadState = { imageUrls, signal };
-  preloadWork.set(state, {
+  const work: PreloadWork = {
     onBroken,
-    queue: null,
     loaded: new Set(),
     inFlight: new Set(),
     pending: [],
     running: 0,
-  });
-  // Drops this state from the slot on teardown, or a torn-down card's DOM stays reachable from module scope through onBroken's cardEl closure until another card claims — the same release multi-image-icon.ts's releaseIndicator performs for its own slot.
+    focus: null,
+    native: new Set(imageUrls.slice(0, 1)),
+    stalled: new Set(),
+    deferred: new Set(),
+    demands: new Map(),
+    demandUrl: null,
+  };
+  preloadWork.set(state, work);
   signal.addEventListener(
     'abort',
     () => {
+      // Drops this state from the slot on teardown, or a torn-down card's DOM stays reachable from module scope through onBroken's cardEl closure until another card claims — the same release multi-image-icon.ts's releaseIndicator performs for its own slot.
       if (activePreload === state) activePreload = null;
+      // No worker will fetch for this card again, so nothing may be left waiting on one
+      for (const demand of work.demands.values()) {
+        demand.resolve({ kind: 'transient' });
+      }
+      work.demands.clear();
+      work.demandUrl = null;
     },
     { once: true }
   );
   return state;
 }
 
-/** Whether a queued frame is still worth a worker's time: not already claimed by an in-flight fetch of this state, not marked broken, and not already warm — cached as a blob for an external URL, or previously loaded via `Image` for a local one. */
+/**
+ * The indices to preload around `focusIndex`, nearest first: right then left at each distance, so from 5 it runs 6, 4, 7, 3. With `wraps`, indices are taken modulo `length`, matching navigation that wraps at the ends; without it, those past either end are skipped, matching the hover scrub, which clamps.
+ *
+ * Excludes `focusIndex` itself and lists each index once, so it holds at most `length - 1` entries.
+ */
+export function outwardOrder(
+  focusIndex: number,
+  length: number,
+  wraps: boolean
+): number[] {
+  const order: number[] = [];
+  const seen = new Set([focusIndex]);
+  for (let distance = 1; distance < length; distance++) {
+    for (const candidate of [focusIndex + distance, focusIndex - distance]) {
+      if (!wraps && (candidate < 0 || candidate >= length)) continue;
+      const index = wraps
+        ? ((candidate % length) + length) % length
+        : candidate;
+      if (seen.has(index)) continue;
+      seen.add(index);
+      order.push(index);
+    }
+  }
+  return order;
+}
+
+/** Whether a frame is still worth a worker's time: not already claimed by an in-flight fetch of this state, not marked broken, not shown from its raw URL, not stalled or held back, and not already warm — cached as a blob for an external URL, or previously loaded via `Image` for a local one. */
 function isPreloadPickable(url: string, work: PreloadWork): boolean {
   if (work.inFlight.has(url)) return false;
   if (brokenImageUrls.has(url)) return false;
+  if (work.native.has(url) || work.stalled.has(url) || work.deferred.has(url))
+    return false;
   const warm = isExternalUrl(url)
     ? getCachedBlobUrl(url) !== url
     : work.loaded.has(url);
   return !warm;
 }
 
-/** Shift the next fetchable URL off the claim's pending snapshot. A frame may have warmed, broken, or been taken by another worker since the snapshot was built, so this skips forward rather than trusting the front entry blindly. */
-function pickPreloadUrl(work: PreloadWork): string | undefined {
+/** The next URL a worker should fetch: the waiting frame on screen first, whether or not this card still holds the slot, then — only while it does — the next fetchable entry of the claim's snapshot. A snapshot entry may have warmed, broken, stalled or been taken by another worker since it was built, so this skips forward rather than trusting the front entry blindly. */
+function pickPreloadUrl(
+  state: PreloadState,
+  work: PreloadWork
+): string | undefined {
+  if (work.demandUrl !== null && isPreloadPickable(work.demandUrl, work)) {
+    return work.demandUrl;
+  }
+  if (activePreload !== state) return undefined;
   while (work.pending.length > 0) {
     const url = work.pending.shift()!;
     if (isPreloadPickable(url, work)) return url;
@@ -874,19 +1011,48 @@ function pickPreloadUrl(work: PreloadWork): string | undefined {
   return undefined;
 }
 
-/** Claim the single preload slot for this card's state and spawn workers for whatever is left in its queue. Unconditional: the most recently interacted card takes the slot even with nothing left to fetch — a drained card, or a slide cover already down to one image, still stops the previous holder, because the user has moved on from it. Returns whether this call started new work. */
-export function claimPreload(state: PreloadState): boolean {
+/** The frames cold right now, nearest the focus first, then the ones held back by a transient failure. The focus frame itself is never among them: it is either ready, or the demand fetches it. */
+function collectPendingFrames(
+  state: PreloadState,
+  work: PreloadWork
+): string[] {
+  const { imageUrls } = state;
+  const focusIndex = work.focus ? imageUrls.indexOf(work.focus.url) : -1;
+  // No focus, or one the set no longer holds, orders from index 0 without wrapping — plain index order
+  const anchorIndex = Math.max(focusIndex, 0);
+  const wraps = focusIndex !== -1 && !!work.focus?.wraps;
+  const pending = outwardOrder(anchorIndex, imageUrls.length, wraps)
+    .map((index) => imageUrls[index])
+    .filter((url) => isPreloadPickable(url, work));
+  const heldBack = [...work.deferred];
+  work.deferred.clear();
+  for (const url of heldBack) {
+    if (url !== imageUrls[anchorIndex] && isPreloadPickable(url, work)) {
+      pending.push(url);
+    }
+  }
+  return pending;
+}
+
+/** Claim the single preload slot for this card's state and spawn workers for whatever is left to fetch. `focus`, when given, is the frame the user just navigated to, which the order runs outward from until another focus replaces it. Unconditional: the most recently interacted card takes the slot even with nothing left to fetch — a drained card, or a slide cover already down to one image, still stops the previous holder, because the user has moved on from it. Returns whether this call started new work. */
+export function claimPreload(
+  state: PreloadState,
+  focus?: { url: string; wraps: boolean }
+): boolean {
   const work = preloadWork.get(state);
   if (!work || state.signal.aborted) {
     return false;
   }
-  work.queue ??= state.imageUrls.slice(1);
+  if (focus) work.focus = focus;
   // A snapshot, not a live scan: a card whose frames outweigh the cache ceiling evicts its own oldest frame with each fetch, and picking until nothing is cold would re-download it on every claim.
-  work.pending = work.queue.filter((url) => isPreloadPickable(url, work));
+  work.pending = collectPendingFrames(state, work);
   activePreload = state;
+  // The demand counts as work: on a two-image card it can be the only fetchable frame
+  const demandWaiting =
+    work.demandUrl !== null && isPreloadPickable(work.demandUrl, work);
   const toSpawn = Math.min(
     PRELOAD_CONCURRENCY - work.running,
-    work.pending.length
+    work.pending.length + (demandWaiting ? 1 : 0)
   );
   for (let i = 0; i < toSpawn; i++) {
     // Incremented before the worker starts, so a claim arriving while a preempted worker is still mid-fetch counts it toward the cap and spawns only the difference.
@@ -896,7 +1062,7 @@ export function claimPreload(state: PreloadState): boolean {
   return toSpawn > 0;
 }
 
-// Index order matters more than raw throughput — the next frame is the one the gesture is racing. Workers pull from the front, so it is always claimed first.
+// Order matters more than raw throughput — the frame on screen, then the ones nearest it, are what the gesture is racing. Workers pull from the front, so they are always taken first.
 // The slot check sits between dequeues, never mid-fetch: an in-flight requestUrl has no cancel. Each claim snapshots the frames cold at that moment and fetches each once; a frame evicted, or failed without an HTTP status, during the claim waits for the next one.
 async function runWorker(
   state: PreloadState,
@@ -904,14 +1070,12 @@ async function runWorker(
 ): Promise<void> {
   try {
     for (;;) {
-      if (state.signal.aborted || activePreload !== state) {
-        return;
-      }
-      const url = pickPreloadUrl(work);
-      if (!url) break;
+      if (state.signal.aborted) return;
+      const url = pickPreloadUrl(state, work);
+      if (!url) return;
       work.inFlight.add(url);
       try {
-        await loadPreloadUrl(url, state, work);
+        await loadWithinStallLimit(url, state, work);
       } finally {
         work.inFlight.delete(url);
       }
@@ -921,6 +1085,39 @@ async function runWorker(
   }
 }
 
+/** Load one frame, giving up the worker's slot — never the request — once it has run for `PRELOAD_STALL_MS`. */
+async function loadWithinStallLimit(
+  url: string,
+  state: PreloadState,
+  work: PreloadWork
+): Promise<void> {
+  const load = loadPreloadUrl(url, state, work);
+  let stallTimer: number | undefined;
+  const stall = new Promise<'stalled'>((resolve) => {
+    stallTimer = window.setTimeout(() => resolve('stalled'), PRELOAD_STALL_MS);
+  });
+  const outcome = await Promise.race([
+    load.then(() => 'settled' as const),
+    stall,
+  ]);
+  window.clearTimeout(stallTimer);
+  if (outcome === 'settled') return;
+  work.stalled.add(url);
+  void load.then(() => work.stalled.delete(url));
+}
+
+/** Resolve and drop the display request waiting on `url`, if one is. */
+function settleDemand(
+  work: PreloadWork,
+  url: string,
+  result: ExternalBlobResult
+): void {
+  const demand = work.demands.get(url);
+  if (!demand) return;
+  work.demands.delete(url);
+  demand.resolve(result);
+}
+
 async function loadPreloadUrl(
   url: string,
   state: PreloadState,
@@ -928,19 +1125,17 @@ async function loadPreloadUrl(
 ): Promise<void> {
   if (isExternalUrl(url)) {
     const result = await getExternalBlobUrl(url);
-    // Only a broken image is dropped; a transient failure leaves the frame for the next claim to retry.
     if (result.kind === 'broken') {
       markImageBroken(url);
       if (!state.signal.aborted) work.onBroken?.(url);
-    } else if (result.kind === 'transient') {
-      // Moved behind the card's other frames: the next claim still retries it, but after the rest rather than ahead of them, so one host that timed out cannot hold the nearest slots.
-      const queue = work.queue;
-      const index = queue?.indexOf(url) ?? -1;
-      if (queue && index !== -1) {
-        queue.splice(index, 1);
-        queue.push(url);
-      }
+      settleDemand(work, url, result);
+    } else if (result.kind === 'cached' || work.demands.has(url)) {
+      // A transient failure of the frame on screen goes back to its display path, which falls back to the raw URL rather than wait for a retry
+      settleDemand(work, url, result);
+    } else {
+      work.deferred.add(url);
     }
+    if (work.demandUrl === url) work.demandUrl = null;
     return;
   }
   await new Promise<void>((resolve) => {
@@ -956,6 +1151,137 @@ async function loadPreloadUrl(
     };
     img.src = url;
   });
+}
+
+/** The source a frame can be shown from right now without waiting on a download, or null when it has none: its blob URL once cached, and its raw URL when it is a vault image or one an element was already given raw — the engine has that one, or is fetching it. Never a broken frame. */
+export function readyFrameSrc(state: PreloadState, url: string): string | null {
+  if (brokenImageUrls.has(url)) return null;
+  const cached = externalBlobCache.get(url);
+  if (cached) return cached.blobUrl;
+  // isExternalUrl, not an http prefix: Android serves vault files from http://localhost/_capacitor_file_/, and a local frame never waits on a download
+  if (!isExternalUrl(url)) return url;
+  if (preloadWork.get(state)?.native.has(url)) return url;
+  return null;
+}
+
+/** What to show for a frame the user navigated to: its source now, or the outcome of the download it waits on. */
+export type FrameRequest =
+  { src: string } | { pending: Promise<ExternalBlobResult> };
+
+/**
+ * The single entry point for a frame change the user asked for — hover scrub, touch swipe, Slide navigation. Claims the preload slot with the frame as its focus, so the rest of the set warms outward from it.
+ *
+ * A frame not yet downloadable from cache becomes the card's demand, which the next free slot takes ahead of every other frame; both slots busy, it waits for the first to finish, and nothing is aborted. Automatic moves — recovery, resets — never come through here: they must not take the slot from the card the user is working.
+ */
+export function focusFrame(
+  state: PreloadState,
+  url: string,
+  wraps: boolean
+): FrameRequest {
+  if (state.signal.aborted) {
+    return { pending: Promise.resolve({ kind: 'transient' }) };
+  }
+  const ready = readyFrameSrc(state, url);
+  const broken = brokenImageUrls.has(url);
+  const work = preloadWork.get(state);
+  let demand: FrameDemand | undefined;
+  if (work) {
+    if (ready === null && !broken) {
+      // Registered before the claim, so the workers it spawns take the demand first
+      demand = work.demands.get(url);
+      if (!demand) {
+        let resolve!: (result: ExternalBlobResult) => void;
+        const promise = new Promise<ExternalBlobResult>((res) => {
+          resolve = res;
+        });
+        demand = { promise, resolve };
+        work.demands.set(url, demand);
+      }
+      work.demandUrl = url;
+    } else {
+      // The frame on screen needs no download, so an earlier frame the user has left must not keep jumping the outward order
+      work.demandUrl = null;
+    }
+  }
+  claimPreload(state, { url, wraps });
+  if (ready !== null) return { src: ready };
+  if (demand) return { pending: demand.promise };
+  return {
+    pending: Promise.resolve(
+      broken ? { kind: 'broken' as const } : { kind: 'transient' as const }
+    ),
+  };
+}
+
+/** Record that an element was given this frame's raw URL. The engine fetches it itself from then on, so no preload downloads it a second time. */
+export function markShownNatively(state: PreloadState, url: string): void {
+  preloadWork.get(state)?.native.add(url);
+}
+
+/** A frame's source when nothing is waited for: its ready source, or else its raw URL for the engine to fetch itself — recorded, so no preload downloads it a second time. */
+function unclaimedSrc(state: PreloadState, raw: string): string {
+  const ready = readyFrameSrc(state, raw);
+  if (ready !== null) return ready;
+  markShownNatively(state, raw);
+  return raw;
+}
+
+/** Show a frame the user did not ask for — recovery and resets — without claiming the preload slot. */
+export function showFrameUnclaimed(
+  state: PreloadState,
+  el: HTMLImageElement,
+  raw: string
+): void {
+  assignFrame(el, raw, unclaimedSrc(state, raw));
+}
+
+/**
+ * Show what `focusFrame` answered for a frame the user navigated to: its source at once when it had one, otherwise the loading placeholder until the download settles — then the frame, `onBroken` for one that proved broken, or after a transient failure its raw URL for the engine to fetch itself.
+ *
+ * A late outcome applies only while the element still waits on this frame: any later assignment, reset or clear has moved its record on. A frame that arrives keeps the placeholder until it has loaded, so the element never paints the picture it held before.
+ */
+export function showRequestedFrame(
+  state: PreloadState,
+  el: HTMLImageElement,
+  raw: string,
+  request: FrameRequest,
+  onBroken: (raw: string, el: HTMLImageElement) => void
+): void {
+  if ('src' in request) {
+    assignFrame(el, raw, request.src);
+    return;
+  }
+  awaitingFrame(el, raw);
+  void request.pending.then((result) => {
+    if (state.signal.aborted) return;
+    const waiting = frameState.get(el);
+    if (waiting?.raw !== raw || waiting.src !== null) return;
+    if (result.kind === 'broken') {
+      onBroken(raw, el);
+      return;
+    }
+    const src =
+      result.kind === 'cached' ? result.blobUrl : unclaimedSrc(state, raw);
+    assignFrame(el, raw, src, { keepLoading: true });
+    el.addEventListener(
+      'load',
+      () => {
+        const shown = frameState.get(el);
+        if (shown?.raw === raw && shown.src === src) {
+          el.classList.remove('scrub-loading');
+        }
+      },
+      { once: true, signal: state.signal }
+    );
+  });
+}
+
+/** Forget the frame the user navigated to, returning the preload order to index 0. For resets, which put a card back on its first frame without the user asking, and so must neither claim nor leave the order anchored on a frame no longer on screen. */
+export function releaseFocus(state: PreloadState): void {
+  const work = preloadWork.get(state);
+  if (!work) return;
+  work.focus = null;
+  work.demandUrl = null;
 }
 
 /**

@@ -5,26 +5,31 @@
  * Touch and hover are different interactions here: touch commits one image per
  * swipe (this file), while positional scrubbing is hover-only and lives in the
  * renderer's pointermove handler. `computeScrubIndex` and `applyScrubImage`
- * serve that hover path; everything else here is swipe.
+ * serve that hover path, and `setupFrameRecovery` is the one recovery path
+ * both share; everything else here is swipe.
  */
 
 import {
-  claimPreload,
-  getCachedBlobUrl,
+  focusFrame,
+  releaseFocus,
+  showFrameUnclaimed,
+  showRequestedFrame,
   slideClassesFor,
+  stepFromShownFrame,
   swapSlideshowRoles,
   type PreloadState,
 } from './slideshow';
 import { canPointerSwipe } from './hover-and-touch';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { handleImageLoad, markImageBroken } from './image-loader';
-import { isClearedImageSrc, isExternalUrl } from './image';
+import { isClearedImageSrc } from './image';
 import {
   addScrollIndicatorRestore,
   claimIndicator,
   releaseIndicator,
 } from './multi-image-icon';
 import { SCRUB_DIRECTION_THRESHOLD, SLIDESHOW_ANIMATION_MS } from './constants';
+import { clearFrame, frameState } from './frame-state';
 
 // ── Pure helpers ──────────────────────────────────────────────────────────
 
@@ -37,24 +42,21 @@ export function computeScrubIndex(
   return Math.max(0, Math.min(Math.floor((x / width) * count), count - 1));
 }
 
-/** Resolve blob URL and apply to img element with loading state management. */
-export function applyScrubImage(imgEl: HTMLImageElement, rawUrl: string): void {
-  const resolvedUrl = getCachedBlobUrl(rawUrl);
-  // isExternalUrl, not an http prefix: Android serves vault files from http://localhost/_capacitor_file_/, and a local frame needs no placeholder while it loads
-  if (resolvedUrl === rawUrl && isExternalUrl(rawUrl)) {
-    // Uncached external — hide img so placeholder background shows
-    if (imgEl.src !== resolvedUrl) {
-      imgEl.addClass('scrub-loading');
-      imgEl.src = resolvedUrl;
-      imgEl.addEventListener('load', () => imgEl.removeClass('scrub-loading'), {
-        once: true,
-      });
-    }
-  } else {
-    imgEl.removeClass('scrub-loading');
-    imgEl.removeClass('dynamic-views-hidden');
-    if (imgEl.src !== resolvedUrl) imgEl.src = resolvedUrl;
-  }
+/** Show the frame the hover points at, through the user path — clamped at the ends like the scrub itself. A frame the element already holds or waits on is left alone: every pointermove inside one frame's band lands here. */
+export function applyScrubImage(
+  imgEl: HTMLImageElement,
+  rawUrl: string,
+  state: PreloadState,
+  onFrameBroken: (raw: string, el: HTMLImageElement) => void
+): void {
+  if (frameState.get(imgEl)?.raw === rawUrl) return;
+  showRequestedFrame(
+    state,
+    imgEl,
+    rawUrl,
+    focusFrame(state, rawUrl, false),
+    onFrameBroken
+  );
 }
 
 // ── Swipe animation state ───────────────────────────────────────────────
@@ -111,7 +113,7 @@ function abandonSwipeAnimation(
   }
   if (state.exitClass) currImg.classList.remove(state.exitClass);
   if (state.enterClass) nextImg.classList.remove(state.enterClass);
-  nextImg.src = '';
+  clearFrame(nextImg);
   state.exitClass = '';
   state.enterClass = '';
   state.isAnimating = false;
@@ -128,9 +130,8 @@ export interface TouchSwipeOptions {
   signal: AbortSignal;
   /** This card's preload state, claimed on every committed frame change. */
   preloadState: PreloadState;
-  /** Called when the set drops to one valid image, so the caller can strip the
-   *  multi-image affordances its format needs. */
-  onReduced?: () => void;
+  /** The surface's one recovery path — `setupFrameRecovery`'s return — for a frame the swipe waited on that proved broken. */
+  onFrameBroken: (raw: string, el: HTMLImageElement) => void;
   /** Called when a swipe commits a new frame, so the caller can drop hover-zoom
    *  eligibility. Matters on hybrid devices where a trackpad hover and a touch
    *  swipe both reach the same card. */
@@ -141,16 +142,27 @@ export interface TouchSwipeOptions {
   animationDuration?: number;
 }
 
+/** The ways a scrub surface's frame moves without a swipe, handed back by `setupTouchSwipeNavigation`. */
+export interface TouchSwipeHandle {
+  /** The full reset, for the surface leaving view or the hover leaving it, and for teardown: finishes any slide, drops the gesture state and shows the first frame. */
+  reset: () => void;
+  /** Show the first frame without claiming and empty the incoming element, leaving a swipe still under way — its gesture flags, `scrub-hover` and the scroll lock — alone. For use with no slide running. */
+  showFirstFrame: () => void;
+  /** Move off a frame that just failed on `el`, judged by the slide running at the moment of the call. */
+  recover: (el: HTMLImageElement) => void;
+}
+
 /** Wire up pointerdown/move/up/cancel for touch swipe-to-advance on a cover or thumbnail.
- * One swipe = one image change. Swipe left = next, swipe right = previous (natural scrolling).
- * Returns a comprehensive reset function for IO scroll-out reset and cleanup. */
-export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
+ * One swipe = one image change. Swipe left = next, swipe right = previous (natural scrolling). */
+export function setupTouchSwipeNavigation(
+  opts: TouchSwipeOptions
+): TouchSwipeHandle {
   let touchStartX = 0;
   let touchStartY = 0;
   let swipeActive = false;
   /** Once gesture direction is decided (horizontal or vertical), lock it for the touch. */
   let directionLocked = false;
-  /** Persistent index across swipes — reset by IO scroll-out observer. */
+  /** The frame on screen's index as of the last swipe or recovery — only the fallback a swipe steps from once the set no longer holds that frame. */
   let currentIndex = 0;
 
   const { scrubEl, imageUrls, signal } = opts;
@@ -225,38 +237,39 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
         claimIndicator(indicator);
         indicator.classList.add('dynamic-views-icon-hidden');
       }
-      const len = imageUrls.length;
-      // A swipe always wraps, unlike the hover path, which clamps
-      const newIndex =
-        deltaX > 0 ? (currentIndex - 1 + len) % len : (currentIndex + 1) % len;
-      if (newIndex !== currentIndex) {
-        // Cancel any in-flight animation before starting a new one
-        if (animState.isAnimating) {
-          finishSwipeAnimation(animState, scrubEl);
-        }
+      // Cancel any in-flight animation before reading the frame on screen: finishing it hands the incoming frame the current role
+      if (animState.isAnimating) {
+        finishSwipeAnimation(animState, scrubEl);
+      }
 
-        const currImg = scrubEl.querySelector<HTMLImageElement>(
-          '.slideshow-img-current'
-        );
-        const nextImg = scrubEl.querySelector<HTMLImageElement>(
-          '.slideshow-img-next'
-        );
-        if (!currImg || !nextImg) {
-          currentIndex = newIndex;
-          return;
-        }
+      const currImg = scrubEl.querySelector<HTMLImageElement>(
+        '.slideshow-img-current'
+      );
+      const nextImg = scrubEl.querySelector<HTMLImageElement>(
+        '.slideshow-img-next'
+      );
+      if (!currImg || !nextImg) return;
 
-        // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims; the claim is idempotent, so a saturated active card returns false.
-        claimPreload(opts.preloadState);
-
-        // Raw set entries, captured before anything can splice the set — the recovery below re-finds both by value
-        const shownUrl = imageUrls[currentIndex];
+      // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. A swipe always wraps, unlike the hover path, which clamps.
+      const { shownIndex, landingIndex: newIndex } = stepFromShownFrame(
+        currImg,
+        imageUrls,
+        currentIndex,
+        deltaX > 0 ? -1 : 1
+      );
+      // Landing back on the frame on screen means it is the only one left. A null shownIndex, the frame spliced out, never matches.
+      if (newIndex !== shownIndex) {
+        // A raw set entry, captured before anything can splice the set — recovery re-finds it by value
         const incomingUrl = imageUrls[newIndex];
 
-        // Load the destination image into the next element
-        nextImg.src = getCachedBlobUrl(incomingUrl);
-        // Read back rather than kept from the assignment: the getter reports the normalized form, which is what a later check sees
-        const incomingSrc = nextImg.src;
+        // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims through focusFrame, wrapping like the swipe itself; the claim is idempotent, so a saturated active card starts nothing new.
+        showRequestedFrame(
+          opts.preloadState,
+          nextImg,
+          incomingUrl,
+          focusFrame(opts.preloadState, incomingUrl, true),
+          opts.onFrameBroken
+        );
 
         // The first frame never loaded — the finished slide clears its src — so the incoming frame is the first to load and stands in for it, as the Slide navigator's onSlideChange does
         if (!opts.cardEl.classList.contains('image-ready')) {
@@ -274,38 +287,6 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
             { once: true, signal }
           );
         }
-
-        // One-time error handler for the destination frame
-        nextImg.addEventListener(
-          'error',
-          () => {
-            // A cleared src, or one a later load has replaced, is not this swipe's failure
-            if (isClearedImageSrc(nextImg) || nextImg.src !== incomingSrc)
-              return;
-            markImageBroken(incomingUrl);
-            const failedIndex = imageUrls.indexOf(incomingUrl);
-            if (failedIndex !== -1) imageUrls.splice(failedIndex, 1);
-            if (imageUrls.length <= 1) {
-              opts.onReduced?.();
-            }
-            if (nextImg.classList.contains('slideshow-img-next')) {
-              // Still incoming, so the frame on screen never changed. Finishing the slide would hand the broken frame the current role; abandoning it keeps the shown frame, and the next swipe steps on from it to the next valid one.
-              abandonSwipeAnimation(animState, currImg, nextImg);
-              currentIndex = Math.max(0, imageUrls.indexOf(shownUrl));
-            } else if (animState.isAnimating) {
-              // A later swipe is already sliding this frame out — only its destination needs re-finding in the spliced set
-              currentIndex = Math.max(
-                0,
-                imageUrls.indexOf(animState.targetUrl)
-              );
-            } else if (imageUrls.length > 0) {
-              // The slide finished before the error arrived, so the broken frame is on screen: step to the first valid frame, as the hover path's tryNextImage does
-              nextImg.src = getCachedBlobUrl(imageUrls[0]);
-              currentIndex = 0;
-            }
-          },
-          { once: true }
-        );
 
         // Content follows finger: right swipe → exit-right + enter-right
         //                         left swipe  → exit-left + enter-left
@@ -376,7 +357,7 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
     { signal, passive: true }
   );
 
-  // Block vertical scroll during an active horizontal swipe (direction lock prevents false positives)
+  // Block vertical scroll during an active horizontal swipe (direction lock prevents false positives). Kept on an iPhone A/B: without it and the scroll lock, diagonal swipes drifted the page, while a vertical scroll starting on the cover felt no different with it.
   scrubEl.addEventListener(
     'touchmove',
     (e: TouchEvent) => {
@@ -394,8 +375,41 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
     );
   }
 
-  // Comprehensive reset: cancel animation, reset index, restore images and scroll state
-  return () => {
+  const showFirstFrame = (): void => {
+    currentIndex = 0;
+    const currImg = scrubEl.querySelector<HTMLImageElement>(
+      '.slideshow-img-current'
+    );
+    if (currImg && imageUrls[0]) {
+      showFrameUnclaimed(opts.preloadState, currImg, imageUrls[0]);
+    }
+    const nextImg = scrubEl.querySelector<HTMLImageElement>(
+      '.slideshow-img-next'
+    );
+    if (nextImg) clearFrame(nextImg);
+  };
+
+  const recover = (el: HTMLImageElement): void => {
+    if (!animState.isAnimating) {
+      // No slide running, so the broken frame is the one on screen: step to the first valid frame
+      showFirstFrame();
+      return;
+    }
+    const currImg = scrubEl.querySelector<HTMLImageElement>(
+      '.slideshow-img-current'
+    );
+    if (el.classList.contains('slideshow-img-next') && currImg) {
+      // Still incoming, so the frame on screen never changed. Finishing the slide would hand the broken frame the current role; abandoning it keeps the shown frame, and the next swipe steps on from it to the next valid one.
+      abandonSwipeAnimation(animState, currImg, el);
+      const shownUrl = frameState.get(currImg)?.raw ?? '';
+      currentIndex = Math.max(0, imageUrls.indexOf(shownUrl));
+      return;
+    }
+    // A later swipe is already sliding this frame out — only its destination needs re-finding in the spliced set
+    currentIndex = Math.max(0, imageUrls.indexOf(animState.targetUrl));
+  };
+
+  const reset = (): void => {
     if (animState.isAnimating) {
       finishSwipeAnimation(animState, scrubEl);
     }
@@ -404,22 +418,66 @@ export function setupTouchSwipeNavigation(opts: TouchSwipeOptions): () => void {
       scrollContainer.classList.remove('dynamic-views-scroll-locked');
     swipeActive = false;
     directionLocked = false;
-    currentIndex = 0;
-    const currImg = scrubEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
-    );
-    if (currImg) {
-      currImg.removeClass('scrub-loading');
-      currImg.removeClass('dynamic-views-hidden');
-      if (imageUrls[0]) {
-        currImg.src = getCachedBlobUrl(imageUrls[0]);
-      }
-    }
-    const nextImg = scrubEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-next'
-    );
-    if (nextImg) nextImg.src = '';
+    // Back to the first frame, so the preload order returns to index 0 with it
+    releaseFocus(opts.preloadState);
+    showFirstFrame();
   };
+
+  return { reset, showFirstFrame, recover };
+}
+
+/** What `setupFrameRecovery` needs from the surface it watches. */
+export interface FrameRecoveryOptions {
+  /** The surface's two frame elements. */
+  elements: HTMLImageElement[];
+  /** The surface's live image set. */
+  imageUrls: string[];
+  /** Splices a broken frame out of the set and degrades the affordances with it — the surface's `createPreloadBrokenHandler`. */
+  spliceBroken: (raw: string) => void;
+  /** Runs once no frame is left. */
+  onAllFailed: () => void;
+  /** Moves the element off its broken frame — `recover` from the surface's swipe handle. */
+  recover: (el: HTMLImageElement) => void;
+  /** Runs after a recovery moved the frame on screen. */
+  onRecovered?: () => void;
+  signal: AbortSignal;
+}
+
+/**
+ * The one recovery path for a scrub surface's frames, wherever the failure shows up: an `error` on either element, or a download the display path waited on coming back broken.
+ *
+ * Wires one persistent `error` listener on each element and returns `onFrameBroken(raw, el)` for the display paths to call. A frame is always marked and spliced; the element is only moved on when it still holds that frame, so an error for a frame it has already left changes nothing on screen.
+ */
+export function setupFrameRecovery(
+  opts: FrameRecoveryOptions
+): (raw: string, el: HTMLImageElement) => void {
+  const onFrameBroken = (raw: string, el: HTMLImageElement): void => {
+    markImageBroken(raw);
+    opts.spliceBroken(raw);
+    if (opts.imageUrls.length === 0) {
+      opts.onAllFailed();
+      return;
+    }
+    if (frameState.get(el)?.raw !== raw) return;
+    opts.recover(el);
+    opts.onRecovered?.();
+  };
+  for (const el of opts.elements) {
+    el.addEventListener(
+      'error',
+      () => {
+        // Clearing an element fires an error of its own
+        if (isClearedImageSrc(el)) return;
+        const entry = frameState.get(el);
+        // The attribute, not the `src` getter: the getter reports the serialized form, which need not match what was assigned. A src the record does not describe is the frame the element is moving off, reported by its own URL.
+        const raw =
+          entry && el.getAttribute('src') === entry.src ? entry.raw : el.src;
+        onFrameBroken(raw, el);
+      },
+      { signal: opts.signal }
+    );
+  }
+  return onFrameBroken;
 }
 
 // ── Shared IntersectionObserver for visibility reset ─────────────
