@@ -64,6 +64,8 @@ loadImageForEntry(path, ...)
 
 Every outcome writes all four caller records — `imageCache`/`hasImageCache`, `imageColorCache`, `imageIconCache`, `imageEmojiCache` — clearing the ones it did not produce. Overwriting rather than only setting is what keeps `mails → photo.png → red` from leaving a stale entry behind.
 
+An outcome with a transient YouTube miss (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)) answers its caller but is not promoted to the module cache (`canPromote` on the image channel).
+
 ## Image path resolution
 
 ### Processing pipeline ([image.ts](../../src/core/image.ts))
@@ -154,7 +156,8 @@ Two details are load-bearing:
 - Served as WebP from `i.ytimg.com/vi_webp`, roughly half the bytes of the JPEG at identical pixels
 - Rungs, widest first: `maxresdefault` (1280x720) -> `sddefault` (640x480) -> `hqdefault` (480x360) -> `mqdefault` (320x180)
 - Each rung validated with 5s timeout, `naturalWidth >= 320px` check (placeholders are 120x90)
-- Returns `null` if all rungs fail
+- **Result kinds**: `resolveYouTubeThumbnail()` answers `found` at the first valid rung. A definitive miss (`none`) is every rung answering the placeholder, and is memoised for the session. A network `error` or timeout on any rung, with none valid, makes the result `transient`: neither memoised nor promoted to the module cache, so the next fresh load (base reopened, view switched, a rendered setting changed, or the note edited) retries it
+- **Accepted limits**: a scroll-back, or a redraw that reuses the view's own loaded results (`contentCache.images`, kept across a sort, a search, or a file added or removed), does not re-resolve a transient miss. While offline, each fresh load re-probes every YouTube embed a card reaches, bounded by the `maxImages` pre-starts and the 5s timeout per rung
 
 #### Rung selection
 
@@ -173,19 +176,33 @@ DPR is read **in the view** via `getOwnerWindow(containerEl)` and threaded down 
 
 The `MIN_THUMBNAIL_WIDTH` check is load-bearing and applies on both hosts. A missing rung answers **HTTP 404 carrying a decodable 120x90 grey image**, and `<img>` decides load-vs-error by whether the bytes decode, not by status -- so the placeholder fires `onload` and only the width check rejects it.
 
-The resolved-thumbnail memo is keyed by **video ID plus requested target width**. Keyed by ID alone, the first caller's rung would win for the whole session and a thumbnail-sized view would inherit a poster-sized view's 1280px image. The *resolved* rung cannot be the key -- it is unknown until the probe finishes.
+The resolved-thumbnail memo is keyed by **video ID plus requested target width**. Keyed by ID alone, the first caller's rung would win for the whole session and a thumbnail-sized view would inherit a poster-sized view's 1280px image. The *resolved* rung cannot be the key -- it is unknown until the probe finishes. A `transient` result leaves the memo as it settles, only while the memo still holds that probe: callers already waiting on it share it, and the next caller probes afresh.
 
-Probes are pre-started concurrently before the resolution loop, keyed by **video ID** so `youtu.be/X` and `watch?v=X` share one (upstream dedup is by path). At most `maxImages` pre-start: a 100KB link dump admits thousands of YouTube embeds, and sequential requests for each would compete with real card images on a phone when only `maxImages` can be shown. Embeds past that bound resolve lazily inside the loop, which is reachable because a YouTube embed resolving to `null` fills no result slot.
+Probes are pre-started concurrently before the resolution loop, keyed by **video ID** so `youtu.be/X` and `watch?v=X` share one (upstream dedup is by path). At most `maxImages` pre-start: a 100KB link dump admits thousands of YouTube embeds, and sequential requests for each would compete with real card images on a phone when only `maxImages` can be shown. Embeds past that bound resolve lazily inside the loop, which is reachable because a YouTube embed resolving to no thumbnail fills no result slot.
+
+Each embed the loop reaches whose result is `transient` reports its video ID through the `transientYouTubeIds` out-parameter; a pre-started probe the loop never reaches reports nothing.
 
 ## Broken URL tracking
 
-| Structure         | Type          | Scope  | Lifetime       | Bounded by                |
-| ----------------- | ------------- | ------ | -------------- | ------------------------- |
-| `brokenImageUrls` | `Set<string>` | Module | Session-scoped | User's broken image count |
+| Structure         | Type          | Scope  | Lifetime                               | Bounded by                                                          |
+| ----------------- | ------------- | ------ | -------------------------------------- | ------------------------------------------------------------------- |
+| `brokenImageUrls` | `Set<string>` | Module | Until the card that saw it draws again | Failures of cards drawn since plugin load that have not drawn again |
 
 - `markImageBroken(url)`: Called on any load error
-- `filterBrokenUrls(urls)`: Removes known-broken before render (early exit if Set empty)
+- `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — which then tries each URL again. Native Cards view parity: `w8` in app.js 1.14.2 sets a card's cover picture again whenever it draws the card into an item that last showed another value, and nothing there hides a picture that failed on an earlier draw
+- **Skip set within a draw**: scrub, Slide, preload and the image viewer read it. An `img` `error` cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw
 - Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [slideshow.ts](../../src/core/slideshow.ts) (see [image-navigation.md](image-navigation.md) for the external blob cache lifecycle)
+
+Accepted outcomes:
+
+- **Retry points**: A failed picture retries when the base is reopened, the view redraws, the note's image changes, or its card scrolls back into view from beyond the mounted zone. A card that stays inside the mounted zone keeps its placeholder until one of those.
+- **Broken pictures are retried**: A genuinely broken picture (HTTP error, bad file) is requested again on each draw of its card and shows the empty cover until its `error`. The cover then takes the placeholder's size, moving the cards below. On a scroll-back remount that move waits until scrolling settles, since a remounted card's height stays locked until then (`mountVirtualItem` in both views).
+- **Shared addresses**: A card forgetting a URL also clears it for another card showing the same URL; that card's next Slide or image viewer step onto it tries it again. A card that spliced the URL out of its own frames (scrub frame recovery, the preload fallback's `broken`) keeps it out until its own next draw.
+
+Two failure memories live outside this set:
+
+- **`failedValidationUrls`** in [slideshow.ts](../../src/core/slideshow.ts): a `requestUrl` fallback whose bytes failed validation answers `broken` for the plugin session.
+- **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts): a definitive miss, meaning every rung answered the placeholder, is memoised for the plugin session; a network failure is not (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
 
 ## Aspect ratio caching
 
@@ -235,13 +252,13 @@ Probes are pre-started concurrently before the resolution loop, keyed by **video
 No event marks an image's first painted rows — `naturalWidth`/`naturalHeight` turn non-zero with them, well before `load`, in both Chromium and WebKit. `setupImageLoadHandler()`'s pending branch and `setupBackdropImageLoader()`'s pending branch (see [Backdrop multi-image fallback](#backdrop-multi-image-fallback-setupbackdropimageloader) below) both start a watch alongside their `load`/`error` listeners, so a still-downloading picture fades in and claims its known aspect ratio at first rows instead of waiting for `load`.
 
 - **Marker class**: `image-has-pixels`, added to the card the moment `naturalWidth`/`naturalHeight` turn non-zero. Card cover, thumbnail, poster and backdrop images lift their opacity fade at the first of `image-has-pixels` or `image-ready` (`_cover-elements.scss`, `_previews.scss`, `_image.scss`).
-- **Early ratio**: if the card does not yet carry `image-ratio-known`, the watch also calls `setKnownAspectRatio()` from the same first-rows measurement and runs the caller's `onLayoutUpdate`. `load` still writes the ratio again unconditionally in `handleImageLoad()` — a harmless re-write of the same number for a card the watch already measured, and the only write at all for a card whose watch never got the chance to (see the remount case below).
+- **Early ratio**: if the card does not yet carry `image-ratio-known`, the watch also calls `setKnownAspectRatio()` from the same first-rows measurement, caches the ratio in memory and in the persisted store as `handleImageLoad()` does, and runs the caller's `onLayoutUpdate`. On a first mount `load` writes the ratio again in `handleImageLoad()` — a harmless re-write of the same number — and it is the only write for a picture that arrives whole; the watch leaves `dataset.aspectRatioSet` to that load, since the flag marks a measured load, not first rows (see the remount case below).
 - **A 100ms timer poll, not a frame loop**: one `setTimeout` poll serves every watched image in every window, and a watch started while a pass is pending joins that pass rather than scheduling a second timer. Measured in a desktop popout at 120Hz, the `requestAnimationFrame` loop this replaced cost 25–37ms of main-thread time per second, mostly the rendering pipeline each requested frame runs; the 100ms timer costs ~2ms, within idle noise. A lift at most 100ms late is hidden under the fade.
 - **First check on the next pass**: there is no deferral counter, and this replaces the old one-frame deferral. A card built while its picture already streams — a re-render, or a second card sharing the same URL — reports `naturalWidth` at setup, and lifting then would drop the fade on the very frame it was set to `opacity: 0`, popping instead of fading. Every watch is first checked at least a full 100ms after it starts, by which time a visible window has styled the image at `opacity: 0`, so the fade ramps. The watch that starts the poll gets that from the timer itself. A watch that joins a pass already pending skips that pass (`skipFirstPass`), since it may come before the next frame, and is first checked on the one after.
 - **Then a 1s poll**: an entry still unresolved after 300 checks (30 seconds at 100ms) moves to a 1-second poll, so a stalled download costs a tenth of the callbacks — Chromium never aborts a body stalled after its headers arrive, so a slow server can still take minutes to finish.
 - **Main-window timers**: both polls run on the main window's `setTimeout`, never a popout's, per the timer rule in [popout-window-safety.md](../patterns/popout-window-safety.md) — a timer scheduled on a popout window is destroyed, silently, when that window closes.
 - **Element-keyed, not `src`-keyed**: an entry follows the `<img>` element itself. A `src` rewritten inside an `error` handler (the backdrop's own multi-URL fallback, or the Slide navigator's recovery path) is picked up on the watch's next check with no special-case code — the element simply reports `complete: false` again once a new `src` is assigned.
-- **Remount case**: a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade` — that card's `load` handler bails immediately (see [Guard conditions](#guard-conditions) below) and never sets a ratio. The watch stays active for exactly this case: a card carrying `image-ready` without `image-ratio-known` is left watched, and the first-rows measurement is its only path to a known ratio.
+- **Remount case**: a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, before any `load` or `error` can fire. A card carrying `image-ready` without `image-ratio-known` is left watched: a streaming remount gets its ratio, cached, from the watch at first rows, after which its `load` bails on the two classes; one arriving whole gets it from the load handler, which bails only once both classes are present (see [Guard conditions](#guard-conditions) below). A remount whose ratio is cached still bails on `load`, so scrolling adds no relayout per remount.
 - **Stops on**: disconnection, `image-has-pixels` already set, `image-ready` together with `image-ratio-known`, or `img.complete` becoming true (at which point the `load`/`error` handlers own the card).
 - **Known exclusion**: a scrub frame gets no watch of its own. External scrub frames now stream into an emptied element, which the watch does not watch unless it is the watched element itself: a scrub during a first picture's download can move the watched element onto the scrubbed-to `src` and have the watch measure that frame instead, external or vault, which `load` later overwrites once its own image finishes.
 
@@ -289,7 +306,7 @@ Called when all card images fail to load at runtime. First unconditionally adds 
 | Image format | DOM mutation                                                                                                |
 | ------------ | ----------------------------------------------------------------------------------------------------------- |
 | Thumbnail    | Remove `.card-thumbnail`, inject `.card-thumbnail-placeholder` (removal ensures `:only-child` CSS collapse) |
-| Cover        | Add `.card-cover-wrapper-placeholder` class, remove `.card-cover`, inject `.card-cover-placeholder`         |
+| Cover        | Add `.card-cover-wrapper-placeholder` class, remove `.card-cover`, inject `.card-cover-placeholder`, and swap the card's `has-cover` for `has-cover-placeholder` + `has-cover-wrapper-placeholder`, the classes the render path gives an imageless cover |
 
 ## Guard conditions
 
@@ -298,7 +315,7 @@ Called when all card images fail to load at runtime. First unconditionally adds 
 | Per-caller cache hit      | Re-loading already-resolved path within a batch      | `loadImageForEntry()`                                 |
 | In-flight dedup           | Concurrent same-config loads across views            | `loadImageForEntry()`                                 |
 | `isConnected` check       | DOM access on unmounted cards during rAF             | `handleImageLoad()`, error handlers                   |
-| `image-ready` class guard | Double-processing prevention                         | `setupImageLoadHandler()`                              |
+| `image-ready` class guard | Double-processing prevention. The load handler bails on `image-ready` together with `image-ratio-known`, and the error handler on a measured load (`aspectRatioSet`), since a remount adds `image-ready` before any outcome. On a multi-frame surface (`framesSettleOwnFailure`), the error handler only marks, and the surface's own recovery settles the placeholder | `setupImageLoadHandler()`                              |
 | `AbortSignal` check       | Orphaned operations after teardown                   | `setupBackdropImageLoader()`                          |
 | URL match on error        | Stale error handler after slideshow src swap         | `setupImageLoadHandler()` error                       |
 | Dimension validation      | Bad aspect ratios from corrupt/broken images (< 1px) | `handleImageLoad()`                                   |
@@ -313,8 +330,8 @@ Called when all card images fail to load at runtime. First unconditionally adds 
 6. Frontmatter stripped before embed parsing
 7. `aspectRatioSet` flag prevents aspect ratio updates during slideshow navigation after first successful load
 8. Embed paths deduplicated -- no image loaded twice even if referenced multiple ways
-9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (fade and ratio only) and never substitutes for it
-10. Broken URL set is session-scoped and never persisted -- avoids stale entries across restarts
+9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (fade and ratio only) and never substitutes for it. A remount adds `image-ready` before any outcome arrives, so the load and error handlers key on the ratio (`image-ratio-known`) and on a measured load (`aspectRatioSet`) instead of on `image-ready` alone
+10. The broken URL set is never persisted, and no `brokenImageUrls` entry hides a picture past its card's next draw
 11. `skip-image-fade` (card-level, set inside `renderCard` before image handlers run) makes `handleImageLoad` add `image-ready` synchronously instead of deferring via double-rAF -- prevents re-fade on virtual scroll remount. `skip-cover-fade` (container-level, transient during shuffle) uses `transition: none !important` + `opacity: 1 !important` to suppress ALL image transitions during rearrange
 
 ## Reactive image updates (Bases)

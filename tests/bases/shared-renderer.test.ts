@@ -7,6 +7,7 @@ import {
   afterEach,
   type Mock,
 } from 'vitest';
+import { JSDOM } from 'jsdom';
 import type { CardData } from '../../src/core/card-data';
 
 // Mock all transitive dependencies of shared-renderer.ts
@@ -14,22 +15,28 @@ vi.mock('../../src/core/text-preview-dom', () => ({
   setTextPreviewContent: vi.fn(),
   updateTextPreviewDOM: vi.fn(),
 }));
-vi.mock('../../src/core/image-loader', () => ({
-  setupImageLoadHandler: vi.fn(),
-  setupBackdropImageLoader: vi.fn(),
-  handleImageLoad: vi.fn(),
-  scheduleAllImagesFailed: vi.fn(),
-  filterBrokenUrls: vi.fn(),
-  markImageBroken: vi.fn(),
-  brokenImageUrls: new Set<string>(),
-  // Reimplemented rather than stubbed: the colour-card suite asserts on the
-  // class and variable this writes, and importing the real module would pull in
-  // slideshow.ts and the whole blob cache with it.
-  setKnownAspectRatio: (cardEl: HTMLElement, ratio: number | string) => {
-    cardEl.style.setProperty('--actual-aspect-ratio', String(ratio));
-    cardEl.classList.add('image-ratio-known');
-  },
-}));
+vi.mock('../../src/core/image-loader', () => {
+  const brokenImageUrls = new Set<string>();
+  return {
+    setupImageLoadHandler: vi.fn(),
+    setupBackdropImageLoader: vi.fn(),
+    handleImageLoad: vi.fn(),
+    scheduleAllImagesFailed: vi.fn(),
+    markImageBroken: vi.fn(),
+    brokenImageUrls,
+    // Reimplemented over the set above, as setKnownAspectRatio is below: the retry suite asserts a draw forgets its card's failures
+    forgetBrokenUrls: (urls: readonly string[]) => {
+      for (const url of urls) brokenImageUrls.delete(url);
+    },
+    // Reimplemented rather than stubbed: the colour-card suite asserts on the
+    // class and variable this writes, and importing the real module would pull in
+    // slideshow.ts and the whole blob cache with it.
+    setKnownAspectRatio: (cardEl: HTMLElement, ratio: number | string) => {
+      cardEl.style.setProperty('--actual-aspect-ratio', String(ratio));
+      cardEl.classList.add('image-ratio-known');
+    },
+  };
+});
 vi.mock('../../src/core/context-menu', () => ({
   showFileContextMenu: vi.fn(),
 }));
@@ -198,7 +205,7 @@ import {
   setupSwipeGestures,
 } from '../../src/core/slideshow';
 import {
-  filterBrokenUrls,
+  brokenImageUrls,
   markImageBroken,
   scheduleAllImagesFailed,
 } from '../../src/core/image-loader';
@@ -289,7 +296,7 @@ class InertResizeObserver {
 /**
  * Register the setup every renderCard suite shares, and return a reader for the container each test mounts its card into.
  *
- * Installs the inert ResizeObserver and the jsdom window as every card's owner, treats no image as broken, and pins the empty-value marker. Each test gets a fresh container attached to the document, removed after it. A suite's own beforeEach runs after this one, so it can override any of these.
+ * Installs the inert ResizeObserver and the jsdom window as every card's owner, and pins the empty-value marker. Each test gets a fresh container attached to the document, removed after it. A suite's own beforeEach runs after this one, so it can override any of these.
  */
 function useCardContainer(): () => HTMLElement {
   let container: HTMLElement;
@@ -297,7 +304,6 @@ function useCardContainer(): () => HTMLElement {
     (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
       InertResizeObserver;
     vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(filterBrokenUrls).mockReturnValue([]);
     vi.mocked(getEmptyValueMarker).mockReturnValue('—');
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -1165,6 +1171,66 @@ describe('updateCardContent — URL button', () => {
       'Notes/Linked.md',
       'https://example.com/page',
     ]);
+  });
+
+  // A Masonry card rebuilt in place for a picture change is built from the popout's own document, so its elements are not instances of this window's Node.
+  describe('mouseleave into a card built from a popout window', () => {
+    let popoutWindow: Window & typeof globalThis;
+
+    beforeEach(() => {
+      // A real origin, not jsdom's opaque default: under an opaque one a failing case reports only "localStorage is not available for opaque origins", hiding the assertion.
+      popoutWindow = new JSDOM('', { url: 'http://localhost/' }).window;
+    });
+
+    afterEach(() => popoutWindow.close());
+
+    /** A card carrying the URL button, plus every mouseenter the card itself receives. */
+    function renderUrlCard(): {
+      cardEl: HTMLElement;
+      iconEl: HTMLElement;
+      enters: MouseEvent[];
+    } {
+      const cardEl = buildCard({ header: true });
+      makeRenderer().updateCardContent(
+        cardEl,
+        cardData('https://example.com'),
+        entry,
+        settings()
+      );
+      const enters: MouseEvent[] = [];
+      cardEl.addEventListener('mouseenter', (e) => enters.push(e));
+      const iconEl = cardEl.querySelector<HTMLElement>('.card-title-url-icon')!;
+      return { cardEl, iconEl, enters };
+    }
+
+    it('replays one untrusted mouseenter on the card when the pointer moves into it', () => {
+      const { cardEl, iconEl, enters } = renderUrlCard();
+      const toEl = cardEl
+        .querySelector('.card-body')!
+        .appendChild(popoutWindow.document.createElement('div'));
+      // The premise: an element this window built would replay without the fix and pin nothing
+      expect(toEl instanceof Node).toBe(false);
+
+      iconEl.dispatchEvent(
+        new MouseEvent('mouseleave', { relatedTarget: toEl })
+      );
+
+      expect(enters).toHaveLength(1);
+      expect(enters[0].isTrusted).toBe(false);
+    });
+
+    it('replays nothing when the pointer moves out of the card', () => {
+      const { iconEl, enters } = renderUrlCard();
+      const toEl = popoutWindow.document.body.appendChild(
+        popoutWindow.document.createElement('div')
+      );
+
+      iconEl.dispatchEvent(
+        new MouseEvent('mouseleave', { relatedTarget: toEl })
+      );
+
+      expect(enters).toHaveLength(0);
+    });
   });
 });
 
@@ -3596,7 +3662,6 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       unobserve(): void {}
       disconnect(): void {}
     };
-    vi.mocked(filterBrokenUrls).mockImplementation((urls) => urls);
     vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
     navigateMock = vi.fn();
     vi.mocked(createSlideshowNavigator).mockReturnValue({
@@ -3620,6 +3685,21 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     // Mutated directly (not a fresh object per test), so tests that flip it
     // must restore it or the flag would leak into every test defined after.
     app.isMobile = false;
+    document.body.classList.remove('is-mobile');
+  });
+
+  // A failure from an earlier draw, a temporary one included, must not hide the picture: each draw tries it again, as native Cards view does
+  it('renders a picture that failed on an earlier draw, and forgets that failure', () => {
+    const url = 'https://example.com/retried.png';
+    brokenImageUrls.add(url);
+
+    const cardEl = render('cover', [url]);
+
+    expect(cardEl.querySelector<HTMLImageElement>('.card-cover img')!.src).toBe(
+      url
+    );
+    expect(cardEl.classList.contains('has-cover-placeholder')).toBe(false);
+    expect(brokenImageUrls.has(url)).toBe(false);
   });
 
   it('marks a scrubbable cover', () => {
@@ -3871,7 +3951,6 @@ describe('renderCard — sequential image fallback', () => {
     ).el;
 
   beforeEach(() => {
-    vi.mocked(filterBrokenUrls).mockImplementation((urls) => urls);
     vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
     vi.mocked(isSlideshowEnabled).mockReturnValue(false);
     vi.mocked(isThumbnailScrubbingDisabled).mockReturnValue(true);

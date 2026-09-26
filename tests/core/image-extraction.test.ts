@@ -722,6 +722,50 @@ image: https://example.com/cover.png
         expect(mockImages()).toHaveLength(1);
       });
 
+      // A probe that failed on the network says nothing about the video, so the caller must not keep a result that lacks its thumbnail
+      it('should report a video whose probe failed on the network, and add no URL for it', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
+        const transientYouTubeIds: string[] = [];
+
+        // 128 walks mqdefault alone
+        const promise = extractImageEmbeds(
+          mockFile,
+          mockApp,
+          { youtubeTargetWidth: 128 },
+          undefined,
+          undefined,
+          transientYouTubeIds
+        );
+        await failProbe(VIDEO_A, 'mqdefault');
+
+        expect(await promise).toEqual([]);
+        expect(transientYouTubeIds).toEqual([VIDEO_A]);
+      });
+
+      it('should report nothing for a video whose every rung answered the placeholder', async () => {
+        mockApp.vault.cachedRead = vi
+          .fn()
+          .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
+        const transientYouTubeIds: string[] = [];
+
+        const promise = extractImageEmbeds(
+          mockFile,
+          mockApp,
+          { youtubeTargetWidth: 128 },
+          undefined,
+          undefined,
+          transientYouTubeIds
+        );
+        const probe = await waitForProbe(VIDEO_A, 'mqdefault');
+        probe.naturalWidth = 120;
+        probe.onload?.();
+
+        expect(await promise).toEqual([]);
+        expect(transientYouTubeIds).toEqual([]);
+      });
+
       it('should start no probes for a non-YouTube external image', async () => {
         mockApp.vault.cachedRead = vi
           .fn()

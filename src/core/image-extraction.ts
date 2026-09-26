@@ -8,8 +8,9 @@ import { VALID_IMAGE_EXTENSIONS } from '../constants';
 import { MAX_MULTI_IMAGES } from './constants';
 import {
   getYouTubeVideoId,
-  getYouTubeThumbnailUrl,
+  resolveYouTubeThumbnail,
   isYouTubePageUrl,
+  type YouTubeThumbnailResult,
 } from './youtube-preview';
 import {
   stripWikilinkSyntax,
@@ -119,6 +120,7 @@ function resolveEmbedCandidate(
  * @param options - Extraction options
  * @param maxImages - Slots left for embeds once the caller's own images are counted; bounds both the result and the YouTube probes started ahead of it
  * @param unresolvedLinkPaths - Receives the link path of each embed ahead of the last slot that resolves to no file — an image that does not exist yet leaves no URL, so this is the only trace of it
+ * @param transientYouTubeIds - Receives the video ID of each YouTube embed the resolution loop reaches whose probe failed on the network — the result then lacks a thumbnail only for now, so the caller must not keep it
  * @returns Array of validated image resource URLs in document order
  */
 export async function extractImageEmbeds(
@@ -126,7 +128,8 @@ export async function extractImageEmbeds(
   app: App,
   options?: EmbedExtractionOptions,
   maxImages: number = MAX_MULTI_IMAGES,
-  unresolvedLinkPaths?: string[]
+  unresolvedLinkPaths?: string[],
+  transientYouTubeIds?: string[]
 ): Promise<string[]> {
   const { includeYoutube, includeCardLink, youtubeTargetWidth } =
     withEmbedExtractionDefaults(options);
@@ -235,7 +238,7 @@ export async function extractImageEmbeds(
   //
   // Keyed by video ID rather than path, because the dedup above is by path and
   // `youtu.be/X` and `watch?v=X` are two embeds sharing one thumbnail.
-  const youtubeProbes = new Map<string, Promise<string | null>>();
+  const youtubeProbes = new Map<string, Promise<YouTubeThumbnailResult>>();
   if (includeYoutube) {
     let certainSlots = 0;
     for (
@@ -255,8 +258,8 @@ export async function extractImageEmbeds(
       // it, so attach the handler here rather than leave a rejection unobserved
       youtubeProbes.set(
         candidate.videoId,
-        getYouTubeThumbnailUrl(candidate.videoId, youtubeTargetWidth).catch(
-          () => null
+        resolveYouTubeThumbnail(candidate.videoId, youtubeTargetWidth).catch(
+          (): YouTubeThumbnailResult => ({ kind: 'transient' })
         )
       );
     }
@@ -281,12 +284,14 @@ export async function extractImageEmbeds(
       resultUrls.push(candidate.url);
       continue;
     }
-    // A YouTube embed resolving to null fills no result slot, so this loop
-    // can run past the last pre-started probe — resolve those lazily
-    const thumbnailUrl = await (youtubeProbes.get(candidate.videoId) ??
-      getYouTubeThumbnailUrl(candidate.videoId, youtubeTargetWidth));
-    if (thumbnailUrl) {
-      resultUrls.push(thumbnailUrl);
+    // A YouTube embed resolving to no thumbnail fills no result slot, so this loop can run past the last pre-started probe — resolve those lazily
+    const result = await (youtubeProbes.get(candidate.videoId) ??
+      resolveYouTubeThumbnail(candidate.videoId, youtubeTargetWidth));
+    if (result.kind === 'found') {
+      resultUrls.push(result.url);
+    } else if (result.kind === 'transient') {
+      // Reported only where the loop reaches it: a pre-started probe past the last filled slot could not have put a thumbnail on the card
+      transientYouTubeIds?.push(candidate.videoId);
     }
   }
 

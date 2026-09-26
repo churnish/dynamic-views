@@ -31,7 +31,7 @@ import {
   handleImageLoad,
   scheduleAllImagesFailed,
   setKnownAspectRatio,
-  filterBrokenUrls,
+  forgetBrokenUrls,
   markImageBroken,
 } from '../core/image-loader';
 import { isClearedImageSrc } from '../core/image';
@@ -2730,16 +2730,15 @@ export class SharedCardRenderer {
         : [card.imageUrl]
       : [];
 
-    // Filter broken, empty, and duplicate URLs
-    const imageUrls = filterBrokenUrls(
-      Array.from(
-        new Set(
-          rawUrls.filter(
-            (url) => url && typeof url === 'string' && url.trim().length > 0
-          )
+    // Filter empty and duplicate URLs only. A failure from an earlier draw, a temporary one included, must not hide the picture now, so this draw forgets it and tries again, as native Cards view does.
+    const imageUrls = Array.from(
+      new Set(
+        rawUrls.filter(
+          (url) => url && typeof url === 'string' && url.trim().length > 0
         )
       )
     );
+    forgetBrokenUrls(imageUrls);
     const hasImage = imageUrls.length > 0;
 
     // Validated at load time (content-loader.ts) — the renderer only paints it.
@@ -3480,8 +3479,12 @@ export class SharedCardRenderer {
     setViewerImageSet(imageEmbedContainer, preloadState);
 
     // Handle image load for masonry layout
-    setupImageLoadHandler(currentImg, cardEl, this.imageLayoutCallback, () =>
-      resyncCardStructure(cardEl)
+    setupImageLoadHandler(
+      currentImg,
+      cardEl,
+      this.imageLayoutCallback,
+      () => resyncCardStructure(cardEl),
+      { framesSettleOwnFailure: true }
     );
 
     // Setup image preloading
@@ -3620,7 +3623,9 @@ export class SharedCardRenderer {
     const onLayoutUpdate =
       format === 'cover' ? this.imageLayoutCallback : undefined;
     const onImagesFailed = () => resyncCardStructure(cardEl);
-    setupImageLoadHandler(imgEl, cardEl, onLayoutUpdate, onImagesFailed);
+    setupImageLoadHandler(imgEl, cardEl, onLayoutUpdate, onImagesFailed, {
+      framesSettleOwnFailure: imageUrls.length > 1,
+    });
 
     // Degrading to one valid image drops the multi-image affordances. Covers
     // additionally take `.slideshow-single`, which hides the slideshow icon.
@@ -4247,8 +4252,9 @@ export class SharedCardRenderer {
       'mouseleave',
       (e) => {
         const cardEl = iconEl.closest<HTMLElement>('.card');
-        const to = e.relatedTarget;
-        if (!cardEl || !(to instanceof Node) || !cardEl.contains(to)) return;
+        // Structural read, NOT `to instanceof Node`: in a popout the module's `Node` binding is the MAIN window's constructor, so the test was false for a card built from the popout's own document and the preview was never re-armed — a mouse boundary event's `relatedTarget` is an element or null.
+        const to = e.relatedTarget as Node | null;
+        if (!cardEl || !to || !cardEl.contains(to)) return;
         // A live popover means Obsidian would create a second one over the first
         // mid-load, which reads as a blank flash — and there is nothing to re-arm,
         // since the preview the re-arm exists to restore is already on screen.

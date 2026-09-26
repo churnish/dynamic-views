@@ -123,6 +123,9 @@ function buildThumbnailUrl(videoId: string, rung: string): string {
  */
 const MIN_THUMBNAIL_WIDTH = 320;
 
+/** One rung's probe answer: a real thumbnail, YouTube's placeholder (a definitive miss), or no answer at all — an error or the timeout. */
+type RungProbeResult = 'valid' | 'miss' | 'failed';
+
 /**
  * Validate YouTube thumbnail URL and check it's not a placeholder
  *
@@ -130,11 +133,11 @@ const MIN_THUMBNAIL_WIDTH = 320;
  * load-vs-error by whether the bytes decode, not by status — so the placeholder
  * fires `onload` and only the width check rejects it. Verified on both hosts.
  */
-function validateYouTubeThumbnail(url: string): Promise<boolean> {
+function validateYouTubeThumbnail(url: string): Promise<RungProbeResult> {
   return new Promise((resolve) => {
     const img = new Image();
     let resolved = false;
-    const cleanup = (result: boolean) => {
+    const cleanup = (result: RungProbeResult) => {
       if (resolved) return;
       resolved = true;
       window.clearTimeout(timeoutId);
@@ -143,9 +146,11 @@ function validateYouTubeThumbnail(url: string): Promise<boolean> {
       img.src = '';
       resolve(result);
     };
-    img.onload = () => cleanup(img.naturalWidth >= MIN_THUMBNAIL_WIDTH);
-    img.onerror = () => cleanup(false);
-    const timeoutId = window.setTimeout(() => cleanup(false), 5000);
+    img.onload = () =>
+      cleanup(img.naturalWidth >= MIN_THUMBNAIL_WIDTH ? 'valid' : 'miss');
+    // Neither an error nor a timeout carries YouTube's placeholder, so neither says the rung is missing
+    img.onerror = () => cleanup('failed');
+    const timeoutId = window.setTimeout(() => cleanup('failed'), 5000);
     img.src = url;
   });
 }
@@ -220,14 +225,18 @@ export function youtubeRungKey(targetWidth?: number): string {
   return selectRungs(targetWidth)[0].name;
 }
 
+/** Probe outcome for a YouTube video's thumbnail. `none` means every rung answered with YouTube's placeholder, a definitive miss, so it is memoised for the session; `transient` means no rung was valid and at least one failed on the network, with an error or the timeout, so it is not memoised and the next fresh load probes again. */
+export type YouTubeThumbnailResult =
+  { kind: 'found'; url: string } | { kind: 'none' } | { kind: 'transient' };
+
 /**
  * Resolved thumbnails, keyed by video ID **and the rung ladder the target width selects** (`youtubeRungKey`), for the life of the plugin.
  *
  * Probing costs a network round trip per rung, and callers re-run on every
  * re-render, so without this a scroll back to a card re-probes what was already
  * answered. Promises are stored rather than values so concurrent callers share
- * one probe. Entries are a URL or a null, so the map stays small enough to leave
- * unbounded — same rationale as `imageMetadataCache`.
+ * one probe. Entries are a found URL or a definitive miss, so the map stays
+ * small enough to leave unbounded — same rationale as `imageMetadataCache`.
  *
  * The ladder is part of the key because it selects the rung. Keyed by
  * video ID alone, the first caller's rung would win for the whole session and a
@@ -235,35 +244,45 @@ export function youtubeRungKey(targetWidth?: number): string {
  * reverse). The *resolved* rung cannot serve as the key — it is unknown until
  * the probe finishes.
  *
- * A miss is cached too: YouTube does eventually backfill `maxresdefault`, but
- * only over days, and this map does not outlive a plugin reload.
+ * Only a definitive miss is cached, meaning every rung answered with YouTube's placeholder: YouTube does eventually backfill `maxresdefault`, but only over days, and this map does not outlive a plugin reload. A network failure is not: a rung that errored or timed out says nothing about the video, so a `transient` result leaves the map as it settles and the next fresh load probes again, while the callers already waiting on it still share it.
  */
-const thumbnailCache = new Map<string, Promise<string | null>>();
+const thumbnailCache = new Map<string, Promise<YouTubeThumbnailResult>>();
 
 /**
- * Get YouTube thumbnail URL, resolving the smallest rung that covers
+ * Resolve a video's YouTube thumbnail, probing the smallest rung that covers
  * `targetWidth` and descending through narrower rungs on failure.
- * Returns null if video has no thumbnail (only placeholder available)
+ *
+ * `found` at the first valid rung, else `transient` when any rung failed on the network, else `none`.
  */
-export function getYouTubeThumbnailUrl(
+export function resolveYouTubeThumbnail(
   videoId: string,
   targetWidth?: number
-): Promise<string | null> {
+): Promise<YouTubeThumbnailResult> {
   const cacheKey = `${videoId}|${youtubeRungKey(targetWidth)}`;
   const cached = thumbnailCache.get(cacheKey);
   if (cached) return cached;
 
-  const resolution = (async () => {
+  const resolution = (async (): Promise<YouTubeThumbnailResult> => {
+    let anyRungFailed = false;
     for (const rung of selectRungs(targetWidth)) {
       const url = buildThumbnailUrl(videoId, rung.name);
-      if (await validateYouTubeThumbnail(url)) {
-        return url;
-      }
+      const probe = await validateYouTubeThumbnail(url);
+      if (probe === 'valid') return { kind: 'found', url };
+      if (probe === 'failed') anyRungFailed = true;
     }
-    return null;
+    return anyRungFailed ? { kind: 'transient' } : { kind: 'none' };
   })();
 
   thumbnailCache.set(cacheKey, resolution);
+  // Registered before any caller can react, so a caller asking again once a transient result settles probes afresh; the identity check leaves alone a newer probe that took the key after a cache clear
+  void resolution.then((result) => {
+    if (
+      result.kind === 'transient' &&
+      thumbnailCache.get(cacheKey) === resolution
+    ) {
+      thumbnailCache.delete(cacheKey);
+    }
+  });
   return resolution;
 }
 

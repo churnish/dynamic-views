@@ -1,6 +1,7 @@
+import { JSDOM } from 'jsdom';
 import {
   brokenImageUrls,
-  filterBrokenUrls,
+  forgetBrokenUrls,
   markImageBroken,
   invalidateCacheForFile,
   handleImageLoad,
@@ -15,7 +16,7 @@ import {
 } from '../../src/core/image-loader';
 
 describe('image-loader', () => {
-  describe('markImageBroken and filterBrokenUrls', () => {
+  describe('markImageBroken and forgetBrokenUrls', () => {
     // The set is module-scoped and shared with the slideshow and the viewer, so each test starts and ends with it empty.
     beforeEach(() => brokenImageUrls.clear());
     afterEach(() => brokenImageUrls.clear());
@@ -26,39 +27,33 @@ describe('image-loader', () => {
       expect(brokenImageUrls.has('app://x/a.png?1')).toBe(true);
     });
 
-    // The common case on every render: no copy is made while nothing has failed.
-    it('hands back the same array while no URL is marked', () => {
-      const urls = ['app://x/a.png', 'app://x/b.png'];
-
-      expect(filterBrokenUrls(urls)).toBe(urls);
-    });
-
-    it('drops a marked URL and keeps the rest in order', () => {
-      markImageBroken('app://x/b.png');
-
-      expect(
-        filterBrokenUrls(['app://x/a.png', 'app://x/b.png', 'app://x/c.png'])
-      ).toEqual(['app://x/a.png', 'app://x/c.png']);
-    });
-
-    // Matching is exact: a vault src carries its mtime query, so the same image under a new query — after an edit — is not filtered.
-    it('matches the whole URL, query included', () => {
-      markImageBroken('app://x/a.png?1');
-
-      expect(
-        filterBrokenUrls([
-          'app://x/a.png',
-          'app://x/a.png?2',
-          'app://x/a.png?1',
-        ])
-      ).toEqual(['app://x/a.png', 'app://x/a.png?2']);
-    });
-
-    it('returns an empty array when every URL is marked', () => {
+    it('forgets only the given URLs', () => {
       markImageBroken('app://x/a.png');
       markImageBroken('app://x/b.png');
+      markImageBroken('app://x/c.png');
 
-      expect(filterBrokenUrls(['app://x/a.png', 'app://x/b.png'])).toEqual([]);
+      forgetBrokenUrls(['app://x/a.png', 'app://x/c.png']);
+
+      expect([...brokenImageUrls]).toEqual(['app://x/b.png']);
+    });
+
+    it('changes nothing when forgetting an unmarked URL or an empty list', () => {
+      markImageBroken('app://x/a.png');
+
+      forgetBrokenUrls(['app://x/b.png']);
+      forgetBrokenUrls([]);
+
+      expect([...brokenImageUrls]).toEqual(['app://x/a.png']);
+    });
+
+    // Matching is exact: a vault src carries its mtime query, so the same image under another query — after an edit — is another key.
+    it('keys on the whole URL, query included', () => {
+      markImageBroken('app://x/a.png?1');
+      markImageBroken('app://x/a.png?2');
+
+      forgetBrokenUrls(['app://x/a.png', 'app://x/a.png?2']);
+
+      expect([...brokenImageUrls]).toEqual(['app://x/a.png?1']);
     });
   });
 
@@ -97,6 +92,31 @@ describe('image-loader', () => {
 
       expect(cardEl.querySelector('.card-backdrop')).toBeNull();
       expect(cardEl.classList.contains('has-backdrop')).toBe(false);
+      cardEl.remove();
+    });
+
+    // Cover-present rules, the URL button's over-image style among them, key on has-cover.
+    it('swaps has-cover for the placeholder classes the render path gives an imageless cover', () => {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-cover card-cover-top has-cover';
+      const wrapper = document.createElement('div');
+      wrapper.className = 'card-cover-wrapper';
+      const coverEl = document.createElement('div');
+      coverEl.className = 'card-cover';
+      coverEl.appendChild(document.createElement('img'));
+      wrapper.appendChild(coverEl);
+      cardEl.appendChild(wrapper);
+      document.body.appendChild(cardEl);
+
+      handleAllImagesFailed(cardEl);
+
+      expect(wrapper.querySelector('.card-cover')).toBeNull();
+      expect(wrapper.querySelector('.card-cover-placeholder')).not.toBeNull();
+      expect(cardEl.classList.contains('has-cover')).toBe(false);
+      expect(cardEl.classList.contains('has-cover-placeholder')).toBe(true);
+      expect(cardEl.classList.contains('has-cover-wrapper-placeholder')).toBe(
+        true
+      );
       cardEl.remove();
     });
 
@@ -143,6 +163,57 @@ describe('image-loader', () => {
         false
       );
       cardEl.remove();
+    });
+
+    // A Masonry card rebuilt in place for a picture change is built from the popout's own document, so its elements are not instances of this window's HTMLElement.
+    describe('on a card built from a popout window', () => {
+      let popoutWindow: Window & typeof globalThis;
+
+      beforeAll(() => {
+        // A real origin, not jsdom's opaque default: under an opaque one a failing case here reports only "localStorage is not available for opaque origins", hiding the assertion.
+        popoutWindow = new JSDOM('', { url: 'http://localhost/' }).window;
+        // Obsidian's globalEnhance installs the main window's DOM helpers on each popout; createDiv is the only one handleAllImagesFailed calls.
+        popoutWindow.Node.prototype.createDiv = Node.prototype.createDiv;
+      });
+
+      afterAll(() => popoutWindow.close());
+
+      it('swaps the cover for its placeholder', () => {
+        const doc = popoutWindow.document;
+        const cardEl = doc.createElement('div');
+        cardEl.className = 'card image-format-cover card-cover-top has-cover';
+        const wrapper = cardEl.appendChild(doc.createElement('div'));
+        wrapper.className = 'card-cover-wrapper';
+        const coverEl = wrapper.appendChild(doc.createElement('div'));
+        coverEl.className = 'card-cover';
+        coverEl.appendChild(doc.createElement('img'));
+        // The premise: a card this window built would pass without the fix and pin nothing
+        expect(cardEl instanceof HTMLElement).toBe(false);
+
+        handleAllImagesFailed(cardEl);
+
+        expect(wrapper.querySelector('.card-cover')).toBeNull();
+        expect(wrapper.querySelector('.card-cover-placeholder')).not.toBeNull();
+        expect(cardEl.classList.contains('has-cover-placeholder')).toBe(true);
+      });
+
+      it('swaps the thumbnail for its placeholder', () => {
+        const doc = popoutWindow.document;
+        const cardEl = doc.createElement('div');
+        cardEl.className = 'card image-format-thumbnail';
+        const previewsEl = cardEl.appendChild(doc.createElement('div'));
+        previewsEl.className = 'card-previews';
+        const thumbEl = previewsEl.appendChild(doc.createElement('div'));
+        thumbEl.className = 'card-thumbnail';
+        expect(cardEl instanceof HTMLElement).toBe(false);
+
+        handleAllImagesFailed(cardEl);
+
+        expect(previewsEl.querySelector('.card-thumbnail')).toBeNull();
+        expect(
+          previewsEl.querySelector('.card-thumbnail-placeholder')
+        ).not.toBeNull();
+      });
     });
   });
 
@@ -205,9 +276,10 @@ describe('image-loader', () => {
     });
 
     // An earlier image loaded and measured the card; its ratio outranks the fallback
-    it('keeps the ratio of a card an earlier image already readied', () => {
+    it('keeps the ratio of a card an earlier image already measured', () => {
       const { cardEl, img } = mountCoverCard();
       cardEl.classList.add('image-ready');
+      cardEl.dataset.aspectRatioSet = '1';
       cardEl.style.setProperty('--actual-aspect-ratio', '0.5');
       const onLayoutUpdate = vi.fn();
       const onFailed = vi.fn();
@@ -221,6 +293,22 @@ describe('image-loader', () => {
         '0.5'
       );
       expect(onLayoutUpdate).not.toHaveBeenCalled();
+    });
+
+    // A remount adds image-ready before any outcome arrives, so that class alone is no measured ratio
+    it('gives a remounted card, ready but never measured, the fallback ratio', () => {
+      const { cardEl, img } = mountCoverCard();
+      cardEl.classList.add('image-ready');
+      const onLayoutUpdate = vi.fn();
+
+      scheduleAllImagesFailed(img, cardEl, { onLayoutUpdate });
+      runAllFrames();
+
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        String(DEFAULT_ASPECT_RATIO)
+      );
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
     });
 
     it('stands down when the img has moved on from the src that failed', () => {
@@ -320,6 +408,160 @@ describe('image-loader', () => {
       expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
       expect(onFailed).toHaveBeenCalledTimes(1);
       expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('setupImageLoadHandler on a virtual-scroll remount', () => {
+    // Driven by hand like the failure schedule above: the settle is two frames out
+    let frames: FrameRequestCallback[];
+    const runFrame = () => frames.shift()?.(0);
+    const runAllFrames = () => {
+      while (frames.length > 0) runFrame();
+    };
+
+    /** A connected cover card wired the way mountVirtualItem leaves a remount: skip-image-fade before setup, image-ready right after it, ahead of any outcome. */
+    function mountRemountedCover(
+      src: string,
+      options: { knownRatio?: string; framesSettleOwnFailure?: boolean } = {}
+    ): {
+      cardEl: HTMLElement;
+      img: HTMLImageElement;
+      onLayoutUpdate: ReturnType<typeof vi.fn>;
+      onFailed: ReturnType<typeof vi.fn>;
+    } {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-cover has-cover skip-image-fade';
+      // What applyCachedImageMetadata leaves on a card whose ratio is cached
+      if (options.knownRatio !== undefined) {
+        cardEl.classList.add('image-ratio-known');
+        cardEl.style.setProperty('--actual-aspect-ratio', options.knownRatio);
+      }
+      const img = cardEl
+        .createDiv('card-cover-wrapper')
+        .createDiv('card-cover')
+        .createEl('img');
+      img.setAttribute('src', src);
+      document.body.appendChild(cardEl);
+      const onLayoutUpdate = vi.fn();
+      const onFailed = vi.fn();
+      setupImageLoadHandler(img, cardEl, onLayoutUpdate, onFailed, {
+        framesSettleOwnFailure: options.framesSettleOwnFailure,
+      });
+      cardEl.classList.add('image-ready');
+      return { cardEl, img, onLayoutUpdate, onFailed };
+    }
+
+    /** A load that arrives in one chunk: complete and the decoded size are set together, then load fires. */
+    function loadWhole(img: HTMLImageElement): void {
+      Object.defineProperty(img, 'complete', {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(img, 'naturalWidth', {
+        configurable: true,
+        value: 200,
+      });
+      Object.defineProperty(img, 'naturalHeight', {
+        configurable: true,
+        value: 100,
+      });
+      img.dispatchEvent(new Event('load'));
+    }
+
+    beforeEach(() => {
+      brokenImageUrls.clear();
+      frames = [];
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        frames.push(cb);
+        return frames.length;
+      });
+    });
+
+    afterEach(() => {
+      brokenImageUrls.clear();
+      vi.restoreAllMocks();
+      document.body.replaceChildren();
+    });
+
+    it('marks a failed picture, then settles it at the fallback ratio two frames out', () => {
+      const src = 'https://example.com/remount-error.png';
+      const { cardEl, img, onLayoutUpdate, onFailed } =
+        mountRemountedCover(src);
+
+      img.dispatchEvent(new Event('error'));
+      expect(brokenImageUrls.has(src)).toBe(true);
+      runFrame();
+      expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
+      runFrame();
+
+      expect(cardEl.querySelector('.card-cover-placeholder')).not.toBeNull();
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        String(DEFAULT_ASPECT_RATIO)
+      );
+      expect(onFailed).toHaveBeenCalledTimes(1);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('measures a picture that arrives whole, relaying out once', () => {
+      const { cardEl, img, onLayoutUpdate } = mountRemountedCover(
+        'https://example.com/remount-whole.png'
+      );
+
+      loadWhole(img);
+
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        '0.5'
+      );
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    // The ratio is already reserved, so a relayout per remount would buy nothing while scrolling
+    it('leaves a load alone when the ratio was already cached', () => {
+      const { cardEl, img, onLayoutUpdate } = mountRemountedCover(
+        'https://example.com/remount-cached.png',
+        { knownRatio: '0.75' }
+      );
+
+      loadWhole(img);
+
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        '0.75'
+      );
+      expect(onLayoutUpdate).not.toHaveBeenCalled();
+    });
+
+    it('ignores an error that follows a measured load', () => {
+      const src = 'https://example.com/remount-measured.png';
+      const { cardEl, img, onFailed } = mountRemountedCover(src);
+      loadWhole(img);
+      expect(cardEl.dataset.aspectRatioSet).toBe('1');
+
+      img.dispatchEvent(new Event('error'));
+      runAllFrames();
+
+      expect(brokenImageUrls.has(src)).toBe(false);
+      expect(cardEl.querySelector('.card-cover')).not.toBeNull();
+      expect(onFailed).not.toHaveBeenCalled();
+    });
+
+    // A multi-frame surface's own recovery settles the placeholder; this handler must not take a live frame off
+    it('only marks the URL when the surface settles its own failure', () => {
+      const src = 'https://example.com/remount-frames.png';
+      const { cardEl, img, onLayoutUpdate, onFailed } = mountRemountedCover(
+        src,
+        { framesSettleOwnFailure: true }
+      );
+
+      img.dispatchEvent(new Event('error'));
+      runAllFrames();
+
+      expect(brokenImageUrls.has(src)).toBe(true);
+      expect(cardEl.querySelector('.card-cover')).not.toBeNull();
+      expect(cardEl.classList.contains('no-valid-images')).toBe(false);
+      expect(onFailed).not.toHaveBeenCalled();
+      expect(onLayoutUpdate).not.toHaveBeenCalled();
     });
   });
 
@@ -772,7 +1014,7 @@ describe('image-loader', () => {
       expect(onLayoutUpdate).not.toHaveBeenCalled();
     });
 
-    // A Masonry/Grid remount adds image-ready at mount, behind skip-image-fade, so that card's own load handler bails without ever setting a ratio — the watch is its only path to one.
+    // A Masonry/Grid remount adds image-ready at mount, behind skip-image-fade, before any outcome arrives: the watch gives a streaming one its ratio at first rows, and caches it, and the load handler handles one that arrives whole.
     it('gives a remounted card its ratio at first rows despite already carrying image-ready', () => {
       const { cardEl, img, onLayoutUpdate } = mountPendingCard(
         'https://example.com/first-rows-c.png'
@@ -785,6 +1027,19 @@ describe('image-loader', () => {
       expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
       expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
       expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    // Its load then bails on the two classes, so an uncached ratio would collapse the next remount's contain-fit cover again until first rows
+    it('caches the ratio it measures for a streamed remount', () => {
+      const src = 'https://example.com/first-rows-cached.png';
+      const { cardEl, img } = mountPendingCard(src);
+      cardEl.classList.add('skip-image-fade', 'image-ready');
+      expect(loader.getCachedAspectRatio(src)).toBeUndefined();
+
+      givePixels(img);
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(loader.getCachedAspectRatio(src)).toBe(0.5);
     });
 
     it('never adds the class when the image loads before the first poll', () => {

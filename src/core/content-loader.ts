@@ -26,6 +26,8 @@ interface CachedImageResult {
   decodedPaths: string[];
   /** The lowercased file name each image link that resolved to no file points at. Such a link holds no URL, so this is how an image created later finds the result it would change. */
   unresolvedLinkNames: string[];
+  /** Whether a YouTube embed the extraction reached lacks its thumbnail only because its probe failed on the network. */
+  transient: boolean;
 }
 
 /** Keys each module result cache keeps per file. A file shows under one settings combination at a time, and a second covers a view beside it or a setting flipped back; uncapped, every combination ever rendered stayed resident. */
@@ -43,6 +45,8 @@ interface ContentChannel<Result, Cached> {
   promotionEpoch: number;
   /** The result a caller's cache takes from a load's module cache entry. */
   readonly unwrap: (cached: Cached) => Result;
+  /** Whether a settled entry may enter the module cache. One that fails still answers the caller cache of the load that produced it. */
+  readonly canPromote: (cached: Cached) => boolean;
 }
 
 /** Every outcome field at its "nothing found" value — each loader outcome below is this with the field that differs spread over it. */
@@ -62,7 +66,8 @@ function getLinkPathFileName(linkPath: string): string {
 /** Build an outcome's module cache entry, deriving its match keys now rather than on every invalidation. */
 function toCachedImageResult(
   outcome: ImageOutcome,
-  unresolvedLinkPaths: readonly string[]
+  unresolvedLinkPaths: readonly string[],
+  transientYouTubeIds: readonly string[]
 ): CachedImageResult {
   const urls =
     outcome.images === null
@@ -79,6 +84,7 @@ function toCachedImageResult(
     outcome,
     decodedPaths,
     unresolvedLinkNames: unresolvedLinkPaths.map(getLinkPathFileName),
+    transient: transientYouTubeIds.length > 0,
   };
 }
 
@@ -95,6 +101,7 @@ const textPreviewChannel: ContentChannel<string, string> = {
   // Nothing invalidates text previews without naming the file, so this never moves
   promotionEpoch: 0,
   unwrap: (text) => text,
+  canPromote: () => true,
 };
 
 const imageChannel: ContentChannel<ImageOutcome, CachedImageResult> = {
@@ -103,6 +110,7 @@ const imageChannel: ContentChannel<ImageOutcome, CachedImageResult> = {
   generations: new WeakMap(),
   promotionEpoch: 0,
   unwrap: (entry) => entry.outcome,
+  canPromote: (entry) => !entry.transient,
 };
 
 /** A file's invalidation count on one channel — 0 until an invalidator first names it. */
@@ -221,7 +229,9 @@ async function loadThroughCaches<Result, Cached>(
     // Promoted only while still the registered load and past no nameless invalidation — otherwise a pre-invalidation result would land in the module cache after the invalidation meant to prevent exactly that
     if (
       channel.promotionEpoch === epoch &&
-      readNested(channel.inFlight, file, cacheKey) === loadPromise
+      readNested(channel.inFlight, file, cacheKey) === loadPromise &&
+      // A result missing a thumbnail only because the network failed must not outlive the view that loaded it
+      channel.canPromote(entry)
     ) {
       writeNested(
         channel.cached,
@@ -352,6 +362,7 @@ export interface TextPreviewEntry {
  * Resolve a file's image outcome: colour, icon or emoji from the first property value, else property images and in-note embeds. Never rejects.
  *
  * @param unresolvedLinkPaths - Receives each property image or embed link path that resolves to no file
+ * @param transientYouTubeIds - Receives the video ID of each YouTube embed whose probe failed on the network
  */
 async function resolveImageOutcome(
   file: TFile,
@@ -359,7 +370,8 @@ async function resolveImageOutcome(
   imagePropertyValues: unknown[],
   showFileImages: ViewDefaults['showFileImages'],
   embedOptions: ResolvedEmbedExtractionOptions,
-  unresolvedLinkPaths: string[]
+  unresolvedLinkPaths: string[],
+  transientYouTubeIds: string[]
 ): Promise<ImageOutcome> {
   const path = file.path;
   try {
@@ -423,7 +435,8 @@ async function resolveImageOutcome(
           app,
           embedOptions,
           MAX_MULTI_IMAGES - validImages.length,
-          unresolvedLinkPaths
+          unresolvedLinkPaths,
+          transientYouTubeIds
         );
         validImages = [...validImages, ...embedImages];
       }
@@ -435,7 +448,8 @@ async function resolveImageOutcome(
           app,
           embedOptions,
           MAX_MULTI_IMAGES,
-          unresolvedLinkPaths
+          unresolvedLinkPaths,
+          transientYouTubeIds
         );
       }
     }
@@ -519,15 +533,21 @@ export async function loadImageForEntry(
       cacheKey: `${propertyKey}|${showFileImages}|${embedKey}`,
       load: async () => {
         const unresolvedLinkPaths: string[] = [];
+        const transientYouTubeIds: string[] = [];
         const outcome = await resolveImageOutcome(
           file,
           app,
           imagePropertyValues,
           showFileImages,
           options,
-          unresolvedLinkPaths
+          unresolvedLinkPaths,
+          transientYouTubeIds
         );
-        return toCachedImageResult(outcome, unresolvedLinkPaths);
+        return toCachedImageResult(
+          outcome,
+          unresolvedLinkPaths,
+          transientYouTubeIds
+        );
       },
     };
   });

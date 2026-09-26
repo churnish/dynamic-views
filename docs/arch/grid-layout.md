@@ -672,7 +672,7 @@ The CSS mirrors the last two: each trim rule is gated on `.dynamic-views.image-f
 
 | Pass | `hasRatio` gate | Empty-row behavior |
 |---|---|---|
-| Cover | `image-ratio-known` | Variable removed — the card falls back to the slider. |
+| Cover | `image-ratio-known` and `has-cover` | Variable removed — the card falls back to the slider. |
 | Poster | `has-poster` | `0` written — `aspect-ratio: 1 / 0` degenerates to natural height. |
 
 Cards failing the gate contribute `0` to the row max instead of their own value. The gate is load-bearing: a failed image keeps a real `--actual-aspect-ratio` (`image-loader.ts` writes the fallback without adding `image-ratio-known`, and drops `has-poster` at the same moment), which would otherwise poison the row max.

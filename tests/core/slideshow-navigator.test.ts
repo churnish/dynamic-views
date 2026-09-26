@@ -23,7 +23,11 @@ vi.mock('obsidian', async (importOriginal) => ({
 }));
 
 import { processImagePaths } from '../../src/core/image';
-import { brokenImageUrls, markImageBroken } from '../../src/core/image-loader';
+import {
+  brokenImageUrls,
+  markImageBroken,
+  setupImageLoadHandler,
+} from '../../src/core/image-loader';
 import {
   claimPreload,
   cleanupImageCaches,
@@ -431,6 +435,60 @@ describe('createSlideshowNavigator', () => {
       expect(heldFrame(nextImg)?.raw).toBe(urls[1]);
       expect(frameRaw(currImg)).toBeUndefined();
       expect(currImg.classList.contains('dynamic-views-hidden')).toBe(false);
+      expect(onAllFailed).not.toHaveBeenCalled();
+    });
+  });
+
+  // renderSlideshow wires the card's own load handler to the first frame's element as well, and that handler settling the failure itself took the cover off while the incoming frame still showed
+  describe('beside the card load handler', () => {
+    it('keeps the cover when the frame shown in place fails while sliding out', () => {
+      vi.useFakeTimers();
+      const urls = [
+        'https://example.com/handler-a.png',
+        'https://example.com/handler-b.png',
+        'https://example.com/handler-c.png',
+      ];
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-cover has-cover';
+      const cover = cardEl
+        .createDiv('card-cover-wrapper')
+        .createDiv('card-cover card-cover-slideshow');
+      document.body.appendChild(cardEl);
+      const { embed, currImg, nextImg } = mountDualImageEmbed(cover, urls[0]);
+      const onFailed = vi.fn();
+      // Wired ahead of the navigator, in renderSlideshow's order
+      setupImageLoadHandler(currImg, cardEl, undefined, onFailed, {
+        framesSettleOwnFailure: true,
+      });
+      const { navigate } = createSlideshowNavigator({
+        imageUrls: urls,
+        getElements: () => {
+          const roles = roleElements(embed);
+          return roles ? { imageEmbed: embed, ...roles } : null;
+        },
+        signal: controller.signal,
+        onAllFailed,
+      });
+
+      navigate(1);
+      vi.advanceTimersByTime(100);
+      currImg.dispatchEvent(new Event('error'));
+      // Past the two frames the card's own failure settle waits, with the slide still running
+      vi.advanceTimersByTime(50);
+
+      expect(brokenImageUrls.has(urls[0])).toBe(true);
+      expect(cardEl.querySelector('.card-cover')).not.toBeNull();
+      expect(cardEl.classList.contains('no-valid-images')).toBe(false);
+      expect(onFailed).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(150);
+
+      // The navigator's own recovery decides, and keeps the frame the user stepped to
+      expect(roleElements(embed)!.currImg).toBe(nextImg);
+      expect(heldFrame(nextImg)?.raw).toBe(urls[1]);
+      expect(cardEl.querySelector('.card-cover')).not.toBeNull();
+      expect(cardEl.classList.contains('no-valid-images')).toBe(false);
+      expect(onFailed).not.toHaveBeenCalled();
       expect(onAllFailed).not.toHaveBeenCalled();
     });
   });

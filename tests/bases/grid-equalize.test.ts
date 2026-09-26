@@ -294,8 +294,7 @@ describe('equalizeRowRatios', () => {
   });
 
   it('cover row with no loaded image: clears rather than pinning the row at 0', () => {
-    // A failed cover keeps a real --actual-aspect-ratio without ever gaining
-    // image-ratio-known, so only the class gate can exclude it.
+    // A cover without image-ratio-known contributes nothing even while it resolves a real --actual-aspect-ratio, so only the class gate can exclude it.
     const failed = mockElement({
       classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
       computedProps: { '--actual-aspect-ratio': '0.75' },
@@ -345,6 +344,35 @@ describe('equalizeRowRatios', () => {
 
     expect(loaded._cssProps.get(COVER_VAR)).toBe('0.6');
     expect(pending._cssProps.get(COVER_VAR)).toBe('0.6');
+  });
+
+  // The error path writes the fallback with image-ratio-known and drops has-cover, so has-cover is what keeps one broken picture from letterboxing its whole row to 4:3
+  it('cover row with a failed image: its fallback ratio stays out of the row max', () => {
+    const failed = mockElement({
+      classes: ['card-cover-top', 'image-format-cover', 'image-ratio-known'],
+      computedProps: { '--actual-aspect-ratio': '0.75' },
+    });
+    const loaded = mockElement({
+      classes: [
+        'card-cover-top',
+        'image-format-cover',
+        'has-cover',
+        'image-ratio-known',
+      ],
+      computedProps: { '--actual-aspect-ratio': '0.5' },
+    });
+
+    equalizeRowRatios(
+      COVER_ROW_EQUALIZE,
+      makeCtx({
+        imageFormat: 'cover',
+        columns: 3,
+        groups: oneGroup([failed, loaded]),
+      })
+    );
+
+    expect(loaded._cssProps.get(COVER_VAR)).toBe('0.5');
+    expect(failed._cssProps.get(COVER_VAR)).toBe('0.5');
   });
 
   it.each([TRIM_COVER_BARS_MASONRY, TRIM_COVER_BARS_NONE])(

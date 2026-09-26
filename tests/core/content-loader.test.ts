@@ -201,6 +201,7 @@ describe('content-loader', () => {
         mockApp,
         { includeYoutube: true, includeCardLink: true },
         MAX_MULTI_IMAGES - 1,
+        expect.any(Array),
         expect.any(Array)
       );
     });
@@ -226,6 +227,7 @@ describe('content-loader', () => {
         mockApp,
         expect.anything(),
         MAX_MULTI_IMAGES - 3,
+        expect.any(Array),
         expect.any(Array)
       );
     });
@@ -239,6 +241,41 @@ describe('content-loader', () => {
         includeCardLink: true,
       });
 
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
+    });
+
+    // A result missing a thumbnail only because the network failed must not outlive the view that loaded it
+    it('answers its caller but does not promote a result with a YouTube probe that failed on the network', async () => {
+      mockImageUtils.extractImageEmbeds.mockImplementation(
+        async (
+          _file: TFile,
+          _app: App,
+          _options: unknown,
+          _budget: number,
+          _unresolvedLinkPaths: string[],
+          transientYouTubeIds: string[]
+        ) => {
+          transientYouTubeIds.push('AAAAAAAAAAA');
+          return ['embed.png'];
+        }
+      );
+      const firstCache = new WeakMap<TFile, ImageOutcome>();
+
+      await loadImageForEntry(mockFile, mockApp, [], 'always', firstCache);
+      await loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
+
+      expect(firstCache.get(mockFile)?.images).toBe('embed.png');
+      expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(2);
+    });
+
+    it('promotes a result with no YouTube probe that failed on the network', async () => {
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+
+      await loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
+      const secondCache = new WeakMap<TFile, ImageOutcome>();
+      await loadImageForEntry(mockFile, mockApp, [], 'always', secondCache);
+
+      expect(secondCache.get(mockFile)?.images).toBe('embed.png');
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
     });
 
@@ -1145,6 +1182,7 @@ describe('content-loader', () => {
         mockApp,
         { includeYoutube: true, includeCardLink: false },
         MAX_MULTI_IMAGES,
+        expect.any(Array),
         expect.any(Array)
       );
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
@@ -1152,6 +1190,7 @@ describe('content-loader', () => {
         mockApp,
         { includeYoutube: false, includeCardLink: true },
         MAX_MULTI_IMAGES,
+        expect.any(Array),
         expect.any(Array)
       );
     });

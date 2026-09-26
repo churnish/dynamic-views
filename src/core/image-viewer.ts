@@ -36,7 +36,7 @@ import {
 import { getNextImageIndex } from './viewer-navigation';
 import {
   getVideoIdFromThumbnailUrl,
-  getYouTubeThumbnailUrl,
+  resolveYouTubeThumbnail,
 } from './youtube-preview';
 import {
   setupImageViewerGestures,
@@ -730,8 +730,9 @@ function openImageViewer(
     const videoId = getVideoIdFromThumbnailUrl(rawUrl);
     if (!videoId) return;
     const indexAtStart = currentIndex;
-    void getYouTubeThumbnailUrl(videoId).then((fullUrl) => {
-      if (!fullUrl || fullUrl === rawUrl) return;
+    void resolveYouTubeThumbnail(videoId).then((result) => {
+      if (result.kind !== 'found' || result.url === rawUrl) return;
+      const fullUrl = result.url;
       if (!imgEl.isConnected) return; // Closed, or removed by cleanupAllViewers
       if (currentIndex !== indexAtStart) return; // Arrow-navigated away
       if (currentRawUrl !== rawUrl) return; // Superseded by a later swap

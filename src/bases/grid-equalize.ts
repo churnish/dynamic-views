@@ -94,12 +94,8 @@ export function equalizeRowRatios(
       }
     }
 
-    // Read phase: batch all getComputedStyle reads. Cards that failed the
-    // hasRatio gate contribute 0 without a read — a failed image keeps a real
-    // --actual-aspect-ratio (image-loader writes the fallback at the same
-    // moment the has-poster class is dropped, and for covers without ever
-    // adding image-ratio-known), so an isNaN check would let that stale value
-    // poison the row max.
+    // Read phase: batch all getComputedStyle reads.
+    // Cards that failed the hasRatio gate contribute 0 without a read: a failed image keeps a real --actual-aspect-ratio, since image-loader writes the fallback with image-ratio-known at the same moment it drops has-poster or has-cover, so an isNaN check would let that stale value poison the row max.
     const ratios: { index: number; el: HTMLElement; ratio: number }[] = [];
     for (const { index, el } of indexedCards) {
       if (config.hasRatio && !config.hasRatio(el)) {
@@ -146,12 +142,10 @@ export const COVER_ROW_EQUALIZE: RowEqualizeConfig = {
     (el.classList.contains('card-cover-top') ||
       el.classList.contains('card-cover-bottom')) &&
     el.classList.contains('image-format-cover'),
-  // The cover counterpart of the poster pass's has-poster gate. has-cover is
-  // the wrong class here: it is set at render and survives a failed image,
-  // so it marks neither "loaded" nor "the ratio is real". image-ratio-known
-  // is set by setKnownAspectRatio alongside the value itself, and the error
-  // path deliberately writes the fallback ratio without it.
-  hasRatio: (el) => el.classList.contains('image-ratio-known'),
+  // The cover counterpart of the poster pass's has-poster gate, and it takes both classes: has-cover is set at render, before any ratio is known, and the error path writes its fallback ratio with image-ratio-known, dropping has-cover in the same moment.
+  hasRatio: (el) =>
+    el.classList.contains('image-ratio-known') &&
+    el.classList.contains('has-cover'),
   clearWhenRowHasNoRatio: true,
   fixedClasses: {
     masonry: TRIM_COVER_BARS_MASONRY,

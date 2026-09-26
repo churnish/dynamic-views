@@ -1,20 +1,21 @@
 import { getOwnerWindow } from '../utils/owner-window';
 import { isClearedImageSrc } from './image';
 
-// Track URLs that failed to load — filtered out on subsequent renders
-// Session-scoped: cleared on plugin reload/unload. Unbounded growth is intentional
-// and harmless — bounded by user's vault broken image count.
+// Pictures and frames that failed since their card last drew. Each draw of a card (a full render, an in-place image change, a virtual-scroll remount) forgets its own through forgetBrokenUrls and so tries every picture again, as native Cards view does (app.js 1.14.2 `w8`).
+// Within one draw it is the skip set scrub, Slide, preload and the image viewer read. An img error cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw.
+// Accepted: a card that stays inside the mounted zone keeps its placeholder until it draws again; a genuinely broken picture is requested again on every draw, its cover empty until the error; and forgetting a URL clears it for another card showing it too, whose next Slide or image viewer step retries it, while a card that spliced it out of its own frames keeps it out until its own next draw.
+// Plugin load and unload still clear it.
 export const brokenImageUrls = new Set<string>();
 
-/** Mark a URL as broken — filtered out on subsequent renders */
+/** Mark a URL as broken — skipped until its card draws again */
 export function markImageBroken(url: string): void {
   brokenImageUrls.add(url);
 }
 
-/** Filter known-broken URLs from an image URL array */
-export function filterBrokenUrls(urls: string[]): string[] {
-  if (brokenImageUrls.size === 0) return urls;
-  return urls.filter((url) => !brokenImageUrls.has(url));
+/** Forget the given URLs' failures as their card draws, so the draw tries each one again */
+export function forgetBrokenUrls(urls: readonly string[]): void {
+  if (brokenImageUrls.size === 0) return;
+  for (const url of urls) brokenImageUrls.delete(url);
 }
 
 /** Inject placeholder element when all card images fail at runtime */
@@ -23,8 +24,9 @@ export function handleAllImagesFailed(cardEl: HTMLElement): void {
 
   // Thumbnail: remove .card-thumbnail, inject .card-thumbnail-placeholder
   // Removal (not hiding) ensures :only-child CSS collapse rule in _previews.scss works
-  const thumbEl = cardEl.querySelector('.card-thumbnail');
-  if (thumbEl instanceof HTMLElement) {
+  // A null check, NOT `instanceof HTMLElement`: in a popout the module's binding is the MAIN window's constructor, so the test was false for a card built from the popout's own document and the placeholder never went in.
+  const thumbEl = cardEl.querySelector<HTMLElement>('.card-thumbnail');
+  if (thumbEl) {
     const parent = thumbEl.parentElement;
     thumbEl.remove();
     if (parent) {
@@ -46,9 +48,15 @@ export function handleAllImagesFailed(cardEl: HTMLElement): void {
   }
 
   // Cover: remove .card-cover, inject .card-cover-placeholder in wrapper
-  const wrapper = cardEl.querySelector('.card-cover-wrapper');
-  if (wrapper instanceof HTMLElement) {
+  const wrapper = cardEl.querySelector<HTMLElement>('.card-cover-wrapper');
+  if (wrapper) {
     wrapper.classList.add('card-cover-wrapper-placeholder');
+    // The card-level pair the render path gives an imageless cover. Every cover-present rule keys on has-cover, so leaving it drew the URL button in its over-image style on top of the title once the cover was gone.
+    cardEl.classList.remove('has-cover');
+    cardEl.classList.add(
+      'has-cover-placeholder',
+      'has-cover-wrapper-placeholder'
+    );
     const coverEl = wrapper.querySelector('.card-cover');
     if (coverEl) coverEl.remove();
     if (!wrapper.querySelector('.card-cover-placeholder')) {
@@ -110,8 +118,8 @@ export function scheduleAllImagesFailed(
       imgEl.addClass('dynamic-views-hidden');
       handleAllImagesFailed(cardEl);
       onFailed?.();
-      // A card an earlier image already made ready keeps the ratio that image measured
-      if (!cardEl.classList.contains('image-ready')) {
+      // A card an earlier image already measured keeps that image's ratio
+      if (!cardEl.dataset.aspectRatioSet) {
         cardEl.classList.add('image-ready');
         // Failed images still need a known ratio, or the cover stays collapsed
         setKnownAspectRatio(cardEl, DEFAULT_ASPECT_RATIO);
@@ -360,6 +368,14 @@ export function applyCachedImageMetadata(
   // Don't add image-ready here - wait for actual image load to trigger fade-in
 }
 
+/** Records a measured ratio for a src in the in-memory cache and the persisted store. Caches only: the card's own `aspectRatioSet` mark stays with the load path, since it marks a measured load rather than first rows. */
+function cacheMeasuredAspectRatio(src: string, aspectRatio: number): void {
+  const decodedPath =
+    imageMetadataCache.get(src)?.decodedPath ?? decodeResourcePath(src);
+  imageMetadataCache.set(src, { aspectRatio, decodedPath });
+  persistAspectRatio(src, aspectRatio);
+}
+
 /**
  * Core logic for handling image load
  * Caches aspect ratio and triggers layout update
@@ -388,11 +404,7 @@ export function handleImageLoad(
 
   // Cache for future re-renders
   if (aspectRatio !== undefined) {
-    const src = imgEl.src;
-    const decodedPath =
-      imageMetadataCache.get(src)?.decodedPath ?? decodeResourcePath(src);
-    imageMetadataCache.set(src, { aspectRatio, decodedPath });
-    persistAspectRatio(src, aspectRatio);
+    cacheMeasuredAspectRatio(imgEl.src, aspectRatio);
     // Lock aspect ratio to first successful image (for slideshow contain mode)
     cardEl.dataset.aspectRatioSet = '1';
   }
@@ -475,7 +487,7 @@ interface FirstRowsWatchState {
  *
  * Entries are keyed on the element, not on its `src`: `tryNextImage` and the Slide recovery path both rewrite `src` inside the `error` task, and the next frame reads `complete` false again (measured), so the watch simply continues onto the next source with no special-case code.
  *
- * A card carrying `image-ready` without `image-ratio-known` stays watched — a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, so that card's `load` handler bails and never sets its ratio. The watch gives it the ratio at first rows instead, where `image-has-pixels` is inert.
+ * A card carrying `image-ready` without `image-ratio-known` stays watched — a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, before any outcome arrives. The watch gives a streaming remount its ratio at first rows, where `image-has-pixels` is inert, and caches it; the `load` handler measures one that arrives whole.
  *
  * A hover scrub during the first picture's download moves the watched element onto the scrubbed-to `src`. The watch can then write that frame's ratio at first rows, and `load` later writes whichever `src` loads first on the element, exactly as the load path already did — two relayouts at most, in Masonry contain only, and only for a slow frame streaming visibly: a vault frame, or an external scrub frame, which now streams into an emptied element too rather than arriving whole behind `scrub-loading`.
  */
@@ -509,9 +521,11 @@ function checkFirstRowsEntry(entry: FirstRowsEntry): boolean {
   }
   if (img.naturalWidth > 0 && img.naturalHeight > 0) {
     card.classList.add('image-has-pixels');
-    // A remount can carry image-ready with no ratio yet — the watch is its only path to one, since its load handler already bailed
+    // A remount can carry image-ready with no ratio yet: the watch gives a streaming one its ratio at first rows, and caches it, and the load handler handles one that arrives whole
     if (!card.classList.contains('image-ratio-known')) {
-      setKnownAspectRatio(card, img.naturalHeight / img.naturalWidth);
+      const aspectRatio = img.naturalHeight / img.naturalWidth;
+      cacheMeasuredAspectRatio(img.src, aspectRatio);
+      setKnownAspectRatio(card, aspectRatio);
       onLayoutUpdate?.();
     }
     return true;
@@ -592,6 +606,12 @@ function watchFirstRows(
   };
 }
 
+/** Options for {@link setupImageLoadHandler}. */
+interface ImageLoadHandlerOptions {
+  /** A multi-frame surface, whose own recovery settles the placeholder once its last frame fails, the first frame's own failure included. The handler then only marks the URL: the frame on screen can fail while a Slide or swipe takes it off, and that recovery leaves the failed src on the element on purpose, so the failedSrc stand-down would not fire and the placeholder would replace a live frame. */
+  framesSettleOwnFailure?: boolean;
+}
+
 /**
  * Sets up image load event handler for card images (for imperative DOM / Bases)
  * Handles aspect ratio caching and layout updates
@@ -600,13 +620,15 @@ function watchFirstRows(
  * @param cardEl - The card element
  * @param onLayoutUpdate - Optional callback to trigger layout update (for masonry)
  * @param onFailed - Optional callback run once the failed image's placeholder is in
+ * @param options - `framesSettleOwnFailure` for a multi-frame surface that settles its own failure
  * @returns Cleanup function to remove event listeners
  */
 export function setupImageLoadHandler(
   imgEl: HTMLImageElement,
   cardEl: HTMLElement,
   onLayoutUpdate?: () => void,
-  onFailed?: () => void
+  onFailed?: () => void,
+  { framesSettleOwnFailure = false }: ImageLoadHandlerOptions = {}
 ): () => void {
   // Apply cached metadata immediately to prevent flash on re-render
   if (imgEl.src && !cardEl.classList.contains('image-ready')) {
@@ -622,15 +644,24 @@ export function setupImageLoadHandler(
   // Event handlers for cleanup
   // Guard against double-processing if cache was applied
   const loadHandler = () => {
-    if (cardEl.classList.contains('image-ready')) return;
+    // Not image-ready alone: a remount adds that class before any outcome arrives, so a remount with no known ratio still measures here
+    if (
+      cardEl.classList.contains('image-ready') &&
+      cardEl.classList.contains('image-ratio-known')
+    ) {
+      return;
+    }
     handleImageLoad(imgEl, cardEl, onLayoutUpdate);
   };
   const errorHandler = () => {
-    if (cardEl.classList.contains('image-ready')) return;
+    // A measured load, not image-ready: a remount adds that class before any outcome arrives, which would drop its failure unmarked and unsettled
+    if (cardEl.dataset.aspectRatioSet) return;
     // Ignore spurious errors from src='' when a swipe or slide clears this element before its first image loads
     if (isClearedImageSrc(imgEl)) return;
     const failedSrc = imgEl.src;
     markImageBroken(failedSrc);
+    // The surface's own recovery settles the placeholder once its last frame fails
+    if (framesSettleOwnFailure) return;
     // failedSrc: another handler (e.g. the Slide navigator's first-frame watch in slideshow.ts) may already have advanced to the next image
     scheduleAllImagesFailed(imgEl, cardEl, {
       onLayoutUpdate,

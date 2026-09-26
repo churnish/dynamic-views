@@ -19,7 +19,7 @@ The image viewer has its own navigation over the same image sets — arrow keys 
 - **Indices are independent.** The image viewer tracks its own index; stepping in the image viewer never advances the card's navigator, and closing the image viewer leaves the card where it was.
 - **The image viewer holds a snapshot, not the card's live array.** `setViewerImageSet()` registers the card's live `PreloadState` at render time; the copy of its `imageUrls` is taken later, in `openImageViewer`, so the in-place splices this document's failed image handling performs cannot shift the image viewer's indices mid-session.
 
-The two share the global `brokenImageUrls` skip set, the only record of failed frames either keeps.
+The two share the global `brokenImageUrls` skip set, the only record of failed frames either keeps. A card's next draw clears its own frames from it, so each draw tries them again.
 
 ## Files
 
@@ -258,8 +258,9 @@ The navigator keeps no failure record of its own. Every step reads the global br
 
 > For the full broken URL tracking lifecycle, two-tier dedup cache, and aspect ratio caching, see [image-loading.md](image-loading.md).
 
-- Session-scoped `Set<string>`, survives across cards/navigators
+- Module-scoped `Set<string>`, shared across cards/navigators
 - `markImageBroken(url)` on load error
+- `forgetBrokenUrls(urls)` at the start of every card draw, which then tries each of the card's frames again
 - The only failure record the skip loop and `isExhausted()` read
 
 ### Error recovery flows
