@@ -8,6 +8,7 @@ import {
 } from './constants';
 import { getOwnerWindow } from '../utils/owner-window';
 import { hasBodyClass } from '../utils/body-class';
+import { CARD_SLOT_CLASS } from './virtual-scroll';
 
 /** The Enlarge rule's scope in styles/_hover-and-touch.scss (`$bases-leaf` in styles/_selectors.scss). */
 const BASES_LEAF_SELECTOR = ".workspace-leaf-content[data-type='bases']";
@@ -231,14 +232,13 @@ export function deferContainerHoverDrop(cardEl: HTMLElement): void {
         .getPropertyValue('--dynamic-views-anim-duration-fast')
     ) ?? FALLBACK_HOVER_TRANSITION_MS;
   window.setTimeout(() => {
-    // Cards are the container's own children, so those alone are scanned rather than every element inside every card
-    for (const child of container.children) {
-      if (
-        child.classList.contains('card') &&
-        child.classList.contains('interact-hover')
+    // Every card sits one slot below its container in both views, so only those are checked rather than every element inside every card
+    if (
+      container.querySelector(
+        `:scope > .${CARD_SLOT_CLASS} > .card.interact-hover`
       )
-        return;
-    }
+    )
+      return;
     container.classList.remove('has-hover-card');
   }, transitionMs + HOVER_DROP_BUFFER_MS);
 }

@@ -17,7 +17,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { TFile } from 'obsidian';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
-import type { VirtualItem } from '../../src/core/virtual-scroll';
+import {
+  CARD_SLOT_CLASS,
+  type VirtualItem,
+} from '../../src/core/virtual-scroll';
 import type { CardHandle } from '../../src/bases/shared-renderer';
 import type { ImageOutcome, ResolvedSettings } from '../../src/types';
 import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
@@ -35,10 +38,18 @@ type MountVirtualItem = (
 ) => void;
 
 type UnmountVirtualItem = (this: MountStub, item: VirtualItem) => void;
+type EnsureCardSlot = (
+  this: MountStub,
+  item: VirtualItem,
+  container: HTMLElement
+) => HTMLElement;
+type CreateCardSlot = (this: MountStub, container: HTMLElement) => HTMLElement;
 
 const proto = DynamicViewsMasonryView.prototype as unknown as {
   mountVirtualItem: MountVirtualItem;
   unmountVirtualItem: UnmountVirtualItem;
+  ensureCardSlot: EnsureCardSlot;
+  createCardSlot: CreateCardSlot;
 };
 const mountVirtualItem = proto.mountVirtualItem;
 const unmountVirtualItem = proto.unmountVirtualItem;
@@ -57,6 +68,9 @@ interface MountStub {
   cardRenderer: { abortCardRerenderControllers: (el: HTMLElement) => void };
   cardResizeObserver: { unobserve: (el: HTMLElement) => void } | null;
   cacheCardVerticalPadding: (el: HTMLElement) => void;
+  cardSlots: WeakMap<VirtualItem, HTMLElement>;
+  ensureCardSlot: EnsureCardSlot;
+  createCardSlot: CreateCardSlot;
   renderCard: (
     container: HTMLElement,
     card: unknown,
@@ -82,6 +96,9 @@ function makeStub(): MountStub {
     cardRenderer: { abortCardRerenderControllers: vi.fn() },
     cardResizeObserver: { unobserve: vi.fn() },
     cacheCardVerticalPadding: vi.fn(),
+    cardSlots: new WeakMap(),
+    ensureCardSlot: proto.ensureCardSlot,
+    createCardSlot: proto.createCardSlot,
     renderOptionsLog: [],
     renderCard: (
       container,
@@ -262,13 +279,67 @@ describe('mount/unmount round trip', () => {
 
     mount(stub, item, container);
     const handle = item.handle!;
-    expect(container.children.length).toBe(1);
+    expect(container.querySelectorAll('.card').length).toBe(1);
 
     unmountVirtualItem.call(stub, item);
-    expect(container.children.length).toBe(0);
+    expect(container.querySelectorAll('.card').length).toBe(0);
     expect(item.el).toBe(null);
     expect(item.handle).toBe(null);
     expect(handle.cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('mounts the card inside a slot that is a child of the container', () => {
+    const stub = makeStub();
+    const container = document.createElement('div');
+    const item = makeItem();
+
+    mount(stub, item, container);
+
+    const slot = item.el!.parentElement!;
+    expect(slot.classList.contains(CARD_SLOT_CLASS)).toBe(true);
+    expect(slot.parentElement).toBe(container);
+  });
+
+  it('unmount removes the card and leaves the empty slot', () => {
+    const stub = makeStub();
+    const container = document.createElement('div');
+    const item = makeItem();
+
+    mount(stub, item, container);
+    const slot = item.el!.parentElement!;
+
+    unmountVirtualItem.call(stub, item);
+
+    expect(slot.children.length).toBe(0);
+    expect(slot.parentElement).toBe(container);
+  });
+
+  it('reuses the same slot element across an unmount/remount cycle', () => {
+    const stub = makeStub();
+    const container = document.createElement('div');
+    const item = makeItem();
+
+    mount(stub, item, container);
+    const slot = stub.cardSlots.get(item);
+
+    unmountVirtualItem.call(stub, item);
+    mount(stub, item, container);
+
+    expect(stub.cardSlots.get(item)).toBe(slot);
+    expect(item.el!.parentElement).toBe(slot);
+  });
+
+  it('creates a slot at first mount for an item with none yet', () => {
+    const stub = makeStub();
+    const container = document.createElement('div');
+    const item = makeItem();
+
+    expect(stub.cardSlots.has(item)).toBe(false);
+
+    mount(stub, item, container);
+
+    expect(stub.cardSlots.has(item)).toBe(true);
+    expect(item.el!.parentElement).toBe(stub.cardSlots.get(item));
   });
 });
 
@@ -293,7 +364,7 @@ describe('settle anchor cull guard', () => {
     unmountVirtualItem.call(stub, item);
 
     expect(item.el).not.toBeNull();
-    expect(container.children.length).toBe(1);
+    expect(container.querySelectorAll('.card').length).toBe(1);
   });
 
   it('Masonry still culls every other card while a settle is in flight', () => {
@@ -307,7 +378,7 @@ describe('settle anchor cull guard', () => {
     unmountVirtualItem.call(stub, item);
 
     expect(item.el).toBeNull();
-    expect(container.children.length).toBe(0);
+    expect(container.querySelectorAll('.card').length).toBe(0);
   });
 
   const gridUnmount = (
@@ -322,24 +393,33 @@ describe('settle anchor cull guard', () => {
       settleAnchorPath,
       focusState: { cardIndex: 0, hoveredEl: null },
       placeholderEls: new Map<VirtualItem, HTMLElement>(),
+      cardSlots: new WeakMap<VirtualItem, HTMLElement>(),
       cardRenderer: { abortCardRerenderControllers: vi.fn() },
       cardResizeObserver: { unobserve: vi.fn() },
       scrollMountLockedEls: new Set<HTMLElement>(),
     };
   }
 
-  function mountedGridItem(container: HTMLElement): VirtualItem {
+  function mountedGridItem(
+    container: HTMLElement,
+    cardSlots: WeakMap<VirtualItem, HTMLElement>
+  ): VirtualItem {
+    const slot = document.createElement('div');
+    slot.className = CARD_SLOT_CLASS;
+    container.appendChild(slot);
     const el = document.createElement('div');
     el.className = 'card';
     el.dataset.path = 'note.md';
-    container.appendChild(el);
-    return makeItem({ el, handle: { el, cleanup: vi.fn() } });
+    slot.appendChild(el);
+    const item = makeItem({ el, handle: { el, cleanup: vi.fn() } });
+    cardSlots.set(item, slot);
+    return item;
   }
 
   it('Grid keeps the settle anchor mounted', () => {
     const container = document.createElement('div');
-    const item = mountedGridItem(container);
     const stub = gridStub('note.md');
+    const item = mountedGridItem(container, stub.cardSlots);
 
     gridUnmount.call(stub, item);
 
@@ -350,14 +430,218 @@ describe('settle anchor cull guard', () => {
 
   it('Grid still swaps every other card for a placeholder while a settle is in flight', () => {
     const container = document.createElement('div');
-    const item = mountedGridItem(container);
     const stub = gridStub('other.md');
+    const item = mountedGridItem(container, stub.cardSlots);
 
     gridUnmount.call(stub, item);
 
     expect(item.el).toBeNull();
-    expect(stub.placeholderEls.size).toBe(1);
+    const slot = stub.placeholderEls.get(item);
+    expect(slot).toBe(stub.cardSlots.get(item));
+    expect(slot!.classList.contains('dynamic-views-grid-placeholder')).toBe(
+      true
+    );
+    expect(slot!.style.height).toBe(`${item.height}px`);
+    expect(slot!.children.length).toBe(0);
+    expect(container.children.length).toBe(1);
     expect(container.querySelector('.card')).toBeNull();
+  });
+
+  // A card holding DOM focus survives the cull only while the keyboard focus ring shows, since a clicked card, or one the image viewer's close handed focus to, has no ring to lose; the guard reads live DOM focus, so each card here sits in the document and is really focused.
+  describe('card holding focus', () => {
+    afterEach(() => document.body.replaceChildren());
+
+    function connectedContainer(): HTMLElement {
+      return document.body.appendChild(document.createElement('div'));
+    }
+
+    function focusCard(card: HTMLElement): void {
+      card.tabIndex = -1;
+      card.focus();
+      expect(document.activeElement).toBe(card);
+    }
+
+    it('Masonry culls it while the ring is off', () => {
+      const stub = Object.assign(makeStub(), {
+        isKeyboardNavVisible: () => false,
+      });
+      const item = makeItem();
+      mount(stub, item, connectedContainer());
+      const el = item.el!;
+      const slot = el.parentElement!;
+      focusCard(el);
+
+      unmountVirtualItem.call(stub, item);
+
+      expect(item.el).toBeNull();
+      expect(el.parentElement).toBeNull();
+      expect(slot.children.length).toBe(0);
+    });
+
+    it('Masonry keeps it mounted while the ring shows', () => {
+      const stub = Object.assign(makeStub(), {
+        isKeyboardNavVisible: () => true,
+      });
+      const item = makeItem();
+      mount(stub, item, connectedContainer());
+      const el = item.el!;
+      const slot = el.parentElement!;
+      focusCard(el);
+
+      unmountVirtualItem.call(stub, item);
+
+      expect(item.el).toBe(el);
+      expect(el.parentElement).toBe(slot);
+      expect(document.activeElement).toBe(el);
+    });
+
+    it('Grid swaps it for the sized placeholder while the ring is off', () => {
+      const stub = Object.assign(gridStub(null), {
+        isKeyboardNavVisible: () => false,
+      });
+      const item = mountedGridItem(connectedContainer(), stub.cardSlots);
+      focusCard(item.el!);
+
+      gridUnmount.call(stub, item);
+
+      expect(item.el).toBeNull();
+      const slot = stub.placeholderEls.get(item);
+      expect(slot).toBe(stub.cardSlots.get(item));
+      expect(slot!.classList.contains('dynamic-views-grid-placeholder')).toBe(
+        true
+      );
+      expect(slot!.style.height).toBe(`${item.height}px`);
+      expect(slot!.children.length).toBe(0);
+    });
+
+    it('Grid keeps it mounted while the ring shows', () => {
+      const stub = Object.assign(gridStub(null), {
+        isKeyboardNavVisible: () => true,
+      });
+      const container = connectedContainer();
+      const item = mountedGridItem(container, stub.cardSlots);
+      const el = item.el!;
+      focusCard(el);
+
+      gridUnmount.call(stub, item);
+
+      expect(item.el).toBe(el);
+      expect(stub.placeholderEls.size).toBe(0);
+      expect(container.querySelector('.card')).toBe(el);
+      expect(document.activeElement).toBe(el);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Grid mountVirtualItem
+// ---------------------------------------------------------------------------
+
+describe('Grid mountVirtualItem', () => {
+  interface GridMountStub {
+    placeholderEls: Map<VirtualItem, HTMLElement>;
+    cardSlots: WeakMap<VirtualItem, HTMLElement>;
+    contentCache: {
+      textPreviews: WeakMap<TFile, string>;
+      images: WeakMap<TFile, ImageOutcome>;
+    };
+    measureLane: HTMLElement | null;
+    lastMeasuredCardWidth: number;
+    newlyMountedEls: HTMLElement[];
+    observeAfterMount: (el: HTMLElement) => void;
+    renderCard: (
+      container: HTMLElement,
+      card: unknown,
+      entry: unknown,
+      index: number,
+      settings: ResolvedSettings,
+      renderOptions?: { skipImageFade?: boolean }
+    ) => CardHandle;
+    settleAnchorPath: string | null;
+    focusState: { cardIndex: number; hoveredEl: HTMLElement | null };
+    cardRenderer: { abortCardRerenderControllers: (el: HTMLElement) => void };
+    cardResizeObserver: { unobserve: (el: HTMLElement) => void } | null;
+    scrollMountLockedEls: Set<HTMLElement>;
+  }
+
+  const gridMount = (
+    DynamicViewsGridView.prototype as unknown as {
+      mountVirtualItem: (
+        this: GridMountStub,
+        item: VirtualItem,
+        settings: ResolvedSettings
+      ) => void;
+    }
+  ).mountVirtualItem;
+  const gridUnmount = (
+    DynamicViewsGridView.prototype as unknown as {
+      unmountVirtualItem: (this: GridMountStub, item: VirtualItem) => void;
+    }
+  ).unmountVirtualItem;
+
+  function makeGridMountStub(): GridMountStub {
+    return {
+      placeholderEls: new Map(),
+      cardSlots: new WeakMap(),
+      contentCache: { textPreviews: new WeakMap(), images: new WeakMap() },
+      measureLane: null,
+      lastMeasuredCardWidth: 0,
+      newlyMountedEls: [],
+      observeAfterMount: vi.fn(),
+      renderCard: (container) => {
+        const el = document.createElement('div');
+        el.className = 'card';
+        container.appendChild(el);
+        return { el, cleanup: vi.fn() };
+      },
+      settleAnchorPath: null,
+      focusState: { cardIndex: 0, hoveredEl: null },
+      cardRenderer: { abortCardRerenderControllers: vi.fn() },
+      cardResizeObserver: { unobserve: vi.fn() },
+      scrollMountLockedEls: new Set(),
+    };
+  }
+
+  it('mounts the card inside the same slot, drops the placeholder class and clears placeholderEls', () => {
+    const stub = makeGridMountStub();
+    const container = document.body.appendChild(document.createElement('div'));
+    const slot = container.appendChild(document.createElement('div'));
+    slot.className = `${CARD_SLOT_CLASS} dynamic-views-grid-placeholder`;
+    const item = makeItem();
+    stub.cardSlots.set(item, slot);
+    stub.placeholderEls.set(item, slot);
+
+    gridMount.call(stub, item, SETTINGS);
+
+    expect(item.el!.parentElement).toBe(slot);
+    expect(slot.classList.contains('dynamic-views-grid-placeholder')).toBe(
+      false
+    );
+    expect(stub.placeholderEls.has(item)).toBe(false);
+    container.remove();
+  });
+
+  it('keeps the same slot element across an unmount/mount round trip, with the container holding one child throughout', () => {
+    const stub = makeGridMountStub();
+    const container = document.body.appendChild(document.createElement('div'));
+    const slot = container.appendChild(document.createElement('div'));
+    slot.className = CARD_SLOT_CLASS;
+    const el = slot.appendChild(document.createElement('div'));
+    el.className = 'card';
+    const item = makeItem({ el, handle: { el, cleanup: vi.fn() } });
+    stub.cardSlots.set(item, slot);
+
+    expect(container.children.length).toBe(1);
+
+    gridUnmount.call(stub, item);
+    expect(container.children.length).toBe(1);
+    expect(stub.cardSlots.get(item)).toBe(slot);
+
+    gridMount.call(stub, item, SETTINGS);
+    expect(container.children.length).toBe(1);
+    expect(item.el!.parentElement).toBe(slot);
+    expect(stub.cardSlots.get(item)).toBe(slot);
+    container.remove();
   });
 });
 

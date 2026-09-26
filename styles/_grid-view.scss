@@ -34,6 +34,12 @@
   /* Height/min-height set via inline style from VirtualItem.height */
 }
 
+/* A slot holding its card is box-less, so the card itself is the grid item; an empty slot is the card's placeholder and keeps its box to hold the cell. */
+.dynamic-views-grid
+  .dynamic-views-card-slot:not(.dynamic-views-grid-placeholder) {
+  display: contents;
+}
+
 /* Height-locked card during mount: prevents row reflow until locks release.
    Inline style.height set from placeholder height; overflow clips content. */
 .dynamic-views-grid .card.dynamic-views-height-locked {

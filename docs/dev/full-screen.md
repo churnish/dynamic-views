@@ -1142,7 +1142,7 @@ Obsidian's toolbar (`.bases-header`) and search row (`.bases-search-row`) are si
 
 ### `.has-hover-card` must outlive the card out-transition
 
-Card scale/translate transitions are 140ms (`--dynamic-views-anim-duration-fast`). Removing `.has-hover-card` immediately on touch end drops the container z-index from 21 to auto while the card visually animates back — group header clips the shrinking card. Fix: `deferContainerHoverDrop()` delays removal by 150ms and re-checks that no other card has `.interact` before removing. Applies to both hover (desktop) and touch press (mobile) off-callbacks.
+Card scale/translate transitions are 140ms (`--dynamic-views-anim-duration-fast`). Removing `.has-hover-card` immediately on touch end drops the container z-index from 21 to auto while the card visually animates back — group header clips the shrinking card. Fix: `deferContainerHoverDrop()` delays removal by the card's `--dynamic-views-anim-duration-fast` plus a buffer, and re-checks for a slotted card with `.interact-hover` before removing. Applies to both hover (desktop) and touch press (mobile) off-callbacks.
 
 ## Scrim and mask-image
 

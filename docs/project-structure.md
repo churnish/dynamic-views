@@ -152,6 +152,7 @@ dynamic-views/
 │   │   ├── shared-renderer.test.ts
 │   │   ├── stale-views.test.ts
 │   │   ├── sync-responsive-classes.test.ts
+│   │   ├── update-cards-in-place.test.ts
 │   │   ├── utils.test.ts
 │   │   └── view-config-repair.test.ts
 │   ├── core/

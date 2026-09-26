@@ -8,7 +8,7 @@ updated: 2026-09-26
 
 See also: [`odkb/ios-webkit-quirks.md`](https://github.com/churnish/odkb/blob/main/ios-webkit-quirks.md)
 
-The grid layout system renders cards in a CSS Grid-based equal-height column layout using imperative DOM manipulation with virtual scrolling (mount/unmount with placeholder divs).
+The grid layout system renders cards in a CSS Grid-based equal-height column layout using imperative DOM manipulation with virtual scrolling — cards mount into per-item slots that become sized placeholders while unmounted.
 
 ## Files
 
@@ -99,7 +99,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `virtualItemsByGroup`    | `Map<string \| undefined, VirtualItem[]>` | Group-keyed lookup for collapse/expand.                                                                       |
 | `virtualItemByPath`      | `Map<string, VirtualItem>`                | Path-keyed lookup for content updates.                                                                        |
 | `groupContainers`        | `Map<string \| undefined, HTMLElement>`   | Group key → group container element.                                                                          |
-| `placeholderEls`         | `Map<VirtualItem, HTMLElement>`           | Unmounted item → lightweight placeholder div.                                                                 |
+| `placeholderEls`         | `Map<VirtualItem, HTMLElement>`           | Unmounted item → its slot, sized as a placeholder.                                                            |
 | `cachedGroupOffsets`     | `Map<string \| undefined, number>`        | Group container `offsetTop` for absolute keyboard nav coordinates. Refreshed only when `groupOffsetsDirty` is set. |
 | `groupOffsetsDirty`      | `boolean`                                 | Dirty flag guarding `updateCachedGroupOffsets()` — scroll-only frames skip `getBoundingClientRect`.           |
 | `hasUserScrolled`        | `boolean`                                 | Mount-all-then-cull: virtual scrolling activates on first user scroll.                                        |
@@ -283,12 +283,12 @@ Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped 
 2. `measureAllCardPositions()` captures each card's `offsetTop`, `offsetLeft`, width, and height.
 3. `measureScalableHeight()` splits height into scalable (cover) and fixed (text, properties) portions.
 4. Virtual scrolling activates on first user scroll (`hasUserScrolled` flag).
-5. `syncVirtualScroll()` unmounts far off-screen cards → lightweight placeholder divs.
+5. `syncVirtualScroll()` unmounts far off-screen cards → their slots become placeholders.
 
 **Mount/unmount cycle**:
 
-- **Unmount** (`unmountVirtualItem`): Replace card element with a `<div class="dynamic-views-grid-placeholder">` preserving measured height. Cleanup card handle, abort in-flight renders, unobserve from ResizeObserver.
-- **Mount** (`mountVirtualItem`): Call `renderCard()` on connected DOM (appended to group container end), then `placeholder.replaceWith(card)`. Card mounts with height-lock: explicit `style.height` + `.dynamic-views-height-locked` class to prevent row reflow during deferred passes.
+- **Unmount** (`unmountVirtualItem`): The slot takes the placeholder class and the measured height, and the card, its only child, is removed. Cleanup card handle, abort in-flight renders, unobserve from ResizeObserver.
+- **Mount** (`mountVirtualItem`): `renderCard()` renders into the slot, or into the measure lane on WebKit and is then appended into the slot; dropping the placeholder class makes the slot box-less, so the card takes its grid cell. Card mounts with height-lock: explicit `style.height` + `.dynamic-views-height-locked` class to prevent row reflow during deferred passes. A slot's card insert or removal has no later sibling to invalidate, so scroll-time mount/unmount never schedules Chromium's container-wide sibling invalidation walk that a `div + div`-style rule (Style Settings ships one) would otherwise trigger.
 - **Height-lock release** (`onMountRemeasure`): After `MOUNT_REMEASURE_MS` delay, runs deferred passes (scroll gradients, text clamp) on newly mounted cards, then removes height lock. Updates stored heights if changed. Responsive classes and hover scale run immediately during mount (no height impact).
 
 **Scroll sync**:
@@ -313,7 +313,7 @@ Grid uses a three-tier virtual scrolling system on non-WebKit platforms (gated b
 
 1. **Mount zone** (viewport ± 1× paneHeight): Cards fully mounted and rendered.
 2. **Content-hidden zone** (between 1× and `HIDDEN_BUFFER_MULTIPLIER`× paneHeight): Mounted cards get `content-hidden` class + inline `contain-intrinsic-height` matching `item.height`. Rendering suppressed but DOM preserved — restoring visibility is a class removal, avoiding full `renderCard()` + 4 deferred measurement passes.
-3. **Unmount zone** (beyond `HIDDEN_BUFFER_MULTIPLIER`× paneHeight): Full unmount to placeholder divs.
+3. **Unmount zone** (beyond `HIDDEN_BUFFER_MULTIPLIER`× paneHeight): Full unmount — their slots become placeholders.
 
 **Zone geometry** — all boundaries proportional to `paneHeight` (P = scroll container's `clientHeight`):
 
@@ -626,7 +626,8 @@ Cards use CSS Grid for automatic flow-based positioning:
 | `dynamic-views-group-section`        | Group wrapper   | `grid-column: 1 / -1` + `subgrid` — spans full width, inherits parent columns.                                  |
 | `dynamic-views-group`                | Group container | Nested subgrid for cards within a group.                                                                         |
 | `bases-group-heading`                | Group header    | In normal flow — `position: static` overrides app.css's `absolute`. Scrolls away with its group.                  |
-| `dynamic-views-grid-placeholder`     | Placeholder div | Lightweight spacer maintaining CSS Grid flow for unmounted cards. Height set via inline style.                   |
+| `dynamic-views-card-slot`            | Card slot       | Each item's permanent card parent — created once, box-less (`display: contents`) while it holds the card.        |
+| `dynamic-views-grid-placeholder`     | Card slot (empty) | Added to a card's slot while unmounted, maintaining CSS Grid flow. Height set via inline style; removed on mount, leaving the slot box-less. |
 | `dynamic-views-height-locked`        | Card            | During mount: explicit height + overflow hidden. Prevents row reflow until deferred passes complete.             |
 | `is-grouped`                         | View container  | Toggled when view has grouped data.                                                                              |
 | `dynamic-views-height-preserved`     | View container  | Temporary class during DOM wipe; sets `min-height` to prevent scroll reset.                                      |
@@ -764,7 +765,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 | **Card height**          | Natural content height, equal per row (`stretch`)                | Variable per card (`height: auto` or proportional)         |
 | **Column control**       | Single CSS variable (`--dynamic-views-grid-columns`)             | JavaScript calculates all positions per card               |
 | **Resize cost**          | ~0ms (CSS variable update only)                                  | ~3-5ms proportional, ~6-9ms correction                     |
-| **Virtual scrolling**    | Full `VirtualItem[]` tracking with mount/unmount (placeholder divs preserve CSS Grid flow) | Full `VirtualItem[]` tracking with mount/unmount (absolute positioning) |
+| **Virtual scrolling**    | Full `VirtualItem[]` tracking with mount/unmount (slots that turn into sized placeholders preserve CSS Grid flow) | Full `VirtualItem[]` tracking with mount/unmount (absolute positioning) |
 | **Content visibility**   | Content-hidden tier in `syncVirtualScroll` (non-WebKit) — class + inline style | IO-based `content-hidden` toggle (desktop only) — separate from virtual scroll |
 | **Image load handling**  | CSS Grid auto-reflows rows (no JS needed)                        | Coalesced RAF relayout per image batch                     |
 | **Group structure**      | CSS subgrid (cards aligned with parent columns)                  | Block containers with `position: relative`                 |

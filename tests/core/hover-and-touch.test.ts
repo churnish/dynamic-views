@@ -15,6 +15,7 @@ import {
   setupHoverIntent,
   setupTouchPress,
 } from '../../src/core/hover-and-touch';
+import { CARD_SLOT_CLASS } from '../../src/core/virtual-scroll';
 import {
   SCRUB_DIRECTION_THRESHOLD,
   SWIPE_PRESS_DEFER_MS,
@@ -736,12 +737,24 @@ describe('deferContainerHoverDrop', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  /** A card nested one slot below `container`, as both views render it. */
+  function addSlottedCard(
+    container: HTMLElement,
+    ...cardClasses: string[]
+  ): HTMLElement {
+    const slot = document.createElement('div');
+    slot.classList.add(CARD_SLOT_CLASS);
+    const card = document.createElement('div');
+    card.classList.add('card', ...cardClasses);
+    slot.appendChild(card);
+    container.appendChild(slot);
+    return card;
+  }
+
   it('removes has-hover-card after 150ms when no card is interacting', () => {
     const container = document.createElement('div');
     container.classList.add('bases-cards-group');
-    const card = document.createElement('div');
-    card.classList.add('card');
-    container.appendChild(card);
+    const card = addSlottedCard(container);
     container.classList.add('has-hover-card');
 
     deferContainerHoverDrop(card);
@@ -754,12 +767,8 @@ describe('deferContainerHoverDrop', () => {
   it('does NOT remove has-hover-card when another card is hovered', () => {
     const container = document.createElement('div');
     container.classList.add('bases-cards-group');
-    const card1 = document.createElement('div');
-    card1.classList.add('card');
-    const card2 = document.createElement('div');
-    card2.classList.add('card', 'interact-hover');
-    container.appendChild(card1);
-    container.appendChild(card2);
+    const card1 = addSlottedCard(container);
+    addSlottedCard(container, 'interact-hover');
     container.classList.add('has-hover-card');
 
     deferContainerHoverDrop(card1);
@@ -774,12 +783,8 @@ describe('deferContainerHoverDrop', () => {
     // the container up.
     const container = document.createElement('div');
     container.classList.add('bases-cards-group');
-    const card1 = document.createElement('div');
-    card1.classList.add('card');
-    const card2 = document.createElement('div');
-    card2.classList.add('card', 'interact', 'interact-press');
-    container.appendChild(card1);
-    container.appendChild(card2);
+    const card1 = addSlottedCard(container);
+    addSlottedCard(container, 'interact', 'interact-press');
     container.classList.add('has-hover-card');
 
     deferContainerHoverDrop(card1);
@@ -794,6 +799,36 @@ describe('deferContainerHoverDrop', () => {
     expect(() => deferContainerHoverDrop(card)).not.toThrow();
   });
 
+  // Regression coverage for the slot-aware selector: the old per-child loop
+  // saw only slots (never `.card`) once a card sits one level deeper, so it
+  // fell through and dropped the raise while another card was still hovered.
+  it('keeps has-hover-card while a card inside a slot is still hovered', () => {
+    const container = document.createElement('div');
+    container.classList.add('bases-cards-group');
+    const card1 = addSlottedCard(container);
+    addSlottedCard(container);
+    addSlottedCard(container, 'interact-hover');
+    container.classList.add('has-hover-card');
+
+    deferContainerHoverDrop(card1);
+    vi.advanceTimersByTime(150);
+
+    expect(container.classList.contains('has-hover-card')).toBe(true);
+  });
+
+  it('drops has-hover-card when no slotted card is hovered', () => {
+    const container = document.createElement('div');
+    container.classList.add('bases-cards-group');
+    const card1 = addSlottedCard(container);
+    addSlottedCard(container);
+    container.classList.add('has-hover-card');
+
+    deferContainerHoverDrop(card1);
+    vi.advanceTimersByTime(150);
+
+    expect(container.classList.contains('has-hover-card')).toBe(false);
+  });
+
   /** A raised container holding one card whose resolved --dynamic-views-anim-duration-fast is `duration`. */
   function raisedCardWithDuration(duration: string): {
     container: HTMLElement;
@@ -801,9 +836,7 @@ describe('deferContainerHoverDrop', () => {
   } {
     const container = document.createElement('div');
     container.classList.add('bases-cards-group', 'has-hover-card');
-    const card = document.createElement('div');
-    card.classList.add('card');
-    container.appendChild(card);
+    const card = addSlottedCard(container);
     // jsdom does not cascade custom properties, so the card's computed value is stubbed
     vi.spyOn(window, 'getComputedStyle').mockReturnValue({
       getPropertyValue: (property: string) =>

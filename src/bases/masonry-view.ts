@@ -414,8 +414,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const expandGroupKey = getGroupKeyDataset(groupEl);
     const newItems: VirtualItem[] = [];
     for (let i = 0; i < cards.length; i++) {
+      const slot = this.createCardSlot(groupEl);
       const handle = this.renderCard(
-        groupEl,
+        slot,
         cards[i],
         entries[i],
         spliceAt + i,
@@ -427,7 +428,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
           cards[i],
           entries[i],
           expandGroupKey,
-          handle
+          handle,
+          slot
         )
       );
     }
@@ -1450,8 +1452,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
               handle: null,
             });
           } else {
+            const slot = this.createCardSlot(cardContainer);
             const handle = this.renderCard(
-              cardContainer,
+              slot,
               card,
               entry,
               displayedSoFar + i,
@@ -1463,7 +1466,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
                 card,
                 entry,
                 groupKey,
-                handle
+                handle,
+                slot
               )
             );
           }
@@ -2690,9 +2694,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
     cardData: CardData,
     entry: BasesEntry,
     groupKey: string | undefined,
-    handle: CardHandle
+    handle: CardHandle,
+    slot: HTMLElement
   ): VirtualItem {
-    return {
+    const item: VirtualItem = {
       index,
       x: 0,
       y: 0,
@@ -2710,6 +2715,20 @@ export class DynamicViewsMasonryView extends CardViewShared {
       el: handle.el,
       handle,
     };
+    this.cardSlots.set(item, slot);
+    return item;
+  }
+
+  /** The deferred-mount initial render (ephemeral restore) builds items without cards, so their slot is made at first mount. */
+  private ensureCardSlot(
+    item: VirtualItem,
+    container: HTMLElement
+  ): HTMLElement {
+    const existing = this.cardSlots.get(item);
+    if (existing) return existing;
+    const slot = this.createCardSlot(container);
+    this.cardSlots.set(item, slot);
+    return slot;
   }
 
   /** Write positions and hover scales to mounted cards. `readsHoverScale` is the pass's cardReadsHoverScale answer. `startIndex` skips already-positioned items when the arrays extend a prior layout (batch append). */
@@ -3092,7 +3111,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }
 
     const handle = this.renderCard(
-      container,
+      this.ensureCardSlot(item, container),
       item.cardData,
       item.entry,
       item.index,
@@ -3142,9 +3161,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private unmountVirtualItem(item: VirtualItem): void {
     const el = item.el;
     if (!el) return;
+    // A card holding focus survives the cull only while the ring shows, since unmounting it drops focus to body and the focusout handler clears the ring; one focused by a click, or handed focus by the image viewer's close, has no ring to lose, and keeping it left it mounted indefinitely, ahead of its row on the way back.
     // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
     if (
-      holdsFocus(el) ||
+      (holdsFocus(el) && this.isKeyboardNavVisible()) ||
       (this.settleAnchorPath != null &&
         el.dataset.path === this.settleAnchorPath) ||
       (this.idleTopLeftPath != null &&
@@ -3169,6 +3189,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       img.removeAttribute('srcset');
     }
     this.cardResizeObserver?.unobserve(el);
+    // Removes the slot's only child, so no sibling invalidation; the slot stays, since removing it would be a mid-list removal.
     el.remove();
     item.el = null;
     item.handle = null;
@@ -4069,8 +4090,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
         for (let i = 0; i < cards.length; i++) {
           const card = cards[i];
           const entry = groupEntries[i];
+          const slot = this.createCardSlot(groupEl);
           const handle = this.renderCard(
-            groupEl,
+            slot,
             card,
             entry,
             startIndex + newCardsRendered,
@@ -4088,7 +4110,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
               card,
               entry,
               currentGroupKey,
-              handle
+              handle,
+              slot
             )
           );
           newCardsRendered++;

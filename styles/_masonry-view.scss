@@ -66,6 +66,11 @@
     .card:not(.card-cover-bottom) .card-properties-bottom {
       margin-top: auto;
     }
+
+    /* Box-less, so .card.masonry-positioned keeps positioning against the masonry container. */
+    .dynamic-views-card-slot {
+      display: contents;
+    }
   }
 }
 

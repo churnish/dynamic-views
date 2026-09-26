@@ -2,7 +2,7 @@
 title: Keyboard navigation
 description: Spatial arrow-key navigation across card views — activation modes, focus state flags, virtual rect navigation, and popout rebinding.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-22
+updated: 2026-09-26
 ---
 # Keyboard navigation
 
@@ -189,11 +189,15 @@ The capture-phase keydown listener binds to `ownerDocument` (not global `documen
 
 ## Virtual scroll cull guard
 
-Grid and Masonry both unmount off-screen cards to placeholder divs as the user scrolls (see [grid-layout.md](grid-layout.md) and [masonry-layout.md](masonry-layout.md)). Unmounting a card that holds DOM focus drops focus to `body`, which fires the container's `focusout` handler and silently clears `_keyboardNavActive` — the focus ring vanishes with no user action, and there is no card left to Tab back into.
+Grid and Masonry both unmount off-screen cards as the user scrolls (see [grid-layout.md](grid-layout.md) and [masonry-layout.md](masonry-layout.md)). Unmounting a card that holds DOM focus drops focus to `body`, which fires the container's `focusout` handler and silently clears `_keyboardNavActive` — the focus ring vanishes with no user action, and there is no card left to Tab back into.
 
-`holdsFocus(el)` — `el.contains(el.ownerDocument.activeElement)`, after an `isConnected` guard. `contains()` covers the card itself and any focusable descendant (e.g. a link inside the card body), not just the card element.
+`holdsFocus(el)` — `el.contains(el.ownerDocument.activeElement)`, after an `isConnected` guard. `contains()` covers the card itself and any focusable descendant (e.g., a link inside the card body), not just the card element.
 
-`unmountVirtualItem` in both `grid-view.ts` and `masonry-view.ts` calls `holdsFocus()` immediately after its null-`el` check and returns before any other side effect when it is true. The card stays mounted — one extra card is far cheaper than the state a post-hoc focus restore would need — until focus moves elsewhere, at which point the next `syncVirtualScroll` pass culls it normally.
+The guard applies only while keyboard navigation is visibly active — `_keyboardNavActive`, read through `CardViewShared.isKeyboardNavVisible()`. `unmountVirtualItem` in both `grid-view.ts` and `masonry-view.ts` calls `holdsFocus()` immediately after its null-`el` check, then `isKeyboardNavVisible()` only when that is true, and returns before any other side effect when both hold. The card stays mounted — one extra card is far cheaper than the state a post-hoc focus restore would need — until focus moves elsewhere or the ring switches off, at which point the next `syncVirtualScroll` pass culls it normally.
+
+- **A ring-less focused card culls normally**: a card focused by a click, or handed focus by the image viewer's close, has no ring to lose, so it unmounts like any other and focus falls to `body`.
+- **Why**: such a card otherwise stayed mounted indefinitely while its row unmounted, and on the way back it was already there, ahead of its row.
+- **Cost**: a ring-less focused card scrolled away no longer anchors the next arrow key. With focus on `body`, the hover-to-start check (see [Activation flows](#activation-flows)) finds no focused card, so arrows do nothing until a card is hovered.
 
 Grid's column-change remount-and-cull loop (`updateColumns()`) additionally strips `content-hidden` from any card the guard spared, so a focused card that was content-hidden does not reach the Phase 2 height measurement with its contents still suppressed.
 
@@ -207,7 +211,7 @@ Grid's column-change remount-and-cull loop (`updateColumns()`) additionally stri
 6. **Image viewer blocks arrow navigation.** When an image viewer is active, `isImageViewerBlockingNav()` prevents arrow keys from moving card focus.
 7. **One visible-focus container at a time.** Case 3 in `setupHoverKeyboardNavigation` only activates `_keyboardNavActive` when the focused card is in THIS container (`focusedCardContainer === getContainerRef()`), preventing cross-view focus activation when multiple views exist.
 8. **`content-hidden` is removed before focus.** `CONTENT_HIDDEN_CLASS` is removed from target cards before `.focus()` to ensure the focus target is visible (prevents focusing an invisible element in virtual-scrolled views).
-9. **A focused card is never culled by virtual scroll.** `unmountVirtualItem` checks `holdsFocus()` immediately after its null-`el` guard, in both grid-view.ts and masonry-view.ts, and returns before any other side effect when the card (or a focusable descendant) holds DOM focus.
+9. **A focused card is never culled by virtual scroll while the ring shows.** `unmountVirtualItem` checks `holdsFocus()` immediately after its null-`el` guard, then `isKeyboardNavVisible()`, in both grid-view.ts and masonry-view.ts, and returns before any other side effect when the card (or a focusable descendant) holds DOM focus and the ring is showing. A ring-less focused card culls normally — see [Virtual scroll cull guard](#virtual-scroll-cull-guard).
 10. **A delete's successor is focused without animation, and activation precedes focus.** `setKeyboardNavActive(..., { animate: false })` runs before `el.focus()`; the reverse order lets `handleFocusin` activate on the animated path first. See [Delete restore](#delete-restore).
 11. **A delete never moves the pane.** Both scroll resets in `processDataUpdate` are gated on `deleteRenderPending`, and the restore re-asserts the pre-delete `scrollTop`.
 12. **Vertical bypass is capped, not unconditional.** For Up/Down, the relaxed any-column pass always runs alongside the strict same-column pass — see [Vertical bypass cap](#vertical-bypass-cap). The strict candidate wins only when its reach past the current card does not exceed the relaxed candidate's by more than the gap to that row, computed by `gapBelow()` rather than fixed or derived from card height.

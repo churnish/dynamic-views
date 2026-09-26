@@ -11,6 +11,8 @@ updated: 2026-09-25
 
 The masonry layout system renders cards in a Pinterest-style variable-height column layout using imperative DOM manipulation with virtual scrolling and proportional resize scaling. Pure layout math lives in [masonry-layout.ts](../../src/utils/masonry-layout.ts).
 
+Each `VirtualItem` gets one permanent slot element in its group container (`.dynamic-views-card-slot`, `display: contents`, so it adds no box of its own). A mount appends the card into its item's empty slot, and an unmount removes the card — the slot's only child — and leaves the slot in place. Neither mutation has a later sibling to disturb, so scroll-time mount/unmount never schedules Chromium's container-wide sibling invalidation walk, which a removal or insertion with later siblings triggers under any `div + div`-style rule (Style Settings ships one) — desktop only, gated by Obsidian's `is-frameless`. Cards still position with inline `left`/`top` against `.masonry-container`; the slot is invisible to that math.
+
 ## Files
 
 ### Shared

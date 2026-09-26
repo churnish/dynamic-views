@@ -94,6 +94,7 @@ import type {
   PendingDeleteFocus,
 } from '../types';
 import {
+  CARD_SLOT_CLASS,
   VirtualItem,
   measureScalableHeight,
   estimateUnmountedHeight,
@@ -403,8 +404,9 @@ export class DynamicViewsGridView extends CardViewShared {
       const newItems: VirtualItem[] = [];
 
       for (let i = 0; i < cards.length; i++) {
+        const slot = this.createCardSlot(groupEl);
         const handle = this.renderCard(
-          groupEl,
+          slot,
           cards[i],
           entries[i],
           startIndex + i,
@@ -415,7 +417,8 @@ export class DynamicViewsGridView extends CardViewShared {
           cards[i],
           entries[i],
           groupKey,
-          handle
+          handle,
+          slot
         );
         newItems.push(item);
         this.cardResizeObserver?.observe(handle.el);
@@ -1368,9 +1371,9 @@ export class DynamicViewsGridView extends CardViewShared {
 
           if (useDeferredMount) {
             // Styles go in the callback, which createEl runs before parenting —
-            // so the placeholder enters the DOM already sized, in one mutation.
+            // so the item's slot enters the DOM as its placeholder, already sized, in one mutation.
             const placeholder = groupEl.createDiv(
-              { cls: 'dynamic-views-grid-placeholder' },
+              { cls: [CARD_SLOT_CLASS, 'dynamic-views-grid-placeholder'] },
               (el) => {
                 el.style.height = `${this.ephemeralEstimatedHeight}px`;
                 el.style.minHeight = `${this.ephemeralEstimatedHeight}px`;
@@ -1394,10 +1397,12 @@ export class DynamicViewsGridView extends CardViewShared {
               el: placeholder, // temporary — for position measurement
               handle: null,
             };
+            this.cardSlots.set(item, placeholder);
             this.virtualItems.push(item);
           } else {
+            const slot = this.createCardSlot(groupEl);
             const handle = this.renderCard(
-              groupEl,
+              slot,
               card,
               entry,
               displayedSoFar + i,
@@ -1408,7 +1413,8 @@ export class DynamicViewsGridView extends CardViewShared {
               card,
               entry,
               groupKey,
-              handle
+              handle,
+              slot
             );
             this.virtualItems.push(item);
           }
@@ -2015,9 +2021,8 @@ export class DynamicViewsGridView extends CardViewShared {
         const cardEl = vItem.el; // Non-null — continue above guarantees el exists
 
         if (SharedCardRenderer.hasImageChanged(oldCard, newCard)) {
-          const groupEl = vItem.el.parentElement;
-          if (!groupEl) continue;
-          const nextSibling = vItem.el.nextSibling;
+          const slot = vItem.el.parentElement;
+          if (!slot) continue;
 
           // Cleanup old card
           vItem.handle?.cleanup();
@@ -2025,19 +2030,14 @@ export class DynamicViewsGridView extends CardViewShared {
           this.cardResizeObserver?.unobserve(vItem.el);
           vItem.el.remove();
 
-          // Render into connected group container (appends at end for offsetWidth reads),
-          // then move to correct slot. Uses cached index instead of hardcoded 0.
+          // Render straight back into the card's slot, connected, so the offsetWidth reads after it still see the grid cell. Uses cached index instead of hardcoded 0.
           const handle = this.renderCard(
-            groupEl,
+            slot,
             newCard,
             freshEntry,
             vItem.index,
             settings
           );
-          if (nextSibling) {
-            groupEl.insertBefore(handle.el, nextSibling);
-          }
-          // If was last child, renderCard already appended at correct position.
 
           vItem.el = handle.el;
           vItem.handle = handle;
@@ -2306,8 +2306,9 @@ export class DynamicViewsGridView extends CardViewShared {
         for (let i = 0; i < cards.length; i++) {
           const card = cards[i];
           const entry = groupEntries[i];
+          const slot = this.createCardSlot(groupEl);
           const handle = this.renderCard(
-            groupEl,
+            slot,
             card,
             entry,
             startIndex + newCardsRendered,
@@ -2321,7 +2322,8 @@ export class DynamicViewsGridView extends CardViewShared {
             card,
             entry,
             currentGroupKey,
-            handle
+            handle,
+            slot
           );
           this.virtualItems.push(item);
           this.cardResizeObserver?.observe(handle.el);
@@ -2546,9 +2548,10 @@ export class DynamicViewsGridView extends CardViewShared {
     cardData: CardData,
     entry: BasesEntry,
     groupKey: string | undefined,
-    handle: CardHandle
+    handle: CardHandle,
+    slot: HTMLElement
   ): VirtualItem {
-    return {
+    const item: VirtualItem = {
       index,
       x: 0,
       y: 0,
@@ -2566,6 +2569,8 @@ export class DynamicViewsGridView extends CardViewShared {
       el: handle.el,
       handle,
     };
+    this.cardSlots.set(item, slot);
+    return item;
   }
 
   private rebuildGroupIndex(): void {
@@ -2655,13 +2660,12 @@ export class DynamicViewsGridView extends CardViewShared {
 
   private unmountVirtualItem(item: VirtualItem): void {
     if (!item.el) return;
-    // A focused card must survive the cull: unmounting it drops DOM focus to
-    // body, and the focusout handler then clears the ring. One extra mounted
-    // card is far cheaper than the state a post-hoc focus restore would need.
+    // A card that holds focus while the ring shows must survive the cull: unmounting it drops focus to body, and the focusout handler then clears the ring. One extra mounted card is far cheaper than the state a post-hoc focus restore would need.
+    // A card holding focus with no ring — focused by a click, or handed focus by the image viewer's close — culls normally: there is no ring to lose, and keeping it left it mounted indefinitely, ahead of its row on the way back.
     // holdsFocus covers a focused link inside the card, not just the card.
     // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
     if (
-      holdsFocus(item.el) ||
+      (holdsFocus(item.el) && this.isKeyboardNavVisible()) ||
       (this.settleAnchorPath != null &&
         item.el.dataset.path === this.settleAnchorPath) ||
       (this.idleTopLeftPath != null &&
@@ -2674,17 +2678,13 @@ export class DynamicViewsGridView extends CardViewShared {
       this.focusState.hoveredEl = null;
     }
 
-    // Detached: the placeholder takes the card's place via replaceWith, which
-    // createEl's parent option cannot express. The window-level createDiv leaves
-    // it unparented while keeping it in the card's own document.
-    const placeholder = getOwnerWindow(item.el).createDiv({
-      cls: 'dynamic-views-grid-placeholder',
-    });
-    placeholder.style.height = `${item.height}px`;
-    placeholder.style.minHeight = `${item.height}px`;
-
-    item.el.replaceWith(placeholder);
-    this.placeholderEls.set(item, placeholder);
+    // The item's slot becomes its placeholder again, sized before it regains its box, and then the card (its only child) is removed; the old replaceWith swap was a mid-list removal and insertion.
+    const slot = this.cardSlots.get(item)!;
+    slot.style.height = `${item.height}px`;
+    slot.style.minHeight = `${item.height}px`;
+    slot.classList.add('dynamic-views-grid-placeholder');
+    item.el.remove();
+    this.placeholderEls.set(item, slot);
 
     item.handle?.cleanup();
     this.cardRenderer.abortCardRerenderControllers(item.el);
@@ -2703,8 +2703,8 @@ export class DynamicViewsGridView extends CardViewShared {
     item: VirtualItem,
     settings: ResolvedSettings
   ): void {
-    const placeholder = this.placeholderEls.get(item);
-    if (!placeholder?.isConnected) return;
+    const slot = this.placeholderEls.get(item);
+    if (!slot?.isConnected) return;
 
     // Deferred mount creates CardData before background content loads.
     // Re-read from the now-warm instance cache so mounted cards have content.
@@ -2729,7 +2729,8 @@ export class DynamicViewsGridView extends CardViewShared {
       }
     }
 
-    const renderTarget = this.measureLane ?? placeholder.parentElement!;
+    // Desktop renders straight into the empty slot.
+    const renderTarget = this.measureLane ?? slot;
 
     const handle = this.renderCard(
       renderTarget,
@@ -2764,7 +2765,8 @@ export class DynamicViewsGridView extends CardViewShared {
         handle.el.classList.add('image-ready');
       }
 
-      placeholder.replaceWith(handle.el);
+      slot.append(handle.el);
+      slot.classList.remove('dynamic-views-grid-placeholder');
       this.placeholderEls.delete(item);
 
       item.el = handle.el;
@@ -2777,7 +2779,8 @@ export class DynamicViewsGridView extends CardViewShared {
     } else {
       // Desktop: height-lock + cached responsive state (no layout reads).
       // Deferred passes (gradients, clamp) in onMountRemeasure.
-      placeholder.replaceWith(handle.el);
+      // The card is already inside, and dropping the class makes the slot box-less, so the card takes its grid cell; the slot's inline heights stay, inert while box-less, rewritten at the next unmount.
+      slot.classList.remove('dynamic-views-grid-placeholder');
       this.placeholderEls.delete(item);
 
       handle.el.style.height = `${item.height}px`;

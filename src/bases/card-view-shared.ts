@@ -323,6 +323,14 @@ export abstract class CardViewShared extends BasesView {
   /** `virtualItems` indexed by group key — same shape in both views. */
   protected virtualItemsByGroup = new Map<string | undefined, VirtualItem[]>();
 
+  /** Each item's permanent slot, which dies with the item, because every path that discards a slot also discards its item (a group collapse evicts its items, and a full render resets virtualItems). */
+  protected readonly cardSlots = new WeakMap<VirtualItem, HTMLElement>();
+
+  /** Always an append, which schedules no sibling invalidation. */
+  protected createCardSlot(container: HTMLElement): HTMLElement {
+    return container.createDiv(CARD_SLOT_CLASS);
+  }
+
   /** The card a delete is in flight for. Consumed by that delete's own render,
    *  which moves the ring to whichever card takes its place. */
   protected pendingDeleteFocus: PendingDeleteFocus | null = null;
@@ -477,11 +485,17 @@ export abstract class CardViewShared extends BasesView {
     return card.dataset.path ?? null;
   }
 
-  /** focusedCardPath(), but only while this view's keyboard navigation is visibly active — a card that merely holds DOM focus after a tap, with no ring showing, must not count. */
-  protected visiblyFocusedCardPath(): string | null {
+  /** Whether this view's keyboard focus ring is showing. */
+  protected isKeyboardNavVisible(): boolean {
+    // An annotation, not an `as` cast: typescript-eslint flags the cast as unnecessary, yet removing it leaves `_keyboardNavActive` unknown on HTMLElement.
     const container: FocusManagedContainer | null =
       this.getKeyboardNavContainer();
-    if (container?._keyboardNavActive !== true) return null;
+    return container?._keyboardNavActive === true;
+  }
+
+  /** focusedCardPath(), but only while this view's keyboard navigation is visibly active — a card that merely holds DOM focus after a tap, with no ring showing, must not count. */
+  protected visiblyFocusedCardPath(): string | null {
+    if (!this.isKeyboardNavVisible()) return null;
     return this.focusedCardPath();
   }
 
@@ -1572,6 +1586,7 @@ export abstract class CardViewShared extends BasesView {
 
     // Rebind keydown listener to the new document (was on old document)
     this.keyboardNav?.reattach();
+    this.attachScrollKeyWatch();
     this.selectionScoping?.reattach();
 
     // Force processDataUpdate to fall through to a full render, which recreates

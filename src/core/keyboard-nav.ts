@@ -335,7 +335,9 @@ function isInViewTopRow(card: HTMLElement): boolean {
   const section = card.closest<HTMLElement>('.dynamic-views-group-section');
   // Ungrouped Masonry is flat: its cards sit straight in the container
   if (!section) {
-    return !!card.parentElement && isInFirstRowOf(card, card.parentElement);
+    // Not parentElement — a Masonry card's parent is its slot, whose rect is 0,0,0x0.
+    const scope = card.closest<HTMLElement>('.masonry-container');
+    return !!scope && isInFirstRowOf(card, scope);
   }
   // Any group above disqualifies it, a folded one included: scrolling to zero
   // would bring that folded header back on screen, and the first open group's

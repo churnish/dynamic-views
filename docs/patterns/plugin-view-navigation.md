@@ -41,7 +41,9 @@ leaf.view.containerEl
             └── div.dynamic-views-grid
                 └── div.dynamic-views-group-section
                     └── div.dynamic-views-group.bases-cards-group
-                        ├── div.card
+                        ├── div.dynamic-views-card-slot
+                        │   └── div.card
+                        ├── div.dynamic-views-card-slot.dynamic-views-grid-placeholder  ← unmounted item, no child
                         └── ...
 ```
 
@@ -58,7 +60,9 @@ leaf.view.containerEl
                 ├── div.dynamic-views-group-section
                 │   ├── div.bases-group-heading      ← group header
                 │   └── div.dynamic-views-group.bases-cards-group
-                │       ├── div.card
+                │       ├── div.dynamic-views-card-slot
+                │       │   └── div.card
+                │       ├── div.dynamic-views-card-slot.dynamic-views-grid-placeholder  ← unmounted item, no child
                 │       └── ...
                 ├── div.dynamic-views-group-section
                 │   └── ...
@@ -75,11 +79,12 @@ leaf.view.containerEl
     └── div.bases-view                              ← scrollEl
         └── div.dynamic-views.dynamic-views-bases-container  ← container
             └── div.dynamic-views-masonry.masonry-container
-                ├── div.card.masonry-positioned
+                ├── div.dynamic-views-card-slot
+                │   └── div.card.masonry-positioned
                 └── ...
 ```
 
-Ungrouped Masonry is flat — cards are direct children of `.dynamic-views-masonry.masonry-container`. No group sections or wrappers.
+Ungrouped Masonry is flat — each card's slot is a direct child of `.dynamic-views-masonry.masonry-container`, and the card sits inside its slot. No group sections or wrappers.
 
 ### Bases Masonry (grouped)
 
@@ -92,7 +97,8 @@ leaf.view.containerEl
                 ├── div.dynamic-views-group-section
                 │   ├── div.bases-group-heading      ← group header
                 │   └── div.dynamic-views-group.bases-cards-group.masonry-container
-                │       ├── div.card.masonry-positioned
+                │       ├── div.dynamic-views-card-slot
+                │       │   └── div.card.masonry-positioned
                 │       └── ...
                 └── ...
 ```
@@ -211,6 +217,7 @@ Inside the wrapper, `.bases-header`, `.bases-search-row`, `.bases-error`, `.base
 
 | Element | Selector | Notes |
 |---|---|---|
+| Card slot | `.dynamic-views-card-slot` | Each virtual item's permanent card parent, box-less while it holds the card; in Grid an empty slot carries `.dynamic-views-grid-placeholder` |
 | End indicator | `.dynamic-views-end-indicator` | Appended to container when all cards are loaded |
 | Group heading | `.bases-group-heading.mod-collapsible` | Only rendered when `groupBy` is set. Gains `.is-collapsed` when folded. Never sticky — it scrolls away with its group |
 | View header | `.view-header` | Obsidian native — sibling of `.view-content` inside `.workspace-leaf-content` |
@@ -300,8 +307,9 @@ Manual console access only — no programmatic CDP connection. Queries run in Sa
 2. **Dynamic Views does not register custom leaf types** — it piggybacks on `bases`. Searching for Dynamic Views-specific leaf types will find nothing.
 3. **Cards may be empty right after app restart** — Bases queries use Obsidian's `metadataCache`, which updates continuously but needs an initial indexing pass on startup. If a CDP query runs before `app.metadataCache.resolved === true`, results may be incomplete.
 4. **Android vault path is not fixed** — the path varies by device and sync method. Always discover via `app.vault.adapter.basePath`, never hardcode.
-5. **Ungrouped masonry is flat, grouped masonry has group wrappers** — ungrouped Masonry cards are direct children of `.dynamic-views-masonry.masonry-container`. When grouped, Masonry gets the same `.dynamic-views-group-section` → `.dynamic-views-group` structure as Grid, and `.masonry-container` moves from `.dynamic-views-masonry` to each `.dynamic-views-group`.
+5. **Ungrouped masonry is flat, grouped masonry has group wrappers** — ungrouped Masonry cards' slots are direct children of `.dynamic-views-masonry.masonry-container`, each card sitting inside its slot. When grouped, Masonry gets the same `.dynamic-views-group-section` → `.dynamic-views-group` structure as Grid, and `.masonry-container` moves from `.dynamic-views-masonry` to each `.dynamic-views-group`.
 6. **A leaf that is not the active tab measures `0×0`** — every `getBoundingClientRect()` inside it returns zeros, which reads as "the element is not rendered". Call `setActiveLeaf` and `revealLeaf` before any geometry probe.
+7. **A card's `parentElement` is its box-less slot** — its rect is all zeros in both views. Use `closest('.masonry-container, .bases-cards-group')` instead.
 
 ## Synthetic event limits
 

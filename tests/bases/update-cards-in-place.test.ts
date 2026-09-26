@@ -15,7 +15,10 @@ import type { TFile, BasesEntry } from 'obsidian';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { SharedCardRenderer } from '../../src/bases/shared-renderer';
-import type { VirtualItem } from '../../src/core/virtual-scroll';
+import {
+  CARD_SLOT_CLASS,
+  type VirtualItem,
+} from '../../src/core/virtual-scroll';
 import type { ResolvedSettings } from '../../src/types';
 
 const loadContentForEntries = vi.hoisted(() => vi.fn(async () => undefined));
@@ -201,5 +204,37 @@ describe.each([
     );
     expect(stub.cardRenderer.updateCardContent).not.toHaveBeenCalled();
     expect(basesEntryToCardData).not.toHaveBeenCalled();
+  });
+
+  it('replaces the card inside its slot when the image changed', async () => {
+    vi.spyOn(SharedCardRenderer, 'hasImageChanged').mockReturnValue(true);
+    const stub = makeStub();
+    const slot = document.createElement('div');
+    slot.className = CARD_SLOT_CLASS;
+    stub.containerEl.appendChild(slot);
+    const el = document.createElement('div');
+    el.className = 'card';
+    slot.appendChild(el);
+    stub.virtualItems = [makeItem('note.md', el)];
+    stub.renderCard.mockImplementation((container: HTMLElement) => {
+      const newEl = document.createElement('div');
+      newEl.className = 'card';
+      container.appendChild(newEl);
+      return { el: newEl, cleanup: vi.fn() };
+    });
+    const entry = makeEntry('note.md');
+
+    await updateCardsInPlace.call(
+      stub,
+      new Set(['note.md']),
+      [entry],
+      SETTINGS,
+      '',
+      []
+    );
+
+    const item = stub.virtualItems[0];
+    expect(item.el!.parentElement).toBe(slot);
+    expect(slot.children.length).toBe(1);
   });
 });

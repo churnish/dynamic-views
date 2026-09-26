@@ -13,7 +13,7 @@ Internal DOM hierarchy of cards in Grid and Masonry views.
 | Aspect | Implementation |
 | --- | --- |
 | **Method** | Imperative DOM (`createDiv`, `createEl`) via [shared-renderer.ts](../../src/bases/shared-renderer.ts) |
-| **Container** | Cards appended directly to view-managed container |
+| **Container** | Each card sits in its item's permanent slot inside the view-managed container; the slot is `display: contents` while it holds the card |
 | **Cleanup** | `AbortController` per card + class-level arrays |
 
 ## Card hierarchy
