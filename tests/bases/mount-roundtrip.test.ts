@@ -9,9 +9,11 @@
  * survive an unmount and be restored on the next mount; virtual scroll unmounts
  * and remounts the same item continuously, so a field dropped here shows up as a
  * card that silently loses its layout on scroll-back.
+ *
+ * Also extended below to cover syncVirtualScroll's own post-mount pass: every mount it makes, not only a never-measured one, must run the deferred responsive-class, gradient and text-clamp batch before onMountRemeasure's synchronous remeasure runs.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { TFile } from 'obsidian';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
@@ -19,6 +21,7 @@ import type { VirtualItem } from '../../src/core/virtual-scroll';
 import type { CardHandle } from '../../src/bases/shared-renderer';
 import type { ImageOutcome, ResolvedSettings } from '../../src/types';
 import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
+import { SCROLL_IDLE_SYNC_MS } from '../../src/core/constants';
 
 // ---------------------------------------------------------------------------
 // Prototype access + stub
@@ -48,6 +51,7 @@ interface MountStub {
   /** Path of an in-flight resize settle's anchor, which the cull guard spares. */
   settleAnchorPath: string | null;
   hasExplicitScrollHeights: boolean;
+  armScrollIdleRemeasure: () => void;
   newlyMountedEls: HTMLElement[];
   focusState: { cardIndex: number; hoveredEl: HTMLElement | null };
   cardRenderer: { abortCardRerenderControllers: (el: HTMLElement) => void };
@@ -72,6 +76,7 @@ function makeStub(): MountStub {
     },
     settleAnchorPath: null,
     hasExplicitScrollHeights: false,
+    armScrollIdleRemeasure: vi.fn(),
     newlyMountedEls: [],
     focusState: { cardIndex: 0, hoveredEl: null },
     cardRenderer: { abortCardRerenderControllers: vi.fn() },
@@ -165,6 +170,20 @@ describe('mount/unmount round trip', () => {
     // flag — remeasureAndReposition at scroll-idle is what clears it
     unmountVirtualItem.call(stub, item);
     expect(stub.hasExplicitScrollHeights).toBe(true);
+  });
+
+  // A mount can land after the last scroll event, so one that only the scroll listener armed kept its explicit height until the next scroll.
+  it('arms the scroll-idle remeasure once on a mount and once on a remount', () => {
+    const stub = makeStub();
+    const container = document.createElement('div');
+    const item = makeItem();
+
+    mount(stub, item, container);
+    expect(stub.armScrollIdleRemeasure).toHaveBeenCalledTimes(1);
+
+    unmountVirtualItem.call(stub, item);
+    mount(stub, item, container);
+    expect(stub.armScrollIdleRemeasure).toHaveBeenCalledTimes(2);
   });
 
   it('clears the content-hidden class and contain-intrinsic-height on unmount', () => {
@@ -486,5 +505,259 @@ describe('Grid observeAfterMount', () => {
     expect(stub.pendingObserveEls).toHaveLength(0);
     expect(stub.observeRafId).toBeNull();
     container.remove();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Masonry syncVirtualScroll post-mount pass
+// ---------------------------------------------------------------------------
+
+// syncVirtualScroll reads far more instance state than mountVirtualItem/unmountVirtualItem above, so every method it calls is stubbed as a spy and every other field gets a neutral value — the point is only to pin when processNewlyMountedCards runs relative to onMountRemeasure, not to exercise masonry-view's full layout math.
+describe('Masonry syncVirtualScroll post-mount pass', () => {
+  /** Three previously-measured, unmounted items — exactly SCROLL_MOUNT_BUDGET (3) with lastLayoutColumnCount left unset — so every one mounts inside the pane's own mount zone and none is deferred to a later frame. */
+  function makeThreeItems(): VirtualItem[] {
+    return [0, 1, 2].map((i) =>
+      makeItem({ index: i, y: i * 100, hasBeenMounted: true })
+    );
+  }
+
+  function makeSyncStub(
+    virtualItems: VirtualItem[],
+    correctionBlocked: () => boolean
+  ) {
+    const newlyMountedEls: HTMLElement[] = [];
+    return {
+      virtualItems,
+      lastRenderedSettings: SETTINGS,
+      hasUserScrolled: true,
+      scrollEl: { scrollTop: 0, clientHeight: 1000 },
+      cachedGroupOffsets: new Map<string | undefined, number>([[undefined, 0]]),
+      groupContainers: new Map<string | undefined, HTMLElement>(),
+      masonryContainer: document.createElement('div') as HTMLElement | null,
+      lastLayoutCardWidth: 300,
+      lastSyncScrollTop: 0,
+      scrollingDown: true,
+      scrollDirectionAccum: 0,
+      isEdgeJump: () => false,
+      postResizeScrollActive: false,
+      lastPostResizeIdleArm: 0,
+      inMountRemeasure: false,
+      cardVerticalPadding: null as number | null,
+      newlyMountedEls,
+      correctionBlocked: vi.fn(correctionBlocked),
+      // Real mountVirtualItem renders a card; the spy only needs the two effects syncVirtualScroll itself reads back afterward.
+      mountVirtualItem: vi.fn((item: VirtualItem) => {
+        const el = document.createElement('div');
+        item.el = el;
+        newlyMountedEls.push(el);
+      }),
+      unmountVirtualItem: vi.fn(),
+      processNewlyMountedCards: vi.fn(),
+      onMountRemeasure: vi.fn(),
+      eagerPreMeasure: vi.fn(),
+      armPostResizeIdle: vi.fn(),
+      remeasureAndReposition: vi.fn(() => false),
+      clearPostResizeState: vi.fn(),
+      scheduleVirtualScrollSync: vi.fn(),
+    };
+  }
+
+  const syncVirtualScroll = (
+    DynamicViewsMasonryView.prototype as unknown as {
+      syncVirtualScroll: (this: ReturnType<typeof makeSyncStub>) => void;
+    }
+  ).syncVirtualScroll;
+
+  it('runs the post-mount pass once when every mount is a measured remount', () => {
+    const stub = makeSyncStub(makeThreeItems(), () => false);
+
+    syncVirtualScroll.call(stub);
+
+    expect(stub.processNewlyMountedCards).toHaveBeenCalledTimes(1);
+    expect(stub.onMountRemeasure).not.toHaveBeenCalled();
+  });
+
+  it('still runs the post-mount pass once while correction is blocked', () => {
+    const stub = makeSyncStub(makeThreeItems(), () => true);
+
+    syncVirtualScroll.call(stub);
+
+    expect(stub.processNewlyMountedCards).toHaveBeenCalledTimes(1);
+    expect(stub.onMountRemeasure).not.toHaveBeenCalled();
+  });
+
+  it('runs the post-mount pass before the never-measured remeasure', () => {
+    const items = makeThreeItems();
+    items[2].measuredAtWidth = 0;
+    const stub = makeSyncStub(items, () => false);
+
+    syncVirtualScroll.call(stub);
+
+    expect(stub.onMountRemeasure).toHaveBeenCalledTimes(1);
+    const processOrder =
+      stub.processNewlyMountedCards.mock.invocationCallOrder[0];
+    const remeasureOrder = stub.onMountRemeasure.mock.invocationCallOrder[0];
+    expect(processOrder).toBeLessThan(remeasureOrder);
+  });
+
+  // Spaced so the lowest card's centre sits past the pane's: the old centre-out scan started there and mounted bottom first
+  it('mounts in-zone cards top first whatever their index order', () => {
+    const items = [0, 1, 2]
+      .map((i) => makeItem({ index: i, y: i * 300, hasBeenMounted: true }))
+      .reverse();
+    const stub = makeSyncStub(items, () => false);
+
+    syncVirtualScroll.call(stub);
+
+    expect(stub.mountVirtualItem.mock.calls.map(([item]) => item.y)).toEqual([
+      0, 300, 600,
+    ]);
+  });
+
+  // Phase 2's hidden-zone mounts wait for a full mount zone and follow orderFillCandidates instead of index order — these pin that gating and the resulting fill order. scrollEl.scrollTop 5000 + clientHeight 1000, with lastSyncScrollTop pinned to the same 5000, gives a mount zone of 4000-7000 and a hidden zone of 3000-8000.
+  describe('hidden-zone mounts wait for a full mount zone', () => {
+    /** Three above-mount-zone bands (bottoms 3900/3600/3200) plus one below-mount-zone card at 7200, listed in ascending index order that is deliberately NOT position order — pins that mount order follows fill order, not array index. */
+    function makeHiddenZoneItems(): VirtualItem[] {
+      return [
+        makeItem({ index: 0, y: 3800, height: 100 }),
+        makeItem({ index: 1, y: 3500, height: 100 }),
+        makeItem({ index: 2, y: 3100, height: 100 }),
+        makeItem({ index: 3, y: 7200, height: 100 }),
+      ];
+    }
+
+    it('leaves hidden-zone cards unmounted while the mount zone still has unmounted work past budget, and reschedules', () => {
+      const items = [
+        // 4 unmounted cards in the pane itself — one past the mount budget of 3
+        makeItem({ index: 0, y: 5000, height: 100 }),
+        makeItem({ index: 1, y: 5100, height: 100 }),
+        makeItem({ index: 2, y: 5200, height: 100 }),
+        makeItem({ index: 3, y: 5300, height: 100 }),
+        // 1 unmounted card in the hidden band above the mount zone
+        makeItem({ index: 4, y: 3200, height: 100 }),
+      ];
+      const stub = makeSyncStub(items, () => false);
+      stub.scrollEl = { scrollTop: 5000, clientHeight: 1000 };
+      stub.lastSyncScrollTop = 5000;
+
+      syncVirtualScroll.call(stub);
+
+      expect(items[3].el).toBeNull();
+      expect(items[4].el).toBeNull();
+      expect(stub.scheduleVirtualScrollSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('mounts hidden-zone cards nearest the pane first when scrolling up, once the mount zone is empty of work', () => {
+      const items = makeHiddenZoneItems();
+      const stub = makeSyncStub(items, () => false);
+      stub.scrollEl = { scrollTop: 5000, clientHeight: 1000 };
+      stub.lastSyncScrollTop = 5000;
+      stub.scrollingDown = false;
+      stub.scrollDirectionAccum = -50;
+
+      syncVirtualScroll.call(stub);
+
+      expect(stub.mountVirtualItem.mock.calls.map(([item]) => item.y)).toEqual([
+        3800, 3500, 3100,
+      ]);
+      expect(items[3].el).toBeNull();
+      expect(stub.scheduleVirtualScrollSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('mounts the below card first when scrolling down, then the upper bands nearest first', () => {
+      const items = makeHiddenZoneItems();
+      const stub = makeSyncStub(items, () => false);
+      stub.scrollEl = { scrollTop: 5000, clientHeight: 1000 };
+      stub.lastSyncScrollTop = 5000;
+      stub.scrollingDown = true;
+      stub.scrollDirectionAccum = 0;
+
+      syncVirtualScroll.call(stub);
+
+      expect(stub.mountVirtualItem.mock.calls.map(([item]) => item.y)).toEqual([
+        7200, 3800, 3500,
+      ]);
+      expect(items[2].el).toBeNull();
+      expect(stub.scheduleVirtualScrollSync).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scroll-idle remeasure timer
+// ---------------------------------------------------------------------------
+
+// The card size observer no longer re-measures on its own no-op deliveries
+// (hasCardHeightDrift gates it), so armScrollIdleRemeasure is now the only
+// thing that clears mountVirtualItem's explicit inline heights — one pass per
+// scroll pause instead of one per frame.
+describe('armScrollIdleRemeasure', () => {
+  const armScrollIdleRemeasure = (
+    DynamicViewsMasonryView.prototype as unknown as {
+      armScrollIdleRemeasure: (this: IdleRemeasureStub) => void;
+    }
+  ).armScrollIdleRemeasure;
+
+  interface IdleRemeasureStub {
+    scrollIdleRemeasureTimeout: number | null;
+    hasExplicitScrollHeights: boolean;
+    correctionBlocked: () => boolean;
+    remeasureAndReposition: () => boolean;
+  }
+
+  function idleStub(
+    hasExplicitScrollHeights: boolean,
+    correctionBlocked: boolean
+  ): IdleRemeasureStub {
+    return {
+      scrollIdleRemeasureTimeout: null,
+      hasExplicitScrollHeights,
+      correctionBlocked: vi.fn(() => correctionBlocked),
+      remeasureAndReposition: vi.fn(() => false),
+    };
+  }
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('runs one remeasureAndReposition() pass after the scroll settles', () => {
+    const stub = idleStub(true, false);
+    armScrollIdleRemeasure.call(stub);
+
+    vi.advanceTimersByTime(SCROLL_IDLE_SYNC_MS);
+
+    expect(stub.remeasureAndReposition).toHaveBeenCalledTimes(1);
+    expect(stub.scrollIdleRemeasureTimeout).toBeNull();
+  });
+
+  it('does nothing when no explicit heights are pending', () => {
+    const stub = idleStub(false, false);
+    armScrollIdleRemeasure.call(stub);
+
+    vi.advanceTimersByTime(SCROLL_IDLE_SYNC_MS);
+
+    expect(stub.remeasureAndReposition).not.toHaveBeenCalled();
+  });
+
+  it('does nothing while a correction is blocked', () => {
+    const stub = idleStub(true, true);
+    armScrollIdleRemeasure.call(stub);
+
+    vi.advanceTimersByTime(SCROLL_IDLE_SYNC_MS);
+
+    expect(stub.remeasureAndReposition).not.toHaveBeenCalled();
+  });
+
+  it('re-arming resets the timer instead of stacking a second one', () => {
+    const stub = idleStub(true, false);
+    armScrollIdleRemeasure.call(stub);
+    vi.advanceTimersByTime(SCROLL_IDLE_SYNC_MS - 1);
+    armScrollIdleRemeasure.call(stub);
+    vi.advanceTimersByTime(SCROLL_IDLE_SYNC_MS - 1);
+
+    expect(stub.remeasureAndReposition).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(stub.remeasureAndReposition).toHaveBeenCalledTimes(1);
   });
 });

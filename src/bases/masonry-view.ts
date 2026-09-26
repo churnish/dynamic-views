@@ -3113,12 +3113,15 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Set explicit height to match stored layout height. Prevents height drift
     // in freshly rendered cards from triggering remeasureAndReposition during
     // scroll — small per-card differences cascade through columns, causing
-    // visible jumping. Cleared when remeasureAndReposition runs at scroll-idle.
+    // visible jumping. Cleared by armScrollIdleRemeasure's remeasureAndReposition()
+    // pass once scrolling and mounting settle.
     handle.el.style.height = `${item.height}px`;
     if (cardReadsHoverScale(handle.el)) {
       applyHoverScale(handle.el, item.width, item.height);
     }
     this.hasExplicitScrollHeights = true;
+    // A mount can land after the last scroll event, and only the idle pass clears this lock, so arm it here too, or a remount whose picture changed its height keeps the stale height until the next scroll.
+    this.armScrollIdleRemeasure();
     item.el = handle.el;
     item.handle = handle;
     this.cacheCardVerticalPadding(handle.el);
@@ -3310,7 +3313,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
           }
         }
       } else if (itemBottom > hiddenTop && itemTop < hiddenBottom) {
-        // Content-hidden zone: mount for measurement, then hide
+        // Content-hidden zone: collect for the fill-ordered mount pass below rather than mounting inline here
         if (!item.el) {
           hiddenZoneCandidates.push({
             item,
@@ -3459,7 +3462,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
   /** Correct height drift from recently mounted cards.
    *  Called synchronously from syncVirtualScroll after new mounts, which
-   *  checks correctionBlocked() in the same tick — no internal re-checks. */
+   *  checks correctionBlocked() in the same tick — no internal re-checks.
+   *  The sync has already run the post-mount passes on its mounts. */
   private onMountRemeasure(): void {
     this.remeasureAndReposition(
       true // skipTransition — instant correction during scroll
@@ -4276,15 +4280,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
             this.remeasureAndReposition();
           });
 
+          // Before the sync, which content-hides part of the batch: the passes skip hidden cards, since a read there forces layout of the hidden subtree, and a reveal re-runs neither pass, so those rows would never fade and those previews never clamp (#373)
+          initializeScrollGradientsForCards(newCardEls);
+          initializeTextPreviewClampForCards(newCardEls);
+
           this.refreshGroupOffsets();
           this.syncVirtualScroll();
-
-          // Initialize gradients for new cards only
-          const visibleNewCards = newCardEls.filter(
-            (c) => !c.classList.contains(CONTENT_HIDDEN_CLASS)
-          );
-          initializeScrollGradientsForCards(visibleNewCards);
-          initializeTextPreviewClampForCards(visibleNewCards);
 
           if (this.renderState.version === currentVersion) {
             this.checkAndLoadMore(settings);
@@ -4431,6 +4432,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
       window.clearTimeout(this.scrollThrottle.timeoutId);
       this.scrollThrottle.timeoutId = null;
     }
+    // A stale timer from before this re-setup must not fire against the new listener's state
+    this.clearScrollIdleRemeasureTimer();
 
     this.syncEmbedScrollFade();
 
@@ -4453,6 +4456,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // Virtual scroll sync (RAF-debounced, runs on every scroll)
       this.scheduleVirtualScrollSync();
       this.trackResizeScrollState();
+      this.armScrollIdleRemeasure();
 
       // During WebKit momentum, arm idle timer to flush deferred work
       if (this.isWebKitCoasting()) {
@@ -4576,6 +4580,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }
     this.clearPostResizeState();
     this.clearMomentumIdleTimer();
+    this.clearScrollIdleRemeasureTimer();
     this.touchAbort?.abort();
     this.touchAbort = null;
     this.teardownObservers();

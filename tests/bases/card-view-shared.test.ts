@@ -2759,3 +2759,103 @@ describe('handleTemplateToggle — hidden pane', () => {
     expect(setSettingsTemplate).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+
+/** A view whose key watch last saw an edge key at `edgeKeyAt`, scrolled in a 5000px tall pane of 1000px. The motion fields let trackResizeScrollState run its same-width branch. */
+function makeEdgeJumpView(edgeKeyAt: number) {
+  return Object.assign(Object.create(CardViewShared.prototype), {
+    edgeKeyAt,
+    scrollInputAt: -Infinity,
+    scrollSessionAt: -Infinity,
+    edgeJumpLatch: null,
+    scrollEl: {
+      scrollTop: 0,
+      scrollHeight: 5000,
+      clientHeight: 1000,
+      clientWidth: 800,
+    },
+    scrollMotionWidth: 800,
+    scrollMotionAt: -Infinity,
+    scrollMotionPrevAt: -Infinity,
+    motionRecordFrozen: false,
+    resizeSettleRafId: null,
+    idleTopLeftTimer: null,
+    containerEl: null,
+  }) as { scrollEl: { scrollTop: number } };
+}
+
+describe('isEdgeJump', () => {
+  const isEdgeJump = (
+    CardViewShared.prototype as unknown as {
+      isEdgeJump: (this: unknown, scrollTop: number) => boolean;
+    }
+  ).isEdgeJump;
+
+  const trackResizeScrollState = (
+    CardViewShared.prototype as unknown as {
+      trackResizeScrollState: (this: unknown) => void;
+    }
+  ).trackResizeScrollState;
+
+  function at(now: number) {
+    vi.spyOn(performance, 'now').mockReturnValue(now);
+  }
+
+  it('holds a landing past the edge-key window while the pane stays on that edge', () => {
+    const view = makeEdgeJumpView(10_000);
+    at(10_200);
+    expect(isEdgeJump.call(view, 0)).toBe(true);
+    // A slow landing fill is still running seconds later
+    at(14_000);
+    expect(isEdgeJump.call(view, 0)).toBe(true);
+    vi.restoreAllMocks();
+  });
+
+  it('releases the landing once the pane leaves the edge, so a later scroll to it fills in its own direction', () => {
+    const view = makeEdgeJumpView(10_000);
+    at(10_200);
+    expect(isEdgeJump.call(view, 0)).toBe(true);
+    at(14_000);
+    expect(isEdgeJump.call(view, 600)).toBe(false);
+    expect(isEdgeJump.call(view, 0)).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it('does not count a scroll that reaches an edge with no edge key', () => {
+    const view = makeEdgeJumpView(-Infinity);
+    at(10_200);
+    expect(isEdgeJump.call(view, 0)).toBe(false);
+    expect(isEdgeJump.call(view, 4000)).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it('does not count an edge key whose scroll stops short of an edge', () => {
+    const view = makeEdgeJumpView(10_000);
+    at(10_200);
+    expect(isEdgeJump.call(view, 2000)).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  // Masonry asks isEdgeJump only while scrolling up, so a single-step jump down never reaches its own release check
+  it('releases a held landing on the first scroll that leaves its edge', () => {
+    const view = makeEdgeJumpView(10_000);
+    at(10_200);
+    expect(isEdgeJump.call(view, 0)).toBe(true);
+    view.scrollEl.scrollTop = 3000;
+    trackResizeScrollState.call(view);
+    at(14_000);
+    expect(isEdgeJump.call(view, 0)).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it('keeps a held landing through scrolls that stay on its edge', () => {
+    const view = makeEdgeJumpView(10_000);
+    at(10_200);
+    expect(isEdgeJump.call(view, 0)).toBe(true);
+    trackResizeScrollState.call(view);
+    at(14_000);
+    expect(isEdgeJump.call(view, 0)).toBe(true);
+    vi.restoreAllMocks();
+  });
+});

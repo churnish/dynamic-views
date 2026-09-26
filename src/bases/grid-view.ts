@@ -54,7 +54,6 @@ import {
   MOUNT_REMEASURE_MS,
   MOMENTUM_GUARD_MS,
   HIDDEN_BUFFER_MULTIPLIER,
-  DIRECTION_ACCUM_THRESHOLD,
   HIGH_VELOCITY_THRESHOLD,
   GRID_ROW_BUDGET,
   SCROLL_IDLE_SYNC_MS,
@@ -100,6 +99,7 @@ import {
   estimateUnmountedHeight,
   getScrollAnchor,
   getAnchorTop,
+  nextScrollDirection,
   type ScrollAnchor,
 } from '../core/virtual-scroll';
 import {
@@ -2876,27 +2876,19 @@ export class DynamicViewsGridView extends CardViewShared {
     // Accumulated delta with direction-change reset (same pattern as
     // full-screen bar hide/show). Filters trackpad micro-reversals (19-39px)
     // during deceleration that would flip row selection order momentarily.
-    if (
-      (this.scrollDirectionAccum > 0 && scrollDelta < 0) ||
-      (this.scrollDirectionAccum < 0 && scrollDelta > 0)
-    ) {
-      this.scrollDirectionAccum = 0;
-    }
-    this.scrollDirectionAccum += scrollDelta;
-    if (this.scrollDirectionAccum > DIRECTION_ACCUM_THRESHOLD) {
-      this.scrollingDown = true;
-      this.scrollDirectionAccum = DIRECTION_ACCUM_THRESHOLD;
-    } else if (this.scrollDirectionAccum < -DIRECTION_ACCUM_THRESHOLD) {
-      this.scrollingDown = false;
-      this.scrollDirectionAccum = -DIRECTION_ACCUM_THRESHOLD;
-    }
+    const direction = nextScrollDirection(
+      { down: this.scrollingDown, accum: this.scrollDirectionAccum },
+      scrollDelta
+    );
+    this.scrollingDown = direction.down;
+    this.scrollDirectionAccum = direction.accum;
     this.lastSyncScrollTop = scrollTop;
     this.lastSyncTime = now;
     const highVelocity = velocity > HIGH_VELOCITY_THRESHOLD;
     // Scrollbar jump or fast flick — treat landing position as fresh start.
     // Pre-jump direction and committed row are irrelevant at the new position.
     // Jump detection: high velocity AND delta > paneHeight = scrollbar
-    // click-to-position or equivalent. Reset to cold start (topmost-first).
+    // click-to-position or equivalent. Reset to cold start (filling in the jump's direction).
     // Fast flicks have high velocity but delta ≤ paneHeight — stay directional.
     const isJump = highVelocity && Math.abs(scrollDelta) > paneHeight;
     if (isJump) {
@@ -2905,6 +2897,7 @@ export class DynamicViewsGridView extends CardViewShared {
       this.scrollingDown = scrollDelta > 0;
       this.scrollDirectionAccum = 0;
     }
+    const edgeJump = this.isEdgeJump(scrollTop);
 
     // Phase 1: Committed-row lock — mount up to GRID_ROW_BUDGET complete rows
     // per frame. Each loop iteration: validate committed row → mount it → or
@@ -2970,15 +2963,19 @@ export class DynamicViewsGridView extends CardViewShared {
       }
 
       // Step 3: If no committed row, find closest unmounted row.
-      // Cold start (first open or jump): visible rows topmost-first, left-to-right.
+      // Cold start (first open, jump or edge jump): visible rows topmost-first, left-to-right — bottommost-first, right-to-left after an upward jump that is not an edge jump.
       // Continuous scroll: directional — topmost for scroll-down, bottommost for
       // scroll-up. Suppressed during high velocity to avoid transient positions —
       // except jumps, which ARE the final position (single discrete event).
       if (!this.committedRow && (!highVelocity || isJump)) {
-        // Cold start: first open (!hasCommittedAnyRow) or jump (jumpPending).
+        // Cold start: first open (!hasCommittedAnyRow), jump (jumpPending) or edge jump (edgeJump).
         // jumpPending stays active until all visible rows are mounted — prevents
         // premature switch to directional after the first cold start row commits.
-        const coldStart = this.jumpPending || !this.hasCommittedAnyRow;
+        const coldStart =
+          this.jumpPending || !this.hasCommittedAnyRow || edgeJump;
+        // A jump up that is not an edge jump (scrollbar click, fast drag step) fills the landing screen bottom to top, like any upward scroll; first opens, jumps down and edge jumps fill top to bottom
+        const coldReverse =
+          coldStart && this.jumpPending && !edgeJump && !this.scrollingDown;
 
         let bestGroupKey: string | undefined;
         let bestRowStart = -1;
@@ -3018,16 +3015,30 @@ export class DynamicViewsGridView extends CardViewShared {
             const dist = Math.abs((rowTop + rowBottom) / 2 - paneCenter);
 
             if (coldStart) {
-              // Cold start (first open or jump): visible rows topmost-first,
-              // then buffer by center proximity. Always top-to-bottom.
+              // Cold start: visible rows topmost-first (bottommost-first when coldReverse), then buffer by center proximity.
               if (isVisible && !bestIsVisible) {
                 bestIsVisible = true;
                 bestRowTop = rowTop;
+                bestRowBottom = rowBottom;
                 bestDist = dist;
                 bestGroupKey = groupKey;
                 bestRowStart = i;
-              } else if (isVisible && bestIsVisible && rowTop < bestRowTop) {
+              } else if (
+                isVisible &&
+                bestIsVisible &&
+                !coldReverse &&
+                rowTop < bestRowTop
+              ) {
                 bestRowTop = rowTop;
+                bestGroupKey = groupKey;
+                bestRowStart = i;
+              } else if (
+                isVisible &&
+                bestIsVisible &&
+                coldReverse &&
+                rowBottom > bestRowBottom
+              ) {
+                bestRowBottom = rowBottom;
                 bestGroupKey = groupKey;
                 bestRowStart = i;
               } else if (!isVisible && !bestIsVisible && dist < bestDist) {
@@ -3055,8 +3066,7 @@ export class DynamicViewsGridView extends CardViewShared {
           }
         }
 
-        // Clear jumpPending once all visible rows are mounted — transition
-        // from cold start (topmost-first) to directional for buffer rows.
+        // Clear jumpPending once all visible rows are mounted — transition from cold start to directional for buffer rows.
         if (this.jumpPending && !hasVisibleUnmounted) {
           this.jumpPending = false;
         }
@@ -3070,7 +3080,9 @@ export class DynamicViewsGridView extends CardViewShared {
           this.committedRow = {
             groupKey: bestGroupKey,
             rowStart: bestRowStart,
-            reverse: coldStart ? rowBtm <= scrollTop : !this.scrollingDown,
+            reverse: coldStart
+              ? coldReverse || rowBtm <= scrollTop
+              : !this.scrollingDown,
           };
           this.hasCommittedAnyRow = true;
           const reverse = this.committedRow.reverse;
@@ -3418,6 +3430,8 @@ export class DynamicViewsGridView extends CardViewShared {
           // Skip — momentum active. Compensation deferred to lock release.
         } else {
           this.scrollEl.scrollTop = scrollTop + delta;
+          // A compensating write is not movement: the sync this method re-enters must not read it as a scroll delta
+          this.lastSyncScrollTop = this.scrollEl.scrollTop;
           // Count only writes that actually moved scrollTop — no-op writes (clamp boundary, sub-pixel) fire no scroll event, and counting them would swallow a real user scroll
           if (this.scrollEl.scrollTop !== scrollTop) {
             this.compensatingScrollCount++;

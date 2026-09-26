@@ -7,6 +7,11 @@ import {
   estimateCardHeight,
   hasCardImage,
   isMountEstimateProfile,
+  nextScrollDirection,
+  isEdgeKey,
+  isEdgeJumpScroll,
+  orderFillCandidates,
+  hasCardHeightDrift,
 } from '../../src/core/virtual-scroll';
 import type { VirtualItem } from '../../src/core/virtual-scroll';
 import type { MountEstimateProfile } from '../../src/types';
@@ -828,5 +833,224 @@ describe('estimateUnmountedHeight — corrupted baselines', () => {
       height: 0,
     };
     expect(estimateUnmountedHeight(item, 400)).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('nextScrollDirection', () => {
+  it('keeps the direction through a 30px reversal', () => {
+    expect(nextScrollDirection({ down: true, accum: 50 }, -30)).toEqual({
+      down: true,
+      accum: -30,
+    });
+  });
+
+  it('flips the direction on a 60px reversal', () => {
+    expect(nextScrollDirection({ down: true, accum: 50 }, -60).down).toBe(
+      false
+    );
+    expect(nextScrollDirection({ down: false, accum: -50 }, 60).down).toBe(
+      true
+    );
+  });
+
+  it('flips once two same-way steps add up past the threshold', () => {
+    const afterFirst = nextScrollDirection({ down: true, accum: 50 }, -30);
+    expect(nextScrollDirection(afterFirst, -30)).toEqual({
+      down: false,
+      accum: -50,
+    });
+  });
+
+  it('clamps the accumulator at ±50', () => {
+    expect(nextScrollDirection({ down: true, accum: 0 }, 12000).accum).toBe(50);
+    expect(nextScrollDirection({ down: true, accum: 0 }, -12000).accum).toBe(
+      -50
+    );
+  });
+});
+
+describe('isEdgeKey', () => {
+  it.each([
+    { key: 'Home', metaKey: false },
+    { key: 'End', metaKey: false },
+    { key: 'ArrowUp', metaKey: true },
+    { key: 'ArrowDown', metaKey: true },
+  ])('$key with meta $metaKey jumps to an edge', (e) => {
+    expect(isEdgeKey(e)).toBe(true);
+  });
+
+  it.each(['ArrowUp', 'PageUp', ' '])('%j alone steps, not jumps', (key) => {
+    expect(isEdgeKey({ key, metaKey: false })).toBe(false);
+  });
+});
+
+describe('isEdgeJumpScroll', () => {
+  const NOW = 10_000;
+  /** Nothing has happened yet: no edge key, no input, no scroll session. */
+  const idle = {
+    now: NOW,
+    edgeKeyAt: -Infinity,
+    inputAt: -Infinity,
+    sessionAt: -Infinity,
+  };
+  /** A session that began 50ms ago. */
+  const session = { ...idle, sessionAt: NOW - 50 };
+
+  it.each([true, false])(
+    'counts an edge key 900ms back (inputlessCounts %s)',
+    (inputlessCounts) => {
+      expect(
+        isEdgeJumpScroll({ ...idle, edgeKeyAt: NOW - 900 }, inputlessCounts)
+      ).toBe(true);
+    }
+  );
+
+  it.each([true, false])(
+    'drops an edge key 1100ms back (inputlessCounts %s)',
+    (inputlessCounts) => {
+      expect(
+        isEdgeJumpScroll({ ...idle, edgeKeyAt: NOW - 1100 }, inputlessCounts)
+      ).toBe(false);
+    }
+  );
+
+  describe('with inputlessCounts', () => {
+    it('counts a session no input ever started (status-bar tap)', () => {
+      expect(isEdgeJumpScroll(session, true)).toBe(true);
+    });
+
+    it('rejects a session input started 100ms before it began (wheel, touch, scrollbar press)', () => {
+      expect(
+        isEdgeJumpScroll({ ...session, inputAt: session.sessionAt - 100 }, true)
+      ).toBe(false);
+    });
+
+    it('rejects a session input reached after it began', () => {
+      expect(
+        isEdgeJumpScroll({ ...session, inputAt: session.sessionAt + 20 }, true)
+      ).toBe(false);
+    });
+
+    it('counts a session whose last input came 2000ms before it (tap after a fling)', () => {
+      expect(
+        isEdgeJumpScroll(
+          { ...session, inputAt: session.sessionAt - 2000 },
+          true
+        )
+      ).toBe(true);
+    });
+
+    it('rejects when no session has begun', () => {
+      expect(isEdgeJumpScroll(idle, true)).toBe(false);
+    });
+  });
+
+  it('never counts an input-less session without inputlessCounts', () => {
+    expect(isEdgeJumpScroll(session, false)).toBe(false);
+    expect(
+      isEdgeJumpScroll({ ...session, inputAt: session.sessionAt - 2000 }, false)
+    ).toBe(false);
+  });
+});
+
+describe('orderFillCandidates', () => {
+  // Pane 1000-2000. v* intersect it, including the two straddling each edge; aNear and bNear only touch an edge, so they sit outside it.
+  const candidates = [
+    { name: 'bFar', top: 2600, bottom: 2900, x: 0 },
+    { name: 'vC', top: 1500, bottom: 2100, x: 0 },
+    { name: 'aFar', top: 100, bottom: 400, x: 300 },
+    { name: 'vB', top: 900, bottom: 1300, x: 300 },
+    { name: 'bNear', top: 2000, bottom: 2300, x: 300 },
+    { name: 'vD', top: 1600, bottom: 2100, x: 300 },
+    { name: 'aNear', top: 700, bottom: 1000, x: 0 },
+    { name: 'vA', top: 900, bottom: 1400, x: 0 },
+  ];
+  const names = (order: 'forward' | 'reverse') =>
+    orderFillCandidates(candidates, 1000, 2000, order).map((c) => c.name);
+
+  it('forward: visible by top then x, then below by top, then above by bottom descending', () => {
+    expect(names('forward')).toEqual([
+      'vA',
+      'vB',
+      'vC',
+      'vD',
+      'bNear',
+      'bFar',
+      'aNear',
+      'aFar',
+    ]);
+  });
+
+  it('reverse: visible by bottom descending then x descending, then above, then below', () => {
+    expect(names('reverse')).toEqual([
+      'vD',
+      'vC',
+      'vA',
+      'vB',
+      'aNear',
+      'aFar',
+      'bNear',
+      'bFar',
+    ]);
+  });
+
+  it('leaves the input array unmutated', () => {
+    const before = candidates.map((c) => c.name);
+    const forward = orderFillCandidates(candidates, 1000, 2000, 'forward');
+    orderFillCandidates(candidates, 1000, 2000, 'reverse');
+    expect(candidates.map((c) => c.name)).toEqual(before);
+    expect(forward).not.toBe(candidates);
+  });
+});
+
+describe('hasCardHeightDrift', () => {
+  function el(): HTMLElement {
+    return document.createElement('div');
+  }
+
+  it('is false when every entry is within tolerance', () => {
+    const a = el();
+    const b = el();
+    const layout = new Map<Element, number>([
+      [a, 100],
+      [b, 200],
+    ]);
+    const entries = [
+      { target: a, borderBoxSize: [{ blockSize: 100.5 }] },
+      { target: b, borderBoxSize: [{ blockSize: 199 }] },
+    ];
+    expect(hasCardHeightDrift(entries, (t) => layout.get(t), 1)).toBe(false);
+  });
+
+  it('is true when one entry drifts beyond tolerance', () => {
+    const a = el();
+    const layout = new Map<Element, number>([[a, 100]]);
+    const entries = [{ target: a, borderBoxSize: [{ blockSize: 105 }] }];
+    expect(hasCardHeightDrift(entries, (t) => layout.get(t), 1)).toBe(true);
+  });
+
+  it('ignores an element that is no longer a virtual item (no layout height)', () => {
+    const a = el();
+    const entries = [{ target: a, borderBoxSize: [{ blockSize: 999 }] }];
+    expect(hasCardHeightDrift(entries, () => undefined, 1)).toBe(false);
+  });
+
+  it('falls back to offsetHeight when borderBoxSize is absent or empty', () => {
+    const a = el();
+    Object.defineProperty(a, 'offsetHeight', {
+      configurable: true,
+      value: 105,
+    });
+    const layout = new Map<Element, number>([[a, 100]]);
+    expect(hasCardHeightDrift([{ target: a }], (t) => layout.get(t), 1)).toBe(
+      true
+    );
+    expect(
+      hasCardHeightDrift(
+        [{ target: a, borderBoxSize: [] }],
+        (t) => layout.get(t),
+        1
+      )
+    ).toBe(true);
   });
 });

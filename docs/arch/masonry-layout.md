@@ -359,7 +359,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 
 ### Card height change detection (`cardResizeObserver`)
 
-- **Pattern**: Single `ResizeObserver` instance observes all mounted cards. RAF-debounced (cancel-and-reschedule — at most one reflow per frame).
+- **Pattern**: Single `ResizeObserver` instance observes all mounted cards; re-measures only when a delivery's height drifts from its layout height by more than 1px. RAF-debounced (cancel-and-reschedule — at most one reflow per frame).
 - **Purpose**: Catch-all safety net for CSS-only height changes that bypass the normal layout pipeline — cover ratio slider, text preview lines, title lines, thumbnail size settings, and any future height-changing events.
 - **Lifecycle**: Created once in `setupMasonryLayout` (guarded by `!this.cardResizeObserver`). Registered for disconnect on view unload. Cards are observed in `renderCard` and unobserved in `unmountVirtualItem`. On full re-render, `containerEl.empty()` removes all card DOM nodes — ResizeObserver stops tracking removed elements automatically, so no explicit `disconnect` is needed between re-renders. After initial layout, the spurious RAF from card creation is cancelled to avoid a redundant no-op remeasure.
 - **Guards (outer callback)**: Returns early if `resizeCorrectionTimeout !== null` (resize in progress), `isScrollRemeasurePending()`, `postResizeScrollActive`, `batchLayoutPending`, `lastLayoutCardWidth === 0` (pre-layout), or `!lastRenderedSettings`. Notably NOT gated on `hasUserScrolled` — CSS-only settings must trigger reflow before first scroll.

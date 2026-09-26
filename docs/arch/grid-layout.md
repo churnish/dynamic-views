@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, and committed-row lock mount ordering.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-26
 ---
 # Grid layout system
 
@@ -22,7 +22,7 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | `src/core/keyboard-nav.ts`     | DOM-based arrow navigation and hover-to-keyboard focus transfer.                                             |
 | `src/core/scroll-gradient.ts`  | Horizontal scroll gradients for property rows.                                                               |
 | `src/core/property-measure.ts` | Side-by-side property field width measurement + synchronous processing.                                     |
-| `src/core/virtual-scroll.ts`   | `VirtualItem` interface, `measureScalableHeight()`, `estimateUnmountedHeight()`, `syncVisibleItems()`.       |
+| `src/core/virtual-scroll.ts`   | `VirtualItem` interface, `measureScalableHeight()`, `estimateUnmountedHeight()`, and the direction and fill-order helpers shared with Masonry (`nextScrollDirection()`, `isEdgeJumpScroll()`, `orderFillCandidates()`). |
 | `src/core/data-transform.ts` | Normalizes Bases entries → `CardData` (`basesEntryToCardData`, `transformBasesEntries`).                      |
 | `src/core/settings-schema.ts`| Reads and resolves Bases view settings (`readBasesSettings`, `getBasesViewOptions`).                         |
 | `src/core/scroll-preservation.ts` | Scroll position save/restore across re-renders.                                                         |
@@ -355,7 +355,7 @@ WebKit skips the content-hidden tier entirely — it enters infinite reflow loop
 
 Phase 1 of `syncVirtualScroll()` controls which cards mount each frame. The committed-row lock ensures rows complete atomically — no partial rows (blank cards within a visible row).
 
-**Core idea**: Track a row identity (`groupKey` + `rowStartIndex`). Once any card from a row starts mounting, lock to that row until complete. When unlocked, pick the next row based on scroll context. Within a row, iterate left-to-right (or right-to-left for rows above the viewport during scroll-up).
+**Core idea**: Track a row identity (`groupKey` + `rowStartIndex`). Once any card from a row starts mounting, lock to that row until complete. When unlocked, pick the next row based on scroll context. Within a row, iterate left-to-right, or right-to-left while the view moves up (see [Row selection](#row-selection-step-3) for cold start).
 
 #### Algorithm (3-step loop)
 
@@ -379,22 +379,31 @@ Two modes based on scroll context:
 
 | Mode | Trigger | Selection | Within-row direction |
 |---|---|---|---|
-| Cold start | `!hasCommittedAnyRow` (first open) or `jumpPending` (scrollbar jump) | Visible rows topmost-first, then buffer by center proximity | Left-to-right. Reverse only for rows entirely above viewport (`rowBottom <= scrollTop`). |
+| Cold start | `!hasCommittedAnyRow` (first open), `jumpPending` (scrollbar jump) or `isEdgeJump()` (edge jump) | Visible rows topmost-first, then buffer by center proximity. After an upward non-edge jump (`coldReverse`), visible rows bottommost-first. | Left-to-right. Reverse for rows entirely above viewport (`rowBottom <= scrollTop`), and for every row after an upward non-edge jump. |
 | Continuous | Normal scroll after first row commits | Topmost unmounted for scroll-down, bottommost for scroll-up | Left-to-right for scroll-down, right-to-left for scroll-up |
 
-Cold start covers both first view open (zero mounted cards) and scrollbar jumps (teleportation with no directional context).
+Cold start covers first view open (zero mounted cards), scrollbar jumps and edge jumps:
+
+- **Topmost-first**: First opens, downward jumps and edge jumps fill the landing screen top to bottom, left to right.
+- **Bottommost-first**: An upward non-edge jump (scrollbar click, fast drag step) fills it bottom to top, right to left, like any upward scroll. The jump sets `scrollingDown` from its own delta, and `coldReverse` reads it while `jumpPending` holds.
+- **Edge jump**: A landing within 1px of the top or bottom edge that either follows an edge key (Home/End, ⌘↑/⌘↓) within `EDGE_KEY_FILL_MS`, or — on WebKit only — ends a scroll session no user input started. The second case is how a status-bar tap arrives on iPhone and iPad: no DOM event marks it. `isEdgeJumpScroll()` (`src/core/virtual-scroll.ts`) decides the timing and `CardViewShared.isEdgeJump()` adds the edge check. Once a landing counts, `isEdgeJump()` keeps returning true until the pane leaves that edge: a landing fill that outlasts `EDGE_KEY_FILL_MS` (a slow device, or the TEMP DEBUG slow mount) otherwise flipped to reverse partway through.
+- **Why input-less is WebKit-only**: A desktop scrollbar thumb drag delivers one `pointerdown` and then no `pointermove` until `pointerup`, so a drag that pauses past `SCROLL_IDLE_SYNC_MS` and resumes would look input-less.
+- **Input that starts a session**: A wheel, touch, pointer press or step key (Page Up/Down, Space, an arrow) no more than `SCROLL_INPUT_LEAD_MS` before the session's first scroll, or during it.
 
 #### Direction tracking
 
 Scroll direction uses a signed accumulator with `DIRECTION_ACCUM_THRESHOLD` (50px) hysteresis:
 
 ```
+if scrollDelta opposes the accumulator's sign: reset accumulator to 0
 scrollDirectionAccum += scrollDelta
-if opposite sign from previous: reset to 0
-if |accumulator| >= 50px: flip scrollingDown, clamp accumulator
+if |accumulator| > 50px: scrollingDown = its sign, clamp accumulator to ±50
 ```
 
 Filters trackpad micro-reversals (19-39px) during deceleration that would flip row selection order momentarily. Mice (discrete ticks) have no momentum — accumulator is irrelevant, direction flips correctly.
+
+- **Shared helper**: The accumulator is `nextScrollDirection()` (`src/core/virtual-scroll.ts`), which Masonry uses too.
+- **Programmatic writes are not movement**: Both views resync `lastSyncScrollTop` right after their own compensating `scrollTop` writes — Grid's `remeasureMountedCards()`, Masonry's `remeasureAndReposition()` and resize restore. Otherwise the sync that follows reads the write as a scroll delta: a -53px compensation right after a +12000px jump down flipped the rest of the landing fill to reverse.
 
 #### Velocity gate
 
@@ -413,7 +422,9 @@ Jump detected (|scrollDelta| > paneHeight, highVelocity)
   → scrollingDown = scrollDelta > 0
   → scrollDirectionAccum = 0
 
-Cold start fills visible rows topmost-first (jumpPending active)
+Cold start fills visible rows (jumpPending active):
+  topmost-first after a jump down or an edge jump,
+  bottommost-first, right to left after any other jump up
 
 All visible rows mounted
   → jumpPending = false
@@ -433,23 +444,26 @@ All visible rows mounted
 | `jumpPending` | `boolean` | Active during jump cold fill. Cleared when all visible rows mounted. |
 | `scrollingDown` | `boolean` | Current scroll direction (after accumulator threshold). Controls Step 3 row selection. |
 | `scrollDirectionAccum` | `number` | Signed accumulator filtering micro-reversals. Clamped to ±`DIRECTION_ACCUM_THRESHOLD`. |
-| `lastSyncScrollTop` | `number` | ScrollTop at last sync — computes velocity and delta. |
+| `lastSyncScrollTop` | `number` | ScrollTop at last sync — computes velocity and delta. Resynced after a compensating `scrollTop` write. |
 | `lastSyncTime` | `number` | Timestamp at last sync — computes velocity. |
 | `frameMountCount` | `number` | Per-frame mount accumulator across recursive sync calls. |
 | `scrollIdleSyncId` | `timeout \| null` | Scroll-idle fallback sync timer. |
+| `edgeKeyAt` | `number` | When Home/End or ⌘↑/⌘↓ was last pressed in the view's document. On `CardViewShared`, shared with Masonry. |
+| `scrollInputAt` | `number` | When a wheel, touch, pointer press or step key last reached the view. On `CardViewShared`, shared with Masonry. |
+| `scrollSessionAt` | `number` | When the current scroll session began: the first scroll after `SCROLL_IDLE_SYNC_MS` without one, stamped by `trackResizeScrollState()`. On `CardViewShared`, shared with Masonry. |
 
 #### Comparison with Masonry
 
-Masonry uses a different mount ordering strategy: frozen viewport-center anchor.
+Masonry fills by `orderFillCandidates()` (`src/core/virtual-scroll.ts`): each sync collects the unmounted cards in the mount zone and mounts visible cards first, in scroll order. Moving down or after an edge jump, that is top to bottom, left to right; moving up, bottom to top, right to left. Content-hidden-zone mounts wait until the mount zone is full, then go nearest the pane first, leading side first.
 
-| Aspect | Grid (committed-row lock) | Masonry (frozen anchor) |
+| Aspect | Grid (committed-row lock) | Masonry (directional fill) |
 |---|---|---|
 | Unit of work | Complete row (all columns) | Individual card |
-| Lock mechanism | Row identity (`groupKey` + `rowStartIndex`) | Anchor Y coordinate (frozen across continuation frames) |
-| Direction | Accumulated delta with 50px hysteresis | Two-pointer outward scan from anchor |
+| Lock mechanism | Row identity (`groupKey` + `rowStartIndex`) | None — each sync re-sorts the unmounted cards in the mount zone |
+| Direction | Shared `nextScrollDirection()` accumulator (50px hysteresis) | Shared `nextScrollDirection()` accumulator; an edge jump fills forward |
 | Row atomicity | Guaranteed — lock prevents partial rows | N/A — no row concept in absolute positioning |
-| Budget | `GRID_ROW_BUDGET` (2) rows/frame | `SCROLL_MOUNT_BUDGET` × `lastLayoutColumnCount` cards/frame |
-| Cold start | Topmost visible row first | Viewport center outward |
+| Budget | `GRID_ROW_BUDGET` (2) rows/frame | `GRID_ROW_BUDGET` × `lastLayoutColumnCount` cards/frame, `SCROLL_MOUNT_BUDGET` before the first layout |
+| Cold start | Topmost visible row first; bottommost after an upward non-edge jump | Topmost visible card first |
 
 Grid needs row atomicity because CSS Grid renders all items in a row simultaneously — a partial row shows blank cells. Masonry's absolute positioning means each card is independent.
 
@@ -462,6 +476,8 @@ The committed-row lock is the result of four prior approaches, each abandoned fo
 3. **Mounted-center anchor** — Scan outward from center of mounted cards. Failed: anchor drifts as cards mount, causing row splitting (7-10 frame delays for partial rows).
 4. **Frozen anchor** — Compute anchor once per scroll event, freeze for continuation frames. Worked (adopted for Masonry) but adds complexity for Grid where row atomicity is the real requirement. The committed-row lock is simpler and directly guarantees the invariant.
 
+Masonry later dropped the frozen anchor for directional fill (#384): filling outward from the anchor mounted the top row last after a jump to the top.
+
 #### Constants
 
 | Constant | Value | Purpose |
@@ -470,11 +486,13 @@ The committed-row lock is the result of four prior approaches, each abandoned fo
 | `DIRECTION_ACCUM_THRESHOLD` | 50 | Signed pixel threshold before direction flips. |
 | `HIGH_VELOCITY_THRESHOLD` | 4000 | Velocity (px/s) above which Step 3 is suppressed. |
 | `SCROLL_IDLE_SYNC_MS` | 150 | Idle debounce (ms) for fallback sync after scroll stops. |
+| `EDGE_KEY_FILL_MS` | 1000 | How long after an edge key a landing still counts as an edge jump — covers the smooth scroll's landing plus the scroll-idle sync after it. The landing then stays an edge jump until the pane leaves the edge. |
+| `SCROLL_INPUT_LEAD_MS` | 500 | How long before a session's first scroll an input still counts as starting it. |
 
 #### Invariants
 
 1. **Rows complete atomically.** Once `committedRow` is set, all items in that row mount before any other row starts. Prevents blank cells in CSS Grid rows.
-2. **Cold start is always topmost-first.** Jumps and first opens have no directional context — top-to-bottom matches user expectation.
+2. **Cold start fills in the direction of travel.** First opens, downward jumps and edge jumps fill topmost-first; an upward non-edge jump fills bottommost-first, right to left, like any upward scroll.
 3. **Velocity gate has recovery.** Scroll-idle fallback (`SCROLL_IDLE_SYNC_MS`) guarantees mounting resumes after scroll stops, even when velocity gate blocked both Step 3 and `budgetExhausted` reschedule.
 4. **Frame mount cap prevents cascade.** Recursive sync calls share `frameMountCount` — total mounts per top-level sync bounded by `GRID_ROW_BUDGET × columns`.
 5. **Jump carve-out is safe.** `|scrollDelta| > paneHeight` is impossible for multi-event scrollbar drags — each event moves less than a full viewport. Only single-frame teleportation (click-to-position) qualifies.
