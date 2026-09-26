@@ -1,12 +1,12 @@
 /**
- * Shared validation constants and repair predicates for ViewDefaults cleanup.
+ * Shared validation constants, and the per-key repair pass shared by the config repair (planViewConfigRepair, bases/view-config-repair.ts) and the stored-template cleanup (cleanupTemplateSettings, persistence.ts).
  */
 
 import type { SettingsTemplate, ViewDefaults, ViewKind } from '../types';
 import {
-  BASES_DEFAULTS,
   fromMinimumColumnsYaml,
   getMinimumColumnsDefault,
+  toMinimumColumnsYaml,
   VIEW_DEFAULTS,
 } from '../constants';
 import {
@@ -33,7 +33,6 @@ export const VALID_VIEW_VALUES = {
   imageFit: ['crop', 'contain'],
   propertyNamePosition: ['hide', 'inline', 'above'],
   rightSidePropertyPosition: ['left', 'column', 'right'],
-  minimumColumns: ['one', 'two'],
   iconPosition: ['left', 'right', 'top', 'bottom', 'title'],
   subtitlePosition: ['above', 'below'],
   titleColor: TEXT_COLOR_PRESETS,
@@ -55,10 +54,29 @@ export const VALID_VIEW_VALUES = {
  *  outside this type (e.g. 'cardSize') now fails to compile. */
 export type ValidatedViewKey = keyof typeof VALID_VIEW_VALUES;
 
+/** Each key's runtime `typeof` in a defaults table — the type a stored value must carry to be trusted. Shared by this module's ViewDefaults table and persistence.ts's plugin settings one. */
+export function valueTypesOf(defaults: object): Record<string, string> {
+  const types: Record<string, string> = {};
+  for (const [key, value] of Object.entries(defaults)) {
+    types[key] = typeof value;
+  }
+  return types;
+}
+
 /** Expected runtime types for ViewDefaults fields */
-export const VIEW_DEFAULTS_TYPES: Record<string, string> = {};
-for (const [key, value] of Object.entries(VIEW_DEFAULTS)) {
-  VIEW_DEFAULTS_TYPES[key] = typeof value;
+export const VIEW_DEFAULTS_TYPES: Record<string, string> =
+  valueTypesOf(VIEW_DEFAULTS);
+
+/** The entries of `values` that differ from `defaults` — the sparse form plugin settings (setPluginSettings) and view templates (extractBasesTemplate) are both stored in. */
+export function keepNonDefaultValues<T extends object>(
+  values: Partial<T>,
+  defaults: T
+): Partial<T> {
+  const sparse: Partial<T> = {};
+  for (const key of Object.keys(values) as (keyof T)[]) {
+    if (values[key] !== defaults[key]) sparse[key] = values[key];
+  }
+  return sparse;
 }
 
 /** Where a stored ViewDefaults value came from — the two disagree on type for some keys. */
@@ -68,13 +86,7 @@ export type ViewSettingStore = 'yaml' | 'template';
  * Whether `value` carries the type `key` expects in the given store. A key with
  * no entry in VIEW_DEFAULTS_TYPES is not ours to judge and always passes.
  *
- * Two keys are exempt because their stored type legitimately differs from the
- * VIEW_DEFAULTS one, and deleting a valid value is the worst outcome here:
- * minimumColumns is a YAML-only exemption — Bases YAML holds 'one'/'two'
- * against a numeric default, while a template stores the coerced number and
- * needs no exemption. embeddedHeight rides a text control, so Bases YAML holds
- * "300" where the default is a number; a template stores the cap already
- * parsed, so only the YAML side of embeddedHeight is exempt.
+ * embeddedHeight is exempt on the YAML side only, because deleting a valid value is the worst outcome here: it rides a text control, so Bases YAML holds "300" where the default is a number, while a template stores the cap already parsed. minimumColumns needs no exemption — repairViewSettingsRecord settles it against its store's own rule before this check.
  */
 export function hasExpectedValueType(
   key: string,
@@ -83,7 +95,6 @@ export function hasExpectedValueType(
 ): boolean {
   const expectedType = VIEW_DEFAULTS_TYPES[key];
   if (!expectedType) return true;
-  if (key === 'minimumColumns' && store === 'yaml') return true;
   if (key === 'embeddedHeight' && store === 'yaml') return true;
   return typeof value === expectedType;
 }
@@ -93,14 +104,8 @@ export function hasExpectedValueType(
  * field, the VIEW_DEFAULTS value when it is not, and `value` untouched for any
  * field that is not an enum. Callers compare against what they passed in to
  * learn whether a repair happened.
- *
- * minimumColumns is exempt because a template holds it as the number 1 or 2,
- * which VALID_VIEW_VALUES' string list ('one'/'two') would flag as invalid and
- * reset to the default — the YAML store's own 'one'/'two' strings already pass
- * that same check unexempted.
  */
 export function repairEnumValue(key: string, value: unknown): unknown {
-  if (key === 'minimumColumns') return value;
   // Explicitly widened: most callers pass a non-enum key (cardSize,
   // imageProperty, ...), so VALID_VIEW_VALUES genuinely has no entry for it —
   // the annotation keeps that possibility in the type despite
@@ -162,31 +167,59 @@ function normalizeNumericText(raw: string): string {
   return raw.trim().replace(/[\s,]/g, '').replace(/px$/i, '');
 }
 
-/** Options distinguishing the two repairViewSettingsRecord() callers. */
-export interface RepairViewSettingsOptions {
-  /** Passed through to hasExpectedValueType's per-store type exemptions. */
-  store: ViewSettingStore;
-  /** The full set of keys this record may carry — Bases-native keys plus
-   *  ViewDefaults for YAML, ViewDefaults alone for a template. */
+/** A stored template's repair (cleanupTemplateSettings, persistence.ts). */
+interface TemplateRepairOptions {
+  store: 'template';
+  /** Every key a template may carry — ViewDefaults alone. A template is plugin-owned data, so any other key is stale and deleted. */
   allowedKeys: ReadonlySet<string>;
-  /** View-type-specific minimumColumns default, for a template's sparse
-   *  carve-out and (when clampNumbers is set) the numeric validity check. */
+  /** The view type the template belongs to, read only by the minimumColumns carve-out: a template value equal to this type's own default is stripped. */
   viewType: ViewKind;
-  /** Templates clamp out-of-range numbers to the slider bounds and reject a
-   *  minimumColumns value that isn't exactly 1 or 2. YAML does neither: Bases'
-   *  own controls already keep a hand-set value in range, and a hand-edited
-   *  minimumColumns is a string outside repairEnumValue's reach either way. */
+  /** Clamp out-of-range numbers to the slider bounds, rounding every non-fractional one. A template's alone: it comes from a hand-editable data.json, where a view's config sits behind Bases' own controls and the reader's clamp. */
   clampNumbers?: boolean;
+}
+
+/** One view's config record repair (planViewConfigRepair, bases/view-config-repair.ts). */
+interface ConfigRepairOptions {
+  store: 'yaml';
+  /** This plugin's own retired keys, deleted wherever they appear. Every other key is left untouched: a view's config also carries Bases-native settings and other plugins' keys, and a layout switch keeps them all. */
+  retiredKeys: ReadonlySet<string>;
+  /** Keys the sparse pass never strips as default-equal, because another layout reads the same key with a default of its own. */
+  keepDefaultEqualKeys?: ReadonlySet<string>;
   /** The active template, when there is one. YAML's sparse pass preserves a
    *  VIEW_DEFAULTS-matching key the template shadows with a different value —
    *  the VIEW_DEFAULTS value is then a meaningful, explicit choice rather than
-   *  an accidental default. A template has no other template to compare
-   *  against, so it never passes this. */
+   *  an accidental default. A stored template has no other template to compare
+   *  against, which is why its own options carry no such field. */
   template?: SettingsTemplate;
   /** YAML's embeddedHeight rides a text control, so it is compared and
    *  normalized through parseEmbeddedHeight rather than a raw equality check.
    *  A template stores the cap already parsed and needs neither. */
   normalizeEmbeddedHeight?: boolean;
+}
+
+/** Options distinguishing the two repairViewSettingsRecord() callers. `store` selects the stale-key filter, hasExpectedValueType's type exemptions and the minimumColumns rule. */
+export type RepairViewSettingsOptions =
+  TemplateRepairOptions | ConfigRepairOptions;
+
+/**
+ * The value a stored minimumColumns should hold, or undefined to delete it — each store's whole rule, applied once. Unlike every other enum field there is no per-field default to repair an invalid value to, so it is deleted rather than reset.
+ *
+ * A view's config holds Bases' dropdown spelling: a readable number is rewritten to it, because the dropdown displays only its own strings. A valid value there is never stripped as default-equal — it is always a deliberate choice (the dropdown, a template, or a layout switch's carry-over), and the default differs per layout, so stripping it would change the column count after a switch.
+ *
+ * A template holds the resolved number, stripped against its own view type's default like any other default-equal key.
+ */
+function repairMinimumColumns(
+  value: unknown,
+  options: RepairViewSettingsOptions
+): unknown {
+  if (options.store === 'yaml') {
+    const columns = fromMinimumColumnsYaml(value);
+    return columns === undefined ? undefined : toMinimumColumnsYaml(columns);
+  }
+  if (value !== 1 && value !== 2) return undefined;
+  return value === getMinimumColumnsDefault(options.viewType)
+    ? undefined
+    : value;
 }
 
 /**
@@ -195,30 +228,37 @@ export interface RepairViewSettingsOptions {
  * stored template (cleanupTemplateSettings, persistence.ts). Mutates `record`
  * in place and returns whether anything changed.
  *
- * Skeleton: an allowlist filter, a type check, enum repair, then a sparse pass
- * that drops VIEW_DEFAULTS-matching keys — skipping BASES_DEFAULTS keys, and
- * carving out minimumColumns: a template drops it against its view-type
- * default, a view's config never drops a valid value. The options above cover
- * the real differences between the two callers.
+ * Skeleton: a stale-key filter (a template's allowlist, or the config's denylist of retired keys), minimumColumns settled by its store's rule (repairMinimumColumns), a type check, enum repair, then a sparse pass that drops VIEW_DEFAULTS-matching keys — skipping minimumColumns. Type, enum and sparse repair touch only VIEW_DEFAULTS keys, so a key the filter keeps and this plugin does not own is left exactly as found. The options above cover the real differences between the two callers.
  */
 export function repairViewSettingsRecord(
   record: Record<string, unknown>,
   options: RepairViewSettingsOptions
 ): boolean {
-  const {
-    store,
-    allowedKeys,
-    viewType,
-    clampNumbers,
-    template,
-    normalizeEmbeddedHeight,
-  } = options;
+  const { store } = options;
+  const clampNumbers = options.store === 'template' && options.clampNumbers;
+  const template = options.store === 'yaml' ? options.template : undefined;
+  const normalizeEmbeddedHeight =
+    options.store === 'yaml' && options.normalizeEmbeddedHeight;
   let changed = false;
 
   for (const key of Object.keys(record)) {
-    if (!allowedKeys.has(key)) {
+    const isStale =
+      options.store === 'template'
+        ? !options.allowedKeys.has(key)
+        : options.retiredKeys.has(key);
+    if (isStale) {
       delete record[key];
       changed = true;
+      continue;
+    }
+
+    if (key === 'minimumColumns') {
+      const repaired = repairMinimumColumns(record[key], options);
+      if (repaired !== record[key]) {
+        if (repaired === undefined) delete record[key];
+        else record[key] = repaired;
+        changed = true;
+      }
       continue;
     }
 
@@ -229,18 +269,6 @@ export function repairViewSettingsRecord(
     }
 
     if (clampNumbers) {
-      // minimumColumns has no VIEW_DEFAULTS_RANGES entry and is exempt from
-      // repairEnumValue below, so it needs its own validity check here —
-      // anything but exactly 1 or 2 is a corrupted or hand-edited value with
-      // no per-field default to repair it to.
-      if (key === 'minimumColumns') {
-        if (record[key] !== 1 && record[key] !== 2) {
-          delete record[key];
-          changed = true;
-        }
-        continue;
-      }
-
       const range = VIEW_DEFAULTS_RANGES[key];
       const rawValue = record[key];
       if (range && typeof rawValue === 'number') {
@@ -263,28 +291,10 @@ export function repairViewSettingsRecord(
   }
 
   for (const key of Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]) {
-    if (key in BASES_DEFAULTS) continue;
+    // minimumColumns was settled in the loop above, by its store's own rule
+    if (key === 'minimumColumns') continue;
     const value = record[key];
     if (value === undefined) continue;
-
-    if (key === 'minimumColumns') {
-      if (store === 'yaml') {
-        // No per-field default to repair an unparseable value to, unlike
-        // every other enum — delete rather than reset.
-        if (fromMinimumColumnsYaml(value) === undefined) {
-          delete record[key];
-          changed = true;
-        }
-        // Never stripped as default-equal: a stored value is always a deliberate choice (the dropdown or a template), and the default differs per layout, so stripping it would change the column count after a layout switch.
-      } else if (
-        value === getMinimumColumnsDefault(viewType) &&
-        !(template && key in template)
-      ) {
-        delete record[key];
-        changed = true;
-      }
-      continue;
-    }
 
     const isDefault =
       normalizeEmbeddedHeight && key === 'embeddedHeight'
@@ -294,6 +304,8 @@ export function repairViewSettingsRecord(
     if (isDefault) {
       // Preserve if the active template would change the effective default.
       if (template && key in template) continue;
+      if (options.store === 'yaml' && options.keepDefaultEqualKeys?.has(key))
+        continue;
       delete record[key];
       changed = true;
     } else if (normalizeEmbeddedHeight && key === 'embeddedHeight') {

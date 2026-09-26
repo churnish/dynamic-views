@@ -48,6 +48,8 @@ pm.setSettingsTemplate('masonry', template);   // Bases Masonry
 pm.getSettingsTemplate('grid');
 ```
 
+**Check the active template before a template-sensitive probe.** Whichever template is currently saved for a kind changes what a repair produces: gap-fill seeds an uninitialized view from it, and the sparse pass keeps a key alive that would otherwise be dropped as default-equal, whenever the active template names that key explicitly. Call `pm.getSettingsTemplate(kind)` first to confirm what is actually active — a template left over from an earlier check otherwise makes an unrelated repair look wrong.
+
 ### Plugin-level settings
 
 ```js
@@ -172,7 +174,7 @@ Shadows apply in standalone `.base` files only — an embed's `overflow: hidden`
 
 | Key | Type | Default (Grid) | Default (Masonry) | Values | Notes |
 |---|---|---|---|---|---|
-| `minimumColumns` | `1 \| 2` | `1` | `2` | `1`, `2` | Bases YAML: `'one'`/`'two'` strings |
+| `minimumColumns` | `1 \| 2` | `1` | `2` | `1`, `2` | Bases YAML: `'one'`/`'two'` strings. A stored value is kept across a Grid ↔ Masonry switch; with nothing stored, a switch keeps the column count the view was showing |
 | `cardGap` | `number` | `8` | `8` | 0–64 px | Gap between cards. Also sets the view edge inset, floored at 12px. Slider hidden on phone |
 | `embeddedHeight` | `number` | `0` | `0` | Whole px, no ceiling | **Not** CSS-only. A text field, not a slider. Applies only inside `.bases-embed`, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. The default `0`, a blank field, a negative number or free text all mean no cap, matching native Bases embeds, which carry no cap at all. A trailing `px` and thousands separators are accepted |
 | `viewBackgroundColor` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colours, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
@@ -220,7 +222,7 @@ The `cssclasses` setting adds classes to the `.dynamic-views` container. A CSS s
 
 Settings resolve through layered merges. Highest priority wins.
 
-`config.get()` > `template` > `BASES_DEFAULTS` > `VIEW_DEFAULTS` > `pluginSettings`
+`config.get()` > `template` > `VIEW_DEFAULTS` (with the layout's own `minimumColumns` default) > `pluginSettings`
 
 See [settings-resolution.md](../arch/settings-resolution.md) for the full pipeline, sparse storage, type coercion, and invariants.
 
@@ -234,10 +236,10 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 
 ## Caveats
 
-- **Sparse storage**: Setting a key to its default value removes it from storage. Setting ALL keys to defaults deletes the entire state entry.
+- **Sparse storage**: A view key equal to its default is dropped from the `.base` file the next time the view is repaired — its first visible render after the file is opened — except `cardSize`, `imageFit`, `minimumColumns` and any key the active template names. Plugin settings and templates store only non-default values, and an empty template is deleted.
 - **No `getGlobalSettings`/`setGlobalSettings`**: These methods do NOT exist on `persistenceManager`. Use `getPluginSettings`/`setPluginSettings` instead.
 - **Bases YAML re-parse**: Editing a `.base` file requires closing and reopening the leaf for changes to take effect. `openFile` on the same leaf does NOT re-parse.
-- **minimumColumns coercion**: Bases YAML stores `'one'`/`'two'` strings; internal types use `1`/`2` numbers. Set the string value when editing YAML directly.
+- **minimumColumns coercion**: Bases YAML stores `'one'`/`'two'` strings; internal types use `1`/`2` numbers. A hand-written `1`/`2` is read too, and rewritten to the string on the view's next repair, since the dropdown shows only its own strings.
 - **Qualified property ids**: `titleProperty`, `subtitleProperty`, `urlProperty`, `textPreviewProperty`, `imageProperty` and `iconProperty` are blanked unless their value is displayed, tested against `config.getOrder()` the way Obsidian's own `getAsPropertyId` reads a stored id: a value carrying a Bases prefix (`note.`, `file.`, `formula.`) as is, a bare `file` as the file itself, and any other bare name as the note property of that name. A bare `url` is therefore read as the displayed `note.url` property, not blanked — the property must still be present in `order` at all, but a hand-edited bare name resolves correctly rather than needing the qualified form. The Bases property picker in the settings panel does its own, separate lookup: it matches the stored value against its filtered candidates by exact id, and a bare value that misses shows as the raw name beside a question-mark icon rather than the correct selection — never blank — until the picker is used to re-select the property. This reading is resolution-time only; the `.base` file itself is never rewritten.
 - **`urlProperty` pane targeting**: the URL button, and bare URLs rendered in property rows and subtitles, follow the same modifier keys as file opens — Mod for a new tab, Mod+Alt for a split, Mod+Alt+Shift for a new window — and land in the counterpart pane when the base's tab is pinned. Whether the click lands in an Obsidian pane at all, or falls through to the system browser, is decided by the Web viewer core plugin, not by this setting.
 - **Stale config guards**: Obsidian fires duplicate `onDataUpdated()` callbacks with stale values. `imageFormat` and `propertyNamePosition` have guards — see [settings-resolution.md](../arch/settings-resolution.md).

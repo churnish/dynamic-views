@@ -79,7 +79,7 @@ These are excluded from the settings hash so they don't trigger a full DOM rebui
 Called from `processDataUpdate()`. Merges settings from multiple layers (highest priority first):
 
 ```
-config.get(key)  →  templateOverrides  →  BASES_DEFAULTS  →  VIEW_DEFAULTS  →  pluginSettings
+config.get(key)  →  templateOverrides  →  VIEW_DEFAULTS (+ layout's minimumColumns default)  →  pluginSettings
 ```
 
 See `settings-resolution.md` for the full merge pipeline and type coercion rules.

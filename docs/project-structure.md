@@ -21,6 +21,7 @@ dynamic-views/
 │   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
+│   │   ├── grid-equalize.ts          # Grid row height equalization for contain-fit covers/posters: every card in a row takes the tallest image ratio in the row
 │   │   ├── grid-view.ts              # Grid layout view
 │   │   ├── full-screen.ts              # Full screen mobile scrolling + createFullScreenController() factory
 │   │   ├── masonry-view.ts           # Masonry layout view
@@ -28,7 +29,7 @@ dynamic-views/
 │   │   ├── stale-views.ts            # Rebuilds card views a previous module load created, on the first plugin reload after
 │   │   ├── utils.ts                  # Context menus, toolbar, property management
 │   │   ├── view-config-repair.ts     # `planViewConfigRepair()` — pure `.base` view config repair-patch computation: retired-marker mapping, template gap-fill, title seeding, key/type/enum cleanup, `embeddedHeight` normalization
-│   │   └── view-context.ts           # Per-config record of whether a view last rendered in an embed — the one thing the settings schema cannot see for itself
+│   │   └── view-context.ts           # Per-config record of whether a view last rendered in an embed, and which layout (Grid or Masonry) it last rendered as — the settings schema cannot see either for itself, and the latter lets a layout switch carry `minimumColumns` over
 │   │
 │   ├── core/                         # Core logic (shared across views)
 │   │   ├── card-data.ts              # CardData + CardHandle type definitions
@@ -58,8 +59,10 @@ dynamic-views/
 │   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery) + shared visibility reset IO for multi-image covers and thumbnails
 │   │   ├── notebook-navigator.ts     # Notebook Navigator plugin integration
 │   │   ├── opaque-scan.ts            # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
+│   │   ├── open-file-action.ts       # Per-view open file action classes (open on title vs on card), set on the view container
 │   │   ├── pane-target.ts            # Owning-leaf lookup, pinned-aware pane type resolution for file and URL opens, web viewer routing
 │   │   ├── poster.ts                 # Poster format utilities (static clipping, scroll reset)
+│   │   ├── preset-values.ts          # Preset option lists — the single source every string-preset view setting's type, validation and schema options derive from
 │   │   ├── property-display.ts       # Property display names, settings normalization
 │   │   ├── property-extraction.ts    # Bases entry value extraction (first/all property values)
 │   │   ├── property-helpers.ts       # Type-checking for tags, timestamps, checkboxes; compact wrapping detection
@@ -85,12 +88,14 @@ dynamic-views/
 │   │   ├── bases-embed.ts            # The `.bases-embed` wrapper an element sits inside, covering both embed forms
 │   │   ├── body-class.ts             # Main-window body class reads for app-wide state (`is-mobile`, `is-phone`)
 │   │   ├── card-spacing.ts           # Card gap reads for the layout math, cached per view container
+│   │   ├── class-swap.ts             # Swap one class out of a mutually exclusive group, comparing first so unchanged updates leave the tree clean
 │   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
 │   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
+│   │   ├── notice.ts                 # Notice creation with the detached-container re-attach workaround
 │   │   ├── owner-window.ts           # Popout-safe window reference from DOM element
 │   │   ├── plain-record.ts           # Plain-object guard for untrusted stored data (data.json, localStorage)
 │   │   └── sanitize.ts               # Control character removal (localStorage safety)
@@ -104,6 +109,7 @@ dynamic-views/
 ├── styles/                           # SCSS source (compiled to styles.css)
 │   ├── card/                         # Card internals
 │   │   ├── _backdrop.scss            # Backdrop image format
+│   │   ├── _border-colors.scss       # Card border color presets, gated on the view container
 │   │   ├── _core.scss                # Card container, borders, backgrounds, border/background color presets
 │   │   ├── _cover-elements.scss      # Cover element styling, hover zoom, cover-content border, crop/fit/background
 │   │   ├── _cover-placeholders.scss  # Placeholder/skeleton styles and visibility
@@ -118,9 +124,11 @@ dynamic-views/
 │   │   ├── _url-button.scss          # URL button: in-header glyph, cover top-right variants, hover background
 │   │   └── _url-button-selectors.scss # Shared URL button selector variables (emits no CSS)
 │   │
+│   ├── _color-presets.scss           # Shared color preset list for the card background, shadow color and view background loops
 │   ├── _compact.scss                 # Narrow pane breakpoints, compact toolbar
 │   ├── _container.scss               # Container queries, width system, scroll fade
 │   ├── _focus.scss                   # Focus rings, focus-visible
+│   ├── _full-screen.scss             # Phone full screen: hides the view header, Bases toolbar and search row while bars are hidden
 │   ├── _grid-masonry-shared.scss     # Shared card views layout: groups, group headings, card foundation, content-visibility
 │   ├── _grid-view.scss               # Grid: CSS Grid columns, subgrid, grid spacing
 │   ├── _hover-and-touch.scss          # Hover and touch visual feedback, cursor gating
@@ -131,7 +139,7 @@ dynamic-views/
 │   ├── _scroll-gradient.scss         # Horizontal/vertical gradient masks for scrollable content
 │   ├── _selectors.scss               # Shared structural selectors — the two ancestor chains that scope rules to this plugin's views
 │   ├── _tags.scss                    # Tag styles (outline/fill/plaintext/theme)
-│   ├── _text-interaction.scss        # Text selectability + cursor rules (open-on-title, poster-revealed)
+│   ├── _text-selection.scss          # Text selectability + cursor rules (open-on-title, poster-revealed)
 │   ├── _utilities.scss               # Utility classes
 │   ├── _variables.scss               # Derived CSS custom properties
 │   └── main.scss                     # Entry point — @use's all partials in order
@@ -140,13 +148,16 @@ dynamic-views/
 │   ├── __mocks__/
 │   │   └── obsidian.ts
 │   ├── bases/
+│   │   ├── base-file.test.ts
 │   │   ├── batch-slicing.test.ts
+│   │   ├── card-view-shared.test.ts
 │   │   ├── change-detection.test.ts
 │   │   ├── correction-guards.test.ts
 │   │   ├── full-screen-factory.test.ts
 │   │   ├── grid-equalize.test.ts
 │   │   ├── grid-scroll.test.ts
 │   │   ├── group-heading.test.ts
+│   │   ├── hidden-render-replay.test.ts
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── proportional-layout.test.ts
 │   │   ├── shared-renderer.test.ts
@@ -156,6 +167,7 @@ dynamic-views/
 │   │   ├── utils.test.ts
 │   │   └── view-config-repair.test.ts
 │   ├── core/
+│   │   ├── color-scale-probe.test.ts
 │   │   ├── constants.test.ts
 │   │   ├── content-loader.test.ts
 │   │   ├── content-visibility.test.ts
@@ -175,15 +187,20 @@ dynamic-views/
 │   │   ├── image-viewer-hover.test.ts
 │   │   ├── image-viewer-preload.test.ts
 │   │   ├── image.test.ts
+│   │   ├── keyboard-nav-arrows.test.ts
 │   │   ├── keyboard-nav-cull-guard.test.ts
 │   │   ├── keyboard-nav-delete-focus.test.ts
 │   │   ├── keyboard-nav-hover-attach.test.ts
+│   │   ├── keyboard-nav-masonry-groups.test.ts
+│   │   ├── keyboard-nav-reveal-plan.test.ts
 │   │   ├── keyboard-nav-ring.test.ts
 │   │   ├── keyboard-nav-scroll-cancel.test.ts
 │   │   ├── multi-image-icon.test.ts
 │   │   ├── multi-image-nav.test.ts
 │   │   ├── opaque-scan.test.ts
+│   │   ├── open-file-action.test.ts
 │   │   ├── pane-target.test.ts
+│   │   ├── poster-paragraph-clamp.test.ts
 │   │   ├── poster.test.ts
 │   │   ├── property-display.test.ts
 │   │   ├── property-extraction.test.ts
@@ -196,6 +213,7 @@ dynamic-views/
 │   │   ├── settings-schema.test.ts
 │   │   ├── slideshow-blob-cache.test.ts
 │   │   ├── slideshow-navigator.test.ts
+│   │   ├── slideshow-preload.test.ts
 │   │   ├── slideshow-wheel-guard.test.ts
 │   │   ├── text-preview-dom.test.ts
 │   │   ├── text-preview.test.ts
@@ -203,6 +221,7 @@ dynamic-views/
 │   │   ├── user-scroll-intent.test.ts
 │   │   ├── viewer-navigation.test.ts
 │   │   ├── view-colors.test.ts
+│   │   ├── view-validation.test.ts
 │   │   ├── virtual-scroll.test.ts
 │   │   └── youtube-preview.test.ts
 │   ├── helpers/                      # Shared test fixture factories
@@ -212,14 +231,17 @@ dynamic-views/
 │   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub + finishAnimations, setup/teardown
 │   ├── utils/
 │   │   ├── card-spacing.test.ts
+│   │   ├── class-swap.test.ts
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts
 │   │   ├── icon-name.test.ts
 │   │   ├── link-parser.test.ts
 │   │   ├── masonry-layout.test.ts
 │   │   └── sanitize.test.ts
+│   ├── constants.test.ts
 │   ├── main.test.ts
 │   ├── persistence.test.ts
+│   ├── plugin-settings.test.ts
 │   ├── setup.ts
 │   └── version-bump.test.ts
 │

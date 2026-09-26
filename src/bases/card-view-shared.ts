@@ -35,7 +35,7 @@ import {
   anyChangeIsRenderedDisplay,
   anyCssOnlyChangeAffectsWidths,
 } from './change-detection';
-import { getConfigBaseFile, isUninitializedViewConfig } from './base-file';
+import { getConfigBaseFile, newViewOverridesFor } from './base-file';
 import {
   planViewConfigRepair,
   readViewConfigRecord,
@@ -51,7 +51,6 @@ import {
   CARD_VIEWS,
   PLUGIN_SETTINGS,
   PLUGIN_SETTINGS_CHANGE,
-  newViewOverrides,
 } from '../constants';
 import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
@@ -199,7 +198,7 @@ export abstract class CardViewShared extends BasesView {
   private hiddenRenderRevealObserver: ResizeObserver | null = null;
   /** Config the last repairConfig() call ran against — a reload or view switch hands the view a new object, which repairConfig() then repairs again. */
   private repairedConfig: BasesViewConfig | null = null;
-  /** Settings the last completed render resolved, and the config identifying the view they were resolved for. Written only by recordRenderedSettings so they can never drift apart. */
+  /** Settings the last update resolved at its start — before change detection, so an update that then skips or abandons its render still records them — and the config identifying the view they were resolved for. Written only by recordRenderedSettings so they can never drift apart. */
   protected lastRenderedSettings: ResolvedSettings | null = null;
   private lastRenderedConfig: unknown = null;
   protected totalEntries: number = 0;
@@ -286,7 +285,7 @@ export abstract class CardViewShared extends BasesView {
       plugin.persistenceManager.getSettingsTemplate(this.viewKind),
       lastRenderedKind(config)
     );
-    // One public set per key: batching through getAll()'s live object would save a few milliseconds once per new view, but skip anything Obsidian's set() checks
+    // One public set per key: batching through getAll()'s live object would save a few milliseconds once per new view, but bypass set() — which in 1.14.2 only writes the key and saves, checking nothing — so anything a later Obsidian adds there would be skipped
     for (const [key, value] of patch) config.set(key, value);
     // After the patch lands, so a later layout switch reads what THIS render showed rather than the one before it.
     recordConfigKind(config, this.viewKind);
@@ -1628,23 +1627,24 @@ export abstract class CardViewShared extends BasesView {
    * Normally a no-op: repairConfig() has already written the template and the title seed into the config before the settings read. It covers a config repairConfig() has not reached yet — a group expansion between a config swap and the next update, for instance. Template spread last — a template that names a title must win over the seed.
    */
   protected newViewTemplateOverrides(): Partial<ViewDefaults> | undefined {
-    if (!isUninitializedViewConfig(this.config)) return undefined;
-    return newViewOverrides(
-      this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+    return newViewOverridesFor(
+      this.config,
+      this.viewKind,
+      this.plugin?.persistenceManager
     );
   }
 
-  /** Read settings and normalize property names in place — downstream code uses pre-normalized values. */
-  protected readNormalizedSettings(
-    templateOverrides?: Partial<ViewDefaults>
-  ): ResolvedSettings {
+  /** Settings for the current render — the render path's ordinary way to read settings, with new-view template overrides applied and property names normalized in place, since downstream code uses pre-normalized values. */
+  protected readCurrentSettings(): ResolvedSettings {
     const settings = readBasesSettings(
       this.config,
       // Defaults for a render already under way when the plugin was disabled — the view is rebuilt on re-enable
       this.plugin?.persistenceManager.getPluginSettings() ?? PLUGIN_SETTINGS,
       this.viewKind,
-      this.staleConfigFallback(),
-      templateOverrides
+      {
+        previousSettings: this.staleConfigFallback(),
+        templateOverrides: this.newViewTemplateOverrides(),
+      }
     );
     const { displayToSyntax, syntaxToDisplay } = buildPropertyNameMaps(
       this.config,
@@ -1682,12 +1682,7 @@ export abstract class CardViewShared extends BasesView {
     return settings;
   }
 
-  /** Settings for the current render — readNormalizedSettings with new-view template overrides applied, the render path's ordinary way to read settings. */
-  protected readCurrentSettings(): ResolvedSettings {
-    return this.readNormalizedSettings(this.newViewTemplateOverrides());
-  }
-
-  /** Record a completed render's settings, paired with the config they came from — an unpaired assignment would silently restore the cross-view leak staleConfigFallback exists to prevent. */
+  /** Record the settings an update just resolved, at its start and before its change detection, paired with the config they came from — an unpaired assignment would silently restore the cross-view leak staleConfigFallback exists to prevent. */
   protected recordRenderedSettings(settings: ResolvedSettings): void {
     this.lastRenderedSettings = settings;
     this.lastRenderedConfig = this.config;

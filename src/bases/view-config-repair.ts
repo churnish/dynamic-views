@@ -7,48 +7,157 @@
  */
 
 import type { BasesViewConfig } from 'obsidian';
-import type { SettingsTemplate, ViewDefaults, ViewKind } from '../types';
+import type { SettingsTemplate, ViewKind } from '../types';
 import {
+  carriedMinimumColumnsKind,
   getMinimumColumnsDefault,
   SEEDED_TITLE_PROPERTY,
   toMinimumColumnsYaml,
-  VIEW_DEFAULTS,
 } from '../constants';
 import { repairViewSettingsRecord } from '../core/view-validation';
 import { isUninitializedViewRecord } from './base-file';
 
 /**
- * Keys allowed in a view's config record — the `data` a live config's `getAll()` returns, or the same shape `createBaseFile` builds for a new view.
+ * Keys this plugin wrote into a view's config record in an earlier version and no longer reads — the only keys the repair deletes outright.
  *
- * Bases' own properties (`type`, `name`, `filters`, `groupBy`, `order`, `sort`, `limit`, `summaries`) live on the config itself and never enter that record, so they need no entry.
+ * A denylist rather than an allowlist because the record is not this plugin's alone. Obsidian round-trips unknown view keys, and a layout switch keeps the view's `data`, so the record also holds Obsidian's own Table, Cards, List and Kanban settings and other plugins' keys — Obsidian's Maps view stores `center`, `defaultZoom`, `mapTiles` and more there. Deleting those would reset them on a switch to Grid or Masonry and back.
  *
- * The native keys below are what Obsidian's own Table, Cards, List and Board views store in `data`. A layout switch keeps the view's `data`, so they stay allowed: stripping them would reset those settings when the view is switched back. `cardSize` and `imageFit` are also Dynamic Views' own keys and get this plugin's validation.
+ * Derived from main-line git history, not recalled: every key the view defaults object ever held (`DEFAULT_VIEW_SETTINGS`, renamed `VIEW_DEFAULTS`, and its former `BASES_DEFAULTS` overlay, all in `src/constants.ts`), every `key` the Bases view options schema ever declared (`getBasesViewOptions` and `getMasonryViewOptions`, in `src/shared/settings-schema.ts` and later `src/core/settings-schema.ts`), and every key the plugin set on a view itself through `config.set()` or a direct `.base` rewrite — minus today's `VIEW_DEFAULTS` keys, the live markers `newView` and `isTemplate`, and `imageAspectRatio`, which is also a native Cards and Kanban key. Keys only the early combined `DEFAULT_SETTINGS` table held never reached a view's config, so they are not listed.
  *
- * Checked against Obsidian 1.14.2 (app.js). Forward-compatibility risk accepted: a native key a later version adds is stripped until it is listed here.
+ * A key retired from `VIEW_DEFAULTS` later must be added here, or it lingers in every `.base` file that ever stored it.
  */
-const ALLOWED_VIEW_KEYS = new Set<string>([
-  // Table
-  'columnSize',
-  'rowHeight',
-  // Cards
+export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
+  // Markers the plugin set on a view itself
+  '__isTemplate',
+  '__templateSetAt',
+  '_dvInitialized',
+  '_dynamic-views-initialized',
+  // `id` and `ctime` were written too, but are names another plugin's view could use for its own data, so they are left in place: a stale one is inert, a deleted foreign one is lost
+  'templateSetAt',
+  // The numbered property and metadata slots of the early layouts
+  'metadataDisplay1',
+  'metadataDisplay2',
+  'metadataDisplay3',
+  'metadataDisplay4',
+  'metadataDisplayLeft',
+  'metadataDisplayRight',
+  'metadataLayout12SideBySide',
+  'metadataLayout34SideBySide',
+  'propertyDisplay1',
+  'propertyDisplay2',
+  'propertyDisplay3',
+  'propertyDisplay4',
+  'propertyDisplay5',
+  'propertyDisplay6',
+  'propertyDisplay7',
+  'propertyDisplay8',
+  'propertyDisplay9',
+  'propertyDisplay10',
+  'propertyDisplay11',
+  'propertyDisplay12',
+  'propertyDisplay13',
+  'propertyDisplay14',
+  'propertyGroup1Position',
+  'propertyGroup1SideBySide',
+  'propertyGroup2Position',
+  'propertyGroup2SideBySide',
+  'propertyGroup3Position',
+  'propertyGroup3SideBySide',
+  'propertyGroup4Position',
+  'propertyGroup4SideBySide',
+  'propertyGroup5Position',
+  'propertyGroup5SideBySide',
+  'propertyGroup6Position',
+  'propertyGroup6SideBySide',
+  'propertyGroup7Position',
+  'propertyGroup7SideBySide',
+  'propertyLayout12SideBySide',
+  'propertyLayout34SideBySide',
+  'propertyLayout56SideBySide',
+  'propertyLayout78SideBySide',
+  'propertyLayout910SideBySide',
+  'propertyLayout1112SideBySide',
+  'propertyLayout1314SideBySide',
+  'propertySet1Above',
+  'propertySet1Position',
+  'propertySet1PositionOnTop',
+  'propertySet1SideBySide',
+  'propertySet2Above',
+  'propertySet2Position',
+  'propertySet2PositionOnTop',
+  'propertySet2SideBySide',
+  'propertySet3Above',
+  'propertySet3Position',
+  'propertySet3PositionOnTop',
+  'propertySet3SideBySide',
+  'propertySet4Above',
+  'propertySet4Position',
+  'propertySet4PositionOnTop',
+  'propertySet4SideBySide',
+  'propertySet5Above',
+  'propertySet5Position',
+  'propertySet5PositionOnTop',
+  'propertySet5SideBySide',
+  'propertySet6Above',
+  'propertySet6Position',
+  'propertySet6PositionOnTop',
+  'propertySet6SideBySide',
+  'propertySet7Above',
+  'propertySet7Position',
+  'propertySet7PositionOnTop',
+  'propertySet7SideBySide',
+  // Every other retired setting
+  'addCardBackground',
+  'alwaysOmitFirstLine',
+  'ambientBackground',
+  'cardBottomDisplay',
+  'cardColor',
+  'cardColorCustom',
+  'cardGapDesktop',
+  'cardGapPhone',
+  'coverFitMode',
+  'createdProperty',
+  'descriptionProperty',
+  'displayFirstAsTitle',
+  'displaySecondAsSubtitle',
+  'fallbackToContent',
+  'fallbackToCtime',
+  'fallbackToEmbeds',
+  'fallbackToMtime',
+  'formatFirstAsTitle',
+  'formatSecondAsSubtitle',
+  'invertPairingForProperty',
+  'invertPositionForProperty',
+  'listMarker',
+  'minMasonryColumns',
+  'modifiedProperty',
+  'openFileAction',
+  'pairProperties',
+  'pairedPropertyLayout',
+  'posterInteractToReveal',
+  'propertyLabels',
+  'propertyNames',
+  'queryHeight',
+  'rightPropertyPosition',
+  'showTextPreview',
+  'showThumbnails',
+  'showTimestamp',
+  'showTimestampIcon',
+  'showTitle',
+  'thumbnailCacheSize',
+  'thumbnailPosition',
+  'viewBackground',
+  'viewBackgroundCustom',
+]);
+
+/**
+ * Dynamic Views settings whose names Obsidian's own layouts also read from the same view data, with defaults of their own (native Cards sizes cards at 200, this plugin at 300).
+ *
+ * Never stripped as default-equal: a Cards view sized 300 that is switched to Grid and back must still be 300, not Cards' own default.
+ */
+const KEYS_SHARED_WITH_NATIVE_VIEWS: ReadonlySet<string> = new Set([
   'cardSize',
-  // Cards, Board
-  'image',
   'imageFit',
-  'imageAspectRatio',
-  // List
-  'markers',
-  'indentProperties',
-  'separator',
-  // Board
-  'hideEmptyGroups',
-  'groupOrder',
-  'columnWidth',
-  // Dynamic Views settings (ViewDefaults)
-  ...(Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]),
-  // Internal markers
-  'isTemplate',
-  'newView',
 ]);
 
 /**
@@ -104,14 +213,9 @@ export function planViewConfigRepair(
     // Fills gaps rather than overwriting: an uninitialized view can already carry keys of its own — a hand-edited file, or a picker cleared before the first visible render reached the view — and those are its user's choices. Identical to overwriting for a genuinely new view, whose every template key is absent, and matches the reader, which is `config.get(key) ?? defaults`.
     if (template) {
       for (const [key, value] of Object.entries(template)) {
-        // Templates store minimumColumns as number (1|2) but
-        // Bases YAML uses dropdown keys ('one'|'two')
-        const yamlValue =
-          key === 'minimumColumns' && typeof value === 'number'
-            ? toMinimumColumnsYaml(value as 1 | 2)
-            : value;
+        // A template's numeric minimumColumns goes in as is: the repair below rewrites any readable number to the dropdown's 'one'/'two' spelling
         if (!(key in clone)) {
-          clone[key] = yamlValue;
+          clone[key] = value;
         }
       }
     }
@@ -122,27 +226,28 @@ export function planViewConfigRepair(
     clone.newView = false;
   }
 
-  // A layout switch carries the previous layout's column count into a record that never stored one — minimumColumns is the only setting whose default differs by layout, so leaving this to the new layout's own default would otherwise change the column count of a view that never made that choice.
-  if (
-    previousKind !== undefined &&
-    previousKind !== viewKind &&
-    !('minimumColumns' in clone)
-  ) {
+  // A layout switch carries the previous layout's column count into a record that never stored one — written rather than only resolved, so it survives the reload that forgets which layout the view last showed.
+  const carriedKind = carriedMinimumColumnsKind(
+    viewKind,
+    previousKind,
+    clone.minimumColumns
+  );
+  if (carriedKind) {
     clone.minimumColumns = toMinimumColumnsYaml(
-      getMinimumColumnsDefault(previousKind)
+      getMinimumColumnsDefault(carriedKind)
     );
   }
 
   repairViewSettingsRecord(clone, {
     store: 'yaml',
-    allowedKeys: ALLOWED_VIEW_KEYS,
-    viewType: viewKind,
+    retiredKeys: RETIRED_VIEW_KEYS,
+    keepDefaultEqualKeys: KEYS_SHARED_WITH_NATIVE_VIEWS,
     template,
     normalizeEmbeddedHeight: true,
   });
 
   // Diff last, in clone key order — an added key's position (appended during
-  // the isNew branch above) is what gives the patch its stated ordering.
+  // the uninitialized branch above) is what gives the patch its stated ordering.
   const patch = new Map<string, unknown>();
   for (const key of Object.keys(clone)) {
     if (clone[key] !== record[key]) patch.set(key, clone[key]);

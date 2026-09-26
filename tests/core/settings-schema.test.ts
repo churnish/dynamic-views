@@ -15,26 +15,32 @@ import { VIEW_DEFAULTS_RANGES } from '../../src/core/view-validation';
 import {
   isConfigEmbedded,
   recordConfigEmbedded,
+  recordConfigKind,
 } from '../../src/bases/view-context';
-import { VIEW_DEFAULTS } from '../../src/constants';
-import type { ViewDefaults } from '../../src/types';
+import { PLUGIN_SETTINGS, VIEW_DEFAULTS } from '../../src/constants';
+import type { PluginSettings, ViewDefaults, ViewKind } from '../../src/types';
 import { createBasesConfigStub } from '../helpers/bases-config';
 
 // Derived from the real module rather than hand-copied (same pattern as
-// cleanup.test.ts): the schema's defaults, the shouldHide gates and
+// view-config-repair.test.ts): the schema's defaults, the shouldHide gates and
 // extractBasesTemplate's sparse filter all read VIEW_DEFAULTS, so a key missing
 // from a copied table makes a row disappear from the schema under test.
 vi.mock('../../src/constants', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/constants')>();
+  // Two deliberate fixture deviations from the shipped defaults, so a row's
+  // default is read from this table rather than matching it by coincidence.
+  const deviations = {
+    rightSidePropertyPosition: 'right',
+    urlProperty: 'url',
+  } as const;
   return {
     ...actual,
-    VIEW_DEFAULTS: {
-      ...actual.VIEW_DEFAULTS,
-      // Two deliberate fixture deviations from the shipped defaults, so a row's
-      // default is read from this table rather than matching it by coincidence.
-      rightSidePropertyPosition: 'right',
-      urlProperty: 'url',
-    },
+    VIEW_DEFAULTS: { ...actual.VIEW_DEFAULTS, ...deviations },
+    // The schema reads its defaults through effectiveViewDefaults, whose own VIEW_DEFAULTS binding the override above cannot reach — neither key is minimumColumns, so layering them last matches layering them first.
+    effectiveViewDefaults: (viewKind?: ViewKind) => ({
+      ...actual.effectiveViewDefaults(viewKind),
+      ...deviations,
+    }),
   };
 });
 
@@ -89,17 +95,7 @@ function findItem(options: any[], key: string): any {
   return undefined;
 }
 
-const MOCK_PLUGIN_SETTINGS: any = {
-  randomizeAction: 'shuffle',
-  openOnTitle: false,
-  smartTimestamp: true,
-  createdTimeProperty: 'created time',
-  modifiedTimeProperty: 'modified time',
-  preventSidebarSwipe: true,
-  revealInNotebookNavigator: 'disable',
-  showYoutubeThumbnails: true,
-  showCardLinkCovers: true,
-};
+const MOCK_PLUGIN_SETTINGS: PluginSettings = { ...PLUGIN_SETTINGS };
 
 describe('readBasesSettings — title and subtitle properties', () => {
   it('reads titleProperty and subtitleProperty from config', () => {
@@ -107,14 +103,14 @@ describe('readBasesSettings — title and subtitle properties', () => {
       { titleProperty: 'note.director', subtitleProperty: 'note.year' },
       ['note.director', 'note.year', 'note.genre']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.titleProperty).toBe('note.director');
     expect(result.subtitleProperty).toBe('note.year');
   });
 
   it('falls back to the empty default when neither key is stored', () => {
     const config = createMockConfig({}, ['note.director', 'note.year']);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.titleProperty).toBe('');
     expect(result.subtitleProperty).toBe('');
   });
@@ -124,7 +120,7 @@ describe('readBasesSettings — title and subtitle properties', () => {
       { titleProperty: 'note.director', subtitleProperty: 'note.year' },
       ['note.genre']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.titleProperty).toBe('');
     expect(result.subtitleProperty).toBe('');
   });
@@ -133,7 +129,7 @@ describe('readBasesSettings — title and subtitle properties', () => {
     const config = createMockConfig({ subtitleProperty: 'note.year' }, [
       'note.year',
     ]);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.subtitleProperty).toBe('');
   });
 
@@ -144,25 +140,21 @@ describe('readBasesSettings — title and subtitle properties', () => {
       { titleProperty: 'note.director', subtitleProperty: 'note.year' },
       ['note.year']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.titleProperty).toBe('');
     expect(result.subtitleProperty).toBe('');
   });
 
   it('takes the title from a template for a new view', () => {
     const config = createMockConfig({}, ['file.name']);
-    const result = readBasesSettings(
-      config,
-      MOCK_PLUGIN_SETTINGS,
-      'grid',
-      undefined,
-      { titleProperty: 'file.name' }
-    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+      templateOverrides: { titleProperty: 'file.name' },
+    });
     expect(result.titleProperty).toBe('file.name');
   });
 });
 
-/** One property, one text role. readBasesSettings no longer de-duplicates on its own — the pass moved to readNormalizedSettings, run via claimTextRoles AFTER property names are normalized, so a bare and a qualified spelling of one property compare equal by the time this runs. */
+/** One property, one text role. readBasesSettings no longer de-duplicates on its own — the pass moved to readCurrentSettings, run via claimTextRoles AFTER property names are normalized, so a bare and a qualified spelling of one property compare equal by the time this runs. */
 describe('claimTextRoles', () => {
   const roles = (over: Partial<Record<string, string>> = {}) => ({
     titleProperty: '',
@@ -249,7 +241,7 @@ describe('readBasesSettings — hidden property visibility', () => {
       { urlProperty: 'note.url', textPreviewProperty: 'note.summary' },
       ['note.title', 'note.author']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.urlProperty).toBe('');
     expect(result.textPreviewProperty).toBe('');
   });
@@ -259,7 +251,7 @@ describe('readBasesSettings — hidden property visibility', () => {
       { urlProperty: 'note.url', textPreviewProperty: 'note.summary' },
       ['note.title', 'note.url', 'note.summary']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.urlProperty).toBe('note.url');
     expect(result.textPreviewProperty).toBe('note.summary');
   });
@@ -271,7 +263,7 @@ describe('readBasesSettings — hidden property visibility', () => {
     const config = createMockConfig({ titleProperty: 'director' }, [
       'note.director',
     ]);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.titleProperty).toBe('director');
   });
 
@@ -279,7 +271,7 @@ describe('readBasesSettings — hidden property visibility', () => {
     const config = createMockConfig({ titleProperty: 'director' }, [
       'note.genre',
     ]);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.titleProperty).toBe('');
   });
 });
@@ -293,7 +285,7 @@ describe('readBasesSettings — comma-list reduction for imageProperty and iconP
       { imageProperty: 'note.cover, note.backup' },
       ['note.cover', 'note.backup']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.imageProperty).toBe('note.cover');
   });
 
@@ -302,7 +294,7 @@ describe('readBasesSettings — comma-list reduction for imageProperty and iconP
       { iconProperty: 'note.icon, note.backup-icon' },
       ['note.icon', 'note.backup-icon']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.iconProperty).toBe('note.icon');
   });
 
@@ -311,7 +303,7 @@ describe('readBasesSettings — comma-list reduction for imageProperty and iconP
       { imageProperty: 'note.cover, note.backup' },
       ['note.backup']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.imageProperty).toBe('');
   });
 });
@@ -325,7 +317,7 @@ describe('readBasesSettings — colour property keys', () => {
     'reads %s from config, ungated by getOrder()',
     (key) => {
       const config = createMockConfig({ [key]: 'note.swatch' }, []);
-      const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+      const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
       expect(result[key]).toBe('note.swatch');
     }
   );
@@ -334,19 +326,19 @@ describe('readBasesSettings — colour property keys', () => {
 describe('readBasesSettings — posterDisplayMode', () => {
   it('should read posterDisplayMode from config', () => {
     const config = createMockConfig({ posterDisplayMode: 'overlay' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.posterDisplayMode).toBe('overlay');
   });
 
   it('should fall back to default for invalid posterDisplayMode', () => {
     const config = createMockConfig({ posterDisplayMode: 'invalid' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.posterDisplayMode).toBe('fade');
   });
 
   it('should fall back to default for stale posterDisplayMode "gradient"', () => {
     const config = createMockConfig({ posterDisplayMode: 'gradient' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.posterDisplayMode).toBe('fade');
   });
 });
@@ -354,13 +346,13 @@ describe('readBasesSettings — posterDisplayMode', () => {
 describe('readBasesSettings — tint', () => {
   it('should read tint from config', () => {
     const config = createMockConfig({ tint: 'dark' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.tint).toBe('dark');
   });
 
   it('should fall back to default for invalid tint', () => {
     const config = createMockConfig({ tint: 'invalid' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.tint).toBe('adapt');
   });
 
@@ -368,7 +360,7 @@ describe('readBasesSettings — tint', () => {
   // Adapt, so it is what a hand-edited .base is most likely to hold.
   it('should fall back to default for stale tint "match"', () => {
     const config = createMockConfig({ tint: 'match' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.tint).toBe('adapt');
   });
 });
@@ -376,13 +368,13 @@ describe('readBasesSettings — tint', () => {
 describe('readBasesSettings — posterInteractToShowDetails', () => {
   it('should read posterInteractToShowDetails from config', () => {
     const config = createMockConfig({ posterInteractToShowDetails: true }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.posterInteractToShowDetails).toBe(true);
   });
 
   it('should default posterInteractToShowDetails to false', () => {
     const config = createMockConfig({}, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.posterInteractToShowDetails).toBe(false);
   });
 });
@@ -390,31 +382,27 @@ describe('readBasesSettings — posterInteractToShowDetails', () => {
 describe('readBasesSettings — subtitleLines', () => {
   it('should read subtitleLines from config', () => {
     const config = createMockConfig({ subtitleLines: 1 }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.subtitleLines).toBe(1);
   });
 
   it('should default subtitleLines to 2', () => {
     const config = createMockConfig({}, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.subtitleLines).toBe(2);
   });
 
   it('should ignore non-numeric subtitleLines', () => {
     const config = createMockConfig({ subtitleLines: '3' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.subtitleLines).toBe(2);
   });
 
   it('should use templateOverrides for subtitleLines', () => {
     const config = createMockConfig({}, []);
-    const result = readBasesSettings(
-      config,
-      MOCK_PLUGIN_SETTINGS,
-      'grid',
-      undefined,
-      { subtitleLines: 4 }
-    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+      templateOverrides: { subtitleLines: 4 },
+    });
     expect(result.subtitleLines).toBe(4);
   });
 });
@@ -423,14 +411,14 @@ describe('readBasesSettings — subtitlePosition', () => {
   it('reads the subtitle placement from config', () => {
     const config = createMockConfig({ subtitlePosition: 'above' }, []);
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitlePosition
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitlePosition
     ).toBe('above');
   });
 
   it('falls back to below when the subtitle placement is unset', () => {
     const config = createMockConfig({}, []);
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitlePosition
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitlePosition
     ).toBe('below');
   });
 
@@ -439,7 +427,7 @@ describe('readBasesSettings — subtitlePosition', () => {
   it('rejects an out-of-list subtitle placement', () => {
     const config = createMockConfig({ subtitlePosition: 'beside' }, []);
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitlePosition
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitlePosition
     ).toBe('below');
   });
 });
@@ -447,35 +435,35 @@ describe('readBasesSettings — subtitlePosition', () => {
 describe('readBasesSettings — numeric range clamping', () => {
   it('clamps a subtitleLines above the slider maximum', () => {
     const config = createMockConfig({ subtitleLines: 40 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitleLines).toBe(
-      5
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitleLines
+    ).toBe(5);
   });
 
   it('clamps a subtitleLines below the slider minimum', () => {
     const config = createMockConfig({ subtitleLines: 0 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitleLines).toBe(
-      1
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitleLines
+    ).toBe(1);
   });
 
   it('leaves an in-range subtitleLines untouched', () => {
     const config = createMockConfig({ subtitleLines: 3 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitleLines).toBe(
-      3
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitleLines
+    ).toBe(3);
   });
 
   it('rounds fractional line counts', () => {
     const config = createMockConfig({ subtitleLines: 2.5 }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).subtitleLines).toBe(
-      3
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitleLines
+    ).toBe(3);
   });
 
   it('clamps cardSize and thumbnailSize to their slider bounds', () => {
     const config = createMockConfig({ cardSize: 5000, thumbnailSize: 2 }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.cardSize).toBe(800);
     expect(result.thumbnailSize).toBe(64);
   });
@@ -484,20 +472,22 @@ describe('readBasesSettings — numeric range clamping', () => {
     expect(
       readBasesSettings(
         createMockConfig({ imageRatio: 1.35 }, []),
-        MOCK_PLUGIN_SETTINGS
+        MOCK_PLUGIN_SETTINGS,
+        'grid'
       ).imageRatio
     ).toBe(1.35);
     expect(
       readBasesSettings(
         createMockConfig({ imageRatio: 9 }, []),
-        MOCK_PLUGIN_SETTINGS
+        MOCK_PLUGIN_SETTINGS,
+        'grid'
       ).imageRatio
     ).toBe(2.5);
   });
 
   it('clamps card gap to the slider bounds', () => {
     const config = createMockConfig({ cardGap: 500 }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.cardGap).toBe(64);
   });
 
@@ -505,7 +495,7 @@ describe('readBasesSettings — numeric range clamping', () => {
   // asserted now that cardGap is the only gap setting.
   it('clamps card gap up to the slider minimum', () => {
     const config = createMockConfig({ cardGap: -10 }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.cardGap).toBe(0);
   });
 });
@@ -791,47 +781,98 @@ describe('getBasesViewOptions — card gap platform branch', () => {
   });
 });
 
+// The settings menu redraws for the new layout before the switched-to view's
+// own repairConfig() has run, so with nothing stored yet it has to borrow the
+// value that repair is about to carry over from the layout just left.
+describe('getBasesViewOptions — minimumColumns default follows the last rendered kind', () => {
+  it("shows the previous layout's default while nothing is stored yet", () => {
+    const config = createMockConfig({}, []);
+    recordConfigKind(config, 'masonry');
+    const item = findItem(
+      getBasesViewOptions('grid', config as any),
+      'minimumColumns'
+    );
+    expect(item.default).toBe('two');
+  });
+
+  it("falls back to the view's own default when no kind was ever recorded", () => {
+    const config = createMockConfig({}, []);
+    const item = findItem(
+      getBasesViewOptions('grid', config as any),
+      'minimumColumns'
+    );
+    expect(item.default).toBe('one');
+  });
+
+  // Distinguishes "stored wins" from "previous kind wins" — Masonry's default
+  // ('two') would win here if the stored-value check were missing.
+  it('prefers a stored value over the last rendered kind', () => {
+    const config = createMockConfig({ minimumColumns: 'one' }, []);
+    recordConfigKind(config, 'masonry');
+    const item = findItem(
+      getBasesViewOptions('grid', config as any),
+      'minimumColumns'
+    );
+    expect(item.default).toBe('one');
+  });
+});
+
+// A ```base code block is never repaired, so the reader alone decides what a
+// hand-edited or older numeric minimumColumns means there. Every case reads a
+// value other than its kind's own default, so a pass proves the stored value won.
+describe('readBasesSettings — minimumColumns spellings', () => {
+  it.each([
+    ['one', 'masonry', 1],
+    [1, 'masonry', 1],
+    ['two', 'grid', 2],
+    [2, 'grid', 2],
+  ] as const)('reads %j on %s as %d', (stored, kind, expected) => {
+    const config = createCodeBlockConfig({ minimumColumns: stored }, []);
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, kind).minimumColumns
+    ).toBe(expected);
+  });
+
+  it.each([3, 'three', '1', null])(
+    "falls back to the kind's own default for %j",
+    (stored) => {
+      const config = createCodeBlockConfig({ minimumColumns: stored }, []);
+      expect(
+        readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'masonry')
+          .minimumColumns
+      ).toBe(2);
+    }
+  );
+});
+
 describe('readBasesSettings — templateOverrides', () => {
   it('should use templateOverrides when config has no value', () => {
     const config = createMockConfig({}, []);
-    const result = readBasesSettings(
-      config,
-      MOCK_PLUGIN_SETTINGS,
-      'grid',
-      undefined,
-      { cardSize: 500 }
-    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+      templateOverrides: { cardSize: 500 },
+    });
     expect(result.cardSize).toBe(500);
   });
 
   it('should prefer config values over templateOverrides', () => {
     const config = createMockConfig({ cardSize: 600 }, []);
-    const result = readBasesSettings(
-      config,
-      MOCK_PLUGIN_SETTINGS,
-      'grid',
-      undefined,
-      { cardSize: 500 }
-    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+      templateOverrides: { cardSize: 500 },
+    });
     expect(result.cardSize).toBe(600);
   });
 
   it('should apply templateOverrides to enum fallbacks', () => {
     const config = createMockConfig({}, []);
-    const result = readBasesSettings(
-      config,
-      MOCK_PLUGIN_SETTINGS,
-      'grid',
-      undefined,
-      { propertyNamePosition: 'above' }
-    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+      templateOverrides: { propertyNamePosition: 'above' },
+    });
     expect(result.propertyNamePosition).toBe('above');
   });
 });
 
 describe('extractBasesTemplate', () => {
-  // VIEW_DEFAULTS from mock: cardSize=300, propertyNamePosition="hide"
-  // BASES_DEFAULTS from mock: propertyNamePosition="inline"
+  // VIEW_DEFAULTS from mock: cardSize=300, propertyNamePosition="inline"
   // mergedDefaults: cardSize=300, propertyNamePosition="inline"
 
   it('should return only non-default values (sparse)', () => {
@@ -840,9 +881,7 @@ describe('extractBasesTemplate', () => {
     expect(result).toEqual({ cardSize: 400 });
   });
 
-  it('should detect BASES_DEFAULTS differences from VIEW_DEFAULTS', () => {
-    // propertyNamePosition: "hide" in config — matches VIEW_DEFAULTS but differs from
-    // mergedDefaults ("inline" from BASES_DEFAULTS)
+  it("keeps propertyNamePosition 'hide', which differs from the default 'inline'", () => {
     const config = createMockConfig({ propertyNamePosition: 'hide' }, []);
     const result = extractBasesTemplate(config, 'grid');
     expect(result.propertyNamePosition).toBe('hide');
@@ -928,20 +967,20 @@ describe('extractBasesTemplate', () => {
 describe('readBasesSettings — getValidEnum branches', () => {
   it('should return valid enum value from config', () => {
     const config = createMockConfig({ imageFormat: 'cover' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.imageFormat).toBe('cover');
   });
 
   it('should return default for invalid enum value without previousSettings', () => {
     const config = createMockConfig({ imageFormat: 'invalid' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.imageFormat).toBe('thumbnail');
   });
 
   it('should return previousValue for invalid enum value with previousSettings', () => {
     const config = createMockConfig({ imageFormat: 'invalid' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-      imageFormat: 'poster',
+      previousSettings: { imageFormat: 'poster' },
     });
     expect(result.imageFormat).toBe('poster');
   });
@@ -949,7 +988,7 @@ describe('readBasesSettings — getValidEnum branches', () => {
   it('should return valid enum value even when previousSettings provided', () => {
     const config = createMockConfig({ imageFormat: 'backdrop' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-      imageFormat: 'poster',
+      previousSettings: { imageFormat: 'poster' },
     });
     expect(result.imageFormat).toBe('backdrop');
   });
@@ -957,7 +996,7 @@ describe('readBasesSettings — getValidEnum branches', () => {
   it('should return previousValue for propertyNamePosition with invalid config', () => {
     const config = createMockConfig({ propertyNamePosition: 'bogus' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-      propertyNamePosition: 'above',
+      previousSettings: { propertyNamePosition: 'above' },
     });
     expect(result.propertyNamePosition).toBe('above');
   });
@@ -965,7 +1004,7 @@ describe('readBasesSettings — getValidEnum branches', () => {
   it('should return default for enum field without previousValue path', () => {
     // showFileImages does NOT pass previousValue — always falls back to default
     const config = createMockConfig({ showFileImages: 'nonsense' }, []);
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.showFileImages).toBe('always');
   });
 });
@@ -977,7 +1016,7 @@ describe('readBasesSettings — fallback applies to absent keys', () => {
     // itself is covered in tests/bases/card-view-shared.test.ts.
     const config = createMockConfig({}, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-      imageFormat: 'backdrop',
+      previousSettings: { imageFormat: 'backdrop' },
     });
     expect(result.imageFormat).toBe('backdrop');
   });
@@ -992,7 +1031,7 @@ describe('readBasesSettings — fallback applies to absent keys', () => {
     const config = createMockConfig({}, []);
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-        propertyNamePosition: 'above',
+        previousSettings: { propertyNamePosition: 'above' },
       }).propertyNamePosition
     ).toBe('above');
     expect(
@@ -1005,22 +1044,23 @@ describe('readBasesSettings — fallback applies to absent keys', () => {
 describe('readBasesSettings — colour settings', () => {
   it('round-trips a valid colour preset', () => {
     const config = createMockConfig({ titleColor: 'purple' }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).titleColor).toBe(
-      'purple'
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').titleColor
+    ).toBe('purple');
   });
 
   it('falls back to the default for an invalid colour preset', () => {
     const config = createMockConfig({ titleColor: 'chartreuse' }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).titleColor).toBe(
-      'normal'
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').titleColor
+    ).toBe('normal');
   });
 
   it('reads every colour key back at its own default', () => {
     const result = readBasesSettings(
       createMockConfig({}, []),
-      MOCK_PLUGIN_SETTINGS
+      MOCK_PLUGIN_SETTINGS,
+      'grid'
     );
     expect(result.subtitleColor).toBe('faint');
     expect(result.textPreviewColor).toBe('muted');
@@ -1040,7 +1080,7 @@ describe('readBasesSettings — colour settings', () => {
       []
     );
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS).titleColorCustom
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').titleColorCustom
     ).toBe('var(--color-accent)');
   });
 });
@@ -1050,7 +1090,8 @@ describe('readBasesSettings — embeddedHeight', () => {
   const read = (value: unknown): number =>
     readBasesSettings(
       createMockConfig({ embeddedHeight: value }, []),
-      MOCK_PLUGIN_SETTINGS
+      MOCK_PLUGIN_SETTINGS,
+      'grid'
     ).embeddedHeight;
 
   it('caps at a whole number typed into the field', () => {
@@ -1085,8 +1126,10 @@ describe('readBasesSettings — embeddedHeight', () => {
   it('falls back to the template default when the key is absent', () => {
     const config = createMockConfig({}, []);
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', undefined, {
-        embeddedHeight: 500,
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
+        templateOverrides: {
+          embeddedHeight: 500,
+        },
       }).embeddedHeight
     ).toBe(500);
   });
@@ -1185,32 +1228,32 @@ describe('readBasesSettings — icon property', () => {
       { iconProperty: 'note.icon', titleProperty: 'note.director' },
       ['note.icon', 'note.director']
     );
-    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.titleProperty).toBe('note.director');
     expect(result.iconProperty).toBe('note.icon');
   });
 
   it('reads the icon position from config', () => {
     const config = createMockConfig({ iconPosition: 'top' }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).iconPosition).toBe(
-      'top'
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').iconPosition
+    ).toBe('top');
   });
 
   it('falls back to top when the icon position is unset', () => {
     const config = createMockConfig({}, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).iconPosition).toBe(
-      'top'
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').iconPosition
+    ).toBe('top');
   });
 
   // VALID_VIEW_VALUES is what catches this; without the registration an
   // out-of-list value would pass through untouched.
   it('rejects an out-of-list icon position', () => {
     const config = createMockConfig({ iconPosition: 'above' }, []);
-    expect(readBasesSettings(config, MOCK_PLUGIN_SETTINGS).iconPosition).toBe(
-      'top'
-    );
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').iconPosition
+    ).toBe('top');
   });
 });
 

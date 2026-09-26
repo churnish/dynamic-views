@@ -14,6 +14,7 @@ import type {
   ViewDefaults,
   ViewKind,
   ResolvedSettings,
+  SettingsTemplate,
   TextColorPreset,
   ViewBackgroundPreset,
   CardBackgroundPreset,
@@ -21,23 +22,22 @@ import type {
   ShadowColorPreset,
 } from '../types';
 import {
-  VIEW_DEFAULTS,
-  BASES_DEFAULTS,
-  newViewOverrides,
+  carriedMinimumColumnsKind,
+  effectiveViewDefaults,
   getMinimumColumnsDefault,
+  fromMinimumColumnsYaml,
+  toMinimumColumnsYaml,
 } from '../constants';
 import {
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_RANGES,
   FRACTIONAL_VIEW_DEFAULTS,
+  keepNonDefaultValues,
   parseEmbeddedHeight,
 } from './view-validation';
 import { stripNotePrefix, isSameProperty } from './property-display';
-import { isConfigEmbedded } from '../bases/view-context';
-import {
-  getConfigBaseFile,
-  isUninitializedViewConfig,
-} from '../bases/base-file';
+import { isConfigEmbedded, lastRenderedKind } from '../bases/view-context';
+import { getConfigBaseFile, newViewOverridesFor } from '../bases/base-file';
 import { getFirstPropertyName } from './property-extraction';
 import { COLOR_PROPERTY_KEYS } from './preset-values';
 import type {
@@ -145,7 +145,7 @@ const SHADOW_COLOR_OPTIONS: Record<ShadowColorPreset, string> = {
  * static defaults so the panel immediately reflects them.
  *
  * @param viewType - "grid" or "masonry" to look up the correct settings template
- * @param config - Runtime config passed by Obsidian (undocumented — official type says no param)
+ * @param config - The view's config, as `BasesViewRegistration.options` hands it in
  * @param persistenceManager - Passed in from main.ts's registerBasesView options
  *   callback rather than reached through the global `window.app`, so this module
  *   has no runtime dependency on the plugin being registered under a fixed id.
@@ -158,24 +158,23 @@ export function getBasesViewOptions(
   // Merge settings template into defaults for NEW views only.
   // Existing views (stamped `newView: false` by planViewConfigRepair) use plain
   // defaults — otherwise template-polluted defaults override user-cleared settings.
-  const d = { ...VIEW_DEFAULTS, ...BASES_DEFAULTS };
-  // Apply view-type-specific defaults before template merge so template can override them
-  d.minimumColumns = getMinimumColumnsDefault(viewType);
-
-  // No config at all is Obsidian asking for plain schema defaults, which is the new-view answer.
-  const isNewView = !config || isUninitializedViewConfig(config);
+  const d = effectiveViewDefaults(viewType);
+  // Apply view-type-specific defaults before template merge so template can override them.
+  // The menu redraws for the new layout before the switched-to view's own repairConfig() has run, so with nothing stored yet, show the value that repair is about to carry over from the layout just left, rather than the new layout's own default.
+  const carriedKind = carriedMinimumColumnsKind(
+    viewType,
+    lastRenderedKind(config),
+    config?.get('minimumColumns')
+  );
+  if (carriedKind) d.minimumColumns = getMinimumColumnsDefault(carriedKind);
 
   // repairConfig() seeds the title into the config, but it may not have run
-  // against this config yet, so the picker would read empty while the card
-  // already shows a title. newViewOverrides seeds it and lets a resolvable
-  // template win over the seed. The lookup is gated on viewType exactly like
-  // the call it wraps.
-  if (isNewView) {
-    const template = viewType
-      ? persistenceManager?.getSettingsTemplate(viewType)
-      : undefined;
-    Object.assign(d, newViewOverrides(template));
-  }
+  // against this config yet — the picker can only read empty before the
+  // view's first visible render, as when Add view switches the layout inside
+  // the view settings menu. The overrides seed it and let a resolvable
+  // template win over the seed.
+  const overrides = newViewOverridesFor(config, viewType, persistenceManager);
+  if (overrides) Object.assign(d, overrides);
 
   // Cache property registry once (used by the free-text property filter below)
   const propertyInfos = window.app?.metadataTypeManager?.getAllProperties?.();
@@ -1057,7 +1056,7 @@ export function getBasesViewOptions(
             one: 'One',
             two: 'Two',
           },
-          default: d.minimumColumns === 1 ? 'one' : 'two', // d.minimumColumns is set via getMinimumColumnsDefault(viewType) above
+          default: toMinimumColumnsYaml(d.minimumColumns), // d.minimumColumns is set above — the new layout's own default, or the layout just left's while nothing is stored yet
         },
         {
           type: 'text',
@@ -1365,13 +1364,10 @@ function readViewDefaultsFromConfig(
       'cardShadowColorCustom',
       defaults.cardShadowColorCustom
     ),
-    minimumColumns: (() => {
-      const value = config.get('minimumColumns');
-      if (value === 'one' || value === 1) return 1;
-      if (value === 'two' || value === 2) return 2;
-      // defaults already has template overrides merged — use it for both view types.
-      return defaults.minimumColumns === 1 ? 1 : 2;
-    })(),
+    // defaults already has template overrides merged — use it for both view types.
+    minimumColumns:
+      fromMinimumColumnsYaml(config.get('minimumColumns')) ??
+      defaults.minimumColumns,
     cardGap: getNumber('cardGap', defaults.cardGap),
     embeddedHeight: getEmbeddedHeight(defaults.embeddedHeight),
     viewBackgroundColor: getValidEnum(
@@ -1387,34 +1383,41 @@ function readViewDefaultsFromConfig(
   };
 }
 
+/** Optional inputs to `readBasesSettings`, both absent on a plain read. */
+interface ReadBasesSettingsOptions {
+  /**
+   * Previous settings to use as fallback when config.get() returns undefined.
+   * This prevents stale Obsidian updates from reverting user settings to
+   * defaults. MUST come from the same Bases view: the fallback fires on an
+   * ABSENT key as readily as an invalid one, so settings resolved for a
+   * different view leak their omitted keys across the switch. Callers go
+   * through `CardViewShared.staleConfigFallback()`.
+   */
+  previousSettings?: Partial<ResolvedSettings>;
+  /** The overrides a view still lacking its initialization renders with — `newViewOverridesFor` (bases/base-file.ts). */
+  templateOverrides?: Partial<ViewDefaults>;
+}
+
 /**
  * Read settings from Bases config. Resolution precedence, highest first (see
- * settings-resolution.md): `config.get()` -> `templateOverrides` ->
- * `BASES_DEFAULTS` -> `VIEW_DEFAULTS`. Plugin-level fields come from
+ * settings-resolution.md): `config.get()` -> `templateOverrides` -> the kind's
+ * own `minimumColumns` default -> `VIEW_DEFAULTS`, the last two being
+ * `effectiveViewDefaults(viewType)`. Plugin-level fields come from
  * `pluginSettings`, a separate key namespace with no overlap.
- *
- * @param previousSettings - Optional previous settings to use as fallback when
- *   config.get() returns undefined. This prevents stale Obsidian updates from
- *   reverting user settings to defaults. MUST come from the same Bases view:
- *   the fallback fires on an ABSENT key as readily as an invalid one, so
- *   settings resolved for a different view leak their omitted keys across the
- *   switch. Callers go through `CardViewShared.staleConfigFallback()`.
  */
 export function readBasesSettings(
   config: BasesConfig,
   pluginSettings: PluginSettings,
-  viewType?: ViewKind,
-  previousSettings?: Partial<ResolvedSettings>,
-  templateOverrides?: Partial<ViewDefaults>
+  viewType: ViewKind,
+  options: ReadBasesSettingsOptions = {}
 ): ResolvedSettings {
+  const { previousSettings, templateOverrides } = options;
   // Template overrides serve as fallbacks for a new view, whose config holds none
   // of these keys yet: Obsidian creates the view with no data, and repairConfig()
   // may not have run against this config yet to fill them in.
   // View-type-specific defaults applied before template so template can override them.
   const defaults = {
-    ...VIEW_DEFAULTS,
-    ...BASES_DEFAULTS,
-    minimumColumns: getMinimumColumnsDefault(viewType),
+    ...effectiveViewDefaults(viewType),
     ...templateOverrides,
   };
 
@@ -1480,7 +1483,7 @@ export function readBasesSettings(
   if (!viewSettings.titleProperty) viewSettings.subtitleProperty = '';
 
   // Role de-duplication (one property, one text role — see claimTextRoles)
-  // happens in readNormalizedSettings, AFTER property names are normalized. A
+  // happens in readCurrentSettings, AFTER property names are normalized. A
   // bare and a qualified spelling of the same property still compare unequal
   // as raw strings here, so de-duplicating on these values would let both
   // survive and print twice.
@@ -1500,7 +1503,7 @@ export function readBasesSettings(
  * recently chosen" to prefer; the first role to claim a property keeps it,
  * and a later role holding the same property resolves to ''.
  *
- * Mutates `settings` in place. Call from `readNormalizedSettings`, AFTER
+ * Mutates `settings` in place. Call from `readCurrentSettings`, AFTER
  * `normalizeSettingsPropertyNames` — comparing the raw values `readBasesSettings`
  * returns would let a bare and a qualified spelling of one property hold two
  * roles, since they compare unequal as strings.
@@ -1530,31 +1533,20 @@ export function claimTextRoles(settings: {
 /**
  * Extract view-specific settings from Bases config for template storage.
  * Only extracts ViewDefaults keys. Returns a sparse object — only values that
- * differ from the effective default (VIEW_DEFAULTS, with BASES_DEFAULTS and
+ * differ from the effective default (`effectiveViewDefaults`: VIEW_DEFAULTS, with
  * the view-type-specific minimumColumns default layered on top).
  */
 export function extractBasesTemplate(
   config: BasesConfig,
   viewType: ViewKind
-): Partial<ViewDefaults> {
-  // Merge BASES_DEFAULTS so fallbacks and sparse filter use actual Bases defaults.
-  // Apply view-type-specific defaults before the read below.
-  const mergedDefaults: ViewDefaults = {
-    ...VIEW_DEFAULTS,
-    ...BASES_DEFAULTS,
-    minimumColumns: getMinimumColumnsDefault(viewType),
-  };
+): SettingsTemplate {
+  // The effective defaults, so fallbacks and the sparse filter use actual Bases defaults.
+  const mergedDefaults = effectiveViewDefaults(viewType);
 
   const full = readViewDefaultsFromConfig(config, mergedDefaults);
 
   // Filter to only non-default values (sparse). mergedDefaults.minimumColumns
-  // already holds the view-type-specific default set above, so no special case
-  // is needed for it here.
-  const result: Partial<ViewDefaults> = {};
-  for (const key of Object.keys(full) as (keyof ViewDefaults)[]) {
-    if (full[key] !== mergedDefaults[key]) {
-      (result as Record<string, unknown>)[key] = full[key];
-    }
-  }
-  return result;
+  // already holds the view-type-specific default, so no special case is needed
+  // for it here.
+  return keepNonDefaultValues(full, mergedDefaults);
 }

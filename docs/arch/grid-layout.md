@@ -88,8 +88,6 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `virtualItemCount`         | `number`                                  | Cards currently visible (infinite scroll progress).                                                           |
 | `previousVirtualItemCount` | `number`                                  | Count from last batch render (for incremental append).                                                        |
 | `isLoading`              | `boolean`                                 | Guard: batch append in progress.                                                                              |
-| `currentCardSize`        | `number`                                  | Resolved card width setting (px).                                                                             |
-| `currentMinColumns`      | `number`                                  | Resolved minimum columns setting.                                                                             |
 | `lastColumnCount`        | `number`                                  | Last computed column count (skip no-op CSS updates).                                                          |
 | `isUpdatingColumns`      | `boolean`                                 | Guard: prevents reentrant ResizeObserver calls.                                                               |
 | `lastObservedWidth`      | `number`                                  | Last container width (0 = tab switch detection).                                                              |

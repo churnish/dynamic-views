@@ -2,7 +2,9 @@ import {
   applyViewConfigPatch,
   planViewConfigRepair,
   readViewConfigRecord,
+  RETIRED_VIEW_KEYS,
 } from '../../src/bases/view-config-repair';
+import { VIEW_DEFAULTS } from '../../src/constants';
 import { createBasesConfigStub } from '../helpers/bases-config';
 import type { SettingsTemplate } from '../../src/types';
 
@@ -33,17 +35,63 @@ const baseView = {
 };
 
 describe('planViewConfigRepair', () => {
-  it('removes stale keys not in ALLOWED_VIEW_KEYS', () => {
+  it('removes keys an earlier version of this plugin wrote', () => {
     const result = repairedGrid({
       ...baseView,
       cardSize: 400,
-      deletedSetting: 'stale',
-      listMarker: 'bullet', // Not in allowed keys
+      listMarker: 'bullet',
+      propertyDisplay3: 'note.tags',
+      __templateSetAt: 1700000000000,
     });
 
-    expect(result).not.toHaveProperty('deletedSetting');
     expect(result).not.toHaveProperty('listMarker');
+    expect(result).not.toHaveProperty('propertyDisplay3');
+    expect(result).not.toHaveProperty('__templateSetAt');
     expect(result.cardSize).toBe(400);
+  });
+
+  // The record is shared with every other view type a layout switch passes
+  // through, so a key this plugin never wrote is another plugin's data.
+  // Obsidian's Maps view stores these ten; the last is a made-up plugin's.
+  it('leaves keys it does not own untouched, with an empty patch', () => {
+    const record = {
+      ...baseView,
+      center: '[51.5, -0.1]',
+      defaultZoom: 12,
+      mapHeight: 400,
+      mapTiles: 'https://tiles.example/{z}/{x}/{y}.png',
+      mapTilesDark: 'https://tiles.example/dark/{z}/{x}/{y}.png',
+      minZoom: 2,
+      maxZoom: 18,
+      coordinates: 'note.location',
+      markerIcon: 'note.icon',
+      markerColor: 'note.color',
+      someOtherPluginSetting: { nested: true },
+    };
+
+    expect(planViewConfigRepair(record, 'grid').size).toBe(0);
+  });
+
+  // A retired name back in VIEW_DEFAULTS would delete the live setting on every
+  // repair; a native key or a live marker in the list would reset a core view's
+  // setting, or re-initialize the view, on every layout switch.
+  it('lists no key the plugin, a live marker or a core view still uses', () => {
+    const inUse = [
+      ...Object.keys(VIEW_DEFAULTS),
+      'newView',
+      'isTemplate',
+      'columnSize',
+      'rowHeight',
+      'image',
+      'imageAspectRatio',
+      'markers',
+      'indentProperties',
+      'separator',
+      'hideEmptyGroups',
+      'groupOrder',
+      'columnWidth',
+    ];
+    expect(inUse.filter((key) => RETIRED_VIEW_KEYS.has(key))).toEqual([]);
   });
 
   it('preserves stored titleProperty/subtitleProperty keys', () => {
@@ -59,8 +107,8 @@ describe('planViewConfigRepair', () => {
     expect(result.cardSize).toBe(400);
   });
 
-  // Both left VIEW_DEFAULTS, so ALLOWED_VIEW_KEYS — spread from it — no longer
-  // admits them and the generic filter strips them with every other stale key.
+  // Both left VIEW_DEFAULTS, so RETIRED_VIEW_KEYS lists them and the generic
+  // filter strips them with every other key an earlier version wrote.
   it('strips the retired display toggles', () => {
     const result = repairedGrid({
       ...baseView,
@@ -85,16 +133,28 @@ describe('planViewConfigRepair', () => {
 
   // The reset reads VIEW_DEFAULTS directly, not the head of the option list —
   // titleColor's list leads with 'faint' while its default is 'normal', so a
-  // head-of-list reset would silently repaint every invalid colour.
-  // propertyNamePosition shows the repair in the record: BASES_DEFAULTS overrides it,
-  // so the sparse pass leaves the repaired value behind instead of stripping it.
+  // head-of-list reset would silently repaint every invalid colour. The template
+  // names titleColor, so the sparse pass keeps the reset value rather than
+  // stripping it as default-equal, which is what makes the reset observable here.
   it('resets an invalid enum value to the default', () => {
+    const result = repairedGrid(
+      { ...baseView, titleColor: 'bogus' },
+      { titleColor: 'accent' }
+    );
+
+    expect(result.titleColor).toBe('normal');
+  });
+
+  // propertyNamePosition's default is now 'inline', in VIEW_DEFAULTS directly —
+  // an invalid value resets to it like any other enum, then the sparse pass
+  // drops the now-default-equal key exactly as it would for any other field.
+  it('drops an invalid propertyNamePosition, which resolves to the default', () => {
     const result = repairedGrid({
       ...baseView,
       propertyNamePosition: 'invalid-mode',
     });
 
-    expect(result.propertyNamePosition).toBe('hide');
+    expect(result.propertyNamePosition).toBeUndefined();
   });
 
   // Same repair on a key the sparse pass does strip: the invalid value becomes
@@ -120,36 +180,35 @@ describe('planViewConfigRepair', () => {
   it('removes keys matching VIEW_DEFAULTS (sparse cleanup)', () => {
     const result = repairedGrid({
       ...baseView,
-      cardSize: 300, // matches VIEW_DEFAULTS
+      titleLines: 2, // matches VIEW_DEFAULTS
       imageFormat: 'cover', // doesn't match
     });
 
-    expect(result).not.toHaveProperty('cardSize');
+    expect(result).not.toHaveProperty('titleLines');
     expect(result.imageFormat).toBe('cover');
   });
 
-  it('skips sparse cleanup for BASES_DEFAULTS keys', () => {
+  // 'inline' is the plain VIEW_DEFAULTS default now, so 'hide' is a genuine
+  // non-default choice and survives sparse cleanup like any other key;
+  // titleLines: 2 still matches its own default and is still removed.
+  it('preserves a non-default propertyNamePosition while removing a default-equal key', () => {
     const result = repairedGrid({
       ...baseView,
-      // VIEW_DEFAULTS.propertyNamePosition = "hide", but BASES_DEFAULTS overrides to
-      // "inline", so this value should NOT be removed by sparse cleanup
       propertyNamePosition: 'hide',
+      titleLines: 2,
     });
 
     expect(result.propertyNamePosition).toBe('hide');
+    expect(result).not.toHaveProperty('titleLines');
   });
 
-  it('preserves a BASES_DEFAULTS key even when it matches VIEW_DEFAULTS, while removing a non-BASES_DEFAULTS key', () => {
+  it('drops propertyNamePosition when it matches the default (inline)', () => {
     const result = repairedGrid({
       ...baseView,
-      // propertyNamePosition: "hide" matches VIEW_DEFAULTS, but it's in BASES_DEFAULTS — preserve
-      propertyNamePosition: 'hide',
-      // cardSize: 300 matches VIEW_DEFAULTS and is NOT in BASES_DEFAULTS — remove
-      cardSize: 300,
+      propertyNamePosition: 'inline',
     });
 
-    expect(result.propertyNamePosition).toBe('hide');
-    expect(result).not.toHaveProperty('cardSize');
+    expect(result).not.toHaveProperty('propertyNamePosition');
   });
 
   it('preserves a non-default minimumColumns value', () => {
@@ -162,10 +221,23 @@ describe('planViewConfigRepair', () => {
     expect(result.minimumColumns).toBe('two');
   });
 
+  // Native Cards sizes cards at 200 and reads the same key, so a 300 dropped here would come back as Cards' own default after a switch back.
+  it('keeps default-equal values of keys native layouts share', () => {
+    const record = { ...baseView, cardSize: 300, imageFit: 'crop' };
+
+    expect(planViewConfigRepair(record, 'grid').size).toBe(0);
+  });
+
+  it('leaves a legacy ctime in place', () => {
+    const record = { ...baseView, ctime: 1700000000000 };
+
+    expect(planViewConfigRepair(record, 'grid').size).toBe(0);
+  });
+
   it('produces an empty patch when nothing needs repair', () => {
     const record = { ...baseView, imageFormat: 'cover' };
 
-    const patch = planViewConfigRepair(record, 'grid', undefined);
+    const patch = planViewConfigRepair(record, 'grid');
 
     expect(patch.size).toBe(0);
   });
@@ -186,13 +258,13 @@ describe('planViewConfigRepair', () => {
     const result = repairedGrid(
       {
         ...baseView,
-        cardSize: 300, // matches VIEW_DEFAULTS, NOT in template
+        titleLines: 2, // matches VIEW_DEFAULTS, NOT in template
         imageFormat: 'thumbnail', // matches VIEW_DEFAULTS, IS in template
       },
       { imageFormat: 'poster' }
     );
 
-    expect(result).not.toHaveProperty('cardSize'); // stripped
+    expect(result).not.toHaveProperty('titleLines'); // stripped
     expect(result.imageFormat).toBe('thumbnail'); // preserved
   });
 
@@ -248,11 +320,11 @@ describe('planViewConfigRepair', () => {
     expect(result.titleProperty).toBe('file.name');
   });
 
-  // The seed tests key PRESENCE, not the value: a Bases property picker clears by
-  // deleting the key, so a stored '' never came from a picker and a view that
-  // carries one is left titleless. The key then goes too — '' matches
-  // VIEW_DEFAULTS.titleProperty, which is not a BASES_DEFAULTS key, so the sparse
-  // pass drops it. Absent resolves to '' at read time, the same outcome.
+  // The seed tests key PRESENCE, not the value: a picker clears by assigning
+  // undefined, which the save drops — so a stored '' never came from a picker,
+  // and a view that carries one is left titleless. The key then goes too — ''
+  // matches VIEW_DEFAULTS.titleProperty, so the sparse pass drops it. Absent
+  // resolves to '' at read time, the same outcome.
   it('leaves a view carrying an empty titleProperty titleless', () => {
     const result = repairedGrid({
       titleProperty: '',
@@ -272,7 +344,7 @@ describe('planViewConfigRepair', () => {
   it('leaves a seeded view unchanged on a second pass', () => {
     const first = repairedGrid({});
 
-    const secondPatch = planViewConfigRepair(first, 'grid', undefined);
+    const secondPatch = planViewConfigRepair(first, 'grid');
 
     expect(secondPatch.size).toBe(0);
   });
@@ -289,7 +361,8 @@ describe('planViewConfigRepair', () => {
     );
 
     expect(result.newView).toBe(false);
-    expect(result).not.toHaveProperty('id');
+    // Kept: `id` is a name another plugin's view could use for its own data
+    expect(result.id).toBe('abc123 Legacy');
     expect(result).not.toHaveProperty('imageFormat');
     expect(result.cardSize).toBe(500);
     expect(result).not.toHaveProperty('titleProperty');
@@ -346,8 +419,7 @@ describe('planViewConfigRepair — picker-cleared keys', () => {
   it('produces an empty patch for an undefined titleProperty on an initialized view', () => {
     const patch = planViewConfigRepair(
       { ...baseView, titleProperty: undefined },
-      'grid',
-      undefined
+      'grid'
     );
 
     expect(patch.size).toBe(0);
@@ -362,8 +434,7 @@ describe('planViewConfigRepair — picker-cleared keys', () => {
       {
         titleProperty: undefined,
       },
-      'grid',
-      undefined
+      'grid'
     );
 
     expect(patch.has('titleProperty')).toBe(false);
@@ -429,7 +500,7 @@ describe('planViewConfigRepair — card gap keys', () => {
   });
 
   // cardGap is dropped as sparse (matches its default); cardGapPhone is
-  // dropped as an unrecognised key, since the phone gap is no longer a setting.
+  // dropped as a retired key, since the phone gap is no longer a setting.
   it('drops a default desktop gap and the retired phone gap', () => {
     const view = repairedGrid({ ...baseView, cardGap: 8, cardGapPhone: 6 });
 
@@ -461,28 +532,42 @@ describe('planViewConfigRepair — minimumColumns (YAML) is never stripped as de
     const view = repairedGrid({ ...baseView, minimumColumns: 'three' });
     expect('minimumColumns' in view).toBe(false);
   });
+
+  // A hand-edited file, or a template injected before the injection converted
+  // it, holds the bare number. Bases' dropdown displays only its own strings, so
+  // the repair rewrites the number rather than deleting a value it can read.
+  it.each([
+    [1, 'one'],
+    [2, 'two'],
+  ])('rewrites a numeric %j to %j', (stored, expected) => {
+    const patch = planViewConfigRepair(
+      { ...baseView, minimumColumns: stored },
+      'grid'
+    );
+    expect([...patch]).toEqual([['minimumColumns', expected]]);
+  });
 });
 
-// Every key here belongs to Obsidian's own Table, Cards, List or Board view
-// types — see ALLOWED_VIEW_KEYS's doc — so a Dynamic Views view carrying one
-// (left behind by a layout switch) must pass it through rather than strip it.
+// Every key here belongs to Obsidian's own Table, Cards, List or Kanban view
+// types, so a Dynamic Views view carrying one (left behind by a layout switch)
+// must pass it through rather than strip it — RETIRED_VIEW_KEYS never lists one.
 describe('planViewConfigRepair — native per-view keys from other Bases view types', () => {
   it.each([
     ['columnSize', { 'note.title': 120 }], // Table
     ['rowHeight', 'tall'], // Table
-    ['cardSize', 500], // Cards — also a Dynamic Views key; non-default so it survives
-    ['image', 'note.cover'], // Cards, Board
-    ['imageFit', 'contain'], // Cards, Board — also a Dynamic Views key; non-default
-    ['imageAspectRatio', 1.5], // Cards, Board
+    ['cardSize', 500], // Cards — also a Dynamic Views key
+    ['image', 'note.cover'], // Cards, Kanban
+    ['imageFit', 'contain'], // Cards, Kanban — also a Dynamic Views key
+    ['imageAspectRatio', 1.5], // Cards, Kanban
     ['markers', 'number'], // List
     ['indentProperties', true], // List
     ['separator', ' - '], // List
-    ['hideEmptyGroups', true], // Board
-    ['groupOrder', ['a', 'b']], // Board
-    ['columnWidth', 320], // Board
+    ['hideEmptyGroups', true], // Kanban
+    ['groupOrder', ['a', 'b']], // Kanban
+    ['columnWidth', 320], // Kanban
   ])('leaves %s untouched on a round trip (empty patch)', (key, value) => {
     const record = { ...baseView, [key]: value };
-    const patch = planViewConfigRepair(record, 'grid', undefined);
+    const patch = planViewConfigRepair(record, 'grid');
     expect(patch.size).toBe(0);
   });
 });
@@ -623,6 +708,14 @@ describe('planViewConfigRepair — previousKind carries minimumColumns across a 
     expect(result.minimumColumns).toBe('one');
   });
 
+  // One rule with the settings menu, which can only ask get() and so reads a
+  // present but undefined key as unset — the repair carries over into it too.
+  it('carries over into a present but undefined value', () => {
+    const record = { ...baseView, minimumColumns: undefined };
+    const patch = planViewConfigRepair(record, 'grid', undefined, 'masonry');
+    expect(patch.get('minimumColumns')).toBe('two');
+  });
+
   it('adds nothing when the kind is unchanged', () => {
     const patch = planViewConfigRepair(baseView, 'grid', undefined, 'grid');
     expect(patch.has('minimumColumns')).toBe(false);
@@ -646,12 +739,12 @@ describe('readViewConfigRecord', () => {
   it('reads straight through getAll() when the config exposes one', () => {
     const config = {
       get: () => undefined,
-      getAll: () => ({ stale: 1, newView: false }),
+      getAll: () => ({ cardGapPhone: 6, newView: false }),
     };
 
     const record = readViewConfigRecord(config as never);
     const patch = planViewConfigRepair(record!, 'grid');
 
-    expect([...patch]).toEqual([['stale', null]]);
+    expect([...patch]).toEqual([['cardGapPhone', null]]);
   });
 });

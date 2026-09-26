@@ -1,9 +1,13 @@
 /**
- * Resolve the `.base` file a Bases view config is saved into, and read the
- * initialization marker that file carries.
+ * Resolve the `.base` file a Bases view config is saved into, read the
+ * initialization marker that file carries, and resolve the overrides a view
+ * still lacking it renders with.
  */
 
 import { TFile, type BasesViewConfig } from 'obsidian';
+import { newViewOverrides } from '../constants';
+import type { PersistenceManager } from '../persistence';
+import type { ViewDefaults, ViewKind } from '../types';
 
 /**
  * The `.base` file this view's config is persisted to, or null when there is none.
@@ -33,7 +37,7 @@ export function getConfigBaseFile(
  *
  * Takes a key reader rather than an object so a plain config record and a live `BasesViewConfig` answer through one predicate. Three hand-written copies drifted apart before this existed.
  *
- * Transitional: a view written before `newView` carries the retired `id`, and that is the only evidence it was already initialized — without the clause every existing view reads as new after upgrade, re-seeding cleared titles and stamping the template over chosen settings. Remove the clause once no `.base` file in the wild carries an `id`.
+ * Transitional: a view written before `newView` carries the retired `id`, and that is the only evidence it was already initialized — without the clause every existing view reads as new after upgrade, re-seeding cleared titles and stamping the template over chosen settings. Remove the clause once views written before `newView` have been opened by a build that persists the stamp (`planViewConfigRepair`): the repair no longer deletes `id`, so its presence cannot tell which views remain.
  */
 export function isUninitializedViewRecord(
   readKey: (key: string) => unknown
@@ -51,4 +55,21 @@ export function isUninitializedViewConfig(
 ): boolean {
   if (!getConfigBaseFile(config)) return false;
   return isUninitializedViewRecord((key) => config?.get(key));
+}
+
+/**
+ * The overrides a view renders with before its config carries them — the title seed, then the kind's saved template on top — or undefined for a view whose own config already applies.
+ *
+ * The one place both readers ask: the settings menu's schema defaults (`getBasesViewOptions`) and the render path's fallback (`CardViewShared.newViewTemplateOverrides`), so the panel can never offer values the cards do not get. A missing config reads as new, because that is Obsidian asking the menu for plain schema defaults.
+ */
+export function newViewOverridesFor(
+  config: BasesViewConfig | undefined,
+  viewKind: ViewKind | undefined,
+  persistenceManager:
+    Pick<PersistenceManager, 'getSettingsTemplate'> | undefined
+): Partial<ViewDefaults> | undefined {
+  if (config && !isUninitializedViewConfig(config)) return undefined;
+  return newViewOverrides(
+    viewKind ? persistenceManager?.getSettingsTemplate(viewKind) : undefined
+  );
 }

@@ -15,7 +15,11 @@ import {
 } from './constants';
 import { sanitizeObject } from './utils/sanitize';
 import { isPlainRecord } from './utils/plain-record';
-import { repairViewSettingsRecord } from './core/view-validation';
+import {
+  keepNonDefaultValues,
+  repairViewSettingsRecord,
+  valueTypesOf,
+} from './core/view-validation';
 import {
   CROP_ALIGNMENT_PRESETS,
   VIEW_SCOPE_PRESETS,
@@ -32,10 +36,7 @@ const VIEW_DEFAULTS_KEYS = new Set(Object.keys(VIEW_DEFAULTS));
 const PLUGIN_SETTINGS_KEYS = new Set(Object.keys(PLUGIN_SETTINGS));
 
 /** Expected runtime type for each PluginSettings key, computed once from PLUGIN_SETTINGS. */
-const PLUGIN_SETTINGS_TYPES: Record<string, string> = {};
-for (const [key, value] of Object.entries(PLUGIN_SETTINGS)) {
-  PLUGIN_SETTINGS_TYPES[key] = typeof value;
-}
+const PLUGIN_SETTINGS_TYPES = valueTypesOf(PLUGIN_SETTINGS);
 
 /**
  * Migrate a stale string `preventSidebarSwipe` ('disabled' / any other legacy
@@ -270,12 +271,7 @@ export class PersistenceManager {
     const merged = { ...this.data.pluginSettings, ...sanitized };
 
     // Diff against defaults — only persist non-default values
-    const sparse: Partial<PluginSettings> = {};
-    for (const key of Object.keys(merged) as (keyof PluginSettings)[]) {
-      if (merged[key] !== PLUGIN_SETTINGS[key]) {
-        (sparse as Record<string, unknown>)[key] = merged[key];
-      }
-    }
+    const sparse = keepNonDefaultValues(merged, PLUGIN_SETTINGS);
 
     // Skip the write and broadcast entirely when the sparse result is
     // unchanged from what is already stored — a declarative text control
@@ -299,6 +295,7 @@ export class PersistenceManager {
     return this.data.templates[viewType];
   }
 
+  /** Save one kind's template, or clear it with `null` — an arm no UI path reaches any more, kept for programmatic use beside `clearSettingsTemplates()`, which clears both kinds in one save. */
   async setSettingsTemplate(
     viewType: ViewKind,
     template: SettingsTemplate | null

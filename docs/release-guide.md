@@ -2,7 +2,7 @@
 title: Release guide
 description: "End-to-end release workflow: npm version commands, preversion/version/postversion lifecycle, GitHub Action build, wiki publishing, and rollback procedures."
 author: 🤖 Generated with Claude Code
-updated: 2026-03-09T00:00:00.000Z
+updated: 2026-09-25
 ---
 # Release guide
 
@@ -53,8 +53,9 @@ npm updates the `version` field in `package.json` (only runs if preversion succe
 `version-bump.mjs` (without `--preflight`) re-validates, then:
 - **Pulls latest README** from `origin/main` (so the release ships the GitHub-edited version).
 - **Syncs version to `manifest.json`** to match `package.json`.
+- **Updates `versions.json`** when `manifest.json`'s `minAppVersion` no longer matches the last recorded entry — writes a `new plugin version → manifest minAppVersion` row, overwriting any entry already present for that version. `versions.json` is what lets Obsidian offer a user on an older app version the newest plugin release their installed Obsidian still supports. Raise the minimum supported Obsidian version by editing `manifest.json`'s `minAppVersion` directly — never by hand-editing `versions.json`, which this step will overwrite anyway.
 
-Then `manifest.json` is staged alongside `package.json`. The `git checkout` also auto-stages `README.md`, so the version commit includes all three files.
+Then `manifest.json` — and `versions.json`, when it changed — are staged alongside `package.json`. The `git checkout` also auto-stages `README.md`, so the version commit includes every file this step touched.
 
 ### Step 4: npm auto-commits and tags
 

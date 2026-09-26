@@ -444,8 +444,9 @@ export default class DynamicViews extends Plugin {
       }
       const filePath = getAvailableBasePath(this.app, folderPath, 'Untitled');
       // Planned over the view's data alone: type and name are Bases' own properties, never part of the record repairConfig() repairs
+      // Starts as { newView: true } rather than {} so the stamp keeps its slot right after `name` in the written YAML — the repair only reassigns an existing key, where an added one is appended last
       const data: Record<string, unknown> = { newView: true };
-      // minimumColumns is deliberately left for the gap-fill below to decide: a later layout switch now carries over the value the view was showing (CardViewShared.repairConfig), so there is nothing to pin at creation — a template naming it still governs it, converting minimumColumns 1|2 to one|two.
+      // minimumColumns is deliberately left for the gap-fill below to decide: a later layout switch now carries over the value the view was showing (CardViewShared.repairConfig), so there is nothing to pin at creation — a template naming it still governs it, the repair converting minimumColumns 1|2 to one|two.
       applyViewConfigPatch(
         data,
         planViewConfigRepair(
@@ -458,13 +459,10 @@ export default class DynamicViews extends Plugin {
         views: [{ type, name: label, ...data }],
       });
 
-      await this.app.vault.create(filePath, content);
+      const file = await this.app.vault.create(filePath, content);
 
-      const file = this.app.vault.getFileByPath(filePath);
-      if (file) {
-        const leaf = this.app.workspace.getLeaf(paneType);
-        await leaf.openFile(file, { eState: { rename: 'all' } });
-      }
+      const leaf = this.app.workspace.getLeaf(paneType);
+      await leaf.openFile(file, { eState: { rename: 'all' } });
     } catch (error) {
       new Notice(`Failed to create file.`);
       console.error('Base file creation failed:', error);

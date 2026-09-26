@@ -1,7 +1,6 @@
 import type {
   PluginSettings,
   ViewDefaults,
-  BasesDefaults,
   ViewKind,
   SettingsTemplate,
   DisplaySettings,
@@ -219,7 +218,7 @@ export const PLUGIN_SETTINGS: PluginSettings = {
  * NOT `VIEW_DEFAULTS.titleProperty`, which is `''`: the empty default is what
  * makes a cleared picker mean "no title", so the starting value has to be
  * written into the view's config instead. `planViewConfigRepair` does that
- * once, in its `isNew` branch, before the view first reads its settings; both
+ * once, in its uninitialized branch, before the view first reads its settings; both
  * views mirror it through `templateOverrides` for a config the pass has not
  * reached yet, so no paint is titleless.
  */
@@ -228,9 +227,10 @@ export const SEEDED_TITLE_PROPERTY = 'file.name';
 /**
  * The overrides a genuinely new view renders with: the title seed, then a
  * resolvable saved template layered on top so a template naming its own title
- * wins. Shared by the settings-panel schema defaults (`getBasesViewOptions`)
- * and the render path's own template fallback (`CardViewShared.newViewTemplateOverrides`)
- * so the seed-then-template order is written once rather than twice.
+ * wins. Built only by `newViewOverridesFor` (bases/base-file.ts), which also
+ * decides which views get it — the settings-panel schema defaults and the
+ * render path's own fallback both read it there, so the seed-then-template
+ * order and the new-view test are each written once.
  */
 export function newViewOverrides(
   template?: SettingsTemplate
@@ -282,7 +282,7 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   imageFit: 'crop',
   imageRatio: 1.0,
   // Properties
-  propertyNamePosition: 'hide',
+  propertyNamePosition: 'inline',
   propertyNameColor: 'faint',
   propertyNameColorCustom: '',
   propertyNameColorProperty: '',
@@ -325,23 +325,47 @@ export function getMinimumColumnsDefault(viewType?: ViewKind): 1 | 2 {
   return viewType === 'masonry' ? 2 : 1;
 }
 
+/**
+ * The layout a Grid ↔ Masonry switch carries minimumColumns over from, or undefined when nothing is carried: no switch, no layout recorded, or a value already stored.
+ *
+ * minimumColumns is the one setting whose default differs by layout, so a view that never chose a column count would otherwise change it on every switch. Shared by the repair that writes the carried value (`planViewConfigRepair`) and the settings menu that shows it before that repair has run (`getBasesViewOptions`), so the two cannot disagree.
+ */
+export function carriedMinimumColumnsKind(
+  viewKind: ViewKind | undefined,
+  previousKind: ViewKind | undefined,
+  storedValue: unknown
+): ViewKind | undefined {
+  if (storedValue !== undefined) return undefined;
+  return previousKind !== viewKind ? previousKind : undefined;
+}
+
 /** Bases YAML's dropdown spelling for a resolved minimumColumns value. */
 export function toMinimumColumnsYaml(value: 1 | 2): 'one' | 'two' {
   return value === 1 ? 'one' : 'two';
 }
 
-/** The minimumColumns value Bases YAML's dropdown spelling names, or undefined
- *  for anything else — a hand-edited value has no per-field default to repair
- *  it to, unlike every other enum field. */
+/**
+ * The minimumColumns value a stored config value names, or undefined for anything else — which has no per-field default to repair it to, unlike every other enum field.
+ *
+ * Accepts Bases' own dropdown spelling ('one'/'two') and the bare number 1/2 — a hand-edited file can hold one, and so can a view whose template was injected before that injection converted it to the dropdown spelling. A ```base code block is never repaired, so there this reader is the only thing that honors a number.
+ */
 export function fromMinimumColumnsYaml(value: unknown): 1 | 2 | undefined {
-  if (value === 'one') return 1;
-  if (value === 'two') return 2;
+  if (value === 'one' || value === 1) return 1;
+  if (value === 'two' || value === 2) return 2;
   return undefined;
 }
 
-export const BASES_DEFAULTS: BasesDefaults = {
-  propertyNamePosition: 'inline',
-};
+/**
+ * The defaults a view of this kind resolves against: `VIEW_DEFAULTS`, then the kind's own minimumColumns default — the one setting whose default differs by layout.
+ *
+ * Shared by the settings menu's defaults, the settings reader and the template extractor, so all three layer the same table.
+ */
+export function effectiveViewDefaults(viewKind?: ViewKind): ViewDefaults {
+  return {
+    ...VIEW_DEFAULTS,
+    minimumColumns: getMinimumColumnsDefault(viewKind),
+  };
+}
 
 // posterInteractToShowDetails excluded — toggling requires re-render to wire hover intent + tap handlers
 // embeddedHeight excluded — it resizes the pane, which Masonry's virtual scroll and

@@ -519,16 +519,20 @@ describe('PersistenceManager', () => {
       expect(template).toBeUndefined();
     });
 
-    it('should reset invalid enum values to the default', async () => {
-      // propertyNamePosition: BASES_DEFAULTS overrides it, so the sparse pass keeps the
-      // repaired value instead of stripping it — the reset is observable.
+    it('should reset invalid enum values to the default and drop them as sparse', async () => {
+      // The reset now lands on VIEW_DEFAULTS' own default ('inline') with no
+      // overlay to keep it, so the sparse pass strips it like any other
+      // default-equal key — a second key proves the rest of the template survives.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { grid: { propertyNamePosition: 'invalid-mode' } },
+        templates: {
+          grid: { propertyNamePosition: 'invalid-mode', cardSize: 400 },
+        },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      expect(template?.propertyNamePosition).toBe('hide');
+      expect(template).not.toHaveProperty('propertyNamePosition');
+      expect(template?.cardSize).toBe(400);
     });
 
     it('should drop an invalid enum value that repairs to a stripped default', async () => {
@@ -552,9 +556,9 @@ describe('PersistenceManager', () => {
       expect(template?.imageFormat).toBe('cover');
     });
 
-    it('should skip minimumColumns for type and enum checks', async () => {
-      // minimumColumns stores numbers in templates, but VIEW_DEFAULTS type is number
-      // and VALID_VIEW_VALUES has strings ["one", "two"] — skip both checks
+    it("should strip a template minimumColumns equal to its own view type's default", async () => {
+      // A template holds the resolved number, and the template store's
+      // minimumColumns rule strips it against the view type's own default
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: { masonry: { minimumColumns: 2 } },
       });
@@ -609,19 +613,27 @@ describe('PersistenceManager', () => {
       expect(template).toBeUndefined();
     });
 
-    it('should skip sparse cleanup for BASES_DEFAULTS keys in grid/masonry', async () => {
-      // propertyNamePosition in BASES_DEFAULTS defaults to "inline", VIEW_DEFAULTS to
-      // "hide". For Bases (grid/masonry), "hide" matching VIEW_DEFAULTS should
-      // NOT be removed because BASES_DEFAULTS overrides it.
+    it("should keep a template's non-default propertyNamePosition ('hide')", async () => {
+      // 'inline' is now the plain VIEW_DEFAULTS default, so 'hide' is a genuine
+      // non-default choice and survives sparse cleanup like any other value.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: { grid: { propertyNamePosition: 'hide' } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      // "hide" matches VIEW_DEFAULTS but propertyNamePosition is in BASES_DEFAULTS,
-      // so sparse cleanup skips it — value preserved
       expect(template?.propertyNamePosition).toBe('hide');
+    });
+
+    it("should drop a template's propertyNamePosition matching the default ('inline')", async () => {
+      mockPlugin.loadData = vi.fn().mockResolvedValue({
+        templates: { grid: { propertyNamePosition: 'inline', cardSize: 400 } },
+      });
+      await manager.load();
+
+      const template = manager.getSettingsTemplate('grid');
+      expect(template).not.toHaveProperty('propertyNamePosition');
+      expect(template?.cardSize).toBe(400);
     });
 
     it('should not trigger save when no cleanup needed', async () => {
@@ -645,8 +657,8 @@ describe('PersistenceManager', () => {
     });
 
     it('should strip a template minimumColumns stored as a YAML-style string', async () => {
-      // hasExpectedValueType's minimumColumns exemption is YAML-only — a
-      // template holds the coerced number, so a string here is a real mistype.
+      // Only a view's config holds the dropdown's 'one'/'two' spelling — a
+      // template holds the resolved number, so a string here is a real mistype.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: { grid: { minimumColumns: 'two', cardSize: 400 } },
       });

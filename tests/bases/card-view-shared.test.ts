@@ -1,12 +1,13 @@
 /**
- * Tests for the stale-config fallback scoping in card-view-shared.ts.
+ * Tests for CardViewShared, the behavior the Grid and Masonry views share.
  *
- * staleConfigFallback and recordRenderedSettings are protected but touch only
- * three instance fields, so they are invoked off the prototype with a minimal
- * stub as `this` — the same pattern proportional-layout.test.ts uses.
+ * Its methods are protected and most touch only a few instance fields, so they
+ * are invoked off the prototype with a minimal stub as `this` — the same
+ * pattern proportional-layout.test.ts uses.
  *
  * These drive the shipped methods rather than a replica: deleting the config
- * comparison, or splitting the paired write, fails them.
+ * comparison in staleConfigFallback, or splitting the paired write in
+ * recordRenderedSettings, fails them.
  */
 
 import { describe, it, expect, vi, type Mock } from 'vitest';
@@ -17,7 +18,12 @@ import {
 } from '../../src/bases/card-view-shared';
 import { getCardSpacing } from '../../src/utils/card-spacing';
 import { sanitizeString } from '../../src/utils/sanitize';
-import type { PendingDeleteFocus, ResolvedSettings } from '../../src/types';
+import type {
+  PendingDeleteFocus,
+  ResolvedSettings,
+  SettingsTemplate,
+} from '../../src/types';
+import { PLUGIN_SETTINGS } from '../../src/constants';
 import { createBasesConfigStub } from '../helpers/bases-config';
 import {
   lastRenderedKind,
@@ -764,6 +770,31 @@ describe('repairConfig', () => {
     expect(planViewConfigRepair).not.toHaveBeenCalled();
   });
 
+  // A disabled plugin's template is unreadable, so the pass writes nothing and leaves the config unrecorded — a re-enable then repairs it with its gap-fill rather than never.
+  it('skips while the plugin is disabled, then repairs the same config once it is back', () => {
+    const view = repairStub();
+    const { plugins } = (
+      view as unknown as {
+        app: { plugins: { plugins: Record<string, unknown> } };
+      }
+    ).app.plugins;
+    const plugin = plugins['dynamic-views'];
+    delete plugins['dynamic-views'];
+    planViewConfigRepair.mockReturnValue(new Map([['newView', false]]));
+
+    repairConfig.call(view);
+
+    expect(planViewConfigRepair).not.toHaveBeenCalled();
+    expect(view.config.set).not.toHaveBeenCalled();
+    expect(lastRenderedKind(view.config)).toBeUndefined();
+
+    plugins['dynamic-views'] = plugin;
+    repairConfig.call(view);
+
+    expect(view.config.set).toHaveBeenCalledWith('newView', false);
+    expect(lastRenderedKind(view.config)).toBe('grid');
+  });
+
   // A ```base code block is parsed from note text and never gets a file — its
   // saveFn rewrites the host note's code block text 100ms after any set, so
   // this never writes into one.
@@ -823,6 +854,81 @@ describe('repairConfig', () => {
     repairConfig.call(view);
 
     expect(lastRenderedKind(view.config)).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// readCurrentSettings — the render path's fallback for a config repairConfig()
+// has not initialized yet
+// ---------------------------------------------------------------------------
+
+describe('readCurrentSettings — new-view fallback', () => {
+  const readCurrentSettings = (
+    CardViewShared.prototype as unknown as {
+      readCurrentSettings: (this: object) => ResolvedSettings;
+    }
+  ).readCurrentSettings;
+
+  /** Real prototype, so the plugin getter, the new-view predicate and the whole read path run. The config stores nothing, as a view Obsidian just created does; `hasFile: false` is the code-block case. */
+  function settingsStub(
+    options: { template?: SettingsTemplate; hasFile?: boolean } = {}
+  ): object {
+    const config = Object.assign(
+      createBasesConfigStub(
+        {},
+        {
+          file: options.hasFile === false ? false : undefined,
+          order: ['file.name', 'note.heading'],
+        }
+      ),
+      // What the read path's property-name map and sort lookup call besides get and getOrder
+      { getDisplayName: (id: string) => id, getSort: () => [] }
+    );
+    return Object.assign(Object.create(CardViewShared.prototype), {
+      app: {
+        plugins: {
+          plugins: {
+            'dynamic-views': {
+              persistenceManager: {
+                getPluginSettings: () => PLUGIN_SETTINGS,
+                getSettingsTemplate: vi.fn(() => options.template),
+              },
+            },
+          },
+        },
+      },
+      viewKind: 'grid',
+      config,
+      allProperties: [],
+      lastRenderedSettings: null,
+      lastRenderedConfig: null,
+    }) as object;
+  }
+
+  it('seeds file.name as the title of an uninitialized file-backed view', () => {
+    expect(readCurrentSettings.call(settingsStub()).titleProperty).toBe(
+      'file.name'
+    );
+  });
+
+  it("lets a saved template's title beat the seed", () => {
+    const view = settingsStub({ template: { titleProperty: 'note.heading' } });
+
+    expect(readCurrentSettings.call(view).titleProperty).toBe('note.heading');
+  });
+
+  // A code block has no file to carry the marker, so it would read as new on
+  // every render — it keeps whatever its own YAML says instead, here nothing.
+  it('gives a fileless code-block view neither the seed nor the template', () => {
+    const view = settingsStub({
+      hasFile: false,
+      template: { titleProperty: 'note.heading', imageFormat: 'cover' },
+    });
+
+    const settings = readCurrentSettings.call(view);
+
+    expect(settings.titleProperty).toBe('');
+    expect(settings.imageFormat).toBe('thumbnail');
   });
 });
 

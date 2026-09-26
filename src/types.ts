@@ -252,9 +252,6 @@ export interface ViewDefaults {
   cssclasses: string;
 }
 
-/** Bases-only defaults (overrides VIEW_DEFAULTS for Bases views) */
-export type BasesDefaults = Pick<ViewDefaults, 'propertyNamePosition'>;
-
 /** Fully resolved settings — the merge of PluginSettings + ViewDefaults */
 export type ResolvedSettings = PluginSettings &
   ViewDefaults & {

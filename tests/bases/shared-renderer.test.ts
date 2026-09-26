@@ -1309,7 +1309,7 @@ describe('getPropertiesRenderedElsewhere', () => {
   });
 
   // Smart timestamps substitute the title onto the timestamp being sorted by in
-  // readNormalizedSettings, upstream of both this set and the row rewrite. The
+  // readCurrentSettings, upstream of both this set and the row rewrite. The
   // exclusion therefore has to carry the substituted name — matching the
   // original would let the swapped row repeat the date the title already shows.
   it('excludes a title substituted onto the sorted timestamp, dropping the swapped row', () => {

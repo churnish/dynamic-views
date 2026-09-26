@@ -1,6 +1,8 @@
 /**
- * Rendering context a Bases view records for the settings schema, which sees only
- * a view type and a config.
+ * Rendering context a Bases view records against its config, for readers that
+ * see only that config: the settings schema, handed a view type and a config
+ * and nothing else, and the next view's repairConfig(), which reads the layout
+ * the view last rendered as to carry minimumColumns across a layout switch.
  */
 
 import type { ViewKind } from '../types';

@@ -346,6 +346,7 @@ export class DynamicViewsGridView extends CardViewShared {
     });
     if (!group) return;
 
+    // The settings the last update already resolved for this config, so the expanded group's cards match the ones on screen — read afresh only after a view switch left none
     const settings = this.staleConfigFallback() ?? this.readCurrentSettings();
 
     const sortMethod = getSortMethod(this.config);

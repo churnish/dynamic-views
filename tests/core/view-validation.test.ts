@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   hasExpectedValueType,
+  repairViewSettingsRecord,
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_RANGES,
   parseEmbeddedHeight,
@@ -10,6 +11,7 @@ import {
   VIEW_COLOR_SETTINGS,
 } from '../../src/core/view-colors';
 import { VIEW_DEFAULTS } from '../../src/constants';
+import type { ViewKind } from '../../src/types';
 
 const colorSettings = [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING];
 
@@ -31,17 +33,6 @@ describe('VALID_VIEW_VALUES — colour setting coverage', () => {
 });
 
 describe('hasExpectedValueType — per-store exemptions', () => {
-  it('exempts minimumColumns as a YAML string but not a template string', () => {
-    expect(hasExpectedValueType('minimumColumns', 'one', 'yaml')).toBe(true);
-    expect(hasExpectedValueType('minimumColumns', 'two', 'template')).toBe(
-      false
-    );
-  });
-
-  it('requires minimumColumns as a number in a template', () => {
-    expect(hasExpectedValueType('minimumColumns', 2, 'template')).toBe(true);
-  });
-
   it('exempts embeddedHeight as a YAML string but not a template string', () => {
     expect(hasExpectedValueType('embeddedHeight', '300', 'yaml')).toBe(true);
     expect(hasExpectedValueType('embeddedHeight', '300', 'template')).toBe(
@@ -61,6 +52,59 @@ describe('hasExpectedValueType — per-store exemptions', () => {
     expect(hasExpectedValueType('cardSize', 300, 'yaml')).toBe(true);
     expect(hasExpectedValueType('cardSize', '300', 'yaml')).toBe(false);
     expect(hasExpectedValueType('cardSize', '300', 'template')).toBe(false);
+  });
+});
+
+// Each store's whole minimumColumns rule runs once, before the type, clamp and
+// enum checks, none of which carry a minimumColumns exemption any more.
+describe('repairViewSettingsRecord — minimumColumns per store', () => {
+  /** A view's config record after repair — no retired keys, so only the rule under test can act. */
+  const repairedConfig = (value: unknown): Record<string, unknown> => {
+    const record: Record<string, unknown> = { minimumColumns: value };
+    repairViewSettingsRecord(record, { store: 'yaml', retiredKeys: new Set() });
+    return record;
+  };
+
+  /** A stored template after the cleanup persistence.ts runs on load. */
+  const repairedTemplate = (
+    value: unknown,
+    viewType: ViewKind
+  ): Record<string, unknown> => {
+    const record: Record<string, unknown> = { minimumColumns: value };
+    repairViewSettingsRecord(record, {
+      store: 'template',
+      allowedKeys: new Set(Object.keys(VIEW_DEFAULTS)),
+      viewType,
+      clampNumbers: true,
+    });
+    return record;
+  };
+
+  // The dropdown displays only its own strings, so a readable number is rewritten
+  // rather than kept; neither spelling is ever stripped as default-equal.
+  it.each([
+    ['one', 'one'],
+    ['two', 'two'],
+    [1, 'one'],
+    [2, 'two'],
+  ])('a config keeps %j as %j', (stored, expected) => {
+    expect(repairedConfig(stored)).toEqual({ minimumColumns: expected });
+  });
+
+  it.each([3, 'three', '2', true])('a config deletes %j', (stored) => {
+    expect(repairedConfig(stored)).toEqual({});
+  });
+
+  it("a template keeps a number other than its view type's default", () => {
+    expect(repairedTemplate(2, 'grid')).toEqual({ minimumColumns: 2 });
+  });
+
+  it("a template strips its view type's own default", () => {
+    expect(repairedTemplate(2, 'masonry')).toEqual({});
+  });
+
+  it.each(['two', 3])('a template deletes %j', (stored) => {
+    expect(repairedTemplate(stored, 'grid')).toEqual({});
   });
 });
 

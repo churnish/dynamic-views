@@ -20,6 +20,7 @@ import {
 import { evictWidthCacheForFile } from '../src/core/property-measure';
 import { invalidateCacheForFile } from '../src/core/image-loader';
 import { rebuildStaleCardViews } from '../src/bases/stale-views';
+import { planViewConfigRepair } from '../src/bases/view-config-repair';
 
 vi.mock('../src/core/content-loader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/content-loader')>()),
@@ -218,19 +219,24 @@ describe('createBaseFile', () => {
 
   beforeEach(() => resetNoticeLog());
 
-  /** A vault stub whose getFileByPath reflects whatever create() has written
-   *  — matching Bases' own resolve-after-write behavior, and the collision
-   *  check getAvailableBasePath runs before create() ever does. */
+  /** A vault stub whose create() resolves to the new file, as the real one does. getFileByPath serves only the collision check getAvailableBasePath runs before create(), and finds nothing. */
   function makeVaultStub() {
-    const files = new Map<string, TFile>();
     return {
-      getFileByPath: vi.fn((path: string) => files.get(path) ?? null),
-      create: vi.fn(async (path: string, _content: string) => {
-        const file = Object.assign(new TFile(), { path });
-        files.set(path, file);
-        return file;
-      }),
+      getFileByPath: vi.fn((_path: string) => null),
+      create: vi.fn(async (path: string, _content: string) =>
+        Object.assign(new TFile(), { path })
+      ),
     };
+  }
+
+  /** The written view's data record — the shape repairConfig() repairs, without Bases' own `type` and `name`. */
+  function viewData(written: {
+    views: Record<string, unknown>[];
+  }): Record<string, unknown> {
+    const data = { ...written.views[0] };
+    delete data.type;
+    delete data.name;
+    return data;
   }
 
   function makePlugin(
@@ -279,6 +285,8 @@ describe('createBaseFile', () => {
           titleProperty: 'file.name',
         },
       ]);
+      // Idempotent: the view's first visible render repairs the same data again and must find nothing to change
+      expect(planViewConfigRepair(viewData(written), kind).size).toBe(0);
     }
   );
 
@@ -297,6 +305,10 @@ describe('createBaseFile', () => {
         cardSize: 500,
         minimumColumns: 'two',
       });
+      const template = { cardSize: 500, minimumColumns: 2 as const };
+      expect(planViewConfigRepair(viewData(written), kind, template).size).toBe(
+        0
+      );
     }
   );
 
