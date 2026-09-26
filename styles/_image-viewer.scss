@@ -1,20 +1,19 @@
-/* Image viewer clone. Always a child of `body` and always full screen — there
-   is no in-pane mode, matching Obsidian's own lightbox. Descendant combinators
-   throughout rather than `>`, so the rules do not depend on the mount point. */
+/* Image viewer clone. Always a child of `body` and always full screen — there is no in-pane mode, matching Obsidian's own native image viewer. Descendant combinators throughout rather than `>`, so the rules do not depend on the mount point. */
 .dynamic-views-image-embed.is-zoomed {
   cursor: default;
   display: flex;
   align-items: center;
   justify-content: center;
-  /* Same layer as `.modal-container`, deliberately: a modal opened over the
-     viewer stacks above it by DOM order rather than by z-index (see
-     docs/arch/image-viewer.md). A hardcoded 50 would break that the moment a
-     theme moved `--layer-modal`. */
+  /* Same layer as `.modal-container`, deliberately: a modal opened over the image viewer stacks above it by DOM order rather than by z-index (see docs/arch/image-viewer.md). A hardcoded 50 would break that the moment a theme moved `--layer-modal`. */
   z-index: var(--dynamic-views-layer-modal);
   position: fixed;
   height: 100%;
   width: 100%;
-  padding: 0;
+  /* Native's `.lightbox` padding, which insets the media box below from the safe areas. The backdrop, titlebar and close button are positioned against the padding box, so the backdrop stays full-bleed. */
+  padding: var(--dynamic-views-safe-area-inset-top)
+    var(--dynamic-views-safe-area-inset-right)
+    var(--dynamic-views-safe-area-inset-bottom)
+    var(--dynamic-views-safe-area-inset-left);
   left: 0;
   right: 0;
   top: 0;
@@ -22,30 +21,29 @@
   pointer-events: auto;
   /* Isolate from document: child transform changes won't trigger full-page style recalc */
   contain: strict;
-  /* Opt out of every default touch behaviour, as native does on
-     `.lightbox-media` (app.css:8624-8633). Both gesture backends own their pan
-     and zoom, so nothing here wants the browser's. Without it WebKit keeps its
-     long-press image affordance alive: the press starts a system drag, fires
-     the lift haptic, then aborts with no payload — a phantom native never has.
-     `draggable="false"` alone does not stop it (§7.131); native sets that too,
-     at element creation (app.js:95278-95282), and still needs this.
-     Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
+  /* Opt out of every default touch behaviour, as native does on `.lightbox-media` (app.css:8855). The gesture backend owns pan and zoom, so nothing here wants the browser's. Without it WebKit keeps its long-press image affordance alive: the press starts a system drag, fires the lift haptic, then aborts with no payload — a phantom native never has. `draggable="false"` alone does not stop it (odkb/ios-webkit-quirks.md, "Long-press image drag retargets on `draggable="false"`"); native sets that too, at element creation (app.js:97488), and still needs this. Line numbers read against Obsidian 1.14.2; re-resolve by string literal. */
   touch-action: none;
 }
 
-/* The dim is painted by its own element rather than by the clone, so the open
-   and close animations can fade it independently of the image they transform at
-   the same time. `z-index: -1` inside the clone's own stacking context (its
-   `contain: strict` creates one) puts it under the statically positioned img
-   whatever the DOM order, and `pointer-events: none` keeps it out of hit
-   testing — `onOverlayClick` dismisses only when `e.target` is the clone
-   itself, so a hit-testable backdrop would kill backdrop dismissal. */
+/* Native's `.lightbox-media` and `.media-wrapper` in one box: it fills the clone's padded content box and centres the image, which the gestures listen on and measure. */
+.dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-media {
+  position: relative;
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The dim is painted by its own element rather than by the clone, so the open and close animations can fade it independently of the image they transform at the same time. `z-index: -1` inside the clone's own stacking context (its `contain: strict` creates one) puts it under the statically positioned img whatever the DOM order, and `pointer-events: none` keeps it out of hit testing — `onOverlayClick` dismisses only when `e.target` is the media box, so a hit-testable backdrop would kill backdrop dismissal. */
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-backdrop {
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  /* 0.9 alpha matches Obsidian's native lightbox backdrop opacity */
+  /* 0.9 alpha matches Obsidian's native image viewer backdrop opacity */
   background: color-mix(
     in srgb,
     var(--dynamic-views-lightbox-background) 90%,
@@ -54,28 +52,22 @@
   transition: background var(--dynamic-views-anim-duration-fast) ease;
 }
 
-/* Open animation start state, applied at clone-build time so the backdrop never
-   paints opaque while the image is still loading. Cleared by JS on the frame the
-   animation starts, and by every bail that skips the animation. */
+/* Open animation start state, applied at clone-build time so the backdrop never paints opaque before the open fades it in. Cleared by JS on the frame the animation starts, at once when the open waits on a picture still downloading, and by every bail that skips the animation. */
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-hidden {
   opacity: 0;
 }
 
-/* Specificity has to beat `.is-zoomed img { opacity: 1 }` below, which is
-   (0,2,1) — hence the repeated `.is-zoomed` rather than the class alone. */
+/* Specificity has to beat `.is-zoomed img { opacity: 1 }` below, which is (0,2,1) — hence the repeated `.is-zoomed` rather than the class alone. */
 .dynamic-views-image-embed.is-zoomed img.dynamic-views-viewer-measuring {
   opacity: 0;
 }
 
-/* A navigated image stays blank until its source arrives, like native's freshly built slide. `visibility` rather than `opacity`, so the swipe slide-in's inline opacity cannot show it early. */
+/* A picture stays blank until its file is complete — a navigated one, like native's freshly built slide, and one the open waits on — so none ever paints partially. `visibility` rather than `opacity`, so the swipe slide-in's inline opacity cannot show it early. */
 .dynamic-views-image-embed.is-zoomed img.dynamic-views-viewer-loading {
   visibility: hidden;
 }
 
-/* Overlay chrome — declarations replicated from Obsidian's native lightbox
-   (.lightbox-titlebar / .modal-close-button) rather than reusing its class names:
-   the lightbox is not part of the plugin API, so its classes carry no
-   compatibility guarantee and could be renamed in any release. */
+/* Overlay chrome — declarations replicated from Obsidian's native image viewer (.lightbox-titlebar / .modal-close-button) rather than reusing its class names: the native image viewer is not part of the plugin API, so its classes carry no compatibility guarantee and could be renamed in any release. */
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-titlebar {
   --dynamic-views-viewer-close-top: var(--size-2-3);
   --dynamic-views-viewer-close-size: calc(
@@ -118,34 +110,19 @@ body.is-mobile
   text-align: center;
 }
 
-/* Native fades the titlebar out once the image is zoomed
-   (`.lightbox.is-zoomed .lightbox-titlebar`). `.is-pannable` is the plugin's
-   equivalent zoom-level class, set from both gesture backends. */
+/* Native fades the titlebar out once the image is zoomed (`.lightbox.is-zoomed .lightbox-titlebar`). `.is-pannable` is the plugin's equivalent zoom-level class, set from the gesture backend. */
 .dynamic-views-image-embed.is-zoomed.is-pannable
   .dynamic-views-viewer-titlebar {
   opacity: 0;
 }
 
-/* `.is-dismissing` is on the clone for the whole of a drag-down dismiss or a
-   pinch-to-close, added when the gesture arms and removed on spring-back.
-   Native hides the titlebar for that window (app.css:8644) and kills the close
-   button's opacity transition (app.css:8647): both gestures write the chrome's
-   opacity once per frame to track the finger, and a transition would lag every
-   one of those writes. Ours declares the transition on the icon rather than on
-   the button, so both are covered.
-   Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
+/* `.is-dismissing` is on the clone for the whole of a drag-down dismiss or a pinch-to-close, added when the gesture arms and removed on spring-back. Native hides the titlebar for that window (app.css:8825) and kills the close button's opacity transition (app.css:8828) — see the close button rules below for the second. Line numbers read against Obsidian 1.14.2; re-resolve by string literal. */
 .dynamic-views-image-embed.is-zoomed.is-dismissing
   .dynamic-views-viewer-titlebar {
   opacity: 0;
 }
 
-.dynamic-views-image-embed.is-zoomed.is-dismissing .dynamic-views-viewer-close,
-.dynamic-views-image-embed.is-zoomed.is-dismissing
-  .dynamic-views-viewer-close
-  .svg-icon {
-  transition: none;
-}
-
+/* Declarations replicated from native's `.lightbox .modal-close-button`, `.modal-close-button` and `.clickable-icon`, the last supplying `corner-shape` and `-webkit-app-region`. */
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close {
   position: absolute;
   top: var(--size-2-3);
@@ -156,10 +133,12 @@ body.is-mobile
   justify-content: center;
   padding: var(--size-2-2);
   border-radius: var(--dynamic-views-clickable-icon-radius);
+  corner-shape: var(--dynamic-views-corner-shape);
   background-color: transparent;
   color: white;
   cursor: var(--dynamic-views-cursor);
   pointer-events: auto;
+  -webkit-app-region: no-drag;
 }
 
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close .svg-icon {
@@ -170,48 +149,100 @@ body.is-mobile
   transition: opacity var(--dynamic-views-anim-duration-fast) ease-in-out;
 }
 
-/* Native keeps the icon white on hover — `.lightbox .modal-close-button`'s
-   `color` wins over `.clickable-icon:hover` on source order. Only the backing
-   plate and the svg opacity change, which is what reads as "lighten". */
-@media (any-hover: hover) {
-  .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close:hover {
+/* Native keeps the icon white on hover and press — `.lightbox .modal-close-button`'s `color` wins over `.clickable-icon:hover` and `:active` on source order. Only the backing plate and the svg opacity change, which is what reads as "lighten". `(hover: hover)`, native's own query, reads the primary pointer, so a tablet keeps its touch styling with a trackpad attached. */
+@media (hover: hover) {
+  .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close:hover,
+  .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close:active {
     background-color: var(--dynamic-views-background-modifier-hover);
   }
 
   .dynamic-views-image-embed.is-zoomed
     .dynamic-views-viewer-close:hover
+    .svg-icon,
+  .dynamic-views-image-embed.is-zoomed
+    .dynamic-views-viewer-close:active
     .svg-icon {
     opacity: var(--dynamic-views-icon-opacity-hover);
   }
 }
 
+/* The press dim (`.clickable-icon.mobile-tap svg`). Obsidian's tap recogniser sets `mobile-tap` on a pressed `.tappable`, which the close button opts into; the hover opacity is 0.65 under `.is-mobile`, so this dims. */
+.dynamic-views-image-embed.is-zoomed
+  .dynamic-views-viewer-close.mobile-tap
+  .svg-icon {
+  opacity: var(--dynamic-views-icon-opacity-hover);
+}
+
+/* `.is-mobile .modal-close-button` re-points the icon colour to `--text-normal` and sizes the icon on `--icon-l`, and `.is-mobile .clickable-icon` adds the short opacity transition. */
 body.is-mobile
   .dynamic-views-image-embed.is-zoomed
   .dynamic-views-viewer-close {
   top: max(var(--dynamic-views-safe-area-inset-top), var(--size-4-3));
-  color: var(--dynamic-views-icon-color);
+  color: var(--dynamic-views-text-normal);
+  transition: opacity 0.1s ease-in-out;
 }
 
-/* Touch-sized target with a blurred backing plate, phone only — native scopes
-   both to `.is-phone` (`.is-phone .modal-close-button`, `.is-phone .mod-raised`).
-   Tablets keep the pointer-sized button and get only the mobile colour and
-   safe-area offset from the `.is-mobile` rule above, exactly as native does. */
+body.is-mobile
+  .dynamic-views-image-embed.is-zoomed
+  .dynamic-views-viewer-close
+  .svg-icon {
+  width: var(--dynamic-views-icon-l);
+  height: var(--dynamic-views-icon-l);
+  stroke-width: var(--dynamic-views-icon-l-stroke-width);
+}
+
+/* Native's transition kill while dismissing: both gestures write the chrome's opacity once per frame to track the finger, and a transition would lag every one of those writes. Ours declares a transition on the icon as well as on the button, so both are covered. `body`-prefixed and placed after the mobile rule above: at (0,4,0) the button's arm loses to that rule's (0,4,1) transition, and the button would trail the finger by 100ms. */
+body
+  .dynamic-views-image-embed.is-zoomed.is-dismissing
+  .dynamic-views-viewer-close,
+body
+  .dynamic-views-image-embed.is-zoomed.is-dismissing
+  .dynamic-views-viewer-close
+  .svg-icon {
+  transition: none;
+}
+
+/* Native's raised glass (`.is-mobile.is-floating-nav .mod-raised`), which reaches tablets as well as phones. `--raised` is read bare, as native reads it: it is the switch that turns the whole treatment off at once. */
+body.is-mobile.is-floating-nav
+  .dynamic-views-image-embed.is-zoomed
+  .dynamic-views-viewer-close {
+  backdrop-filter: var(--raised, var(--dynamic-views-raised-blur));
+  box-shadow: var(--raised, var(--dynamic-views-raised-shadow));
+  background-clip: padding-box;
+  border: var(
+    --raised,
+    var(--dynamic-views-raised-mask-border-width) solid transparent
+  );
+}
+
+/* Native's iOS glass edge (`.is-mobile.is-floating-nav.is-ios .mod-raised:after`), verbatim through the wrapped variables. */
+body.is-mobile.is-floating-nav.is-ios
+  .dynamic-views-image-embed.is-zoomed
+  .dynamic-views-viewer-close::after {
+  display: var(--raised, var(--dynamic-views-raised-mask-display));
+  position: absolute;
+  content: '';
+  backdrop-filter: brightness(var(--dynamic-views-blur-brightness));
+  background: var(--dynamic-views-raised-mask-background);
+  mask: var(--dynamic-views-raised-mask);
+  mask-composite: var(--dynamic-views-raised-mask-composite);
+  inset: 0;
+  border: var(--dynamic-views-raised-mask-border-width) solid transparent;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Touch-sized target and the glass's backing plate, phone only — native scopes both to `.is-phone` (`.is-phone .modal-close-button`, `.is-phone .mod-raised`). The glass above reaches tablets; only this does not. */
 body.is-phone .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close {
   height: var(--dynamic-views-touch-size-m);
   width: var(--dynamic-views-touch-size-m);
-  background: var(--dynamic-views-raised-background);
+  background: var(--raised, var(--dynamic-views-raised-background));
 }
 
-/* No drag-layer overrides here, deliberately. The previous rules raised
-   `.workspace-drop-overlay` by redefining `--layer-dragged-item` as 51, which
-   silently demoted Obsidian's drag ghost from the native 80 the `body` layer
-   block gives it (app.css:2415) to below notices, menus and tooltips for as
-   long as any viewer was open.
-   Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
+/* No drag-layer overrides here, deliberately. The previous rules raised `.workspace-drop-overlay` by redefining `--layer-dragged-item` as 51, which silently demoted Obsidian's drag ghost from the native 80 the `body` layer block gives it (app.css:2415) to below notices, menus and tooltips for as long as any image viewer was open. Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
 
-/* Suppress card focus ring while viewer is open — keyboard events trigger
-   :focus-visible on the still-focused card, which is a visual artifact.
-   Reset to normal card border instead of none (::after is shared). */
+/* Suppress card focus ring while image viewer is open — keyboard events trigger :focus-visible on the still-focused card, which is a visual artifact. Reset to normal card border instead of none (::after is shared). */
 body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
   box-shadow: inset 0 0 0 1px
     var(
@@ -221,9 +252,7 @@ body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
 }
 
 .dynamic-views-image-embed.is-zoomed img {
-  /* Sizing matches the native lightbox: fill the container inset by 8px, and
-     never upscale — `width/height: auto` leaves smaller images at natural size.
-     Native uses the same padding + border-box on `.lightbox .media-wrapper img`. */
+  /* Sizing matches the native image viewer: fill the container inset by 8px, and never upscale — `width/height: auto` leaves smaller images at natural size. Native uses the same padding + border-box on `.lightbox .media-wrapper img`. */
   padding: var(--size-4-2);
   box-sizing: border-box;
   margin: 0;
@@ -234,12 +263,11 @@ body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
   object-fit: contain;
   opacity: 1;
   border-radius: 0;
-  /* Pre-promote to compositor layer so gesture transform changes
-     bypass main-thread Layerize (80ms→<1ms per frame) */
+  /* Pre-promote to compositor layer so gesture transform changes bypass main-thread Layerize (80ms→<1ms per frame) */
   will-change: transform;
 }
 
-/* Outgoing image during a swipe transition — native's `.media-wrapper.is-sliding`: a full-size centering box, so the cloned image lays out exactly where the live one does. */
+/* Outgoing image during a swipe transition — native's `.media-wrapper.is-sliding`: a centering box absolute inside the media box and covering it, so the cloned image lays out exactly where the live one does. */
 .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-slide {
   position: absolute;
   inset: 0;
@@ -249,41 +277,26 @@ body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
   pointer-events: none;
 }
 
-/* Drag is inert in the viewer. Touch is excluded here because this property is
-   not what reaches it: WebKit's long-press image drag ignores both this and the
-   `draggable` attribute (§7.131), and is instead opted out by the
-   `touch-action: none` on the overlay above — which is where native suppresses
-   it too. Native's own `.lightbox .media-wrapper img` sets no `user-drag` on
-   any platform. */
+/* Drag is inert in the image viewer. Touch is excluded here because this property is not what reaches it: WebKit's long-press image drag ignores both this and the `draggable` attribute (odkb/ios-webkit-quirks.md, "Long-press image drag retargets on `draggable="false"`"), and is instead opted out by the `touch-action: none` on the overlay above — which is where native suppresses it too. Native's own `.lightbox .media-wrapper img` sets no `user-drag` on any platform. */
 body:not(.is-mobile) .dynamic-views-image-embed.is-zoomed img {
   -webkit-user-drag: none;
   -webkit-user-select: none;
   user-select: none;
 }
 
-/* Open-hand cursor only once zoomed in, matching native's
-   `.lightbox.is-zoomed .media-wrapper img`. `.is-pannable` is added by JS from
-   the gesture backends' scale; at 1x the img inherits `cursor: default` from the
-   overlay, so 1x never advertises a pan that cannot happen. */
+/* Open-hand cursor only once zoomed in, matching native's `.lightbox.is-zoomed .media-wrapper img`. `.is-pannable` is added by JS from the gesture backend's scale; at 1x the img inherits `cursor: default` from the overlay, so 1x never advertises a pan that cannot happen. */
 .dynamic-views-image-embed.is-zoomed.is-pannable img {
   cursor: grab;
 }
 
-/* Closed fist while a drag is panning. Native drives Obsidian's app-wide
-   `is-grabbing` body class instead (app.js:95706), whose rule
-   `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3244)
-   restyles the whole document on every toggle — ~11ms per gesture at 60 cards.
-   The clone covers the viewport, so scoping the identical cursor to it costs a
-   recalc over the clone's own handful of elements.
-   `!important` mirrors native's, and is needed to beat the `grab` above.
-   Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
+/* Closed fist while a drag is panning. Native drives Obsidian's app-wide `is-grabbing` body class instead (app.js:97919), whose rule `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3282) restyles the whole document on every toggle — ~11ms per gesture at 60 cards. The clone covers the viewport, so scoping the identical cursor to it costs a recalc over the clone's own handful of elements. Keyed arms rather than a `*` descendant: that arm sat in Blink's universal bucket, so every element of every restyle anywhere paid a fast reject against it — 12,788 in one 100-card Grid re-render. `cursor` inherits, so only the descendants that declare their own cursor need an arm: the image (`grab` once pannable) and the close button. `!important` mirrors native's, and is needed to beat the `grab` above. Line numbers read against Obsidian 1.14.2; re-resolve by string literal. */
 .dynamic-views-image-embed.is-zoomed.is-grabbing,
-.dynamic-views-image-embed.is-zoomed.is-grabbing * {
+.dynamic-views-image-embed.is-zoomed.is-grabbing img,
+.dynamic-views-image-embed.is-zoomed.is-grabbing .dynamic-views-viewer-close {
   cursor: grabbing !important;
 }
 
-/* Image viewer cursor — requires .interact, which means the card is pressed OR
-   hovered, not hover intent alone. Its hover-only half is .interact-hover. */
+/* Image viewer cursor — requires .interact, which means the card is pressed OR hovered, not hover intent alone. Its hover-only half is .interact-hover. */
 body:not(.dynamic-views-image-viewer-disabled)
   .dynamic-views
   .card.interact
@@ -329,8 +342,7 @@ body:not(.dynamic-views-image-viewer-disabled)
   cursor: zoom-in;
 }
 
-/* Reset zoom cursor when all card images are broken — must match
-   specificity of interact zoom-in rules above */
+/* Reset zoom cursor when all card images are broken — must match specificity of interact zoom-in rules above */
 body:not(.dynamic-views-image-viewer-disabled)
   .dynamic-views
   .card.no-valid-images.interact

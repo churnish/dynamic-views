@@ -203,9 +203,9 @@ dynamic-views/
 │   │   └── youtube-preview.test.ts
 │   ├── helpers/                      # Shared test fixture factories
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
-│   │   ├── blob-cache-fixtures.ts    # External blob cache stubs: SizedBlob, LoadingImage, object-URL stubs, mockFrame, deferred
+│   │   ├── blob-cache-fixtures.ts    # Preload worker and blob cache stubs: SizedBlob, the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), object-URL stubs, mockFrame, deferred
 │   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks, mountDualImageEmbed
-│   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, setup/teardown
+│   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub + finishAnimations, setup/teardown
 │   ├── utils/
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts

@@ -228,7 +228,8 @@ body.dynamic-views-round-covers
     user-select: none;
   }
 
-  .card.image-format-cover.image-ready .card-cover img {
+  /* Lifts the fade at the first of first rows (image-has-pixels) or load (image-ready) */
+  .card.image-format-cover:is(.image-ready, .image-has-pixels) .card-cover img {
     opacity: 1;
   }
 }

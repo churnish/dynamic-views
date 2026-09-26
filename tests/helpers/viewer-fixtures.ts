@@ -69,15 +69,8 @@ export function buildCard(tag?: string): {
 } {
   const card = document.createElement('div');
   card.className = 'card';
-  // Lifts the card's own image fade so handleImageViewerTrigger's click gate treats the image as a valid trigger.
-  card.classList.add('image-ready');
   const embed = document.createElement('div');
   const img = document.createElement('img');
-  // jsdom reports naturalWidth 0 forever; the click gate reads it directly, so every fixture must claim decoded pixels to keep opening as it did before the gate existed.
-  Object.defineProperty(img, 'naturalWidth', {
-    configurable: true,
-    value: 100,
-  });
 
   if (tag === undefined) {
     embed.className = 'card-cover';
@@ -123,13 +116,70 @@ export interface ViewerTestHarness {
   clones: Map<HTMLElement, HTMLElement>;
 }
 
-/** Fresh app/cleanup maps and a hover-capable matchMedia — the setup every image viewer describe block in image-viewer-hover.test.ts and image-viewer-preload.test.ts repeats. */
-export function setupViewerHarness(): ViewerTestHarness {
+/** The members of an `Animation` the image viewer touches, on the stand-in the harness's `Element.animate` returns. */
+export interface StubAnimation {
+  cancel: ReturnType<typeof vi.fn>;
+  finish: ReturnType<typeof vi.fn>;
+  onfinish: (() => void) | null;
+  oncancel: (() => void) | null;
+}
+
+/** One `Element.animate` call, as the harness records it. */
+export interface AnimateCall {
+  target: Element;
+  keyframes: Keyframe[];
+  options: KeyframeAnimationOptions | undefined;
+  animation: StubAnimation;
+}
+
+/** What `setupViewerHarness` hands a test: the harness, and every `Element.animate` call made since, in call order. */
+export interface ViewerTestSetup extends ViewerTestHarness {
+  animateCalls: AnimateCall[];
+}
+
+// `Element.animate` as it stood before the harness replaced it, for teardown to put back. jsdom has none, so this is normally undefined and teardown removes the stub outright.
+let animateBeforeHarness: PropertyDescriptor | undefined;
+
+/** Fresh app/cleanup maps, a hover-capable matchMedia and a recording `Element.animate` — the setup every image viewer describe block in image-viewer-hover.test.ts and image-viewer-preload.test.ts repeats. */
+export function setupViewerHarness(): ViewerTestSetup {
   const app = makeApp();
   const cleanupFns = new Map<HTMLElement, () => void>();
   const clones = new Map<HTMLElement, HTMLElement>();
   window.matchMedia = vi.fn(() => ({ matches: true })) as never;
-  return { app, cleanupFns, clones };
+  const animateCalls: AnimateCall[] = [];
+  animateBeforeHarness = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    'animate'
+  );
+  // jsdom ships no Web Animations API and loads no picture, so every image viewer it opens waits on a download, and that open fades its chrome in through `Element.animate` at once
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    writable: true,
+    value: function (
+      this: Element,
+      keyframes: Keyframe[],
+      options?: KeyframeAnimationOptions
+    ): StubAnimation {
+      const animation: StubAnimation = {
+        cancel: vi.fn(),
+        finish: vi.fn(),
+        onfinish: null,
+        oncancel: null,
+      };
+      animateCalls.push({ target: this, keyframes, options, animation });
+      return animation;
+    },
+  });
+  return { app, cleanupFns, clones, animateCalls };
+}
+
+/** Runs every recorded animation's `onfinish` once, as the browser does when each has run its course — how a test lets an animated close reach its teardown. */
+export function finishAnimations(animateCalls: AnimateCall[]): void {
+  for (const { animation } of animateCalls) {
+    const onfinish = animation.onfinish;
+    animation.onfinish = null;
+    onfinish?.();
+  }
 }
 
 /** Tears down every image viewer opened during a test, and resets the DOM/mock state the next test relies on starting clean. */
@@ -138,4 +188,10 @@ export function teardownViewerHarness(harness: ViewerTestHarness): void {
   document.body.replaceChildren();
   document.body.className = '';
   vi.restoreAllMocks();
+  if (animateBeforeHarness) {
+    Object.defineProperty(Element.prototype, 'animate', animateBeforeHarness);
+  } else {
+    Reflect.deleteProperty(Element.prototype, 'animate');
+  }
+  animateBeforeHarness = undefined;
 }

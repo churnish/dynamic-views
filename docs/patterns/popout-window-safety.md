@@ -2,7 +2,7 @@
 title: Popout window safety
 description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and the setDocumentProvider pattern for module-level code.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-07
+updated: 2026-09-26
 ---
 # Popout window safety
 
@@ -129,8 +129,9 @@ These bare global usages are safe and do not need the DOM-derived pattern:
 |---|---|
 | `document.body.classList` reads for config classes | Style Settings syncs body classes to all documents (main + popouts). The main `document.body` is the canonical source — always available, no popout lifecycle dependency. |
 | `window.setTimeout` / `window.setInterval` / `requestIdleCallback` | Process-level timers, not window-scoped. Fire regardless of which window scheduled them. |
-| `new Image()` for network validation | Never inserted into DOM — used only to test whether a URL loads. No document context matters. |
+| `new Image()` for blob validation (`validateBlobUrl`) only | Never inserted into DOM, and shares a download with no element — used only to test whether a fetched blob decodes, so no document context matters. A prefetch that must share its download with a card's element is **not** this case: build it on that element's window (`new win.Image()`, `win` from `getOwnerWindow`), because a download is shared only between clients of one document, never across windows (measured, Electron 43). |
 | Offscreen `document.createElement('canvas')` for measurement | Would be safe if used (never inserted into a visible document), but the codebase currently uses the popout-safe `ownerDoc.createElement('canvas')` pattern instead. |
+| `window.activeWindow = window` around `registerHistoryBack()`'s `entry.open()` call (`src/core/history-back.ts`) | The one place in the codebase that deliberately overrides `activeWindow` rather than deriving from a DOM element. The Obsidian API it wraps — a `PopoverSuggest`-based history-stack push — reads `activeWindow` internally to decide which window's stack to push onto, and every image viewer, wherever it opened, is meant to register on the **main** window's stack specifically: every back feeder reachable while it is open (mouse back button, Android back gesture, Electron `swipe`/`app-command`, and a leaf popout's own back gestures, which Obsidian forwards to the main window) reads that one stack. The write is synchronous, immediately followed by the single call that reads it, and unconditionally restored in a `finally` block even if that call throws — a narrow save-restore bracket, not a standing override. See [image-viewer.md](../arch/image-viewer.md#history-back). |
 
 ### Timers must be main-window timers
 

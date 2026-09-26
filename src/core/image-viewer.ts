@@ -15,6 +15,7 @@ import {
 } from 'obsidian';
 
 import { GESTURE_TIMEOUT_MS, VIEWER_DISMISS_SUPPRESS_MS } from './constants';
+import { awaitsFrame, frameRaw } from './frame-state';
 import { registerHistoryBack } from './history-back';
 import { getImageDisplayName, isExternalUrl } from './image';
 import { brokenImageUrls, markImageBroken } from './image-loader';
@@ -49,6 +50,13 @@ import { getOwnerWindow } from '../utils/owner-window';
 const VIEWER_ANIM_DURATION_MS = 200;
 const VIEWER_ANIM_EASING = 'cubic-bezier(0.4, 0, 0.22, 1)';
 
+/** The one timing every open and close animation runs on. `fill: 'none'`, never `'forwards'`: a forwards fill outranks inline style permanently, which would override every transform the gesture backend writes for the rest of the image viewer's life. */
+const VIEWER_ANIM_TIMING: KeyframeAnimationOptions = {
+  duration: VIEWER_ANIM_DURATION_MS,
+  easing: VIEWER_ANIM_EASING,
+  fill: 'none',
+};
+
 /**
  * Backstop for the `finish` event. `Animation.finished` is not usable here: it rejects with `AbortError` on `cancel()`, and every pre-empt, second close and `cleanupAllViewers` cancels — each would surface an unhandled rejection. `onfinish` does not fire on cancel either, which is why the cancel paths tear down explicitly rather than leaning on this timer.
  */
@@ -63,7 +71,7 @@ const VIEWER_SETTLE_BACKSTOP_MS = 700;
 /** Start state for the open animation, cleared on the frame it starts. */
 const VIEWER_HIDDEN_CLASS = 'dynamic-views-viewer-hidden';
 const VIEWER_MEASURING_CLASS = 'dynamic-views-viewer-measuring';
-/** A navigated image not yet loaded, kept blank until its source settles. */
+/** A picture whose file is not yet complete — a navigated one, or the one the open waits on — kept blank until its `load`, since the image viewer never paints a partial picture. */
 const VIEWER_LOADING_CLASS = 'dynamic-views-viewer-loading';
 /** The inset box the image sits in — native's `mediaContainerEl`. */
 const VIEWER_MEDIA_CLASS = 'dynamic-views-viewer-media';
@@ -254,15 +262,6 @@ function restoreViewerSource(
           bubbles: false,
         })
       );
-      // Lets setupUnpaintedImageCursor's own listener, which sits on the embed rather than the scrub surface, see the frame the restore above may have swapped to — without this, it would wait for a move that need not come.
-      original.dispatchEvent(
-        new PointerEvent('pointermove', {
-          clientX: cursor.x,
-          clientY: cursor.y,
-          pointerType: 'mouse',
-          bubbles: false,
-        })
-      );
     } else {
       // No cursor over the cover/thumbnail — trigger reset to first image
       scrubEl.dispatchEvent(
@@ -349,6 +348,39 @@ const VIEWER_FLIP_IDENTITY: ViewerFlipPose = {
 };
 
 /**
+ * Fades the backdrop and titlebar out for a close, each from where it stands: the backdrop from the opacity a drag-down or a fade-in still running left it at, the titlebar from its own, with no animation when a zoom or a dismiss has already hidden it. A deliberate divergence: native's `animateClose` writes its `from` values inline at once (`_w`, app.js:50022, Obsidian 1.14.2), so it pops the backdrop to `bgOpacity` and the titlebar to 1 before fading. The close button is left unanimated, as in native.
+ *
+ * Returns the backdrop's fade, which a close with no image to animate waits on, or null when the clone has no backdrop.
+ */
+function fadeOutViewerChrome(
+  cloneEl: HTMLElement,
+  win: Window
+): Animation | null {
+  const backdropEl = cloneEl.querySelector<HTMLElement>(
+    '.dynamic-views-viewer-backdrop'
+  );
+  // Computed rather than inline: the two agree after a drag-down, which writes the opacity inline, and only the computed value sees the fade-in of an open still waiting on its picture
+  const backdropFade =
+    backdropEl?.animate(
+      [{ opacity: win.getComputedStyle(backdropEl).opacity }, { opacity: 0 }],
+      VIEWER_ANIM_TIMING
+    ) ?? null;
+  const titlebarEl = cloneEl.querySelector<HTMLElement>(
+    '.dynamic-views-viewer-titlebar'
+  );
+  if (titlebarEl) {
+    const titlebarOpacity = win.getComputedStyle(titlebarEl).opacity;
+    if (titlebarOpacity !== '0') {
+      titlebarEl.animate(
+        [{ opacity: titlebarOpacity }, { opacity: 0 }],
+        VIEWER_ANIM_TIMING
+      );
+    }
+  }
+  return backdropFade;
+}
+
+/**
  * Closes an image viewer clone, animating it back to its source card first.
  *
  * Three stages: everything that must not survive the current frame runs immediately, the shrink-to-card animation runs next (or is skipped), and the teardown that destroys the clone runs last. Splitting them is what lets the clone stay mounted and visible for the length of the animation without also staying live — its listeners, gestures and keymap scope are all gone from the first stage onwards.
@@ -407,7 +439,7 @@ function closeImageViewer(
       sourceCard.classList.remove('viewer-active');
       // Suppresses touch-press interact from the dismiss tap. Armed here rather than at stage 1 so the window covers the moment the card becomes reachable again, not the moment the overlay began animating away.
       sourceCard.dataset.viewerDismissing = '1';
-      getOwnerWindow(sourceCard).setTimeout(
+      window.setTimeout(
         () => delete sourceCard.dataset.viewerDismissing,
         VIEWER_DISMISS_SUPPRESS_MS
       );
@@ -436,8 +468,10 @@ function closeImageViewer(
     }
   };
 
-  // Stage 2 — animate back into the card, or skip. Native animates only when it can land on the element it grew from: the source must still be there, the image viewer must still show the image it opened with, and zoom must be exactly 1 (native's `zoomLevel === 1`). Anything else destroys instantly. The lookup comes after stage 1, whose slide cleanup has removed any outgoing snapshot by now.
+  // Stage 2 — animate back into the card, or skip. Native animates only when it can land on the element it grew from: the source must still be there, the image viewer must still show the image it opened with, and zoom must be exactly 1 (native's `zoomLevel === 1`). Anything else destroys instantly, save a close over a picture still downloading, whose chrome fades out alone. The lookup comes after stage 1, whose slide cleanup has removed any outgoing snapshot by now.
   const imgEl = cloneEl.querySelector<HTMLImageElement>(VIEWER_IMAGE_SELECTOR);
+  // A picture still downloading has never shown, so it has no pose on screen to shrink back from
+  const downloading = !!imgEl?.classList.contains(VIEWER_LOADING_CLASS);
   // Accepted divergence: through the 250ms pinch spring-back the zoom is still under 1, so a close there is instant, where native, whose `zoomLevel` is already 1 by then, animates
   const canAnimate =
     animate &&
@@ -448,14 +482,42 @@ function closeImageViewer(
     !cloneEl.dataset.navigated &&
     closeState.zoom === 1 &&
     !openViewerAnimations.has(cloneEl) &&
-    !imgEl.classList.contains(VIEWER_MEASURING_CLASS);
+    !imgEl.classList.contains(VIEWER_MEASURING_CLASS) &&
+    !downloading;
+
+  // Style reads come from the clone's own window, but the backstop timer below runs on the main window's: a popout's timers die with it
+  const closeWin = getOwnerWindow(cloneEl);
+
+  /** Stage 3 once `anim` finishes, with a timer backstop, so no close leaves a `data-closing` clone mounted. */
+  const teardownAfter = (anim: Animation): void => {
+    const fallbackTimer = window.setTimeout(
+      runTeardown,
+      VIEWER_ANIM_FALLBACK_MS
+    );
+    anim.onfinish = () => {
+      window.clearTimeout(fallbackTimer);
+      runTeardown();
+    };
+    // Registered where both cancel paths reach it: `cleanupAllViewers` runs this entry per clone, and a second `closeImageViewer` runs it at stage 1. Without it, destroying the view mid-close leaves the animation and its fallback to fire afterwards — running `restoreViewerSource` against detached cards and arming a dismiss timer post-mortem.
+    composeCleanup(viewerListenerCleanups, cloneEl, () => {
+      anim.cancel();
+      window.clearTimeout(fallbackTimer);
+    });
+  };
+
+  // A close while the image viewer is still on the image it opened with and that picture is still downloading — the open's own wait included — leaves the chrome up over nothing, so the chrome fades out alone rather than vanishing. After a step it stays instant, as native's close is whenever it cannot land on the card.
+  if (animate && !wasClosing && downloading && !cloneEl.dataset.navigated) {
+    const chromeFade = fadeOutViewerChrome(cloneEl, closeWin);
+    if (chromeFade) teardownAfter(chromeFade);
+    else runTeardown();
+    return;
+  }
 
   if (!canAnimate || !imgEl || !original) {
     runTeardown();
     return;
   }
 
-  const closeWin = getOwnerWindow(cloneEl);
   // Solved against the untransformed box, or a mid-drag close would measure the dragged rect. Removed rather than written: the lint rule rejects writing `'none'` or `''`, and the stylesheet declares no transform on the image.
   imgEl.style.removeProperty('transform');
   // The zero-size source test lives inside the helper now: it measures the card image rather than the embed, so the embed's own rect would answer for a different box than the one being animated to.
@@ -465,31 +527,8 @@ function closeImageViewer(
     return;
   }
 
-  const timing: KeyframeAnimationOptions = {
-    duration: VIEWER_ANIM_DURATION_MS,
-    easing: VIEWER_ANIM_EASING,
-    fill: 'none',
-  };
-  // Every close starts from where the chrome and the image actually are — the backdrop from the opacity a drag-down left it at, the titlebar from its computed opacity, with no animation when a zoom or a dismiss has already hidden it, and the image from its dragged pose. A deliberate divergence: native's `animateClose` writes its `from` values inline at once (`_w`, app.js:50022, Obsidian 1.14.2), so it pops the backdrop to `bgOpacity`, the titlebar to 1 and the image to identity before fading. The close button is left unanimated, as in native.
-  const backdropEl = cloneEl.querySelector<HTMLElement>(
-    '.dynamic-views-viewer-backdrop'
-  );
-  backdropEl?.animate(
-    [{ opacity: backdropEl.style.opacity || '1' }, { opacity: 0 }],
-    timing
-  );
-  const titlebarEl = cloneEl.querySelector<HTMLElement>(
-    '.dynamic-views-viewer-titlebar'
-  );
-  if (titlebarEl) {
-    const titlebarOpacity = closeWin.getComputedStyle(titlebarEl).opacity;
-    if (titlebarOpacity !== '0') {
-      titlebarEl.animate(
-        [{ opacity: titlebarOpacity }, { opacity: 0 }],
-        timing
-      );
-    }
-  }
+  // Every close starts from where the chrome and the image actually are: the chrome as `fadeOutViewerChrome` reads it, and the image from its dragged pose, which native's `animateClose` pops to identity before animating
+  fadeOutViewerChrome(cloneEl, closeWin);
   // Clip travels with the transform, in the same call: the scale alone lands a whole letterboxed image on a card that shows a crop of it
   const closeAnim = imgEl.animate(
     [
@@ -499,80 +538,13 @@ function closeImageViewer(
       },
       { transform: cardPose.transform, clipPath: cardPose.clipPath },
     ],
-    timing
+    VIEWER_ANIM_TIMING
   );
   // `fill: 'none'` stops holding the end value the instant the animation ends, so the underlying style is written to match it. Without this the image snaps back to full size for as long as teardown takes to run.
   imgEl.style.transform = cardPose.transform;
   imgEl.style.clipPath = cardPose.clipPath;
 
-  const fallbackTimer = closeWin.setTimeout(
-    runTeardown,
-    VIEWER_ANIM_FALLBACK_MS
-  );
-  closeAnim.onfinish = () => {
-    closeWin.clearTimeout(fallbackTimer);
-    runTeardown();
-  };
-
-  // Registered where both cancel paths reach it: `cleanupAllViewers` runs this entry per clone, and a second `closeImageViewer` runs it at stage 1. Without it, destroying the view mid-close leaves the animation and its fallback to fire afterwards — running `restoreViewerSource` against detached cards and arming a dismiss timer post-mortem.
-  composeCleanup(viewerListenerCleanups, cloneEl, () => {
-    closeAnim.cancel();
-    closeWin.clearTimeout(fallbackTimer);
-  });
-}
-
-/**
- * The image a click on this embed would open in the image viewer.
- *
- * A slideshow embed holds two persistent images and moves `slideshow-img-current` between them, so DOM order does not say which one is shown.
- */
-function getTriggerImage(embedEl: HTMLElement): HTMLImageElement | null {
-  return (
-    embedEl.querySelector<HTMLImageElement>('img.slideshow-img-current') ??
-    embedEl.querySelector<HTMLImageElement>('img')
-  );
-}
-
-/**
- * Whether an image has pixels on screen right now.
- *
- * `naturalWidth` turns non-zero with the first decoded rows, before `load`, in Chromium and WebKit (measured) — no event marks that moment. `scrub-loading` (`visibility: hidden` until an external scrub frame's `load`) and `dynamic-views-hidden` (a failed frame, `display: none`) both keep the box blank even with pixels already in hand.
- */
-function hasVisiblePixels(img: HTMLImageElement): boolean {
-  return (
-    img.naturalWidth > 0 &&
-    !img.classList.contains('scrub-loading') &&
-    !img.classList.contains('dynamic-views-hidden')
-  );
-}
-
-/**
- * Whether the card's cover/thumbnail image fade has been lifted.
- *
- * Card cover and thumbnail images sit at `opacity: 0` until `image-ready` or `image-has-pixels` (`_previews.scss`, `_cover-elements.scss`) — the latter set by the first-rows watcher in `image-loader.ts`, well before `load`. Only `.interact` (the theme-dimming override in `_image.scss`), `skip-image-fade` or a `.skip-cover-fade` ancestor lifts that otherwise (`_image.scss`).
- *
- * Without this check, a quick tap on a multi-image surface — whose press activation is deferred so it never gets `interact` — could open the image viewer on a frame the card is still showing at opacity 0.
- */
-function isImageFadeLifted(cardEl: Element): boolean {
-  return (
-    cardEl.classList.contains('image-ready') ||
-    cardEl.classList.contains('image-has-pixels') ||
-    cardEl.classList.contains('interact') ||
-    cardEl.classList.contains('skip-image-fade') ||
-    cardEl.closest('.skip-cover-fade') !== null
-  );
-}
-
-/**
- * Whether a press on this embed belongs to the image viewer: its trigger image has pixels on screen and the card's fade is lifted. An image failing either is a placeholder, and a press on it belongs to the card, exactly as on a card with no image.
- *
- * Shared by the embed's click handler ({@link handleImageViewerTrigger}) and the card's click handler in `shared-renderer.ts`, so both sides of that hand-off read one answer. A missing img counts as live, which leaves `openImageViewer`'s own `console.warn` path unchanged.
- */
-export function isImageViewerTriggerLive(embedEl: HTMLElement): boolean {
-  const img = getTriggerImage(embedEl);
-  if (!img) return true;
-  const cardEl = embedEl.closest('.card');
-  return hasVisiblePixels(img) && (!cardEl || isImageFadeLifted(cardEl));
+  teardownAfter(closeAnim);
 }
 
 /**
@@ -592,13 +564,10 @@ export function handleImageViewerTrigger(
   viewerClones: Map<HTMLElement, HTMLElement>,
   openOnTitle: boolean
 ): void {
-  const embedEl = e.currentTarget as HTMLElement;
-
-  // An image with no pixels on screen is a placeholder, so returning before stopPropagation lets the press reach the card's click handler, as on a card without an image
-  if (!viewerClones.has(embedEl) && !isImageViewerTriggerLive(embedEl)) return;
-
-  // Always stop propagation for a live image, to keep third-party plugins (e.g., Image Toolkit) off it — the card's click handler stops a placeholder press itself
+  // Always stop propagation, to keep third-party plugins (e.g., Image Toolkit) off image clicks
   e.stopPropagation();
+
+  const embedEl = e.currentTarget as HTMLElement;
 
   // Skip image viewer when all card images are broken (discovered via preload)
   const cardEl = embedEl.closest('.card');
@@ -633,93 +602,23 @@ export function handleImageViewerTrigger(
   }
 }
 
-/** Interval between the unpainted-cursor tracker's re-checks of a still-loading image, once its one frame check has run. */
-const UNPAINTED_CURSOR_RECHECK_MS = 100;
-
 /**
- * Keeps `image-unpainted` on `cardEl` equal to whether the trigger image has no pixels on screen yet, while a hover pointer sits over `embedEl`. A missing image counts as painted, so no class is set.
+ * Where the frame a card's image waits on sits in the image set, or -1 when it waits on none — or on one already spliced out of the set as broken, which the image viewer cannot show.
  *
- * No fade check here, unlike {@link isImageViewerTriggerLive}: the class only matters beside `.interact`, which a hovering pointer brings and which lifts the fade itself. Checking the fade here would set the class on the first move of every hover over a card that is not yet `image-ready`, because this listener runs before hover intent adds `.interact` — flashing the card's cursor in place of zoom-in for a frame.
- *
- * `pointermove` toggles the class synchronously — landing in the same event that gives the card `.interact` via hover intent, so no frame shows zoom-in over a blank box — then schedules one frame check if none is pending. The hover-scrub `pointermove` listener sits on the embed's parent (`.card-cover`/`.card-thumbnail`) and swaps `src` only after this listener has run, so a frame requested from inside this trusted `pointermove` — which runs in that same frame, before style and paint (measured) — is what catches the swapped-to frame's paint state.
- *
- * While the class is set and the image is still incomplete, that frame check hands over to a 100ms timer that re-checks until either changes, so the class lifts within 100ms of the first rows; Chromium updates the cursor ~22ms after a class change under a still pointer (measured), so a pointer resting on a loading image gets zoom-in with no further move needed. A timer, not a frame chain: a frame loop pays for the rendering pipeline on every frame it requests (measured at `firstRowsWatch` in `image-loader.ts`). A frame check requested by a later move replaces a pending timer rather than starting a second chain. The `complete` stop also ends the re-checks on a broken image or a `dynamic-views-hidden` failed frame — neither can flip without a new `src`, and the recovery writes that would give it one happen inside the same `error` task that already leaves `complete` false for the next fetch.
- *
- * `pointerleave` is gated on `e.pointerType !== 'touch'`, as `setupHoverIntent`'s leave is — not `isHoverPointer`, because a pen that hovered onto the card and then touched down leaves with `pressure > 0`, which `isHoverPointer` would reject and strand the class.
- *
- * The frame comes from `getOwnerWindow(embedEl)` and the timer from the main window, per the popout timer rule (docs/patterns/popout-window-safety.md), so this is popout-safe. Touch and pen-contact moves are ignored outright: they show no cursor, and a tap on an unpainted image goes to the card, decided at click time by {@link isImageViewerTriggerLive}.
+ * A scrub or Slide step onto a frame still downloading leaves the element waiting on it while it still holds the previous frame's src, or none at all, so the src cannot name the frame the card is on; only its frame record can. Read from the card's own element, never the clone: the record is keyed by element.
  */
-export function setupUnpaintedImageCursor(
+function findAwaitedFrameIndex(
   embedEl: HTMLElement,
-  cardEl: HTMLElement,
-  signal: AbortSignal
-): void {
-  const win = getOwnerWindow(embedEl);
-  let frame = 0;
-  let recheckTimer: number | null = null;
-
-  const clearRecheck = (): void => {
-    if (recheckTimer === null) return;
-    window.clearTimeout(recheckTimer);
-    recheckTimer = null;
-  };
-
-  const cancelChecks = (): void => {
-    if (frame) {
-      win.cancelAnimationFrame(frame);
-      frame = 0;
-    }
-    clearRecheck();
-  };
-
-  /** Toggles the class from the image's current state and reports whether it is now set. */
-  const applyState = (): boolean => {
-    const img = getTriggerImage(embedEl);
-    const unpainted = !!img && !hasVisiblePixels(img);
-    cardEl.classList.toggle('image-unpainted', unpainted);
-    return unpainted;
-  };
-
-  /** The one check both the frame and the timer run: clearing any pending timer first is what keeps a single chain. */
-  const checkFrame = (): void => {
-    clearRecheck();
-    const unpainted = applyState();
-    // isConnected: a main-window timer outlives a closed popout, where the frame chain it replaced died with the window
-    if (
-      unpainted &&
-      embedEl.isConnected &&
-      !getTriggerImage(embedEl)?.complete
-    ) {
-      recheckTimer = window.setTimeout(checkFrame, UNPAINTED_CURSOR_RECHECK_MS);
-    }
-  };
-
-  embedEl.addEventListener(
-    'pointermove',
-    (e) => {
-      if (!isHoverPointer(e)) return;
-      applyState();
-      if (!frame) {
-        frame = win.requestAnimationFrame(() => {
-          frame = 0;
-          checkFrame();
-        });
-      }
-    },
-    { signal, passive: true }
-  );
-
-  embedEl.addEventListener(
-    'pointerleave',
-    (e) => {
-      if (e.pointerType === 'touch') return;
-      cancelChecks();
-      cardEl.classList.remove('image-unpainted');
-    },
-    { signal }
-  );
-
-  signal.addEventListener('abort', cancelChecks);
+  imageSet: readonly string[]
+): number {
+  // Mirrors how the clone picks its own image
+  const cardImg =
+    embedEl.querySelector<HTMLImageElement>('img.slideshow-img-current') ??
+    embedEl.querySelector<HTMLImageElement>('img');
+  if (!cardImg) return -1;
+  const raw = frameRaw(cardImg);
+  if (raw === undefined || !awaitsFrame(cardImg, raw)) return -1;
+  return imageSet.indexOf(raw);
 }
 
 /**
@@ -787,19 +686,24 @@ function openImageViewer(
   // Locate the opened image within the card's navigable set. Cards render raw src values, but a slideshow/scrub step may already have swapped in a blob: URL, and imgEl.src returns the percent-encoded form — match all four. Snapshot here rather than at registration: the renderer splices broken URLs out of its array as validation discovers them, so taking the copy at open both freezes indices for this image viewer's lifetime and reflects every removal made up to this point.
   const preloadState = viewerPreloadStates.get(embedEl);
   const imageSet = preloadState?.imageUrls.slice();
+  // A frame the card's image waits on is the frame the card is on, whatever its src still names
+  const awaitedIndex = imageSet ? findAwaitedFrameIndex(embedEl, imageSet) : -1;
   const rawSrc = imgEl.getAttribute('src') ?? '';
-  const foundIndex = imageSet
-    ? imageSet.findIndex(
-        (u) =>
-          u === imgEl.src ||
-          u === rawSrc ||
-          getCachedBlobUrl(u) === imgEl.src ||
-          getCachedBlobUrl(u) === rawSrc
-      )
-    : -1;
+  const foundIndex =
+    awaitedIndex >= 0
+      ? awaitedIndex
+      : imageSet
+        ? imageSet.findIndex(
+            (u) =>
+              u === imgEl.src ||
+              u === rawSrc ||
+              getCachedBlobUrl(u) === imgEl.src ||
+              getCachedBlobUrl(u) === rawSrc
+          )
+        : -1;
   let currentIndex = foundIndex < 0 ? 0 : foundIndex;
 
-  // The original URL, kept across the blob swap below and across navigation. Drag-out and the titlebar need the durable address, and `imgEl.src` is not it: the card's own image is already a blob whenever a slideshow or scrub step ran before the image viewer opened, which is why the match above tests the blob forms at all. The matched entry is that image's raw URL by construction; the fallback only serves cards with no navigable set, whose src is never swapped.
+  // The original URL, kept across the blob swap below and across navigation. Drag-out and the titlebar need the durable address, and `imgEl.src` is not it: the card's own image usually holds its raw URL, and a blob only after a native failure — the case the match above still tests the blob forms for. The matched entry is that image's raw URL by construction; the fallback only serves cards with no navigable set, whose src is never swapped.
   let currentRawUrl =
     foundIndex >= 0 && imageSet ? imageSet[foundIndex] : imgEl.src;
 
@@ -807,8 +711,11 @@ function openImageViewer(
   const displayName =
     imgEl.title || imgEl.alt || getImageDisplayName(currentRawUrl);
 
-  // Use cached blob URL for external images to avoid re-fetching
-  if (isExternalUrl(imgEl.src)) {
+  if (awaitedIndex >= 0) {
+    // Emptied before the clone mounts: the frame the card left must never paint, and the image stays hidden until the awaited frame's own source, which the frame scheduler supplies once setup succeeds, has loaded. Removed rather than set empty, which fires an error of its own.
+    imgEl.removeAttribute('src');
+  } else if (isExternalUrl(imgEl.src)) {
+    // Use cached blob URL for external images to avoid re-fetching
     imgEl.src = getCachedBlobUrl(imgEl.src);
   }
 
@@ -834,7 +741,8 @@ function openImageViewer(
     });
   };
 
-  upgradeYouTubeResolution(currentRawUrl);
+  // An awaited frame is probed once its source is applied, as a step's is: probed now, a quick answer would swap in the full resolution only for the frame's own source to overwrite it
+  if (awaitedIndex < 0) upgradeYouTubeResolution(currentRawUrl);
 
   // Overlay chrome — mirrors the native image viewer's titlebar and close button
   const titlebarEl = cloneEl.createDiv('dynamic-views-viewer-titlebar');
@@ -849,11 +757,11 @@ function openImageViewer(
   });
   setIcon(closeEl, 'x');
 
-  /** Reveals what the open animation starts hidden. Every path that runs the animation, and every path that skips it, must call this — the clone still hit-tests and its keymap scope still swallows keys while invisible, so a missed call leaves the user clicking a layer they cannot see. */
+  /** Reveals what the open starts hidden: the chrome, and the image's measuring class or the loading class it waits for its download under. Every path that runs the animation, and every path that skips it, must call this — the clone still hit-tests and its keymap scope still swallows keys while invisible, so a missed call leaves the user clicking a layer they cannot see. */
   const clearOpenHiddenState = (): void => {
     backdropEl.classList.remove(VIEWER_HIDDEN_CLASS);
     titlebarEl.classList.remove(VIEWER_HIDDEN_CLASS);
-    imgEl.classList.remove(VIEWER_MEASURING_CLASS);
+    imgEl.classList.remove(VIEWER_MEASURING_CLASS, VIEWER_LOADING_CLASS);
   };
 
   // Obsidian's mobile app, phone or tablet — not an input type, which the gestures route by pointer type instead. It gates only what the mobile app itself does differently: its long-press recogniser, and the visual-viewport settle before the open animation.
@@ -866,7 +774,7 @@ function openImageViewer(
 
     // No modal handling: the native image viewer has no coupling to modals at all (nothing in the renderer links the two), and none is needed. Obsidian's `.modal-container` carries `z-index: var(--layer-modal)` — the same variable the image viewer reads — and is appended to `body` after it, so a modal opened over an open image viewer already paints on top by DOM order. The previous MutationObserver closed image viewers outright on modal open, a plugin invention with no native counterpart.
 
-    // Attachment is deferred to the open animation's completion: a gesture writes `imgEl.style.transform`, which the running animation outranks, so anything the user did mid-animation would be swallowed and then jump
+    // Attachment is deferred to the open animation's completion, or to the `load` of a picture the open waits on: a gesture writes `imgEl.style.transform`, which the running animation outranks, so anything the user did mid-animation would be swallowed and then jump, and a picture not yet complete has nothing on screen to pan
     const gestureControls: ViewerGestureControls = setupImageViewerGestures(
       imgEl,
       cloneEl,
@@ -909,6 +817,7 @@ function openImageViewer(
     );
 
     // Open animation: the image grows out of the card's rect while the backdrop and titlebar fade in, mirroring the native image viewer.
+    // Frames, resize listeners and style reads come from the clone's own window, but every timer here runs on the main window's: a popout's timers die with it
     const animWin = getOwnerWindow(cloneEl);
     const openController = new AbortController();
     let settleTimer: number | null = null;
@@ -916,6 +825,14 @@ function openImageViewer(
     let openFallbackTimer: number | null = null;
     let openFrame = 0;
     let openStarted = false;
+    // The open's wait for a picture still downloading, on a controller of its own so its `load` and `error` exits disarm each other. Null whenever no wait is armed, which is how a step tells there is none left to cancel.
+    let downloadWait: AbortController | null = null;
+
+    /** Disarms the open's wait for its picture's download, so whichever of `load` and `error` comes first is the only one that runs. */
+    const endDownloadWait = (): void => {
+      downloadWait?.abort();
+      downloadWait = null;
+    };
 
     /**
      * Drops every deferred trigger the open path can leave behind.
@@ -923,17 +840,18 @@ function openImageViewer(
      * An `AbortController` alone is not enough: `signal` detaches listeners, but neither clears a `setTimeout` nor cancels a `requestAnimationFrame`. Closing during the mobile settle window would otherwise leave the backstop live, and it would then measure a removed clone and attach gestures to it.
      */
     const clearOpenSchedulers = (): void => {
+      endDownloadWait();
       openController.abort();
       if (settleTimer !== null) {
-        animWin.clearTimeout(settleTimer);
+        window.clearTimeout(settleTimer);
         settleTimer = null;
       }
       if (backstopTimer !== null) {
-        animWin.clearTimeout(backstopTimer);
+        window.clearTimeout(backstopTimer);
         backstopTimer = null;
       }
       if (openFallbackTimer !== null) {
-        animWin.clearTimeout(openFallbackTimer);
+        window.clearTimeout(openFallbackTimer);
         openFallbackTimer = null;
       }
       if (openFrame) {
@@ -951,8 +869,14 @@ function openImageViewer(
       gestureControls.ensureGestures();
     };
 
+    /** Fades the backdrop and titlebar in. Explicit 0 → 1 keyframes, not a class flip: they also sidestep the titlebar's own opacity transition, which would otherwise run alongside. */
+    const fadeInChrome = (): void => {
+      backdropEl.animate([{ opacity: 0 }, { opacity: 1 }], VIEWER_ANIM_TIMING);
+      titlebarEl.animate([{ opacity: 0 }, { opacity: 1 }], VIEWER_ANIM_TIMING);
+    };
+
     const runOpen = (): void => {
-      // One-shot, flagged before any bail: `{ once: true }` removes only the listener that fired, so after an `error` the `load` listener survives — and a later navigation load would replay the open against a stale rect
+      // One-shot, flagged before any bail: the error bail and a step's cancel set the same flag, so no trigger firing after either can replay the open against a stale rect
       if (openStarted) return;
       openStarted = true;
 
@@ -981,22 +905,14 @@ function openImageViewer(
 
         // Revealed here rather than on finish — with `fill: 'none'` the backdrop and titlebar would otherwise revert to hidden when the animation ends
         clearOpenHiddenState();
-
-        const timing: KeyframeAnimationOptions = {
-          duration: VIEWER_ANIM_DURATION_MS,
-          easing: VIEWER_ANIM_EASING,
-          fill: 'none',
-        };
-        // Explicit 0 → 1 keyframes, not a class flip: they also sidestep the titlebar's own opacity transition, which would otherwise run alongside
-        backdropEl.animate([{ opacity: 0 }, { opacity: 1 }], timing);
-        titlebarEl.animate([{ opacity: 0 }, { opacity: 1 }], timing);
+        fadeInChrome();
         // Transform only — the crop is resolved before the first frame
         const openAnim = imgEl.animate(
           [
             { transform: cardPose.transform },
             { transform: VIEWER_FLIP_IDENTITY.transform },
           ],
-          timing
+          VIEWER_ANIM_TIMING
         );
         openViewerAnimations.set(cloneEl, openAnim);
         // Cleared while the animation masks it, so the `fill: 'none'` revert lands on the end state rather than snapping back to the card's pose
@@ -1008,7 +924,7 @@ function openImageViewer(
             openViewerAnimations.delete(cloneEl);
           }
           if (openFallbackTimer !== null) {
-            animWin.clearTimeout(openFallbackTimer);
+            window.clearTimeout(openFallbackTimer);
             openFallbackTimer = null;
           }
           imgEl.style.removeProperty('transform');
@@ -1020,17 +936,29 @@ function openImageViewer(
         openAnim.onfinish = finishOpen;
         // `Animation.finished` is unusable here — it rejects on `cancel()`, and every pre-empt and teardown cancels. `onfinish` does not fire on cancel either, so the cancel path clears up on its own.
         openAnim.oncancel = finishOpen;
-        openFallbackTimer = animWin.setTimeout(
+        openFallbackTimer = window.setTimeout(
           finishOpen,
           VIEWER_ANIM_FALLBACK_MS
         );
       });
     };
 
-    /** Reveals without animating after a failed load, so the invisible-but-live clone can never outlast the image it was waiting on. `no-valid-images` does not cover this: it only fires for all-broken cards, while indices 1+ are validated on hover or touch, so a first image can still fail here. */
+    /** Reveals without animating after a failed load, so no part of the clone stays hidden, live and hit-testing, once the picture it was held for has failed. `no-valid-images` does not cover this: it only fires for all-broken cards, while indices 1+ are validated on hover or touch, so a first image can still fail here. */
     const runOpenBail = (): void => {
       openStarted = true;
       revealWithoutAnimation();
+    };
+
+    /** Abandons an open that has not shown its picture yet, for a step taken while it waits: the open would otherwise grow the card's pose over a different frame, or show the picture it waited on over the one stepped to. Reveals whatever is still hidden without animating, and leaves the new frame and its gestures to the step path. */
+    const cancelPendingOpen = (): void => {
+      if (!imgEl.classList.contains(VIEWER_MEASURING_CLASS) && !downloadWait) {
+        return;
+      }
+      openStarted = true;
+      clearOpenSchedulers();
+      // `runOpen` writes the card's pose a frame ahead of the animation that would have cleared it
+      imgEl.style.removeProperty('transform');
+      clearOpenHiddenState();
     };
 
     /**
@@ -1054,23 +982,23 @@ function openImageViewer(
       const settle = (): void => {
         openController.abort();
         if (settleTimer !== null) {
-          animWin.clearTimeout(settleTimer);
+          window.clearTimeout(settleTimer);
           settleTimer = null;
         }
         if (backstopTimer !== null) {
-          animWin.clearTimeout(backstopTimer);
+          window.clearTimeout(backstopTimer);
           backstopTimer = null;
         }
         runFrame();
       };
 
       const armSettle = (): void => {
-        if (settleTimer !== null) animWin.clearTimeout(settleTimer);
-        settleTimer = animWin.setTimeout(settle, VIEWER_SETTLE_MS);
+        if (settleTimer !== null) window.clearTimeout(settleTimer);
+        settleTimer = window.setTimeout(settle, VIEWER_SETTLE_MS);
       };
 
       armSettle();
-      backstopTimer = animWin.setTimeout(settle, VIEWER_SETTLE_BACKSTOP_MS);
+      backstopTimer = window.setTimeout(settle, VIEWER_SETTLE_BACKSTOP_MS);
       animWin.addEventListener('resize', armSettle, {
         signal: openController.signal,
       });
@@ -1079,22 +1007,48 @@ function openImageViewer(
       });
     };
 
-    // The open needs pixels, not a finished file — its geometry reads `naturalWidth`/`naturalHeight`, which a streaming image reports from its first bytes, and the clone keeps painting rows as they arrive (both measured).
-    // Waiting for `load` left the full-window overlay invisible for as long as the file took to stream, swallowing every click and cursor over the card (measured).
-    if (imgEl.naturalWidth > 0) {
+    /** Shows a picture whose file is complete, in place and unanimated, and attaches its gestures — how a stepped-to frame appears when its download lands, and so how the open shows a picture it waited on too. */
+    const showLoadedPicture = (): void => {
+      imgEl.classList.remove(VIEWER_LOADING_CLASS);
+      gestureControls.ensureGestures();
+    };
+
+    /** Opens the chrome at once over a picture not yet complete, faded in exactly as the normal open fades it, and hides the picture under the loading class a stepped-to frame downloads under, so the two look identical. The one divergence from native, which shows nothing until its picture has loaded. */
+    const openChromeWhileDownloading = (): void => {
+      clearOpenHiddenState();
+      imgEl.classList.add(VIEWER_LOADING_CLASS);
+      fadeInChrome();
+    };
+
+    // Native holds its picture until `load` (app.js:97642, Obsidian 1.14.2) and never paints a partial one on a step; the image viewer matches that, except that it opens the chrome at once
+    if (awaitedIndex >= 0) {
+      // The frame has no source yet: the frame scheduler supplies it once setup succeeds, and the step path shows it once it has loaded
+      openChromeWhileDownloading();
+    } else if (!imgEl.complete) {
+      openChromeWhileDownloading();
+      const wait = new AbortController();
+      downloadWait = wait;
+      imgEl.addEventListener(
+        'load',
+        () => {
+          endDownloadWait();
+          showLoadedPicture();
+        },
+        { once: true, signal: wait.signal }
+      );
+      imgEl.addEventListener(
+        'error',
+        () => {
+          endDownloadWait();
+          runOpenBail();
+        },
+        { once: true, signal: wait.signal }
+      );
+    } else if (imgEl.naturalWidth > 0) {
       scheduleOpenAnimation();
-    } else if (imgEl.complete) {
-      // Complete with no pixels: the card's image had already failed when the clone was taken, so neither `load` nor `error` will fire again and the listeners below would never reveal it
-      runOpenBail();
     } else {
-      imgEl.addEventListener('load', scheduleOpenAnimation, {
-        once: true,
-        signal: openController.signal,
-      });
-      imgEl.addEventListener('error', runOpenBail, {
-        once: true,
-        signal: openController.signal,
-      });
+      // Complete with no pixels: the image had already failed, so neither `load` nor `error` will fire again and a listener would never reveal it
+      runOpenBail();
     }
 
     // Track multi-touch gesture state to prevent pinch from triggering close
@@ -1152,16 +1106,24 @@ function openImageViewer(
     let stepImage: ((direction: 1 | -1) => boolean) | null = null;
     // The load and error listeners of the navigation step in flight, on one controller so a step and its supersession are single calls
     let navStep: AbortController | null = null;
+    // The open's own fetch of the frame the card waits on, run once setup succeeds; null when it waits on none
+    let showAwaitedFrame: (() => void) | null = null;
 
-    if (preloadState && imageSet && imageSet.length > 1) {
+    if (preloadState && imageSet) {
       const urls = imageSet;
       // The close animation lands on the card's own image, so it may only play while the image viewer is still showing it. Tracked two-way, as native does: navigating away and back re-arms it rather than disabling it for good.
       const openingIndex = currentIndex;
 
-      const showIndex = (
+      /**
+       * Shows the frame at `index` through the frame scheduler: `focusFrame` with the claim, then the frame's source at once, or once its download settles — its blob when cached, a retry past it when broken, its raw URL when a worker is fetching it or after a transient failure. Whichever source it gets, the picture shows only once its file is complete.
+       *
+       * `opening` marks the open's own fetch of the frame the card waits on, which is not a step: it keeps the name the open resolved for the titlebar. The picture otherwise shows exactly as a step's does, under the chrome the open has already revealed for it.
+       */
+      const showFrame = (
         index: number,
         direction: 1 | -1,
-        attempts = 0
+        attempts: number,
+        opening: boolean
       ): void => {
         // Supersede the previous step — reassigning src fires no error for the aborted request, so a stale listener would survive and mark a perfectly good URL broken when a later step genuinely fails
         navStep?.abort();
@@ -1185,8 +1147,7 @@ function openImageViewer(
         };
         const onNavLoad = (): void => {
           step.abort();
-          imgEl.classList.remove(VIEWER_LOADING_CLASS);
-          gestureControls.ensureGestures();
+          showLoadedPicture();
         };
 
         // Attached only once the frame's source is actually applied, not at step start: until then imgEl still holds the previous source, whose late load must not reveal the wrong picture.
@@ -1200,7 +1161,7 @@ function openImageViewer(
             signal: step.signal,
           });
           apply();
-          // Native builds a fresh element per image, so an image still downloading shows as a blank slide; a reused img keeps painting the previous picture in WebKit until the new one arrives, so it is hidden until the source settles.
+          // Native builds a fresh element per image and never paints one partially, so a picture still downloading is a blank slide; a reused img given a raw URL can stream the new picture in, and in WebKit keeps painting the previous one until it arrives, so it is hidden until its `load` — or shown at once, when its file is already complete.
           imgEl.classList.toggle(VIEWER_LOADING_CLASS, !imgEl.complete);
           // Kept here, after the source is applied, to preserve today's order: the frame's source first, then the full-resolution probe.
           upgradeYouTubeResolution(url);
@@ -1208,11 +1169,11 @@ function openImageViewer(
 
         gestureControls.resetZoom();
         currentRawUrl = url;
-        // title/alt belong to the initially embedded image — never reapply them
-        titlebarTextEl.setText(getImageDisplayName(url));
+        // title/alt belong to the initially embedded image — never reapply them. The open's own frame keeps the name the open resolved for it.
+        if (!opening) titlebarTextEl.setText(getImageDisplayName(url));
 
         if (attempts === 0) {
-          // The one focusFrame call this step makes — wraps is true because image viewer navigation always wraps
+          // The one focusFrame call this step makes, and for the open's own frame the open's claim — wraps is true because image viewer navigation always wraps
           const request = focusFrame(preloadState, url, true);
           if ('src' in request) {
             assignSource(() => {
@@ -1243,14 +1204,32 @@ function openImageViewer(
         }
       };
 
-      stepImage = (direction: 1 | -1): boolean => {
-        const next = getNextImageIndex(currentIndex, direction, urls, (url) =>
-          brokenImageUrls.has(url)
-        );
-        if (next === -1) return false;
-        showIndex(next, direction);
-        return true;
+      /** A step to the frame at `index`: the user's, or recovery's past a broken frame. */
+      const showIndex = (
+        index: number,
+        direction: 1 | -1,
+        attempts = 0
+      ): void => {
+        // A step before the open has shown its picture takes its place, so the card's pose never grows over a different frame and the picture the open waited on never shows over this one
+        cancelPendingOpen();
+        showFrame(index, direction, attempts, false);
       };
+
+      if (urls.length > 1) {
+        stepImage = (direction: 1 | -1): boolean => {
+          const next = getNextImageIndex(currentIndex, direction, urls, (url) =>
+            brokenImageUrls.has(url)
+          );
+          if (next === -1) return false;
+          showIndex(next, direction);
+          return true;
+        };
+      }
+
+      // Forward, should the frame prove broken: an open has no direction of its own
+      if (awaitedIndex >= 0) {
+        showAwaitedFrame = () => showFrame(awaitedIndex, 1, 0, true);
+      }
     }
 
     // Keyboard runs through Obsidian's keymap stack rather than a document listener, because a document listener cannot win against a modal. Obsidian's own keydown listener is capture-phase on `window`, registered in the `Keymap` constructor (app.js:69162-69166), and the capture path reaches Window before Document whatever the registration order, so every document listener is downstream by construction. `Modal.onEscapeKey` preventDefaults and closes synchronously (app.js:73493-73495), and `Modal.close` detaches `.modal-container` in the same tick on desktop (app.js:73441, :73447), so by the time a document handler runs there is no modal left to detect. Checking keymap state instead is worse: `Modal.close` pops its scope first, at app.js:73436, before that detach.
@@ -1372,9 +1351,13 @@ function openImageViewer(
 
     // Register in tracking maps AFTER all setup succeeds (prevents partial state)
     viewerClones.set(embedEl, cloneEl);
-    // Opening takes the preload slot with the opened frame as focus, so the set warms outward from it. The result is discarded because the trigger gate refuses to open on an image without visible pixels, so the opened frame is already on screen. Claimed only here, once setup has succeeded, so no failed open claims — whether it fails at an early bail or in the setup `catch`.
-    const openUrl = imageSet?.[currentIndex];
-    if (preloadState && openUrl) focusFrame(preloadState, openUrl, true);
+    // Opening takes the preload slot with the opened frame as focus, so the set warms outward from it. Claimed only here, once setup has succeeded, so no failed open claims — whether it fails at an early bail or in the setup `catch`. A frame the card waits on is fetched through that same claim, since the clone has no source for it. Any other claim's result is discarded, because the clone already carries the opened frame's source, taken from the card, and finishes downloading it itself when the file is not yet complete.
+    if (showAwaitedFrame) {
+      showAwaitedFrame();
+    } else {
+      const openUrl = imageSet?.[currentIndex];
+      if (preloadState && openUrl) focusFrame(preloadState, openUrl, true);
+    }
     // Never animated: `closeAllViewers` is the entry point for shuffle and randomize, whose callers replace the view's cards in the next statement — the animation would fly back to a card that no longer exists
     openViewerClosers.set(cloneEl, () =>
       closeImageViewer(cloneEl, viewerCleanupFns, viewerClones, true, false)

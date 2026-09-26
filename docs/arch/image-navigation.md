@@ -1,8 +1,8 @@
 ---
 title: Image navigation
-description: Card cover image slideshow — navigation, gesture detection, animation, preloading, failed image recovery, and visibility reset.
+description: Card cover image slideshow — navigation, gesture detection, animation, native frame preloading with its blob fallback, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-23
+updated: 2026-09-26
 ---
 # Image navigation
 
@@ -14,12 +14,12 @@ The slideshow system enables multi-image navigation on card covers in Grid and M
 
 ### Relationship to the image viewer
 
-The image viewer has its own navigation over the same image sets — arrow keys on every platform, plus swipes on phones and tablets — see [Navigation](image-viewer.md#navigation). Two boundaries matter:
+The image viewer has its own navigation over the same image sets — arrow keys and swipes, both on every platform, the latter through the touch route of the merged gesture backend rather than a mobile-only one — see [Navigation](image-viewer.md#navigation). Two boundaries matter:
 
-- **Indices are independent.** The viewer tracks its own index; stepping in the viewer never advances the card's navigator, and closing the viewer leaves the card where it was.
-- **The viewer holds a snapshot, not the card's live array.** `setViewerImageSet()` registers the card's live `PreloadState` at render time; the copy of its `imageUrls` is taken later, in `openImageViewer`, so the in-place splices this document's failed image handling performs cannot shift the viewer's indices mid-session.
+- **Indices are independent.** The image viewer tracks its own index; stepping in the image viewer never advances the card's navigator, and closing the image viewer leaves the card where it was.
+- **The image viewer holds a snapshot, not the card's live array.** `setViewerImageSet()` registers the card's live `PreloadState` at render time; the copy of its `imageUrls` is taken later, in `openImageViewer`, so the in-place splices this document's failed image handling performs cannot shift the image viewer's indices mid-session.
 
-The two share the global `brokenImageUrls` skip set, but not the navigator's closure-private `failedIndices`.
+The two share the global `brokenImageUrls` skip set, the only record of failed frames either keeps.
 
 ## Files
 
@@ -71,12 +71,11 @@ Both covers and thumbnails cap at `MAX_MULTI_IMAGES` (10) from `src/core/constan
 | `currentIndex`               | `number`                                | Current displayed image (0-based)                                                           |
 | `isAnimating`                | `boolean`                               | Active animation flag                                                                       |
 | `lastWrapFromFirstTimestamp` | `number \| null`                        | Timestamp of last First-to-Last wrap (undo window)                                          |
-| `activeAnimationTimeout`     | `ReturnType<typeof setTimeout> \| null` | setTimeout ID for animation completion                                                      |
+| `activeAnimationTimeout`     | `number \| null`                        | setTimeout ID for animation completion                                                      |
 | `activeExitClass`            | `string`                                | Exit animation CSS class currently applied                                                  |
 | `activeEnterClass`           | `string`                                | Enter animation CSS class currently applied                                                 |
 | `activeNewIndex`             | `number`                                | Target index being animated toward                                                          |
-| `failedIndices`              | `Set<number>`                           | Indices that failed during THIS navigator's lifetime                                        |
-| `pendingTimeouts`            | `Set<ReturnType<typeof setTimeout>>`    | All pending timeouts for consolidated abort cleanup                                         |
+| `pendingTimeouts`            | `Set<number>`                           | All pending timeouts for consolidated abort cleanup                                         |
 | `animationDuration`          | `number`                                | Read from CSS `--anim-duration-moderate` at init, fallback `SLIDESHOW_ANIMATION_MS` (300ms) |
 
 ## Gesture state (wheel/trackpad)
@@ -247,11 +246,13 @@ User rapidly navigates backward past the first image (First-to-Last wrap), then 
 
 ## Failed image handling
 
-### Local tracking (`failedIndices` per navigator)
+### Skipping broken frames
 
-- Skip known-failed indices during navigation (loop with `direction` step)
-- Stop advancing if `skipped >= imageUrls.length` or `newIndex === currentIndex`
-- Call `onAllFailed()` when all exhausted
+The navigator keeps no failure record of its own. Every step reads the global broken set below:
+
+- **The skip loop.** `firstUnbrokenIndex()` (`viewer-navigation.ts`) walks from the landing index in the step's direction, wrapping, past every entry `brokenImageUrls` holds. It gives up after checking every entry, or on landing back on the frame on screen.
+- **Exhaustion.** `isExhausted()` holds once every entry of the set is in `brokenImageUrls`, and a failure or a recovery step then runs `onAllFailed()`. A user step that finds nothing else to show is not exhaustion.
+- **Marked, not spliced.** A frame the navigator showed that then fails — slid in (`moveOnFromIncoming`) or shown in place (`watchShownFrame`) — is marked broken and stays in the set. Only a background prefetch failure splices a frame out, see [Failures](#failures).
 
 ### Global tracking (`brokenImageUrls` in [image-loader.ts](../../src/core/image-loader.ts))
 
@@ -259,7 +260,7 @@ User rapidly navigates backward past the first image (First-to-Last wrap), then 
 
 - Session-scoped `Set<string>`, survives across cards/navigators
 - `markImageBroken(url)` on load error
-- Checked alongside `failedIndices` during skip loop
+- The only failure record the skip loop and `isExhausted()` read
 
 ### Error recovery flows
 
@@ -276,14 +277,30 @@ When broken images are detected and only 1 valid image remains, `.slideshow-sing
 
 ## Preload scheduling
 
-Each mounted multi-image card owns one `PreloadState` (`src/core/slideshow.ts`), created once by `createPreloadState()` alongside its navigator or scrub handlers. The state holds a lazily built `queue` (the image set minus index 0, built on first claim), a `pending` snapshot of the frames cold when the latest claim began, the `loaded` and `inFlight` sets, and a `running` count of in-flight workers.
+Each mounted multi-image card owns one `PreloadState` (`src/core/slideshow.ts`), created once by `createPreloadState()` alongside its navigator or scrub handlers and handed the window its card lives in, `getOwnerWindow(cardEl)`. The handle carries only the card's live `imageUrls` and its render `signal`. The worker bookkeeping behind it, `PreloadWork`, is private to the module:
+
+| Field | Holds |
+|---|---|
+| `win` | The card's window, whose `Image` every worker load is built on |
+| `pending` | The frames cold when the latest claim began, nearest the focus first, consumed front-first |
+| `running` | Workers alive for this card, counted toward the cap |
+| `inFlight` | Frames a worker has taken and neither settled nor stalled on |
+| `loaded` | Vault frames whose load succeeded |
+| `native` | Frames an element was given the raw URL of, seeded with the first frame |
+| `nativeLoads` | Each web frame's worker `Image`, in flight or done, while the card holds the slot |
+| `stalled` | Frames whose load outlived `PRELOAD_STALL_MS` |
+| `deferred` | Frames held back to the next claim, retried after its other frames |
+| `demands` | Display requests waiting for a worker to take their frame |
+| `demandUrl` | The waiting frame on screen, taken ahead of anything in `pending` |
+| `focus` | The frame the user last navigated to, and whether that navigation wraps |
 
 Only one card's state may pull new downloads at a time, tracked by the module-scope `activePreload` reference. `claimPreload(state)` takes that slot unconditionally — even for a card with nothing left to fetch — because the interaction that calls it is itself the signal that the user has moved on to this card:
 
-- **Preemption.** A card that loses the slot is not interrupted mid-fetch — `requestUrl` and `Image` loads have no cancel — but each worker checks `activePreload === state` between dequeues, so it stops pulling the *next* URL once preempted.
-- **Resume.** Each claim snapshots the frames cold at that moment — skipping warm, broken and in-flight ones — and fetches each once, nearest first. A frame evicted, or failed without an HTTP status, during a claim is fetched on the next claim.
-- **Concurrency cap.** `claimPreload` spawns at most `PRELOAD_CONCURRENCY - state.running` new workers, so a re-claim while a preempted worker is still finishing its current fetch never exceeds the cap.
-- **Idempotent.** `claimPreload` returns whether it actually started new work. Claiming an already-saturated active card, or a state whose queue is drained, returns `false` — but the claim still takes the slot, so it still bumps the previous holder.
+- **Preemption.** A card that loses the slot is not interrupted mid-load — a load in flight runs to its end, since its result is still used — but each worker checks `activePreload === state` between dequeues, so it stops pulling the *next* URL once preempted. Its demand, the frame on screen, is still taken.
+- **Resume.** Each claim snapshots the frames cold at that moment — skipping warm, broken, in-flight, held and shown ones — and loads each once, nearest first. A frame that fails without an HTTP status, or natively while an element holds it, or whose fallback blob is evicted, during a claim is loaded on the next claim.
+- **Concurrency cap.** `claimPreload` spawns at most `PRELOAD_CONCURRENCY - work.running` new workers, so a re-claim while a preempted worker is still finishing its current load never exceeds the cap.
+- **Idempotent.** `claimPreload` returns whether it actually started new work. Claiming an already-saturated active card, or a state with nothing left to load, returns `false` — but the claim still takes the slot, so it still bumps the previous holder.
+- **Stall release.** A load that outlives `PRELOAD_STALL_MS` (30s) frees its slot and keeps running, and a late result is still used. A popout closing mid-load leaves its `Image` unsettled, with neither `load` nor `error`: the stall frees that slot, while the card's `signal` aborts with the leaf.
 
 ### What triggers a claim
 
@@ -293,9 +310,53 @@ Only one card's state may pull new downloads at a time, tracked by the module-sc
 | Arrow click, wheel gesture, or touch swipe (slide mode) | `userNavigate()` in `shared-renderer.ts`, which wraps the navigator's `navigate` |
 | Committed scrub frame change (touch) | `setupTouchSwipeNavigation()`'s `pointermove` handler in `multi-image-nav.ts` |
 | Opening the image viewer | `openImageViewer()` in `image-viewer.ts`, immediately after snapshotting the card's registered `PreloadState` |
-| Each arrow step or swipe inside the viewer | `stepImage()` in `image-viewer.ts`, before computing the next index — mirrors `userNavigate()` |
+| Each arrow step or swipe inside the image viewer | `stepImage()` in `image-viewer.ts`, before computing the next index — mirrors `userNavigate()` |
 
-Automatic recovery navigation never claims — the first-image-fails auto-advance and the mid-animation failure retry both call the navigator's plain `navigate()` directly, not `userNavigate()`. A card whose first image fails at render time must not take the slot from the card the user is actively swiping. The viewer's own recovery path is the same: its navigation-error retry calls `showIndex()` directly, not `stepImage()`, so it never claims either.
+Automatic recovery navigation never claims — the first-image-fails auto-advance and the mid-animation failure retry both call the navigator's plain `navigate()` directly, not `userNavigate()`. A card whose first image fails at render time must not take the slot from the card the user is actively swiping. The image viewer's own recovery path is the same: its navigation-error retry calls `showIndex()` directly, not `stepImage()`, so it never claims either.
+
+### Native loads
+
+**Observed**: 2026-09-26, Electron 43; macOS Safari 27.
+
+A worker loads every frame, vault or web, through an `Image` built on the card's own window (`loadNatively`). `requestUrl` is only the fallback after a native failure — see [Failures](#failures).
+
+- **Downloads are shared within one document only.** A detached `Image` and an attached `<img>` given the same URL share one request, and the `<img>` paints from it. Across windows they never share, even though every window runs in one renderer process: a main-window `Image` plus a popout `<img>` make two requests, while an `Image` built from the popout's own window makes one. Hence `win`.
+- **The element joins the load.** A frame the user navigated to with no ready source becomes the card's demand. The worker that takes it settles the demand `native` the moment its load starts, and the element is handed the raw URL to stream that same download, rather than waiting for the file to finish.
+- **Ready means held.** `readyFrameSrc` answers a web frame's raw URL once an element was given it (`native`) or a worker of the card holds a load of it (`nativeLoads`) — the element then fetches it itself, or shares that load.
+- **Every raw hand-off is recorded.** `focusFrame` marks an external raw `{ src }` it answers, which covers `showRequestedFrame` and the image viewer's steps alike, and `unclaimedSrc` marks every external raw URL it returns, a worker's load included. No worker picks a frame in `native`. Vault frames stay unmarked.
+
+### Streaming into an emptied element
+
+**Observed**: 2026-09-26, Electron 43; macOS Safari 27.
+
+An `<img>` already showing a picture keeps painting it until the new `src` is complete, and never streams the new one, in Blink and WebKit alike. So `showRequestedFrame` empties the element before handing it an external raw URL — from `focusFrame`'s `{ src }`, or a `native` or `transient` outcome.
+
+- **Empty, then assign.** `el.removeAttribute('src')` just before `assignFrame` fires no `error`. The emptied element paints the new picture's rows as they arrive, and a memory-cached URL still reads `complete` true synchronously. The removal is the one `src` write outside `frame-state.ts`'s writers.
+- **No placeholder.** A streamed frame leaves `scrub-loading` off: its own first rows replace the previous picture.
+- **Blobs still wait.** A `cached` outcome arrives whole, so it keeps `scrub-loading` until its `load`, as before. Vault frames keep their own path.
+- **Moving on cancels nothing the worker holds.** When an `<img>`'s `src` changes mid-download, Chromium aborts the old request unless another client in the document holds that URL — the worker's `Image` does — and WebKit never aborts it.
+
+### Held loads
+
+**Observed**: 2026-09-26, Electron 43; macOS Safari 27.
+
+While an `Image` that loaded a URL is still referenced, an `<img>` in the same document given that URL reads `complete` true synchronously. Its first decode takes 15–33ms, the same as a blob, and there is no new request, even for a `no-store` response — through forced GCs too. Once nothing references it and a GC runs, a `no-store` URL is requested again, and a cacheable one comes from the HTTP cache, reading `complete` false synchronously.
+
+- **Only the slot holder pins.** The card holding the slot keeps its frames' `Image`s in `nativeLoads`, so its swaps read complete at once. That is up to 9 encoded frames of one card (`MAX_MULTI_IMAGES - 1`), with no byte bound — phone photos can run 5–10MB each. The blob cache had a 64MB mobile / 256MB desktop ceiling, but only one card is ever pinned.
+- **Released on the next claim.** When another card claims, `claimPreload` drops the previous holder's entries whose `img.complete` is true: loaded, errored, or orphaned by a closed popout, which leaves the `Image` complete with `naturalWidth` 0 and no event. An entry still in flight, stalled ones included, is dropped as it settles. Abort drops them all.
+- **After a release.** A frame never shown is pickable again, and a worker re-warms it on the card's next claim — from the HTTP cache, or anew for a `no-store` host. A frame an element was shown stays in `native` and unpickable, and its element re-fetches it on its next show, through the emptied-element path.
+
+### Failures
+
+A native `error` cannot tell a broken image from a dropped connection, so a worker's failed load decides nothing on its own:
+
+| The failed frame | What follows |
+|---|---|
+| Held by an element (`native`) | Deleted from `native` and deferred, with no fetch. An element that reported the failure put the frame in `brokenImageUrls`, which pick and ready check first; one that moved on leaves it to a background retry on the next claim. Neither depends on which `error` fires first |
+| Held by no element | `getExternalBlobUrl` fetches it through `requestUrl`: `broken` marks it broken and splices it through `onBroken`, `cached` warms the blob, `transient` defers it. A demand that arrived while the fallback ran takes its outcome |
+
+- **Slide covers mark, they do not splice.** A frame given raw to a Slide cover's element that then fails is marked broken by the navigator (`moveOnFromIncoming`, `watchShownFrame`) and stays in the set.
+- **Where splices come from now.** Background-prefetch failures, through the fallback's `broken`, and scrub-surface frame recovery (`setupFrameRecovery`).
 
 ## Navigation methods
 
@@ -331,11 +392,14 @@ The renderer uses `getOwnerWindow(slideshowEl).IntersectionObserver` to construc
 
 ### `reset()` behavior
 
-`reset()` returns early if `isAnimating` is true. Otherwise it finds the first non-broken image index, sets `currentIndex`, clears `failedIndices`, clears `lastWrapFromFirstTimestamp` and updates the current image `src`. It also fires the `onSlideChange` callback via a `load` event listener on the current image after setting the new `src`.
+`reset()` returns early if `isAnimating` is true. Otherwise it finds the first non-broken image index, sets `currentIndex`, clears `lastWrapFromFirstTimestamp` and updates the current image `src`. It also fires the `onSlideChange` callback via a `load` event listener on the current image after setting the new `src`.
 
 ## External blob cache
 
-The blob cache uses `requestUrl` (Obsidian API, bypasses CORS) to fetch external images once and serve them as same-origin `blob:` URLs. This is not about avoiding re-downloads — a repeat `<img>` load of the same cross-origin URL completes in ~0ms with no network request at all, so the browser already caches it; the once-claimed `Cache-Control: no-cache` behavior does not hold up under measurement. What the cache actually buys is a decoded, same-origin source ready before it is needed, so a scrub or slideshow step swaps frames without a fetch-and-decode happening mid-gesture.
+The blob cache holds only the frames whose native load failed and `requestUrl` (Obsidian API, bypasses CORS) then served, each as a same-origin `blob:` URL. The warm frames a swap reads at once are the [held loads](#held-loads) instead.
+
+- **Why the fallback is `requestUrl`.** It answers what a native `error` cannot: it tells a broken image (an HTTP status) from a dropped connection, and it reaches hosts that refuse browser image requests. `requestUrl` sends `Sec-Fetch-Dest: empty`; browser image loads send `Sec-Fetch-Dest: image` and `Sec-Fetch-Site: cross-site`; neither sends `Referer` (measured).
+- **Not a re-download guard.** A repeat `<img>` load of the same cross-origin URL completes in ~0ms with no network request at all, so the browser already caches it; the once-claimed `Cache-Control: no-cache` behavior does not hold up under measurement.
 
 | State                  | Type                                        | Purpose                                            |
 | ---------------------- | -------------------------------------------- | -------------------------------------------------- |
@@ -346,10 +410,12 @@ The blob cache uses `requestUrl` (Obsidian API, bypasses CORS) to fetch external
 
 `getExternalBlobUrl` returns a discriminated `ExternalBlobResult` rather than a bare blob URL: `{ kind: 'cached', blobUrl }` for a hit or a non-external URL, `{ kind: 'broken' }` when the image itself is unusable, and `{ kind: 'transient' }` for a failure worth retrying on the next preload claim.
 
-Only preload scheduling fills the cache, so it holds frames 1 onward — never the image a card is already displaying. Copying that image too, on every card image load, was measured and removed:
+Only the workers' fallback fills the cache, so it holds frames 1 onward whose native load failed — never the image a card is already displaying. Copying that image too, on every card image load, was measured and removed:
 
 - **It duplicated what the engine already does.** Navigating back to the displayed image re-serves it from the engine's own cache: instant on iPhone, and on the Mac a scrub back to it cleared its loading state before the next painted frame.
 - **On iOS it was a second full download.** `requestUrl` is a native request outside WKWebView's HTTP cache. Opening a 40-card view queued 40 such downloads, served about one at a time, and a swipe's preload waited behind them — none of its frames arrived within 33s, and in an earlier run they hit the 60s request timeout. Without the copy, the same swipe warmed a 9-image card in 11s.
+
+The same second download no longer arises for preloads either: a worker's load is an ordinary image request in the card's own document, which the element shown the frame shares, and `requestUrl` runs only after it fails.
 
 Eviction runs when the cache would pass `BLOB_CACHE_LIMIT` (150) entries or its byte ceiling (64MB mobile, 256MB desktop): it revokes the first blob URL not currently displayed by any `<img>` element. If every entry is in use, the cache overshoots rather than blank a card.
 
@@ -362,17 +428,19 @@ Abort closure `() => controller.abort()` pushed to `slideshowCleanups[]` array (
 Abort behavior:
 
 - On abort signal: `finishAnimation()`, clear all `pendingTimeouts`, disconnect visibility observer
+- The card's preload state gives up the slot, resolves every waiting demand `transient`, and drops every held load
 - All event listeners use `{ signal }` option for automatic removal
 
 ### Global (plugin unload)
 
-`cleanupExternalBlobCache()`:
+`cleanupImageCaches()`:
 
 - Sets `isCleanedUp = true` (prevents orphaned blob URLs from in-flight fetches completing after cleanup)
+- Resets the document provider
 - Revokes all blob URLs via `URL.revokeObjectURL()`
 - Clears `externalBlobCache`, `pendingFetches`, `failedValidationUrls`, `brokenImageUrls`
 
-`initExternalBlobCache()` on plugin load: resets `isCleanedUp` flag and clears `brokenImageUrls`.
+`initImageCaches()` on plugin load: resets the `isCleanedUp` flag and the document provider, and clears `brokenImageUrls`.
 
 ## Constants
 
@@ -395,9 +463,9 @@ Abort behavior:
 ## Invariants
 
 1. **Single animation at a time.** `isAnimating` is a boolean, not a counter. `finishAnimation()` is idempotent (returns early if `!isAnimating`).
-2. **`failedIndices` checked before navigation.** The skip loop stops if `skipped >= imageUrls.length` (iterated through all indices) or `newIndex === currentIndex` (wrapped back to start).
+2. **Broken frames skipped before navigation.** `firstUnbrokenIndex()` reads `brokenImageUrls`, and gives up after checking every entry or on landing back on the frame on screen.
 3. **Undo window cleared on any non-wrap navigation.** `lastWrapFromFirstTimestamp` is set only on First-to-Last wrap, nulled on all other navigations.
-4. **A prefetch failure removes a frame only when the image is unusable** — failed decoding or an HTTP error status. A timeout or dropped connection leaves it in place; the navigators' own `<img>` error handlers still remove a cold frame that fails to load when navigated to.
+4. **A prefetch failure removes a frame only when its fallback finds the image unusable** — failed decoding or an HTTP error status. A timeout or dropped connection leaves it in place, and a failed load of a frame an element holds is that element's to report: the Slide navigator marks it broken without splicing, and a scrub surface's frame recovery splices it.
 5. **Current image always has higher z-index.** Role classes (and thus z-index) are swapped only in `finishAnimation()`, never mid-animation.
 6. **Gesture accumulation reset on direction change.** `sign(deltaX)` change triggers immediate full reset — always intentional.
 7. **Decay phase recovery requires both 5+ events AND meaningful acceleration.** Both `WHEEL_DECAY_MIN_EVENTS` and `WHEEL_RESUME_RATIO`/`WHEEL_RESUME_DELTA` must be satisfied to detect a new gesture.
@@ -408,3 +476,7 @@ Abort behavior:
 12. **Gesture state reset on hover intent guard.** When the wheel handler's hover intent guard blocks an event, `accumulatedDeltaX`, `navigatedThisGesture`, `lastDeltaX`, `gestureResetTimeout`, and decay state are all reset. Without this, stale state from blocked events would leak into the next accepted gesture.
 13. **At most one indicator hidden at a time.** `activeIndicator` is a single module-scope reference, not a set — `claimIndicator()` restores the previous one before taking it. Calling `restoreActiveIndicator()` when nothing is hidden is a no-op.
 14. **One `activeIndicator` in the codebase.** It lives only in `multi-image-icon.ts`; only Scrub mutates it now that Slide is desktop-only. A second copy would silently break exclusivity across cards.
+15. **Worker loads are built on the card's own window.** `new work.win.Image()`, never the main window's: a download is shared between clients of one document only, so any other window's `Image` downloads the frame a second time.
+16. **Only the slot holder keeps its loads.** Another card's claim drops the previous holder's complete entries, an entry in flight goes as it settles, and abort drops them all, so the frames pinned in memory are never more than one card's.
+17. **An external raw URL handed to an element is always recorded in `native`.** `focusFrame` and `unclaimedSrc` both mark it, so no worker downloads the frame again and a worker's failure of it never reaches the fallback.
+18. **The blob cache holds fallback frames only.** `getExternalBlobUrl` runs only after a worker's native load of a frame no element holds has failed.

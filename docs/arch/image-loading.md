@@ -2,7 +2,7 @@
 title: Image loading and caching pipeline
 description: Image URL resolution, two-tier dedup cache, broken URL tracking, aspect ratio caching, and load handler wiring for both backends.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-11
+updated: 2026-09-26
 ---
 # Image loading and caching pipeline
 
@@ -185,7 +185,7 @@ Probes are pre-started concurrently before the resolution loop, keyed by **video
 
 - `markImageBroken(url)`: Called on any load error
 - `filterBrokenUrls(urls)`: Removes known-broken before render (early exit if Set empty)
-- Cleared on plugin load and unload via `initExternalBlobCache()` / `cleanupExternalBlobCache()` in [slideshow.ts](../../src/core/slideshow.ts) (see [image-navigation.md](image-navigation.md) for the external blob cache lifecycle)
+- Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [slideshow.ts](../../src/core/slideshow.ts) (see [image-navigation.md](image-navigation.md) for the external blob cache lifecycle)
 
 ## Aspect ratio caching
 
@@ -194,7 +194,7 @@ Probes are pre-started concurrently before the resolution loop, keyed by **video
 | `imageMetadataCache` | `Map<url, { aspectRatio?: number }>` | Module | User's vault image count |
 
 - **Default**: `DEFAULT_ASPECT_RATIO = 0.75` (4:3 landscape), used on error or invalid dimensions
-- **Set in** `handleImageLoad()` when `naturalWidth >= 1px` and `naturalHeight >= 1px`
+- **Set in** `handleImageLoad()` when `naturalWidth >= 1px` and `naturalHeight >= 1px` — or earlier, at first rows, by the first-rows watch for a card not yet carrying `image-ratio-known` (see [First-rows watch](#first-rows-watch-watchfirstrows) below)
 - **Applied pre-render** via `applyCachedImageMetadata()` -> sets `--actual-aspect-ratio` CSS variable
 - **Invalidated** on file modify via suffix matching decoded URL paths (`invalidateCacheForFile()`)
 - **Lock flag**: `dataset.aspectRatioSet = '1'` prevents overwriting during slideshow navigation
@@ -227,8 +227,23 @@ Probes are pre-started concurrently before the resolution loop, keyed by **video
 1. Apply cached metadata upfront (`applyCachedImageMetadata`)
 2. Check already-loaded state (`complete && naturalWidth > 0 && naturalHeight > 0 && !image-ready`)
 3. If loaded: force reflow (unless `skip-cover-fade`), call `handleImageLoad()` immediately
-4. Otherwise: register `load`/`error` listeners with `{ once: true }`
-5. Return cleanup function for listener removal
+4. Otherwise: register `load`/`error` listeners with `{ once: true }`, and start a first-rows watch (`watchFirstRows()`)
+5. Return cleanup function for listener removal (also stops the watch)
+
+### First-rows watch (`watchFirstRows()`)
+
+No event marks an image's first painted rows — `naturalWidth`/`naturalHeight` turn non-zero with them, well before `load`, in both Chromium and WebKit. `setupImageLoadHandler()`'s pending branch and `setupBackdropImageLoader()`'s pending branch (see [Backdrop multi-image fallback](#backdrop-multi-image-fallback-setupbackdropimageloader) below) both start a watch alongside their `load`/`error` listeners, so a still-downloading picture fades in and claims its known aspect ratio at first rows instead of waiting for `load`.
+
+- **Marker class**: `image-has-pixels`, added to the card the moment `naturalWidth`/`naturalHeight` turn non-zero. Card cover, thumbnail, poster and backdrop images lift their opacity fade at the first of `image-has-pixels` or `image-ready` (`_cover-elements.scss`, `_previews.scss`, `_image.scss`).
+- **Early ratio**: if the card does not yet carry `image-ratio-known`, the watch also calls `setKnownAspectRatio()` from the same first-rows measurement and runs the caller's `onLayoutUpdate`. `load` still writes the ratio again unconditionally in `handleImageLoad()` — a harmless re-write of the same number for a card the watch already measured, and the only write at all for a card whose watch never got the chance to (see the remount case below).
+- **A 100ms timer poll, not a frame loop**: one `setTimeout` poll serves every watched image in every window, and a watch started while a pass is pending joins that pass rather than scheduling a second timer. Measured in a desktop popout at 120Hz, the `requestAnimationFrame` loop this replaced cost 25–37ms of main-thread time per second, mostly the rendering pipeline each requested frame runs; the 100ms timer costs ~2ms, within idle noise. A lift at most 100ms late is hidden under the fade.
+- **First check on the next pass**: there is no deferral counter, and this replaces the old one-frame deferral. A card built while its picture already streams — a re-render, or a second card sharing the same URL — reports `naturalWidth` at setup, and lifting then would drop the fade on the very frame it was set to `opacity: 0`, popping instead of fading. Every watch is first checked at least a full 100ms after it starts, by which time a visible window has styled the image at `opacity: 0`, so the fade ramps. The watch that starts the poll gets that from the timer itself. A watch that joins a pass already pending skips that pass (`skipFirstPass`), since it may come before the next frame, and is first checked on the one after.
+- **Then a 1s poll**: an entry still unresolved after 300 checks (30 seconds at 100ms) moves to a 1-second poll, so a stalled download costs a tenth of the callbacks — Chromium never aborts a body stalled after its headers arrive, so a slow server can still take minutes to finish.
+- **Main-window timers**: both polls run on the main window's `setTimeout`, never a popout's, per the timer rule in [popout-window-safety.md](../patterns/popout-window-safety.md) — a timer scheduled on a popout window is destroyed, silently, when that window closes.
+- **Element-keyed, not `src`-keyed**: an entry follows the `<img>` element itself. A `src` rewritten inside an `error` handler (the backdrop's own multi-URL fallback, or the Slide navigator's recovery path) is picked up on the watch's next check with no special-case code — the element simply reports `complete: false` again once a new `src` is assigned.
+- **Remount case**: a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade` — that card's `load` handler bails immediately (see [Guard conditions](#guard-conditions) below) and never sets a ratio. The watch stays active for exactly this case: a card carrying `image-ready` without `image-ratio-known` is left watched, and the first-rows measurement is its only path to a known ratio.
+- **Stops on**: disconnection, `image-has-pixels` already set, `image-ready` together with `image-ratio-known`, or `img.complete` becoming true (at which point the `load`/`error` handlers own the card).
+- **Known exclusion**: a scrub frame gets no watch of its own. External scrub frames now stream into an emptied element, which the watch does not watch unless it is the watched element itself: a scrub during a first picture's download can move the watched element onto the scrubbed-to `src` and have the watch measure that frame instead, external or vault, which `load` later overwrites once its own image finishes.
 
 ### `handleImageLoad()`
 
@@ -262,7 +277,7 @@ Backdrop format supports multiple image URLs with sequential fallback on error.
 1. Apply cached metadata, check already-loaded state
 2. On error: mark broken, advance `currentIndex`, set next URL as `imgEl.src`
 3. Repeat until success or all URLs exhausted
-4. All listeners bound to `AbortSignal` for cleanup
+4. All listeners bound to `AbortSignal` for cleanup — the [first-rows watch](#first-rows-watch-watchfirstrows) is stopped the same way, via the signal's `abort` event
 5. Double-rAF pattern on final failure (all images broken)
 
 **No placeholder injection**: Unlike cover/thumbnail, backdrop failure does NOT call `handleAllImagesFailed()`. The `<img>` is hidden and `image-ready` is added, but the backdrop wrapper remains without placeholder elements.
@@ -298,7 +313,7 @@ Called when all card images fail to load at runtime. First unconditionally adds 
 6. Frontmatter stripped before embed parsing
 7. `aspectRatioSet` flag prevents aspect ratio updates during slideshow navigation after first successful load
 8. Embed paths deduplicated -- no image loaded twice even if referenced multiple ways
-9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it
+9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (fade and ratio only) and never substitutes for it
 10. Broken URL set is session-scoped and never persisted -- avoids stale entries across restarts
 11. `skip-image-fade` (card-level, set inside `renderCard` before image handlers run) makes `handleImageLoad` add `image-ready` synchronously instead of deferring via double-rAF -- prevents re-fade on virtual scroll remount. `skip-cover-fade` (container-level, transient during shuffle) uses `transition: none !important` + `opacity: 1 !important` to suppress ALL image transitions during rearrange
 

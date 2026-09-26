@@ -22,25 +22,80 @@ vi.mock('../../src/core/image-viewer-gestures', async (importOriginal) => {
   };
 });
 
-import { handleImageViewerTrigger } from '../../src/core/image-viewer';
-import { focusFrame, type ExternalBlobResult } from '../../src/core/slideshow';
+import {
+  handleImageViewerTrigger,
+  setViewerImageSet,
+} from '../../src/core/image-viewer';
+import { VIEWER_DISMISS_SUPPRESS_MS } from '../../src/core/constants';
+import {
+  createPreloadState,
+  focusFrame,
+  type ExternalBlobResult,
+  type FrameResult,
+} from '../../src/core/slideshow';
+import {
+  assignFrame,
+  awaitingFrame,
+  clearFrame,
+} from '../../src/core/frame-state';
 import { brokenImageUrls } from '../../src/core/image-loader';
 import { setupImageViewerGestures } from '../../src/core/image-viewer-gestures';
 import { deferred } from '../helpers/blob-cache-fixtures';
 import {
+  flushMicrotasks,
+  mountDualImageEmbed,
+} from '../helpers/multi-image-fixtures';
+import {
   buildCard,
+  CARD_RECT,
+  finishAnimations,
   lastScopeHandler,
   setupViewerHarness,
+  stubRect,
   teardownViewerHarness,
   triggerClick,
+  type AnimateCall,
 } from '../helpers/viewer-fixtures';
+
+/** Whether the image viewer opened last has its gestures attached, probed through the key zoom — a no-op until they are — and put back to 1x after. */
+function gesturesAttached(): boolean {
+  const result = vi.mocked(setupImageViewerGestures).mock.results.at(-1);
+  if (result?.type !== 'return') {
+    throw new Error('No image viewer gesture setup to probe');
+  }
+  const controls = result.value;
+  controls.zoomByStep(1);
+  const attached = controls.getCloseState().zoom > 1;
+  controls.resetZoom();
+  return attached;
+}
+
+/** `buildCard(tag)`'s shape with vault pictures: raw `app://` URLs the engine fetches, and can stream, itself — no blob stands between them and the image viewer, as one does for an external frame. */
+function buildVaultCard(tag: string): { embed: HTMLElement; urls: string[] } {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const embed = document.createElement('div');
+  embed.className = 'dynamic-views-image-embed';
+  const img = document.createElement('img');
+  const urls = [1, 2, 3].map((n) => `app://local/${tag}-${n}.png`);
+  img.setAttribute('src', urls[0]);
+  embed.appendChild(img);
+  card.appendChild(embed);
+  document.body.appendChild(card);
+  stubRect(card, CARD_RECT);
+  setViewerImageSet(
+    embed,
+    createPreloadState(urls, new AbortController().signal)
+  );
+  return { embed, urls };
+}
 
 describe('Image viewer preload claim', () => {
   let app: App;
   let cleanupFns: Map<HTMLElement, () => void>;
   let clones: Map<HTMLElement, HTMLElement>;
 
-  const open = (embed: HTMLElement) =>
+  const open = (embed: HTMLElement, imageViewerDisabled = false) =>
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10),
       'n.md',
@@ -160,7 +215,7 @@ describe('Image viewer preload claim', () => {
     document.body.classList.add('dynamic-views-image-viewer-disabled');
     const { embed } = buildCard('disabled');
 
-    open(embed);
+    open(embed, true);
 
     expect(focusFrame).not.toHaveBeenCalled();
     expect(app.workspace.openLinkText).toHaveBeenCalled();
@@ -230,6 +285,37 @@ describe('Image viewer navigation to an image still loading', () => {
     stepRight();
 
     expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(false);
+  });
+
+  // A vault frame is assigned its raw URL at once, which can stream: the image viewer still shows nothing of it until its file is complete
+  it('keeps a vault frame hidden until its load, then shows it with gestures', () => {
+    const { embed, urls } = buildVaultCard('vault-step');
+    handleImageViewerTrigger(
+      triggerClick(embed, 10, 10),
+      'n.md',
+      app,
+      cleanupFns,
+      clones,
+      false
+    );
+    const img = clones.get(embed)!.querySelector('img')!;
+    const loaded = new Set([img.src]);
+    markLoaded(img, loaded);
+    Object.defineProperty(img, 'naturalWidth', {
+      configurable: true,
+      get: () => (loaded.has(img.src) ? 50 : 0),
+    });
+
+    stepRight();
+
+    expect(img.getAttribute('src')).toBe(urls[1]);
+    expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
+
+    loaded.add(img.src);
+    img.dispatchEvent(new Event('load'));
+
+    expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(false);
+    expect(gesturesAttached()).toBe(true);
   });
 });
 
@@ -327,6 +413,28 @@ describe('Image viewer navigation through a pending frame request', () => {
     expect(focusFrame).not.toHaveBeenCalled();
   });
 
+  // A worker is loading the frame, and the image viewer's own element shares that download — hidden until it completes, as every source is
+  it('a native result shows the raw URL, hidden until its load, with no further focusFrame call', async () => {
+    const { embed, state } = buildCard('pending-native');
+    open(embed);
+    const img = clones.get(embed)!.querySelector('img')!;
+    const { promise, resolve } = deferred<FrameResult>();
+    vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
+
+    stepRight();
+    vi.mocked(focusFrame).mockClear();
+    resolve({ kind: 'native' });
+    await promise;
+
+    expect(img.src).toBe(state.imageUrls[1]);
+    expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
+    expect(focusFrame).not.toHaveBeenCalled();
+
+    img.dispatchEvent(new Event('load'));
+
+    expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(false);
+  });
+
   it('a result for a step already superseded by a later one changes nothing', async () => {
     const { embed, state } = buildCard('pending-superseded');
     open(embed);
@@ -399,88 +507,336 @@ describe('showIndex data-navigated tracking', () => {
   });
 });
 
-describe('Image viewer open on a still-streaming image', () => {
-  // cloneNode does not copy an own-property stub — buildCard's own naturalWidth override lives on the trigger img instance, not the clone the open path reads — so the streaming state has to be forced through the prototype instead, restored afterward so no other test inherits it.
-  let naturalWidthDescriptor: PropertyDescriptor | undefined;
-  let completeDescriptor: PropertyDescriptor | undefined;
+// A manually-flushed queue, mirroring image-viewer-gestures.test.ts's own rAF stub — lets a test see whether the open scheduled a frame at all, and run the normal open's two frames one at a time.
+interface FakeRaf {
+  flush: (now?: number) => void;
+  pending: () => number;
+}
+function installFakeRaf(): FakeRaf {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+    const id = nextId++;
+    callbacks.set(id, cb);
+    return id;
+  };
+  window.cancelAnimationFrame = (handle: number): void => {
+    callbacks.delete(handle);
+  };
+  return {
+    flush(now = 0) {
+      const pending = Array.from(callbacks.values());
+      callbacks.clear();
+      for (const cb of pending) cb(now);
+    },
+    pending: () => callbacks.size,
+  };
+}
+
+// Matches VIEWER_ANIM_TIMING in image-viewer.ts, the one timing the normal open, the chrome fade over a picture still downloading and every close share.
+const VIEWER_TIMING = {
+  duration: 200,
+  easing: 'cubic-bezier(0.4, 0, 0.22, 1)',
+  fill: 'none',
+};
+
+// Matches VIEWER_ANIM_FALLBACK_MS in image-viewer.ts.
+const ANIM_FALLBACK_MS = 250;
+
+/** Which parts of the image viewer are hidden: the backdrop and titlebar under the open's hidden class, and the image under the open's measuring class or the loading class a picture still downloading waits under. */
+const hiddenState = (
+  clone: HTMLElement
+): { backdrop: boolean; titlebar: boolean; image: boolean } => {
+  const img = clone.querySelector('img')!;
+  return {
+    backdrop: clone
+      .querySelector('.dynamic-views-viewer-backdrop')!
+      .classList.contains('dynamic-views-viewer-hidden'),
+    titlebar: clone
+      .querySelector('.dynamic-views-viewer-titlebar')!
+      .classList.contains('dynamic-views-viewer-hidden'),
+    image:
+      img.classList.contains('dynamic-views-viewer-measuring') ||
+      img.classList.contains('dynamic-views-viewer-loading'),
+  };
+};
+
+const ALL_HIDDEN = { backdrop: true, titlebar: true, image: true };
+// The chrome up and the picture not yet: the image viewer waiting on a download
+const PICTURE_HIDDEN = { backdrop: false, titlebar: false, image: true };
+const ALL_SHOWN = { backdrop: false, titlebar: false, image: false };
+
+/** The backdrop and titlebar, in the order every open and close animates them. */
+const chromeOf = (clone: HTMLElement): Element[] => [
+  clone.querySelector('.dynamic-views-viewer-backdrop')!,
+  clone.querySelector('.dynamic-views-viewer-titlebar')!,
+];
+
+/** The image prototype properties the blocks below force, since cloneNode does not copy an own-property stub and the open path reads the clone. */
+const IMAGE_STATE_KEYS = ['complete', 'naturalWidth', 'naturalHeight'] as const;
+type ImageStateDescriptors = Record<
+  (typeof IMAGE_STATE_KEYS)[number],
+  PropertyDescriptor | undefined
+>;
+
+/** Saves the image prototype properties a block is about to force. */
+function saveImageState(): ImageStateDescriptors {
+  return {
+    complete: Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      'complete'
+    ),
+    naturalWidth: Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      'naturalWidth'
+    ),
+    naturalHeight: Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      'naturalHeight'
+    ),
+  };
+}
+
+/** Puts the image prototype properties back as they were, so no other test inherits a forced state. */
+function restoreImageState(saved: ImageStateDescriptors): void {
+  for (const key of IMAGE_STATE_KEYS) {
+    const descriptor = saved[key];
+    if (descriptor) {
+      Object.defineProperty(HTMLImageElement.prototype, key, descriptor);
+    } else {
+      Reflect.deleteProperty(HTMLImageElement.prototype, key);
+    }
+  }
+}
+
+/** Forces every image's `complete`, `naturalWidth` and `naturalHeight` through the prototype, read per element so a test can answer for exactly the source each one holds. */
+function forceImageState(
+  complete: (img: HTMLImageElement) => boolean,
+  pixels: (img: HTMLImageElement) => number
+): void {
+  Object.defineProperty(HTMLImageElement.prototype, 'complete', {
+    configurable: true,
+    get(this: HTMLImageElement) {
+      return complete(this);
+    },
+  });
+  for (const key of ['naturalWidth', 'naturalHeight'] as const) {
+    Object.defineProperty(HTMLImageElement.prototype, key, {
+      configurable: true,
+      get(this: HTMLImageElement) {
+        return pixels(this);
+      },
+    });
+  }
+}
+
+// `pixelsAtOpen` is what a streaming picture has already decoded when the image viewer opens on it — which must change nothing, since the image viewer never paints a partial picture.
+describe.each<[label: string, pixelsAtOpen: number]>([
+  ['with no pixels yet', 0],
+  ['with some rows already decoded', 50],
+])(
+  'Image viewer open on a picture still downloading, %s',
+  (_label, pixelsAtOpen) => {
+    let complete = false;
+    let pixels = 0;
+    let savedImageState: ImageStateDescriptors;
+    let originalRaf: typeof window.requestAnimationFrame;
+    let originalCancelRaf: typeof window.cancelAnimationFrame;
+
+    let app: App;
+    let cleanupFns: Map<HTMLElement, () => void>;
+    let clones: Map<HTMLElement, HTMLElement>;
+    let animateCalls: AnimateCall[];
+    let raf: FakeRaf;
+
+    const open = (
+      embed: HTMLElement
+    ): { clone: HTMLElement; img: HTMLImageElement } => {
+      handleImageViewerTrigger(
+        triggerClick(embed, 10, 10),
+        'n.md',
+        app,
+        cleanupFns,
+        clones,
+        false
+      );
+      const clone = clones.get(embed)!;
+      return { clone, img: clone.querySelector('img')! };
+    };
+
+    /** The picture's file arriving whole: complete, with pixels, then its `load`. */
+    const finishDownload = (img: HTMLImageElement): void => {
+      complete = true;
+      pixels = 50;
+      img.dispatchEvent(new Event('load'));
+    };
+
+    beforeEach(() => {
+      ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      originalRaf = window.requestAnimationFrame;
+      originalCancelRaf = window.cancelAnimationFrame;
+      raf = installFakeRaf();
+      complete = false;
+      pixels = pixelsAtOpen;
+      savedImageState = saveImageState();
+      forceImageState(
+        () => complete,
+        () => pixels
+      );
+    });
+
+    afterEach(() => {
+      teardownViewerHarness({ app, cleanupFns, clones });
+      restoreImageState(savedImageState);
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+      vi.useRealTimers();
+    });
+
+    it("reveals the backdrop and titlebar at once, faded in on the normal open's keyframes and timing, and keeps the picture under the loading class", () => {
+      const { clone, img } = open(buildCard('downloading-chrome').embed);
+
+      expect(hiddenState(clone)).toEqual(PICTURE_HIDDEN);
+      expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
+      expect(animateCalls.map((call) => call.target)).toEqual(chromeOf(clone));
+      for (const call of animateCalls) {
+        expect(call.keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+        expect(call.options).toEqual(VIEWER_TIMING);
+      }
+      // No normal open is scheduled and no poll runs: the picture's own `load` and `error` are all that is left to wait on. Past the opening click's own guard, no timer remains.
+      expect(raf.pending()).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('its load shows the picture in place, with no card-pose animation, and attaches gestures', () => {
+      const { clone, img } = open(buildCard('downloading-load').embed);
+      expect(gesturesAttached()).toBe(false);
+
+      finishDownload(img);
+
+      expect(hiddenState(clone)).toEqual(ALL_SHOWN);
+      // Shown where it sits, as a stepped-to frame appears once its download lands: nothing animates the image, and no open frame is scheduled that would
+      expect(animateCalls.some((call) => call.target === img)).toBe(false);
+      expect(raf.pending()).toBe(0);
+      expect(gesturesAttached()).toBe(true);
+    });
+
+    it('closing while it waits fades the chrome out alone, and leaves no clone, timer or listener behind', () => {
+      const { clone, img } = open(buildCard('downloading-close').embed);
+      // The opening click's own guard
+      vi.advanceTimersByTime(1);
+      const openingAnimations = animateCalls.length;
+
+      lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+      // No shrink back into the card for a picture that never showed
+      const closing = animateCalls.slice(openingAnimations);
+      expect(closing.map((call) => call.target)).toEqual(chromeOf(clone));
+      for (const call of closing) {
+        expect(call.keyframes.at(-1)).toEqual({ opacity: 0 });
+        expect(call.options).toEqual(VIEWER_TIMING);
+      }
+      expect(clone.dataset.closing).toBe('1');
+      expect(clone.isConnected).toBe(true);
+
+      finishAnimations(animateCalls);
+
+      expect(clone.isConnected).toBe(false);
+      expect(clones.size).toBe(0);
+      // The fade's backstop went with its finish. What remains is the close's own dismiss-suppression timer.
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(VIEWER_DISMISS_SUPPRESS_MS);
+      expect(vi.getTimerCount()).toBe(0);
+      // The wait's listeners went with the close: the picture finishing now reveals nothing and attaches nothing
+      finishDownload(img);
+      expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
+      expect(gesturesAttached()).toBe(false);
+    });
+
+    it('a close whose fade never reports finishing is still torn down, by its backstop', () => {
+      const { clone } = open(buildCard('downloading-backstop').embed);
+
+      lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
+      vi.advanceTimersByTime(ANIM_FALLBACK_MS);
+
+      expect(clone.isConnected).toBe(false);
+      expect(clones.size).toBe(0);
+    });
+
+    it('an error while it waits takes the bail, revealing the picture without animating', () => {
+      const { clone, img } = open(buildCard('downloading-error').embed);
+
+      complete = true;
+      pixels = 0;
+      img.dispatchEvent(new Event('error'));
+
+      expect(hiddenState(clone)).toEqual(ALL_SHOWN);
+      expect(raf.pending()).toBe(0);
+      expect(animateCalls.some((call) => call.target === img)).toBe(false);
+      // A broken picture never attaches them
+      expect(gesturesAttached()).toBe(false);
+    });
+
+    // The open would otherwise show the picture it waited on over the frame stepped to
+    it("an arrow step while it waits takes over, and the open's own reveal never runs", () => {
+      const { clone, img } = open(buildCard('downloading-step').embed);
+      const { promise } = deferred<ExternalBlobResult>();
+      vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
+
+      lastScopeHandler(app)(
+        new KeyboardEvent('keydown', { key: 'ArrowRight' })
+      );
+      // The opened picture finishing after the step: its reveal was the open's, and went with it
+      finishDownload(img);
+
+      expect(hiddenState(clone)).toEqual(PICTURE_HIDDEN);
+      expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
+      expect(gesturesAttached()).toBe(false);
+    });
+  }
+);
+
+describe('Image viewer open on a complete picture', () => {
+  let savedImageState: ImageStateDescriptors;
   let originalRaf: typeof window.requestAnimationFrame;
   let originalCancelRaf: typeof window.cancelAnimationFrame;
-
-  // A manually-flushed queue, mirroring image-viewer-gestures.test.ts's own rAF stub — lets the test run the open path's single scheduled frame with no `load` event involved.
-  interface FakeRaf {
-    flush: (now?: number) => void;
-  }
-  function installFakeRaf(): FakeRaf {
-    let nextId = 1;
-    const callbacks = new Map<number, FrameRequestCallback>();
-    window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
-      const id = nextId++;
-      callbacks.set(id, cb);
-      return id;
-    };
-    window.cancelAnimationFrame = (handle: number): void => {
-      callbacks.delete(handle);
-    };
-    return {
-      flush(now = 0) {
-        const pending = Array.from(callbacks.values());
-        callbacks.clear();
-        for (const cb of pending) cb(now);
-      },
-    };
-  }
 
   let app: App;
   let cleanupFns: Map<HTMLElement, () => void>;
   let clones: Map<HTMLElement, HTMLElement>;
+  let animateCalls: AnimateCall[];
   let raf: FakeRaf;
 
   beforeEach(() => {
-    ({ app, cleanupFns, clones } = setupViewerHarness());
+    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
     originalRaf = window.requestAnimationFrame;
     originalCancelRaf = window.cancelAnimationFrame;
     raf = installFakeRaf();
-    naturalWidthDescriptor = Object.getOwnPropertyDescriptor(
-      HTMLImageElement.prototype,
-      'naturalWidth'
+    savedImageState = saveImageState();
+    forceImageState(
+      () => true,
+      () => 50
     );
-    completeDescriptor = Object.getOwnPropertyDescriptor(
-      HTMLImageElement.prototype,
-      'complete'
-    );
-    // A streaming clone: pixels already on screen, file not yet finished.
-    Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', {
-      configurable: true,
-      get: () => 50,
-    });
-    Object.defineProperty(HTMLImageElement.prototype, 'complete', {
-      configurable: true,
-      get: () => false,
-    });
   });
 
   afterEach(() => {
     teardownViewerHarness({ app, cleanupFns, clones });
-    if (naturalWidthDescriptor) {
-      Object.defineProperty(
-        HTMLImageElement.prototype,
-        'naturalWidth',
-        naturalWidthDescriptor
-      );
-    }
-    if (completeDescriptor) {
-      Object.defineProperty(
-        HTMLImageElement.prototype,
-        'complete',
-        completeDescriptor
-      );
-    }
+    restoreImageState(savedImageState);
     window.requestAnimationFrame = originalRaf;
     window.cancelAnimationFrame = originalCancelRaf;
   });
 
-  it('reveals the image viewer once the scheduled open frame runs, with no load event', () => {
-    const { embed } = buildCard('streaming');
+  it('grows the picture out of the card pose while the chrome fades in, and attaches gestures once the grow ends', () => {
+    const { embed } = buildCard('complete-open');
+    // A measurable pose: a 100px card image, and a 400px image viewer image fitting the picture's 50px natural size
+    stubRect(embed.querySelector('img')!, {
+      width: 100,
+      height: 100,
+      right: 100,
+      bottom: 100,
+    });
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10),
       'n.md',
@@ -489,13 +845,217 @@ describe('Image viewer open on a still-streaming image', () => {
       clones,
       false
     );
-    const img = clones.get(embed)!.querySelector('img')!;
-    expect(img.classList.contains('dynamic-views-viewer-measuring')).toBe(true);
+    const clone = clones.get(embed)!;
+    const img = clone.querySelector('img')!;
+    stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
+    Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
+    Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
 
+    // Nothing shows, and nothing animates, before the open's frames run
+    expect(hiddenState(clone)).toEqual(ALL_HIDDEN);
+    expect(animateCalls).toHaveLength(0);
+    raf.flush();
+    // Measured, with the animation a frame away
+    expect(hiddenState(clone)).toEqual(ALL_HIDDEN);
+    expect(animateCalls).toHaveLength(0);
     raf.flush();
 
-    expect(img.classList.contains('dynamic-views-viewer-measuring')).toBe(
+    expect(hiddenState(clone)).toEqual(ALL_SHOWN);
+    expect(animateCalls.map((call) => call.target)).toEqual([
+      ...chromeOf(clone),
+      img,
+    ]);
+    const [backdropFade, titlebarFade, grow] = animateCalls;
+    expect(backdropFade.keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+    expect(titlebarFade.keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+    expect(grow.keyframes).toEqual([
+      { transform: 'translate(-150px, -150px) scale(0.25)' },
+      { transform: 'translate(0px, 0px) scale(1)' },
+    ]);
+    for (const call of animateCalls) {
+      expect(call.options).toEqual(VIEWER_TIMING);
+    }
+    expect(gesturesAttached()).toBe(false);
+
+    grow.animation.onfinish?.();
+
+    expect(gesturesAttached()).toBe(true);
+  });
+});
+
+describe('Image viewer open on a frame the card is still waiting on', () => {
+  // The blob a cached download of the awaited frame resolves to
+  const BLOB_B = 'blob:https://example.com/awaited-frame';
+
+  // Sources whose file is complete, read against each element's own src so an image reports complete, with pixels, for exactly the frame it holds
+  let loaded: Set<string>;
+  let savedImageState: ImageStateDescriptors;
+  let originalRaf: typeof window.requestAnimationFrame;
+  let originalCancelRaf: typeof window.cancelAnimationFrame;
+
+  let app: App;
+  let cleanupFns: Map<HTMLElement, () => void>;
+  let clones: Map<HTMLElement, HTMLElement>;
+  let animateCalls: AnimateCall[];
+  let raf: FakeRaf;
+
+  /** A card showing frame A through the two frame elements, registered with a real `PreloadState` — the shape a scrub surface leaves behind. Frame A is on screen, so its file is complete. */
+  const buildFrameCard = (tag: string) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    document.body.appendChild(card);
+    stubRect(card, CARD_RECT);
+    const urls = [1, 2, 3].map((n) => `https://example.com/${tag}-${n}.png`);
+    const { embed, currImg } = mountDualImageEmbed(card, urls[0]);
+    loaded.add(urls[0]);
+    const state = createPreloadState(urls, new AbortController().signal);
+    setViewerImageSet(embed, state);
+    return { embed, currImg, state, urls };
+  };
+
+  const open = (
+    embed: HTMLElement
+  ): { clone: HTMLElement; img: HTMLImageElement } => {
+    handleImageViewerTrigger(
+      triggerClick(embed, 10, 10),
+      'n.md',
+      app,
+      cleanupFns,
+      clones,
       false
     );
+    const clone = clones.get(embed)!;
+    return { clone, img: clone.querySelector('img')! };
+  };
+
+  const titlebarText = (clone: HTMLElement): string | null =>
+    clone.querySelector('.dynamic-views-viewer-titlebar-text')!.textContent;
+
+  beforeEach(() => {
+    ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
+    vi.mocked(focusFrame).mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    originalRaf = window.requestAnimationFrame;
+    originalCancelRaf = window.cancelAnimationFrame;
+    raf = installFakeRaf();
+    loaded = new Set();
+    savedImageState = saveImageState();
+    const isLoaded = (img: HTMLImageElement): boolean =>
+      loaded.has(img.getAttribute('src') ?? '');
+    // An image with no src reads as complete, jsdom's own rule, and the awaited open leaves the clone with none
+    forceImageState(
+      (img) => !img.getAttribute('src') || isLoaded(img),
+      (img) => (isLoaded(img) ? 50 : 0)
+    );
+  });
+
+  afterEach(() => {
+    teardownViewerHarness({ app, cleanupFns, clones });
+    restoreImageState(savedImageState);
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancelRaf;
+    vi.useRealTimers();
+  });
+
+  it('a scrub onto a frame still downloading opens on that frame with the chrome up at once, and the clone never holds the previous one', () => {
+    const { embed, currImg, state, urls } = buildFrameCard('awaited-scrub');
+    // What a hover scrub onto a frame with no download yet leaves: frame A's src kept, frame B awaited
+    awaitingFrame(currImg, urls[1]);
+    const { promise } = deferred<ExternalBlobResult>();
+    vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
+
+    const { clone, img } = open(embed);
+
+    expect(focusFrame).toHaveBeenCalledTimes(1);
+    expect(focusFrame).toHaveBeenCalledWith(state, urls[1], true);
+    expect(titlebarText(clone)).toBe('awaited-scrub-2.png');
+    expect(img.getAttribute('src')).toBeNull();
+    // Frame A is complete, so an open on it would have scheduled the normal open's frame
+    expect(raf.pending()).toBe(0);
+    expect(hiddenState(clone)).toEqual(PICTURE_HIDDEN);
+    expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
+    expect(animateCalls.map((call) => call.target)).toEqual(chromeOf(clone));
+
+    // Opened on B's index, so a step lands on the frame after it
+    lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(focusFrame).toHaveBeenLastCalledWith(state, urls[2], true);
+  });
+
+  it("the awaited frame appears on its blob's load, in place, with gestures and no card-pose animation", async () => {
+    const { embed, currImg, urls } = buildFrameCard('awaited-arrives');
+    awaitingFrame(currImg, urls[1]);
+    const { promise, resolve } = deferred<ExternalBlobResult>();
+    vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
+    const { clone, img } = open(embed);
+
+    resolve({ kind: 'cached', blobUrl: BLOB_B });
+    await flushMicrotasks();
+
+    expect(img.getAttribute('src')).toBe(BLOB_B);
+    // Assigned, with its file not yet complete
+    expect(hiddenState(clone)).toEqual(PICTURE_HIDDEN);
+    expect(gesturesAttached()).toBe(false);
+
+    loaded.add(BLOB_B);
+    img.dispatchEvent(new Event('load'));
+
+    expect(hiddenState(clone)).toEqual(ALL_SHOWN);
+    expect(animateCalls.some((call) => call.target === img)).toBe(false);
+    expect(raf.pending()).toBe(0);
+    expect(gesturesAttached()).toBe(true);
+  });
+
+  it('a Slide step onto a frame still downloading opens on that frame with the chrome up, though the element holds no src at all', () => {
+    const { embed, currImg, state, urls } = buildFrameCard('awaited-slide');
+    // What a finished slide leaves on the element it hands the current role: emptied, then waiting on the frame the swipe brought in
+    clearFrame(currImg);
+    awaitingFrame(currImg, urls[1]);
+    const { promise } = deferred<ExternalBlobResult>();
+    vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
+
+    const { clone, img } = open(embed);
+
+    expect(focusFrame).toHaveBeenCalledTimes(1);
+    expect(focusFrame).toHaveBeenCalledWith(state, urls[1], true);
+    expect(titlebarText(clone)).toBe('awaited-slide-2.png');
+    expect(img.getAttribute('src')).toBeNull();
+    // An empty src reads as complete with no pixels, which as the opened picture would take the bail at once and show a blank image
+    expect(hiddenState(clone)).toEqual(PICTURE_HIDDEN);
+  });
+
+  it('an element holding its frame still opens on the frame its src shows', () => {
+    const { embed, currImg, state, urls } = buildFrameCard('held');
+    assignFrame(currImg, urls[2], urls[2]);
+
+    const { clone, img } = open(embed);
+
+    expect(focusFrame).toHaveBeenCalledTimes(1);
+    expect(focusFrame).toHaveBeenCalledWith(state, urls[2], true);
+    expect(titlebarText(clone)).toBe('held-3.png');
+    expect(img.getAttribute('src')).toBe(urls[2]);
+  });
+
+  it('an awaited frame proving broken retries onto the next frame without claiming, and that frame shows on its own load', async () => {
+    const { embed, currImg, urls } = buildFrameCard('awaited-broken');
+    awaitingFrame(currImg, urls[1]);
+    const { promise, resolve } = deferred<ExternalBlobResult>();
+    vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
+    const { clone, img } = open(embed);
+    vi.mocked(focusFrame).mockClear();
+
+    resolve({ kind: 'broken' });
+    await flushMicrotasks();
+
+    expect(brokenImageUrls.has(urls[1])).toBe(true);
+    expect(img.getAttribute('src')).toBe(urls[2]);
+    expect(titlebarText(clone)).toBe('awaited-broken-3.png');
+    expect(focusFrame).not.toHaveBeenCalled();
+    expect(raf.pending()).toBe(0);
+    expect(hiddenState(clone)).toEqual(PICTURE_HIDDEN);
+
+    loaded.add(urls[2]);
+    img.dispatchEvent(new Event('load'));
+
+    expect(hiddenState(clone)).toEqual(ALL_SHOWN);
   });
 });

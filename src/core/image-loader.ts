@@ -441,6 +441,157 @@ function isLoadedUnhandled(
   );
 }
 
+/** One watched image's wait for its first painted rows: the entry the fast and slow polls both read and mutate. */
+interface FirstRowsEntry {
+  img: HTMLImageElement;
+  card: HTMLElement;
+  onLayoutUpdate?: (() => void) | null;
+  /** Set when the watch joins a pass already pending, which may come before the next frame: that pass only clears it, so the first check still comes a full interval after the watch starts. */
+  skipFirstPass: boolean;
+  /** Fast passes this entry has been through — past {@link FIRST_ROWS_SLOW_AFTER_CHECKS} it moves to the slow poll. */
+  checks: number;
+}
+
+/** First-rows watch state, shared by every window: one fast and one slow timer poll, each running only while its set holds entries. */
+interface FirstRowsWatchState {
+  fast: Set<FirstRowsEntry>;
+  slow: Set<FirstRowsEntry>;
+  fastTimer: number | null;
+  slowTimer: number | null;
+}
+
+/**
+ * First-rows watchers: the mechanism behind {@link watchFirstRows}.
+ *
+ * No event marks an image's first painted rows — `naturalWidth`/`naturalHeight` turn non-zero with them, measured in both Chromium and WebKit. One fast poll and one slow poll serve every watched image in every window, so rendering many slow web images at once still costs a single timer callback per interval, and either poll runs only while some watched image has neither pixels nor a finished load.
+ *
+ * Timers rather than a frame loop: measured in a desktop popout at 120Hz, a frame loop cost 25–37ms of main-thread time per second, mostly the rendering pipeline each requested frame runs, where a 100ms timer cost ~2ms, within idle noise. A lift at most 100ms late is hidden under the fade.
+ *
+ * The first check comes a full interval after the watch starts, which replaces the old one-frame deferral. A card built while its picture already streams — a re-render, or a second card sharing the same URL — reports `naturalWidth` at setup (measured), and lifting then would drop the fade on the very frame it was set to `opacity: 0`, popping instead of fading. By a full interval later a visible window has styled the image at `opacity: 0`, so the fade ramps. The watch that starts the poll gets that from the timer itself; a watch that joins a pass already pending skips that pass, which may come before the next frame, and is first checked on the one after. An image that loads before its first check takes the `load` path unchanged.
+ *
+ * After 300 checks — 30s at 100ms — a watch drops to the 1s poll, so a stalled download costs a tenth of the callbacks. Chromium never aborts a body stalled after its headers (measured: a 200s stall, then pixels at 210s and `load` at 286s, with no `error`), so the early reveal still comes for slow servers.
+ *
+ * Both polls run on the main window's timers, whichever window owns the cards: a timer scheduled on a popout window is destroyed, silently, the moment that window closes (docs/patterns/popout-window-safety.md).
+ *
+ * Entries are keyed on the element, not on its `src`: `tryNextImage` and the Slide recovery path both rewrite `src` inside the `error` task, and the next frame reads `complete` false again (measured), so the watch simply continues onto the next source with no special-case code.
+ *
+ * A card carrying `image-ready` without `image-ratio-known` stays watched — a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, so that card's `load` handler bails and never sets its ratio. The watch gives it the ratio at first rows instead, where `image-has-pixels` is inert.
+ *
+ * A hover scrub during the first picture's download moves the watched element onto the scrubbed-to `src`. The watch can then write that frame's ratio at first rows, and `load` later writes whichever `src` loads first on the element, exactly as the load path already did — two relayouts at most, in Masonry contain only, and only for a slow frame streaming visibly: a vault frame, or an external scrub frame, which now streams into an emptied element too rather than arriving whole behind `scrub-loading`.
+ */
+const firstRowsWatch: FirstRowsWatchState = {
+  fast: new Set(),
+  slow: new Set(),
+  fastTimer: null,
+  slowTimer: null,
+};
+
+/** Fast poll interval — see {@link firstRowsWatch} for why a timer rather than a frame loop. */
+const FIRST_ROWS_POLL_MS = 100;
+/** Fast checks an entry gets before it moves to the slow poll — 30 seconds at {@link FIRST_ROWS_POLL_MS}. */
+const FIRST_ROWS_SLOW_AFTER_CHECKS = 300;
+/** Poll interval for slow entries. */
+const FIRST_ROWS_SLOW_POLL_MS = 1000;
+
+/** Drops a stale entry, or lifts the fade and the known ratio once the image's first rows are in. Shared by the fast and slow polls. Returns whether the entry should be dropped from whichever set holds it. */
+function checkFirstRowsEntry(entry: FirstRowsEntry): boolean {
+  const { img, card, onLayoutUpdate } = entry;
+  // The load/error handlers own a card past any of these — no reason left to keep watching it
+  if (
+    !card.isConnected ||
+    !img.isConnected ||
+    card.classList.contains('image-has-pixels') ||
+    (card.classList.contains('image-ready') &&
+      card.classList.contains('image-ratio-known')) ||
+    img.complete
+  ) {
+    return true;
+  }
+  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+    card.classList.add('image-has-pixels');
+    // A remount can carry image-ready with no ratio yet — the watch is its only path to one, since its load handler already bailed
+    if (!card.classList.contains('image-ratio-known')) {
+      setKnownAspectRatio(card, img.naturalHeight / img.naturalWidth);
+      onLayoutUpdate?.();
+    }
+    return true;
+  }
+  return false;
+}
+
+/** Checks every fast entry once, 100ms out, moving entries to the slow poll or dropping them as {@link checkFirstRowsEntry} decides, then reschedules itself while entries remain. Main-window timer — see {@link firstRowsWatch}. */
+function tickFirstRowsFastPoll(): void {
+  // One pending pass serves every entry: a watch started while it is pending joins it rather than scheduling a second timer
+  if (firstRowsWatch.fastTimer !== null) return;
+  firstRowsWatch.fastTimer = window.setTimeout(() => {
+    firstRowsWatch.fastTimer = null;
+    // A snapshot, so a watch started from inside this pass waits a full interval for its first check rather than being checked in the same pass
+    for (const entry of Array.from(firstRowsWatch.fast)) {
+      // Stopped by a cleanup that ran earlier in this same pass
+      if (!firstRowsWatch.fast.has(entry)) continue;
+      if (entry.skipFirstPass) {
+        entry.skipFirstPass = false;
+        continue;
+      }
+      entry.checks++;
+      if (entry.checks > FIRST_ROWS_SLOW_AFTER_CHECKS) {
+        firstRowsWatch.fast.delete(entry);
+        firstRowsWatch.slow.add(entry);
+        tickFirstRowsSlowPoll();
+        continue;
+      }
+      if (checkFirstRowsEntry(entry)) firstRowsWatch.fast.delete(entry);
+    }
+    if (firstRowsWatch.fast.size > 0) tickFirstRowsFastPoll();
+  }, FIRST_ROWS_POLL_MS);
+}
+
+/** Polls every slow entry once a second, stopping once none remain. Main-window timer, like the fast poll — see {@link firstRowsWatch}. */
+function tickFirstRowsSlowPoll(): void {
+  if (firstRowsWatch.slowTimer !== null) return;
+  firstRowsWatch.slowTimer = window.setTimeout(() => {
+    firstRowsWatch.slowTimer = null;
+    for (const entry of firstRowsWatch.slow) {
+      if (checkFirstRowsEntry(entry)) firstRowsWatch.slow.delete(entry);
+    }
+    if (firstRowsWatch.slow.size > 0) tickFirstRowsSlowPoll();
+  }, FIRST_ROWS_SLOW_POLL_MS);
+}
+
+/**
+ * Starts watching `imgEl` for its first painted rows, lifting `cardEl`'s fade and known aspect ratio the moment they arrive. See {@link firstRowsWatch} for the mechanism.
+ *
+ * Returns a cleanup that drops the entry from whichever set holds it. Both production callers discard it — the polls' own stale checks are what end a watch in practice, so this exists for API completeness.
+ */
+function watchFirstRows(
+  imgEl: HTMLImageElement,
+  cardEl: HTMLElement,
+  onLayoutUpdate?: (() => void) | null
+): () => void {
+  const entry: FirstRowsEntry = {
+    img: imgEl,
+    card: cardEl,
+    onLayoutUpdate,
+    skipFirstPass: firstRowsWatch.fastTimer !== null,
+    checks: 0,
+  };
+  firstRowsWatch.fast.add(entry);
+  tickFirstRowsFastPoll();
+  return () => {
+    firstRowsWatch.fast.delete(entry);
+    firstRowsWatch.slow.delete(entry);
+    // A cleanup that empties a set stops that poll outright rather than leaving an already-scheduled timer to tick once more against nothing.
+    if (firstRowsWatch.fast.size === 0 && firstRowsWatch.fastTimer !== null) {
+      window.clearTimeout(firstRowsWatch.fastTimer);
+      firstRowsWatch.fastTimer = null;
+    }
+    if (firstRowsWatch.slow.size === 0 && firstRowsWatch.slowTimer !== null) {
+      window.clearTimeout(firstRowsWatch.slowTimer);
+      firstRowsWatch.slowTimer = null;
+    }
+  };
+}
+
 /**
  * Sets up image load event handler for card images (for imperative DOM / Bases)
  * Handles aspect ratio caching and layout updates
@@ -492,10 +643,14 @@ export function setupImageLoadHandler(
   imgEl.addEventListener('load', loadHandler, { once: true });
   imgEl.addEventListener('error', errorHandler, { once: true });
 
+  const stopWatch = watchFirstRows(imgEl, cardEl, onLayoutUpdate);
+
   // Return cleanup function
   return () => {
     imgEl.removeEventListener('load', loadHandler);
     imgEl.removeEventListener('error', errorHandler);
+    // Both production callers discard this return — the loop's own stale checks are what end the watch in practice; this call exists for API completeness
+    stopWatch();
   };
 }
 
@@ -556,4 +711,7 @@ export function setupBackdropImageLoader(
     });
   };
   imgEl.addEventListener('error', tryNextImage, { signal });
+
+  const stopWatch = watchFirstRows(imgEl, cardEl, onLayoutUpdate);
+  signal?.addEventListener('abort', stopWatch, { once: true });
 }

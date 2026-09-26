@@ -75,8 +75,6 @@ vi.mock('../../src/utils/link-parser', async (importOriginal) => ({
 }));
 vi.mock('../../src/core/image-viewer', () => ({
   handleImageViewerTrigger: vi.fn(),
-  // Live by default, so a click inside an embed reaches the card handler's ordinary image exclusion unless a test says otherwise
-  isImageViewerTriggerLive: vi.fn(() => true),
   cleanupAllViewers: vi.fn(),
   setViewerImageSet: vi.fn(),
 }));
@@ -207,10 +205,7 @@ import {
 import { measureCardPairsBatch } from '../../src/core/property-measure';
 import { findLinksInText } from '../../src/utils/link-parser';
 import { createPreloadBrokenHandler } from '../../src/core/slideshow';
-import {
-  isImageViewerTriggerLive,
-  setViewerImageSet,
-} from '../../src/core/image-viewer';
+import { setViewerImageSet } from '../../src/core/image-viewer';
 import {
   getFileExtInfo,
   getFileTypeIcon,
@@ -4740,73 +4735,6 @@ describe('renderCard — tag classes', () => {
       icon: 'hashtag',
     });
     expect(setInteractSource).toHaveBeenCalledWith(el, 'hover', false);
-  });
-});
-
-// A card image with no pixels on screen is a placeholder: the embed handler lets its press through, and the card handler must then treat it as a press on a card with no image
-describe('renderCard — placeholder image click', () => {
-  const openFile = vi.fn();
-  const file = Object.assign(new TFile(), { path: 'Note.md' });
-  const app = {
-    ...makeRenderApp(),
-    vault: { getAbstractFileByPath: vi.fn(() => file) },
-    workspace: { trigger: vi.fn(), getLeaf: vi.fn(() => ({ openFile })) },
-  };
-
-  const container = useCardContainer();
-
-  beforeEach(() => {
-    vi.mocked(filterBrokenUrls).mockImplementation((urls) => urls);
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
-    vi.mocked(isSlideshowEnabled).mockReturnValue(false);
-    vi.mocked(isThumbnailScrubbingDisabled).mockReturnValue(true);
-    openFile.mockClear();
-  });
-
-  afterEach(() => {
-    // Back to the factory's live default for every suite after this one
-    vi.mocked(isImageViewerTriggerLive).mockReset();
-  });
-
-  /** Clicks a cover card's image and returns a spy on the ancestor a third-party image plugin would listen from. The embed's own handler is mocked, so the card handler is the only one acting on the press. */
-  function clickCoverImage(): Mock {
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      {
-        path: 'Note.md',
-        title: 'Note',
-        imageUrl: ['https://example.com/placeholder-cover.png'],
-        properties: [],
-      } as unknown as CardData,
-      NOTE_ENTRY,
-      viewSettings({
-        imageFormat: 'cover',
-        imagePosition: 'top',
-        imageProperty: 'note.image',
-        openOnTitle: false,
-      })
-    );
-    const outerClick = vi.fn();
-    container().addEventListener('click', outerClick);
-    el.querySelector('.dynamic-views-image-embed img')!.dispatchEvent(
-      new MouseEvent('click', { bubbles: true, cancelable: true })
-    );
-    return outerClick;
-  }
-
-  it("opens the card's file for a press on an unpainted image, and stops propagation", () => {
-    vi.mocked(isImageViewerTriggerLive).mockReturnValue(false);
-
-    const outerClick = clickCoverImage();
-
-    expect(openFile).toHaveBeenCalledWith(file);
-    expect(outerClick).not.toHaveBeenCalled();
-  });
-
-  it('opens nothing for a press on a painted image', () => {
-    clickCoverImage();
-
-    expect(openFile).not.toHaveBeenCalled();
   });
 });
 

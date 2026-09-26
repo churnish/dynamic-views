@@ -21,12 +21,13 @@ import {
   heldFrame,
 } from './frame-state';
 import { firstUnbrokenIndex } from './viewer-navigation';
+import type { OwnerWindow } from '../utils/owner-window';
 
-// Blob URL cache for external images, fetched once via requestUrl and served as same-origin blob: URLs.
+// Blob URL cache for the external frames whose native load failed. The preload workers load every frame through an Image built on the card's own window, and only after that fails fetch it through requestUrl, whose bytes this serves back as a same-origin blob: URL.
 //
-// This is NOT about avoiding re-downloads. It previously claimed Electron sends Cache-Control: no-cache on cross-origin requests, making HTTP caching ineffective — measured false: a repeat <img> load of the same cross-origin URL completes in ~0ms and produces no network request at all. A request header would be universal, so this is not host-specific either.
+// The fallback answers what a native error cannot: requestUrl tells a broken image (an HTTP status) from a dropped connection, and it reaches hosts that refuse browser image requests, which send Sec-Fetch-Dest: image and Sec-Fetch-Site: cross-site where requestUrl sends Sec-Fetch-Dest: empty (measured).
 //
-// What the cache actually buys is a decoded, same-origin source ready before it is needed, so a scrub or slideshow step swaps frames without a fetch-and-decode mid-gesture. Judge any change to it on that, not on download counts.
+// Not a re-download guard either: a repeat <img> load of the same cross-origin URL completes in ~0ms and produces no network request at all (measured), so the engine's own cache already covers that.
 /** A cached blob URL alongside the byte count it retains, so eviction can bound the cache by memory rather than by entry count. */
 interface CachedBlob {
   blobUrl: string;
@@ -264,7 +265,7 @@ export interface SlideshowElements {
 
 /** What `createSlideshowNavigator` drives: a Slide cover's live image set, its two frame elements, and the renderer's hooks. */
 export interface SlideshowNavigatorOptions {
-  /** Mutable array — spliced by the preload state's onBroken when images fail validation. */
+  /** Mutable array — spliced by the preload state's onBroken when a background prefetch finds a frame broken. A frame this navigator showed raw that then fails is marked broken by its own listeners instead, never spliced. */
   imageUrls: string[];
   /** The embed and its two frame elements, re-read on every call: a finished slide swaps the roles. */
   getElements: () => SlideshowElements | null;
@@ -994,9 +995,11 @@ const PRELOAD_CONCURRENCY = 2;
 /**
  * How long one preload may hold its slot without a result.
  *
- * A desktop `requestUrl` to a server that accepts the connection and never answers was measured still pending after 165s. With no limit it would pin both slots, and the frame on screen with them, since that frame waits for a free one. On iOS such a request fails on its own after about 60s.
+ * A load from a server that accepts the connection and never answers does not settle: a desktop `requestUrl` to one was measured still pending after 165s, and a raw `<img>` fetch of the same URL hangs the same way. With no limit it would pin both slots, and the frame on screen with them, since a frame the user navigated to waits for a free one. On iOS such a `requestUrl` fails on its own after about 60s.
  *
- * Only the slot is released: `requestUrl` has no cancel, so the request keeps running and a late result is still used. Accepted outcome: a desktop request that never settles leaves its frame stalled — and, when that is the frame on screen, a placeholder until the card re-renders. A raw `<img>` fetch of the same URL hangs the same way.
+ * A popout closing mid-prefetch leaves `loadNatively` unsettled too, with neither `load` nor `error` (measured). The stall frees that slot, while the card's `signal` aborts with the leaf.
+ *
+ * Only the slot is released: the load is never cancelled, so it keeps running and a late result is still used. Accepted outcome: a load that never settles leaves its frame stalled — and, when that is the frame on screen, its element, which streams that same download, blank until the card re-renders.
  */
 const PRELOAD_STALL_MS = 30_000;
 
@@ -1008,17 +1011,21 @@ export interface PreloadState {
   readonly signal: AbortSignal;
 }
 
-/** A frame the user navigated to that is waiting on its download. `promise` settles with that fetch's outcome, whichever worker started it. */
+/** A frame the user navigated to that is waiting on a worker. `promise` settles `native` the moment a worker starts loading the frame, or with the blob fallback's outcome for a demand that arrived while that fallback ran. */
 interface FrameDemand {
-  promise: Promise<ExternalBlobResult>;
-  resolve: (result: ExternalBlobResult) => void;
+  promise: Promise<FrameResult>;
+  resolve: (result: FrameResult) => void;
 }
 
 /** The worker bookkeeping behind one preload handle. */
 interface PreloadWork {
   onBroken?: (url: string) => void;
-  /** Local frames whose load succeeded — external ones are tracked by the blob cache itself. */
+  /** The card's own window, whose `Image` every worker load is built on: a download is shared between clients of one document only, never across windows (measured), so a load built on another window would be a second download of the frame the card's element streams. */
+  win: OwnerWindow;
+  /** Local frames whose load succeeded. External ones stay warm through `nativeLoads`, or once the blob fallback has cached them. */
   loaded: Set<string>;
+  /** Each external frame's worker `Image`, in flight or done, while this card holds the slot. Holding one keeps a finished frame in the document's memory cache, so a swap reads it complete at once, `no-store` hosts included (measured through forced GCs). The next claim by another card drops the complete ones, an entry still in flight goes as it settles, and abort drops them all — at most `MAX_MULTI_IMAGES - 1` encoded frames of one card, with no byte bound. */
+  nativeLoads: Map<string, HTMLImageElement>;
   /** Frames a worker of this state has taken and neither settled nor stalled on. */
   inFlight: Set<string>;
   /** Frames cold when the latest claim began, not yet taken — consumed front-first. */
@@ -1026,13 +1033,13 @@ interface PreloadWork {
   running: number;
   /** The frame the user last navigated to, and whether that navigation wraps at the ends. The claim orders `pending` outward from it; null orders from index 0. */
   focus: { url: string; wraps: boolean } | null;
-  /** Frames an element was given the raw URL of. The engine fetches those itself, so a preload would download them twice. Seeded with the first frame, which every card renders that way. */
+  /** Frames an element was given the raw URL of. The element fetches those itself, or streams a worker's load of one, so no worker picks them, and a worker load of one that fails is left to the element, whose own `error` reports it. Seeded with the first frame, which every card renders that way. */
   native: Set<string>;
-  /** Frames whose fetch outlived `PRELOAD_STALL_MS`. Their slot is free, but the request still runs, so they are not picked again until it settles. */
+  /** Frames whose load outlived `PRELOAD_STALL_MS`. Their slot is free, but the load still runs, so they are not picked again until it settles. */
   stalled: Set<string>;
-  /** Preload frames that failed without an HTTP status. Held back until the next claim, which retries them after its other frames, so one host that timed out cannot hold the nearest slots. */
+  /** Preload frames that failed without an HTTP status, or natively while an element held them. Held back until the next claim, which retries them after its other frames, so one host that timed out cannot hold the nearest slots. */
   deferred: Set<string>;
-  /** Display requests waiting on a frame's fetch, keyed by frame. */
+  /** Display requests waiting for a worker to take their frame, keyed by frame. */
   demands: Map<string, FrameDemand>;
   /** The waiting frame on screen. The next free slot takes it ahead of anything in `pending`. */
   demandUrl: string | null;
@@ -1044,15 +1051,19 @@ const preloadWork = new WeakMap<PreloadState, PreloadWork>();
 /** The one card currently allowed to start new preload downloads. */
 let activePreload: PreloadState | null = null;
 
+/** Build a card's preload handle. `win` is the window the card's elements live in, which every worker load is built on. */
 export function createPreloadState(
   imageUrls: string[],
   signal: AbortSignal,
-  onBroken?: (url: string) => void
+  onBroken?: (url: string) => void,
+  win: OwnerWindow = window
 ): PreloadState {
   const state: PreloadState = { imageUrls, signal };
   const work: PreloadWork = {
     onBroken,
+    win,
     loaded: new Set(),
+    nativeLoads: new Map(),
     inFlight: new Set(),
     pending: [],
     running: 0,
@@ -1076,6 +1087,8 @@ export function createPreloadState(
       }
       work.demands.clear();
       work.demandUrl = null;
+      // No worker loads for this card again, and held loads would pin its frames in memory for as long as anything still holds this state
+      work.nativeLoads.clear();
     },
     { once: true }
   );
@@ -1108,11 +1121,16 @@ export function outwardOrder(
   return order;
 }
 
-/** Whether a frame is still worth a worker's time: not already claimed by an in-flight fetch of this state, not marked broken, not shown from its raw URL, not stalled or held back, and not already warm — cached as a blob for an external URL, or previously loaded via `Image` for a local one. */
+/** Whether a frame is still worth a worker's time: not already claimed by an in-flight load of this state, not marked broken, not shown from its raw URL, not held as this card's own native load, not stalled or held back, and not already warm — cached as a blob by the fallback for an external URL, or previously loaded for a local one. */
 function isPreloadPickable(url: string, work: PreloadWork): boolean {
   if (work.inFlight.has(url)) return false;
   if (brokenImageUrls.has(url)) return false;
-  if (work.native.has(url) || work.stalled.has(url) || work.deferred.has(url))
+  if (
+    work.native.has(url) ||
+    work.nativeLoads.has(url) ||
+    work.stalled.has(url) ||
+    work.deferred.has(url)
+  )
     return false;
   const warm = isExternalUrl(url)
     ? getCachedBlobUrl(url) !== url
@@ -1159,6 +1177,15 @@ function collectPendingFrames(
   return pending;
 }
 
+/** Drop a card's complete worker loads as another card takes the slot: loaded, failed, or orphaned by a closed popout, which leaves an `Image` complete with no pixels and no event (measured). One still loading, stalled ones included, is dropped as it settles. */
+function releaseNativeLoads(state: PreloadState): void {
+  const work = preloadWork.get(state);
+  if (!work) return;
+  for (const [url, img] of work.nativeLoads) {
+    if (img.complete) work.nativeLoads.delete(url);
+  }
+}
+
 /** Claim the single preload slot for this card's state and spawn workers for whatever is left to fetch. `focus`, when given, is the frame the user just navigated to, which the order runs outward from until another focus replaces it. Unconditional: the most recently interacted card takes the slot even with nothing left to fetch — a drained card, or a slide cover already down to one image, still stops the previous holder, because the user has moved on from it. Returns whether this call started new work. */
 export function claimPreload(
   state: PreloadState,
@@ -1169,8 +1196,12 @@ export function claimPreload(
     return false;
   }
   if (focus) work.focus = focus;
-  // A snapshot, not a live scan: a card whose frames outweigh the cache ceiling evicts its own oldest frame with each fetch, and picking until nothing is cold would re-download it on every claim.
+  // A snapshot, not a live scan: a frame the blob fallback cached can be evicted by this card's own later fallbacks, and picking until nothing is cold would re-download it on every claim.
   work.pending = collectPendingFrames(state, work);
+  // Only the card holding the slot keeps its loads once they finish, so the finished frames pinned in memory are never more than one card's
+  if (activePreload !== null && activePreload !== state) {
+    releaseNativeLoads(activePreload);
+  }
   activePreload = state;
   // The demand counts as work: on a two-image card it can be the only fetchable frame
   const demandWaiting =
@@ -1188,7 +1219,7 @@ export function claimPreload(
 }
 
 // Order matters more than raw throughput — the frame on screen, then the ones nearest it, are what the gesture is racing. Workers pull from the front, so they are always taken first.
-// The slot check sits between dequeues, never mid-fetch: an in-flight requestUrl has no cancel. Each claim snapshots the frames cold at that moment and fetches each once; a frame evicted, or failed without an HTTP status, during the claim waits for the next one.
+// The slot check sits between dequeues, never mid-load: a load in flight runs to its end, since its result is still used. Each claim snapshots the frames cold at that moment and fetches each once; a frame that fails without an HTTP status, or natively while an element holds it, or whose fallback blob is evicted, during the claim waits for the next one.
 async function runWorker(
   state: PreloadState,
   work: PreloadWork
@@ -1235,7 +1266,7 @@ async function loadWithinStallLimit(
 function settleDemand(
   work: PreloadWork,
   url: string,
-  result: ExternalBlobResult
+  result: FrameResult
 ): void {
   const demand = work.demands.get(url);
   if (!demand) return;
@@ -1243,60 +1274,88 @@ function settleDemand(
   demand.resolve(result);
 }
 
+/** Start loading `url` through an `Image` built on `win`: `loaded` settles true on its `load` and false on its `error`. */
+function loadNatively(
+  url: string,
+  win: OwnerWindow
+): { img: HTMLImageElement; loaded: Promise<boolean> } {
+  const img = new win.Image();
+  const loaded = new Promise<boolean>((resolve) => {
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
+  });
+  // Last, so neither outcome can land before its handler is attached
+  img.src = url;
+  return { img, loaded };
+}
+
+/** One worker load. A frame loads natively on the card's own window, so an element shown it shares that one download; an external one falls back to `requestUrl` only after a native failure no element will report. */
 async function loadPreloadUrl(
   url: string,
   state: PreloadState,
   work: PreloadWork
 ): Promise<void> {
-  if (isExternalUrl(url)) {
-    const result = await getExternalBlobUrl(url);
-    if (result.kind === 'broken') {
+  if (!isExternalUrl(url)) {
+    const { loaded } = loadNatively(url, work.win);
+    if (await loaded) {
+      work.loaded.add(url);
+    } else {
       markImageBroken(url);
       if (!state.signal.aborted) work.onBroken?.(url);
-      settleDemand(work, url, result);
-    } else if (result.kind === 'cached' || work.demands.has(url)) {
-      // A transient failure of the frame on screen goes back to its display path, which falls back to the raw URL rather than wait for a retry
-      settleDemand(work, url, result);
-    } else {
-      work.deferred.add(url);
     }
-    if (work.demandUrl === url) work.demandUrl = null;
     return;
   }
-  await new Promise<void>((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      work.loaded.add(url);
-      resolve();
-    };
-    img.onerror = () => {
-      markImageBroken(url);
-      if (!state.signal.aborted) work.onBroken?.(url);
-      resolve();
-    };
-    img.src = url;
-  });
+  const { img, loaded } = loadNatively(url, work.win);
+  work.nativeLoads.set(url, img);
+  // The element waiting on this frame takes its raw URL now and joins this download, rather than waiting for it to finish
+  settleDemand(work, url, { kind: 'native' });
+  if (work.demandUrl === url) work.demandUrl = null;
+  if (await loaded) {
+    // The card lost the slot while the frame loaded, and the claim that took it released only the loads already complete
+    if (activePreload !== state) work.nativeLoads.delete(url);
+    return;
+  }
+  work.nativeLoads.delete(url);
+  if (work.native.has(url)) {
+    // An element holds or held the raw URL, so the failure is its to report: one that reported it put the frame in brokenImageUrls, which pick and ready check first, and one that moved on leaves it to a background retry on the next claim — whichever error event fired first
+    work.native.delete(url);
+    work.deferred.add(url);
+    return;
+  }
+  const result = await getExternalBlobUrl(url);
+  if (result.kind === 'broken') {
+    markImageBroken(url);
+    if (!state.signal.aborted) work.onBroken?.(url);
+  } else if (result.kind === 'transient') {
+    work.deferred.add(url);
+  }
+  // A demand only waits here when the user reached the frame while its fallback ran; a cached result needs no bookkeeping, since readyFrameSrc returns the blob
+  settleDemand(work, url, result);
+  if (work.demandUrl === url) work.demandUrl = null;
 }
 
-/** The source a frame can be shown from right now without waiting on a download, or null when it has none: its blob URL once cached, and its raw URL when it is a vault image or one an element was already given raw — the engine has that one, or is fetching it. Never a broken frame. */
+/** The source a frame can be shown from right now without waiting on a worker, or null when it has none: its blob URL once the fallback cached it, and its raw URL when it is a vault image, one an element was already given raw, or one a worker of this card is loading or has loaded natively — the element then fetches it itself, or shares that load's download in the same document. Never a broken frame. */
 export function readyFrameSrc(state: PreloadState, url: string): string | null {
   if (brokenImageUrls.has(url)) return null;
   const cached = externalBlobCache.get(url);
   if (cached) return cached.blobUrl;
   // isExternalUrl, not an http prefix: Android serves vault files from http://localhost/_capacitor_file_/, and a local frame never waits on a download
   if (!isExternalUrl(url)) return url;
-  if (preloadWork.get(state)?.native.has(url)) return url;
+  const work = preloadWork.get(state);
+  if (work && (work.native.has(url) || work.nativeLoads.has(url))) return url;
   return null;
 }
 
-/** What to show for a frame the user navigated to: its source now, or the outcome of the download it waits on. */
-export type FrameRequest =
-  { src: string } | { pending: Promise<ExternalBlobResult> };
+/** How the wait of a frame the user navigated to ended: `native` once a worker has started loading it, so its element takes the raw URL and joins that download, or else the blob fallback's outcome — `transient` too for a card torn down first. */
+export type FrameResult = ExternalBlobResult | { kind: 'native' };
+
+/** What to show for a frame the user navigated to: its source now, or the outcome of the worker load it waits on. */
+export type FrameRequest = { src: string } | { pending: Promise<FrameResult> };
 
 /**
  * The single entry point for a frame change the user asked for — hover scrub, touch swipe, Slide navigation. Claims the preload slot with the frame as its focus, so the rest of the set warms outward from it.
  *
- * A frame not yet downloadable from cache becomes the card's demand, which the next free slot takes ahead of every other frame; both slots busy, it waits for the first to finish, and nothing is aborted. Automatic moves — recovery, resets — never come through here: they must not take the slot from the card the user is working.
+ * A frame with no ready source becomes the card's demand, which the next free slot takes ahead of every other frame, settling it `native` the moment its load starts; both slots busy, it waits for the first to finish, and nothing is aborted. An external raw URL handed back is recorded as shown natively, since the caller gives it to an element. Automatic moves — recovery, resets — never come through here: they must not take the slot from the card the user is working.
  */
 export function focusFrame(
   state: PreloadState,
@@ -1315,8 +1374,8 @@ export function focusFrame(
       // Registered before the claim, so the workers it spawns take the demand first
       demand = work.demands.get(url);
       if (!demand) {
-        let resolve!: (result: ExternalBlobResult) => void;
-        const promise = new Promise<ExternalBlobResult>((res) => {
+        let resolve!: (result: FrameResult) => void;
+        const promise = new Promise<FrameResult>((res) => {
           resolve = res;
         });
         demand = { promise, resolve };
@@ -1329,7 +1388,11 @@ export function focusFrame(
     }
   }
   claimPreload(state, { url, wraps });
-  if (ready !== null) return { src: ready };
+  if (ready !== null) {
+    // Every caller gives this source to an element, which from then on fetches the frame itself or streams the worker's load of it
+    if (ready === url && isExternalUrl(url)) markShownNatively(state, url);
+    return { src: ready };
+  }
   if (demand) return { pending: demand.promise };
   return {
     pending: Promise.resolve(
@@ -1338,17 +1401,16 @@ export function focusFrame(
   };
 }
 
-/** Record that an element was given this frame's raw URL. The engine fetches it itself from then on, so no preload downloads it a second time. */
+/** Record that an element was given this frame's raw URL. The element fetches it itself from then on, or streams a worker's load of it, so no preload downloads it a second time, and a failure of that load is the element's to report. */
 export function markShownNatively(state: PreloadState, url: string): void {
   preloadWork.get(state)?.native.add(url);
 }
 
-/** A frame's source when nothing is waited for: its ready source, or else its raw URL for the engine to fetch itself — recorded, so no preload downloads it a second time. */
+/** A frame's source when nothing is waited for: its ready source, or else its raw URL for the element to fetch itself. An external raw URL is recorded either way, a worker's load of it included, since the caller gives it to an element. */
 function unclaimedSrc(state: PreloadState, raw: string): string {
-  const ready = readyFrameSrc(state, raw);
-  if (ready !== null) return ready;
-  markShownNatively(state, raw);
-  return raw;
+  const src = readyFrameSrc(state, raw) ?? raw;
+  if (src === raw && isExternalUrl(raw)) markShownNatively(state, raw);
+  return src;
 }
 
 /** Show a frame the user did not ask for — recovery and resets — without claiming the preload slot. */
@@ -1360,10 +1422,18 @@ export function showFrameUnclaimed(
   assignFrame(el, raw, unclaimedSrc(state, raw));
 }
 
+/** Hand an element an external frame's raw URL to stream. */
+function streamFrame(el: HTMLImageElement, raw: string): void {
+  // An element holding a picture keeps painting it until the new one is complete (Blink and WebKit, measured); emptied first, it paints the new frame's own rows from the first bytes and never the previous picture, and a memory-cached frame still reads complete at once
+  // The one src write outside frame-state.ts's writers, followed at once by assignFrame, which records the frame
+  el.removeAttribute('src');
+  assignFrame(el, raw, raw);
+}
+
 /**
- * Show what `focusFrame` answered for a frame the user navigated to: its source at once when it had one, otherwise the loading placeholder until the download settles — then the frame, `onBroken` for one that proved broken, or after a transient failure its raw URL for the engine to fetch itself.
+ * Show what `focusFrame` answered for a frame the user navigated to: its source at once when it had one, otherwise the loading placeholder until a worker takes the frame — then the frame, or `onBroken` for one that proved broken.
  *
- * A late outcome applies only while the element still waits on this frame: any later assignment, reset or clear has moved its record on. A frame that arrives keeps the placeholder until it has loaded, so the element never paints the picture it held before.
+ * An external frame given its raw URL, the source a worker's load or a transient failure leaves, streams into the emptied element with no placeholder. A blob arrives whole, so it keeps the placeholder until it has loaded and the element never paints the picture it held before. A late outcome applies only while the element still waits on this frame: any later assignment, reset or clear has moved its record on.
  */
 export function showRequestedFrame(
   state: PreloadState,
@@ -1373,7 +1443,8 @@ export function showRequestedFrame(
   onBroken: (raw: string, el: HTMLImageElement) => void
 ): void {
   if ('src' in request) {
-    assignFrame(el, raw, request.src);
+    if (request.src === raw && isExternalUrl(raw)) streamFrame(el, raw);
+    else assignFrame(el, raw, request.src);
     return;
   }
   awaitingFrame(el, raw);
@@ -1386,6 +1457,10 @@ export function showRequestedFrame(
     }
     const src =
       result.kind === 'cached' ? result.blobUrl : unclaimedSrc(state, raw);
+    if (src === raw && isExternalUrl(raw)) {
+      streamFrame(el, raw);
+      return;
+    }
     assignFrame(el, raw, src, { keepLoading: true });
     el.addEventListener(
       'load',
@@ -1410,8 +1485,7 @@ export function releaseFocus(state: PreloadState): void {
 
 /**
  * Claim the preload slot on hover intent.
- * External images: cached as blob URLs via requestUrl
- * Internal images: browser preload via Image()
+ * Every frame loads through an `Image` built on the card's window; an external one falls back to a requestUrl blob only after a native failure.
  *
  * `hoverCapable` is `canHoverInput()` — the renderer passes the value it reads once per render, and it defaults to reading it here.
  */

@@ -9,13 +9,13 @@
  *
  * A broken download also splices its frame out of the live set, wherever the
  * user stands, so every step starts from the frame on screen rather than from
- * an index the splice has moved.
+ * an index the splice has moved. A frame the navigator showed raw that then fails is only marked broken, by the navigator's own listeners.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
-// The seam under the blob cache: a navigator handed a preload state claims through it
+// The seam under the blob fallback, which a navigator handed a preload state reaches only once a frame's native load fails
 const requestUrl = vi.hoisted(() => vi.fn());
 vi.mock('obsidian', async (importOriginal) => ({
   ...(await importOriginal<typeof import('obsidian')>()),
@@ -25,6 +25,7 @@ vi.mock('obsidian', async (importOriginal) => ({
 import { processImagePaths } from '../../src/core/image';
 import { brokenImageUrls, markImageBroken } from '../../src/core/image-loader';
 import {
+  claimPreload,
   cleanupImageCaches,
   createPreloadBrokenHandler,
   createPreloadState,
@@ -42,8 +43,10 @@ import {
   roleElements,
 } from '../../src/core/frame-state';
 import {
-  deferred,
+  DeferredImage,
+  HttpFailingImage,
   installBlobCacheStubs,
+  LoadingImage,
   notFoundError,
   type BlobCacheStubs,
 } from '../helpers/blob-cache-fixtures';
@@ -624,9 +627,6 @@ describe('createSlideshowNavigator', () => {
   describe('preload claims', () => {
     let stubs: BlobCacheStubs;
 
-    const requestedUrls = (): unknown[] =>
-      requestUrl.mock.calls.map(([url]) => url);
-
     beforeEach(() => {
       stubs = installBlobCacheStubs();
       requestUrl.mockReset();
@@ -660,15 +660,21 @@ describe('createSlideshowNavigator', () => {
       };
     }
 
-    it('claims an arrow step, its destination the first download', () => {
+    it('claims an arrow step, its destination the first load, which the incoming frame streams', async () => {
       const { urls, navigate, nextImg } = mountClaiming('arrow');
 
       navigate(1);
 
-      expect(requestedUrls()[0]).toBe(urls[1]);
-      // The incoming frame waits behind the placeholder
-      expect(nextImg.classList.contains('scrub-loading')).toBe(true);
+      expect(LoadingImage.srcs[0]).toBe(urls[1]);
+      // Waiting until the worker takes the frame, which on an idle card is at once
       expect(awaitsFrame(nextImg, urls[1])).toBe(true);
+
+      await flushMicrotasks();
+
+      // Handed the raw URL to stream that one download, with no placeholder over it
+      expect(nextImg.getAttribute('src')).toBe(urls[1]);
+      expect(nextImg.classList.contains('scrub-loading')).toBe(false);
+      expect(requestUrl).not.toHaveBeenCalled();
     });
 
     it('claims a gesture step the same way', () => {
@@ -676,7 +682,7 @@ describe('createSlideshowNavigator', () => {
 
       navigate(-1, true);
 
-      expect(requestedUrls()[0]).toBe(urls[2]);
+      expect(LoadingImage.srcs[0]).toBe(urls[2]);
     });
 
     it('never claims a skip-animation step', () => {
@@ -685,13 +691,13 @@ describe('createSlideshowNavigator', () => {
 
       navigate(1, false, true);
 
-      // Shown from its raw URL for the engine to fetch, with no download of its own and none for the rest
+      // Shown from its raw URL for the engine to fetch, with no load of its own and none for the rest
       expect(currImg.getAttribute('src')).toBe(urls[1]);
       expect(currImg.classList.contains('scrub-loading')).toBe(false);
-      expect(requestUrl).not.toHaveBeenCalled();
+      expect(LoadingImage.instances).toHaveLength(0);
     });
 
-    it('never claims the retry after a frame fails mid-slide', () => {
+    it('never claims the retry after a frame fails mid-slide', async () => {
       vi.useFakeTimers();
       const urls = [
         'app://local/retry-0.png',
@@ -706,23 +712,33 @@ describe('createSlideshowNavigator', () => {
       });
 
       navigate(1);
+      await flushMicrotasks();
+      // Another card takes the slot, which drops this card's finished load of the retry's destination
+      const other = new AbortController();
+      claimPreload(
+        createPreloadState(['app://local/retry-other.png'], other.signal)
+      );
+      const loadsBefore = LoadingImage.instances.length;
       nextImg.dispatchEvent(new Event('error'));
       vi.advanceTimersByTime(300 + 50);
 
-      // The retry's destination is shown at once from its raw URL — a claim would have left it waiting on its download
+      // The retry's destination is shown at once from its raw URL, loading nothing — a claim would have left it waiting on a worker's load
       expect(currImg.getAttribute('src')).toBe(urls[2]);
       expect(currImg.classList.contains('scrub-loading')).toBe(false);
+      expect(LoadingImage.instances).toHaveLength(loadsBefore);
       expect(onAllFailed).not.toHaveBeenCalled();
+      other.abort();
     });
 
-    it('moves on from a frame whose download proves broken, as from one that fails to load', async () => {
+    // The frame's element streams the worker's load, so the browser reports the shared download's failure on both, and the element's own error is what moves the cover on
+    it('moves on from a frame whose shared download fails, as from one that fails to load, fetching nothing more', async () => {
       vi.useFakeTimers();
+      vi.stubGlobal('Image', DeferredImage);
       const urls = [
         'app://local/found-0.png',
         'https://example.com/found-1.png',
         'app://local/found-2.png',
       ];
-      requestUrl.mockRejectedValueOnce(notFoundError());
       const state = createPreloadState(urls, controller.signal);
       const { navigate, currImg, nextImg } = mountNavigator(urls, {
         signal: controller.signal,
@@ -732,9 +748,15 @@ describe('createSlideshowNavigator', () => {
 
       navigate(1);
       await flushMicrotasks();
+      expect(nextImg.getAttribute('src')).toBe(urls[1]);
+      DeferredImage.of(urls[1]).settle(false);
+      nextImg.dispatchEvent(new Event('error'));
+      await flushMicrotasks();
 
       expect(brokenImageUrls.has(urls[1])).toBe(true);
       expect(nextImg.classList.contains('dynamic-views-hidden')).toBe(true);
+      // An element held the frame, so the worker's own failure falls back to no fetch
+      expect(requestUrl).not.toHaveBeenCalled();
 
       vi.advanceTimersByTime(300 + 50);
 
@@ -742,9 +764,10 @@ describe('createSlideshowNavigator', () => {
       expect(onAllFailed).not.toHaveBeenCalled();
     });
 
-    // The reported card: the arrow onto a frame whose download comes back 404, which the card's broken handler splices out of the set the move-on steps through
-    it('moves on from a frame its broken download spliced out onto the frame after it', async () => {
+    // The reported card: the arrow onto a frame whose download fails. The navigator marks it broken and steps past it, and the frame stays in the set
+    it('moves on from a frame whose download fails onto the frame after it, leaving it in the set', async () => {
       vi.useFakeTimers();
+      vi.stubGlobal('Image', HttpFailingImage);
       const urls = [
         'app://local/spliced-0.png',
         'https://example.com/spliced-1.png',
@@ -752,7 +775,6 @@ describe('createSlideshowNavigator', () => {
         'app://local/spliced-3.png',
       ];
       const [, broken, after] = urls;
-      requestUrl.mockRejectedValueOnce(notFoundError());
       const state = createPreloadState(
         urls,
         controller.signal,
@@ -762,7 +784,7 @@ describe('createSlideshowNavigator', () => {
           () => {}
         )
       );
-      const { navigate, currImg } = mountNavigator(urls, {
+      const { navigate, currImg, nextImg } = mountNavigator(urls, {
         signal: controller.signal,
         onAllFailed,
         preloadState: state,
@@ -770,8 +792,11 @@ describe('createSlideshowNavigator', () => {
 
       navigate(1);
       await flushMicrotasks();
+      // The worker's load has failed, and the element streaming it reports the failure too, as the browser does for the shared download
+      nextImg.dispatchEvent(new Event('error'));
 
-      expect(urls).not.toContain(broken);
+      expect(urls).toContain(broken);
+      expect(brokenImageUrls.has(broken)).toBe(true);
 
       vi.advanceTimersByTime(300 + 50);
 
@@ -779,13 +804,12 @@ describe('createSlideshowNavigator', () => {
       expect(onAllFailed).not.toHaveBeenCalled();
     });
 
-    // The reported two-frame card: the slide onto the other frame finishes before its download answers, then the 404 splices that frame out and leaves only the one the user left
-    it('moves on to the one frame left once the frame a finished slide brought in is spliced out', async () => {
+    // The reported two-frame card: the slide onto the other frame finishes before its download answers, then the download fails and leaves only the frame the user left to show
+    it('moves on to the one frame left once the frame a finished slide brought in fails', async () => {
       vi.useFakeTimers();
+      vi.stubGlobal('Image', DeferredImage);
       const urls = ['app://local/pair-0.png', 'https://example.com/pair-1.png'];
       const [kept, broken] = urls;
-      const download = deferred<unknown>();
-      requestUrl.mockReturnValueOnce(download.promise);
       const state = createPreloadState(
         urls,
         controller.signal,
@@ -804,15 +828,19 @@ describe('createSlideshowNavigator', () => {
         embed.querySelector<HTMLImageElement>('.slideshow-img-current')!;
 
       navigate(1);
+      await flushMicrotasks();
       vi.advanceTimersByTime(300);
 
-      // The slide is over, and the frame it brought in still waits on its download
-      expect(awaitsFrame(current(), broken)).toBe(true);
+      // The slide is over, and the frame it brought in is still downloading
+      expect(heldFrame(current())?.raw).toBe(broken);
 
-      download.reject(notFoundError());
+      // The shared download fails: the worker's load and the element both report it
+      DeferredImage.of(broken).settle(false);
+      current().dispatchEvent(new Event('error'));
       await flushMicrotasks();
 
-      expect(urls).toEqual([kept]);
+      expect(urls).toEqual([kept, broken]);
+      expect(brokenImageUrls.has(broken)).toBe(true);
 
       // The move-on, then the slide it starts
       vi.advanceTimersByTime(300 + 50);
@@ -820,17 +848,21 @@ describe('createSlideshowNavigator', () => {
 
       expect(current().getAttribute('src')).toBe(kept);
       expect(current().classList.contains('scrub-loading')).toBe(false);
+      expect(embed.parentElement!.classList.contains('slideshow-single')).toBe(
+        true
+      );
       expect(onAllFailed).not.toHaveBeenCalled();
     });
 
-    // The reported cover: a step back from the first frame wraps to the last, and its download and the one before it both come back 404. The stored index still pointed past both splices and landed the move-on on the first frame.
+    // The reported cover: a step back from the first frame wraps to the last, whose download fails, and the one before it is never shown and comes back 404 through its fallback. The stored index still pointed past the splice and landed the move-on on the first frame.
     it.each([
       ['the frame before it fails first', [2, 3]],
       ['the frame itself fails first', [3, 2]],
     ])(
-      'moves a step back on to the frame before two spliced out frames when %s',
+      'moves a step back on to the frame before a failed frame and a spliced out one when %s',
       async (_, failing) => {
         vi.useFakeTimers();
+        vi.stubGlobal('Image', DeferredImage);
         const urls = [
           'app://local/neighbor-a.png',
           'https://example.com/neighbor-b.png',
@@ -838,12 +870,8 @@ describe('createSlideshowNavigator', () => {
           'https://example.com/neighbor-d.png',
         ];
         const frames = [...urls];
-        const downloads = new Map(
-          frames.map((url) => [url, deferred<unknown>()])
-        );
-        requestUrl.mockImplementation(
-          (url: string) => downloads.get(url)!.promise
-        );
+        // No element ever holds c, so its failed load falls back to a fetch, which finds it broken
+        requestUrl.mockRejectedValue(notFoundError());
         const state = createPreloadState(
           urls,
           controller.signal,
@@ -858,23 +886,27 @@ describe('createSlideshowNavigator', () => {
           onAllFailed,
           preloadState: state,
         });
+        const current = (): HTMLImageElement =>
+          embed.querySelector<HTMLImageElement>('.slideshow-img-current')!;
 
         navigate(-1);
+        await flushMicrotasks();
         vi.advanceTimersByTime(300);
         for (const index of failing) {
-          downloads.get(frames[index])!.reject(notFoundError());
+          DeferredImage.of(frames[index]).settle(false);
+          // d's element streams the download, so it reports the failure too
+          if (index === 3) current().dispatchEvent(new Event('error'));
           await flushMicrotasks();
         }
-        expect(urls).toEqual([frames[0], frames[1]]);
+        // c spliced out, d only marked
+        expect(urls).toEqual([frames[0], frames[1], frames[3]]);
+        expect(brokenImageUrls.has(frames[3])).toBe(true);
 
         // The move-on, then the slide it starts
         vi.advanceTimersByTime(300 + 50);
         vi.advanceTimersByTime(300);
 
-        const current = embed.querySelector<HTMLImageElement>(
-          '.slideshow-img-current'
-        )!;
-        expect(current.getAttribute('src')).toBe(frames[1]);
+        expect(current().getAttribute('src')).toBe(frames[1]);
         expect(onAllFailed).not.toHaveBeenCalled();
       }
     );
@@ -884,16 +916,17 @@ describe('createSlideshowNavigator', () => {
 
       currImg.dispatchEvent(new Event('error'));
 
-      // Shown from its raw URL for the engine to fetch, with no download of its own and none for the rest
+      // Shown from its raw URL for the engine to fetch, with no load of its own and none for the rest
       expect(currImg.getAttribute('src')).toBe(urls[1]);
-      expect(requestUrl).not.toHaveBeenCalled();
+      expect(LoadingImage.instances).toHaveLength(0);
     });
 
-    // The reported cover: a web frame between vault frames, whose download the test answers with a 404. The card's broken handler splices the frame out, and the move-on the failure arms falls due a slide's duration plus 50ms after it.
-    describe('the move-on from a broken download', () => {
-      /** The reported cover, not yet stepped. `frames` keeps the set as mounted, since the 404 splices the live one. */
+    // The reported cover: a web frame between vault frames, whose download the test fails. The element streaming it reports the failure, which marks the frame broken, and the move-on it arms falls due a slide's duration plus 50ms after it.
+    describe('the move-on from a failed download', () => {
+      /** The reported cover, not yet stepped. `frames` keeps the set as mounted. */
       function mountHeld(tag: string, animationDuration = 300) {
         vi.useFakeTimers();
+        vi.stubGlobal('Image', DeferredImage);
         const urls = [
           `app://local/${tag}-1.png`,
           `https://example.com/${tag}-2.png`,
@@ -901,8 +934,6 @@ describe('createSlideshowNavigator', () => {
           `app://local/${tag}-4.png`,
         ];
         const frames = [...urls];
-        const download = deferred<unknown>();
-        requestUrl.mockReturnValueOnce(download.promise);
         const state = createPreloadState(
           urls,
           controller.signal,
@@ -928,9 +959,16 @@ describe('createSlideshowNavigator', () => {
           current: () => inRole('slideshow-img-current'),
           /** The element a running slide brings in, empty between slides. */
           incoming: () => inRole('slideshow-img-next'),
-          /** Answer the held download with a 404 and let the outcome reach the navigator. */
-          fail404: async (): Promise<void> => {
-            download.reject(notFoundError());
+          /** Fail the web frame's download, which the worker's load and the element streaming it share, and let both failures land. */
+          failDownload: async (): Promise<void> => {
+            // The element joins the worker's load a microtask after the step, which fake timers never ran
+            await flushMicrotasks();
+            DeferredImage.of(frames[1]).settle(false);
+            const holder = [
+              inRole('slideshow-img-current'),
+              inRole('slideshow-img-next'),
+            ].find((el) => heldFrame(el)?.raw === frames[1]);
+            holder?.dispatchEvent(new Event('error'));
             await flushMicrotasks();
           },
         };
@@ -941,14 +979,14 @@ describe('createSlideshowNavigator', () => {
 
       // A duration other than the default, so the due time is pinned to the one handed in
       it('moves on by itself a slide duration plus 50ms after the failure when no step follows it', async () => {
-        const { frames, navigate, current, incoming, fail404 } = mountHeld(
+        const { frames, navigate, current, incoming, failDownload } = mountHeld(
           'alone',
           400
         );
 
         navigate(1);
         vi.advanceTimersByTime(100);
-        await fail404();
+        await failDownload();
 
         // The slide ended at 400 on the broken frame, hidden, and nothing has moved on yet
         vi.advanceTimersByTime(449);
@@ -967,12 +1005,12 @@ describe('createSlideshowNavigator', () => {
 
       // The move-on falls due partway through this slide, and stepping the other way shows whether it takes the slide over
       it("lands a step back taken before the move-on fires on the step's own target, after its full duration", async () => {
-        const { frames, navigate, current, incoming, fail404 } =
+        const { frames, navigate, current, incoming, failDownload } =
           mountHeld('back');
 
         navigate(1);
         vi.advanceTimersByTime(299);
-        await fail404();
+        await failDownload();
         vi.advanceTimersByTime(88);
         navigate(-1);
 
@@ -992,12 +1030,12 @@ describe('createSlideshowNavigator', () => {
 
       // The reported sequence: a timer the move-on left behind cut the step after this one short
       it('gives the step after one that superseded the move-on its full duration', async () => {
-        const { frames, navigate, current, incoming, fail404 } =
+        const { frames, navigate, current, incoming, failDownload } =
           mountHeld('later');
 
         navigate(1);
         vi.advanceTimersByTime(299);
-        await fail404();
+        await failDownload();
         vi.advanceTimersByTime(88);
         navigate(1);
         vi.advanceTimersByTime(430);
@@ -1015,12 +1053,12 @@ describe('createSlideshowNavigator', () => {
 
       // The step starts 21ms after the failure, so its slide ends 29ms before the move-on falls due
       it('never steps past the target of a step whose slide ends before the move-on was due', async () => {
-        const { frames, navigate, current, incoming, fail404 } =
+        const { frames, navigate, current, incoming, failDownload } =
           mountHeld('short');
 
         navigate(1);
         vi.advanceTimersByTime(299);
-        await fail404();
+        await failDownload();
         vi.advanceTimersByTime(21);
         navigate(1);
 
@@ -1033,16 +1071,16 @@ describe('createSlideshowNavigator', () => {
         expect(frameRaw(incoming())).toBeUndefined();
       });
 
-      // The 404 lands while a step away from the still-waiting frame runs, so that step began before any move-on could be armed
-      it('never steps past the target of a step taken while the failed frame was still waiting', async () => {
-        const { frames, navigate, current, incoming, fail404 } =
+      // The download fails while a step away from its frame runs, so that step began before any move-on could be armed
+      it('never steps past the target of a step taken while the failed frame was still downloading', async () => {
+        const { frames, navigate, current, incoming, failDownload } =
           mountHeld('early');
 
         navigate(1);
         vi.advanceTimersByTime(300);
         navigate(1);
         vi.advanceTimersByTime(100);
-        await fail404();
+        await failDownload();
 
         vi.advanceTimersByTime(200);
         expect(frameRaw(current())).toBe(frames[2]);
@@ -1057,11 +1095,11 @@ describe('createSlideshowNavigator', () => {
 
       // Once the superseding step ends, the element the move-on hid is idle, waiting to bring in the next step's frame
       it('unhides the failed frame once a step supersedes its move-on', async () => {
-        const { navigate, incoming, fail404 } = mountHeld('unhide');
+        const { navigate, incoming, failDownload } = mountHeld('unhide');
 
         navigate(1);
         vi.advanceTimersByTime(299);
-        await fail404();
+        await failDownload();
         vi.advanceTimersByTime(88);
         navigate(1);
         vi.advanceTimersByTime(300);
@@ -1072,12 +1110,12 @@ describe('createSlideshowNavigator', () => {
       });
 
       it('drops a pending move-on on reset', async () => {
-        const { frames, navigate, reset, current, incoming, fail404 } =
+        const { frames, navigate, reset, current, incoming, failDownload } =
           mountHeld('reset');
 
         navigate(1);
         vi.advanceTimersByTime(300);
-        await fail404();
+        await failDownload();
         reset();
 
         vi.advanceTimersByTime(1000);
@@ -1090,11 +1128,12 @@ describe('createSlideshowNavigator', () => {
 
       // A reset during a slide changes nothing, so the move-on is still what takes the cover off the broken frame
       it('keeps a pending move-on through a reset that finds a slide still running', async () => {
-        const { frames, navigate, reset, current, fail404 } = mountHeld('mid');
+        const { frames, navigate, reset, current, failDownload } =
+          mountHeld('mid');
 
         navigate(1);
         vi.advanceTimersByTime(100);
-        await fail404();
+        await failDownload();
         reset();
 
         vi.advanceTimersByTime(350 + 300);

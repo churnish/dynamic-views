@@ -240,7 +240,7 @@ export interface ViewerGestureControls {
   cleanup: () => void;
   /** Drop zoom/pan instantly so a newly navigated image starts at 1x. */
   resetZoom: () => void;
-  /** Attach the gestures — the image viewer's only attachment path, called once the open animation is done or skipped and on every navigation load, and a no-op once attached or while the image has no pixels. */
+  /** Attach the gestures — the image viewer's only attachment path, called once the open animation is done or skipped and on every load of a picture the image viewer waited on, and a no-op once attached or until the picture is complete. */
   ensureGestures: () => void;
   /** Native's `=`/`-` key zoom: one step in (1) or out (-1), unanimated. A no-op before attach and during an exit. */
   zoomByStep: (direction: 1 | -1) => void;
@@ -251,7 +251,7 @@ export interface ViewerGestureControls {
 /**
  * Sets up zoom, pan, swipe and dismiss gestures for the image viewer's image.
  *
- * Nothing attaches here: a gesture writes `imgEl.style.transform`, which the running open animation outranks, so an early write would be swallowed and then jump into effect the moment the animation ends. The caller attaches through `ensureGestures()` on every path that finishes or skips the animation.
+ * Nothing attaches here: a gesture writes `imgEl.style.transform`, which the running open animation outranks, so an early write would be swallowed and then jump into effect the moment the animation ends. The caller attaches through `ensureGestures()` on every path that finishes or skips the animation, and on the load of every picture it waited on.
  * @param imgEl - The image the gestures transform.
  * @param container - The clone. It carries `is-pannable`, `is-dismissing` and `is-grabbing`, holds the chrome the dismiss gestures fade, takes the touch-synthesis and pen listeners, and supplies the two full-height measurements native takes from its `containerEl`: the dismiss fade and the dismiss exit.
  * @param mediaEl - The inset media box, native's `mediaContainerEl`, whose box equals the `.lightbox-content` native binds `wheel` to. The touch, wheel and double-click listeners sit on it, and it is what every other measurement reads: the pan clamp, the wheel, double-tap and pinch centres, the swipe commit width, the dismiss commit height, and the slide distances.
@@ -283,7 +283,7 @@ export function setupImageViewerGestures(
   /**
    * Closed-fist cursor while a pointer drag pans the image, on from the moment the drag crosses its threshold — native's `start` callback — so a plain click on a zoomed image never flashes it.
    *
-   * Native drives Obsidian's app-wide `is-grabbing` body class from that callback (app.js:97919), and its rule is `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3282) — a universal descendant selector, so every toggle invalidates style for the entire document: measured 5.5ms on add and 5.3ms on remove at 60 cards (~7,000 elements), i.e. a dropped frame at each end of every drag. It also wakes the body-class MutationObserver in `style-settings.ts`, which then bails.
+   * Native drives Obsidian's app-wide `is-grabbing` body class from that callback (app.js:97919), and its rule is `body.is-grabbing *:not(.workspace-leaf-resize-handle)` (app.css:3282) — a universal descendant selector, so every toggle invalidates style for the entire document: measured 5.5ms on add and 5.3ms on remove at 60 cards (~7,000 elements), i.e. a dropped frame at each end of every drag.
    *
    * The clone covers the whole window, so scoping the same cursor to it is visually identical while the selector can only match the clone's handful of descendants.
    *
@@ -1419,8 +1419,8 @@ export function setupImageViewerGestures(
     resetZoom: () => resetTransform?.(),
     ensureGestures: () => {
       if (attached) return;
-      // Attach once the image has pixels, not once it has finished — an image viewer opened on a still-streaming image pans and zooms on the rows it has; the backend's own `load` listener, registered inside `attachGestures`, re-clamps once the rest arrives, and a failed image (`complete` with `naturalWidth` 0) still refuses.
-      if (!(imgEl.naturalWidth > 0)) return;
+      // Only once the picture is complete: the image viewer never shows one partially, so before then there is nothing on screen to pan or zoom, and a failed picture (`complete` with `naturalWidth` 0) refuses too
+      if (!(imgEl.complete && imgEl.naturalWidth > 0)) return;
       attachGestures();
     },
     zoomByStep: (direction) => stepZoom?.(direction),

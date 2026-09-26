@@ -88,8 +88,6 @@ import {
 } from '../core/pane-target';
 import {
   handleImageViewerTrigger,
-  isImageViewerTriggerLive,
-  setupUnpaintedImageCursor,
   cleanupAllViewers,
   setViewerImageSet,
 } from '../core/image-viewer';
@@ -2236,15 +2234,6 @@ export class SharedCardRenderer {
     cardEl.addEventListener(
       'click',
       (e) => {
-        const target = e.target as HTMLElement;
-        const imageEmbedEl = target.closest<HTMLElement>(
-          '.dynamic-views-image-embed'
-        );
-        const isPlaceholderImage =
-          imageEmbedEl !== null && !isImageViewerTriggerLive(imageEmbedEl);
-        // Keeps third-party image plugins (e.g., Image Toolkit) off an image press, as the embed handler does for a live image
-        if (isPlaceholderImage) e.stopPropagation();
-
         // Suppress click after context menu or long touch.
         // Long touches that miss Android's contextmenu threshold
         // would otherwise open the file on lift.
@@ -2272,13 +2261,14 @@ export class SharedCardRenderer {
           )
             return;
 
-          // Don't open if clicking on links, path segments, or images (when zoom enabled) — a placeholder image opens the card, as a card with no image does
+          const target = e.target as HTMLElement;
+          // Don't open if clicking on links, path segments, or images (when zoom enabled)
           const isLink = target.tagName === 'A' || target.closest('a');
           const isPathSegment =
             target.classList.contains('path-segment') ||
             target.closest('.path-segment') ||
             target.classList.contains('path-separator');
-          const isImage = target.tagName === 'IMG' && !isPlaceholderImage;
+          const isImage = target.tagName === 'IMG';
           const isZoomEnabled = !hasBodyClass(
             'dynamic-views-image-viewer-disabled'
           );
@@ -3320,7 +3310,7 @@ export class SharedCardRenderer {
      * renderCard's title-aware open mode. Threaded rather than read from
      * `settings` because with the image viewer disabled this value decides
      * whether an image click opens the file, and the trigger stops
-     * propagation for an image with pixels on screen — the card-level handler cannot compensate.
+     * propagation — the card-level handler cannot compensate.
      */
     effectiveOpenOnTitle: boolean,
     card: CardData,
@@ -3420,7 +3410,7 @@ export class SharedCardRenderer {
      * renderCard's title-aware open mode. Threaded rather than read from
      * `settings` because with the image viewer disabled this value decides
      * whether an image click opens the file, and the trigger stops
-     * propagation for an image with pixels on screen — the card-level handler cannot compensate.
+     * propagation — the card-level handler cannot compensate.
      */
     effectiveOpenOnTitle: boolean,
     cardPath: string
@@ -3454,10 +3444,6 @@ export class SharedCardRenderer {
       },
       { signal }
     );
-    // Wired regardless of the image viewer setting, like the click handler above — the class only feeds cursor rules already gated on the image viewer being enabled. Gated on canHoverInput so a finger-only phone carries no dead listeners.
-    if (context.canHoverInput) {
-      setupUnpaintedImageCursor(imageEmbedContainer, cardEl, signal);
-    }
 
     // Create two persistent img elements (current and next).
     // draggable: 'false' retargets the WebKit long-press drag — see the
@@ -3487,7 +3473,8 @@ export class SharedCardRenderer {
     const preloadState = createPreloadState(
       imageUrls,
       signal,
-      preloadBrokenHandler
+      preloadBrokenHandler,
+      getOwnerWindow(cardEl)
     );
     // imageUrls is already capped by MAX_MULTI_IMAGES at the call site
     setViewerImageSet(imageEmbedContainer, preloadState);
@@ -3592,7 +3579,7 @@ export class SharedCardRenderer {
      * renderCard's title-aware open mode. Threaded rather than read from
      * `settings` because with the image viewer disabled this value decides
      * whether an image click opens the file, and the trigger stops
-     * propagation for an image with pixels on screen — the card-level handler cannot compensate.
+     * propagation — the card-level handler cannot compensate.
      */
     effectiveOpenOnTitle: boolean,
     cardEl: HTMLElement,
@@ -3619,10 +3606,6 @@ export class SharedCardRenderer {
       },
       { signal }
     );
-    // Wired regardless of the image viewer setting, like the click handler above — the class only feeds cursor rules already gated on the image viewer being enabled. Gated on canHoverInput so a finger-only phone carries no dead listeners.
-    if (this.renderContextFor(settings, cardEl).canHoverInput) {
-      setupUnpaintedImageCursor(imageEmbedContainer, cardEl, signal);
-    }
 
     // draggable: 'false' retargets the WebKit long-press drag — see the
     // external-embed img in renderLink().
@@ -3742,7 +3725,8 @@ export class SharedCardRenderer {
       const preloadState = createPreloadState(
         scrubbableUrls,
         signal,
-        scrubBrokenHandler
+        scrubBrokenHandler,
+        getOwnerWindow(cardEl)
       );
       // scrubbableUrls already encodes the format + multi-image + navigation gate
       setViewerImageSet(imageEmbedContainer, preloadState);

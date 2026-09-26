@@ -625,4 +625,319 @@ describe('image-loader', () => {
       expect(getCachedAspectRatio('app://x/b.jpg?1')).toBeUndefined();
     });
   });
+
+  describe('first-rows watch', () => {
+    // Both polls are main-window timeouts, driven here on fake timers. The watch's timer handles are module state, so each test takes a fresh module: a real-time poll left pending by an earlier block would otherwise stand in for the fake one and never fire.
+    let loader: typeof import('../../src/core/image-loader');
+
+    // Match FIRST_ROWS_POLL_MS, FIRST_ROWS_SLOW_AFTER_CHECKS and FIRST_ROWS_SLOW_POLL_MS in image-loader.ts.
+    const POLL_MS = 100;
+    const SLOW_AFTER_CHECKS = 300;
+    const SLOW_POLL_MS = 1000;
+
+    /** Pins an img's decoded size without marking it loaded. */
+    function givePixels(
+      img: HTMLImageElement,
+      width = 200,
+      height = 100
+    ): void {
+      Object.defineProperty(img, 'naturalWidth', {
+        configurable: true,
+        value: width,
+      });
+      Object.defineProperty(img, 'naturalHeight', {
+        configurable: true,
+        value: height,
+      });
+    }
+
+    /** An img that has not finished loading, reporting `pixels` decoded rows at setup — none by default. */
+    function pendingImg(
+      parent: HTMLElement,
+      src: string,
+      pixels: [number, number] = [0, 0]
+    ): HTMLImageElement {
+      const img = parent.createEl('img');
+      img.setAttribute('src', src);
+      Object.defineProperty(img, 'complete', {
+        configurable: true,
+        value: false,
+      });
+      givePixels(img, ...pixels);
+      return img;
+    }
+
+    /** A connected cover card with a pending <img>, wired through setupImageLoadHandler. */
+    function mountPendingCard(
+      src: string,
+      pixels?: [number, number]
+    ): {
+      cardEl: HTMLElement;
+      img: HTMLImageElement;
+      onLayoutUpdate: ReturnType<typeof vi.fn>;
+    } {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-cover';
+      const img = pendingImg(
+        cardEl.createDiv('card-cover-wrapper').createDiv('card-cover'),
+        src,
+        pixels
+      );
+      document.body.appendChild(cardEl);
+      const onLayoutUpdate = vi.fn();
+      loader.setupImageLoadHandler(img, cardEl, onLayoutUpdate);
+      return { cardEl, img, onLayoutUpdate };
+    }
+
+    /** A connected backdrop card with a pending <img> showing `urls[0]`, wired through setupBackdropImageLoader. */
+    function mountPendingBackdrop(
+      urls: string[],
+      signal?: AbortSignal
+    ): {
+      cardEl: HTMLElement;
+      img: HTMLImageElement;
+      onLayoutUpdate: ReturnType<typeof vi.fn>;
+    } {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'card image-format-backdrop has-backdrop';
+      const img = pendingImg(cardEl.createDiv('card-backdrop'), urls[0]);
+      document.body.appendChild(cardEl);
+      const onLayoutUpdate = vi.fn();
+      loader.setupBackdropImageLoader(
+        img,
+        cardEl,
+        urls,
+        onLayoutUpdate,
+        signal
+      );
+      return { cardEl, img, onLayoutUpdate };
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.resetModules();
+      loader = await import('../../src/core/image-loader');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      document.body.replaceChildren();
+    });
+
+    // Pixels at setup are the streaming-picture case the old one-frame deferral covered: lifting then would pop the image in rather than fade it
+    it('lifts image-has-pixels and the ratio on the first 100ms poll, not at setup, and load still runs its own path', () => {
+      const { cardEl, img, onLayoutUpdate } = mountPendingCard(
+        'https://example.com/first-rows-a.png',
+        [200, 100]
+      );
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+
+      vi.advanceTimersByTime(POLL_MS - 1);
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+
+      vi.advanceTimersByTime(1);
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        '0.5'
+      );
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+
+      Object.defineProperty(img, 'complete', {
+        configurable: true,
+        value: true,
+      });
+      img.dispatchEvent(new Event('load'));
+      vi.runAllTimers();
+
+      expect(cardEl.classList.contains('image-ready')).toBe(true);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it('adds no ratio and calls no onLayoutUpdate when the card already carries a known ratio', () => {
+      const { cardEl, img, onLayoutUpdate } = mountPendingCard(
+        'https://example.com/first-rows-b.png'
+      );
+      cardEl.classList.add('image-ratio-known');
+      cardEl.style.setProperty('--actual-aspect-ratio', '0.75');
+      givePixels(img);
+
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
+        '0.75'
+      );
+      expect(onLayoutUpdate).not.toHaveBeenCalled();
+    });
+
+    // A Masonry/Grid remount adds image-ready at mount, behind skip-image-fade, so that card's own load handler bails without ever setting a ratio — the watch is its only path to one.
+    it('gives a remounted card its ratio at first rows despite already carrying image-ready', () => {
+      const { cardEl, img, onLayoutUpdate } = mountPendingCard(
+        'https://example.com/first-rows-c.png'
+      );
+      cardEl.classList.add('image-ready');
+      givePixels(img);
+
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('never adds the class when the image loads before the first poll', () => {
+      const { cardEl, img } = mountPendingCard(
+        'https://example.com/first-rows-d.png'
+      );
+      givePixels(img);
+      Object.defineProperty(img, 'complete', {
+        configurable: true,
+        value: true,
+      });
+      img.dispatchEvent(new Event('load'));
+
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+      expect(cardEl.classList.contains('image-ready')).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('never adds the class to a broken image, and leaves no timer pending afterward', () => {
+      const { cardEl, img } = mountPendingCard(
+        'https://example.com/first-rows-e.png'
+      );
+      Object.defineProperty(img, 'complete', {
+        configurable: true,
+        value: true,
+      });
+
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    // setupBackdropImageLoader's own fallback rewrites src inside the error handler; the watch is keyed on the element, so it simply continues onto the next source.
+    it('keeps watching through a src rewrite in the error handler, and lifts on the new source', () => {
+      const urls = [
+        'https://example.com/first-rows-fallback-1.png',
+        'https://example.com/first-rows-fallback-2.png',
+      ];
+      const { cardEl, img, onLayoutUpdate } = mountPendingBackdrop(urls);
+
+      vi.advanceTimersByTime(POLL_MS);
+      img.dispatchEvent(new Event('error'));
+      expect(img.getAttribute('src')).toBe(urls[1]);
+
+      givePixels(img);
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends the watch once the card is disconnected', () => {
+      const { cardEl } = mountPendingCard(
+        'https://example.com/first-rows-f.png'
+      );
+
+      vi.advanceTimersByTime(POLL_MS);
+      expect(vi.getTimerCount()).toBe(1);
+      cardEl.remove();
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('moves to the 1s poll after 300 checks, which lifts the fade once pixels arrive and stops once empty', () => {
+      const { cardEl, img, onLayoutUpdate } = mountPendingCard(
+        'https://example.com/first-rows-slow.png'
+      );
+
+      vi.advanceTimersByTime(POLL_MS * SLOW_AFTER_CHECKS);
+      // Still on the fast poll: the move happens on the pass after the last check
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(POLL_MS);
+      expect(vi.getTimerCount()).toBe(1);
+
+      givePixels(img);
+      // A fast poll would have lifted it by now
+      vi.advanceTimersByTime(SLOW_POLL_MS - 1);
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+
+      vi.advanceTimersByTime(1);
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('drives two pending images off a single timer', () => {
+      const first = mountPendingCard('https://example.com/first-rows-g1.png');
+      const second = mountPendingCard('https://example.com/first-rows-g2.png');
+
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(POLL_MS);
+      expect(vi.getTimerCount()).toBe(1);
+
+      givePixels(first.img);
+      givePixels(second.img);
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(first.cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(second.cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    // A pass already pending may come before the next frame, so lifting a card built with pixels in hand on that pass would pop it in rather than fade it
+    it('skips the pending pass a watch joins, checking it a full interval later', () => {
+      mountPendingCard('https://example.com/first-rows-h1.png');
+      vi.advanceTimersByTime(POLL_MS - 10);
+      const joiner = mountPendingCard(
+        'https://example.com/first-rows-h2.png',
+        [200, 100]
+      );
+
+      vi.advanceTimersByTime(10);
+      expect(joiner.cardEl.classList.contains('image-has-pixels')).toBe(false);
+
+      vi.advanceTimersByTime(POLL_MS);
+      expect(joiner.cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(joiner.onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('lifts a backdrop on the first poll after its first rows arrive', () => {
+      const { cardEl, img, onLayoutUpdate } = mountPendingBackdrop([
+        'https://example.com/first-rows-backdrop.png',
+      ]);
+      givePixels(img);
+
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(true);
+      expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      expect(onLayoutUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends a backdrop watch once its signal aborts, leaving no timer pending', () => {
+      const controller = new AbortController();
+      const { cardEl, img } = mountPendingBackdrop(
+        ['https://example.com/first-rows-abort.png'],
+        controller.signal
+      );
+
+      vi.advanceTimersByTime(POLL_MS);
+      controller.abort();
+      expect(vi.getTimerCount()).toBe(0);
+
+      givePixels(img);
+      vi.advanceTimersByTime(POLL_MS);
+
+      expect(cardEl.classList.contains('image-has-pixels')).toBe(false);
+    });
+  });
 });

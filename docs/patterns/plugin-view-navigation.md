@@ -2,7 +2,7 @@
 title: Plugin view navigation
 description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-02
+updated: 2026-09-26
 ---
 # Plugin view navigation
 
@@ -130,6 +130,7 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `compact-stacked` | Compact with stacked layout |
 | `content-hidden` | Card content hidden (content-visibility) |
 | `card-fade-in` | Fade-in animation class |
+| `image-has-pixels` | The card image has painted its first rows; lifts the fade and sets the known ratio before `image-ready` |
 | `image-ready` | Cover/thumbnail image loaded |
 | `multi-image` | On `.card-cover`/`.card-thumbnail` — scrubbable multi-image surface |
 | `subtitle-continued` | On `.card-subtitle` — inline subtitle measured onto the title's last line, indented by `--dynamic-views-subtitle-indent` on the same element |
@@ -214,8 +215,9 @@ Inside the wrapper, `.bases-header`, `.bases-search-row`, `.bases-error`, `.base
 | Group heading | `.bases-group-heading.mod-collapsible` | Only rendered when `groupBy` is set. Gains `.is-collapsed` when folded. Never sticky — it scrolls away with its group |
 | View header | `.view-header` | Obsidian native — sibling of `.view-content` inside `.workspace-leaf-content` |
 | Measure lane | `.dynamic-views-measure-lane` | Temporary element for column width measurement during re-render |
-| Viewer clone | `.dynamic-views-image-embed.is-zoomed` | The open image viewer. Always a child of `body` — never inside `.dynamic-views` |
-| Viewer backdrop | `.dynamic-views-viewer-backdrop` | Child of the clone, paints the dim. `pointer-events: none`, so it is never an event target |
+| Image viewer clone | `.dynamic-views-image-embed.is-zoomed` | The open image viewer. Always a child of `body` — never inside `.dynamic-views` |
+| Image viewer media box | `.dynamic-views-viewer-media` | Child of the clone, wraps the `img`. The inset box (padded by the four `--safe-area-inset-*` values) the gesture backend listens on and measures — not the clone itself |
+| Image viewer backdrop | `.dynamic-views-viewer-backdrop` | Child of the clone, paints the dim. `pointer-events: none`, so it is never an event target |
 
 ### Group heading structure
 
@@ -231,7 +233,7 @@ div.bases-group-heading.mod-collapsible[.is-collapsed]
 
 Both `.is-collapsed` classes move together — probe either, but never assume one without the other. `app.css` supplies the flex layout, padding, chevron size and rotation.
 
-**A clone carrying `data-closing` is on its way out.** The close animation keeps it mounted for ~200ms after every listener, gesture and keymap scope is gone, so during that window it looks open to a selector and answers nothing. Probe `.is-zoomed:not([data-closing])` when the question is "is a viewer open".
+**A clone carrying `data-closing` is on its way out.** The close animation keeps it mounted for ~200ms after every listener, gesture and keymap scope is gone, so during that window it looks open to a selector and answers nothing. Probe `.is-zoomed:not([data-closing])` when the question is "is an image viewer open".
 
 ## Programmatic view instance access
 
@@ -308,7 +310,7 @@ Several interactions cannot be driven from `eval`, and each fails by doing nothi
 | Interaction | Works synthetically? | Notes |
 |---|---|---|
 | Keyboard shortcuts | Yes, **dispatched on `window`** | Obsidian's keymap listener is capture-phase on `window`. A `KeyboardEvent` dispatched on `document` never reaches it and the shortcut appears dead. |
-| Card click, image-embed click | Yes | `el.click()` is enough to open the viewer. |
+| Card click, image-embed click | Yes | `el.click()` is enough to open the image viewer. |
 | Hover-to-start keyboard nav | No | `mouseover`/`mouseenter` do not arm it; focus stays off the cards. |
 | Multi-image scrub and swipe | Yes, **as `PointerEvent`s** | A `pointermove` carrying `pointerType: 'mouse'` advances the hover scrub, and a `pointerdown`/`pointermove`/`pointerup` sequence carrying `pointerType: 'touch'` advances the swipe. `mousemove` does nothing: the handlers listen for `pointermove` and filter on `pointerType`, so a mouse event never reaches them. |
 | Long-press image drag | No | A WebKit affordance with no synthetic equivalent, and absent under desktop mobile emulation. Device only. |
@@ -317,4 +319,4 @@ Several interactions cannot be driven from `eval`, and each fails by doing nothi
 
 Two rules follow. **Put each key in its own tick** — two synthetic key events dispatched in the same tick do not both take effect, so a modal-then-viewer Escape sequence must be split across calls. And **run a control before believing a negative result**: reproduce the same probe against a known-good state, since a null result is equally consistent with a broken probe and a broken feature.
 
-**Never close a viewer with `el.remove()`.** The clone's lifetime owns several module-scope registries keyed to it, all cleared only by the real close path. Detaching the element strands them, after which the trigger treats the viewer as still open and the next click silently does nothing — indistinguishable from a regression. Dispatch Escape or click the close button.
+**Never close an image viewer with `el.remove()`.** The clone's lifetime owns several module-scope registries keyed to it, all cleared only by the real close path. Detaching the element strands them, after which the trigger treats the image viewer as still open and the next click silently does nothing — indistinguishable from a regression. Dispatch Escape or click the close button.

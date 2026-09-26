@@ -72,7 +72,10 @@
       user-select: none;
     }
 
-    &.image-ready :is(.card-backdrop, .card-poster) img {
+    /* Lifts the fade at the first of first rows (image-has-pixels) or load (image-ready) */
+    &:is(.image-ready, .image-has-pixels)
+      :is(.card-backdrop, .card-poster)
+      img {
       opacity: 1;
     }
 

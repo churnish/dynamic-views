@@ -28,7 +28,7 @@ div.card                                    ← data-path="{path}"
 │              has-poster, has-backdrop, has-cover, has-cover-placeholder,
 │              has-cover-wrapper-placeholder, has-image-icon, has-image-emoji]
 │ [state: clickable-card, compact-mode, thumbnail-stack]
-│ [transient: interact, image-unpainted, poster-hover-active, poster-revealed]
+│ [transient: interact, poster-hover-active, poster-revealed]
 │
 ├─ div.card-cover-wrapper                   ← cover format, position=top|left (before .card-content)
 │   ├─ div.card-cover                       ← single image

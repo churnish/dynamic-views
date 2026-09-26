@@ -1,6 +1,7 @@
 import {
   classifyHorizontalDrag,
   computeExitDurationMs,
+  computeKeyZoom,
   decideSwipeCommit,
   firstUnbrokenIndex,
   getHorizontalEdges,
@@ -222,5 +223,39 @@ describe('getHorizontalEdges', () => {
       atLeftEdge: true,
       atRightEdge: true,
     });
+  });
+});
+
+describe('computeKeyZoom', () => {
+  it('steps 1 to 1.2', () => {
+    expect(computeKeyZoom(1, 1)).toBe(1.2);
+  });
+
+  it('steps 1.2 to 1.5', () => {
+    expect(computeKeyZoom(1.2, 1)).toBe(1.5);
+  });
+
+  it('steps 1.5 to 1.8', () => {
+    expect(computeKeyZoom(1.5, 1)).toBe(1.8);
+  });
+
+  it('steps 1.8 to 2.2', () => {
+    expect(computeKeyZoom(1.8, 1)).toBe(2.2);
+  });
+
+  it('steps down 2.2 to 1.8', () => {
+    expect(computeKeyZoom(2.2, -1)).toBe(1.8);
+  });
+
+  it('floors at 1 rather than stepping below it', () => {
+    expect(computeKeyZoom(1, -1)).toBe(1);
+  });
+
+  it('clamps the ceiling from just under it', () => {
+    expect(computeKeyZoom(9.5, 1)).toBe(10);
+  });
+
+  it('clamps the ceiling from exactly at it', () => {
+    expect(computeKeyZoom(10, 1)).toBe(10);
   });
 });
