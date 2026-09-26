@@ -9,7 +9,7 @@ import {
   stripFrontmatter,
   truncateAtLineBoundary,
 } from '../utils/note-content';
-import type { OmitFirstLineMode } from '../utils/style-settings';
+import type { OmitFirstLineMode } from '../types';
 
 /** How a note's text preview is read — the one options object threaded from a view's settings through content-loader to `loadNotePreview`. */
 export interface TextPreviewOptions {

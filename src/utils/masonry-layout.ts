@@ -3,6 +3,8 @@
  * Pure positioning calculations - no DOM manipulation
  */
 
+import type { ViewScopePreset } from '../types';
+
 export interface MasonryPosition {
   left: number;
   top: number;
@@ -547,3 +549,17 @@ export function computeSyntheticGroupOffsets(
   return updated;
 }
 
+/**
+ * Whether a Masonry cover or poster has a height known without waiting for the image to load.
+ *
+ * Crop has no trim gate — it renders at the slider ratio in every trim state, so it is always fixed. Contain needs the image unless trimming is off for Masonry, which is when the Trim letterbox bars setting names Grid alone or neither view; with trimming on, contain's height is min(actual aspect ratio, slider) and only the image reveals the actual ratio.
+ *
+ * @param trimBars - The format's Trim letterbox bars setting: `trimCoverBars` for covers, `trimPosterBars` for posters.
+ */
+export function isFixedHeightForMasonry(
+  trimBars: ViewScopePreset,
+  imageFit: 'crop' | 'contain'
+): boolean {
+  if (imageFit === 'crop') return true;
+  return trimBars === 'grid' || trimBars === 'none';
+}

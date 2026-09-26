@@ -1,12 +1,9 @@
 import { vi } from 'vitest';
 import { syncResponsiveClasses } from '../../src/bases/shared-renderer';
 import { measureCardPairsBatch } from '../../src/core/property-measure';
-import { getCompactBreakpoint } from '../../src/utils/style-settings';
 
-// Mock getCompactBreakpoint to return a fixed value (avoids CSS variable reads)
-vi.mock('../../src/utils/style-settings', () => ({
-  getCompactBreakpoint: vi.fn(() => 390),
-}));
+/** The Compact breakpoint every case below runs at, unless it tests another. */
+const BREAKPOINT = 390;
 
 // Pair measurement has its own suite in property-measure.test.ts; here only which cards reach it, and when, matters.
 vi.mock('../../src/core/property-measure', () => ({
@@ -44,13 +41,13 @@ describe('syncResponsiveClasses', () => {
   describe('compact-mode', () => {
     it('adds compact-mode below breakpoint', () => {
       const card = createCard({ width: 300 });
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('compact-mode')).toBe(true);
     });
 
     it('does not add compact-mode above breakpoint', () => {
       const card = createCard({ width: 400 });
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('compact-mode')).toBe(false);
     });
   });
@@ -60,20 +57,20 @@ describe('syncResponsiveClasses', () => {
 
     it('adds thumbnail-stack when card narrower than 3× thumbnail', () => {
       const card = createCard({ width: 200, thumbnailWidth: 80 }); // 200 < 80*3=240
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(true);
     });
 
     it('does not add thumbnail-stack when card wider than 3× thumbnail', () => {
       const card = createCard({ width: 300, thumbnailWidth: 80 }); // 300 > 240
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
 
     it('applies thumbnail-stack regardless of text preview presence', () => {
       // Card with thumbnail only (no text preview child)
       const cardNoText = createCard({ width: 200, thumbnailWidth: 80 });
-      syncResponsiveClasses([cardNoText]);
+      syncResponsiveClasses([cardNoText], BREAKPOINT);
       expect(cardNoText.classList.contains('thumbnail-stack')).toBe(true);
 
       // Card with thumbnail and text preview
@@ -81,7 +78,7 @@ describe('syncResponsiveClasses', () => {
       const textPreview = document.createElement('div');
       textPreview.classList.add('card-text-preview-wrapper');
       cardWithText.appendChild(textPreview);
-      syncResponsiveClasses([cardWithText]);
+      syncResponsiveClasses([cardWithText], BREAKPOINT);
       expect(cardWithText.classList.contains('thumbnail-stack')).toBe(true);
     });
 
@@ -91,25 +88,25 @@ describe('syncResponsiveClasses', () => {
         thumbnailWidth: 80,
         placeholder: true,
       });
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(true);
     });
 
     it('does not add thumbnail-stack when no thumbnail element', () => {
       const card = createCard({ width: 200 }); // No thumbnail
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
 
     it('does not add thumbnail-stack when thumbnail has zero width', () => {
       const card = createCard({ width: 200, thumbnailWidth: 0 });
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
 
     it('removes thumbnail-stack when card widens', () => {
       const card = createCard({ width: 200, thumbnailWidth: 80 });
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(true);
 
       // Widen card
@@ -117,7 +114,7 @@ describe('syncResponsiveClasses', () => {
         configurable: true,
         value: 300,
       });
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
   });
@@ -133,7 +130,7 @@ describe('syncResponsiveClasses', () => {
         configurable: true,
         value: 400,
       });
-      syncResponsiveClasses([card]);
+      syncResponsiveClasses([card], BREAKPOINT);
 
       expect(card.classList.contains('compact-mode')).toBe(false);
     });
@@ -142,17 +139,17 @@ describe('syncResponsiveClasses', () => {
   describe('return value', () => {
     it('returns true when classes changed', () => {
       const card = createCard({ width: 300 });
-      expect(syncResponsiveClasses([card])).toBe(true);
+      expect(syncResponsiveClasses([card], BREAKPOINT)).toBe(true);
     });
 
     it('returns false when no changes needed', () => {
       const card = createCard({ width: 300 });
-      syncResponsiveClasses([card]); // First call applies compact-mode
-      expect(syncResponsiveClasses([card])).toBe(false); // Second call: no change
+      syncResponsiveClasses([card], BREAKPOINT); // First call applies compact-mode
+      expect(syncResponsiveClasses([card], BREAKPOINT)).toBe(false); // Second call: no change
     });
 
     it('returns false for empty array', () => {
-      expect(syncResponsiveClasses([])).toBe(false);
+      expect(syncResponsiveClasses([], BREAKPOINT)).toBe(false);
     });
   });
 
@@ -178,7 +175,7 @@ describe('syncResponsiveClasses', () => {
         );
       });
 
-      syncResponsiveClasses([narrow, wide]);
+      syncResponsiveClasses([narrow, wide], BREAKPOINT);
 
       const cards = measuredCards();
       expect(cards).toHaveLength(2);
@@ -188,10 +185,9 @@ describe('syncResponsiveClasses', () => {
     });
 
     it('still measures at a zero breakpoint, where the class sync is skipped', () => {
-      vi.mocked(getCompactBreakpoint).mockReturnValueOnce(0);
       const card = createCard({ width: 300 });
 
-      expect(syncResponsiveClasses([card])).toBe(false);
+      expect(syncResponsiveClasses([card], 0)).toBe(false);
 
       expect(card.classList.contains('compact-mode')).toBe(false);
       const cards = measuredCards();

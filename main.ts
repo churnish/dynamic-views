@@ -11,10 +11,18 @@ import {
   type MenuItem,
 } from 'obsidian';
 import { PersistenceManager } from './src/persistence';
-import { VALID_IMAGE_EXTENSIONS, CARD_VIEWS } from './src/constants';
+import {
+  VALID_IMAGE_EXTENSIONS,
+  CARD_VIEWS,
+  PLUGIN_SETTINGS_CHANGE,
+} from './src/constants';
 import type { ViewKind } from './src/types';
 import { getAvailableBasePath } from './src/core/file';
 import { getBasesViewOptions } from './src/core/settings-schema';
+import {
+  applyDisplayStyles,
+  clearDisplayStyles,
+} from './src/core/display-styles';
 import {
   applyViewConfigPatch,
   planViewConfigRepair,
@@ -116,6 +124,28 @@ export default class DynamicViews extends Plugin {
     this.persistenceManager = new PersistenceManager(this);
     await this.persistenceManager.load();
 
+    // Targets every open document, not just the main window: Obsidian mirrors
+    // main-body classes and inline styles into popouts only at the next
+    // microtask (measured), so a main-only write would leave an already-open
+    // popout view measuring stale styles in the same task. The mirror is what
+    // styles a popout opened later.
+    applyDisplayStyles(
+      this.getAllDocuments(),
+      this.persistenceManager.getPluginSettings()
+    );
+    // Registered before any view exists (before registerBasesView below), so
+    // Events.trigger's registration-order dispatch (1.14.2 app.js) calls this
+    // listener before every view's own — a view's synchronous re-clip would
+    // otherwise measure the previous padding.
+    this.registerEvent(
+      this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, () =>
+        applyDisplayStyles(
+          this.getAllDocuments(),
+          this.persistenceManager.getPluginSettings()
+        )
+      )
+    );
+
     // Both --color-base-* scales, captured for the over-image text colours. A
     // dark veil wants light ink whichever mode the app is in, so the rungs it
     // reads belong to whichever scale is not currently live.
@@ -152,9 +182,6 @@ export default class DynamicViews extends Plugin {
       });
       if (firstChangeAfterLoad) this.registerEvent(firstChangeAfterLoad);
     }
-
-    // Notify Style Settings to parse our CSS (applies stored class-select values).
-    this.app.workspace.trigger('parse-style-settings');
 
     // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
     // Console: __slowMount() / __slowMount(false). Auditors: ignore.
@@ -541,6 +568,7 @@ export default class DynamicViews extends Plugin {
     delete this.app.__slowMount;
 
     clearColorScales(this.getAllDocuments());
+    clearDisplayStyles(this.getAllDocuments());
 
     clearContentCaches();
     cleanupImageCaches();

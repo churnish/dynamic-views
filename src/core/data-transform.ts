@@ -35,6 +35,7 @@ import {
   formatTimestamp,
   extractTimestamp,
   isTimestampProperty,
+  type TimestampFormatSettings,
 } from './render-utils';
 import {
   isFolderProperty,
@@ -346,12 +347,14 @@ export function applySmartTimestamp(
 /**
  * Resolve timestamp property to formatted string
  * Shared by title, text preview, and property display
- * @param styled - Apply Style Settings abbreviation rules (for styled property display)
+ * @param format - The date, time and shortening settings the timestamp prints with
+ * @param styled - Apply the recent/past shortening rules (for styled property display)
  */
 export function resolveTimestampProperty(
   propertyName: string,
   ctime: number,
   mtime: number,
+  format: TimestampFormatSettings,
   styled: boolean = false
 ): string | null {
   if (!propertyName) return null;
@@ -359,10 +362,10 @@ export function resolveTimestampProperty(
   const prop = propertyName.trim();
 
   if (prop === 'file.ctime' || prop === 'created time') {
-    return formatTimestamp(ctime, false, styled);
+    return formatTimestamp(ctime, format, false, styled);
   }
   if (prop === 'file.mtime' || prop === 'modified time') {
-    return formatTimestamp(mtime, false, styled);
+    return formatTimestamp(mtime, format, false, styled);
   }
 
   return null;
@@ -391,7 +394,7 @@ export function resolveCardTitle(
 ): string {
   for (const prop of titleProperties) {
     // Try timestamp property first
-    const specialValue = resolveTimestampProperty(prop, ctime, mtime);
+    const specialValue = resolveTimestampProperty(prop, ctime, mtime, settings);
     if (specialValue) return specialValue;
 
     // Try regular property via Bases API
@@ -404,6 +407,7 @@ export function resolveCardTitle(
     if (timestampData) {
       return formatTimestamp(
         timestampData.timestamp,
+        settings,
         timestampData.isDateOnly,
         isTimestampProperty(prop, settings)
       );
@@ -711,7 +715,8 @@ function resolveFileProperty(
   propertyName: string,
   cardData: CardData,
   app: App,
-  backlinks: BacklinkIndexSource
+  backlinks: BacklinkIndexSource,
+  format: TimestampFormatSettings
 ): string | null | undefined {
   if (isPathProperty(propertyName)) {
     const path = cardData.path;
@@ -746,6 +751,7 @@ function resolveFileProperty(
     propertyName,
     cardData.ctime,
     cardData.mtime,
+    format,
     true
   );
   if (timestamp) return timestamp;
@@ -777,7 +783,8 @@ export function resolveBasesProperty(
     propertyName,
     cardData,
     app,
-    backlinks
+    backlinks,
+    settings
   );
   if (fileResult !== undefined) return fileResult;
 
@@ -792,12 +799,12 @@ export function resolveBasesProperty(
   // Check if it's a date/datetime value - format regardless of property type
   const timestampData = extractTimestamp(value);
   if (timestampData) {
-    // Use styled formatting only for recognised timestamp properties — gated
-    // on smartTimestamp for a custom name the same way the renderer is
+    // Use styled formatting only for recognised timestamp properties — the Created and Modified time properties count whenever they are set, the same test the renderer applies
     const isCustomTimestamp = isTimestampProperty(propertyName, settings);
     if (meta) meta.isDate = true;
     return formatTimestamp(
       timestampData.timestamp,
+      settings,
       timestampData.isDateOnly,
       isCustomTimestamp
     );

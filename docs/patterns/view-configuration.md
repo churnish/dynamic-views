@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-26
 ---
 # View configuration
 
@@ -53,6 +53,7 @@ pm.getSettingsTemplate('grid');
 ```js
 pm.getPluginSettings();
 pm.setPluginSettings(settings);  // Merges sparse — only non-default values persisted
+pm.clearPluginSettings();  // Resets every plugin setting to its default in one save
 ```
 
 ## View settings
@@ -199,7 +200,7 @@ These only affect CSS custom properties — changing them does NOT trigger a car
 
 ## Per-view CSS variable overrides via `cssclasses`
 
-The `cssclasses` setting adds classes to the `.dynamic-views` container. A CSS snippet can define helper classes that set CSS custom properties on this element, enabling per-view overrides of Style Settings values.
+The `cssclasses` setting adds classes to the `.dynamic-views` container. A CSS snippet can define helper classes that set CSS custom properties on this element, enabling per-view overrides of the plugin's own display settings — every variable `display-styles.ts` writes on `body` inherits down through the container, so a container-level override on the same variable wins there. Toggle and select settings write body classes rather than variables (read via `document.body.classList`), so they cannot be overridden per view this way.
 
 **Card radius example** — a `radius-16` class in a CSS snippet:
 
@@ -209,9 +210,9 @@ The `cssclasses` setting adds classes to the `.dynamic-views` container. A CSS s
 }
 ```
 
-**How it works**: CSS variables inherit through the DOM tree, so a value set on the container is visible to every card below it and overrides the Style Settings value declared on `body`.
+**How it works**: CSS variables inherit through the DOM tree, so a value set on the container is visible to every card below it and overrides the plugin's own value declared on `body`.
 
-**Limitations**: Only `variable-number-slider` Style Settings options work with this pattern — they use CSS variables that inherit through the DOM. `class-toggle` and `class-select` options use body classes read via `document.body.classList`, which cannot be overridden per-container.
+**Limitations**: Only display settings that write a CSS variable (the sliders) work with this pattern — they inherit through the DOM. Toggle and select settings write body classes read via `document.body.classList`, which cannot be overridden per-container.
 
 **Card gap is no longer a `cssclasses` case**: `cardGap` is a per-view setting. `applyViewContainerStyles()` writes `--dynamic-views-card-spacing-desktop|-phone` as an inline style on the container, which beats any `cssclasses` helper class by specificity. Use the Card gap slider instead (desktop and tablet — the phone gap is fixed).
 
@@ -225,7 +226,7 @@ See [settings-resolution.md](../arch/settings-resolution.md) for the full pipeli
 
 ## Trim letterbox bars
 
-The `Trim letterbox bars` style setting (Cover and Poster sections) names the views where a contained image's empty space is removed. Views it does not name keep the full height set by the image ratio slider.
+`Trim letterbox bars` is a plugin setting under both Images › Cover (`trimCoverBars`) and Images › Poster (`trimPosterBars`) — two independent settings, one per surface, each naming the views where that surface's contained image empty space is removed. Views a setting does not name keep the full height set by the image ratio slider.
 
 Grid trims **per row**, not per card: the row resolves to its tallest image via `--row-cover-aspect-ratio` / `--row-poster-aspect-ratio`, so a shorter image beside a taller one still shows bars. Masonry trims per card, so bars disappear entirely there.
 
@@ -237,7 +238,7 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 - **No `getGlobalSettings`/`setGlobalSettings`**: These methods do NOT exist on `persistenceManager`. Use `getPluginSettings`/`setPluginSettings` instead.
 - **Bases YAML re-parse**: Editing a `.base` file requires closing and reopening the leaf for changes to take effect. `openFile` on the same leaf does NOT re-parse.
 - **minimumColumns coercion**: Bases YAML stores `'one'`/`'two'` strings; internal types use `1`/`2` numbers. Set the string value when editing YAML directly.
-- **Qualified property ids**: `titleProperty`, `subtitleProperty`, `urlProperty`, `textPreviewProperty`, `imageProperty` and `iconProperty` are blanked unless their value appears in `config.getOrder()`, which reports frontmatter properties **qualified** (`note.url`). Write the qualified form when editing YAML directly — a bare `url` resolves to nothing, silently, and the property picker shows the row as empty. Obsidian normalizes `order` entries back to the bare form on save, so the file and the runtime disagree on purpose; the property must also be present in `order` at all.
+- **Qualified property ids**: `titleProperty`, `subtitleProperty`, `urlProperty`, `textPreviewProperty`, `imageProperty` and `iconProperty` are blanked unless their value is displayed, tested against `config.getOrder()` the way Obsidian's own `getAsPropertyId` reads a stored id: a value carrying a Bases prefix (`note.`, `file.`, `formula.`) as is, a bare `file` as the file itself, and any other bare name as the note property of that name. A bare `url` is therefore read as the displayed `note.url` property, not blanked — the property must still be present in `order` at all, but a hand-edited bare name resolves correctly rather than needing the qualified form. The Bases property picker in the settings panel does its own, separate lookup: it matches the stored value against its filtered candidates by exact id, and a bare value that misses shows as the raw name beside a question-mark icon rather than the correct selection — never blank — until the picker is used to re-select the property. This reading is resolution-time only; the `.base` file itself is never rewritten.
 - **`urlProperty` pane targeting**: the URL button, and bare URLs rendered in property rows and subtitles, follow the same modifier keys as file opens — Mod for a new tab, Mod+Alt for a split, Mod+Alt+Shift for a new window — and land in the counterpart pane when the base's tab is pinned. Whether the click lands in an Obsidian pane at all, or falls through to the system browser, is decided by the Web viewer core plugin, not by this setting.
 - **Stale config guards**: Obsidian fires duplicate `onDataUpdated()` callbacks with stale values. `imageFormat` and `propertyNamePosition` have guards — see [settings-resolution.md](../arch/settings-resolution.md).
 - **Hardcoded fields**: `showPropertiesAbove` and `invertPropertyPosition` bypass `config.get()` and always use static defaults. They have no schema entries, making them invisible to users.

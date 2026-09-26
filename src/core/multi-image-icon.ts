@@ -2,9 +2,10 @@
  * Two responsibilities, both serving the multi-image corner icon.
  *
  * 1. The one owner of the hidden-icon slot. The touch swipe in
- *    `multi-image-nav.ts` hides the icon it swipes, and the restore triggers —
- *    the view's scroll here, a tap elsewhere and the pane losing focus in
- *    `src/bases/utils.ts` — bring it back. Exclusivity holds only while every
+ *    `multi-image-nav.ts` claims the icon it swipes, which hides it and marks
+ *    its cover or thumbnail swiped, and the restore triggers — the view's
+ *    scroll here, a tap elsewhere and the pane losing focus in
+ *    `src/bases/utils.ts` — bring both back. Exclusivity holds only while every
  *    one of them reads and writes the same slot, so it lives in a module of its
  *    own that every caller imports, rather than in any one of them.
  *
@@ -22,12 +23,27 @@ import { SCROLL_THROTTLE_MS } from './constants';
 /** Tracks the most recently hidden indicator so a new swipe restores the previous one. */
 let activeIndicator: HTMLElement | null = null;
 
-/** Take the hidden slot, restoring whichever indicator held it. */
+/** Hides a multi-image icon — `styles/_utilities.scss`, reinforced in `styles/card/_slideshow.scss`. */
+const ICON_HIDDEN_CLASS = 'dynamic-views-icon-hidden';
+
+/** Marks the cover or thumbnail whose icon a swipe hid: Dim images in dark mode holds that surface at full strength (`styles/card/_image.scss`). */
+const SWIPED_SURFACE_CLASS = 'dynamic-views-swiped';
+
+/** Hides or shows an indicator together with its surface's swiped mark, so every trigger that brings the icon back also returns the image to the dim. */
+function setIndicatorHidden(indicator: HTMLElement, hidden: boolean): void {
+  indicator.classList.toggle(ICON_HIDDEN_CLASS, hidden);
+  indicator
+    .closest('.card-cover, .card-thumbnail')
+    ?.classList.toggle(SWIPED_SURFACE_CLASS, hidden);
+}
+
+/** Hide an indicator and take the hidden slot, restoring whichever indicator held it. */
 export function claimIndicator(indicator: HTMLElement): void {
   if (activeIndicator && activeIndicator !== indicator) {
-    activeIndicator.classList.remove('dynamic-views-icon-hidden');
+    setIndicatorHidden(activeIndicator, false);
   }
   activeIndicator = indicator;
+  setIndicatorHidden(indicator, true);
 }
 
 /**
@@ -39,7 +55,7 @@ export function claimIndicator(indicator: HTMLElement): void {
  */
 export function releaseIndicator(indicator: HTMLElement | null): void {
   if (!indicator) return;
-  indicator.classList.remove('dynamic-views-icon-hidden');
+  setIndicatorHidden(indicator, false);
   if (activeIndicator === indicator) activeIndicator = null;
 }
 
@@ -51,7 +67,7 @@ export function releaseIndicator(indicator: HTMLElement | null): void {
  */
 export function restoreActiveIndicator(): void {
   if (!activeIndicator) return;
-  activeIndicator.classList.remove('dynamic-views-icon-hidden');
+  setIndicatorHidden(activeIndicator, false);
   activeIndicator = null;
 }
 

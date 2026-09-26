@@ -27,7 +27,7 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | `src/core/settings-schema.ts`| Reads and resolves Bases view settings (`readBasesSettings`, `getBasesViewOptions`).                         |
 | `src/core/scroll-preservation.ts` | Scroll position save/restore across re-renders.                                                         |
 | `src/core/text-preview-dom.ts` | DOM updates for card text previews + per-paragraph clamping.                                               |
-| `src/utils/style-settings.ts` | CSS variable reading with cache (Style Settings integration).                                                |
+| `src/utils/card-spacing.ts` | Card gap CSS variable reading with cache.                                                |
 | `src/core/property-mapping.ts`       | Property name normalization (display-name ↔ syntax-name maps).                                               |
 | `styles/_grid-masonry-shared.scss` | Shared card views CSS: container queries, view padding, groups, card foundation, content-visibility.      |
 | `styles/_grid-view.scss`         | Grid-specific CSS — CSS Grid columns, subgrid groups, card sizing.                                           |
@@ -38,7 +38,7 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | ------------------------------ | ------------------------------------------------------------------------------- |
 | `src/bases/grid-view.ts`       | View class — orchestrates rendering, resize, infinite scroll, group collapse.   |
 | `src/bases/shared-renderer.ts` | `CardHandle` interface, `renderCard()` method, image-load callback integration. |
-| `src/bases/utils.ts`           | Sort, group processing, content loading, context menus, Style Settings observer. |
+| `src/bases/utils.ts`           | Sort, group processing, content loading, context menus. |
 
 ## Core data structures
 
@@ -65,7 +65,6 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `lastPropertySetHash`            | `string \| null`          | Sorted property names hash (detects property set changes).  |
 | `lastSettingsHashExcludingOrder` | `string \| null`          | Order-independent settings hash (detects reorder-only).     |
 | `lastMtimes`                     | `Map<string, number>`     | File modification times (detects content-only changes).     |
-| `lastStyleSettingsHash`          | `string \| null`          | Hash of Style Settings values (detects style-only changes). |
 
 ### Shared state interfaces (`src/types.ts`)
 
@@ -120,7 +119,6 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `scrollPreservation`     | `ScrollPreservation \| null`              | Scroll position save/restore manager.                                                                         |
 | `currentDoc`             | `Document`                                | Current document reference for popout-safe DOM operations.                                                    |
 | `updateLayoutRef`        | `{ current: (() => void) \| null }`       | Ref box for layout update callback.                                                                           |
-| `disconnectStyleObserver`| `(() => void) \| null`                    | Cleanup function for Style Settings MutationObserver.                                                         |
 | `lastDataUpdateTime`     | `{ value: number }`                       | Ref box for throttle timestamp tracking.                                                                      |
 | `trailingUpdate`         | `{ timeoutId, callback, isTrailing? }`    | Trailing edge throttle state for data updates.                                                                |
 | `committedRow`           | `{ groupKey, rowStart, reverse } \| null` | Currently locked row for Phase 1 committed-row lock. Cleared on completion, column change, or jump. |
@@ -142,7 +140,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 1. `applyCssOnlySettings()` — set CSS variables (`textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`) and CSS classes (`posterDisplayMode`, `imageFit`) directly on container. Bypasses throttle for instant feedback.
 2. Read settings with stale-config fallback (`lastRenderedSettings`), normalize property names. (For the full resolution chain, stale config guards, and sparse storage, see [settings-resolution.md](settings-resolution.md).)
 3. Apply per-view CSS classes and variables (`applyViewContainerStyles`).
-4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — data paths + mtimes + settings + style settings + sort + shuffle + collapse + properties. Entry mtime diffing runs through `detectEntryChanges()` + `commitMtimes()` in the same module.
+4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — data paths + mtimes + settings + display settings + sort + shuffle + collapse + properties. Entry mtime diffing runs through `detectEntryChanges()` + `commitMtimes()` in the same module.
 5. **Skip if hash unchanged** — restore column CSS variable (may be lost on tab switch), restore scroll position, return early. Schedule delayed re-checks at 100/250/500ms (`scheduleLateConfigRechecks()`) to catch late Obsidian config updates.
 6. Check fast paths (see §2, §3 below).
 7. **Full render**:
@@ -652,7 +650,7 @@ Groups use CSS `subgrid` to inherit parent column structure, ensuring cards alig
 
 ## Row height equalization
 
-The `Trim letterbox bars` style setting removes the empty space a contained image leaves inside its box. Masonry can trim per card, but Grid rows stretch to their tallest member, so Grid trims **per row**: `equalizeRowHeights()` (`grid-view.ts`) reads each card's `--actual-aspect-ratio`, takes the maximum per row, and writes it back to every card in that row as `--row-cover-aspect-ratio` (cover format) or `--row-poster-aspect-ratio` (poster format).
+The `Trim letterbox bars` setting (Images › Cover and Images › Poster) removes the empty space a contained image leaves inside its box. Masonry can trim per card, but Grid rows stretch to their tallest member, so Grid trims **per row**: `equalizeRowHeights()` (`grid-view.ts`) reads each card's `--actual-aspect-ratio`, takes the maximum per row, and writes it back to every card in that row as `--row-cover-aspect-ratio` (cover format) or `--row-poster-aspect-ratio` (poster format).
 
 The CSS consumes the row variable through a fallback chain — `var(--row-cover-aspect-ratio, var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio)))` — capped with `min(…, var(--dynamic-views-image-aspect-ratio))` so trimming can only ever shrink a row, never stretch it past the slider. No reader assumes the variable is written; every consumer falls back to the slider.
 
@@ -723,10 +721,10 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 ## Key invariants
 
 1. **`--dynamic-views-grid-columns` is the layout source of truth.** CSS Grid handles all card positioning from this single variable. No JavaScript position calculation needed (unlike masonry's per-card `left`/`top`).
-2. **`renderHash` prevents redundant re-renders.** The hash includes data paths, mtimes, settings, style settings, sort, shuffle, collapse state, and visible properties. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
+2. **`renderHash` prevents redundant re-renders.** The hash includes data paths, mtimes, settings, display settings, sort, shuffle, collapse state, and visible properties. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
 3. **`isLoading` prevents concurrent renders during batch append.** `processDataUpdate()` returns early while a batch is in flight. The batch owns `renderState.version` to cancel stale operations.
 4. **`previousVirtualItemCount` ensures incremental append correctness.** Batch append renders only cards from `previousVirtualItemCount` to `virtualItemCount`, never re-rendering existing cards.
-5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to style-settings-triggered callbacks with stale persistence.
+5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to plugin-settings-triggered callbacks with stale persistence.
 6. **Container height is preserved during DOM wipe.** `--dynamic-views-preserve-height` sets `min-height` before clearing the container, preventing the scroll parent from resetting scroll position.
 7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on non-WebKit platforms. WebKit skips the content-hidden tier entirely (IO-toggled `content-visibility: hidden` causes infinite reflow loops — see `ios-webkit-quirks.md`), relying on single-tier mount/unmount only, enforced by the `!Platform.isIosApp` guard in `syncVirtualScroll`. The `content-hidden` class and `contain-intrinsic-height` inline style are removed from keyboard navigation targets before focusing.
 8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, and `imageFit` changes.

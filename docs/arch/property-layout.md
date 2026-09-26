@@ -92,7 +92,7 @@ Paired property widths are measured by JavaScript to allocate space proportional
 
 ### Entry point
 
-`measureCardPairsBatch(cards)` is the single entry point, called with every card that needs its property pairs measured — a fresh render, a resize batch, or an in-place content update. It takes an `Iterable<HTMLElement>` and returns `void`; there is no per-card return value and no `ResizeObserver` inside this file. Resize-triggered remeasurement is each view's own shared card-size observer (in `grid-view.ts`/`masonry-view.ts`), which calls back into `measureCardPairsBatch()` for the cards it batches.
+`measureCardPairsBatch(cards)` is the single entry point, called with every card that needs its property pairs measured — a fresh render, a resize batch, or an in-place content update. It takes an `Iterable<HTMLElement>` and returns `void`; there is no per-card return value and no `ResizeObserver` inside this file. Resize-triggered remeasurement is each view's own shared card-size observer (in `grid-view.ts`/`masonry-view.ts`), which calls back into `measureCardPairsBatch()` for the cards it batches. `remeasureCardPairs(cards)` is the forced re-measure built on top of it: it unmarks every pair's `.property-measured` class first, so `selectCardsToMeasure()`'s unchanged-width skip cannot apply and the whole batch re-reads its natural widths — the path a CSS-only style change that resizes property text in place takes, since no render follows and no card resizes to trigger a re-measure any other way.
 
 The function runs six phases across the whole batch rather than card by card:
 
@@ -118,7 +118,7 @@ Two caches prevent redundant measurement at different granularities:
 - **`cardWidthCache`** (`WeakMap<HTMLElement, number>`): Prevents redundant measurement of the same live DOM element. Stores last measured `.card-properties` `clientWidth` per card. Measurements are skipped when width changes by less than 0.5px (`WIDTH_TOLERANCE`). Auto-cleans when card elements are garbage collected.
 - **`persistentWidthCache`** (`Map<TFile, Map<string, CachedCardMeasurement>>`): Prevents forced reflows on re-mount of previously-measured files. Keyed by the file's own `TFile` object rather than a path string, so a rename — which mutates `TFile.path` in place — never orphans the entry. The inner key is a pair key: the paired property names in render order, joined into one string, so two views showing the same file with different visible or paired properties never cross-serve each other's widths. Stores `{ containerWidth, pairs[] }` where each pair has `field1`/`field2` width strings. On virtual scroll re-mount, cached widths are applied directly via `applyCachedWidths()` (CSS var set + class toggle) — zero forced reflows.
 
-The whole cache is cleared by `resetPersistentWidthCache()`, called from two places: the Style Settings observer (any Style Settings-driven CSS change can alter measured text metrics) and the plugin-settings-change handler, there gated to `WIDTH_AFFECTING_PLUGIN_KEYS` (`smartTimestamp`, `createdTimeProperty`, `modifiedTimeProperty`) — the only plugin-level settings that change the text measured into property widths. A single file+pair-key entry is instead deleted by `selectCardsToMeasure()`, when it finds a live card element at an unchanged width whose pairs are not all `.property-measured` — a fresh, unmeasured DOM rebuild reusing the same element, meaning the property values changed in place and the cached widths may no longer match.
+The whole cache is cleared by `resetPersistentWidthCache()`, called from the plugin-settings-change handler, gated to `WIDTH_AFFECTING_PLUGIN_KEYS` (defined in `src/bases/change-detection.ts`) — every plugin-level setting that changes the text measured into property widths, whether by changing what a date, list, tag or empty value prints, or by changing how one is styled. A single file+pair-key entry is instead deleted by `selectCardsToMeasure()`, when it finds a live card element at an unchanged width whose pairs are not all `.property-measured` — a fresh, unmeasured DOM rebuild reusing the same element, meaning the property values changed in place and the cached widths may no longer match.
 
 The persistent cache lookup itself runs in `prepareCards()`, after `selectCardsToMeasure()`'s width-change check and before a pair is put into the measuring state. On a cache hit (same pair count, container width within tolerance), `applyCachedWidths()` applies the cached CSS vars and queues scroll resets and gradient targets — the pair never enters the measuring state. On a cache miss, the pair is queued as a measuring target, and its allocated widths are written back into the persistent cache once every pair in the batch has been read.
 
@@ -256,7 +256,7 @@ Class: `dynamic-views-paired-property-column`.
 - CSS rule: `.property-pair .property { flex: 1 1 0 }` gives each field equal width.
 - Left-alignment (same CSS overrides as left mode).
 
-### Full-row alignment (Style Settings)
+### Full-row alignment
 
 `body.dynamic-views-full-row-align-right` makes inline-labeled unpaired properties right-align their value: `flex: 0 1 auto` + `margin-left: auto` on `.property-content-wrapper`. The `flex` override is essential — without it, the wrapper's default `flex: 1 1 0` would fill the container, making `margin-left: auto` a no-op.
 
@@ -305,7 +305,7 @@ Paired fields that haven't been measured yet (no `.property-measured` class) are
 
 ### Breakpoint
 
-Style Settings slider `dynamic-views-compact-breakpoint`, default `390px`. Set to 0 to disable. `syncResponsiveClasses()` reads the breakpoint and toggles `.compact-mode` on cards whose width falls below the threshold.
+Plugin setting `compactBreakpoint`, default `390`. Set to 0 to disable. Read directly off `ResolvedSettings` — no CSS variable is involved. `syncResponsiveClasses()` reads the breakpoint and toggles `.compact-mode` on cards whose width falls below the threshold.
 
 ### Behavior
 
@@ -327,12 +327,12 @@ Style Settings slider `dynamic-views-compact-breakpoint`, default `390px`. Set t
 | `rightSidePropertyPosition`  | `'left' \| 'column' \| 'right'` | `'column'`                                   | Right-side field alignment mode.                   | `applyViewContainerStyles()`, [_properties.scss](../../styles/_properties.scss), measurement skip in `measureCardPairsBatch()`'s `collectPairedCards()` filter. |
 | `invertPropertyPairing`  | `string`                        | `''`                                         | Comma-separated names to invert pairing behavior.  | Renderer via `parsePropertyList()`.                                                                                        |
 
-### Style Settings (CSS / body classes)
+### Display settings
 
 | Setting                                     | Type              | Default  | Description                                                                                                                       |
 | ------------------------------------------- | ----------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `dynamic-views-compact-breakpoint`          | `variable-number` | `390px`  | Card width threshold for compact mode.                                                                                            |
-| `dynamic-views-full-row-property-alignment` | `class-select`    | `left`   | Full-row property value alignment (left/right).                                                                                   |
+| `compactBreakpoint`          | `number` | `390`  | Card width threshold for compact mode. JS-read only — no CSS variable.                                                                                            |
+| `fullRowPropertyAlignment` | `'left' \| 'right'`    | `left`   | Full-row property value alignment. Body class `dynamic-views-full-row-align-{left\|right}`.                                                                                   |
 
 ## Invariants
 
@@ -343,7 +343,7 @@ Style Settings slider `dynamic-views-compact-breakpoint`, default `390px`. Set t
 5. **Content-hidden cards must not be measured.** Reading dimensions on cards with `content-visibility: hidden` triggers Chromium console warnings and returns incorrect values. `collectPairedCards()` skips any card carrying `CONTENT_HIDDEN_CLASS` in the same phase-1 filter as compact and column mode.
 6. **Gap values are read-once constants.** `cachedFieldGap` and `cachedLabelGap` are read from Obsidian's hardcoded `--size-*` CSS vars on first use and never reset.
 7. **Unmeasured pairs are hidden via CSS.** `.property-pair:not(.property-measured) { visibility: hidden }` prevents flicker from the unmeasured flex state. Column mode and compact mode override with `visibility: visible` since they skip JS measurement.
-8. **Width caches prevent redundant measurement.** `cardWidthCache` (WeakMap) prevents re-measuring the same live element; `persistentWidthCache` (Map, keyed by `TFile` then pair key) prevents forced reflows on re-mount of previously-measured files. Both use the 0.5px `WIDTH_TOLERANCE`. `resetPersistentWidthCache()` clears the whole persistent cache on a Style Settings change or a width-affecting plugin setting change; `selectCardsToMeasure()` deletes a single file+pair-key entry on an in-place card update that reused the element.
+8. **Width caches prevent redundant measurement.** `cardWidthCache` (WeakMap) prevents re-measuring the same live element; `persistentWidthCache` (Map, keyed by `TFile` then pair key) prevents forced reflows on re-mount of previously-measured files. Both use the 0.5px `WIDTH_TOLERANCE`. `resetPersistentWidthCache()` clears the whole persistent cache on a width-affecting plugin setting change; `selectCardsToMeasure()` deletes a single file+pair-key entry on an in-place card update that reused the element.
 9. **Scroll position resets after measurement.** Both wrappers have `scrollLeft` reset to 0 after widths are applied, ensuring gradients start in the correct state.
 10. **`property-measuring` is always removed.** The `finally` block in `measureCardPairsBatch()` guarantees every measuring pair's `.property-measuring` class is removed even if a read throws mid-batch.
 11. **Compact-exit triggers property re-measurement.** `syncResponsiveClasses()` calls `measureCardPairsBatch()` on every card it is given, right after `syncCompactAndStackClasses()` toggles `.compact-mode` — so a card that just exited compact mode is measured in the same pass, since `collectPairedCards()` reads the class after the toggle already applied.

@@ -1,14 +1,14 @@
 ---
 title: Config reactivity
-description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, and Style Settings reactivity.
+description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, and plugin settings reactivity.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-26
 ---
 # Config reactivity
 
 See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/blob/main/electron-popout-quirks.md)
 
-The plugin's reactivity pipeline decides what to re-render when a config value, file content, or Style Settings option changes. It separates instant CSS updates from expensive DOM rebuilds and uses a composite render hash to skip redundant work. Both Grid and Masonry views share the same pipeline structure — file paths below reference `grid-view.ts` but the Masonry equivalents are structurally identical. The pure computation steps (render hashes, entry mtime diffing, custom-class application, late-config rechecks) live in `change-detection.ts`; dispatch decisions stay in the views.
+The plugin's reactivity pipeline decides what to re-render when a config value, file content, or plugin setting changes. It separates instant CSS updates from expensive DOM rebuilds and uses a composite render hash to skip redundant work. Both Grid and Masonry views share the same pipeline structure — file paths below reference `grid-view.ts` but the Masonry equivalents are structurally identical. The pure computation steps (render hashes, entry mtime diffing, custom-class application, late-config rechecks) live in `change-detection.ts`; dispatch decisions stay in the views.
 
 ## Pipeline overview
 
@@ -48,7 +48,6 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 
 | Source | When |
 |---|---|
-| `setupStyleSettingsObserver()` callback | Style Settings class or CSS variable changes |
 | `layout-change` workspace event | View moves to/from popout window |
 | `PLUGIN_SETTINGS_CHANGE` event | Plugin settings tab save |
 | `foldAllGroups()` / `unfoldAllGroups()` | Manual group collapse toggle |
@@ -59,7 +58,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 
 `applyCssOnlySettings()` runs synchronously inside `onDataUpdated()`, before the microtask-deferred `processDataUpdate()`. This provides instant visual feedback for settings that only affect CSS custom properties.
 
-**CSS-only settings** (defined in `CSS_ONLY_SETTINGS_KEYS`, `constants.ts`):
+**CSS-only settings** (`CSS_ONLY_SETTINGS_KEYS`, exported from `change-detection.ts`, built from `constants.ts`'s `NON_COLOR_CSS_ONLY_SETTINGS_KEYS`):
 
 | Setting | CSS mechanism |
 |---|---|
@@ -67,6 +66,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 | `imageRatio` | `--dynamic-views-image-aspect-ratio` |
 | `thumbnailSize` | `--dynamic-views-thumbnail-size` |
 | `posterDisplayMode` | `.poster-mode-fade` / `.poster-mode-overlay` class toggle |
+| `tint` | `.tint-dark` / `.tint-light` / `.tint-adapt` class toggle |
 | `imageFit` | `.image-fit-crop` / `.image-fit-contain` class toggle |
 | `subtitlePosition` | `.dynamic-views-subtitle-position-above` / `-below` class toggle, which flips flex `order` inside `.card-title-block` |
 
@@ -95,7 +95,7 @@ The caller passes `this.lastRenderedSettings` as the fallback source, which stor
 
 ## Render hash
 
-The render hash is a 9-component string built from the **config-level** inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, and `settingsHashExcludingOrder`). If the hash is unchanged AND the entry set is unchanged AND cards are already rendered, the view skips re-rendering entirely.
+The render hash is an 8-component string built from the **config-level** inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, and `settingsHashExcludingOrder`). If the hash is unchanged AND the entry set is unchanged AND cards are already rendered, the view skips re-rendering entirely.
 
 ### Hash components
 
@@ -105,11 +105,10 @@ The render hash is a 9-component string built from the **config-level** inputs t
 | 2 | `groupByProperty` | Group-by property change or enable/disable |
 | 3 | `sortMethod` | Entry-level sort field/direction change |
 | 4 | `groupOrderHash` | Group sort order change (group key sequence) |
-| 5 | `styleSettingsHash` | Style Settings changes affecting rendering |
-| 6 | `styleSettingsLayoutHash` | Style Settings values that change layout geometry or card DOM structure |
-| 7 | `collapsedHash` | Group collapse/expand state |
-| 8 | `isShuffled` flag | Shuffle toggle |
-| 9 | `shuffledOrder` | Shuffle seed/sequence |
+| 5 | `displayHash` | A change to a rendered display setting (`RENDERED_DISPLAY_KEYS`) |
+| 6 | `collapsedHash` | Group collapse/expand state |
+| 7 | `isShuffled` flag | Shuffle toggle |
+| 8 | `shuffledOrder` | Shuffle seed/sequence |
 
 `visibleProperties` is folded into `settingsHash` rather than appended separately, as are `sortMethod` and `groupByProperty`.
 
@@ -124,7 +123,7 @@ Two consequences worth knowing:
 
 ### `settingsHash` internals
 
-Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS` and `RENDER_INERT_PLUGIN_KEYS`. Also includes `visibleProperties`, `sortMethod`, and `groupByProperty` for redundancy (these affect both hash and settings).
+Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS`, `RENDER_INERT_PLUGIN_KEYS`, and every `DisplaySettings` key — both the CSS-only ones and the rendered ones, the latter reaching `renderHash` through `displayHash` instead. Also includes `visibleProperties`, `sortMethod`, and `groupByProperty` for redundancy (these affect both hash and settings).
 
 `_displayNameMap` is excluded as well. It names every property present in the view's notes, so hashing it made a property appearing on or vanishing from any note pass for a settings change, which restarted a deep scroll from the first batch. The labels a render actually prints ride in `propertyLabels` instead: `propertyLabelsKey()` reads each shown property's display name, plus the group-by property's, from the base's config, sorted so a pure reorder still reaches the reorder fast path. Only a rename moves it.
 
@@ -132,24 +131,13 @@ Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS` and `RENDER_INERT_PLUGIN
 
 `settingsHash` without `visibleProperties`: the same filtered settings, `sortMethod`, `groupByProperty`, ordering key and `propertyLabels`, minus the property order. A pure reorder moves `settingsHash` but not this hash, which is how both views detect a reorder-only change. No setting is derived from property positions any more — `titleProperty` and `subtitleProperty` are stored property names — so nothing else needs leaving out.
 
-### `styleSettingsHash`
+### `displayHash`
 
-Computed by `getStyleSettingsHash()` in `style-settings.ts`. Captures JS-readable Style Settings values that affect card rendering:
+`JSON.stringify(Array.from(RENDERED_DISPLAY_KEYS, (key) => settings[key]))` — a JSON array of the current value of every key in `RENDERED_DISPLAY_KEYS` (`change-detection.ts`), in that set's iteration order. These are the `DisplaySettings` keys a render actually reads — title/subtitle overflow scroll, text preview extraction (omit-first-line mode, preserve headings, preserve line breaks), timestamp formatting, property display (list separator, empty marker, hide-missing/hide-empty modes, tag hash prefix), compact breakpoint, image viewer disabled, poster/cover bar trimming, thumbnail/cover navigation disabling, cover navigation mode, and the embed scroll fade toggle. A change to any of them moves `displayHash`, and therefore `renderHash`, forcing a full re-render — but never `settingsHash`, so it skips the settings-changed branch that would otherwise drop every image outcome and, in a view scrolled past its first batch, reset `virtualItemCount` and `scrollTop` to 0.
 
-- Timestamp formatting (recent/older format toggles, datetime/date/time format strings)
-- Property display (list separator, empty marker, hide-empty mode, tag hash prefix)
-- Property display (hide-missing-properties mode)
-- Slideshow (enabled, thumbnail scrubbing disabled, max images)
-- Layout (compact breakpoint, title/subtitle overflow scroll body classes)
-- Text preview content (keep headings, keep newlines, omit-first-line mode)
+The remaining `DisplaySettings` keys (`CSS_ONLY_PLUGIN_KEYS` — every key not in `RENDERED_DISPLAY_KEYS`) reach no hash at all: `display-styles.ts` writes them straight onto the page as body classes and CSS variables, and no card DOM depends on them.
 
-### `styleSettingsLayoutHash`
-
-Computed by `getStyleSettingsLayoutHash()` in `style-settings.ts`, which regex-matches `document.body.className` against `LAYOUT_HASH_CLASS_PATTERN`. One setting qualifies:
-
-- **File type indicator** (`dynamic-views-file-type-*`) — it decides whether a titleless card builds its promoted marker row at all, so a mode switch changes card DOM. It belongs here rather than in `getStyleSettingsHash()` because that hash gates the text preview cache wipe, and no card's extracted text changes with the mode.
-
-**Adding new body-class toggles**: Any `class-toggle` that affects rendering (JS behavior, not just CSS) MUST be added to `getStyleSettingsHash()` via `hasBodyClass()`. The body class observer detects the `dynamic-views-*` class change but uses hash-based deduplication — if the hash doesn't change, `onStyleChange()` never fires and the re-render pipeline is never triggered.
+**Adding a new display setting that affects rendering**: add its key to `RENDERED_DISPLAY_KEYS` (`change-detection.ts`). A key left off it, when it changes JS-relevant rendering behavior rather than pure CSS, will change the page's classes and variables but never move `renderHash` — the change is silently swallowed until something else forces a re-render.
 
 ## Dirty-checking: early-return guard
 
@@ -213,18 +201,20 @@ The `invertPropertyPairing` guard is necessary because pairing inversion is posi
 
 Rebuilds `CardData` and updates DOM title/subtitle/properties without full re-render — card heights are invariant under property reorder (when pairing inversion is off).
 
-## Style Settings reactivity
+## Plugin settings reactivity
 
-`setupStyleSettingsObserver()` in `style-settings.ts` watches two mutation sources:
+Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `types.ts`) reach the page and card rendering through two listeners on the same `PLUGIN_SETTINGS_CHANGE` workspace event, which `PersistenceManager.setPluginSettings()` fires after every sparse save. There are no `MutationObserver`s in this path — the plugin writes its own settings directly, through an event it controls, so there is nothing to observe for out-of-band DOM changes.
 
-1. **Body class mutations**: `MutationObserver` on `document.body` with `attributeFilter: ['class']`. Detects `class-toggle` and `class-select` changes (body classes prefixed with `dynamic-views-*`).
-2. **Stylesheet mutations**: `MutationObserver` on `<head>`, filtered to the `#css-settings-manager` style element. Detects changes to any setting that writes a CSS variable — `variable-text`, `variable-number-slider` and `variable-themed-color` alike.
+1. **Page-level (`main.ts`)**: registers its `PLUGIN_SETTINGS_CHANGE` listener before any Bases view type is registered, so `Events.trigger`'s registration-order dispatch (1.14.2 `app.js`) always calls it before a view's own listener — a view's synchronous re-clip would otherwise measure the previous styles. On load and on every change, it calls `applyDisplayStyles()` (`display-styles.ts`) against every open document (main window and popouts) — never just the main window, because Obsidian mirrors main-body classes and inline styles into popouts only at the next microtask, which would leave an already-open popout measuring stale styles for one task.
+2. **Render-level (`card-view-shared.ts`)**: `bindPluginSettingsListener()`, registered once per view from each constructor, reacts to the same event:
+   - Every changed key in `RENDER_INERT_PLUGIN_KEYS` (`allChangesRenderInert()`) → returns early, once the swipe-prevention and full-screen mount/unmount sync above it have run.
+   - A key in `WIDTH_AFFECTING_PLUGIN_KEYS` (`anyChangeAffectsWidths()`) → `resetPersistentWidthCache()`, since only these change the text measured into property widths.
+   - A key in `RENDERED_DISPLAY_KEYS` (`anyChangeIsRenderedDisplay()`) → drops the cached text previews (`contentCache.textPreviews`), since a rendered display key moves `renderHash` via `displayHash` alone, never `settingsHash`, which is what the cache wipe normally rides on.
+   - A key in `CSS_ONLY_PLUGIN_KEYS` (`anyChangeIsCssOnly()`) → `remeasureTextMetrics()` (re-clamps text previews, then re-clips poster cards), since the page-level listener above has already written the new styles and no render will follow to pick up the moved metrics.
+   - A CSS-only key that also resizes property text (`tagStyle`, `dateSeparatorsUnpadded` — `anyCssOnlyChangeAffectsWidths()`) → `remeasurePropertyPairs()`, which unmarks and re-measures the mounted pairs, since no render follows and no card resizes to trigger a re-measure any other way.
+   - `onDataUpdated()` runs unconditionally afterward — even for a CSS-only change, since that is what runs Masonry's underfill check (its scroll resize observer ignores height decreases).
 
-The **body class observer** uses hash-based deduplication: filters for `dynamic-views-*` class changes, then calls `clearStyleSettingsCache()` and compares `getStyleSettingsHash()` plus `getStyleSettingsLayoutHash()` against the previous pair. Only fires `onDataUpdated()` if JS-relevant values actually changed. Title and subtitle hyphenation (`TEXT_METRICS_CLASS_PATTERN`) sits in neither hash: a change to it fires `onMeasureOnlyChange` instead, which re-clips poster cards without a render.
-
-The **stylesheet observer** snapshots every `--dynamic-views-*` declaration in the style element's text and fires `onDataUpdated()` only when that snapshot changes. Style Settings rewrites the whole element on every write of any plugin or theme, so a presence check would re-run the pipeline on unrelated writes. It watches `<head>` rather than the element because a popout's copy is replaced on every write.
-
-**Popout safety**: Observers derive `MutationObserver` from `containerEl.ownerDocument.defaultView` so popout windows observe their own body, not the main window's.
+`bindFontChangeRemeasure()` is unrelated to `PLUGIN_SETTINGS_CHANGE` — it listens for the workspace's own `css-change` event (font and theme changes) unfiltered, and re-clips posters on every firing. Another plugin's or a theme's own option change is still capable of firing `css-change`, which this listener still reacts to.
 
 ## Invariants
 
@@ -233,4 +223,5 @@ The **stylesheet observer** snapshots every `--dynamic-views-*` declaration in t
 - `lastMtimes` insertion order MUST match `allEntries` order for `orderUnchanged` to work — `detectEntryChanges()` now reads that order directly from the map's key iterator.
 - The render hash carries NO entry data. Any new early-exit condition MUST consult `detectEntryChanges()` output, never the hash, to learn about entry churn.
 - Stale config guards only protect `imageFormat` and `propertyNamePosition` — other enum settings are not known to produce stale callbacks.
-- Body class observer hash deduplication prevents observer storms when Style Settings writes multiple class changes in rapid succession. The stylesheet observer deduplicates by diffing the Dynamic Views declarations in the stylesheet text.
+- A rendered display key change reaches `renderHash` through `displayHash` only, never `settingsHash` — routing it through `settingsHash` instead would drop every image outcome and, in a view scrolled past its first batch, reset `virtualItemCount` and `scrollTop` to 0.
+- `main.ts`'s `PLUGIN_SETTINGS_CHANGE` listener MUST be registered before `registerBasesView()` — registration order is dispatch order, and a view's own listener must never run against stale styles.

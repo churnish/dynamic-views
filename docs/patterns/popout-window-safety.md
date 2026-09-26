@@ -127,7 +127,7 @@ These bare global usages are safe and do not need the DOM-derived pattern:
 
 | Usage | Why it's safe |
 |---|---|
-| `document.body.classList` reads for config classes | Style Settings syncs body classes to all documents (main + popouts). The main `document.body` is the canonical source — always available, no popout lifecycle dependency. |
+| `document.body.classList` reads for config classes | Obsidian mirrors the main window's body classes and inline styles into popouts (at the next microtask); the plugin's own `applyDisplayStyles()` (`display-styles.ts`) also writes them directly to every open document, main and popouts alike, rather than waiting on that mirror. The main `document.body` is the canonical source — always available, no popout lifecycle dependency. |
 | `window.setTimeout` / `window.setInterval` / `requestIdleCallback` | Process-level timers, not window-scoped. Fire regardless of which window scheduled them. |
 | `new Image()` for blob validation (`validateBlobUrl`) only | Never inserted into DOM, and shares a download with no element — used only to test whether a fetched blob decodes, so no document context matters. A prefetch that must share its download with a card's element is **not** this case: build it on that element's window (`new win.Image()`, `win` from `getOwnerWindow`), because a download is shared only between clients of one document, never across windows (measured, Electron 43). |
 | Offscreen `document.createElement('canvas')` for measurement | Would be safe if used (never inserted into a visible document), but the codebase currently uses the popout-safe `ownerDoc.createElement('canvas')` pattern instead. |

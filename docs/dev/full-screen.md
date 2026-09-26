@@ -2,7 +2,7 @@
 title: Full screen
 description: Research log for full screen mobile scrolling — native behavior spec, WebKit/Chromium compositor constraints, rejected approaches, and the spacer + overflow-anchor implementation.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-08
+updated: 2026-09-26
 ---
 # Full screen
 
@@ -1160,7 +1160,7 @@ The grouped hide scrim (specificity 0,6,2 from `body:not(.x).is-android.is-phone
 
 > **Superseded**: group headings are no longer sticky anywhere in the plugin. Everything below is kept as the record of why the mechanism looked the way it did.
 
-The opaque `::before` scrim (z-index 25) hides sticky group headers scrolling under the status bar. When sticky is disabled via Style Settings, headers scroll normally — the ungrouped gradient scrim (z-index 10) is correct. All three grouped `::before` overrides in `_full-screen.scss` gated on `body:not(.dynamic-views-disable-sticky-group-header)`.
+The opaque `::before` scrim (z-index 25) hides sticky group headers scrolling under the status bar. When sticky is turned off, headers scroll normally — the ungrouped gradient scrim (z-index 10) is correct. All three grouped `::before` overrides in `_full-screen.scss` gated on `body:not(.dynamic-views-disable-sticky-group-header)`.
 
 ## WAAPI patterns
 

@@ -8,6 +8,7 @@ import {
   normalizeSettingsPropertyNames,
   parsePropertyList,
   splitPropertyNames,
+  toBasesPropertyId,
   toDisplayName,
   toSyntaxName,
 } from '../../src/core/property-display';
@@ -254,17 +255,33 @@ describe('property-display', () => {
     });
   });
 
+  // Mirrors Obsidian 1.14.2's getAsPropertyId
+  describe('toBasesPropertyId', () => {
+    it('takes an id carrying a Bases prefix as is', () => {
+      expect(toBasesPropertyId('note.status')).toBe('note.status');
+      expect(toBasesPropertyId('file.name')).toBe('file.name');
+      expect(toBasesPropertyId('formula.total')).toBe('formula.total');
+    });
+
+    it('reads a bare name as the note property of that name', () => {
+      expect(toBasesPropertyId('status')).toBe('note.status');
+      expect(toBasesPropertyId('name')).toBe('note.name');
+      expect(toBasesPropertyId('my.prop')).toBe('note.my.prop');
+    });
+
+    it('reads a bare `file` as the file itself', () => {
+      expect(toBasesPropertyId('file')).toBe('file.file');
+    });
+  });
+
   describe('normalizeSettingsPropertyNames', () => {
     const mockApp = new App();
 
-    it('should normalize all property settings fields', () => {
+    // A picker stores ids, so a bare value is read as Obsidian reads one — the note property of that name — even when the display-name map would send the name to another property
+    it('reads bare picker values as note properties, never through the display-name map', () => {
       const reverseMap = {
         filename123: 'file.name',
         'smile more': 'formula.Untitled',
-      };
-      const displayNameMap = {
-        'file.name': 'filename123',
-        'formula.Untitled': 'smile more',
       };
       const settings: Record<string, unknown> = {
         titleProperty: 'filename123',
@@ -272,34 +289,49 @@ describe('property-display', () => {
         textPreviewProperty: '',
         imageProperty: 'file.name',
         urlProperty: 'url',
+        cardBackgroundColorProperty: 'swatch',
       };
 
-      normalizeSettingsPropertyNames(
-        mockApp,
-        settings,
-        reverseMap,
-        displayNameMap
-      );
+      normalizeSettingsPropertyNames(mockApp, settings, reverseMap, {});
 
-      expect(settings.titleProperty).toBe('file.name');
-      expect(settings.subtitleProperty).toBe('formula.Untitled');
+      expect(settings.titleProperty).toBe('note.filename123');
+      expect(settings.subtitleProperty).toBe('note.smile more');
       expect(settings.textPreviewProperty).toBe(''); // empty → untouched
-      expect(settings.imageProperty).toBe('file.name'); // already syntax → pass through
-      expect(settings.urlProperty).toBe('url'); // unknown → as-is
+      expect(settings.imageProperty).toBe('file.name'); // already an id → as is
+      expect(settings.urlProperty).toBe('note.url');
+      expect(settings.cardBackgroundColorProperty).toBe('note.swatch');
     });
 
-    it('should handle comma-separated values', () => {
+    it('reads a bare `file` picker value as the file itself', () => {
+      const settings: Record<string, unknown> = { titleProperty: 'file' };
+
+      normalizeSettingsPropertyNames(mockApp, settings, {}, {});
+
+      expect(settings.titleProperty).toBe('file.file');
+    });
+
+    it('resolves typed property names through the display-name map, comma lists included', () => {
       const reverseMap = {
         filename123: 'file.name',
         'created time': 'file.ctime',
       };
       const settings: Record<string, unknown> = {
-        titleProperty: 'filename123, created time',
+        invertPropertyPairing: 'filename123, created time, url',
       };
 
       normalizeSettingsPropertyNames(mockApp, settings, reverseMap, {});
 
-      expect(settings.titleProperty).toBe('file.name,file.ctime');
+      expect(settings.invertPropertyPairing).toBe('file.name,file.ctime,url');
+    });
+
+    it('reads each name of a comma-separated picker value on its own', () => {
+      const settings: Record<string, unknown> = {
+        imageProperty: 'cover, file.name',
+      };
+
+      normalizeSettingsPropertyNames(mockApp, settings, {}, {});
+
+      expect(settings.imageProperty).toBe('note.cover,file.name');
     });
 
     it('should attach displayNameMap to settings', () => {

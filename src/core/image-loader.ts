@@ -35,7 +35,7 @@ export function handleAllImagesFailed(cardEl: HTMLElement): void {
       }
       // Mirrors the render path's mark for CSS targeting (see shared-renderer.ts)
       // — without it, a placeholder-only previews box stays in flow when the
-      // "Show thumbnail placeholder" style setting is off and there's no text
+      // thumbnail Show placeholders setting is off and there's no text
       // preview beside it, leaving an empty strip. Callers that have the card in
       // hand still owe it a syncStructuralClasses() pass: has-body-content and
       // has-card-content key off this class too, through VISIBLE_BODY_SELECTOR.

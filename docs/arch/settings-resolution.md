@@ -2,7 +2,7 @@
 title: Settings resolution pipeline
 description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, and the new-view gate.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-26
 ---
 # Settings resolution pipeline
 
@@ -44,7 +44,7 @@ Plugin-level settings from the settings tab. Not per-view.
 | `fullScreen`                | `boolean`                                         | Hide interface on scroll (phone)      |
 | `openRandomInNewTab`        | `boolean`                                         | Open random file in new tab           |
 
-**Migrated fields**: `omitFirstLine` was migrated to a Style Settings `class-select` (read via `getOmitFirstLineMode()` in JS).
+**Not in this table**: `omitFirstLine` is a `DisplaySettings` field, inherited via `PluginSettings extends DisplaySettings` — the table above lists only `PluginSettings`' own added fields, not the 69 inherited `DisplaySettings` ones (configured in the plugin's settings tab; see `types.ts`, `constants.ts`).
 
 ### ViewDefaults (`src/types.ts`)
 
@@ -155,7 +155,12 @@ New view detection: `!config || isUninitializedViewConfig(config)`. `repairConfi
  │  4. Blank subtitleProperty when titleProperty is empty      │
  │     (after step 3, so a hidden title takes its subtitle)    │
  │                                                             │
- │  5. De-duplicate the four text roles, in the precedence     │
+ │  5. Merge: { ...pluginSettings, ...viewSettings }           │
+ │                                                             │
+ │  readCurrentSettings(), on that result                      │
+ │  6. Normalize property names (toBasesPropertyId)            │
+ │                                                             │
+ │  7. De-duplicate the four text roles, in the precedence     │
  │     title → subtitle → textPreview → url                    │
  │     (a later role holding a claimed id resolves to '')      │
  │                                                             │
@@ -270,6 +275,8 @@ Empty templates after cleanup are deleted entirely.
 
 Four settings name a property whose **text** the card renders somewhere: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty`. All four are blanked when the property they name is absent from `config.getOrder()` — hiding a property from the view is therefore a second route to a titleless card, alongside clearing the picker.
 
+The membership test, `isDisplayedProperty()` (`settings-schema.ts`), reads a bare stored name the way Obsidian's own `getAsPropertyId` reads one: a value carrying a Bases prefix (`note.`, `file.`, `formula.`) as is, a bare `file` as the file itself, and any other bare name as the note property of that name — never a file or formula property that happens to share it. A hand-edited `url` therefore tests against the displayed `note.url` entry rather than failing a raw string compare against `getOrder()`'s qualified spelling.
+
 ### Subtitle gating order
 
 `readBasesSettings()` blanks `subtitleProperty` whenever `titleProperty` is empty, as the **last** step, after the order-set blanking above. The order is load-bearing: gating the subtitle at read time instead would let a title that is stored but hidden from the view blank itself afterwards while the subtitle survived, and `renderCard` would then build a subtitle-only header.
@@ -293,7 +300,7 @@ The four roles are mutually exclusive — one property can fill only one of them
 |---|---|
 | Property must be in `getOrder()` | Mirrors the blanking above — a hidden property is a setting with no effect |
 | Reject a property held by another **live** role | One property, one role |
-| Never reject `self`'s own current value | Obsidian seeds each control from `config.get(key) ?? default` and then runs that control's filter over the value; rejecting it renders the control blank |
+| Never reject `self`'s own current value | Obsidian seeds each control from `config.get(key) ?? default` and then runs that control's filter over the value; a rejected value drops out of the filtered candidate list, and the picker shows it as an unknown property — the raw stored name beside a question-mark icon — rather than blank |
 
 `isRoleInert(key)` decides "live": only `subtitleProperty` can be inert, and only while the title is empty. An inert role reserves nothing — a subtitle that cannot render must not lock its property away from the other three, nor out of the property rows.
 

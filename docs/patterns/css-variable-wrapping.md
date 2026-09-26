@@ -1,8 +1,8 @@
 ---
 title: CSS variable wrapping
-description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, and resolution semantics.
+description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, resolution semantics, and default-class selector techniques.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-26
 ---
 # CSS variable wrapping
 
@@ -39,19 +39,14 @@ Organized into groups: Typography, Border radius, Icons, Animation, Shadows, Lay
 
 These do not wrap an Obsidian variable. They compute a value from other `--dynamic-views-*` variables using `calc()`, `clamp()`, `color-mix()`, or `hsl()`.
 
-- **None on `body` today**: [_variables.scss](../../styles/_variables.scss) declares no derived variable. The last one, a custom tag colour composed from Style Settings HSL components, was retired with the tag colour option.
+- **None on `body` today**: [_variables.scss](../../styles/_variables.scss) declares no derived variable. The last one, a custom tag colour composed from HSL components, was retired with the tag colour option.
 - **Derived values live beside their consumers**: for example, the per-view text colours' custom values arrive as a whole colour string written inline on `.dynamic-views` by `applyColorSetting()`, so there is nothing to compose — the hover derivation is a `color-mix()` in `hover-color-vars` (`_property-colors.scss`), scoped to `.card` for the reason given under [Second-order case](#second-order-case-variables-derived-from-wrappers).
 
 ### 3. Plugin-owned variables (SCSS string values)
 
-These define string tokens consumed via CSS `content:` or `counter-style` patterns. They have no Obsidian counterpart.
+These define string tokens consumed via CSS `content:` or `counter-style` patterns, with no Obsidian counterpart.
 
-```scss
---dynamic-views-list-separator: ', ';
---dynamic-views-empty-value-marker: '—';
-```
-
-These are also overridable via Style Settings `variable-text` options with `quotes: true`.
+- **None on `body` today**: the list separator and empty-value marker were the only examples. Both are now typed plugin settings (`listSeparator`, `emptyValueMarker`) read directly by JS (`resolveListSeparator()`/`resolveEmptyValueMarker()` in `shared-renderer.ts`) and written straight into the DOM as text content — no CSS variable involved.
 
 ## Exempt variables
 
@@ -83,20 +78,17 @@ Defined in `shared-renderer.ts`. Called on every `onDataUpdated()` callback, out
 
 | Variable | Source | Notes |
 |---|---|---|
-| `--dynamic-views-card-spacing-desktop` / `-phone` | `settings.cardGap` / the fixed `PHONE_CARD_GAP` constant | Only the current platform's variable is written (`Platform.isPhone`). Feeds both the `gap` rules in `_grid-view.scss` and `getCardSpacing()`. Written only when the value changes, because each write must be followed by `clearStyleSettingsCache()` |
+| `--dynamic-views-card-spacing-desktop` / `-phone` | `settings.cardGap` / the fixed `PHONE_CARD_GAP` constant | Only the current platform's variable is written (`Platform.isPhone`). Feeds both the `gap` rules in `_grid-view.scss` and `getCardSpacing()`. Written only when the value changes, because each write must be followed by `clearCardSpacingCache()` |
 
 These are per-view — each Bases leaf's container gets its own values. `textPreviewLines`, `imageRatio`, and `thumbnailSize` are in `CSS_ONLY_SETTINGS_KEYS` (excluded from the render hash — CSS-only changes skip full DOM rebuild). `titleLines` and `subtitleLines` are NOT in that set — they also trigger a full re-render because they toggle the `title-single-line` and `subtitle-scroll` classes, which affect card layout and, for the subtitle, which scroll gradients get wired up at render time. The function also toggles classes for `posterDisplayMode` (`poster-mode-fade`/`poster-mode-overlay`), `imageFit` (`image-fit-crop`/`image-fit-contain`) and `subtitlePosition` (`dynamic-views-subtitle-position-above`/`-below`), which are in `CSS_ONLY_SETTINGS_KEYS` despite being class toggles rather than CSS variables.
 
-### `style-settings.ts` (body-level reads)
+### `card-spacing.ts` (body/container-level read)
 
-Functions in `style-settings.ts` read `--dynamic-views-*` variables from `document.body` via `getComputedStyle()` for use in JS layout calculations:
+`getCardSpacing()` is the one remaining function that reads a `--dynamic-views-*` variable via `getComputedStyle()` for a JS layout calculation — it reads `--dynamic-views-card-spacing-desktop` or `--dynamic-views-card-spacing-phone`. The container element is authoritative: `applyViewContainerStyles()` writes the per-view gap setting (desktop and tablet) or the fixed `PHONE_CARD_GAP` constant (phone) there as an inline style, so the container read comes first and wins everywhere — including embeds, where the CSS `gap` rules also apply. Only when the container carries no value does it fall back to `--size-4-2` (inside `.internal-embed`) or to the `body`-level value.
 
-- `getCardSpacing()` — reads `--dynamic-views-card-spacing-desktop` or `--dynamic-views-card-spacing-phone`. The container element is authoritative: `applyViewContainerStyles()` writes the per-view gap setting (desktop and tablet) or the fixed `PHONE_CARD_GAP` constant (phone) there as an inline style, so the container read comes first and wins everywhere — including embeds, where the CSS `gap` rules also apply. Only when the container carries no value does it fall back to `--size-4-2` (inside `.internal-embed`) or to the `body`-level value.
-- `getCompactBreakpoint()` — reads `--dynamic-views-compact-breakpoint`.
-- `getDatetimeFormat()`, `getDateFormat()`, `getTimeFormat()` — read `variable-text` format strings.
-- `getListSeparator()`, `getEmptyValueMarker()` — read `variable-text` string tokens.
+The compact breakpoint, the date/time/datetime formats, the list separator and the empty-value marker are typed `DisplaySettings` fields read directly off `ResolvedSettings` — `settings.compactBreakpoint`, `format.dateFormat`/`timeFormat`/`datetimeFormat` (`render-utils.ts`), `resolveListSeparator()`/`resolveEmptyValueMarker()` (`shared-renderer.ts`) — never a CSS variable or a `getComputedStyle()` call.
 
-All reads go through a per-render-cycle cache (`cssTextCache` / `containerSpacingCache`) cleared by `clearStyleSettingsCache()` to avoid layout thrashing from repeated `getComputedStyle()` calls.
+`getCardSpacing()`'s own result is cached per container (`containerSpacingCache` in `card-spacing.ts`), cleared by `clearCardSpacingCache()` to avoid layout thrashing from repeated `getComputedStyle()` calls.
 
 ### Other JS-set variables (element-scoped)
 
@@ -114,9 +106,9 @@ These are exempt from the wrapping convention because they are scoped to individ
 | **Using an Obsidian theme variable** (e.g., `--text-muted`, `--color-red`) | Wrap it in `_variables.scss` with a `--dynamic-views-` prefix and fallback. Reference the wrapper in SCSS. |
 | **Using `--size-*` spacing tokens** | Use directly — exempt from wrapping per AGENTS.md. |
 | **Need a computed value from existing variables** | Add a derived variable in `_variables.scss` using `calc()`, `clamp()`, or `hsl()`. |
-| **Adding a Style Settings slider or text option** | The Style Settings plugin injects `--dynamic-views-*` variables into a `<style>` element. If JS also needs the value, add a reader function in `style-settings.ts`. |
+| **Adding a display setting** | Add the field to `DisplaySettings` (`types.ts`), its default in `DISPLAY_SETTINGS` (`constants.ts`), and — if the stylesheet needs it — an entry in `DISPLAY_STYLE_OUTPUTS` (`display-styles.ts`), which writes it as a body class or CSS variable. JS reads the typed field directly; it never reads the class or variable back. |
 | **Adding a per-element layout value from JS** | Use a short, unprefixed name (e.g., `--field1-width`) set via `el.style.setProperty()`. No wrapper needed. |
-| **Adding a string token** (separator, marker) | Define in `_variables.scss` as a plugin-owned variable. Optionally expose via Style Settings `variable-text`. |
+| **Adding a string token consumed by CSS** | Define in `_variables.scss` as a plugin-owned variable. No current example — the list separator and empty-value marker are now typed settings read directly by JS instead. |
 
 ## Resolution gotcha: local overrides don't propagate
 
@@ -183,6 +175,42 @@ Six sites currently redefine both bare and wrapped variables:
 - [_poster.scss](../../styles/card/_poster.scss) — fade mode (light text), overlay light-theme (dark text), overlay dark-theme (light text)
 - [_backdrop.scss](../../styles/card/_backdrop.scss) — dark overlay (light text), light overlay (dark text)
 - [_grid-masonry-shared.scss](../../styles/_grid-masonry-shared.scss) — `--bases-view-padding` on plugin view types (Obsidian sets this on `.workspace-leaf-content`, not `body`, so the `body`-level wrapper resolves to the fallback; the redefinition on `.bases-view[data-view-type]` provides the correct inherited value)
+
+## Selector techniques for default-valued classes
+
+`display-styles.ts` writes every display setting's class unconditionally: a `select`-kind setting always has exactly one of its option classes present on `body`, and a `toggle`-kind setting's class is present only when true — there is no longer a state where a whole group of classes is absent. Two selector techniques that predate this are still worth using on their own merits, independent of anything a class-writer does or does not guarantee.
+
+### Inverted toggle: match the default by class absence
+
+When a toggle's default is ON, name the class as a "disable" switch and gate its effect behind the class's absence rather than adding a class for the enabled state:
+
+```scss
+/* absence of the class = the image viewer is enabled (the default) */
+body:not(.dynamic-views-image-viewer-disabled) .dynamic-views-image-embed.is-zoomed {
+  /* enabled-state rules */
+}
+```
+
+This keeps the common case free of any class at all — `dynamic-views-image-viewer-disabled` (`_image-viewer.scss`) is a current example, gating a large block of rules this way.
+
+### Prefer `:is()` enumeration over `[class*=]`
+
+`[class*='dynamic-views-{prefix}-']` is a substring attribute selector — the browser must re-evaluate every rule using `[class*=]` on an element whenever *any* class on it changes, which is unnecessary invalidation cost on `body`. When every preset class is known at authorship time, enumerate them with `:is()` instead:
+
+```scss
+/* Enumeration — invalidates only when one of these two specific classes changes */
+body:is(
+    .dynamic-views-trim-poster-bars-masonry,
+    .dynamic-views-trim-poster-bars-none
+  )
+  .dynamic-views
+  .dynamic-views-grid
+  .card.image-format-poster {
+  aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio);
+}
+```
+
+`[class*=]` remains appropriate for an open-ended, user-extensible set of classes, or on a non-`body` element with infrequent class mutations.
 
 ## When adding a new wrapper
 

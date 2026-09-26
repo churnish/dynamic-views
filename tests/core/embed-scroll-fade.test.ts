@@ -167,17 +167,6 @@ describe('createEmbedScrollFade', () => {
     expect(StubResizeObserver.instances[0].disconnected).toBe(true);
   });
 
-  // Every rule that sizes and paints the strips is gated on the class being
-  // absent, so there is nothing to drive — and nothing to insert — while it is on.
-  it('writes nothing while the fade opt-out class is set', () => {
-    document.body.className = 'dynamic-views-hide-embed-scroll-fade';
-    const { scrollEl, containerEl } = mount();
-
-    createEmbedScrollFade(scrollEl, containerEl);
-
-    expect(scrollEl.children).toHaveLength(1);
-  });
-
   // A ResizeObserver built from the main window silently never fires on a
   // popout element, so the constructor has to come off the element's own window.
   it('builds the observer from the element own window', () => {

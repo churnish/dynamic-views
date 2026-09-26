@@ -15,7 +15,7 @@ import {
   CardViewShared,
   findGroupFirstIndex,
 } from '../../src/bases/card-view-shared';
-import { getCardSpacing } from '../../src/utils/style-settings';
+import { getCardSpacing } from '../../src/utils/card-spacing';
 import { sanitizeString } from '../../src/utils/sanitize';
 import type { PendingDeleteFocus, ResolvedSettings } from '../../src/types';
 import { createBasesConfigStub } from '../helpers/bases-config';
@@ -251,12 +251,19 @@ const syncEmbedScrollFade = (
 ).syncEmbedScrollFade;
 
 /** Built on the real prototype so teardownEmbedScrollFade runs rather than being stubbed out. */
-function fadeStub(isEmbedded: boolean, embeddedHeight: number) {
+function fadeStub(
+  isEmbedded: boolean,
+  embeddedHeight: number,
+  hideEmbedScrollFade = false
+) {
   return Object.assign(Object.create(CardViewShared.prototype), {
     isEmbedded,
     scrollEl: document.createElement('div'),
     containerEl: document.createElement('div'),
-    lastRenderedSettings: { embeddedHeight } as unknown as ResolvedSettings,
+    lastRenderedSettings: {
+      embeddedHeight,
+      hideEmbedScrollFade,
+    } as unknown as ResolvedSettings,
     embedScrollFade: null,
   });
 }
@@ -300,6 +307,35 @@ describe('syncEmbedScrollFade', () => {
 
     syncEmbedScrollFade.call(view);
     view.lastRenderedSettings = { embeddedHeight: 0 };
+    syncEmbedScrollFade.call(view);
+
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(view.embedScrollFade).toBeNull();
+  });
+
+  // Every rule that sizes and paints the strips is gated on the setting's body class, so there is nothing to drive
+  it('builds nothing for a capped embed while the fade is hidden', () => {
+    createEmbedScrollFade.mockClear();
+    const view = fadeStub(true, 400, true);
+
+    syncEmbedScrollFade.call(view);
+
+    expect(createEmbedScrollFade).not.toHaveBeenCalled();
+    expect(view.embedScrollFade).toBeNull();
+  });
+
+  // Hide embed scroll fade moves renderHash, so the render it triggers is what releases the controller
+  it('releases the controller when the fade is hidden', () => {
+    createEmbedScrollFade.mockClear();
+    const destroy = vi.fn();
+    createEmbedScrollFade.mockReturnValue({ update: vi.fn(), destroy });
+    const view = fadeStub(true, 400);
+
+    syncEmbedScrollFade.call(view);
+    view.lastRenderedSettings = {
+      embeddedHeight: 400,
+      hideEmbedScrollFade: true,
+    };
     syncEmbedScrollFade.call(view);
 
     expect(destroy).toHaveBeenCalledTimes(1);
@@ -794,12 +830,7 @@ describe('repairConfig', () => {
 // loadCollapsedGroupsForView — when the fold store is re-read
 // ---------------------------------------------------------------------------
 
-/**
- * Shared by both views, each calling it once per data update. The store may be
- * read on the first render and on a view-name change, and at no other time: in
- * between, the in-memory Set is authoritative, and a Style Settings-triggered
- * update arrives with stale persistence that would wipe it.
- */
+/** Shared by both views, each calling it once per data update. The store may be read on the first render and on a view-name change, and at no other time: in between, the in-memory Set is authoritative, and an update triggered by another plugin's option change arrives with stale persistence that would wipe it. */
 describe('loadCollapsedGroupsForView', () => {
   const loadCollapsedGroupsForView = (
     CardViewShared.prototype as unknown as {
@@ -2281,9 +2312,19 @@ describe('bindPluginSettingsListener', () => {
   function listenerStub(): {
     fire: SettingsListener;
     onDataUpdated: Mock;
+    remeasureTextMetrics: Mock;
+    contentCache: {
+      textPreviews: WeakMap<object, string>;
+      images: WeakMap<object, unknown>;
+    };
   } {
     let listener: SettingsListener | null = null;
     const onDataUpdated = vi.fn();
+    const remeasureTextMetrics = vi.fn();
+    const contentCache = {
+      textPreviews: new WeakMap<object, string>(),
+      images: new WeakMap<object, unknown>(),
+    };
     const view = Object.assign(Object.create(CardViewShared.prototype), {
       app: {
         isMobile: false,
@@ -2308,12 +2349,16 @@ describe('bindPluginSettingsListener', () => {
       },
       containerEl: document.createElement('div'),
       fullScreen: null,
+      contentCache,
       onDataUpdated,
+      remeasureTextMetrics,
     }) as { bindPluginSettingsListener: () => void };
     view.bindPluginSettingsListener();
     return {
       fire: (changedKeys) => listener?.(changedKeys),
       onDataUpdated,
+      remeasureTextMetrics,
+      contentCache,
     };
   }
 
@@ -2347,6 +2392,42 @@ describe('bindPluginSettingsListener', () => {
 
     expect(resetPersistentWidthCache).not.toHaveBeenCalled();
     expect(onDataUpdated).not.toHaveBeenCalled();
+  });
+
+  // A rendered display key moves renderHash alone, so nothing else would drop previews extracted under the old value
+  it('drops the text previews, not the images, when a rendered display key changes', () => {
+    const { fire, onDataUpdated, remeasureTextMetrics, contentCache } =
+      listenerStub();
+    const { textPreviews, images } = contentCache;
+
+    fire(new Set(['textPreviewPreserveHeadings']));
+
+    expect(contentCache.textPreviews).not.toBe(textPreviews);
+    expect(contentCache.images).toBe(images);
+    expect(remeasureTextMetrics).not.toHaveBeenCalled();
+    expect(onDataUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  // No render follows a CSS-only key, and the text it moves sits in an unchanged card box
+  it('re-measures text metrics and keeps the caches for a CSS-only display key', () => {
+    const { fire, onDataUpdated, remeasureTextMetrics, contentCache } =
+      listenerStub();
+    const { textPreviews } = contentCache;
+
+    fire(new Set(['cardPadding']));
+
+    expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
+    expect(contentCache.textPreviews).toBe(textPreviews);
+    expect(resetPersistentWidthCache).not.toHaveBeenCalled();
+    expect(onDataUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the width cache for a display key that changes property text', () => {
+    const { fire } = listenerStub();
+
+    fire(new Set(['listSeparator']));
+
+    expect(resetPersistentWidthCache).toHaveBeenCalledTimes(1);
   });
 });
 

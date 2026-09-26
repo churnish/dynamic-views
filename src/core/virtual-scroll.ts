@@ -6,7 +6,15 @@
 import type { BasesEntry } from 'obsidian';
 import type { CardData, CardHandle } from './card-data';
 import type { MountEstimateProfile } from '../types';
-import { UNMEASURED_CARD_HEIGHT } from './constants';
+import {
+  DIRECTION_ACCUM_THRESHOLD,
+  EDGE_KEY_FILL_MS,
+  SCROLL_INPUT_LEAD_MS,
+  UNMEASURED_CARD_HEIGHT,
+} from './constants';
+
+/** Each virtual item's permanent card parent in both card views; a card insert or removal inside it never schedules Chromium's container-wide sibling invalidation walk. */
+export const CARD_SLOT_CLASS = 'dynamic-views-card-slot';
 
 /** Lightweight representation of a card's position and data when unmounted */
 export interface VirtualItem {
@@ -116,6 +124,119 @@ export function getAnchorTop(
     }
   }
   return null;
+}
+
+/** Which way a virtual-scroll pass fills: forward is top to bottom, left to right; reverse is bottom to top, right to left. */
+export type FillOrder = 'forward' | 'reverse';
+
+/** Scroll direction with hysteresis: `accum` is the signed travel since the last reversal, clamped to ±DIRECTION_ACCUM_THRESHOLD. */
+export interface ScrollDirection {
+  down: boolean;
+  accum: number;
+}
+
+/** Next direction after a scroll delta. A reversal restarts the accumulator, and the direction flips only past DIRECTION_ACCUM_THRESHOLD, so trackpad micro-reversals of 19-39px during deceleration do not flip it. */
+export function nextScrollDirection(
+  state: ScrollDirection,
+  delta: number
+): ScrollDirection {
+  let { down, accum } = state;
+  if ((accum > 0 && delta < 0) || (accum < 0 && delta > 0)) {
+    accum = 0;
+  }
+  accum += delta;
+  if (accum > DIRECTION_ACCUM_THRESHOLD) {
+    down = true;
+    accum = DIRECTION_ACCUM_THRESHOLD;
+  } else if (accum < -DIRECTION_ACCUM_THRESHOLD) {
+    down = false;
+    accum = -DIRECTION_ACCUM_THRESHOLD;
+  }
+  return { down, accum };
+}
+
+/** Home/End (any modifier), and ⌘↑/⌘↓: the keys that jump a scroller to its top or bottom edge. */
+export function isEdgeKey(e: Pick<KeyboardEvent, 'key' | 'metaKey'>): boolean {
+  if (e.key === 'Home' || e.key === 'End') return true;
+  return e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown');
+}
+
+/** Whether a scroll that has landed on an edge is an edge jump, which fills forward. Two cases count: an edge key pressed within EDGE_KEY_FILL_MS, or, when `inputlessCounts`, a scroll session that no user input started (a status-bar tap on iPhone or iPad, which no DOM event marks). Input "started" the session when it came no more than SCROLL_INPUT_LEAD_MS before the session's first scroll, or during it. */
+export function isEdgeJumpScroll(
+  t: { now: number; edgeKeyAt: number; inputAt: number; sessionAt: number },
+  inputlessCounts: boolean
+): boolean {
+  return (
+    t.now - t.edgeKeyAt <= EDGE_KEY_FILL_MS ||
+    (inputlessCounts && t.inputAt < t.sessionAt - SCROLL_INPUT_LEAD_MS)
+  );
+}
+
+function byTopAscending(
+  a: { top: number; x: number },
+  b: { top: number; x: number }
+): number {
+  return a.top - b.top || a.x - b.x;
+}
+
+function byBottomDescending(
+  a: { bottom: number; x: number },
+  b: { bottom: number; x: number }
+): number {
+  return b.bottom - a.bottom || b.x - a.x;
+}
+
+/** Mount order for one fill pass. Cards intersecting the pane come first, then the leading side of the mount zone (below when forward, above when reverse), then the trailing side, nearest first. Forward sorts by top ascending then x ascending; reverse sorts by bottom descending then x descending. The trailing side sorts nearest first: above by bottom descending, below by top ascending. Masonry also orders its content-hidden-zone mounts with this — none of those intersect the pane. */
+export function orderFillCandidates<
+  T extends { top: number; bottom: number; x: number },
+>(
+  candidates: readonly T[],
+  paneTop: number,
+  paneBottom: number,
+  order: FillOrder
+): T[] {
+  const visible: T[] = [];
+  const above: T[] = [];
+  const below: T[] = [];
+  for (const candidate of candidates) {
+    if (candidate.top < paneBottom && candidate.bottom > paneTop) {
+      visible.push(candidate);
+    } else if (candidate.bottom <= paneTop) {
+      above.push(candidate);
+    } else {
+      below.push(candidate);
+    }
+  }
+  // Each side's nearest-first order is the same comparator it leads with, so the two sides sort identically whichever way the pass fills
+  above.sort(byBottomDescending);
+  below.sort(byTopAscending);
+  if (order === 'forward') {
+    visible.sort(byTopAscending);
+    return [...visible, ...below, ...above];
+  }
+  visible.sort(byBottomDescending);
+  return [...visible, ...above, ...below];
+}
+
+/** Whether any observed card's height strays from its layout height by more than `tolerance` — the only deliveries that can change a re-measure's outcome. `layoutHeightOf` returns undefined for elements that are no longer virtual items, which cannot drift the layout. */
+export function hasCardHeightDrift(
+  entries: ReadonlyArray<{
+    target: Element;
+    borderBoxSize?: ReadonlyArray<{ blockSize: number }>;
+  }>,
+  layoutHeightOf: (el: Element) => number | undefined,
+  tolerance: number
+): boolean {
+  for (const entry of entries) {
+    const layoutHeight = layoutHeightOf(entry.target);
+    if (layoutHeight === undefined) continue;
+    const observedHeight =
+      entry.borderBoxSize && entry.borderBoxSize.length > 0
+        ? entry.borderBoxSize[0].blockSize
+        : (entry.target as HTMLElement).offsetHeight;
+    if (Math.abs(observedHeight - layoutHeight) > tolerance) return true;
+  }
+  return false;
 }
 
 /**

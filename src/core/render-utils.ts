@@ -4,15 +4,23 @@
  */
 
 import { moment } from 'obsidian';
-import type { ResolvedSettings } from '../types';
+import type { PluginSettings, ResolvedSettings } from '../types';
 import { isSameProperty } from './property-display';
-import {
-  shouldShowRecentTimeOnly,
-  shouldShowOlderDateOnly,
-  getDatetimeFormat,
-  getDateFormat,
-  getTimeFormat,
-} from '../utils/style-settings';
+
+/** The settings a formatted timestamp reads. */
+export type TimestampFormatSettings = Pick<
+  PluginSettings,
+  | 'dateFormat'
+  | 'timeFormat'
+  | 'datetimeFormat'
+  | 'timestampRecentShort'
+  | 'timestampPastShort'
+>;
+
+// What an empty format setting reads as: the locale's own date, time, and date + time patterns.
+const LOCALE_DATE_FORMAT = 'L';
+const LOCALE_TIME_FORMAT = 'LT';
+const LOCALE_DATETIME_FORMAT = 'L, LT';
 
 /**
  * The one shape of moment used here.
@@ -56,42 +64,47 @@ export function isTimestampToday(timestamp: number): boolean {
 }
 
 /**
- * Format timestamp using moment.js with formats from Style Settings
+ * Format timestamp using moment.js with the formats from the plugin settings
  * @param timestamp - The timestamp to format
+ * @param format - The date, time and shortening settings the timestamp prints with
  * @param isDateOnly - If true, always use date-only format (for date-type properties)
  * @param styled - If true, apply recent/older abbreviation rules
  */
 export function formatTimestamp(
   timestamp: number,
+  format: TimestampFormatSettings,
   isDateOnly: boolean = false,
   styled: boolean = false
 ): string {
+  const dateFormat = format.dateFormat || LOCALE_DATE_FORMAT;
+  const datetimeFormat = format.datetimeFormat || LOCALE_DATETIME_FORMAT;
+
   // For date-only properties, use date format
   if (isDateOnly) {
-    return formatWithMoment(timestamp, getDateFormat());
+    return formatWithMoment(timestamp, dateFormat);
   }
 
   // For non-styled properties, use full datetime format
   if (!styled) {
-    return formatWithMoment(timestamp, getDatetimeFormat());
+    return formatWithMoment(timestamp, datetimeFormat);
   }
 
   // Determine whether to show time-only or date-only format
   // Each timestamp evaluated independently based on its own date
   const isToday = isTimestampToday(timestamp);
   const isFuture = timestamp > Date.now();
-  const showTimeOnly = isToday && shouldShowRecentTimeOnly();
-  const showDateOnly = !isToday && !isFuture && shouldShowOlderDateOnly();
+  const showTimeOnly = isToday && format.timestampRecentShort;
+  const showDateOnly = !isToday && !isFuture && format.timestampPastShort;
 
   if (showTimeOnly) {
-    return formatWithMoment(timestamp, getTimeFormat());
+    return formatWithMoment(timestamp, format.timeFormat || LOCALE_TIME_FORMAT);
   }
   if (showDateOnly) {
-    return formatWithMoment(timestamp, getDateFormat());
+    return formatWithMoment(timestamp, dateFormat);
   }
 
   // Full datetime for styled
-  return formatWithMoment(timestamp, getDatetimeFormat());
+  return formatWithMoment(timestamp, datetimeFormat);
 }
 
 /**
@@ -147,8 +160,8 @@ export function getTimestampIcon(
 
 /**
  * Check if a property is a known or configured timestamp property
- * Returns true for hardcoded file timestamps regardless of settings,
- * and for custom smart timestamp properties when smartTimestamp is ON
+ *
+ * True for the hardcoded file timestamps, and for the Created and Modified time properties whenever they are set — independent of Smart timestamp, which governs only the switch to whichever timestamp the view sorts by (see resolveSmartTimestampSwap in data-transform.ts).
  */
 export function isTimestampProperty(
   propertyName: string,
@@ -162,7 +175,6 @@ export function isTimestampProperty(
   ) {
     return true;
   }
-  if (!settings.smartTimestamp) return false;
   return (
     isSameProperty(propertyName, settings.createdTimeProperty) ||
     isSameProperty(propertyName, settings.modifiedTimeProperty)

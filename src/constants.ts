@@ -4,6 +4,7 @@ import type {
   BasesDefaults,
   ViewKind,
   SettingsTemplate,
+  DisplaySettings,
 } from './types';
 
 /** Valid image file extensions supported by the plugin */
@@ -66,6 +67,137 @@ export const VIEW_KINDS: readonly ViewKind[] = Object.values(CARD_VIEWS).map(
   (view) => view.kind
 );
 
+/**
+ * DisplaySettings keys backed by a number slider — the single source for
+ * their bounds, for the load-time cleanup that strips an out-of-range stored
+ * value, and for the unit DISPLAY_STYLE_OUTPUTS' variable entries carry.
+ */
+export type SliderKey =
+  | 'backdropOverlayLight'
+  | 'backdropOverlayDark'
+  | 'backdropOverlayBlur'
+  | 'posterOverlayLight'
+  | 'posterOverlayDark'
+  | 'posterOverlayBlur'
+  | 'thumbnailBorderRadius'
+  | 'leftRightCoverHeight'
+  | 'coverBorderRadius'
+  | 'coverInset'
+  | 'cardPadding'
+  | 'cardBorderRadius'
+  | 'compactBreakpoint';
+
+export const DISPLAY_SLIDER_RANGES: Record<
+  SliderKey,
+  { min: number; max: number; step: number; unit: '' | 'px' }
+> = {
+  backdropOverlayLight: { min: 0, max: 100, step: 1, unit: '' },
+  backdropOverlayDark: { min: 0, max: 100, step: 1, unit: '' },
+  backdropOverlayBlur: { min: 0, max: 20, step: 1, unit: 'px' },
+  posterOverlayLight: { min: 0, max: 100, step: 1, unit: '' },
+  posterOverlayDark: { min: 0, max: 100, step: 1, unit: '' },
+  posterOverlayBlur: { min: 0, max: 20, step: 1, unit: 'px' },
+  thumbnailBorderRadius: { min: 0, max: 64, step: 1, unit: 'px' },
+  leftRightCoverHeight: { min: 0, max: 400, step: 5, unit: 'px' },
+  coverBorderRadius: { min: 0, max: 64, step: 1, unit: 'px' },
+  coverInset: { min: 0, max: 32, step: 1, unit: 'px' },
+  cardPadding: { min: 0, max: 24, step: 1, unit: 'px' },
+  cardBorderRadius: { min: 0, max: 32, step: 1, unit: 'px' },
+  compactBreakpoint: { min: 0, max: 800, step: 10, unit: '' },
+};
+
+/**
+ * Defaults for settings previously configured through a third-party settings
+ * plugin — see DisplaySettings (types.ts) for the field-by-field source.
+ */
+export const DISPLAY_SETTINGS: DisplaySettings = {
+  // Title
+  fileTypeIndicator: 'none',
+  titleExtensionSolid: false,
+  titleDivider: false,
+  titleOverflowScroll: false,
+  titleHyphenate: false,
+  // Subtitle
+  subtitleOverflowScroll: false,
+  subtitleHyphenate: false,
+  // Text preview
+  omitFirstLine: 'ifMatchesTitle',
+  textPreviewPreserveHeadings: false,
+  textPreviewPreserveLineBreaks: false,
+  textPreviewHyphenate: false,
+  // Properties
+  listSeparator: ' ',
+  emptyValueMarker: '—',
+  hideMissingProperties: false,
+  hideEmptyProperties: 'names-hidden',
+  fullRowPropertyAlignment: 'left',
+  compactBreakpoint: 390,
+  tagStyle: 'outline',
+  showTagHash: false,
+  // Dates
+  dateFormat: '',
+  timeFormat: '',
+  datetimeFormat: '',
+  timestampRecentShort: false,
+  timestampPastShort: false,
+  dateSeparatorsSolid: false,
+  dateSeparatorsUnpadded: false,
+  // Images
+  imageViewerDisabled: false,
+  disableImageHdr: false,
+  dimImagesInDarkMode: false,
+  // Backdrop
+  backdropCrop: 'center',
+  backdropOverlayLight: 70,
+  backdropOverlayDark: 60,
+  backdropOverlayBlur: 0,
+  backdropHoverZoom: false,
+  // Poster
+  posterCrop: 'center',
+  posterDisableRevealZoom: false,
+  posterDisableScroll: false,
+  posterOverlayLight: 70,
+  posterOverlayDark: 70,
+  posterOverlayBlur: 0,
+  trimPosterBars: 'both',
+  // Thumbnail
+  thumbnailBorderRadius: 4,
+  thumbnailCrop: 'center',
+  showThumbnailPlaceholder: false,
+  thumbnailDisableNavigation: false,
+  hideThumbnailIcon: false,
+  // Cover
+  coverCrop: 'center',
+  trimCoverBars: 'both',
+  showCoverPlaceholder: 'grid',
+  leftRightCoverHeight: 150,
+  roundCovers: false,
+  coverBorderRadius: 0,
+  coverInset: 0,
+  coverDisableHoverZoom: false,
+  showCoverDivider: false,
+  coverShadow: 'none',
+  coverDisableNavigation: false,
+  coverNavigation: 'scrub',
+  hideCoverIcon: false,
+  // Cards
+  cardPadding: 8,
+  cardBorderRadius: 8,
+  cardHoverEnlarge: false,
+  cardHoverLift: false,
+  cardHoverNoBackgroundShift: false,
+  hideScrollGradients: false,
+  // View
+  hideEmbedScrollFade: false,
+  hideEndIndicator: false,
+  hideGroupDividerLine: false,
+  showGroupResultCount: false,
+};
+
+/** Every DisplaySettings key, in table order. */
+export const DISPLAY_SETTING_KEYS: readonly (keyof DisplaySettings)[] =
+  Object.keys(DISPLAY_SETTINGS) as (keyof DisplaySettings)[];
+
 export const PLUGIN_SETTINGS: PluginSettings = {
   openOnTitle: false,
   openRandomInNewTab: true,
@@ -78,6 +210,7 @@ export const PLUGIN_SETTINGS: PluginSettings = {
   showCardLinkCovers: true,
   folderCommands: true,
   fullScreen: true,
+  ...DISPLAY_SETTINGS,
 };
 
 /**

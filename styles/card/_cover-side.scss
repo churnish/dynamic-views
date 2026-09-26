@@ -7,8 +7,7 @@
   > .card-content,
 body:is(
     .dynamic-views-show-cover-placeholder-grid,
-    .dynamic-views-show-cover-placeholder-both,
-    :not([class*='dynamic-views-show-cover-placeholder-'])
+    .dynamic-views-show-cover-placeholder-both
   )
   .dynamic-views
   .dynamic-views-grid
@@ -25,8 +24,7 @@ body:is(
   > .card-content,
 body:is(
     .dynamic-views-show-cover-placeholder-grid,
-    .dynamic-views-show-cover-placeholder-both,
-    :not([class*='dynamic-views-show-cover-placeholder-'])
+    .dynamic-views-show-cover-placeholder-both
   )
   .dynamic-views
   .dynamic-views-grid
@@ -41,8 +39,7 @@ body:is(
   .card:is(.card-cover-left, .card-cover-right).image-format-cover.has-cover,
 body:is(
     .dynamic-views-show-cover-placeholder-grid,
-    .dynamic-views-show-cover-placeholder-both,
-    :not([class*='dynamic-views-show-cover-placeholder-'])
+    .dynamic-views-show-cover-placeholder-both
   )
   .dynamic-views
   .dynamic-views-grid

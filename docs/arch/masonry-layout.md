@@ -129,7 +129,7 @@ Output of layout calculations. Stored per group in `groupLayoutResults`.
 2. **Post-batch chain** — at end of `appendBatch`, version-guarded.
 3. **Post-height-preservation removal** — after `dynamic-views-height-preserved` class is removed. The preserved height inflates `scrollHeight`, masking underfill from the initial `setupInfiniteScroll` call.
 4. **renderHash early-exit** — when `processDataUpdate` exits early (no data/settings change). Catches CSS-only setting changes and duplicate `onDataUpdated` calls that kill in-flight batch chains via `renderState.version` mismatch.
-5. **Post-card-remeasure** — in `cardResizeObserver` RAF callback after `remeasureAndReposition()` returns true. Catches CSS-only setting changes that shrink cards without triggering a full re-render.
+5. **Post-card-remeasure** — scheduled from the `cardResizeObserver` RAF callback when `remeasureAndReposition()` returns true, and run a frame later so the read follows the reposition's height writes. Catches CSS-only setting changes that shrink cards without triggering a full re-render: entry point 4 runs before the card resize lands and reads the old height, and the scroll resize observer checks only when the container grows.
 
 Guards: skip if `isLoading` or `virtualItemCount >= totalEntries`. Skip if `distanceFromBottom >= clientHeight × PANE_MULTIPLIER`. When both `scrollHeight` and `clientHeight` are 0 (hidden tab): `0 < 0` is false — safe no-op.
 

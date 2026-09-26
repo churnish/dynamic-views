@@ -9,7 +9,7 @@ import { SCROLL_THROTTLE_MS } from '../../src/core/constants';
 
 const HIDDEN_CLASS = 'dynamic-views-icon-hidden';
 
-/** Indicator as the swipe path leaves it: the caller adds the class, claimIndicator only takes the slot. */
+/** Indicator already carrying the hidden class, as a claim leaves it. */
 function hiddenIndicator(): HTMLElement {
   const el = document.createElement('div');
   el.className = 'thumbnail-indicator';
@@ -57,6 +57,67 @@ describe('indicator exclusivity slot', () => {
     restoreActiveIndicator();
 
     expect([first, second, third].map(isHidden)).toEqual([false, false, false]);
+  });
+});
+
+const SWIPED_CLASS = 'dynamic-views-swiped';
+
+/** A multi-image surface holding its icon, as the renderer builds it. */
+function surfaceWithIcon(surfaceClass: 'card-cover' | 'card-thumbnail'): {
+  surface: HTMLElement;
+  icon: HTMLElement;
+} {
+  const surface = document.createElement('div');
+  surface.className = `${surfaceClass} multi-image`;
+  const icon = document.createElement('div');
+  icon.className =
+    surfaceClass === 'card-cover' ? 'slideshow-icon' : 'thumbnail-indicator';
+  surface.appendChild(icon);
+  return { surface, icon };
+}
+
+describe('swiped surface mark', () => {
+  afterEach(() => restoreActiveIndicator());
+
+  it.each(['card-cover', 'card-thumbnail'] as const)(
+    'hides the icon and marks its %s swiped on claim',
+    (surfaceClass) => {
+      const { surface, icon } = surfaceWithIcon(surfaceClass);
+
+      claimIndicator(icon);
+
+      expect(isHidden(icon)).toBe(true);
+      expect(surface.classList.contains(SWIPED_CLASS)).toBe(true);
+    }
+  );
+
+  it('clears the previous surface when another claims the slot', () => {
+    const first = surfaceWithIcon('card-cover');
+    const second = surfaceWithIcon('card-thumbnail');
+
+    claimIndicator(first.icon);
+    claimIndicator(second.icon);
+
+    expect(first.surface.classList.contains(SWIPED_CLASS)).toBe(false);
+    expect(second.surface.classList.contains(SWIPED_CLASS)).toBe(true);
+  });
+
+  it('clears the surface on release', () => {
+    const { surface, icon } = surfaceWithIcon('card-cover');
+
+    claimIndicator(icon);
+    releaseIndicator(icon);
+
+    expect(surface.classList.contains(SWIPED_CLASS)).toBe(false);
+  });
+
+  it('clears the surface when the active indicator is restored', () => {
+    const { surface, icon } = surfaceWithIcon('card-thumbnail');
+
+    claimIndicator(icon);
+    restoreActiveIndicator();
+
+    expect(surface.classList.contains(SWIPED_CLASS)).toBe(false);
   });
 });
 

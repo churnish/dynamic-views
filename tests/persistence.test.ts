@@ -716,6 +716,51 @@ describe('PersistenceManager', () => {
       expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('clearPluginSettings', () => {
+    it('resets stored values to defaults, saves once without a pluginSettings key, and triggers PLUGIN_SETTINGS_CHANGE with exactly the previously stored keys', async () => {
+      const defaults = manager.getPluginSettings();
+      await manager.setPluginSettings({
+        folderCommands: false,
+        smartTimestamp: true,
+      });
+      (mockPlugin.saveData as Mock).mockClear();
+      (mockPlugin.app.workspace.trigger as Mock).mockClear();
+
+      await manager.clearPluginSettings();
+
+      expect(manager.getPluginSettings()).toEqual(defaults);
+      expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
+      expect(mockPlugin.saveData).toHaveBeenCalledWith({});
+      expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
+        PLUGIN_SETTINGS_CHANGE,
+        new Set(['folderCommands', 'smartTimestamp'])
+      );
+    });
+
+    it('neither saves nor triggers when nothing is stored', async () => {
+      await manager.clearPluginSettings();
+
+      expect(mockPlugin.saveData).not.toHaveBeenCalled();
+      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
+    });
+
+    it('restores the previous values and triggers nothing when the save rejects', async () => {
+      await manager.setPluginSettings({ folderCommands: false });
+      (mockPlugin.saveData as Mock).mockClear();
+      (mockPlugin.app.workspace.trigger as Mock).mockClear();
+      (mockPlugin.saveData as Mock).mockRejectedValueOnce(
+        new Error('disk full')
+      );
+
+      await expect(manager.clearPluginSettings()).rejects.toThrow(
+        'disk full'
+      );
+
+      expect(manager.getPluginSettings().folderCommands).toBe(false);
+      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
+    });
+  });
 });
 
 /** A manager over a plugin whose data.json holds `data`. */
@@ -783,6 +828,58 @@ describe('PersistenceManager — load validates plugin setting enums', () => {
     await manager.load();
 
     expect(manager.getPluginSettings().revealInNotebookNavigator).toBe('tags');
+    expect(plugin.saveData).not.toHaveBeenCalled();
+  });
+
+  it('deletes a hand-edited DisplaySettings select value the dropdown never offers', async () => {
+    const { plugin, manager } = managerLoading({
+      pluginSettings: { fileTypeIndicator: 'bogus', folderCommands: false },
+    });
+
+    await manager.load();
+
+    expect(manager.getPluginSettings().fileTypeIndicator).toBe('none');
+    expect(plugin.saveData).toHaveBeenCalledWith({
+      pluginSettings: { folderCommands: false },
+    });
+  });
+});
+
+describe('PersistenceManager — load validates display slider ranges', () => {
+  it('deletes a slider value above its range', async () => {
+    const { plugin, manager } = managerLoading({
+      pluginSettings: { cardPadding: 9999, folderCommands: false },
+    });
+
+    await manager.load();
+
+    expect(manager.getPluginSettings().cardPadding).toBe(8);
+    expect(plugin.saveData).toHaveBeenCalledWith({
+      pluginSettings: { folderCommands: false },
+    });
+  });
+
+  it('deletes a slider value below its range', async () => {
+    const { plugin, manager } = managerLoading({
+      pluginSettings: { backdropOverlayBlur: -1, folderCommands: false },
+    });
+
+    await manager.load();
+
+    expect(manager.getPluginSettings().backdropOverlayBlur).toBe(0);
+    expect(plugin.saveData).toHaveBeenCalledWith({
+      pluginSettings: { folderCommands: false },
+    });
+  });
+
+  it('keeps an in-range slider value', async () => {
+    const { plugin, manager } = managerLoading({
+      pluginSettings: { cardPadding: 12 },
+    });
+
+    await manager.load();
+
+    expect(manager.getPluginSettings().cardPadding).toBe(12);
     expect(plugin.saveData).not.toHaveBeenCalled();
   });
 });

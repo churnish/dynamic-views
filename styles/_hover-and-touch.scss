@@ -36,10 +36,10 @@ $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100
    fallback for the neither-set case.
    Container class, not a body class: a view with no title property renders no
    title link, so it takes this affordance even while the plugin setting says
-   open-on-title. The Disable toggle below stays on the body — it is a Style
-   Settings class-toggle.
+   open-on-title. The Disable toggle below stays on the body — it is a plugin
+   setting class-toggle.
    The opt-out is phrased as a Disable toggle so its absence means "shift", which
-   is both the default and what a Style-Settings-less install must show. */
+   is both the default and what the class's absence already means. */
 /* Strengthen shifts the resting --card-bg instead of replacing it, so it composes
    with whichever background preset is active. It sets background-color directly
    rather than --card-bg, because reading a variable while setting it would cycle. */
@@ -85,7 +85,7 @@ body.theme-dark:not(.dynamic-views-card-hover-no-background-shift)
    transform property, and those are applied before `transform`, so the two stack.
    Desktop only, behind the same `body:not(.is-mobile)` gate as the image hover
    zooms: a trackpad or pen on a tablet publishes .interact-hover too, and neither
-   effect is offered there. Their Style Settings rows are hidden on mobile to match.
+   effect is offered there. Their settings rows are hidden on mobile to match.
    Keyed on .interact-hover, NOT .interact: .interact is set by a mouse press too,
    and both effects are hover-only.
    Both scoped to Bases files only — an embed's overflow: hidden clips a scaled or

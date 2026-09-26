@@ -5,7 +5,7 @@
  */
 
 /** Keys that move the scroll position by default when nothing else consumes them. */
-const SCROLL_KEYS = new Set([
+export const SCROLL_KEYS = new Set([
   'PageUp',
   'PageDown',
   'Home',

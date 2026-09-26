@@ -10,10 +10,16 @@ import {
   scheduleLateConfigRechecks,
   cancelLateConfigRechecks,
   CSS_ONLY_SETTINGS_KEYS,
+  CSS_ONLY_PLUGIN_KEYS,
+  RENDERED_DISPLAY_KEYS,
   RENDER_INERT_PLUGIN_KEYS,
   WIDTH_AFFECTING_PLUGIN_KEYS,
   anyChangeAffectsWidths,
+  anyChangeIsCssOnly,
+  anyChangeIsRenderedDisplay,
+  anyCssOnlyChangeAffectsWidths,
 } from '../../src/bases/change-detection';
+import { DISPLAY_SETTINGS, DISPLAY_SETTING_KEYS } from '../../src/constants';
 import {
   VIEW_BACKGROUND_SETTING,
   VIEW_COLOR_SETTINGS,
@@ -46,8 +52,6 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     collapsedGroups: new Set<string>(),
     isShuffled: false,
     shuffleOrder: [] as TFile[],
-    styleSettingsHash: 'ss',
-    styleSettingsLayoutHash: 'ssl',
     orderingKey: 'name:ASC',
     propertyLabels: 'note.a\u0001a\0note.b\u0001b',
     ...overrides,
@@ -202,6 +206,64 @@ describe('computeRenderHashes', () => {
 
   it("never produces the empty string, so lastRenderHash = '' always invalidates", () => {
     expect(computeRenderHashes(makeParams()).renderHash).not.toBe('');
+  });
+});
+
+describe('computeRenderHashes — display settings', () => {
+  /** Settings carrying every display key at its default, as ResolvedSettings always does. */
+  const displaySettings = (overrides: Record<string, unknown> = {}) =>
+    makeSettings({ ...DISPLAY_SETTINGS, ...overrides });
+
+  /** A value unlike the key's default, whatever its type. */
+  const changedValue = (key: keyof typeof DISPLAY_SETTINGS): unknown => {
+    const value = DISPLAY_SETTINGS[key];
+    if (typeof value === 'boolean') return !value;
+    if (typeof value === 'number') return value + 1;
+    return `${String(value)}-changed`;
+  };
+
+  // A CSS-only key reaches the page through display-styles.ts alone — a render for it would rebuild every card for nothing
+  it.each([...CSS_ONLY_PLUGIN_KEYS])(
+    'a %s change leaves renderHash and settingsHash equal',
+    (key) => {
+      const before = computeRenderHashes(
+        makeParams({ settings: displaySettings() })
+      );
+      const after = computeRenderHashes(
+        makeParams({ settings: displaySettings({ [key]: changedValue(key) }) })
+      );
+      expect(after.renderHash).toBe(before.renderHash);
+      expect(after.settingsHash).toBe(before.settingsHash);
+    }
+  );
+
+  // settingsHash must not move: a settings change drops every image outcome and restarts a deep scroll from the first batch
+  it.each([...RENDERED_DISPLAY_KEYS])(
+    'a %s change moves renderHash and leaves settingsHash equal',
+    (key) => {
+      const before = computeRenderHashes(
+        makeParams({ settings: displaySettings() })
+      );
+      const after = computeRenderHashes(
+        makeParams({ settings: displaySettings({ [key]: changedValue(key) }) })
+      );
+      expect(after.renderHash).not.toBe(before.renderHash);
+      expect(after.settingsHash).toBe(before.settingsHash);
+      expect(after.settingsHashExcludingOrder).toBe(
+        before.settingsHashExcludingOrder
+      );
+    }
+  );
+
+  it('splits every display key into exactly one of the two sets', () => {
+    for (const key of DISPLAY_SETTING_KEYS) {
+      expect(CSS_ONLY_PLUGIN_KEYS.has(key)).toBe(
+        !RENDERED_DISPLAY_KEYS.has(key)
+      );
+    }
+    expect(CSS_ONLY_PLUGIN_KEYS.size + RENDERED_DISPLAY_KEYS.size).toBe(
+      DISPLAY_SETTING_KEYS.length
+    );
   });
 });
 
@@ -691,5 +753,67 @@ describe('WIDTH_AFFECTING_PLUGIN_KEYS', () => {
         new Set(['openOnTitle', 'smartTimestamp'] as const)
       )
     ).toBe(true);
+  });
+
+  // Every one of these changes the text a property row prints, or whether a row prints at all
+  it.each<keyof PluginSettings>([
+    'listSeparator',
+    'emptyValueMarker',
+    'hideMissingProperties',
+    'hideEmptyProperties',
+    'showTagHash',
+    'dateFormat',
+    'timeFormat',
+    'datetimeFormat',
+    'timestampRecentShort',
+    'timestampPastShort',
+    'tagStyle',
+    'dateSeparatorsUnpadded',
+  ])('counts the display key %s as changing measured property text', (key) => {
+    expect(WIDTH_AFFECTING_PLUGIN_KEYS.has(key)).toBe(true);
+    expect(anyChangeAffectsWidths(new Set([key]))).toBe(true);
+  });
+});
+
+describe('anyCssOnlyChangeAffectsWidths', () => {
+  it.each<keyof PluginSettings>(['tagStyle', 'dateSeparatorsUnpadded'])(
+    'is true for the CSS-only width-affecting key %s',
+    (key) => {
+      expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(true);
+    }
+  );
+
+  // showTagHash is width-affecting but rendered, not CSS-only; cardPadding is
+  // CSS-only but does not affect widths; openOnTitle is neither.
+  it.each<keyof PluginSettings>(['showTagHash', 'cardPadding', 'openOnTitle'])(
+    'is false for %s',
+    (key) => {
+      expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(false);
+    }
+  );
+});
+
+describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
+  it('tells a CSS-only display key from a rendered one', () => {
+    expect(anyChangeIsCssOnly(new Set(['cardPadding'] as const))).toBe(true);
+    expect(anyChangeIsRenderedDisplay(new Set(['cardPadding'] as const))).toBe(
+      false
+    );
+    expect(anyChangeIsCssOnly(new Set(['omitFirstLine'] as const))).toBe(false);
+    expect(
+      anyChangeIsRenderedDisplay(new Set(['omitFirstLine'] as const))
+    ).toBe(true);
+  });
+
+  it('answers false for a plugin key that is no display setting', () => {
+    const keys = new Set(['openOnTitle', 'smartTimestamp'] as const);
+    expect(anyChangeIsCssOnly(keys)).toBe(false);
+    expect(anyChangeIsRenderedDisplay(keys)).toBe(false);
+  });
+
+  it('answers for a change set that mixes the two', () => {
+    const keys = new Set(['cardPadding', 'omitFirstLine'] as const);
+    expect(anyChangeIsCssOnly(keys)).toBe(true);
+    expect(anyChangeIsRenderedDisplay(keys)).toBe(true);
   });
 });

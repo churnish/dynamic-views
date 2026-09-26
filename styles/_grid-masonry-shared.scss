@@ -246,8 +246,8 @@ $embed-fade-distance: 28px;
 
 /* Embed scroll fade — soft top/bottom edges while there is more to scroll past
    them, so a height-capped embed reads as scrollable rather than cut off.
-   Inverted toggle: the rules must hold with Style Settings absent, so the gate
-   is the ABSENCE of the hide class.
+   Inverted toggle: the default is ON, so the gate is the ABSENCE of the hide
+   class rather than a class for the enabled state.
    Every rule is scoped to this plugin's two view types — an unqualified
    .bases-embed .bases-view would hit embedded Table, Cards and List views too. */
 @include plugin-view('body#{$fade-enabled}') {
@@ -408,7 +408,7 @@ $embed-fade-distance: 28px;
   );
 }
 
-// Group result count is opt-in through the Show group result count style setting
+// Group result count is opt-in through the Show group result count setting
 body:not(.dynamic-views-show-group-result-count)
   .dynamic-views
   .bases-group-count {

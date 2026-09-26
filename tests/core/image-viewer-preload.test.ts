@@ -102,7 +102,8 @@ describe('Image viewer preload claim', () => {
       app,
       cleanupFns,
       clones,
-      false
+      false,
+      imageViewerDisabled
     );
 
   beforeEach(() => {
@@ -212,7 +213,6 @@ describe('Image viewer preload claim', () => {
   });
 
   it('does not claim when the image viewer is disabled', () => {
-    document.body.classList.add('dynamic-views-image-viewer-disabled');
     const { embed } = buildCard('disabled');
 
     open(embed, true);
@@ -256,6 +256,7 @@ describe('Image viewer navigation to an image still loading', () => {
       app,
       cleanupFns,
       clones,
+      false,
       false
     );
     const img = clones.get(embed)!.querySelector('img')!;
@@ -277,6 +278,7 @@ describe('Image viewer navigation to an image still loading', () => {
       app,
       cleanupFns,
       clones,
+      false,
       false
     );
     const img = clones.get(embed)!.querySelector('img')!;
@@ -296,6 +298,7 @@ describe('Image viewer navigation to an image still loading', () => {
       app,
       cleanupFns,
       clones,
+      false,
       false
     );
     const img = clones.get(embed)!.querySelector('img')!;
@@ -331,6 +334,7 @@ describe('Image viewer navigation through a pending frame request', () => {
       app,
       cleanupFns,
       clones,
+      false,
       false
     );
 
@@ -482,6 +486,7 @@ describe('showIndex data-navigated tracking', () => {
       app,
       cleanupFns,
       clones,
+      false,
       false
     );
 
@@ -658,6 +663,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
         app,
         cleanupFns,
         clones,
+        false,
         false
       );
       const clone = clones.get(embed)!;
@@ -843,6 +849,7 @@ describe('Image viewer open on a complete picture', () => {
       app,
       cleanupFns,
       clones,
+      false,
       false
     );
     const clone = clones.get(embed)!;
@@ -880,6 +887,137 @@ describe('Image viewer open on a complete picture', () => {
     grow.animation.onfinish?.();
 
     expect(gesturesAttached()).toBe(true);
+  });
+
+  // A 100x50 card image against the same 400x400/50x50 image viewer setup: the picture renders at 100x100 (scale 0.25), overflowing the card's 50px height by 50px, so the crop is real and object-position decides which rows the card shows.
+  it('grows out of a centred crop when object-position is unset', () => {
+    const { embed } = buildCard('complete-open-centered');
+    stubRect(embed.querySelector('img')!, {
+      width: 100,
+      height: 50,
+      right: 100,
+      bottom: 50,
+    });
+    handleImageViewerTrigger(
+      triggerClick(embed, 10, 10),
+      'n.md',
+      app,
+      cleanupFns,
+      clones,
+      false,
+      false
+    );
+    const clone = clones.get(embed)!;
+    const img = clone.querySelector('img')!;
+    stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
+    Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
+    Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
+
+    raf.flush();
+    raf.flush();
+
+    const grow = animateCalls.find((call) => call.target === img)!;
+    expect(grow.keyframes).toEqual([
+      { transform: 'translate(-150px, -175px) scale(0.25)' },
+      { transform: 'translate(0px, 0px) scale(1)' },
+    ]);
+  });
+
+  it('grows out of the rows a top-aligned crop shows', () => {
+    const { embed } = buildCard('complete-open-top');
+    const cardImg = embed.querySelector('img')!;
+    stubRect(cardImg, { width: 100, height: 50, right: 100, bottom: 50 });
+    cardImg.style.objectPosition = '50% 0%';
+    handleImageViewerTrigger(
+      triggerClick(embed, 10, 10),
+      'n.md',
+      app,
+      cleanupFns,
+      clones,
+      false,
+      false
+    );
+    const clone = clones.get(embed)!;
+    const img = clone.querySelector('img')!;
+    stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
+    Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
+    Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
+
+    raf.flush();
+    raf.flush();
+
+    const grow = animateCalls.find((call) => call.target === img)!;
+    expect(grow.keyframes).toEqual([
+      { transform: 'translate(-150px, -150px) scale(0.25)' },
+      { transform: 'translate(0px, 0px) scale(1)' },
+    ]);
+  });
+
+  it('closes a top-aligned crop back into the rows it grew from', () => {
+    const { embed } = buildCard('complete-close-top');
+    const cardImg = embed.querySelector('img')!;
+    stubRect(cardImg, { width: 100, height: 50, right: 100, bottom: 50 });
+    cardImg.style.objectPosition = '50% 0%';
+    handleImageViewerTrigger(
+      triggerClick(embed, 10, 10),
+      'n.md',
+      app,
+      cleanupFns,
+      clones,
+      false,
+      false
+    );
+    const clone = clones.get(embed)!;
+    const img = clone.querySelector('img')!;
+    stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
+    Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
+    Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
+    raf.flush();
+    raf.flush();
+    animateCalls.find((call) => call.target === img)!.animation.onfinish?.();
+
+    lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    const close = animateCalls.filter((call) => call.target === img).at(-1)!;
+    expect(close.keyframes.at(-1)).toEqual({
+      transform: 'translate(-150px, -150px) scale(0.25)',
+      clipPath: 'inset(0px 0px 200px 0px)',
+    });
+  });
+
+  it('closes a centred crop back into the rows it grew from', () => {
+    const { embed } = buildCard('complete-close-centered');
+    stubRect(embed.querySelector('img')!, {
+      width: 100,
+      height: 50,
+      right: 100,
+      bottom: 50,
+    });
+    handleImageViewerTrigger(
+      triggerClick(embed, 10, 10),
+      'n.md',
+      app,
+      cleanupFns,
+      clones,
+      false,
+      false
+    );
+    const clone = clones.get(embed)!;
+    const img = clone.querySelector('img')!;
+    stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
+    Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
+    Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
+    raf.flush();
+    raf.flush();
+    animateCalls.find((call) => call.target === img)!.animation.onfinish?.();
+
+    lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    const close = animateCalls.filter((call) => call.target === img).at(-1)!;
+    expect(close.keyframes.at(-1)).toEqual({
+      transform: 'translate(-150px, -175px) scale(0.25)',
+      clipPath: 'inset(100px 0px 100px 0px)',
+    });
   });
 });
 
@@ -922,6 +1060,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
       app,
       cleanupFns,
       clones,
+      false,
       false
     );
     const clone = clones.get(embed)!;

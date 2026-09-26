@@ -437,9 +437,7 @@ export function getBasesViewOptions(
    * pickers, and counted out of the displayable property count, because a
    * property already rendered as text is not also a row.
    *
-   * `self` is never included: a picker must not reject its own current value, or
-   * Obsidian — which seeds the control from `config.get(key) ?? default` and then
-   * runs the filter over it — renders the control blank.
+   * `self` is never included: a picker must not reject its own current value. Obsidian 1.14.2's `setValueById` looks the stored value up among the filtered candidates by exact id, so a rejected value drops out of the list and the control shows it as an unknown property — its name beside a question-mark icon — instead of as the selection.
    *
    * Deliberately unmemoized: every read goes through `config.get`, so a title
    * changed while the settings pane is open re-gates the other three pickers on
@@ -1164,15 +1162,15 @@ function getValidEnum<T extends string>(
 const BASES_PROPERTY_PREFIXES = ['note.', 'file.', 'formula.'] as const;
 
 /**
- * Whether the view displays `prop`, tolerating the bare/qualified spelling split.
+ * Whether the view displays `prop`, reading a bare stored name the way Obsidian's own `getAsPropertyId` does: as the note property of that name, or for a bare `file` the file itself.
  *
- * Only the STORED value is expanded, never the order entry: stripping both sides
- * would make a stored `note.name` match a displayed `file.name`, which are
- * different properties.
+ * The same reading as `toBasesPropertyId` in `property-display.ts`, which the render path normalizes with, so a role this gate keeps is the property the card then reads. A bare name therefore never passes on a displayed `file.` or `formula.` property that shares it: the card would read the note property regardless.
  */
 function isDisplayedProperty(prop: string, orderSet: Set<string>): boolean {
-  if (orderSet.has(prop)) return true;
-  return BASES_PROPERTY_PREFIXES.some((prefix) => orderSet.has(prefix + prop));
+  if (BASES_PROPERTY_PREFIXES.some((prefix) => prop.startsWith(prefix))) {
+    return orderSet.has(prop);
+  }
+  return orderSet.has(prop === 'file' ? 'file.file' : `note.${prop}`);
 }
 
 /**

@@ -1,5 +1,12 @@
 import { vi, describe, it, expect, afterEach, beforeAll } from 'vitest';
 import { DynamicViewsSettingTab } from '../src/plugin-settings';
+import {
+  Notice,
+  noticeLog,
+  resetNoticeLog,
+  confirmationModalLog,
+  resetConfirmationModalLog,
+} from './__mocks__/obsidian';
 
 // Obsidian injects `createFragment` at runtime and jsdom has no equivalent, so
 // definitions whose `desc` is a fragment cannot be read at all without it.
@@ -21,15 +28,10 @@ const PLUGIN_LINK_ATTR = 'data-dynamic-views-plugin-link';
 const OPEN_ON_CARD = 'dynamic-views-open-on-card';
 const OPEN_ON_TITLE = 'dynamic-views-open-on-title';
 
-const STYLE_SETTINGS_ID = 'obsidian-style-settings';
-
 interface HarnessOptions {
   openOnTitle?: boolean;
-  openTabById?: (id: string) => { id: string } | null;
   /** `null` drops `close` from `app.setting`, which must leave the click alone. */
   close?: (() => void) | null;
-  /** Install state of Style Settings, which the Appearance row's button label tracks. */
-  styleSettings?: 'enabled' | 'installed' | 'absent';
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -44,32 +46,20 @@ function createHarness(options: HarnessOptions = {}) {
   const setPluginSettings = vi.fn(async (patch: Record<string, unknown>) => {
     Object.assign(stored, patch);
   });
+  const clearPluginSettings = vi.fn().mockResolvedValue(undefined);
 
-  const openTabById = vi.fn(options.openTabById ?? (() => null));
   const close = vi.fn(options.close ?? (() => {}));
-
-  // Installed-but-disabled is the middle state: a manifest with no live
-  // instance, which is exactly how Obsidian reports a disabled plugin.
-  const styleSettings = options.styleSettings ?? 'enabled';
-  const enablePluginAndSave = vi.fn(async () => true);
 
   const app = {
     workspace: { containerEl: document.createElement('div') },
-    setting: options.close === null ? { openTabById } : { openTabById, close },
-    plugins: {
-      manifests:
-        styleSettings === 'absent'
-          ? {}
-          : { [STYLE_SETTINGS_ID]: { id: STYLE_SETTINGS_ID } },
-      plugins: styleSettings === 'enabled' ? { [STYLE_SETTINGS_ID]: {} } : {},
-      enablePluginAndSave,
-    },
+    setting: options.close === null ? {} : { close },
   };
 
   const plugin = {
     persistenceManager: {
       getPluginSettings: () => ({ ...stored }),
       setPluginSettings,
+      clearPluginSettings,
     },
   };
 
@@ -77,10 +67,50 @@ function createHarness(options: HarnessOptions = {}) {
   return {
     tab,
     setPluginSettings,
-    openTabById,
+    clearPluginSettings,
     close,
-    enablePluginAndSave,
   };
+}
+
+/** Loose shape of a declarative definition, for tests that walk the tree
+ *  without pulling in Obsidian's own settings types. */
+interface DefinitionLike {
+  type?: string;
+  name?: string;
+  heading?: string;
+  items?: DefinitionLike[];
+  visible?: boolean | (() => boolean);
+  control?: { key?: string };
+}
+
+/** Takes the tab rather than building its own harness: getSettingDefinitions()
+ *  builds a fresh tree from live state on every call, so re-reading through
+ *  the SAME tab is what lets a test observe a predicate flip that a
+ *  setControlValue call just made — a new harness here would read an
+ *  unrelated, unmutated store. */
+function getDefinitions(tab: DynamicViewsSettingTab): DefinitionLike[] {
+  return tab.getSettingDefinitions();
+}
+
+/** Depth-first search by control key, which is unique across the whole tree
+ *  — unlike `name`, which several rows (e.g. "Hide icon") repeat per group. */
+function findRowByKey(
+  definitions: DefinitionLike[],
+  key: string
+): DefinitionLike | undefined {
+  for (const def of definitions) {
+    if (def.control?.key === key) return def;
+    if (def.items) {
+      const found = findRowByKey(def.items, key);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+function isVisible(row: DefinitionLike | undefined): boolean {
+  const { visible } = row ?? {};
+  return typeof visible === 'function' ? visible() : (visible ?? true);
 }
 
 function makePluginLink(
@@ -144,28 +174,20 @@ function getSupportGroup(): {
   };
 }
 
-/**
- * The Appearance row leads the page, so the first definition is it.
- *
- * Hands back the whole harness rather than just the row: the button routes
- * through the same spies, and the Enable case needs the very tab instance
- * whose row was rendered.
- */
-function getAppearanceRow(options: HarnessOptions = {}) {
-  const harness = createHarness(options);
-  const [row] = harness.tab.getSettingDefinitions();
-  return { ...harness, row: row as unknown as SupportRow };
-}
-
 /** Drives a `render` callback without pulling in a real Setting. */
 function captureButton(render: SupportRow['render']) {
   const button = {
     text: '',
+    destructive: false,
     clickHandler: undefined as undefined | (() => void | Promise<void>),
     /** Teardown the `render` callback returned, when it returned one. */
     cleanup: undefined as undefined | (() => void),
     setButtonText(value: string) {
       button.text = value;
+      return button;
+    },
+    setDestructive() {
+      button.destructive = true;
       return button;
     },
     onClick(handler: () => void | Promise<void>) {
@@ -225,6 +247,152 @@ describe('DynamicViewsSettingTab.setControlValue', () => {
     // applyViewContainerStyles — the tab writes no document class of its own.
     expect(document.body.classList.contains(OPEN_ON_TITLE)).toBe(false);
     expect(document.body.classList.contains(OPEN_ON_CARD)).toBe(false);
+  });
+});
+
+/** DefinitionLike plus desc, for rows this suite reads text from. */
+interface RowWithDesc extends DefinitionLike {
+  desc?: string;
+}
+
+/** Other's Configuration group, holding the backup/reset/clear rows. */
+function getConfigurationGroupItems(
+  tab: DynamicViewsSettingTab
+): RowWithDesc[] {
+  const definitions = getDefinitions(tab);
+  const otherPage = definitions.find((def) => def.name === 'Other');
+  const configGroup = otherPage?.items?.find(
+    (item) => item.heading === 'Configuration'
+  );
+  return configGroup?.items ?? [];
+}
+
+describe('Other › Configuration', () => {
+  beforeEach(() => {
+    resetConfirmationModalLog();
+    resetNoticeLog();
+  });
+
+  it('lists the three rows in order with the verbatim names and descs', () => {
+    const { tab } = createHarness();
+    const items = getConfigurationGroupItems(tab);
+
+    expect(items.map((item) => [item.name, item.desc])).toEqual([
+      [
+        'Back up and restore',
+        'Export plugin settings to a file, or import from a backup.',
+      ],
+      [
+        'Reset default view settings',
+        'Clear saved defaults for new plugin views.',
+      ],
+      ['Clear settings', 'Reset all plugin settings to default.'],
+    ]);
+  });
+
+  it('renders Import then Export with no click handler for Back up and restore', () => {
+    const { tab } = createHarness();
+    const row = getConfigurationGroupItems(tab).find(
+      (item) => item.name === 'Back up and restore'
+    ) as unknown as SupportRow;
+    const buttons: { text: string; hasClickHandler: boolean }[] = [];
+    const setting = {
+      settingEl: document.createElement('div'),
+      addButton(cb: (b: any) => unknown) {
+        const button = {
+          text: '',
+          clickHandler: undefined as undefined | (() => void),
+          setButtonText(value: string) {
+            button.text = value;
+            return button;
+          },
+          onClick(handler: () => void) {
+            button.clickHandler = handler;
+            return button;
+          },
+        };
+        cb(button);
+        buttons.push({
+          text: button.text,
+          hasClickHandler: button.clickHandler !== undefined,
+        });
+        return setting;
+      },
+    };
+
+    row.render(setting as never);
+
+    expect(buttons).toEqual([
+      { text: 'Import', hasClickHandler: false },
+      { text: 'Export', hasClickHandler: false },
+    ]);
+  });
+
+  it('renders a destructive Clear button for Clear settings', () => {
+    const { tab } = createHarness();
+    const row = getConfigurationGroupItems(tab).find(
+      (item) => item.name === 'Clear settings'
+    ) as unknown as SupportRow;
+
+    const button = captureButton(row.render);
+
+    expect(button.text).toBe('Clear');
+    expect(button.destructive).toBe(true);
+  });
+
+  it('opens a modal titled "Clear settings" when Clear is clicked', () => {
+    const { tab } = createHarness();
+    const row = getConfigurationGroupItems(tab).find(
+      (item) => item.name === 'Clear settings'
+    ) as unknown as SupportRow;
+    const button = captureButton(row.render);
+
+    void button.clickHandler?.();
+
+    expect(confirmationModalLog).toHaveLength(1);
+    expect(confirmationModalLog[0].titleText).toBe('Clear settings');
+  });
+
+  it('calls clearPluginSettings and shows the success notice on confirm', async () => {
+    const { tab, clearPluginSettings } = createHarness();
+    const row = getConfigurationGroupItems(tab).find(
+      (item) => item.name === 'Clear settings'
+    ) as unknown as SupportRow;
+    const button = captureButton(row.render);
+
+    void button.clickHandler?.();
+    const [confirmButton] = confirmationModalLog[0].buttons;
+    await confirmButton.clickHandler?.(new MouseEvent('click'));
+
+    expect(clearPluginSettings).toHaveBeenCalledTimes(1);
+    expect(noticeLog).toEqual(['Settings have been cleared.']);
+  });
+
+  it('shows a failure notice and no success notice when the clear rejects', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The mock Notice has no containerEl, and the failure path tints it; patched on the prototype, as card-view-shared.test.ts does, so an own property cannot shadow that file's patch
+    Object.defineProperty(Notice.prototype, 'containerEl', {
+      value: document.createElement('div'),
+      writable: true,
+      configurable: true,
+    });
+    // finally, not a trailing statement — the prototype is shared by every later test in this file
+    try {
+      const { tab, clearPluginSettings } = createHarness();
+      clearPluginSettings.mockRejectedValueOnce(new Error('disk full'));
+      const row = getConfigurationGroupItems(tab).find(
+        (item) => item.name === 'Clear settings'
+      ) as unknown as SupportRow;
+      const button = captureButton(row.render);
+
+      void button.clickHandler?.();
+      const [confirmButton] = confirmationModalLog[0].buttons;
+      await confirmButton.clickHandler?.(new MouseEvent('click'));
+
+      expect(noticeLog).toEqual(['Failed to save settings.']);
+    } finally {
+      delete (Notice.prototype as { containerEl?: HTMLElement }).containerEl;
+    }
   });
 });
 
@@ -332,25 +500,7 @@ describe('DynamicViewsSettingTab.setControlValue — text field debounce', () =>
 });
 
 describe('plugin link clicks', () => {
-  const URI = 'obsidian://show-plugin?id=obsidian-style-settings';
-
-  // Every link is a directory link now, so the settings tab is never a
-  // candidate — even when the target plugin has one open.
-  it('goes to the directory without consulting the settings tab', () => {
-    const openWindow = vi.spyOn(window, 'open').mockReturnValue(null);
-    const { tab, openTabById } = createHarness({
-      openTabById: (id) => ({ id }),
-    });
-
-    const event = clickPluginLink(
-      tab,
-      makePluginLink('obsidian-style-settings')
-    );
-
-    expect(openTabById).not.toHaveBeenCalled();
-    expect(event.defaultPrevented).toBe(true);
-    expect(openWindow).toHaveBeenCalledWith(URI);
-  });
+  const URI = 'obsidian://show-plugin?id=notebook-navigator';
 
   // The pane shares the main window, so closing it would lose the user's place
   // for nothing. This is the case the `settingsPopoutWindow` preference got
@@ -359,10 +509,7 @@ describe('plugin link clicks', () => {
     const openWindow = vi.spyOn(window, 'open').mockReturnValue(null);
     const { tab, close } = createHarness();
 
-    const event = clickPluginLink(
-      tab,
-      makePluginLink('obsidian-style-settings')
-    );
+    const event = clickPluginLink(tab, makePluginLink('notebook-navigator'));
 
     expect(close).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
@@ -375,7 +522,7 @@ describe('plugin link clicks', () => {
 
     clickPluginLink(
       tab,
-      makePluginLink('obsidian-style-settings', makeSettingsWindowDocument())
+      makePluginLink('notebook-navigator', makeSettingsWindowDocument())
     );
 
     expect(close).toHaveBeenCalledTimes(1);
@@ -386,10 +533,7 @@ describe('plugin link clicks', () => {
     const openWindow = vi.spyOn(window, 'open').mockReturnValue(null);
     const { tab } = createHarness({ close: null });
 
-    const event = clickPluginLink(
-      tab,
-      makePluginLink('obsidian-style-settings')
-    );
+    const event = clickPluginLink(tab, makePluginLink('notebook-navigator'));
 
     expect(event.defaultPrevented).toBe(false);
     expect(openWindow).not.toHaveBeenCalled();
@@ -403,92 +547,15 @@ describe('plugin link clicks', () => {
       const openWindow = vi.spyOn(window, 'open').mockReturnValue(null);
       const { tab, close } = createHarness();
 
-      const event = clickPluginLink(
-        tab,
-        makePluginLink('obsidian-style-settings'),
-        { [modifier]: true }
-      );
+      const event = clickPluginLink(tab, makePluginLink('notebook-navigator'), {
+        [modifier]: true,
+      });
 
       expect(event.defaultPrevented).toBe(false);
       expect(close).not.toHaveBeenCalled();
       expect(openWindow).not.toHaveBeenCalled();
     }
   );
-});
-
-// `captureButton`'s `settingEl` is detached, so the delegated listener lands on
-// the shared jsdom document, which `afterEach` never clears — every case runs
-// its captured cleanup to keep handlers from stacking up across the file.
-describe('Appearance row', () => {
-  const URI = 'obsidian://show-plugin?id=obsidian-style-settings';
-  const DIRECTORY_URL =
-    'https://community.obsidian.md/plugins/obsidian-style-settings';
-
-  it('opens the plugin’s own settings while it is enabled', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    // Without an overridden `openTabById` the harness returns null and the
-    // click would fall through to `window.open` instead.
-    const { row, openTabById, close } = getAppearanceRow({
-      openTabById: (id) => ({ id }),
-    });
-
-    const button = captureButton(row.render);
-    expect(button.text).toBe('Open');
-
-    // `void` because the handler type admits the async Enable variant; this
-    // branch's handler is synchronous and returns nothing to await.
-    void button.clickHandler?.();
-
-    expect(openTabById).toHaveBeenCalledWith(STYLE_SETTINGS_ID);
-    expect(close).not.toHaveBeenCalled();
-    expect(open).not.toHaveBeenCalled();
-
-    button.cleanup?.();
-  });
-
-  it('enables an installed plugin and rebuilds the row', async () => {
-    const { row, tab, enablePluginAndSave } = getAppearanceRow({
-      styleSettings: 'installed',
-    });
-    const update = vi.spyOn(tab, 'update');
-
-    const button = captureButton(row.render);
-    expect(button.text).toBe('Enable');
-
-    await button.clickHandler?.();
-
-    expect(enablePluginAndSave).toHaveBeenCalledWith(STYLE_SETTINGS_ID);
-    expect(update).toHaveBeenCalledTimes(1);
-
-    button.cleanup?.();
-  });
-
-  it('opens the directory entry while the plugin is not installed', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    const { row, openTabById } = getAppearanceRow({ styleSettings: 'absent' });
-
-    const button = captureButton(row.render);
-    expect(button.text).toBe('Install');
-
-    void button.clickHandler?.();
-
-    expect(openTabById).not.toHaveBeenCalled();
-    expect(open).toHaveBeenCalledWith(URI);
-
-    button.cleanup?.();
-  });
-
-  it('falls back to the web directory when routing inside Obsidian fails', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    const { row } = getAppearanceRow({ close: null });
-
-    const button = captureButton(row.render);
-    void button.clickHandler?.();
-
-    expect(open).toHaveBeenCalledWith(DIRECTORY_URL, '_blank');
-
-    button.cleanup?.();
-  });
 });
 
 describe('Support group', () => {
@@ -534,5 +601,85 @@ describe('Support group', () => {
       'https://github.com/churnish/dynamic-views/issues',
       '_blank'
     );
+  });
+});
+
+describe('tab root structure', () => {
+  it('lists the five pages then Support, in order', () => {
+    const { tab } = createHarness();
+    expect(getDefinitions(tab).map((def) => def.name ?? def.heading)).toEqual([
+      'Text',
+      'Images',
+      'Cards and view',
+      'Date and time',
+      'Other',
+      'Support',
+    ]);
+  });
+});
+
+describe('visibility predicates', () => {
+  it('hides extension dimming once the file type indicator is Flair', async () => {
+    const { tab } = createHarness();
+
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'titleExtensionSolid'))
+    ).toBe(true);
+
+    await tab.setControlValue('fileTypeIndicator', 'flair');
+
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'titleExtensionSolid'))
+    ).toBe(false);
+  });
+
+  it('hides corner roundness under Cover once covers are round', async () => {
+    const { tab } = createHarness();
+
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'coverBorderRadius'))
+    ).toBe(true);
+
+    await tab.setControlValue('roundCovers', true);
+
+    // getDefinitions() calls getSettingDefinitions() fresh, so this re-reads
+    // the harness's now-updated store rather than the frozen tree above.
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'coverBorderRadius'))
+    ).toBe(false);
+  });
+
+  it('hides navigation mode and hide icon together once cover navigation is disabled', async () => {
+    const { tab } = createHarness();
+
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
+    ).toBe(true);
+    expect(isVisible(findRowByKey(getDefinitions(tab), 'hideCoverIcon'))).toBe(
+      true
+    );
+
+    await tab.setControlValue('coverDisableNavigation', true);
+
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
+    ).toBe(false);
+    expect(isVisible(findRowByKey(getDefinitions(tab), 'hideCoverIcon'))).toBe(
+      false
+    );
+  });
+
+  it('hides hide-icon under Thumbnail once thumbnail navigation is disabled', async () => {
+    const { tab } = createHarness();
+
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'hideThumbnailIcon'))
+    ).toBe(true);
+
+    await tab.setControlValue('thumbnailDisableNavigation', true);
+
+    expect(
+      isVisible(findRowByKey(getDefinitions(tab), 'hideThumbnailIcon'))
+    ).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-26
 ---
 # Project structure
 
@@ -39,6 +39,7 @@ dynamic-views/
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
 │   │   ├── css-color.ts              # CSS colour detection for property values that may hold a colour (memoised CSS.supports)
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation
+│   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes and CSS variables the stylesheet already reads, per-document (main + popouts)
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
 │   │   ├── file.ts                   # File timestamps + path resolution
@@ -82,6 +83,8 @@ dynamic-views/
 │   │
 │   ├── utils/                        # Pure utility functions
 │   │   ├── bases-embed.ts            # The `.bases-embed` wrapper an element sits inside, covering both embed forms
+│   │   ├── body-class.ts             # Main-window body class reads for app-wide state (`is-mobile`, `is-phone`)
+│   │   ├── card-spacing.ts           # Card gap reads for the layout math, cached per view container
 │   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
@@ -90,8 +93,7 @@ dynamic-views/
 │   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
 │   │   ├── owner-window.ts           # Popout-safe window reference from DOM element
 │   │   ├── plain-record.ts           # Plain-object guard for untrusted stored data (data.json, localStorage)
-│   │   ├── sanitize.ts               # Control character removal (localStorage safety)
-│   │   └── style-settings.ts         # CSS variable reading with cache
+│   │   └── sanitize.ts               # Control character removal (localStorage safety)
 │   │
 │   ├── constants.ts                  # Default settings, view defaults, the Grid/Masonry card view table
 │   ├── obsidian-augments.d.ts        # Obsidian module augmentations for undocumented APIs
@@ -127,7 +129,7 @@ dynamic-views/
 │   ├── _properties.scss              # Property row system, labels, timestamps, paths, paired property layout
 │   ├── _property-colors.scss         # Color presets for labels, text, subtitle, title
 │   ├── _scroll-gradient.scss         # Horizontal/vertical gradient masks for scrollable content
-│   ├── _style-settings.scss          # @settings YAML comment block (Style Settings)
+│   ├── _selectors.scss               # Shared structural selectors — the two ancestor chains that scope rules to this plugin's views
 │   ├── _tags.scss                    # Tag styles (outline/fill/plaintext/theme)
 │   ├── _text-interaction.scss        # Text selectability + cursor rules (open-on-title, poster-revealed)
 │   ├── _utilities.scss               # Utility classes
@@ -158,6 +160,7 @@ dynamic-views/
 │   │   ├── content-visibility.test.ts
 │   │   ├── css-color.test.ts
 │   │   ├── data-transform.test.ts
+│   │   ├── display-styles.test.ts
 │   │   ├── drag.test.ts
 │   │   ├── embed-scroll-fade.test.ts
 │   │   ├── file.test.ts
@@ -207,13 +210,13 @@ dynamic-views/
 │   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks, mountDualImageEmbed
 │   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub + finishAnimations, setup/teardown
 │   ├── utils/
+│   │   ├── card-spacing.test.ts
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts
 │   │   ├── icon-name.test.ts
 │   │   ├── link-parser.test.ts
 │   │   ├── masonry-layout.test.ts
-│   │   ├── sanitize.test.ts
-│   │   └── style-settings.test.ts
+│   │   └── sanitize.test.ts
 │   ├── main.test.ts
 │   ├── persistence.test.ts
 │   ├── setup.ts

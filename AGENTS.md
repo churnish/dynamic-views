@@ -13,7 +13,6 @@
 - **Image viewer**: ALWAYS write 'image viewer' ('img viewer' in chat) — NEVER bare 'viewer' or 'lightbox'. Obsidian's own is the 'native image viewer'. Identifiers and quoted native names (`viewerScope`, `.lightbox`, `--lightbox-background`) are exempt.
 - **Standalone, embedded and code block bases**: A base opened from its `.base` file in a tab of its own is a 'standalone base'. One placed in a note with `![[File.base]]` is an 'embedded base' (an 'embed'), and one written into a note as a ` ```base ` code block is a 'code block base'. To cover both of the last two, say 'in a note' or name both — NEVER 'embedded' alone. NEVER call a standalone base 'full-tab' or a 'Bases tab'.
 - **Avoid 'base'**: NEVER use 'base' to mean 'default' in comments, docs, file names, function/class/variable names, or any user-facing text — ambiguous with Obsidian's Bases core plugin. Use synonyms like 'standard', 'core', and 'initial' instead.
-- **Style Settings**: NEVER abbreviate to 'SS' in comments, docs, or user-facing text. ALWAYS use the full name 'Style Settings'. To refer to a singular option, use 'style setting' (lowercase).
 - **Slide vs scrub**: In multi-image navigation contexts, 'Slide' refers ONLY to the slideshow navigation mode and 'scrub' ONLY to position-driven frame changes. 'Swipe' is the touch gesture and works in both modes. NEVER pair them as 'swipe/slide'. Motion descriptions elsewhere (full screen bar slide, slide-in animations) are unaffected.
 - **Text preview**: When referring to the Markdown-stripped text shown on cards, ALWAYS use 'text preview' NOT 'preview'. Use 'previews' (plural) ONLY when referring to both text preview and thumbnail image format collectively.
 - **Properties**: In user-facing text, use 'properties' (NOT 'frontmatter', 'front-matter', or 'YAML') when referring to YAML metadata at the top of Markdown files. 'Frontmatter' and 'YAML' are acceptable in code, comments, docs, and tests.
@@ -31,7 +30,7 @@ See [docs/patterns/popout-window-safety.md](docs/patterns/popout-window-safety.m
 |---|---|
 | **@docs/overview.md** | First time working on this codebase, or need a high-level understanding of the plugin architecture and systems. |
 | **@docs/principles.md** | Making trade-off decisions — what the plugin prioritizes and why. |
-| **@docs/project-structure.md**, **@docs/index.md** | Reading or editing any file in the codebase. ALWAYS update both when adding, removing, or renaming source, test, or doc files. |
+| **@docs/project-structure.md**, **@docs/README.md** | Reading or editing any file in the codebase. ALWAYS update both when adding, removing, or renaming source, test, or doc files. |
 | **@docs/patterns/plugin-view-navigation.md** | Probing, querying, or targeting Dynamic Views elements via CDP, WebKit Inspector, or DOM queries — correct selectors, DOM hierarchy, and platform-specific probing patterns. |
 | **@docs/patterns/view-configuration.md** | Configuring per-view settings for Bases — setting keys, defaults, ranges, templates, and workflows. |
 | **@obsidian-guidelines/main.md**, **@obsidian-guidelines/additional.md** | Working on plugin code, submissions, or review compliance. |

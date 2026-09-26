@@ -13,14 +13,9 @@ import {
   createCardDataContext,
   transformBasesEntries,
 } from '../core/data-transform';
-import {
-  getCardSpacing,
-  getCompactBreakpoint,
-  clearStyleSettingsCache,
-  getStyleSettingsLayoutHash,
-} from '../utils/style-settings';
+import { getCardSpacing } from '../utils/card-spacing';
 import { applyHoverScale, cardReadsHoverScale } from '../core/hover-and-touch';
-import { GRID_VIEW_TYPE } from '../constants';
+import { GRID_VIEW_TYPE, PLUGIN_SETTINGS } from '../constants';
 import {
   computeRenderHashes,
   detectEntryChanges,
@@ -188,8 +183,6 @@ export class DynamicViewsGridView extends CardViewShared {
   private get win(): OwnerWindow {
     return this.observerWindow ?? window;
   }
-  private currentCardSize: number = 400;
-  private currentMinColumns: number = 1;
   private feedContainerRef: { current: HTMLElement | null } = { current: null };
   private previousVirtualItemCount: number = 0;
   private isUpdatingColumns: boolean = false;
@@ -440,7 +433,7 @@ export class DynamicViewsGridView extends CardViewShared {
       const groupCards = Array.from(
         groupEl.querySelectorAll<HTMLElement>('.card')
       );
-      syncResponsiveClasses(groupCards);
+      syncResponsiveClasses(groupCards, settings.compactBreakpoint);
       initializeScrollGradients(groupEl);
       initializeTextPreviewClamp(groupEl);
       setHoverScaleForCards(groupCards);
@@ -510,13 +503,15 @@ export class DynamicViewsGridView extends CardViewShared {
   }
 
   /** Calculate grid column count based on container width and card size */
-  private calculateColumnCount(): number {
+  private calculateColumnCount(
+    settings: Pick<ResolvedSettings, 'cardSize' | 'minimumColumns'>
+  ): number {
     // Use getBoundingClientRect for actual rendered width (clientWidth rounds fractional pixels)
     const containerWidth = Math.floor(
       this.containerEl.getBoundingClientRect().width
     );
-    const cardSize = this.currentCardSize;
-    const minColumns = this.currentMinColumns;
+    const cardSize = settings.cardSize;
+    const minColumns = settings.minimumColumns;
     const gap = getCardSpacing(this.containerEl);
     return Math.max(
       minColumns,
@@ -545,6 +540,7 @@ export class DynamicViewsGridView extends CardViewShared {
     this.containerEl = scrollEl.createDiv({
       cls: 'dynamic-views dynamic-views-bases-container',
     });
+    this.registerScrollSourceWatch();
 
     const plugin = this.requirePlugin();
 
@@ -567,20 +563,17 @@ export class DynamicViewsGridView extends CardViewShared {
     // Setup full screen mobile scrolling (deferred — navbar may not exist yet on Android)
     if (Platform.isPhone) this.initFullScreen();
 
-    // Watch for Style Settings and plugin settings changes
-    this.bindStyleObserver();
-    this.register(() => this.disconnectStyleObserver?.());
-    // Obsidian-level font and theme changes reach no Style Settings observer.
+    // Theme and font changes move text metrics without resizing a card
     this.bindFontChangeRemeasure();
     this.bindDeletedPathTracking();
 
-    // Detect popout move: sync body classes + rebind observer to new document
+    // Detect popout move: rebind observers to the new document
     this.registerEvent(
       this.app.workspace.on('layout-change', () => {
         const ownerDoc = this.containerEl.ownerDocument;
         if (ownerDoc !== this.currentDoc) {
           this.currentDoc = ownerDoc;
-          this.handleDocumentChange(ownerDoc);
+          this.handleDocumentChange();
           // No resetPersistentWidthCache: its entries are keyed by file and property pairing and checked against the card's current width on every read, and a window move changes neither — clearing it would only throw away every open view's widths.
           // Re-render to recalculate layout with new window context
           this.onDataUpdated();
@@ -668,7 +661,7 @@ export class DynamicViewsGridView extends CardViewShared {
     const ownerDoc = this.containerEl.ownerDocument;
     if (ownerDoc !== this.currentDoc) {
       this.currentDoc = ownerDoc;
-      this.handleDocumentChange(ownerDoc);
+      this.handleDocumentChange();
     }
 
     // Handle template toggle changes (Obsidian calls onDataUpdated for config changes)
@@ -679,7 +672,12 @@ export class DynamicViewsGridView extends CardViewShared {
       IMAGE_ASPECT_RATIO_VAR
     );
     const textPreviewLinesBefore = this.readTextPreviewLines();
-    applyCssOnlySettings(this.config, this.containerEl);
+    applyCssOnlySettings(
+      this.config,
+      this.containerEl,
+      this.plugin?.persistenceManager.getPluginSettings()
+        .subtitleOverflowScroll ?? PLUGIN_SETTINGS.subtitleOverflowScroll
+    );
     // A RAISED image ratio changes no layout by itself, so nothing would schedule
     // the equalize pass that the new ratio needs. equalizeRowHeights writes
     // --row-cover-aspect-ratio / --row-poster-aspect-ratio as literals, and the
@@ -836,7 +834,6 @@ export class DynamicViewsGridView extends CardViewShared {
       const sortMethod = getSortMethod(this.config);
       const orderingKey = this.orderingKey();
       const visibleProperties = this.config.getOrder();
-      const styleSettingsHash = this.refreshStyleSettingsHash();
 
       const {
         settingsHash,
@@ -852,8 +849,6 @@ export class DynamicViewsGridView extends CardViewShared {
         collapsedGroups: this.collapsedGroups,
         isShuffled: this.sortState.isShuffled,
         shuffleOrder: this.sortState.order,
-        styleSettingsHash,
-        styleSettingsLayoutHash: getStyleSettingsLayoutHash(),
         orderingKey,
         propertyLabels: this.propertyLabelsKey(
           visibleProperties,
@@ -1153,10 +1148,7 @@ export class DynamicViewsGridView extends CardViewShared {
         !!this.deferredMountState &&
         this.virtualItemCount > DEFERRED_MOUNT_THRESHOLD;
 
-      // Update card size and min columns before calculating columns
-      this.currentCardSize = settings.cardSize;
-      this.currentMinColumns = settings.minimumColumns;
-      const cols = this.calculateColumnCount();
+      const cols = this.calculateColumnCount(settings);
 
       if (useDeferredMount) {
         // Estimate per-card height from saved scroll state, accounting for
@@ -1309,9 +1301,6 @@ export class DynamicViewsGridView extends CardViewShared {
       this.focusCleanup?.();
       this.focusCleanup = initializeContainerFocus(feedEl);
 
-      // Cleared again after the content await: refreshStyleSettingsHash() cleared it before the load, and a Style Settings write during the load would otherwise render through reads cached before it
-      clearStyleSettingsCache();
-
       // Render groups with headers
       let displayedSoFar = 0;
       for (const processedGroup of processedGroups) {
@@ -1439,7 +1428,7 @@ export class DynamicViewsGridView extends CardViewShared {
         const renderedCards = Array.from(
           feedEl.querySelectorAll<HTMLElement>('.card')
         );
-        syncResponsiveClasses(renderedCards);
+        syncResponsiveClasses(renderedCards, settings.compactBreakpoint);
         initializeScrollGradients(feedEl);
         initializeTextPreviewClamp(feedEl);
         setHoverScaleForCards(renderedCards);
@@ -1519,12 +1508,15 @@ export class DynamicViewsGridView extends CardViewShared {
             // Guard: skip if container disconnected from DOM
             if (!this.containerEl?.isConnected) return;
 
+            const rvSettings = this.lastRenderedSettings;
+            if (!rvSettings) return;
+
             // Guard against reentrant calls
             if (this.isUpdatingColumns) return;
             this.isUpdatingColumns = true;
 
             try {
-              const cols = this.calculateColumnCount();
+              const cols = this.calculateColumnCount(rvSettings);
 
               // Sync measurement lane width (WebKit only)
               if (this.measureLane) {
@@ -1562,9 +1554,6 @@ export class DynamicViewsGridView extends CardViewShared {
                 // a stuck flag blocks every future virtual-scroll sync
                 try {
                   if (!this.containerEl?.isConnected) return;
-
-                  const rvSettings = this.lastRenderedSettings;
-                  if (!rvSettings) return;
 
                   // Refresh group offsets — column change reflows CSS Grid
                   this.refreshGroupOffsets();
@@ -1672,7 +1661,10 @@ export class DynamicViewsGridView extends CardViewShared {
                     .filter((v) => v.el)
                     .map((v) => v.el!);
                   setHoverScaleForCards(mountedCards);
-                  syncResponsiveClasses(mountedCards);
+                  syncResponsiveClasses(
+                    mountedCards,
+                    rvSettings.compactBreakpoint
+                  );
                   initializeScrollGradients(this.feedContainerRef.current!);
                 } finally {
                   this.isLayoutBusy = false;
@@ -1694,7 +1686,7 @@ export class DynamicViewsGridView extends CardViewShared {
                     const cards = Array.from(
                       feed.querySelectorAll<HTMLElement>('.card')
                     );
-                    syncResponsiveClasses(cards);
+                    syncResponsiveClasses(cards, rvSettings.compactBreakpoint);
                     setHoverScaleForCards(cards);
                     initializeScrollGradients(feed);
                   });
@@ -1729,7 +1721,11 @@ export class DynamicViewsGridView extends CardViewShared {
             // back through pendingHiddenRender, not through this pass.
           } else if (width !== this.lastObservedWidth) {
             // A column change has to land in the SAME frame the width changes — deferring it leaves the old count applied to the new width, measured at ~68ms of 5 cards crushed into a 2-column pane. calculateColumnCount reads getBoundingClientRect, which is free here because observer callbacks run post-layout.
-            const cols = this.calculateColumnCount();
+            const rvSettings = this.lastRenderedSettings;
+            // The render that created this observer recorded its settings first, so the fallback only satisfies the type — and leaves updateColumns' own guard to bail
+            const cols = rvSettings
+              ? this.calculateColumnCount(rvSettings)
+              : this.lastColumnCount;
             if (this.resizeRafId !== null)
               this.win.cancelAnimationFrame(this.resizeRafId);
             if (cols !== this.lastColumnCount) {
@@ -2050,7 +2046,7 @@ export class DynamicViewsGridView extends CardViewShared {
           // Height-lock + deferred passes (same as mountVirtualItem)
           handle.el.style.height = `${vItem.height}px`;
           handle.el.addClass('dynamic-views-height-locked');
-          syncResponsiveClasses([handle.el]);
+          syncResponsiveClasses([handle.el], settings.compactBreakpoint);
           setHoverScaleForCards([handle.el]);
           this.newlyMountedEls.push(handle.el);
           this.scheduleMountRemeasure();
@@ -2217,9 +2213,6 @@ export class DynamicViewsGridView extends CardViewShared {
         return;
       }
 
-      // Clear CSS variable cache for this batch
-      clearStyleSettingsCache();
-
       // Render new cards, handling group boundaries
       // Use captured prevCount/currCount to avoid race conditions
       let displayedSoFar = 0;
@@ -2349,7 +2342,7 @@ export class DynamicViewsGridView extends CardViewShared {
       // Batch-initialize scroll gradients for newly rendered cards only
       if (newCardEls.length > 0) {
         // Sync responsive classes before gradient init (ResizeObservers are async)
-        syncResponsiveClasses(newCardEls);
+        syncResponsiveClasses(newCardEls, settings.compactBreakpoint);
         // Initialize gradients for new cards only (avoids
         // re-scanning old content-hidden cards in the container)
         initializeScrollGradientsForCards(newCardEls);
@@ -2752,7 +2745,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
     if (this.measureLane) {
       // WebKit: render into measurement lane, run ALL deferred passes, read height
-      syncResponsiveClasses([handle.el]);
+      syncResponsiveClasses([handle.el], settings.compactBreakpoint);
       setHoverScaleForCards([handle.el]);
       initializeScrollGradientsForCards([handle.el]);
       initializeTextPreviewClampForCards([handle.el]);
@@ -2805,7 +2798,7 @@ export class DynamicViewsGridView extends CardViewShared {
       }
 
       // Compact-mode from cached card width — avoids offsetWidth read
-      const compactBreakpoint = getCompactBreakpoint();
+      const compactBreakpoint = settings.compactBreakpoint;
       if (
         compactBreakpoint > 0 &&
         this.lastMeasuredCardWidth > 0 &&
@@ -3487,7 +3480,6 @@ export class DynamicViewsGridView extends CardViewShared {
     equalizeRowRatios(config, {
       settings: this.lastRenderedSettings,
       isPaneCollapsed: () => this.scrollEl.clientHeight === 0,
-      bodyClasses: this.containerEl.ownerDocument.body.classList,
       groups: this.virtualItemsByGroup,
       columns: this.lastColumnCount,
       readAspectRatio: (el) =>
@@ -3531,7 +3523,10 @@ export class DynamicViewsGridView extends CardViewShared {
       // Full responsive sync + hover scale after lock release — corrects
       // cached approximations from mountVirtualItem. Batched: 1 forced
       // layout for all newly mounted cards instead of per-card.
-      syncResponsiveClasses(newEls);
+      syncResponsiveClasses(
+        newEls,
+        this.lastRenderedSettings.compactBreakpoint
+      );
       setHoverScaleForCards(newEls);
 
       initializeScrollGradientsForCards(newEls);

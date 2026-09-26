@@ -2,7 +2,7 @@
 title: Plugin overview
 description: High-level overview of the Dynamic Views plugin — what it does, architecture, data flow, and major systems.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-30
+updated: 2026-09-26
 ---
 # Plugin overview
 
@@ -87,19 +87,20 @@ updated: 2026-08-30
 - SCSS source lives in [styles/](../styles/), compiled via `npm run css` (Dart Sass, no autoprefixer) to `styles.css`.
 - Entry point: [main.scss](../styles/main.scss).
 - Card-specific partials: [styles/card/](../styles/card/).
-- Dynamic Views integrates with the Style Settings plugin via a YAML comment block in [_style-settings.scss](../styles/_style-settings.scss).
+- Display settings — card typography, image, and layout options — are typed plugin settings (`DisplaySettings` in [types.ts](../src/types.ts)). [display-styles.ts](../src/core/display-styles.ts) writes them onto every open document (main window and popouts) as body classes and CSS variables the stylesheet reads.
 - Derived CSS custom properties are defined in [_variables.scss](../styles/_variables.scss).
-- See [patterns/css-variable-wrapping.md](patterns/css-variable-wrapping.md) and [patterns/style-settings-fallbacks.md](patterns/style-settings-fallbacks.md) for conventions.
+- See [patterns/css-variable-wrapping.md](patterns/css-variable-wrapping.md) for conventions.
 
 ## Settings system
 
-- Settings resolve through three layers: hardcoded defaults, an optional saved template (per view type), and per-view runtime config.
+- Per-view settings resolve through three layers: hardcoded defaults, an optional saved template (per view type), and per-view runtime config.
 - Only non-default values are persisted (sparse storage). Stale keys from older plugin versions are cleaned up automatically.
 - See [arch/settings-resolution.md](arch/settings-resolution.md) for the full resolution chain, type coercion rules, and invariants.
+- Plugin-level and display settings are configured in the plugin's own settings tab ([plugin-settings.ts](../src/plugin-settings.ts)), organized into pages (Text, Images, Cards and view, Date and time, Other) — see [config-reactivity.md](arch/config-reactivity.md#plugin-settings-reactivity) for how a change there reaches the page and card rendering.
 
 ## Testing
 
 - Tests mirror `src/` in [tests/](../tests/).
 - Run via Vitest with jsdom (`npm test`).
 - An Obsidian API mock lives at [tests/\_\_mocks\_\_/obsidian.ts](../tests/__mocks__/obsidian.ts).
-- See [index.md](index.md) for the full doc index with "read before" guidance for each architecture and pattern doc.
+- See [README.md](README.md) for the full doc index with "read before" guidance for each architecture and pattern doc.

@@ -5,6 +5,7 @@ import {
   repositionWithStableColumns,
   computeGreedyColumnHeights,
   computeSyntheticGroupOffsets,
+  isFixedHeightForMasonry,
   mergeIncrementalResult,
   shouldRebalance,
   assignBalancedTail,
@@ -1061,5 +1062,29 @@ describe('masonry-layout', () => {
       expect(merged.columnAssignments).toEqual([0, 1, 2, 3, 0, 0, 2, 1, 3, 0]);
       expect(merged.containerHeight).toBe(1300);
     });
+  });
+
+  describe('isFixedHeightForMasonry', () => {
+    it.each(['grid', 'masonry', 'both', 'none'] as const)(
+      'should return true for crop whatever Trim letterbox bars says (%s)',
+      (trimBars) => {
+        expect(isFixedHeightForMasonry(trimBars, 'crop')).toBe(true);
+      }
+    );
+
+    // The setting names the views that trim, so one leaving Masonry out keeps the full slider height there
+    it.each(['grid', 'none'] as const)(
+      'should return true for contain when trimming is off for Masonry (%s)',
+      (trimBars) => {
+        expect(isFixedHeightForMasonry(trimBars, 'contain')).toBe(true);
+      }
+    );
+
+    it.each(['masonry', 'both'] as const)(
+      'should return false for contain when trimming is on for Masonry (%s)',
+      (trimBars) => {
+        expect(isFixedHeightForMasonry(trimBars, 'contain')).toBe(false);
+      }
+    );
   });
 });

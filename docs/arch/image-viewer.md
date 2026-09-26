@@ -13,6 +13,7 @@ See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/bl
 | Export | Role |
 |---|---|
 | `handleImageViewerTrigger()` | Entry point for card image clicks |
+| `noteImageViewerTriggerPress()` | Records, on `pointerdown`, whether the press behind a card image click came from a hover pointer — the gate on that click's cursor seed |
 | `setViewerImageSet()` | Registers a card's `PreloadState` at render time — its live `imageUrls` is the navigable image set |
 | `cleanupAllViewers()` | Force teardown on view destruction |
 | `closeAllViewers()` | Closes every open image viewer, wherever its owning view lives |
@@ -141,8 +142,8 @@ That sharing is the fix, not an incidental tidy-up. Native uses `Math.max` on op
 | Source rect `src` | The **card image's** rect, not the embed's. The embed is what was clicked; the image is what the animation has to land on |
 | Rendered box | `k = min(cw / naturalW, ch / naturalH)`, then `naturalW × k` by `naturalH × k`, where `cw`/`ch` are `imgEl.offsetWidth`/`offsetHeight` minus `2 × paddingLeft`. The image viewer's image is `object-fit: contain` inside a padded `box-sizing: border-box` box, so neither its rect nor its content box is reliably the box its pixels occupy |
 | Scale `s` | `min(src.w / shownW, src.h / shownH)` when the **card image's** own `object-fit` is `contain`, `max(...)` otherwise. The same expression at both ends |
-| Offset | `src` centre minus `imgEl` rect centre, on each axis |
-| Clip | `inset(insetY px insetX px)`, with `insetX = max(0, (offsetWidth − src.w / s) / 2)` and the same for Y |
+| Offset | The card's **rendered-image centre** — not `src`'s own centre — minus `imgEl` rect centre, on each axis. `object-position` places that centre inside `src`: a percentage of the free space (`src.w − renderedW`, negative when the image overflows, as under `cover`), a length, or centred as the fallback |
+| Clip | `inset(insetTop px insetRight px insetBottom px insetLeft px)` — a window placed by the same object-position offset rather than split evenly, so a top- or bottom-aligned crop lands on the rows the card shows |
 
 Cards crop by default — `.card-thumbnail img` and `.card-cover img` are `object-fit: cover` until the container's `.image-fit-contain` class flips them (`styles/card/_previews.scss`, `styles/card/_cover-elements.scss`) — so `cover` is the common branch, not the exception.
 
@@ -154,12 +155,10 @@ Scale alone lands the whole letterboxed image on a card that shows only a crop o
 
 **One formula serves both fits — do not branch here.** On a 605×900 element with 8px padding, rendering 589×884, against a 128×128 card:
 
-| Card fit | `s` | insetX | insetY | Result |
-|---|---|---|---|---|
-| `contain` | 0.1448 | 0 | 8 | Exactly the padding, which should never show |
-| `cover` | 0.2172 | 8 | 155.5 | A 589×589 window scaling to the card's 128×128 crop |
-
-**Known limitation**: splitting the inset evenly assumes `object-position: center`, which the stylesheet sets for every card image today. A non-centred crop would need the inset distributed by that position instead of halved.
+| Card fit | `s` | insetTop | insetRight | insetBottom | insetLeft | Result |
+|---|---|---|---|---|---|---|
+| `contain` | 0.1448 | 8 | 0 | 8 | 0 | Exactly the padding, which should never show |
+| `cover` | 0.2172 | 155.5 | 8 | 155.5 | 8 | A 589×589 window scaling to the card's 128×128 crop |
 
 The transform is written as `translate(dx px, dy px) scale(s)` and the clip as `inset(…)`, both on the image, and both animate to (open) or from (close) the identity pose — `translate(0px, 0px) scale(1)` and `inset(0px)`, held together in the `VIEWER_FLIP_IDENTITY` constant.
 
@@ -479,6 +478,7 @@ Two mutations happen *before* the try block — the body zoom class, and `viewer
 - **`viewerListenerCleanups`**: Keyboard/click/touch listener cleanup. Pruned per clone by `cleanupAllViewers()`.
 - **`openViewerClosers`**: One closer per open image viewer, keyed by clone. Backs the exported `closeAllViewers()`, which `main.ts` calls instead of stripping `is-zoomed`. Also backs `hasOpenViewer()`, which lets `keyboard-nav.ts` skip a document-wide `.is-zoomed` query on every arrow keypress — sound because the clone is the only element that ever carries that class, so an empty map means the query would have found nothing in any document.
 - **`viewerCursorPositions`**: Last pointer position over each overlay, `WeakMap`-keyed by the source embed. Read on close to decide hover-intent restore and scrub resume.
+- **`triggerPressFromHoverPointer`**: Whether the press that began the next click on each source embed came from a hover pointer, `WeakMap`-keyed by the embed. Written by `noteImageViewerTriggerPress()`, read and deleted by that click; only a `true` entry lets the click seed `viewerCursorPositions`.
 
 The wheel listener needs no map: it is removed inside `desktopCleanup`, which closes over both the handler and the container, with the same `WHEEL_OPTIONS` object used to add it.
 
@@ -511,10 +511,11 @@ Both post-close restorations are handed to `restoreViewerSource()`, a private he
 - **Hover intent**: Restores `.interact` and `.interact-hover` on the original card to work around an Electron hit-testing issue where `:hover` and `mouseenter` are unreliable after clone overlay removal. The `restoreHoverIntent` parameter (default `true`) is `false` when a new image viewer pre-empts the current one. When the cursor is outside the card both classes are removed instead — the `pointerleave` that would normally clear them already fired under the overlay and will not fire again, and a stranded `.interact-hover` holds the image zoom open. Gated on `canHoverInput`, matching the hover-intent wiring in `shared-renderer.ts`.
 - **Scrub resume**: Tracks the hover pointer in the `viewerCursorPositions` `WeakMap`. On close, dispatches a synthetic `pointermove` to resume scrubbing if the pointer is still over a multi-image cover or thumbnail, and a `pointerleave` if it is out of bounds or untracked. Both must be `PointerEvent`s carrying `pointerType: 'mouse'` — the scrub handlers bind `pointermove`/`pointerleave` and gate on `isHoverPointer`, so a `MouseEvent` reaches no listener and fails silently.
 - **What gets tracked**: Only hover pointers — a mouse, a trackpad, or an Apple Pencil in hover range — ever supply a position, so a finger never does:
-  - The trigger seeds the click position, but only on a `canHover` device. WebKit reports every tap's `click` as `pointerType: 'mouse'`, so the event cannot say what made it.
+  - The trigger seeds the click position, but only when the `pointerdown` that began the click came from a hover pointer. `noteImageViewerTriggerPress`, registered in the capture phase by `shared-renderer.ts`, records that per embed, and the click consumes it. WebKit reports every tap's `click` as `pointerType: 'mouse'`, and a trackpad iPad matches `any-hover`, so neither the click nor a media query can tell a tap from a trackpad click.
   - The overlay records `pointerover` and `pointermove` filtered through `isHoverPointer`. `pointerover` catches a Pencil already hovering where the overlay opens, which WebKit reports the moment it appears. `mousemove` is not used: its compatibility events carry no `pointerType`, so a Pencil and a finger look alike.
   - A hover-pointer `pointerleave` on the overlay drops the position. That covers a mouse leaving the window and a Pencil lifted out of range, which WebKit reports as a pen `pointerleave` at `-1, -1`. A Pencil tap fires one too, but its hover moves resume straight after.
-- **Untracked pointer**: With no position left, the close counts as a leave. The hover source is released, and the `pointerleave` returns a multi-image surface to its first image, rewinding the touch-swipe index with it so the next swipe steps on from there. A finger-only device always takes this path.
+- **Untracked pointer**: With no position left, the close counts as a leave. The hover source is released, and the `pointerleave` returns a scrubbed multi-image surface to its first image, rewinding the touch-swipe index with it so the next swipe steps on from there.
+- **Slid frame**: Scrub resets, slide keeps. A touch swipe marks its surface `data-slid-frame` when it slides a frame in, and the close skips both the resume and the reset for a marked surface, on every device and wherever the pointer rests; the swipe index stays with the frame. A hover scrub over the surface, or a hover leave's reset, clears the mark.
 
 ## Key types
 

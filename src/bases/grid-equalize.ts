@@ -2,19 +2,13 @@
  * Grid row equalization for contain-fit covers and posters: every card in a row
  * takes the tallest image ratio in that row.
  *
- * Pure apart from the element writes — the view hands in its settings, body
- * classes, per-group items, column count and a computed-style reader — so tests
- * drive the shipped function rather than a copy of it.
+ * Pure apart from the element writes — the view hands in its settings,
+ * per-group items, column count and a computed-style reader — so tests drive
+ * the shipped function rather than a copy of it.
  */
 
 import type { ResolvedSettings } from '../types';
 import type { VirtualItem } from '../core/virtual-scroll';
-import {
-  TRIM_COVER_BARS_MASONRY,
-  TRIM_COVER_BARS_NONE,
-  TRIM_POSTER_BARS_MASONRY,
-  TRIM_POSTER_BARS_NONE,
-} from '../core/constants';
 
 /** One image format's equalization rules. */
 export interface RowEqualizeConfig {
@@ -23,8 +17,8 @@ export interface RowEqualizeConfig {
   /** Cards failing this contribute ratio 0 instead of their own value.
    *  Omitted = every matched card contributes. */
   hasRatio?: (el: HTMLElement) => boolean;
-  /** Body classes under which Grid keeps the full slider height instead of trimming. */
-  fixedClasses: { masonry: string; none: string };
+  /** The format's Trim letterbox bars setting. Grid keeps the full slider height instead of trimming when it names Masonry alone or neither view. */
+  trimKey: 'trimCoverBars' | 'trimPosterBars';
   /** Remove the variable instead of writing 0 when no card in the row has a ratio. */
   clearWhenRowHasNoRatio?: boolean;
   cssVariable: string;
@@ -32,10 +26,12 @@ export interface RowEqualizeConfig {
 
 /** The view state one equalization pass reads. */
 export interface RowEqualizeContext {
-  settings: Pick<ResolvedSettings, 'imageFormat' | 'imageFit'> | null;
+  settings: Pick<
+    ResolvedSettings,
+    'imageFormat' | 'imageFit' | 'trimCoverBars' | 'trimPosterBars'
+  > | null;
   /** Consulted only after the format matches — see equalizeRowRatios. */
   isPaneCollapsed: () => boolean;
-  bodyClasses: Pick<DOMTokenList, 'contains'>;
   groups: ReadonlyMap<string | undefined, readonly Pick<VirtualItem, 'el'>[]>;
   columns: number;
   /** The card's computed --actual-aspect-ratio. */
@@ -57,11 +53,9 @@ export function equalizeRowRatios(
   // Same collapsed-pane bail as remeasureMountedCards: a background tab invalidates every card's style data, so the per-card --actual-aspect-ratio reads below each force a full recalc rather than hitting clean style. Measured at ~12x the laid-out cost, to equalize rows nobody can see that are recomputed on return anyway.
   if (ctx.isPaneCollapsed()) return;
 
-  // Grid trims by default; only -masonry or -none keeps the full slider height.
-  // Matches the CSS :not(-masonry, -none) gate — no class = trimming.
-  const { masonry, none } = config.fixedClasses;
-  const isFixedHeightActive =
-    ctx.bodyClasses.contains(masonry) || ctx.bodyClasses.contains(none);
+  // Grid trims unless the setting names Masonry alone or neither view — the CSS takes the same gate from the setting's :not(-masonry, -none) body classes.
+  const trimBars = ctx.settings?.[config.trimKey];
+  const isFixedHeightActive = trimBars === 'masonry' || trimBars === 'none';
   // A cropped image fills its box via object-fit, so it has no letterbox bars
   // to trim and the CSS trim rules are gated to .image-fit-contain. Matches
   // that gate — crop has no reader for the row variable.
@@ -147,10 +141,7 @@ export const COVER_ROW_EQUALIZE: RowEqualizeConfig = {
     el.classList.contains('image-ratio-known') &&
     el.classList.contains('has-cover'),
   clearWhenRowHasNoRatio: true,
-  fixedClasses: {
-    masonry: TRIM_COVER_BARS_MASONRY,
-    none: TRIM_COVER_BARS_NONE,
-  },
+  trimKey: 'trimCoverBars',
   cssVariable: '--row-cover-aspect-ratio',
 };
 
@@ -161,9 +152,6 @@ export const POSTER_ROW_EQUALIZE: RowEqualizeConfig = {
   // every card in the row resolves to the same height.
   matchCard: (el) => el.classList.contains('image-format-poster'),
   hasRatio: (el) => el.classList.contains('has-poster'),
-  fixedClasses: {
-    masonry: TRIM_POSTER_BARS_MASONRY,
-    none: TRIM_POSTER_BARS_NONE,
-  },
+  trimKey: 'trimPosterBars',
   cssVariable: '--row-poster-aspect-ratio',
 };

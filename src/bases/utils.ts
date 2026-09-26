@@ -203,12 +203,6 @@ export function setupIndicatorRestoreTriggers(
   );
 }
 
-import {
-  preserveTextPreviewHeadings,
-  preserveTextPreviewNewlines,
-  getOmitFirstLineMode,
-} from '../utils/style-settings';
-
 /** Interface for Bases config groupBy property */
 export interface BasesGroupBy {
   property?: string;
@@ -651,8 +645,6 @@ export async function loadContentForEntries(
       settings.textPreviewProperty
     );
     const titleProperties = splitPropertyNames(settings.titleProperty);
-    // Read once for the batch: it both gates the title below and goes to the loader
-    const omitFirstLine = getOmitFirstLineMode();
     const textPreviewEntries = entries
       // The primary corruption gate: an entry already in the cache never reaches
       // the loaders at all, so keying this on the file rather than the path is
@@ -675,7 +667,8 @@ export async function loadContentForEntries(
             const timestamp = resolveTimestampProperty(
               prop,
               entry.file.stat.ctime,
-              entry.file.stat.mtime
+              entry.file.stat.mtime,
+              settings
             );
             if (timestamp) {
               textPreviewData = timestamp;
@@ -694,6 +687,7 @@ export async function loadContentForEntries(
             if (timestampData) {
               textPreviewData = formatTimestamp(
                 timestampData.timestamp,
+                settings,
                 timestampData.isDateOnly,
                 isTimestampProperty(prop, settings)
               );
@@ -717,7 +711,7 @@ export async function loadContentForEntries(
 
         // Only a Markdown note the loader will read and compare needs the title: a property value or a non-Markdown file resolves without the note, and nothing else here reads it
         const comparesFirstLine =
-          omitFirstLine === 'ifMatchesTitle' &&
+          settings.omitFirstLine === 'ifMatchesTitle' &&
           settings.showNoteContent &&
           entry.file.extension === 'md' &&
           !hasTextPreviewValue(textPreviewData);
@@ -749,9 +743,9 @@ export async function loadContentForEntries(
       app,
       {
         showNoteContent: settings.showNoteContent,
-        omitFirstLine,
-        preserveHeadings: preserveTextPreviewHeadings(),
-        preserveNewlines: preserveTextPreviewNewlines(),
+        omitFirstLine: settings.omitFirstLine,
+        preserveHeadings: settings.textPreviewPreserveHeadings,
+        preserveNewlines: settings.textPreviewPreserveLineBreaks,
       },
       textPreviews
     );

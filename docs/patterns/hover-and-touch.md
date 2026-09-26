@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-26
 ---
 # Hover and touch interactions
 
@@ -170,7 +170,7 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Poster overlay reveal**                                                  | CSS `.poster-hover-active` via `canPrimaryHover`  | No (tap-to-reveal)                                   | --                                   |
 | **Poster content display reveal**                                          | CSS `.poster-hover-active` via `canPrimaryHover`  | No (tap-to-reveal)                                   | --                                   |
 | **Slideshow nav arrow reveal**                                             | CSS `.interact` scoped (hover-only)               | Same                                                 | --                                   |
-| **Theme image dim suppression** -- opacity to 1                            | CSS `.interact` class (no media query)            | Same                                                 | `.interact`                          |
+| **Dark-mode image dim reveal** (Dim images in dark mode setting) -- opacity to 1 | CSS `.interact` class (no media query); `.viewer-active` while the image viewer is open | Same                                                 | `.interact`; `.dynamic-views-swiped` after a swipe |
 | **Cover/thumbnail scrubbing** (hover)                                      | `onPointerMove` + `isHoverPointer`                | Same                                                 | --                                   |
 | **Cover/thumbnail scrubbing** (touch)                                      | --                                                 | --                                                    | `.scrub-hover` (horizontal swipe > 10px) |
 | **Slideshow wheel gesture guard**                                          | `requiresHoverIntent` flag via `canHover`         | Same                                                 | --                                   |
@@ -180,6 +180,13 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Keyboard nav activation** -- hover-to-start                              | `setupHoverIntent` via `canHover`                 | Same                                                 | --                                   |
 | **Card container z-index stacking** -- `.has-hover-card`                   | `setupHoverIntent` (Bases only)                   | Same                                                 | `setupTouchPress` (Bases only)       |
 | **Non-card UI hovers** (plugin settings)                                   | CSS bare `:hover` in `@media (any-hover: hover)`  | CSS `:hover` fires for pen proximity                 | system `:active`                     |
+
+The row above is gated by `.interact` because it is the plugin's own **Dim images in dark mode** setting revealing on hover/touch. Two more states hold an image at full strength:
+
+- **`.viewer-active` on the card**: the image viewer's source card stays at full strength while the viewer is open. The close teardown removes the class in the same task as the viewer's own full-strength image, so the card fades down to the dim rather than switching.
+- **`.dynamic-views-swiped` on a `.card-cover` or `.card-thumbnail`**: a surface a touch swipe navigated stays at full strength until its multi-image icon returns — scroll, a tap elsewhere, the pane losing focus, or another card's swipe. `claimIndicator()` sets both marks and every restore clears both; see [image-navigation.md](../arch/image-navigation.md#indicator-exclusivity-and-restore).
+
+A theme's own image dimming is suppressed separately and unconditionally — not by any interaction class — see [image-loading.md](../arch/image-loading.md#invariants) invariant 12.
 
 
 ## JS call sites

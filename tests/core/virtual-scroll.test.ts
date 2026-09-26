@@ -10,13 +10,13 @@ import {
 } from '../../src/core/virtual-scroll';
 import type { VirtualItem } from '../../src/core/virtual-scroll';
 import type { MountEstimateProfile } from '../../src/types';
-import {
-  UNMEASURED_CARD_HEIGHT,
-  TRIM_COVER_BARS_MASONRY,
-  TRIM_COVER_BARS_GRID,
-  TRIM_COVER_BARS_NONE,
-  TRIM_COVER_BARS_BOTH,
-} from '../../src/core/constants';
+import { UNMEASURED_CARD_HEIGHT } from '../../src/core/constants';
+
+// The Trim letterbox bars body classes display-styles.ts writes for covers. The stylesheet reads them; measureScalableHeight must not.
+const TRIM_COVER_BARS_GRID = 'dynamic-views-trim-cover-bars-grid';
+const TRIM_COVER_BARS_MASONRY = 'dynamic-views-trim-cover-bars-masonry';
+const TRIM_COVER_BARS_BOTH = 'dynamic-views-trim-cover-bars-both';
+const TRIM_COVER_BARS_NONE = 'dynamic-views-trim-cover-bars-none';
 
 function createCard(
   classes: string[],
@@ -112,7 +112,7 @@ describe('measureScalableHeight', () => {
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for grid card with no body class (Style Settings absent fallback)', () => {
+  it('returns wrapper height for grid card with no body class (default fallback)', () => {
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(200);
   });

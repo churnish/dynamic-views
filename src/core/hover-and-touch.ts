@@ -7,7 +7,7 @@ import {
   computeHoverScale,
 } from './constants';
 import { getOwnerWindow } from '../utils/owner-window';
-import { hasBodyClass } from '../utils/style-settings';
+import { hasBodyClass } from '../utils/body-class';
 
 /** The Enlarge rule's scope in styles/_hover-and-touch.scss (`$bases-leaf` in styles/_selectors.scss). */
 const BASES_LEAF_SELECTOR = ".workspace-leaf-content[data-type='bases']";

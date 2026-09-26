@@ -1,7 +1,7 @@
 /**
  * Behavior the Grid and Masonry card views share.
  *
- * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the Style Settings observer binding and the poster re-clip it drives, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, and ephemeral scroll intake.
+ * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, and ephemeral scroll intake.
  *
  * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
@@ -31,6 +31,9 @@ import {
 import {
   allChangesRenderInert,
   anyChangeAffectsWidths,
+  anyChangeIsCssOnly,
+  anyChangeIsRenderedDisplay,
+  anyCssOnlyChangeAffectsWidths,
 } from './change-detection';
 import { getConfigBaseFile, isUninitializedViewConfig } from './base-file';
 import {
@@ -43,12 +46,7 @@ import {
   recordConfigKind,
 } from './view-context';
 import { loadGroupFolds, saveGroupFolds } from '../core/group-fold-store';
-import {
-  clearStyleSettingsCache,
-  getCardSpacing,
-  getStyleSettingsHash,
-  setupStyleSettingsObserver,
-} from '../utils/style-settings';
+import { getCardSpacing } from '../utils/card-spacing';
 import {
   CARD_VIEWS,
   PLUGIN_SETTINGS,
@@ -59,17 +57,24 @@ import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
 import { showNotice } from '../utils/notice';
 import { sanitizeString } from '../utils/sanitize';
-import { watchUserScrollIntent } from '../core/user-scroll-intent';
+import { SCROLL_KEYS, watchUserScrollIntent } from '../core/user-scroll-intent';
 import {
   createEmbedScrollFade,
   type EmbedScrollFadeController,
 } from '../core/embed-scroll-fade';
 import {
+  CARD_SLOT_CLASS,
+  isEdgeJumpScroll,
+  isEdgeKey,
   isMountEstimateProfile,
   type VirtualItem,
 } from '../core/virtual-scroll';
-import { resetPersistentWidthCache } from '../core/property-measure';
+import {
+  remeasureCardPairs,
+  resetPersistentWidthCache,
+} from '../core/property-measure';
 import { clipPosterStaticOverflowBatch } from '../core/poster';
+import { initializeTextPreviewClamp } from '../core/text-preview-dom';
 import {
   readBasesSettings,
   claimTextRoles,
@@ -207,11 +212,10 @@ export abstract class CardViewShared extends BasesView {
     lastSettingsHash: null,
     lastPropertySetHash: null,
     lastSettingsHashExcludingOrder: null,
-    lastStyleSettingsHash: null,
     lastMtimes: new Map(),
   };
 
-  /** Declared here rather than per view: refreshStyleSettingsHash resets its text previews. */
+  /** Declared here rather than per view: the plugin settings listener resets its text previews. */
   protected contentCache: ContentCache = {
     textPreviews: new WeakMap(),
     images: new WeakMap(),
@@ -232,7 +236,6 @@ export abstract class CardViewShared extends BasesView {
   private templateCooldownSnapshot: SettingsTemplate | null = null;
 
   protected currentDoc: Document = document;
-  protected disconnectStyleObserver: (() => void) | null = null;
   protected keyboardNav: { cleanup: () => void; reattach: () => void } | null =
     null;
   protected selectionScoping: SelectionScoping | null = null;
@@ -552,22 +555,6 @@ export abstract class CardViewShared extends BasesView {
     return changed;
   }
 
-  /** This update's Style Settings content hash, read fresh, with the text preview cache dropped when the hash moved since the previous update. */
-  protected refreshStyleSettingsHash(): string {
-    // The CSS text cache is module-wide and outlives every view, so a hash-bearing option changed while no card view was open, or a CSS snippet setting one of those variables, leaves a stale read in it: hashing through it stores a stale hash, and the next update wipes every preview and renders again.
-    clearStyleSettingsCache();
-    const styleSettingsHash = getStyleSettingsHash();
-    // styleSettingsHash feeds renderHash but not settingsHash, so a toggle such as keep headings never registers as a settings change — the cached previews were extracted under the old value.
-    if (
-      this.renderState.lastStyleSettingsHash !== null &&
-      this.renderState.lastStyleSettingsHash !== styleSettingsHash
-    ) {
-      this.contentCache.textPreviews = new WeakMap();
-    }
-    this.renderState.lastStyleSettingsHash = styleSettingsHash;
-    return styleSettingsHash;
-  }
-
   /** Key of the group at the pane top, or null when ungrouped. Read before the render empties the container, which leaves no group DOM to query. */
   protected captureSearchGroupTarget(): SearchGroupTarget | null {
     const index = getTopmostVisibleGroupIndex(this.scrollEl, this.containerEl);
@@ -709,6 +696,15 @@ export abstract class CardViewShared extends BasesView {
 
   /** Both views call this on every scroll. It stamps the velocity samples and per-scroll top-left record that scrollWasInMotion and resizeAnchorPath read, then schedules the idle top-left record — trailing, so a rotation's own reflow scroll cannot overwrite the record before the first width-change callback reads it. */
   protected trackResizeScrollState(): void {
+    // Released here, not only in isEdgeJump: Masonry asks isEdgeJump only while scrolling up, so a jump away from the edge would otherwise leave the hold standing for a later keyless return to it
+    if (
+      this.edgeJumpLatch !== null &&
+      this.edgeAt(this.scrollEl.scrollTop) !== this.edgeJumpLatch
+    )
+      this.edgeJumpLatch = null;
+    // Ahead of the same-width branch, which restamps scrollMotionAt
+    if (performance.now() - this.scrollMotionAt > SCROLL_IDLE_SYNC_MS)
+      this.scrollSessionAt = performance.now();
     const width = this.scrollEl.clientWidth;
     if (width === this.scrollMotionWidth) {
       this.scrollMotionPrevAt = this.scrollMotionAt;
@@ -750,6 +746,96 @@ export abstract class CardViewShared extends BasesView {
       Math.abs(this.scrollMotionTop - this.scrollMotionPrevTop) / dt >=
       MOTION_VELOCITY_PX_PER_MS
     );
+  }
+
+  /** When Home/End or ⌘↑/⌘↓ was last pressed in this view's document. */
+  private edgeKeyAt = -Infinity;
+  /** When a wheel, touch, pointer press or step key last reached this view. */
+  private scrollInputAt = -Infinity;
+  /** When the current scroll session began: the first scroll event after SCROLL_IDLE_SYNC_MS without one, whatever moved the view. */
+  private scrollSessionAt = -Infinity;
+  /** The document onScrollKey is attached to, so a popout move can detach it there. */
+  private scrollKeyDoc: Document | null = null;
+
+  private readonly onScrollInput = (): void => {
+    this.scrollInputAt = performance.now();
+  };
+
+  private readonly onScrollKey = (e: KeyboardEvent): void => {
+    if (isEdgeKey(e)) this.edgeKeyAt = performance.now();
+    else if (SCROLL_KEYS.has(e.key)) this.scrollInputAt = performance.now();
+  };
+
+  /** Stamp the scroll sources isEdgeJump reads. Called once from each view constructor, right after containerEl is assigned. */
+  protected registerScrollSourceWatch(): void {
+    // The scroller moves with the view into a popout, so these need no reattach, unlike the key watch
+    for (const type of [
+      'wheel',
+      'touchstart',
+      'touchmove',
+      'pointerdown',
+    ] as const) {
+      this.registerDomEvent(this.scrollEl, type, this.onScrollInput, {
+        capture: true,
+        passive: true,
+      });
+    }
+    this.attachScrollKeyWatch();
+    this.register(() =>
+      this.scrollKeyDoc?.removeEventListener('keydown', this.onScrollKey, {
+        capture: true,
+      })
+    );
+  }
+
+  /** Move the key watch to the container's current document. */
+  private attachScrollKeyWatch(): void {
+    this.scrollKeyDoc?.removeEventListener('keydown', this.onScrollKey, {
+      capture: true,
+    });
+    // The document rather than scrollEl: with the pane clicked rather than a card focused, the key targets body. Capture: card handlers preventDefault the keys they consume, and an edge key reaching a card still counts.
+    const doc = this.containerEl.ownerDocument;
+    doc.addEventListener('keydown', this.onScrollKey, {
+      capture: true,
+      passive: true,
+    });
+    this.scrollKeyDoc = doc;
+  }
+
+  /** The edge an edge jump landed on, while the pane stays there. */
+  private edgeJumpLatch: 'top' | 'bottom' | null = null;
+
+  /** Whether a sync at `scrollTop` lands an edge jump, which fills forward — see isEdgeJumpScroll. The timestamp test runs first, so the geometry reads happen only when it passes or a landing is held. */
+  protected isEdgeJump(scrollTop: number): boolean {
+    // The verdict holds until the pane leaves the edge it landed on: EDGE_KEY_FILL_MS only ties the key to the landing, and a landing fill that outlasts it (slow device, slow mount) flipped to reverse mid-wave — measured after Home, the fill jumped from the top rows to the bottom one second in
+    if (this.edgeJumpLatch !== null) {
+      if (this.edgeAt(scrollTop) === this.edgeJumpLatch) return true;
+      this.edgeJumpLatch = null;
+    }
+    // Input-less sessions count on WebKit only: a desktop scrollbar thumb drag sends one pointerdown and no pointermove until pointerup, so a drag that pauses past SCROLL_IDLE_SYNC_MS and resumes would look input-less
+    if (
+      !isEdgeJumpScroll(
+        {
+          now: performance.now(),
+          edgeKeyAt: this.edgeKeyAt,
+          inputAt: this.scrollInputAt,
+          sessionAt: this.scrollSessionAt,
+        },
+        Platform.isIosApp
+      )
+    )
+      return false;
+    this.edgeJumpLatch = this.edgeAt(scrollTop);
+    return this.edgeJumpLatch !== null;
+  }
+
+  /** Which scroll edge `scrollTop` sits on, within a pixel. */
+  private edgeAt(scrollTop: number): 'top' | 'bottom' | null {
+    if (scrollTop <= 1) return 'top';
+    return scrollTop >=
+      this.scrollEl.scrollHeight - this.scrollEl.clientHeight - 1
+      ? 'bottom'
+      : null;
   }
 
   /**
@@ -1111,7 +1197,7 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Load collapsed groups from the per-device store on the first render, and again whenever the view name changes.
    *
-   * In between, the in-memory Set is authoritative (toggleGroupCollapse persists changes). Reloading on every onDataUpdated is unsafe: style-settings triggers onDataUpdated with stale persistence or wrong-file lookups, wiping the in-memory state.
+   * In between, the in-memory Set is authoritative (toggleGroupCollapse persists changes). Reloading on every onDataUpdated is unsafe: an update can arrive with stale persistence or a wrong-file lookup — the removed observer's did — wiping the in-memory state.
    *
    * Switching between two views of one base reuses this instance and swaps config, so without the name check the second view renders the first's folds and the next toggle persists them under the second's key.
    *
@@ -1256,7 +1342,11 @@ export abstract class CardViewShared extends BasesView {
       this.scrollEl,
       this.containerEl,
       plugin,
-      (c) => this.register(c)
+      (c) => this.register(c),
+      // Undefined while the plugin is disabled, which leaves the image viewer's default
+      () =>
+        this.plugin?.persistenceManager.getPluginSettings()
+          .imageViewerDisabled ?? false
     );
   }
 
@@ -1264,10 +1354,14 @@ export abstract class CardViewShared extends BasesView {
    *  setup it is called from runs on every render. Standalone views never get
    *  one, and neither does an uncapped embed: `embeddedHeight` 0 means "no
    *  cap", so the scroller grows to its content and can never overflow,
-   *  leaving the controller with two edges that are always 0. */
+   *  leaving the controller with two edges that are always 0. Hide embed
+   *  scroll fade releases it too: every rule that sizes and paints the strips
+   *  is gated on that setting's body class, so there is nothing to drive. */
   protected syncEmbedScrollFade(): void {
     const wanted =
-      this.isEmbedded && (this.lastRenderedSettings?.embeddedHeight ?? 0) > 0;
+      this.isEmbedded &&
+      (this.lastRenderedSettings?.embeddedHeight ?? 0) > 0 &&
+      !this.lastRenderedSettings?.hideEmbedScrollFade;
     if (wanted === !!this.embedScrollFade) return;
     if (wanted) {
       this.embedScrollFade = createEmbedScrollFade(
@@ -1285,36 +1379,15 @@ export abstract class CardViewShared extends BasesView {
     this.embedScrollFade = null;
   }
 
-  /** (Re)bind the Style Settings observer to the container's current document.
-   *  The one-time unload cleanup is registered in each view's constructor. */
-  protected bindStyleObserver(): void {
-    this.disconnectStyleObserver?.();
-    this.disconnectStyleObserver = setupStyleSettingsObserver(
-      () => {
-        // Measured pair widths depend on Style Settings-driven metrics, so the widths cached per file no longer hold
-        resetPersistentWidthCache();
-        this.onDataUpdated();
-      },
-      this.containerEl,
-      () => this.reclipPostersForTextMetrics()
-    );
-  }
-
   /**
    * Subscribe the poster re-clip to Obsidian-level font and theme changes.
    *
-   * Registered once per view rather than from `bindStyleObserver`: a workspace
-   * event is document-independent, so the popout rebind must not re-register it.
+   * Registered once per view, from each constructor: a workspace event is document-independent, so a popout move must not re-register it.
    */
   protected bindFontChangeRemeasure(): void {
-    // `obsidian.d.ts` types this callback `() => any`, but the payload is real:
-    // Style Settings triggers `css-change` with `{ source: 'style-settings' }` at
-    // the end of every settings write, so an unfiltered subscription would fire on
-    // every slider tick of every setting — exactly the cost the targeted Style
-    // Settings triggers exist to avoid, and it would make them redundant.
+    // Unfiltered on purpose: a slider or text-input drag in another plugin's settings still arrives debounced (~250ms), so poster views re-clip at most that often during one — and a theme font change now re-clips too, which filtering by source used to swallow.
     this.registerEvent(
-      this.app.workspace.on('css-change', (info?: { source?: string }) => {
-        if (info?.source === 'style-settings') return;
+      this.app.workspace.on('css-change', () => {
         this.reclipPostersForTextMetrics();
       })
     );
@@ -1351,6 +1424,16 @@ export abstract class CardViewShared extends BasesView {
         if (anyChangeAffectsWidths(changedKeys)) {
           resetPersistentWidthCache();
         }
+        // Cached previews carry formatted timestamps and the omit and preserve rules, and a rendered display key moves renderHash alone — never settingsHash, whose change is what otherwise drops them
+        if (anyChangeIsRenderedDisplay(changedKeys)) {
+          this.contentCache.textPreviews = new WeakMap();
+        }
+        // The plugin's own listener has already written the new styles — it registered before any view
+        if (anyChangeIsCssOnly(changedKeys)) this.remeasureTextMetrics();
+        // A tag or date separator style resizes property text in place: no render follows and no card resizes, so nothing else re-measures the pairs
+        if (anyCssOnlyChangeAffectsWidths(changedKeys))
+          this.remeasurePropertyPairs();
+        // A CSS-only change takes the no-op pass, which is what runs the underfill check: Masonry's scroll resize observer ignores height decreases
         this.onDataUpdated();
       })
     );
@@ -1398,6 +1481,22 @@ export abstract class CardViewShared extends BasesView {
     void this.containerEl?.ownerDocument.fonts?.ready.then(() => {
       this.runPosterReclipPass();
     });
+  }
+
+  /**
+   * Re-clamp text previews and re-clip posters after a CSS-only display setting change.
+   *
+   * A padding, hyphenation or indicator change moves text inside an unchanged card box, so the card size observer never fires and posters stay clipped against the old metrics. Clamp first: it rewrites a poster's paragraph budget, which the clip reads.
+   */
+  protected remeasureTextMetrics(): void {
+    initializeTextPreviewClamp(this.containerEl);
+    this.runPosterReclipPass();
+  }
+
+  /** Re-measure the mounted cards' side-by-side property widths after a CSS-only change that resizes property text in place. */
+  protected remeasurePropertyPairs(): void {
+    if (!this.containerEl?.isConnected) return;
+    remeasureCardPairs(this.containerEl.querySelectorAll<HTMLElement>('.card'));
   }
 
   /** One clip pass over the container's poster cards. */
@@ -1462,21 +1561,7 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /** Handle view moving to a different document (popout window) */
-  protected handleDocumentChange(newDoc: Document): void {
-    // Sync body classes from main window so CSS rules match immediately
-    if (newDoc !== document) {
-      for (const cls of document.body.classList) {
-        if (
-          cls.startsWith('dynamic-views-') ||
-          cls === 'css-settings-manager'
-        ) {
-          newDoc.body.classList.add(cls);
-        }
-      }
-    }
-    // Rebind style observer to new document's body
-    this.bindStyleObserver();
-
+  protected handleDocumentChange(): void {
     this.teardownObservers();
 
     // A ResizeObserver constructed in the previous window stops delivering

@@ -135,6 +135,8 @@ export class FullScreenController {
   private readonly workspaceEl: HTMLElement | null;
   private readonly classTarget: HTMLElement;
   private readonly cachedMaskImage: string;
+  /** The Disable image viewer setting, asked at tap time — the controller outlives any one settings change. */
+  private readonly isImageViewerDisabled: () => boolean;
 
   // State
   private mounted = false;
@@ -206,7 +208,11 @@ export class FullScreenController {
   private pendingRevealTimer: number | null = null;
   private lastFastScrollTime = 0;
 
-  constructor(elements: FullScreenElements) {
+  constructor(
+    elements: FullScreenElements,
+    isImageViewerDisabled: () => boolean
+  ) {
+    this.isImageViewerDisabled = isImageViewerDisabled;
     this.scrollEl = elements.scrollEl;
     this.container = elements.container;
     this.viewContent = elements.viewContent;
@@ -1805,16 +1811,13 @@ export class FullScreenController {
       this.container.classList.contains(OPEN_ON_TITLE_CLASS);
 
     // Don't reveal bars when tapping a card image — let image viewer handle it.
-    // Exception: reveal if image viewer disabled via Style Settings AND
+    // Exception: reveal if the image viewer is disabled AND
     // open file action is 'press on title' (image tap is non-interactive).
     const isImage =
       target.closest('.card-cover') != null ||
       target.closest('.card-thumbnail') != null;
     if (isImage) {
-      const viewerDisabled = this.body.classList.contains(
-        'dynamic-views-image-viewer-disabled'
-      );
-      if (!viewerDisabled || !isOpenOnTitle) return;
+      if (!this.isImageViewerDisabled() || !isOpenOnTitle) return;
     }
 
     // Poster cards with images: tap toggles poster-revealed — never reveal bars
@@ -1905,19 +1908,23 @@ export function createFullScreenController(
       getPluginSettings(): { fullScreen: boolean };
     };
   },
-  register: (cleanup: () => void) => void
+  register: (cleanup: () => void) => void,
+  isImageViewerDisabled: () => boolean
 ): FullScreenController | null {
   const ownerDoc = scrollEl.ownerDocument;
   const viewContent = scrollEl.closest<HTMLElement>('.view-content');
   const navbarEl = ownerDoc.querySelector<HTMLElement>('.mobile-navbar');
   if (!viewContent || !navbarEl) return null;
 
-  const controller = new FullScreenController({
-    scrollEl,
-    container: containerEl,
-    viewContent,
-    navbarEl,
-  });
+  const controller = new FullScreenController(
+    {
+      scrollEl,
+      container: containerEl,
+      viewContent,
+      navbarEl,
+    },
+    isImageViewerDisabled
+  );
   if (plugin.persistenceManager.getPluginSettings().fullScreen) {
     controller.mount();
   }

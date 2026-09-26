@@ -58,7 +58,7 @@
   }
 
   /* Give-back, title-only card: paid out of the card's own bottom padding.
-     Subtracted rather than replaced — the padding is a Style Settings slider
+     Subtracted rather than replaced — the padding is a plugin setting slider
      (0–24px), so a literal would override the user's value. Below 4px there is
      nothing left to give back and the card grows by the shortfall. */
   .card.image-format-poster.has-url-icon:not(
@@ -122,7 +122,7 @@
        The padding is what is LEFT of --size-4-4 once the neighbouring gap is
        counted, so the visible space around a 32px glyph is 16px whatever sits
        next to it — three different neighbours, one number:
-         above         the card's own padding, a Style Settings slider
+         above         the card's own padding, a plugin setting slider
          below, title  nothing; .card-title-block declares no gap
          below, body   --size-2-3, .card-content's header-to-body gap
        max() rather than a bare calc() because that slider runs to 24px: past
@@ -455,6 +455,21 @@
   }
 }
 
+/* Out-specifies the plain span's dim at (0,2,0) and the open-on-title link's tinted dim at (0,3,1) above, rather than editing them, so the toggle is a pure opt-out layered on top. The lighter weight is part of the dim, so the suffix takes the title's own weight too. */
+body.dynamic-views-title-extension-solid .dynamic-views .card-title-ext-suffix {
+  opacity: 1;
+  font-weight: inherit;
+}
+
+body.dynamic-views-title-extension-solid
+  .dynamic-views
+  .card-title
+  a
+  .card-title-ext-suffix {
+  color: inherit;
+  font-weight: inherit;
+}
+
 .dynamic-views {
   #{$url-button-over-cover} .card-content {
     position: absolute;
@@ -632,7 +647,7 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
 }
 
 /* A custom icon comes from a view setting, so it shows whatever the File type
-   indicator style setting says — that setting gates the file-type icon, and its
+   indicator setting says — that setting gates the file-type icon, and its
    default (None) would otherwise leave Icon property looking broken.
    Four classes (0,4,0) beats the -none arm's (0,3,1) — `body` is a type
    selector, so a rule that merely added `body` would tie and win on source order

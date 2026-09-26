@@ -163,9 +163,9 @@
    Hover-gated because the scale transitions it overrides only exist there, and
    touch has no mouseenter to clear the class again.
 
-   The specificity floor is the .interact transition re-declaration in
-   card/_image.scss at (0,6,1) — it lists scale, so anything below it cancels
-   nothing. Do not drop a class from this selector. */
+   The specificity floor is the hover-gated Slideshow cover transition rule
+   above, at (0,6,1) — it lists scale, so anything below it cancels nothing.
+   Do not drop a class from this selector. */
 @media (any-hover: hover) {
   .workspace-leaf-content[data-type]
     .dynamic-views

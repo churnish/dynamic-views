@@ -21,41 +21,41 @@
   opacity: 1 !important;
 }
 
-/* Themes can dim images via img:not(:hover) — our img has pointer-events: none,
-   so :hover never fires. Use interact instead.
-   [data-type] bumps specificity above theme selectors. */
-.workspace-leaf-content[data-type]
-  .dynamic-views
-  .card.interact:not(.image-format-backdrop, .image-format-poster)
-  img {
-  opacity: 1;
-  transition:
-    opacity var(--dynamic-views-anim-duration-moderate),
-    transform var(--dynamic-views-anim-duration-fast) ease,
-    scale var(--dynamic-views-anim-duration-fast) ease;
+/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the slideshow frame swap and the !important skip-fade states; a colour, icon or emoji surface (.image-color) is not an image; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
+body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
+  :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
+  &.image-format-poster .card-poster:not(.image-color) {
+    opacity: 0.7;
+    transition: opacity var(--dynamic-views-anim-duration-moderate);
+  }
+
+  // Each restore repeats its dim selector under the interaction class, so it outranks that selector by exactly one class; a bare .card-poster here lost to the poster dim, (0,6,1) against (0,7,1)
+  // .viewer-active holds the image viewer's source card at full strength until the close teardown removes it in the same task as the full-strength clone, so the card fades down to the dim instead of switching the moment the clone leaves
+  &:is(.interact, .poster-revealed, .poster-hover-active, .viewer-active) {
+    :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
+    &.image-format-poster .card-poster:not(.image-color) {
+      opacity: 1;
+    }
+  }
+
+  // A cover or thumbnail a touch swipe navigated stays at full strength until its multi-image icon returns — the same triggers, via multi-image-icon.ts
+  :is(.card-thumbnail, .card-cover).dynamic-views-swiped
+    .dynamic-views-image-embed {
+    opacity: 1;
+  }
 }
 
-/* Poster: theme dimming suppressed on hover (poster.scss owns transition timing) */
-.workspace-leaf-content[data-type]
-  .dynamic-views
-  .card.image-format-poster.interact
-  img {
-  opacity: 1;
-}
-
-/* Backdrop + revealed poster: our overlays handle darkening, suppress theme dimming.
-   Gated on .image-ready so the initial opacity:0 → 1 fade-in transition is preserved. */
-.workspace-leaf-content[data-type]
-  .dynamic-views
-  .card.image-format-backdrop.image-ready
-  .card-backdrop
-  img,
-.workspace-leaf-content[data-type]
-  .dynamic-views
-  .card.image-format-poster:is(.poster-revealed, .poster-hover-active)
-  .card-poster
-  img {
-  opacity: 1;
+/* A theme's image dimming never reaches a loaded card image, so Dim images in dark mode above, which dims the wrapper, is the one control. !important because a theme's selector can outrank any specificity. Slideshow frames mid-animation are excluded because an !important value also outranks their enter and exit keyframes, and the waiting frame hides through visibility, not opacity. Any other opacity change on a loaded card image belongs on its wrapper. */
+.dynamic-views
+  .card:is(.image-ready, .image-has-pixels)
+  :is(.card-thumbnail, .card-cover, .card-poster, .card-backdrop)
+  img:not(
+    .slideshow-exit-left,
+    .slideshow-exit-right,
+    .slideshow-enter-left,
+    .slideshow-enter-right
+  ) {
+  opacity: 1 !important;
 }
 
 /* Fullbleed image formats (backdrop + poster) */
@@ -100,6 +100,40 @@ body.dynamic-views-cover-crop-bottom
   .dynamic-views
   .card.image-format-cover
   .card-cover
+  img {
+  object-position: center bottom;
+}
+
+/* Poster crop alignment overrides */
+body.dynamic-views-poster-crop-top
+  .dynamic-views
+  .card.image-format-poster
+  .card-poster
+  img {
+  object-position: center top;
+}
+
+body.dynamic-views-poster-crop-bottom
+  .dynamic-views
+  .card.image-format-poster
+  .card-poster
+  img {
+  object-position: center bottom;
+}
+
+/* Backdrop crop alignment overrides */
+body.dynamic-views-backdrop-crop-top
+  .dynamic-views
+  .card.image-format-backdrop
+  .card-backdrop
+  img {
+  object-position: center top;
+}
+
+body.dynamic-views-backdrop-crop-bottom
+  .dynamic-views
+  .card.image-format-backdrop
+  .card-backdrop
   img {
   object-position: center bottom;
 }

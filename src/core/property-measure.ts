@@ -158,6 +158,17 @@ export function measureCardPairsBatch(cards: Iterable<HTMLElement>): void {
   updateScrollGradients(queue.fields);
 }
 
+/** Re-measure the pairs on `cards` after their text changed size in place — a style change that re-renders nothing and resizes no card. Unmarking a pair is the in-place-update signal selectCardsToMeasure already honours: it drops the card's persistent entry and reads natural widths afresh. A content-hidden card or a hidden pane stays unmarked, and the reveal paths and the card size observer measure it when it shows. */
+export function remeasureCardPairs(cards: Iterable<HTMLElement>): void {
+  const list = Array.from(cards);
+  for (const card of list) {
+    for (const set of card.querySelectorAll('.property-pair')) {
+      set.classList.remove('property-measured');
+    }
+  }
+  measureCardPairsBatch(list);
+}
+
 /** Phase 1 — the guards that need no layout read. */
 function collectPairedCards(cards: Iterable<HTMLElement>): PairedCard[] {
   // A batch usually spans one view, so the column-mode test runs once per container rather than once per card

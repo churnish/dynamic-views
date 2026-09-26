@@ -33,6 +33,7 @@ Elegant grid and masonry card views for [Bases](https://help.obsidian.md/bases).
 - “Open URL ↗” card button
 - “Open random file” and “Shuffle view” ribbon buttons
 - Configure default view settings
+- Customize typography, images, cards, dates and more from the plugin's own settings tab
 - Apply [CSS snippets](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian:~:text=CSS%20classes) to individual views
 
 And numerous other quality‑of‑life improvements over the default Bases card view.
@@ -42,6 +43,23 @@ And numerous other quality‑of‑life improvements over the default Bases card 
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
 - Show YouTube thumbnails
 - Show [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) or [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) images
+
+## Styling
+
+A [CSS snippet](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian:~:text=CSS%20classes) can target these classes to restyle card text and properties:
+
+- `.card-title`, `.card-subtitle`, `.card-text-preview`
+- `.property-name`, `.property-content`
+- `.tag`
+- `.bases-group-*` (group heading elements)
+
+Scope a snippet to a single view by adding a class through its CSS classes setting — the class lands on the view's own container:
+
+```css
+.my-view .card-title {
+  font-family: serif;
+}
+```
 
 ## Perfect for
 

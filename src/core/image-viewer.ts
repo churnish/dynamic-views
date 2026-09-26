@@ -26,7 +26,6 @@ import {
   type PreloadState,
 } from './slideshow';
 import {
-  canHover,
   canHoverInput,
   deferContainerHoverDrop,
   isHoverPointer,
@@ -114,6 +113,17 @@ const viewerCursorPositions = new WeakMap<
   HTMLElement,
   { x: number; y: number }
 >();
+
+// Whether the press that began the next click on each trigger embed came from a hover pointer, keyed by the embed. The click consumes its entry, so one press never answers for a later click.
+const triggerPressFromHoverPointer = new WeakMap<HTMLElement, boolean>();
+
+/** Records whether the press about to become a click on `embedEl` came from a hover pointer, which decides whether that click seeds the cursor. WebKit reports a tap's click as pointerType `mouse`, and a trackpad iPad matches `any-hover`, so only the press can tell a finger from a trackpad. */
+export function noteImageViewerTriggerPress(
+  embedEl: HTMLElement,
+  e: PointerEvent
+): void {
+  triggerPressFromHoverPointer.set(embedEl, isHoverPointer(e));
+}
 
 // DOM-keyed, so entries are collected when cards unmount — no explicit cleanup
 const viewerPreloadStates = new WeakMap<HTMLElement, PreloadState>();
@@ -209,9 +219,9 @@ function abandonViewerOpen(embedEl: HTMLElement): void {
 type CloneElement = HTMLElement & { __originalEmbed?: HTMLElement };
 
 /**
- * Restores the source card's hover state and thumbnail scrub position after an image viewer closes. Electron re-hit-tests only on a delayed timer — a trusted `pointerenter` reached the resting embed ~266ms after close (measured) — so `:hover` and `pointerenter` lag the close, and state is reapplied from the last tracked cursor position instead of waiting for one. Without one, the close counts as the pointer having left: hover is released and a multi-image surface returns to its first image.
+ * Restores the source card's hover state and thumbnail scrub position after an image viewer closes. Electron re-hit-tests only on a delayed timer — a trusted `pointerenter` reached the resting embed ~266ms after close (measured) — so `:hover` and `pointerenter` lag the close, and state is reapplied from the last tracked cursor position instead of waiting for one. Without one, the close counts as the pointer having left: hover is released and a scrubbed multi-image surface returns to its first image. A frame a swipe slid in stays wherever the pointer is.
  *
- * `cursor` is only ever a hovering pointer's position — the overlay tracker in `openImageViewer` records hover pointers alone, and the click seed in `handleImageViewerTrigger` is taken only where a mouse or trackpad exists — so a finger never supplies one, and a finger-only device always resets.
+ * `cursor` is only ever a hovering pointer's position — the overlay tracker in `openImageViewer` records hover pointers alone, and the click seed in `handleImageViewerTrigger` is taken only when the press that began the click was a hover pointer — so a finger never supplies one.
  */
 function restoreViewerSource(
   original: HTMLElement,
@@ -246,11 +256,11 @@ function restoreViewerSource(
     }
   }
 
-  // Resume scrubbing at the tracked cursor, or reset if there is none or it is outside the cover/thumbnail (dismissed via keyboard, moved away, lifted out of hover range, or a finger-only device). The reset also rewinds the swipe index, so a finger's next swipe steps on from the first image rather than from the one it left.
+  // Scrub resets, slide keeps, on every device: a frame a swipe slid in (`slidFrame`, set by the touch swipe in shared-renderer.ts) stays, and the swipe index with it. A scrubbed frame resumes at the tracked cursor, or resets if there is none or it is outside the cover/thumbnail (dismissed via keyboard, moved away, lifted out of hover range); the reset also rewinds the swipe index, so the next swipe steps on from the first image.
   const scrubEl = original.closest<HTMLElement>(
     '.card-thumbnail.multi-image, .card-cover.multi-image'
   );
-  if (scrubEl) {
+  if (scrubEl && !scrubEl.dataset.slidFrame) {
     // Both dispatches below must stay PointerEvents: the scrub handlers in shared-renderer.ts bind `pointermove`/`pointerleave`, so a mouse equivalent lands on no listener and does nothing — silently, which is exactly how this regressed unnoticed once the handlers were rebound. `pointerType: 'mouse'` is load-bearing too: both handlers gate on `isHoverPointer(e)`, which rejects touch and pressured pen — so a touch device's reset must be dispatched as a mouse leave as well.
     if (cursor && contains(scrubEl.getBoundingClientRect())) {
       // Recalculate scrub position for current cursor coordinates
@@ -272,6 +282,16 @@ function restoreViewerSource(
       );
     }
   }
+}
+
+/** Where `object-position` puts an object-fitted image along one axis: the offset, in px, of the image's leading edge from its box's, for an image `free` px smaller than the box (negative when it overflows, as under `cover`). A computed component is a percentage of the free space or a length; anything else falls back to centred — including both axes of a position holding a `calc()`, whose inner spaces break the split below. */
+function objectPositionOffset(
+  component: string | undefined,
+  free: number
+): number {
+  if (component?.endsWith('%')) return (free * parseFloat(component)) / 100;
+  if (component?.endsWith('px')) return parseFloat(component);
+  return free / 2;
 }
 
 /**
@@ -318,26 +338,50 @@ function computeViewerFlipPose(
   const shownHeight = naturalHeight * fitRatio;
 
   // The card's own fit decides which way the scale rounds: a cropped card shows the image covering its rect, a contained one shows it fitting inside. Cards crop by default (`.card-thumbnail img` / `.card-cover img` are `object-fit: cover` until the container's `.image-fit-contain` flips them), so `cover` is the common branch, not the exceptional one.
-  const cardFit = win.getComputedStyle(cardImg).objectFit;
+  const cardStyle = win.getComputedStyle(cardImg);
+  const cardFit = cardStyle.objectFit;
   const scale =
     cardFit === 'contain'
       ? Math.min(src.width / shownWidth, src.height / shownHeight)
       : Math.max(src.width / shownWidth, src.height / shownHeight);
   if (!Number.isFinite(scale) || scale <= 0) return null;
 
+  // The card image as rendered: its size at `scale`, and where object-position puts it in the card's box — Crop alignment Top and Bottom move it off centre
+  const renderedWidth = shownWidth * scale;
+  const renderedHeight = shownHeight * scale;
+  const [positionX, positionY] = cardStyle.objectPosition.split(' ');
+  const offsetX = objectPositionOffset(positionX, src.width - renderedWidth);
+  const offsetY = objectPositionOffset(positionY, src.height - renderedHeight);
+
   const targetRect = imgEl.getBoundingClientRect();
   const dx =
-    src.left + src.width / 2 - (targetRect.left + targetRect.width / 2);
+    src.left +
+    offsetX +
+    renderedWidth / 2 -
+    (targetRect.left + targetRect.width / 2);
   const dy =
-    src.top + src.height / 2 - (targetRect.top + targetRect.height / 2);
+    src.top +
+    offsetY +
+    renderedHeight / 2 -
+    (targetRect.top + targetRect.height / 2);
 
-  // What makes a cropped card land correctly. `clip-path` resolves against the border box and scales with the transform, so an inset written in untransformed pixels paints at `scale` on screen — dividing the card's rect by `scale` gives the window that lands exactly on it. One formula serves both fits: under `contain` it collapses to the padding, which should never show anyway, and under `cover` it is the crop window the card displays. Splitting the inset evenly assumes `object-position: center`, which the stylesheet sets for every card image; an off-centre crop would need it distributed by the position instead.
-  const insetX = Math.max(0, (imgEl.offsetWidth - src.width / scale) / 2);
-  const insetY = Math.max(0, (imgEl.offsetHeight - src.height / scale) / 2);
+  // What makes a cropped card land correctly. `clip-path` resolves against the border box and scales with the transform, so an inset written in untransformed pixels paints at `scale` on screen — dividing the card's rect by `scale` gives the window that lands exactly on it. One formula serves both fits: under `contain` it collapses to the padding, which should never show anyway, and under `cover` it is the crop window the card displays. The window sits where the card's `object-position` puts its crop, the same offset the translate aligns by, so a top- or bottom-aligned crop lands on the rows the card shows.
+  const windowLeft = (imgEl.offsetWidth - shownWidth) / 2 - offsetX / scale;
+  const windowTop = (imgEl.offsetHeight - shownHeight) / 2 - offsetY / scale;
+  const insetLeft = Math.max(0, windowLeft);
+  const insetTop = Math.max(0, windowTop);
+  const insetRight = Math.max(
+    0,
+    imgEl.offsetWidth - windowLeft - src.width / scale
+  );
+  const insetBottom = Math.max(
+    0,
+    imgEl.offsetHeight - windowTop - src.height / scale
+  );
 
   return {
     transform: `translate(${dx}px, ${dy}px) scale(${scale})`,
-    clipPath: `inset(${insetY}px ${insetX}px)`,
+    clipPath: `inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px)`,
   };
 }
 
@@ -555,6 +599,7 @@ function closeImageViewer(
  * @param viewerCleanupFns - Map storing cleanup functions
  * @param viewerClones - Map storing original → clone element mappings
  * @param openOnTitle - Whether the title, rather than the card, opens the file
+ * @param imageViewerDisabled - The Disable image viewer setting — an image click then opens the file, or does nothing under open-on-title
  */
 export function handleImageViewerTrigger(
   e: MouseEvent,
@@ -562,23 +607,23 @@ export function handleImageViewerTrigger(
   app: App,
   viewerCleanupFns: Map<HTMLElement, () => void>,
   viewerClones: Map<HTMLElement, HTMLElement>,
-  openOnTitle: boolean
+  openOnTitle: boolean,
+  imageViewerDisabled: boolean
 ): void {
   // Always stop propagation, to keep third-party plugins (e.g., Image Toolkit) off image clicks
   e.stopPropagation();
 
   const embedEl = e.currentTarget as HTMLElement;
+  // Taken before any early return: one press per click, so a click that opens nothing leaves no entry for the next one to misread
+  const pressFromHoverPointer =
+    triggerPressFromHoverPointer.get(embedEl) === true;
+  triggerPressFromHoverPointer.delete(embedEl);
 
   // Skip image viewer when all card images are broken (discovered via preload)
   const cardEl = embedEl.closest('.card');
   if (cardEl?.classList.contains('no-valid-images')) return;
 
-  const viewerDoc = embedEl.ownerDocument;
-
-  const isViewerDisabled = viewerDoc.body.classList.contains(
-    'dynamic-views-image-viewer-disabled'
-  );
-  if (isViewerDisabled) {
+  if (imageViewerDisabled) {
     // When image viewer disabled, only open-on-card opens the file — with open-on-title an image click has no action
     if (!openOnTitle) {
       const newLeaf = e.metaKey || e.ctrlKey;
@@ -592,8 +637,8 @@ export function handleImageViewerTrigger(
   if (existingClone) {
     closeImageViewer(existingClone, viewerCleanupFns, viewerClones);
   } else {
-    // Seed the cursor for resuming scrub and hover on close, but only on a device with a mouse or trackpad. WebKit reports every tap's click as pointerType 'mouse', so the event cannot say what made it, and on a device without one the click is a tap that would be taken for a cursor resting on the card. A hovering Pencil needs no seed: WebKit reports it on the overlay with a pointerover the moment the overlay opens.
-    if (canHover(embedEl)) {
+    // Seed the cursor for resuming scrub and hover on close, but only when the press that began this click came from a mouse or trackpad — a finger's tap point would be taken for a cursor resting on the card. Neither the click's pointerType nor a media query can tell a tap from a trackpad click: WebKit reports every tap's click as pointerType 'mouse', and an iPad with a trackpad matches any-hover. A hovering Pencil needs no seed: WebKit reports it on the overlay with a pointerover the moment the overlay opens.
+    if (pressFromHoverPointer) {
       viewerCursorPositions.set(embedEl, { x: e.clientX, y: e.clientY });
     }
     // Suppress hover deactivation while image viewer is open — the overlay's pointer-events: auto triggers pointerleave on the card

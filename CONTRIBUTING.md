@@ -40,14 +40,14 @@ Start here:
 
 - [AGENTS.md](AGENTS.md) — codebase conventions, terminology, navigation pointers
 - [docs/overview.md](docs/overview.md) — architecture, backends, data flow, major systems
-- [docs/index.md](docs/index.md) — full doc index with "read before" guidance for every doc
+- [docs/README.md](docs/README.md) — full doc index with "read before" guidance for every doc
 - [docs/project-structure.md](docs/project-structure.md) — directory tree with file descriptions
 
 ## SCSS
 
 Styles live in `styles/` as SCSS partials, compiled with Dart Sass (no autoprefixer). Entry point is [styles/main.scss](styles/main.scss), which loads all partials in dependency order.
 
-Card-specific styles are in `styles/card/`. The plugin integrates with the [Style Settings](https://github.com/mgalloy/obsidian-style-settings) plugin via a YAML comment block in `styles/_style-settings.scss`.
+Card-specific styles are in `styles/card/`. Display options are typed plugin settings — [`src/core/display-styles.ts`](src/core/display-styles.ts) writes them onto the page as body classes and CSS variables.
 
 ## Testing
 

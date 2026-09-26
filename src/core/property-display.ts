@@ -116,27 +116,44 @@ export function normalizePropertyName(
 }
 
 /**
- * Settings fields that contain property names needing normalization.
- *
- * Every key naming a property belongs here, the colour pickers included: the
- * setting stores whatever the user picked, which for a renamed property is its
- * display name, and `entry.getValue()` only answers to the syntax name. A key
- * left out resolves to nothing, silently.
+ * A stored property id read the way Obsidian reads its own, mirroring `BasesViewConfig.getAsPropertyId` (1.14.2): an id carrying a Bases prefix is taken as is, a bare `file` is the file itself, and any other bare name is the note property of that name — never a file or formula property that happens to share it.
  */
-const PROPERTY_SETTINGS_KEYS = [
+export function toBasesPropertyId(name: string): string {
+  if (BASES_PROPERTY_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+    return name;
+  }
+  return name === 'file' ? 'file.file' : `note.${name}`;
+}
+
+/**
+ * Settings a Bases property picker writes. The picker stores the chosen property's id, never its display name, so a bare value can only come from a hand-edited or older `.base` and is read as Obsidian reads one (`toBasesPropertyId`) rather than through the display-name map, which could land it on a different property that shares the name.
+ */
+const PICKER_PROPERTY_KEYS = [
   'titleProperty',
   'subtitleProperty',
   'textPreviewProperty',
   'imageProperty',
   'iconProperty',
   'urlProperty',
-  'invertPropertyPairing',
-  'invertPropertyPosition',
   ...COLOR_PROPERTY_KEYS,
 ] as const;
 
+/** Settings holding typed property names, where a display name is as natural to write as an id, so they resolve through the display-name map. */
+const TYPED_PROPERTY_KEYS = [
+  'invertPropertyPairing',
+  'invertPropertyPosition',
+] as const;
+
 /**
- * Normalize all property name fields in settings using the reverse display-name map
+ * Settings fields that contain property names needing normalization.
+ *
+ * Every key naming a property belongs in one of the two lists above, the colour pickers included, because `entry.getValue()` only answers to the syntax name. A key left out resolves to nothing, silently.
+ */
+type PropertySettingsKey =
+  (typeof PICKER_PROPERTY_KEYS)[number] | (typeof TYPED_PROPERTY_KEYS)[number];
+
+/**
+ * Normalize all property name fields in settings: picker-written ids as Obsidian reads them, typed names through the reverse display-name map
  * Also attaches the forward display name map for property name rendering
  * Call once at the top of the render cycle; downstream code uses the pre-normalized values
  *
@@ -145,12 +162,20 @@ const PROPERTY_SETTINGS_KEYS = [
 export function normalizeSettingsPropertyNames(
   _app: App,
   settings: {
-    [K in (typeof PROPERTY_SETTINGS_KEYS)[number]]?: string;
+    [K in PropertySettingsKey]?: string;
   } & { _displayNameMap?: Record<string, string> },
   reverseMap: Record<string, string>,
   displayNameMap: Record<string, string>
 ): void {
-  for (const key of PROPERTY_SETTINGS_KEYS) {
+  for (const key of PICKER_PROPERTY_KEYS) {
+    const value = settings[key];
+    if (value) {
+      settings[key] = splitPropertyNames(value)
+        .map(toBasesPropertyId)
+        .join(',');
+    }
+  }
+  for (const key of TYPED_PROPERTY_KEYS) {
     const value = settings[key];
     if (value) {
       settings[key] = splitPropertyNames(value)

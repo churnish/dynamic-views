@@ -2,7 +2,7 @@
 title: Poster image format
 description: Poster image format architecture — static content clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, and the CSS-only vs full-render setting boundary.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-28
+updated: 2026-09-26
 ---
 # Poster image format
 
@@ -31,7 +31,7 @@ Its color comes from the per-view `tint` setting, which `applyLineAndModeVariabl
 | Light | `tint-light` | `255 255 255` | `#0a0a0a` / `#141414` |
 | Adapt to color scheme (default) | `tint-adapt` | follows `body.theme-dark` / `body.theme-light` | follows |
 
-Because JS always writes one of the three classes, no Style-Settings-absent fallback arm is needed. Each palette rule is two selectors: the explicit tint, plus the `tint-adapt` arm gated on `body.theme-dark` or `body.theme-light`.
+JS always writes one of the three classes, so every card always carries a tint class — there is no untinted state to guard against. Each palette rule is two selectors: the explicit tint, plus the `tint-adapt` arm gated on `body.theme-dark` or `body.theme-light`.
 
 Both the gradient stops and the fade-mode text color overrides (`--text-normal`, `--text-muted`, `--text-faint` and their `--dynamic-views-*` twins) read these variables, so light fade flips the text dark in the same rule. The variables are set on `.card.image-format-poster.has-poster` and inherit down to `.poster-gradient`.
 
@@ -236,6 +236,6 @@ Poster card height in Grid always follows the image aspect ratio — imageless c
 7. Display mode re-clip uses a `null`-guarded tri-state to skip the first call.
 8. Loop call sites MUST use `clipPosterStaticOverflowBatch` — per-card `clipPosterStaticOverflow` in a loop causes O(K) forced reflows.
 9. `clearPosterClipState` does NOT guard on `has-poster` — callers are responsible for passing the right cards.
-10. New Style Settings body-class toggles that affect rendering MUST be added to `getStyleSettingsHash()` — without hash inclusion, the body class observer's dedup gate silently swallows the change.
+10. A new display setting that affects poster rendering MUST be classified correctly in `change-detection.ts` — added to `RENDERED_DISPLAY_KEYS` if it changes card DOM (so it reaches `renderHash` via `displayHash`), or left CSS-only otherwise (so the plugin-settings listener's `remeasureTextMetrics()` reclips posters instead). Misclassifying it silently drops the change.
 11. `clampToFit` MUST NOT exceed the container's line-count value. The cap is read in the measure phase, never in the write phase — a `getComputedStyle` call during writes would break invariant 6 and force one style recalc per card in the batch path.
 12. Content is only scrollable outside `poster-static`. Scrolling is gated behind interact-to-reveal on every platform, not just touch, so poster cards do not behave differently by input device — see the rationale comment in `card/_poster.scss`.

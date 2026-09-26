@@ -14,13 +14,141 @@ import type {
   CARD_BACKGROUND_PRESETS,
   SHADOW_DEPTH_PRESETS,
   SHADOW_COLOR_PRESETS,
+  CROP_ALIGNMENT_PRESETS,
+  VIEW_SCOPE_PRESETS,
+  COVER_SHADOW_PRESETS,
+  COVER_NAVIGATION_PRESETS,
+  FILE_TYPE_INDICATOR_PRESETS,
+  OMIT_FIRST_LINE_PRESETS,
+  HIDE_EMPTY_PROPERTIES_PRESETS,
+  PROPERTY_ALIGNMENT_PRESETS,
+  TAG_STYLE_PRESETS,
 } from './core/preset-values';
 
 /** The two Bases view types Dynamic Views registers. */
 export type ViewKind = 'grid' | 'masonry';
 
+/** Crop alignment for images that fit rather than fill their box */
+export type CropAlignmentPreset = (typeof CROP_ALIGNMENT_PRESETS)[number];
+
+/** Which card views a setting applies to */
+export type ViewScopePreset = (typeof VIEW_SCOPE_PRESETS)[number];
+
+/** Where a cover's shadow falls */
+export type CoverShadowPreset = (typeof COVER_SHADOW_PRESETS)[number];
+
+/** How multi-image covers move between images */
+export type CoverNavigationPreset = (typeof COVER_NAVIGATION_PRESETS)[number];
+
+/** How the file type is shown in the title of non-Markdown files */
+export type FileTypeIndicatorPreset =
+  (typeof FILE_TYPE_INDICATOR_PRESETS)[number];
+
+/** When a note's first line is omitted from its text preview */
+export type OmitFirstLineMode = (typeof OMIT_FIRST_LINE_PRESETS)[number];
+
+/** When properties with empty values are hidden */
+export type HideEmptyMode = (typeof HIDE_EMPTY_PROPERTIES_PRESETS)[number];
+
+/** Alignment of a property's value against its inline name, when not shown side-by-side */
+export type PropertyAlignmentPreset =
+  (typeof PROPERTY_ALIGNMENT_PRESETS)[number];
+
+/** Visual appearance of tags */
+export type TagStylePreset = (typeof TAG_STYLE_PRESETS)[number];
+
+/**
+ * Settings previously configured through a third-party settings plugin — now
+ * typed plugin settings. JS reads these values directly;
+ * src/core/display-styles.ts writes the body classes and CSS variables the
+ * stylesheet reads.
+ */
+export interface DisplaySettings {
+  // Title
+  fileTypeIndicator: FileTypeIndicatorPreset;
+  titleExtensionSolid: boolean;
+  titleDivider: boolean;
+  titleOverflowScroll: boolean;
+  titleHyphenate: boolean;
+  // Subtitle
+  subtitleOverflowScroll: boolean;
+  subtitleHyphenate: boolean;
+  // Text preview
+  omitFirstLine: OmitFirstLineMode;
+  textPreviewPreserveHeadings: boolean;
+  textPreviewPreserveLineBreaks: boolean;
+  textPreviewHyphenate: boolean;
+  // Properties
+  listSeparator: string;
+  emptyValueMarker: string;
+  hideMissingProperties: boolean;
+  hideEmptyProperties: HideEmptyMode;
+  fullRowPropertyAlignment: PropertyAlignmentPreset;
+  compactBreakpoint: number;
+  tagStyle: TagStylePreset;
+  showTagHash: boolean;
+  // Dates
+  dateFormat: string;
+  timeFormat: string;
+  datetimeFormat: string;
+  timestampRecentShort: boolean;
+  timestampPastShort: boolean;
+  dateSeparatorsSolid: boolean;
+  dateSeparatorsUnpadded: boolean;
+  // Images
+  imageViewerDisabled: boolean;
+  disableImageHdr: boolean;
+  dimImagesInDarkMode: boolean;
+  // Backdrop
+  backdropCrop: CropAlignmentPreset;
+  backdropOverlayLight: number;
+  backdropOverlayDark: number;
+  backdropOverlayBlur: number;
+  backdropHoverZoom: boolean;
+  // Poster
+  posterCrop: CropAlignmentPreset;
+  posterDisableRevealZoom: boolean;
+  posterDisableScroll: boolean;
+  posterOverlayLight: number;
+  posterOverlayDark: number;
+  posterOverlayBlur: number;
+  trimPosterBars: ViewScopePreset;
+  // Thumbnail
+  thumbnailBorderRadius: number;
+  thumbnailCrop: CropAlignmentPreset;
+  showThumbnailPlaceholder: boolean;
+  thumbnailDisableNavigation: boolean;
+  hideThumbnailIcon: boolean;
+  // Cover
+  coverCrop: CropAlignmentPreset;
+  trimCoverBars: ViewScopePreset;
+  showCoverPlaceholder: ViewScopePreset;
+  leftRightCoverHeight: number;
+  roundCovers: boolean;
+  coverBorderRadius: number;
+  coverInset: number;
+  coverDisableHoverZoom: boolean;
+  showCoverDivider: boolean;
+  coverShadow: CoverShadowPreset;
+  coverDisableNavigation: boolean;
+  coverNavigation: CoverNavigationPreset;
+  hideCoverIcon: boolean;
+  // Cards
+  cardPadding: number;
+  cardBorderRadius: number;
+  cardHoverEnlarge: boolean;
+  cardHoverLift: boolean;
+  cardHoverNoBackgroundShift: boolean;
+  hideScrollGradients: boolean;
+  // View
+  hideEmbedScrollFade: boolean;
+  hideEndIndicator: boolean;
+  hideGroupDividerLine: boolean;
+  showGroupResultCount: boolean;
+}
+
 /** Plugin-level settings (settings tab only, not per-view) */
-export interface PluginSettings {
+export interface PluginSettings extends DisplaySettings {
   openOnTitle: boolean;
   openRandomInNewTab: boolean;
   smartTimestamp: boolean;
@@ -203,8 +331,9 @@ export interface ImageOutcome {
  *  rename, so a path key orphans its entry and can later be served to whatever
  *  different file moves into the vacated path.
  *
- *  Two maps rather than one, because the Style Settings invalidation drops text
- *  previews alone and must leave the image outcomes standing. */
+ *  Two maps rather than one: loadContentForEntries fills each from its own
+ *  cache misses (one .has() gate per map), so a file already resolved for one
+ *  kind of content is not blocked from loading whichever kind it still misses. */
 export interface ContentCache {
   textPreviews: WeakMap<TFile, string>;
   images: WeakMap<TFile, ImageOutcome>;
@@ -218,7 +347,6 @@ export interface RenderState {
   lastSettingsHash: string | null;
   lastPropertySetHash: string | null;
   lastSettingsHashExcludingOrder: string | null;
-  lastStyleSettingsHash: string | null;
   lastMtimes: Map<string, number>;
 }
 

@@ -364,8 +364,8 @@ describe('readBasesSettings — tint', () => {
     expect(result.tint).toBe('adapt');
   });
 
-  // 'match' is the vocabulary the retired Style Settings tint selects used for
-  // what is now Adapt, so it is what a hand-edited .base is most likely to hold.
+  // 'match' is the vocabulary a retired tint select used for what is now
+  // Adapt, so it is what a hand-edited .base is most likely to hold.
   it('should fall back to default for stale tint "match"', () => {
     const config = createMockConfig({ tint: 'match' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS);
@@ -622,8 +622,7 @@ describe('getBasesViewOptions — text role exclusivity', () => {
     expect(f.titleProperty('note.a')).toBe(true);
   });
 
-  // Obsidian seeds each control from config and then runs the control's own
-  // filter over that value — reject it and the control renders blank.
+  // Obsidian looks the stored value up among the filtered candidates, so a rejected current value drops out of the list and the control shows it as an unknown property instead of as the selection.
   it('never withholds from a picker the value it currently holds', () => {
     const f = filters({
       titleProperty: 'note.a',

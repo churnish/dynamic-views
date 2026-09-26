@@ -309,6 +309,81 @@ export class Notice {
   }
 }
 
+// Mock ConfirmationModal/ConfirmationButton — mirrors the noticeLog pattern
+// above: each constructed modal records itself in an importable log, since a
+// caller that builds one inline (as the Clear settings button does) holds no
+// reference to it a test could otherwise read back.
+export const confirmationModalLog: ConfirmationModal[] = [];
+
+export function resetConfirmationModalLog(): void {
+  confirmationModalLog.length = 0;
+}
+
+export class ConfirmationButton {
+  text = '';
+  destructive = false;
+  cta = false;
+  clickHandler: ((evt: MouseEvent) => unknown) | undefined;
+
+  setButtonText(name: string): this {
+    this.text = name;
+    return this;
+  }
+
+  setDestructive(): this {
+    this.destructive = true;
+    return this;
+  }
+
+  setCta(): this {
+    this.cta = true;
+    return this;
+  }
+
+  onClick(callback: (evt: MouseEvent) => unknown): this {
+    this.clickHandler = callback;
+    return this;
+  }
+}
+
+export class ConfirmationModal {
+  titleText = '';
+  content: string | DocumentFragment = '';
+  buttons: ConfirmationButton[] = [];
+  cancelButtonText: string | undefined;
+  opened = false;
+
+  constructor(public app: App) {
+    confirmationModalLog.push(this);
+  }
+
+  setTitle(title: string): this {
+    this.titleText = title;
+    return this;
+  }
+
+  setContent(content: string | DocumentFragment): this {
+    this.content = content;
+    return this;
+  }
+
+  addButton(cb: (btn: ConfirmationButton) => unknown): this {
+    const button = new ConfirmationButton();
+    cb(button);
+    this.buttons.push(button);
+    return this;
+  }
+
+  addCancelButton(text?: string): this {
+    this.cancelButtonText = text ?? 'Cancel';
+    return this;
+  }
+
+  open(): void {
+    this.opened = true;
+  }
+}
+
 // Mock requestUrl
 export function requestUrl(request: string | { url: string }): Promise<any> {
   return Promise.resolve({

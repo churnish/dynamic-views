@@ -53,21 +53,8 @@ import {
   createTagDragHandler,
   createUrlButtonDragHandlers,
 } from '../core/drag';
-import {
-  showTagHashPrefix,
-  clearStyleSettingsCache,
-  getHideEmptyMode,
-  type HideEmptyMode,
-  getEmptyValueMarker,
-  shouldHideMissingProperties,
-  getListSeparator,
-  isSlideshowEnabled,
-  isSlideshowIconEnabled,
-  isThumbnailScrubbingDisabled,
-  isCoverScrubMode,
-  getCompactBreakpoint,
-  hasBodyClass,
-} from '../utils/style-settings';
+import { hasBodyClass } from '../utils/body-class';
+import { clearCardSpacingCache } from '../utils/card-spacing';
 import {
   getPropertyDisplayName,
   parsePropertyList,
@@ -88,6 +75,7 @@ import {
 } from '../core/pane-target';
 import {
   handleImageViewerTrigger,
+  noteImageViewerTriggerPress,
   cleanupAllViewers,
   setViewerImageSet,
 } from '../core/image-viewer';
@@ -112,7 +100,13 @@ import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
 import { emojiAdvanceUnits } from '../utils/emoji-value';
 import type DynamicViews from '../../main';
-import type { ResolvedSettings, LayoutSource, ViewDefaults } from '../types';
+import { DISPLAY_SETTINGS } from '../constants';
+import type {
+  HideEmptyMode,
+  ResolvedSettings,
+  LayoutSource,
+  ViewDefaults,
+} from '../types';
 import {
   cancelHoverZoom,
   createPreloadBrokenHandler,
@@ -329,6 +323,8 @@ export const IMAGE_ASPECT_RATIO_VAR = '--dynamic-views-image-aspect-ratio';
 interface LineAndModeValues {
   titleLines?: number;
   subtitleLines?: number;
+  /** Read only alongside subtitleLines: the scroll class needs both, so it is written only when subtitleLines is. */
+  subtitleOverflowScroll?: boolean;
   textPreviewLines?: number;
   imageRatio?: number;
   thumbnailSize?: number;
@@ -373,8 +369,7 @@ function applyLineAndModeVariables(
     // nothing to scroll, so the wrap rules must stay live in that state.
     el.classList.toggle(
       'subtitle-scroll',
-      values.subtitleLines === 1 &&
-        hasBodyClass('dynamic-views-subtitle-overflow-scroll')
+      values.subtitleLines === 1 && values.subtitleOverflowScroll === true
     );
   }
 
@@ -491,7 +486,7 @@ function readPosterDisplayMode(el: HTMLElement): 'fade' | 'overlay' | null {
 
 /**
  * Apply per-view CSS classes and variables from settings to the view container
- * Replaces body-level Style Settings classes with view-scoped equivalents
+ * Replaces another plugin's body-level classes with view-scoped equivalents
  */
 export function applyViewContainerStyles(
   container: HTMLElement,
@@ -511,6 +506,7 @@ export function applyViewContainerStyles(
   applyLineAndModeVariables(container, {
     titleLines: settings.titleLines,
     subtitleLines: settings.subtitleLines,
+    subtitleOverflowScroll: settings.subtitleOverflowScroll,
     textPreviewLines: settings.textPreviewLines,
     imageRatio: settings.imageRatio,
     thumbnailSize: settings.thumbnailSize,
@@ -611,7 +607,7 @@ export function applyViewContainerStyles(
   const gapValue = `${Platform.isPhone ? PHONE_CARD_GAP : settings.cardGap}px`;
   if (container.style.getPropertyValue(gapVar) !== gapValue) {
     container.style.setProperty(gapVar, gapValue);
-    clearStyleSettingsCache();
+    clearCardSpacingCache();
   }
 
   // Platform-resolved alias. The -desktop/-phone pair above is what the `gap`
@@ -711,10 +707,14 @@ export function clearViewContainerStyles(container: HTMLElement): void {
  */
 const lastClippedTextPreviewLines = new WeakMap<HTMLElement, number>();
 
-/** Apply CSS-only settings immediately for instant feedback (bypasses throttle) */
+/**
+ * Apply CSS-only settings immediately for instant feedback (bypasses throttle)
+ * @param subtitleOverflowScroll - The plugin's Scroll one-line subtitles setting, which decides the subtitle-scroll class alongside the view's subtitle line count.
+ */
 export function applyCssOnlySettings(
   config: BasesViewConfig,
-  containerEl: HTMLElement
+  containerEl: HTMLElement,
+  subtitleOverflowScroll: boolean
 ): void {
   if (!config || !containerEl) return;
 
@@ -788,6 +788,7 @@ export function applyCssOnlySettings(
   applyLineAndModeVariables(containerEl, {
     titleLines: getNumber('titleLines'),
     subtitleLines: getNumber('subtitleLines'),
+    subtitleOverflowScroll,
     textPreviewLines,
     imageRatio: getNumber('imageRatio'),
     thumbnailSize: getNumber('thumbnailSize'),
@@ -871,11 +872,15 @@ export function applyCssOnlySettings(
  * - Phase 3: measure property pairs on every card, whatever the breakpoint
  *
  * @param cards - Array of card elements to sync
+ * @param compactBreakpoint - Cards narrower than this enter compact mode; 0 turns compact mode off
  * @returns true if any classes were changed (layout may need recalc)
  */
-export function syncResponsiveClasses(cards: HTMLElement[]): boolean {
+export function syncResponsiveClasses(
+  cards: HTMLElement[],
+  compactBreakpoint: number
+): boolean {
   if (cards.length === 0) return false;
-  const anyChanged = syncCompactAndStackClasses(cards);
+  const anyChanged = syncCompactAndStackClasses(cards, compactBreakpoint);
 
   // Phase 3: the post-insert measure for fresh cards, whose `.card-body` was still `display: none` when renderProperties ran. After the class toggles, so a card leaving compact mode is measured in this same pass.
   measureCardPairsBatch(cards);
@@ -889,8 +894,10 @@ export function syncResponsiveClasses(cards: HTMLElement[]): boolean {
  * - Phase 1: Read all card/thumbnail dimensions (1 layout recalc)
  * - Phase 2: Apply all class changes (no layout reads)
  */
-function syncCompactAndStackClasses(cards: HTMLElement[]): boolean {
-  const compactBreakpoint = getCompactBreakpoint();
+function syncCompactAndStackClasses(
+  cards: HTMLElement[],
+  compactBreakpoint: number
+): boolean {
   if (compactBreakpoint === 0) return false;
 
   // Phase 1: Read all dimensions and current classes (forces 1 layout recalc)
@@ -1390,6 +1397,12 @@ interface CardRenderContext {
   readonly subtitleSettings: ResolvedSettings;
   readonly hideMissing: boolean;
   readonly hideEmptyMode: HideEmptyMode;
+  /** The separator between list items, with a cleared setting read as the default. */
+  readonly listSeparator: string;
+  /** The mark an empty value shows, with a cleared setting read as the default. */
+  readonly emptyValueMarker: string;
+  /** Whether property-row tags print their leading `#`. */
+  readonly showTagHash: boolean;
   /** `canHoverInput()` — whether card hover intent and hover-intent preloading are wired at all. */
   readonly canHoverInput: boolean;
   /** `canHover()` — gates the title's precise hover, and whether a Slide cover's wheel gestures wait for hover intent. */
@@ -1453,6 +1466,20 @@ function resyncCardStructure(cardEl: HTMLElement): void {
 /** Where `renderPropertyContent` puts a value: a property row, or the card subtitle. */
 type PropertyContentRole = 'row' | 'subtitle';
 
+/** The Empty value marker a render prints. A cleared field reads as the default, so an empty value always shows a mark. */
+function resolveEmptyValueMarker(
+  settings: Pick<ResolvedSettings, 'emptyValueMarker'>
+): string {
+  return settings.emptyValueMarker || DISPLAY_SETTINGS.emptyValueMarker;
+}
+
+/** The List separator a render prints. A cleared field reads as the default, so list items never run together. */
+function resolveListSeparator(
+  settings: Pick<ResolvedSettings, 'listSeparator'>
+): string {
+  return settings.listSeparator || DISPLAY_SETTINGS.listSeparator;
+}
+
 /** The tags a tag property shows, or null for any other property. `file.tags` and `file tags` include tags written in the note body; `tags` and `note.tags` only the properties' own. */
 function resolveTagList(propertyName: string, card: CardData): string[] | null {
   if (!isTagProperty(propertyName)) return null;
@@ -1461,19 +1488,19 @@ function resolveTagList(propertyName: string, card: CardData): string[] | null {
 
 /**
  * Build the array-value list DOM — `span.list-wrapper` > (span > span.list-item
- * + span.list-separator), separator from getListSeparator() — shared by the
- * array-valued property branch and the subtitle tag branch below. The two
- * differ only in how an item's text is filled (links for an array value, plain
- * text for a tag), which is why `fillItem` is a callback rather than the loop
- * being duplicated.
+ * + span.list-separator) — shared by the array-valued property branch and the
+ * subtitle tag branch below. The two differ only in how an item's text is
+ * filled (links for an array value, plain text for a tag), which is why
+ * `fillItem` is a callback rather than the loop being duplicated.
+ * @param separator - The render context's list separator
  */
 function renderListItems(
   parent: HTMLElement,
   items: readonly string[],
+  separator: string,
   fillItem: (itemEl: HTMLElement, item: string) => void
 ): void {
   const listWrapper = parent.createSpan('list-wrapper');
-  const separator = getListSeparator();
   items.forEach((item, idx) => {
     const span = listWrapper.createSpan();
     const listItem = span.createSpan({ cls: 'list-item' });
@@ -1662,8 +1689,11 @@ export class SharedCardRenderer {
       invertPairingSet: parsePropertyList(settings.invertPropertyPairing),
       renderedElsewhere: getPropertiesRenderedElsewhere(settings),
       subtitleSettings: { ...settings, propertyNamePosition: 'hide' },
-      hideMissing: shouldHideMissingProperties(),
-      hideEmptyMode: getHideEmptyMode(),
+      hideMissing: settings.hideMissingProperties,
+      hideEmptyMode: settings.hideEmptyProperties,
+      listSeparator: resolveListSeparator(settings),
+      emptyValueMarker: resolveEmptyValueMarker(settings),
+      showTagHash: settings.showTagHash,
       canHoverInput: canHoverInput(el),
       canHover: canHover(el),
       canPrimaryHover: canPrimaryHover(el),
@@ -2269,9 +2299,7 @@ export class SharedCardRenderer {
             target.closest('.path-segment') ||
             target.classList.contains('path-separator');
           const isImage = target.tagName === 'IMG';
-          const isZoomEnabled = !hasBodyClass(
-            'dynamic-views-image-viewer-disabled'
-          );
+          const isZoomEnabled = !settings.imageViewerDisabled;
 
           if (!isLink && !isPathSegment && !(isImage && isZoomEnabled)) {
             const paneType = Keymap.isModEvent(e);
@@ -2435,6 +2463,11 @@ export class SharedCardRenderer {
       const isFullname = settings.titleProperty === 'file.fullname';
       const extInfo = getFileExtInfo(card.path, isFullname);
       const extNoDot = extInfo?.ext.slice(1) || '';
+      // Only a title whose own value carries the extension shows it again, as the styled suffix: any other title (a basename, a formula, a path) keeps its value as is, where appending it tacked an extension onto labels and doubled a path's
+      const extSuffix =
+        extInfo && SharedCardRenderer.titleCarriesExtension(settings)
+          ? `.${extNoDot}`
+          : '';
 
       // Add title text
       if (effectiveOpenOnTitle || isPosterClickReveal) {
@@ -2689,11 +2722,8 @@ export class SharedCardRenderer {
         }
 
         // Add extension suffix inside link for Extension mode
-        if (extInfo) {
-          link.createSpan({
-            cls: 'card-title-ext-suffix',
-            text: `.${extNoDot}`,
-          });
+        if (extSuffix) {
+          link.createSpan({ cls: 'card-title-ext-suffix', text: extSuffix });
         }
       } else {
         // Render as plain text span (line-clamp host for truncation)
@@ -2704,10 +2734,10 @@ export class SharedCardRenderer {
         appendTitleMarkers(titleSpan, card, extInfo, !promoted.show);
         titleSpan.append(displayTitle);
         if (isTitleEmpty) titleSpan.classList.add('empty-value-marker');
-        if (extInfo) {
+        if (extSuffix) {
           titleSpan.createSpan({
             cls: 'card-title-ext-suffix',
-            text: `.${extNoDot}`,
+            text: extSuffix,
           });
         }
       }
@@ -2715,10 +2745,7 @@ export class SharedCardRenderer {
       // Setup scroll gradients for title if scroll mode is enabled. Matches the
       // CSS, which only scrolls single-line titles — a multi-line title wraps
       // and has nothing to scroll.
-      if (
-        settings.titleLines === 1 &&
-        hasBodyClass('dynamic-views-title-overflow-scroll')
-      ) {
+      if (settings.titleLines === 1 && settings.titleOverflowScroll) {
         setupElementScrollGradient(titleEl, signal);
       }
     };
@@ -3031,7 +3058,7 @@ export class SharedCardRenderer {
           const imageEl = previewsEl.createDiv('card-thumbnail');
           // One gate for both the scrub wiring and its indicator
           const isScrubbable =
-            imageUrls.length > 1 && !isThumbnailScrubbingDisabled();
+            imageUrls.length > 1 && !settings.thumbnailDisableNavigation;
           this.renderImage(
             imageEl,
             imageUrls,
@@ -3043,13 +3070,7 @@ export class SharedCardRenderer {
             isScrubbable ? imageUrls.slice(0, MAX_MULTI_IMAGES) : null
           );
 
-          // Multi-image indicator for scrubbable thumbnails.
-          // No "Hide icon" gate here, unlike the cover icon, which has one in
-          // JS as well as in CSS. Neither toggle is in getStyleSettingsHash(),
-          // so flipping one re-renders nothing and the CSS rule is what hides
-          // the icon on cards already on screen — see card/_previews.scss. The
-          // cover's JS gate only spares the node on the next render; it is a
-          // saving, not the mechanism, so the thumbnail needs no twin.
+          // Multi-image indicator for scrubbable thumbnails. Built whatever Hide icon says, like the cover's slideshow icon: both are gated in CSS only — see card/_previews.scss — since that setting re-renders nothing, so a JS gate would leave the cards already on screen iconless once it is turned off.
           if (isScrubbable) {
             const indicator = imageEl.createDiv('thumbnail-indicator');
             setIcon(indicator, 'lucide-copy');
@@ -3183,7 +3204,8 @@ export class SharedCardRenderer {
 
   /** One delivery for every card that resized: all size reads first, then the compact and thumbnail writes, then pair measurement and poster clipping each batched across the resized cards. */
   private handleCardResize(entries: ResizeObserverEntry[]): void {
-    const breakpoint = getCompactBreakpoint();
+    const breakpoint =
+      this.plugin.persistenceManager.getPluginSettings().compactBreakpoint;
     const resized: Array<{
       cardEl: HTMLElement;
       state: CardSizeState;
@@ -3354,8 +3376,12 @@ export class SharedCardRenderer {
     if (hasImage) {
       cardEl.classList.add('has-cover');
       const slideshowUrls = imageUrls.slice(0, MAX_MULTI_IMAGES);
-      const isMulti = isSlideshowEnabled() && slideshowUrls.length >= 2;
-      const shouldScrub = isMulti && isCoverScrubMode();
+      const isMulti =
+        !settings.coverDisableNavigation && slideshowUrls.length >= 2;
+      // Slide is desktop-only — mobile has no hover arrows or wheel gestures, so a scrub surface (swipe + pen hover) is what mobile uses regardless of the setting.
+      const shouldScrub =
+        isMulti &&
+        (hasBodyClass('is-mobile') || settings.coverNavigation === 'scrub');
       const shouldShowSlideshow = isMulti && !shouldScrub;
 
       if (shouldShowSlideshow) {
@@ -3382,7 +3408,7 @@ export class SharedCardRenderer {
           signal,
           shouldScrub ? slideshowUrls : null
         );
-        if (shouldScrub && isSlideshowIconEnabled()) {
+        if (shouldScrub) {
           const iconEl = imageEl.createDiv('slideshow-icon');
           setIcon(iconEl, 'lucide-copy');
         }
@@ -3428,6 +3454,13 @@ export class SharedCardRenderer {
       'dynamic-views-image-embed'
     );
 
+    // Capture phase, so no handler below the embed can hide the press the image viewer's cursor seed depends on
+    imageEmbedContainer.addEventListener(
+      'pointerdown',
+      (e) => noteImageViewerTriggerPress(imageEmbedContainer, e),
+      { capture: true, signal }
+    );
+
     // Add zoom handler
     imageEmbedContainer.addEventListener(
       'click',
@@ -3438,7 +3471,8 @@ export class SharedCardRenderer {
           this.app,
           this.viewerCleanupFns,
           this.viewerClones,
-          effectiveOpenOnTitle
+          effectiveOpenOnTitle,
+          settings.imageViewerDisabled
         );
       },
       { signal }
@@ -3535,11 +3569,9 @@ export class SharedCardRenderer {
       { once: true }
     );
 
-    // Multi-image icon
-    if (isSlideshowIconEnabled()) {
-      const iconEl = slideshowEl.createDiv('slideshow-icon');
-      setIcon(iconEl, 'lucide-copy');
-    }
+    // Multi-image icon — built whatever Hide icon says, which gates it in CSS alone (card/_slideshow.scss)
+    const iconEl = slideshowEl.createDiv('slideshow-icon');
+    setIcon(iconEl, 'lucide-copy');
 
     // Navigation arrows
     const leftArrow = slideshowEl.createDiv('slideshow-nav-left');
@@ -3594,6 +3626,13 @@ export class SharedCardRenderer {
   ): void {
     const imageEmbedContainer = imageEl.createDiv('dynamic-views-image-embed');
 
+    // Capture phase, so no handler below the embed can hide the press the image viewer's cursor seed depends on
+    imageEmbedContainer.addEventListener(
+      'pointerdown',
+      (e) => noteImageViewerTriggerPress(imageEmbedContainer, e),
+      { capture: true, signal }
+    );
+
     // Add zoom handler with cleanup via AbortController
     imageEmbedContainer.addEventListener(
       'click',
@@ -3604,7 +3643,8 @@ export class SharedCardRenderer {
           this.app,
           this.viewerCleanupFns,
           this.viewerClones,
-          effectiveOpenOnTitle
+          effectiveOpenOnTitle,
+          settings.imageViewerDisabled
         );
       },
       { signal }
@@ -3860,6 +3900,8 @@ export class SharedCardRenderer {
           // A different wanted frame is a visibly different frame, whether its source is ready or still downloading
           const target = scrubbableUrls[index];
           if (frameRaw(roles.currImg) !== target) dropZoomOnFrameChange();
+          // The hover pointer drives the frame now, so the image viewer's close resumes or resets it like any scrub
+          delete imageEl.dataset.slidFrame;
           applyScrubImage(roles.currImg, target, preloadState, onFrameBroken);
         },
         { signal, passive: true }
@@ -3882,6 +3924,7 @@ export class SharedCardRenderer {
           // Back to the first frame, touch state included
           const shownBefore = shownFrameRaw();
           swipe?.reset();
+          delete imageEl.dataset.slidFrame;
           if (shownFrameRaw() !== shownBefore) dropZoomOnFrameChange();
         },
         { signal }
@@ -3896,7 +3939,11 @@ export class SharedCardRenderer {
         preloadState,
         onFrameBroken,
         animationDuration: animDurationFor(context, imageEl),
-        onFrameChange: dropZoomOnFrameChange,
+        onFrameChange: () => {
+          // A swipe slid this frame in, so the image viewer's close keeps it (restoreViewerSource in core/image-viewer.ts) — only a scrub's frame is resumed or reset there
+          imageEl.dataset.slidFrame = '1';
+          dropZoomOnFrameChange();
+        },
         onLayoutUpdate,
       });
       swipe = touchSwipe;
@@ -4111,18 +4158,25 @@ export class SharedCardRenderer {
     return oldArr.some((url, i) => url !== newArr[i]);
   }
 
+  /** Whether the title property's own value carries the file extension: such a title shows the basename, and the extension returns as the styled suffix. */
+  private static titleCarriesExtension(settings: ResolvedSettings): boolean {
+    const titleProp = settings.titleProperty || '';
+    return titleProp === 'file.name' || titleProp === 'file.fullname';
+  }
+
   /** Resolve display title, detecting empty values for the marker. */
   private static resolveTitleDisplay(
     card: CardData,
     entry: BasesEntry,
     settings: ResolvedSettings
   ): { displayTitle: string; isTitleEmpty: boolean } {
-    const titleProp = settings.titleProperty || '';
-    const titleHasExtension =
-      titleProp === 'file.name' || titleProp === 'file.fullname';
-    const rawTitle = titleHasExtension ? entry.file.basename : card.title;
+    const rawTitle = SharedCardRenderer.titleCarriesExtension(settings)
+      ? entry.file.basename
+      : card.title;
     const isTitleEmpty = !rawTitle && !!settings.titleProperty;
-    const displayTitle = isTitleEmpty ? getEmptyValueMarker() : rawTitle;
+    const displayTitle = isTitleEmpty
+      ? resolveEmptyValueMarker(settings)
+      : rawTitle;
     return { displayTitle, isTitleEmpty };
   }
 
@@ -4437,8 +4491,7 @@ export class SharedCardRenderer {
       card.subtitle,
       card,
       context.subtitleSettings,
-      context.hideMissing,
-      context.hideEmptyMode,
+      context,
       signal,
       'subtitle',
       // isTimestampProperty covers file timestamps only; the flag catches a
@@ -4483,7 +4536,8 @@ export class SharedCardRenderer {
     if (!props || props.length === 0) return;
 
     const context = this.renderContextFor(settings, bodyEl);
-    const { invertPairingSet, hideMissing, hideEmptyMode } = context;
+    const { invertPairingSet, hideMissing, hideEmptyMode, emptyValueMarker } =
+      context;
     const excludeSet = context.renderedElsewhere;
 
     // Find text preview property position in the original property list (before filtering)
@@ -4631,7 +4685,7 @@ export class SharedCardRenderer {
           const placeholderContent = fieldEl.createDiv('property-content');
           const markerSpan =
             placeholderContent.createSpan('empty-value-marker');
-          markerSpan.textContent = getEmptyValueMarker();
+          markerSpan.textContent = emptyValueMarker;
         }
       } else if (settings.propertyNamePosition === 'hide') {
         fieldEl.addClass('property-collapsed');
@@ -4677,8 +4731,7 @@ export class SharedCardRenderer {
                 item.value,
                 card,
                 settings,
-                hideMissing,
-                hideEmptyMode,
+                context,
                 signal,
                 'row',
                 isTimestampProperty(item.name, settings) || item.isDate === true
@@ -4717,8 +4770,7 @@ export class SharedCardRenderer {
               item.value,
               card,
               settings,
-              hideMissing,
-              hideEmptyMode,
+              context,
               signal,
               'row',
               isTimestampProperty(item.name, settings) || item.isDate === true
@@ -4776,6 +4828,8 @@ export class SharedCardRenderer {
 
   /**
    * Renders one property's value, into a property row or into the card subtitle.
+   * @param settings - The settings the value renders with — a subtitle's are the render context's subtitleSettings
+   * @param context - The render's shared reads: the hide-missing and hide-empty modes, list separator, empty value marker and tag hash
    * @param role - `'row'` flattens newlines to spaces and renders tags as `a.tag`. `'subtitle'` keeps newlines for the CSS to lay out, and renders tags as a plain list — the same DOM an array value gets in a subtitle — since they read as ordinary subtitle text and every tag style would restyle a `.tag`.
    * @param renderDateSegments - Splits a formatted date into segments so separators can be dimmed — set for both roles.
    */
@@ -4785,8 +4839,7 @@ export class SharedCardRenderer {
     resolvedValue: unknown,
     card: CardData,
     settings: ResolvedSettings,
-    hideMissing: boolean,
-    hideEmptyMode: HideEmptyMode,
+    context: CardRenderContext,
     signal: AbortSignal,
     role: PropertyContentRole,
     renderDateSegments = false
@@ -4803,8 +4856,8 @@ export class SharedCardRenderer {
       shouldCollapseField(
         stringValue,
         propertyName,
-        hideMissing,
-        hideEmptyMode,
+        context.hideMissing,
+        context.hideEmptyMode,
         settings.propertyNamePosition
       )
     ) {
@@ -4840,7 +4893,7 @@ export class SharedCardRenderer {
     // If no value, show placeholder
     if (!stringValue) {
       const markerSpan = propertyContent.createSpan('empty-value-marker');
-      markerSpan.textContent = getEmptyValueMarker();
+      markerSpan.textContent = context.emptyValueMarker;
       return;
     }
 
@@ -4857,8 +4910,12 @@ export class SharedCardRenderer {
             (item) => item.trim().length > 0
           );
           if (nonEmptyItems.length === 0) return;
-          renderListItems(propertyContent, nonEmptyItems, (itemEl, item) =>
-            this.renderTextWithLinks(itemEl, item, card.path, signal)
+          renderListItems(
+            propertyContent,
+            nonEmptyItems,
+            context.listSeparator,
+            (itemEl, item) =>
+              this.renderTextWithLinks(itemEl, item, card.path, signal)
           );
           return;
         }
@@ -4956,11 +5013,21 @@ export class SharedCardRenderer {
     } else if (tagList && tagList.length > 0) {
       if (role === 'subtitle') {
         // Same list DOM an array value gets here, so tags read as plain subtitle text: bare names with no #, click, drag or search. Show tag hash governs property-row tags alone.
-        renderListItems(propertyContent, tagList, (itemEl, tag) => {
-          itemEl.appendText(tag);
-        });
+        renderListItems(
+          propertyContent,
+          tagList,
+          context.listSeparator,
+          (itemEl, tag) => {
+            itemEl.appendText(tag);
+          }
+        );
       } else {
-        this.renderTagAnchors(propertyContent, tagList, signal);
+        this.renderTagAnchors(
+          propertyContent,
+          tagList,
+          context.showTagHash,
+          signal
+        );
       }
     } else if (isPathProperty(propertyName) && card.path.length > 0) {
       const pathWrapper = propertyContent.createDiv('path-wrapper');
@@ -5145,9 +5212,9 @@ export class SharedCardRenderer {
   private renderTagAnchors(
     propertyContent: HTMLElement,
     tags: readonly string[],
+    showHashPrefix: boolean,
     signal: AbortSignal
   ): void {
-    const showHashPrefix = showTagHashPrefix();
     const tagsWrapper = propertyContent.createDiv('tags-wrapper');
     tags.forEach((tag) => {
       const tagEl = tagsWrapper.createEl('a', {

@@ -148,8 +148,8 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `image-fit-contain` | Image fit mode: contain |
 | `is-grouped` | View has groupBy enabled |
 | `title-single-line` | `titleLines` is 1 |
-| `subtitle-scroll` | `subtitleLines` is 1 AND the subtitle scroll body class is set — gates both the scroll rules and their wrap counterparts |
-| `dynamic-views-subtitle-position-{above\|inline\|below}` | Subtitle placement. `inline` also reparents `.card-subtitle` into `.card-title` |
+| `subtitle-scroll` | `subtitleLines` is 1 AND the Scroll one-line subtitles plugin setting (`subtitleOverflowScroll`) is on — gates both the scroll rules and their wrap counterparts |
+| `dynamic-views-subtitle-position-{above\|below}` | Subtitle placement |
 
 ## Toolbar structure
 

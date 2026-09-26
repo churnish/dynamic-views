@@ -1,7 +1,7 @@
 /**
  * Per-view preset classes — the colour dropdowns and the two shadow depths.
  *
- * These presets used to be Style Settings body classes. They are per-view
+ * These presets used to be another plugin's body classes. They are per-view
  * settings now, so the class lands on the view's own element and two views in
  * one window can carry different values.
  */

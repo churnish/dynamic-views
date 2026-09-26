@@ -18,9 +18,9 @@
 $url-button-over-cover: '.card.image-format-cover:is(.card-cover-top, .card-cover-bottom).has-cover.has-url-icon:not(.has-card-content, .has-title-block)';
 
 /* Body states in which a cover placeholder actually renders. Mirrors the
-   enumeration in card/_cover-side.scss: Grid shows placeholders with no
-   Style Settings class present, Masonry requires explicit opt-in. */
-$ph-body-grid: "body:is(.dynamic-views-show-cover-placeholder-grid, .dynamic-views-show-cover-placeholder-both, :not([class*='dynamic-views-show-cover-placeholder-']))";
+   enumeration in card/_cover-side.scss: Grid is the default, Masonry requires
+   explicit opt-in. */
+$ph-body-grid: 'body:is(.dynamic-views-show-cover-placeholder-grid, .dynamic-views-show-cover-placeholder-both)';
 $ph-body-masonry: 'body:is(.dynamic-views-show-cover-placeholder-masonry, .dynamic-views-show-cover-placeholder-both)';
 
 /* Cards whose URL button leaves the header for the card's top-right corner.

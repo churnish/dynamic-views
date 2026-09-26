@@ -108,17 +108,3 @@ body:
       placeholder: Attach data.json here...
     validations:
       required: false
-  - type: textarea
-    id: style-settings
-    attributes:
-      label: Style Settings
-      description: |-
-        To share your Style Settings configuration:
-
-        1. Open Style Settings.
-        2. Press the cloud button to the right of the **Dynamic Views** section.
-        3. Paste the copied text here.
-      placeholder: Paste Style Settings here...
-      render: json
-    validations:
-      required: false

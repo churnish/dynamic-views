@@ -21,7 +21,7 @@ import {
 } from './slideshow';
 import { canPointerSwipe } from './hover-and-touch';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
-import { hasBodyClass } from '../utils/style-settings';
+import { hasBodyClass } from '../utils/body-class';
 import {
   brokenImageUrls,
   handleImageLoad,
@@ -282,14 +282,11 @@ export function setupTouchSwipeNavigation(
       scrollContainer?.classList.add('dynamic-views-scroll-locked');
       scrubEl.classList.add('scrub-hover');
       // Hide multi-image indicator during the swipe (lazy query — indicator created after setup).
-      // claimIndicator restores the previously hidden indicator (exclusivity).
+      // claimIndicator hides it, marks this surface swiped, and restores the previously hidden indicator (exclusivity).
       indicator ??= scrubEl.querySelector<HTMLElement>(
         '.thumbnail-indicator, .slideshow-icon'
       );
-      if (indicator) {
-        claimIndicator(indicator);
-        indicator.classList.add('dynamic-views-icon-hidden');
-      }
+      if (indicator) claimIndicator(indicator);
 
       // Cancel any in-flight animation: finishing it hands the incoming frame the current role
       const wasAnimating = animState.isAnimating;

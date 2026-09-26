@@ -60,7 +60,8 @@ describe('createFullScreenController', () => {
       scrollEl,
       containerEl,
       makePlugin(true),
-      register
+      register,
+      () => false
     );
     expect(result).toBeNull();
     expect(register).not.toHaveBeenCalled();
@@ -73,7 +74,8 @@ describe('createFullScreenController', () => {
       scrollEl,
       containerEl,
       makePlugin(true),
-      register
+      register,
+      () => false
     );
     expect(result).toBeNull();
     expect(register).not.toHaveBeenCalled();
@@ -86,7 +88,8 @@ describe('createFullScreenController', () => {
       scrollEl,
       containerEl,
       makePlugin(false),
-      register
+      register,
+      () => false
     );
     expect(result).not.toBeNull();
     expect(register).toHaveBeenCalledOnce();
@@ -100,7 +103,8 @@ describe('createFullScreenController', () => {
       scrollEl,
       containerEl,
       makePlugin(false),
-      register
+      register,
+      () => false
     );
     // Controller returned but not mounted — no scroll listener attached,
     // no full-screen-enabled class on container
@@ -127,7 +131,8 @@ describe('createFullScreenController', () => {
       scrollEl,
       containerEl,
       makePlugin(true),
-      register
+      register,
+      () => false
     );
     expect(result).not.toBeNull();
     expect(
@@ -156,7 +161,8 @@ describe('createFullScreenController', () => {
       scrollEl,
       containerEl,
       makePlugin(true),
-      register
+      register,
+      () => false
     );
 
     // mount() toggles full-screen-active for measurement then removes it
@@ -181,7 +187,8 @@ describe('createFullScreenController', () => {
       scrollEl,
       containerEl,
       makePlugin(true),
-      register
+      register,
+      () => false
     );
 
     // Call the registered cleanup — should unmount (remove class + listeners)

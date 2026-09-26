@@ -30,19 +30,19 @@ The two share the global `brokenImageUrls` skip set, the only record of failed f
 | `src/core/multi-image-icon.ts` | Corner icon hidden state: exclusivity slot, restore, shared scroll listener |
 | `src/core/hover-and-touch.ts`  | Hover and touch interaction utilities                                 |
 | `styles/card/_slideshow.scss`    | Animation keyframes, nav arrows, cover icon, hover zoom cancel        |
-| `styles/card/_previews.scss`     | Thumbnail indicator: default, positioning, hidden state, hover hide, Style Settings hide |
+| `styles/card/_previews.scss`     | Thumbnail indicator: default, positioning, hidden state, hover hide, setting-based hide |
 | `src/bases/utils.ts`             | `setupIndicatorRestoreTriggers()` — tap-elsewhere and focus-loss restore wiring |
 
 ## Cover navigation modes
 
-Multi-image covers navigate in one of two modes, chosen by the `Navigation` style setting (`dynamic-views-cover-navigation`). All four cover positions honour both.
+Multi-image covers navigate in one of two modes, chosen by the Images › Cover › Navigation mode setting (`coverNavigation`). All four cover positions honour both.
 
 | Mode | Body class | Interaction | Engine |
 |---|---|---|---|
 | Scrub (default) | `dynamic-views-cover-navigation-scrub` | Pointer X position across the cover picks the frame; touch swipes advance one image | `multi-image-nav.ts`, shared with thumbnails |
 | Slide | `dynamic-views-cover-navigation-slide` | Hover arrows, wheel/trackpad gestures, touch swipe | `slideshow.ts`, described by the rest of this document |
 
-`isCoverScrubMode()` in `style-settings.ts` reads the mode by elimination — it returns `true` unless the `-slide` class is present, so the default holds with Style Settings absent — and unconditionally on mobile, regardless of the class: Slide's hover arrows and wheel/trackpad gestures have no mobile equivalent, so the setting is desktop-only there too. The mode is part of `getStyleSettingsHash()`, so switching it re-renders cards.
+`shared-renderer.ts` reads `settings.coverNavigation === 'scrub'` directly — and unconditionally on mobile, regardless of the setting: Slide's hover arrows and wheel/trackpad gestures have no mobile equivalent, so the setting is desktop-only there too. `coverNavigation` is in `RENDERED_DISPLAY_KEYS`, so switching it re-renders cards.
 
 Scrub mode reuses the thumbnail path wholesale: `renderCoverWrapper` creates a plain `.card-cover` and hands `renderImage` the capped URL array, which builds the dual `slideshow-img` pair, wires hover scrub and `setupTouchSwipeNavigation`, and calls `setViewerImageSet`. The cover gets `.multi-image` and, unless the icon is hidden, a `.slideshow-icon`. It does NOT get nav arrows or wheel gestures. It does get the hover zoom, applied as `scale` rather than `transform` so it cannot fight the frame slide animation, and only on the frame the hover started on — the first frame change cancels it.
 
@@ -53,7 +53,7 @@ The `Disable navigation` toggle (`dynamic-views-cover-disable-navigation`) still
 Some layouts park the URL button over the image, where it sits directly in the pointer's path. `getDeadRect()` and `pointInRect()` inside `renderImage` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)) carve out a rectangle around that button which the hover scrub ignores.
 
 - **Eligibility is an intersection test.** The button's rect is tested against the image's rect, and no zone exists when the two do not overlap. The layouts that keep the button in the header away from the image are exactly the ones that need no zone, so naming none of them keeps layouts nobody has thought of yet correct for free.
-- **Geometry comes from live rects.** The zone is flush to the card's top and right edges, inset from the button on the left by the button's own right-hand gap and below it by the button's own top gap, then clipped to the image on every side. Card padding is a Style Settings slider and the button's box is bigger on mobile, so any literal would be wrong at most settings.
+- **Geometry comes from live rects.** The zone is flush to the card's top and right edges, inset from the button on the left by the button's own right-hand gap and below it by the button's own top gap, then clipped to the image on every side. Card padding is a plugin setting slider and the button's box is bigger on mobile, so any literal would be wrong at most settings.
 - **`pointermove` freezes the frame, it does not reset it.** While the pointer is inside the zone the handler returns before computing an index, so travelling to the button no longer drags the frame along with the pointer. The frame the user scrubbed to is still the one on screen when they come back.
 - **A `pointerleave` inside the zone is not a leave.** The button is not a descendant of the image, so moving onto it fires `pointerleave` on the image. When the event's coordinates fall inside the zone the handler returns early: no reset to the first image, no `.scrub-hover` removal, no rect invalidation, and no touch state sync. Clipping the zone to the image is what tells the two exits apart — a pointer moving onto the button reports a point inside the image, while a geometric exit reports one outside it altogether.
 - **The zone is measured once per hover.** `cachedDeadRect` is `undefined` until first needed and `null` for a card that has none. It is invalidated alongside `cachedRect` on `pointerenter` and on a real `pointerleave`, so a button that `updateUrlButton()` has added or removed since the last hover cannot leave a stale zone behind.
@@ -183,7 +183,7 @@ When testing wheel gestures via `dispatchEvent(new WheelEvent(...))` in DevTools
 
 ## Looping
 
-Navigation always wraps — forward past the last image returns to the first, backward past the first goes to the last. The skip loop for broken entries wraps the same way, bounded by an exhaustion guard. There is no opt-out: the former "Do not loop" Style Settings toggles (cover and thumbnail) were removed, along with the boundary classes and dimmed-arrow styling that only existed to signal the clamped ends.
+Navigation always wraps — forward past the last image returns to the first, backward past the first goes to the last. The skip loop for broken entries wraps the same way, bounded by an exhaustion guard. There is no opt-out: the former "Do not loop" toggles (cover and thumbnail) were removed, along with the boundary classes and dimmed-arrow styling that only existed to signal the clamped ends.
 
 ## Touch swipe
 
@@ -205,7 +205,9 @@ Slide only renders on desktop, so these touch listeners serve a desktop touchscr
 
 ### Indicator exclusivity and restore
 
-`multi-image-icon.ts` holds the hidden indicator in one module-scope `activeIndicator`. `claimIndicator()` sets it and restores the previously hidden one, so at most one indicator is hidden at a time across every card and every open view. `restoreActiveIndicator()` is the argument-free counterpart — safe to call when nothing is hidden. `releaseIndicator(el)` is the targeted form used by the scroll trigger: it always removes the class from the element passed, and clears the slot only if that element still holds it.
+`multi-image-icon.ts` holds the hidden indicator in one module-scope `activeIndicator`. `claimIndicator()` sets it, hides the icon (`dynamic-views-icon-hidden`), marks its `.card-cover` or `.card-thumbnail` with `dynamic-views-swiped`, and restores the previously hidden one, so at most one indicator is hidden at a time across every card and every open view. `restoreActiveIndicator()` is the argument-free counterpart — safe to call when nothing is hidden. `releaseIndicator(el)` is the targeted form used by the scroll trigger: it always un-hides the element passed and clears its surface's mark, and clears the slot only if that element still holds it.
+
+The surface mark is what **Dim images in dark mode** reads: a swiped cover or thumbnail stays at full strength until one of the triggers below brings its icon back, so the image and the icon always return together.
 
 Only Scrub's touch swipe (`multi-image-nav.ts`) claims the slot now — Slide's own claim became unreachable once Slide moved to desktop-only, and `slideshow.ts` no longer imports from this module.
 
@@ -226,7 +228,7 @@ Two details are load-bearing. The tap listener uses **capture phase** — card h
 
 Only the wiring is platform-gated — a touch swipe is the only thing that hides the icon. `restoreActiveIndicator()` itself is platform-agnostic, so the existing paths can share it.
 
-`setupTouchSwipeNavigation` calls `claimIndicator()` immediately before adding `dynamic-views-icon-hidden`, the only place in `src/` that adds the class now that Slide is desktop-only — its own claim in `setupSwipeGestures` was always gated on the `is-mobile` body class, so it never had one to lose. It also registers its restore through `addScrollIndicatorRestore()`.
+`setupTouchSwipeNavigation`'s `claimIndicator()` call is the only place in `src/` that hides an icon now that Slide is desktop-only — its own claim in `setupSwipeGestures` was always gated on the `is-mobile` body class, so it never had one to lose. It also registers its restore through `addScrollIndicatorRestore()`.
 
 The gate lives at that one call site: scrub reaches the hide only through `isTouchPointer(e)`, and registers its scroll restore unconditionally. The shared module is deliberately platform-agnostic and imposes no gate of its own.
 
@@ -376,7 +378,7 @@ A native `error` cannot tell a broken image from a dropped connection, so a work
 `setupHoverIntent()` in [hover-and-touch.ts](../../src/core/hover-and-touch.ts) requires a `mousemove` event after `mouseenter` to activate. Prevents false triggers when elements scroll under a stationary cursor.
 
 - **Wheel gesture guard**: On hover-capable devices (`(hover: hover)`), wheel events in `setupSwipeGestures` require `.interact` on the card before processing. Touch-primary devices bypass the guard (hover intent is never set up there). When the guard blocks an event, all gesture state is reset to prevent stale accumulation.
-- **Arrow visibility**: Hover-only, with no style setting to change it — gated by the `.interact` class on the card (set by the shared hover intent system in both renderers)
+- **Arrow visibility**: Hover-only, with no setting to change it — gated by the `.interact` class on the card (set by the shared hover intent system in both renderers)
 - **Image preload**: Claims the card's preload slot on hover intent activation — see [Preload scheduling](#preload-scheduling)
 - **Hover zoom eligibility**: `.hover-zoom-eligible` set on `mouseenter` to the current image, cleared from all images on `mouseleave` — unless the card carries `viewer-active`, since the open viewer overlay fires `mouseleave` on a card the pointer never left, and dropping eligibility there replays the zoom-in when the viewer closes — cleared from old image (now `.slideshow-img-next`) after animation completes via the callback returned by `setupHoverZoomEligibility()`. Covers only — thumbnails do not zoom — and the card, not the image, is the session boundary.
 - **Zoom cancel**: a frame change drops the zoom outright instead of easing out of it. `cancelHoverZoom()` adds `.zoom-cancel` — which suppresses the scale transition — before removing `.hover-zoom-eligible`, so the scale lands back at 1 within a single recalc rather than animating a zoom-out over the frame the pointer just moved to. The next `mouseenter` strips `.zoom-cancel` from every frame in the same recalc that marks the current one eligible, so a fresh hover animates normally.

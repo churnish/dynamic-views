@@ -628,10 +628,6 @@ describe('loadContentForEntries — first-line title', () => {
     getBasesPropertyValue.mockReturnValue(null);
   });
 
-  afterEach(() => {
-    document.body.classList.remove('dynamic-views-omit-first-line-never');
-  });
-
   /** One entry through the text preview branch: what the loader was handed, and the arguments that produced it. */
   const run = async (
     settingsOverrides: Record<string, unknown>,
@@ -653,6 +649,7 @@ describe('loadContentForEntries — first-line title', () => {
     const settings: any = {
       textPreviewProperty: '',
       showNoteContent: true,
+      omitFirstLine: 'ifMatchesTitle',
       titleProperty: 'note.title, file.name',
       imageProperty: '',
       showFileImages: 'never',
@@ -713,9 +710,7 @@ describe('loadContentForEntries — first-line title', () => {
   });
 
   it('skips the title when the first line is never compared', async () => {
-    document.body.classList.add('dynamic-views-omit-first-line-never');
-
-    await run({});
+    await run({ omitFirstLine: 'never' });
 
     expect(resolveCardTitle).not.toHaveBeenCalled();
   });

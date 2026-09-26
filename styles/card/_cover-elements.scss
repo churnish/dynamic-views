@@ -69,8 +69,7 @@
   }
 }
 
-/* Grid fixed cover-bottom height: slider value (default — fires with or without
-   Style Settings). The crop arms carry no trim gate: a cropped cover fills its
+/* Grid fixed cover-bottom height: slider value. The crop arms carry no trim gate: a cropped cover fills its
    box via object-fit and has no letterbox bars to trim, so they are what the
    contain-gated trim rule below hands crop back to. Without them a crop cover
    would fall through to the .dynamic-views base rule above, which is
@@ -484,7 +483,7 @@ body.theme-dark.dynamic-views-cover-shadow-content
 }
 
 /* Same enumeration as $ph-body-grid / $ph-body-masonry in card/_url-button-selectors.scss. */
-$band-ph-grid: "body:is(.dynamic-views-show-cover-placeholder-grid, .dynamic-views-show-cover-placeholder-both, :not([class*='dynamic-views-show-cover-placeholder-']))";
+$band-ph-grid: 'body:is(.dynamic-views-show-cover-placeholder-grid, .dynamic-views-show-cover-placeholder-both)';
 $band-ph-masonry: 'body:is(.dynamic-views-show-cover-placeholder-masonry, .dynamic-views-show-cover-placeholder-both)';
 /* Placeholder card whose URL-button-only header card/_title-area.scss lifts out of
    flow and dissolves. has-title-area is still on the card and $collapsed-header
@@ -523,30 +522,4 @@ $band-ph-card: '.card.image-format-cover.has-cover-placeholder.has-url-icon:is(.
     background-color: var(--dynamic-views-image-background-dimmed);
     transition: background-color var(--dynamic-views-anim-duration-fast) ease;
   }
-}
-
-/* Cover background variants */
-body:is(
-    .dynamic-views-cover-bg-dimmed,
-    :not([class*='dynamic-views-cover-bg-'])
-  )
-  .dynamic-views
-  .card.image-format-cover
-  .card-cover {
-  background-color: var(--dynamic-views-image-background-dimmed);
-}
-body.dynamic-views-cover-bg-transparent
-  .dynamic-views
-  .card.image-format-cover
-  .card-cover {
-  background-color: transparent;
-}
-body.dynamic-views-cover-bg-custom
-  .dynamic-views
-  .card.image-format-cover
-  .card-cover {
-  background-color: var(
-    --dynamic-views-cover-background-color-custom,
-    var(--dynamic-views-image-background-dimmed)
-  );
 }

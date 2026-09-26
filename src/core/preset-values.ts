@@ -142,3 +142,50 @@ export const COLOR_PROPERTY_KEYS = [
 ] as const;
 
 export type ColorPropertySettingKey = (typeof COLOR_PROPERTY_KEYS)[number];
+
+/**
+ * DisplaySettings option lists — typed plugin settings. Values are the
+ * option's own spelling, not its class-select suffix
+ * — display-styles.ts derives the class name by appending a value to the
+ * setting's stem.
+ */
+
+/** Crop alignment for images that fit rather than fill their box — Cover, Poster and Backdrop each offer it. */
+export const CROP_ALIGNMENT_PRESETS = ['top', 'center', 'bottom'] as const;
+
+/** Which card views a setting applies to. */
+export const VIEW_SCOPE_PRESETS = ['grid', 'masonry', 'both', 'none'] as const;
+
+/** Where a cover's shadow falls. */
+export const COVER_SHADOW_PRESETS = ['none', 'cover', 'content'] as const;
+
+/** How multi-image covers move between images. */
+export const COVER_NAVIGATION_PRESETS = ['scrub', 'slide'] as const;
+
+/** How the file type is shown in the title of non-Markdown files. */
+export const FILE_TYPE_INDICATOR_PRESETS = ['none', 'flair', 'icon'] as const;
+
+/** When a note's first line is omitted from its text preview. */
+export const OMIT_FIRST_LINE_PRESETS = [
+  'always',
+  'ifMatchesTitle',
+  'never',
+] as const;
+
+/** When properties with empty values are hidden. */
+export const HIDE_EMPTY_PROPERTIES_PRESETS = [
+  'all',
+  'names-hidden',
+  'show',
+] as const;
+
+/** Alignment of a property's value against its inline name, when not shown side-by-side. */
+export const PROPERTY_ALIGNMENT_PRESETS = ['left', 'right'] as const;
+
+/** Visual appearance of tags. */
+export const TAG_STYLE_PRESETS = [
+  'outline',
+  'fill',
+  'plaintext',
+  'theme',
+] as const;

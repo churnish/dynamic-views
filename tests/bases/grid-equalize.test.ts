@@ -3,9 +3,9 @@
  *
  * These drive the shipped equalizeRowRatios and the shipped cover and poster
  * configs. They replaced a hand-copied replica that had drifted: it computed
- * "fixed height active" as the absence of the -grid and -both classes, the
- * opposite of production's presence of -masonry or -none, and asserted that an
- * unclassed body clears the row variable when production trims it.
+ * "fixed height active" as the absence of the grid and both values, the
+ * opposite of production's presence of masonry or none, and asserted that the
+ * default clears the row variable when production trims it.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -15,15 +15,7 @@ import {
   equalizeRowRatios,
   type RowEqualizeContext,
 } from '../../src/bases/grid-equalize';
-import {
-  TRIM_COVER_BARS_GRID,
-  TRIM_COVER_BARS_MASONRY,
-  TRIM_COVER_BARS_NONE,
-  TRIM_POSTER_BARS_BOTH,
-  TRIM_POSTER_BARS_GRID,
-  TRIM_POSTER_BARS_MASONRY,
-  TRIM_POSTER_BARS_NONE,
-} from '../../src/core/constants';
+import type { ViewScopePreset } from '../../src/types';
 
 // ---------------------------------------------------------------------------
 // Mock element factory
@@ -69,23 +61,24 @@ function mockElement(
 interface CtxOptions {
   imageFormat?: string;
   imageFit?: string;
-  /** Body classes; defaults to one that leaves Grid trimming. */
-  bodyClasses?: string[];
+  /** Trim letterbox bars for covers; defaults to a value that leaves Grid trimming. */
+  trimCoverBars?: ViewScopePreset;
+  /** Trim letterbox bars for posters; defaults to a value that leaves Grid trimming. */
+  trimPosterBars?: ViewScopePreset;
   groups?: Map<string | undefined, { el: MockElement | null }[]>;
   columns?: number;
   isPaneCollapsed?: () => boolean;
 }
 
 function makeCtx(opts: CtxOptions = {}): RowEqualizeContext {
-  const body = document.createElement('div');
-  body.classList.add(...(opts.bodyClasses ?? [TRIM_POSTER_BARS_GRID]));
   return {
     settings: {
       imageFormat: opts.imageFormat ?? 'poster',
       imageFit: opts.imageFit ?? 'contain',
+      trimCoverBars: opts.trimCoverBars ?? 'grid',
+      trimPosterBars: opts.trimPosterBars ?? 'grid',
     } as RowEqualizeContext['settings'],
     isPaneCollapsed: opts.isPaneCollapsed ?? (() => false),
-    bodyClasses: body.classList,
     groups: opts.groups ?? new Map(),
     columns: opts.columns ?? 3,
     readAspectRatio: (el) =>
@@ -150,9 +143,9 @@ describe('equalizeRowRatios', () => {
     expect(card._cssProps.has(POSTER_VAR)).toBe(false);
   });
 
-  it.each([TRIM_POSTER_BARS_MASONRY, TRIM_POSTER_BARS_NONE])(
+  it.each(['masonry', 'none'] as const)(
     'fixed height active under %s: clears the variable on every matching card',
-    (fixedClass) => {
+    (trimPosterBars) => {
       const card1 = posterCard('0.8');
       card1.style.setProperty(POSTER_VAR, '1.2');
       const card2 = posterCard('1.4');
@@ -160,7 +153,7 @@ describe('equalizeRowRatios', () => {
 
       equalizeRowRatios(
         POSTER_ROW_EQUALIZE,
-        makeCtx({ bodyClasses: [fixedClass], groups: oneGroup([card1, card2]) })
+        makeCtx({ trimPosterBars, groups: oneGroup([card1, card2]) })
       );
 
       expect(card1._cssProps.has(POSTER_VAR)).toBe(false);
@@ -168,16 +161,15 @@ describe('equalizeRowRatios', () => {
     }
   );
 
-  // Grid trims by default: with Style Settings absent no trim class is set at
-  // all, and the CSS gate is :not(-masonry, -none). The replica had this backwards.
-  it.each([[[]], [[TRIM_POSTER_BARS_GRID]], [[TRIM_POSTER_BARS_BOTH]]])(
-    'trims — equalizes rather than clears — with body classes %j',
-    (bodyClasses) => {
+  // Grid trims whenever the setting names it — the default, both, included. The replica had this backwards.
+  it.each(['grid', 'both'] as const)(
+    'trims — equalizes rather than clears — under %s',
+    (trimPosterBars) => {
       const cards = [posterCard('0.8'), posterCard('1.2')];
 
       equalizeRowRatios(
         POSTER_ROW_EQUALIZE,
-        makeCtx({ bodyClasses, groups: oneGroup(cards) })
+        makeCtx({ trimPosterBars, groups: oneGroup(cards) })
       );
 
       for (const card of cards) {
@@ -308,7 +300,6 @@ describe('equalizeRowRatios', () => {
       COVER_ROW_EQUALIZE,
       makeCtx({
         imageFormat: 'cover',
-        bodyClasses: [TRIM_COVER_BARS_GRID],
         columns: 3,
         groups: oneGroup([failed, pending]),
       })
@@ -336,7 +327,6 @@ describe('equalizeRowRatios', () => {
       COVER_ROW_EQUALIZE,
       makeCtx({
         imageFormat: 'cover',
-        bodyClasses: [TRIM_COVER_BARS_GRID],
         columns: 3,
         groups: oneGroup([loaded, pending]),
       })
@@ -375,9 +365,9 @@ describe('equalizeRowRatios', () => {
     expect(failed._cssProps.get(COVER_VAR)).toBe('0.5');
   });
 
-  it.each([TRIM_COVER_BARS_MASONRY, TRIM_COVER_BARS_NONE])(
+  it.each(['masonry', 'none'] as const)(
     'cover config keeps the full slider height under %s',
-    (fixedClass) => {
+    (trimCoverBars) => {
       const card = mockElement({
         classes: ['card-cover-top', 'image-format-cover', 'image-ratio-known'],
         computedProps: { '--actual-aspect-ratio': '0.6' },
@@ -388,7 +378,7 @@ describe('equalizeRowRatios', () => {
         COVER_ROW_EQUALIZE,
         makeCtx({
           imageFormat: 'cover',
-          bodyClasses: [fixedClass],
+          trimCoverBars,
           groups: oneGroup([card]),
         })
       );
@@ -407,7 +397,6 @@ describe('equalizeRowRatios', () => {
       COVER_ROW_EQUALIZE,
       makeCtx({
         imageFormat: 'cover',
-        bodyClasses: [TRIM_COVER_BARS_GRID],
         groups: oneGroup([side]),
       })
     );

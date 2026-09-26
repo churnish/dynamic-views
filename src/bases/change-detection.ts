@@ -2,8 +2,15 @@
  *  entry-diff computation, plus the DOM-mutating custom-class helpers and the
  *  late-config-recheck timer scheduling. Fast-path dispatch stays in the views. */
 import type { BasesEntry, TFile } from 'obsidian';
-import type { PluginSettings, ResolvedSettings } from '../types';
-import { NON_COLOR_CSS_ONLY_SETTINGS_KEYS } from '../constants';
+import type {
+  DisplaySettings,
+  PluginSettings,
+  ResolvedSettings,
+} from '../types';
+import {
+  DISPLAY_SETTING_KEYS,
+  NON_COLOR_CSS_ONLY_SETTINGS_KEYS,
+} from '../constants';
 import {
   VIEW_BACKGROUND_SETTING,
   VIEW_COLOR_SETTINGS,
@@ -44,11 +51,72 @@ export const RENDER_INERT_PLUGIN_KEYS: ReadonlySet<string> = new Set<
 ]);
 
 /**
- * Plugin-level settings that change the text measured into property widths: whether timestamps print relative, and which properties print as timestamps at all. Only these invalidate the persistent width cache — any other render-affecting key re-renders against widths that still hold.
+ * Plugin-level settings that change the text measured into property widths: whether timestamps print relative, which properties print as timestamps at all, how a date, list, tag or empty value prints or is styled, and whether an empty or missing property prints a row. Only these invalidate the persistent width cache — any other render-affecting key re-renders against widths that still hold.
  */
 export const WIDTH_AFFECTING_PLUGIN_KEYS: ReadonlySet<string> = new Set<
   keyof PluginSettings
->(['smartTimestamp', 'createdTimeProperty', 'modifiedTimeProperty']);
+>([
+  'smartTimestamp',
+  'createdTimeProperty',
+  'modifiedTimeProperty',
+  'listSeparator',
+  'emptyValueMarker',
+  'hideMissingProperties',
+  'hideEmptyProperties',
+  'showTagHash',
+  'dateFormat',
+  'timeFormat',
+  'datetimeFormat',
+  'timestampRecentShort',
+  'timestampPastShort',
+  'tagStyle',
+  'dateSeparatorsUnpadded',
+]);
+
+/** Every display key as a string — the settings hash filter walks ResolvedSettings' entries by string key. */
+const DISPLAY_KEY_SET: ReadonlySet<string> = new Set<string>(
+  DISPLAY_SETTING_KEYS
+);
+
+/** Whether a plugin settings key is one of the display settings. */
+function isDisplaySettingKey(key: string): key is keyof DisplaySettings {
+  return DISPLAY_KEY_SET.has(key);
+}
+
+/**
+ * Display settings a render reads, in DisplaySettings table order. They reach renderHash through its one displayHash component and never settingsHash — see computeRenderHashes.
+ */
+export const RENDERED_DISPLAY_KEYS: ReadonlySet<keyof DisplaySettings> =
+  new Set<keyof DisplaySettings>([
+    'titleOverflowScroll',
+    'subtitleOverflowScroll',
+    'omitFirstLine',
+    'textPreviewPreserveHeadings',
+    'textPreviewPreserveLineBreaks',
+    'listSeparator',
+    'emptyValueMarker',
+    'hideMissingProperties',
+    'hideEmptyProperties',
+    'compactBreakpoint',
+    'showTagHash',
+    'dateFormat',
+    'timeFormat',
+    'datetimeFormat',
+    'timestampRecentShort',
+    'timestampPastShort',
+    'imageViewerDisabled',
+    'trimPosterBars',
+    'thumbnailDisableNavigation',
+    'trimCoverBars',
+    'coverDisableNavigation',
+    'coverNavigation',
+    'hideEmbedScrollFade',
+  ]);
+
+/** Display settings only the stylesheet reads — display-styles.ts writes them onto the page, and no card DOM changes with them, so they reach no hash at all. */
+export const CSS_ONLY_PLUGIN_KEYS: ReadonlySet<keyof DisplaySettings> = new Set(
+  DISPLAY_SETTING_KEYS.filter((key) => !RENDERED_DISPLAY_KEYS.has(key))
+);
 
 /** Whether every key in `changedKeys` is render-inert — the plugin-settings
  *  change handler skips its width-cache reset and re-render when this is true,
@@ -72,6 +140,41 @@ export function anyChangeAffectsWidths(
   return false;
 }
 
+/** Whether any key in `changedKeys` is a CSS-only display setting — the plugin-settings change handler then re-measures the text metrics the new styles moved, since no render follows. */
+export function anyChangeIsCssOnly(
+  changedKeys: ReadonlySet<keyof PluginSettings>
+): boolean {
+  for (const key of changedKeys) {
+    if (isDisplaySettingKey(key) && CSS_ONLY_PLUGIN_KEYS.has(key)) return true;
+  }
+  return false;
+}
+
+/** Whether any key in `changedKeys` is a CSS-only display setting that resizes property text — the plugin-settings change handler then re-measures the mounted pairs, since no render follows and no card resizes. */
+export function anyCssOnlyChangeAffectsWidths(
+  changedKeys: ReadonlySet<keyof PluginSettings>
+): boolean {
+  for (const key of changedKeys) {
+    if (
+      WIDTH_AFFECTING_PLUGIN_KEYS.has(key) &&
+      isDisplaySettingKey(key) &&
+      CSS_ONLY_PLUGIN_KEYS.has(key)
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Whether any key in `changedKeys` is a display setting a render reads — the plugin-settings change handler then drops the cached text previews, which the settings hash cannot do for it. */
+export function anyChangeIsRenderedDisplay(
+  changedKeys: ReadonlySet<keyof PluginSettings>
+): boolean {
+  for (const key of changedKeys) {
+    if (isDisplaySettingKey(key) && RENDERED_DISPLAY_KEYS.has(key)) return true;
+  }
+  return false;
+}
+
 export interface RenderHashes {
   settingsHash: string;
   propertySetHash: string;
@@ -90,8 +193,6 @@ export function computeRenderHashes(params: {
   collapsedGroups: ReadonlySet<string>;
   isShuffled: boolean;
   shuffleOrder: TFile[];
-  styleSettingsHash: string;
-  styleSettingsLayoutHash: string;
   // Group-by property:direction plus every sort entry's property:direction, from
   // CardViewShared.orderingKey() — unlike sortMethod/groupByProperty below, it carries
   // direction and every sort entry past the first, so it is what lets a direction flip or
@@ -110,19 +211,19 @@ export function computeRenderHashes(params: {
     collapsedGroups,
     isShuffled,
     shuffleOrder,
-    styleSettingsHash,
-    styleSettingsLayoutHash,
     orderingKey,
     propertyLabels,
   } = params;
 
   // The filter keeps settings that need no full re-render out of the hash — CSS-only ones, which applyCssOnlySettings() (grid-view.ts / masonry-view.ts) applies instantly by naming each setting rather than reading CSS_ONLY_SETTINGS_KEYS, and render-inert plugin keys, which touch no card DOM. It is CSS_ONLY_SETTINGS_KEYS' only reader; RENDER_INERT_PLUGIN_KEYS has a second in allChangesRenderInert(), which lets the plugin-settings listener skip the re-render outright.
   // _displayNameMap is left out too: it names every property present in the view's notes, so a property appearing on or vanishing from any note moved this hash and passed for a settings change, restarting a deep scroll from the first batch. The labels a render actually prints ride in propertyLabels instead.
+  // Every display key is left out as well, rendered ones included: one in settingsHash sets settingsChanged, which drops every image outcome and — in any view scrolled past its first batch — resets virtualItemCount and scrollTop to 0 (the "Reset to initial batch if settings changed" block in both views). The rendered ones reach renderHash through displayHash below instead, which re-renders without either.
   const hashableSettings = Object.fromEntries(
     Object.entries(settings).filter(
       ([k]) =>
         !CSS_ONLY_SETTINGS_KEYS.has(k) &&
         !RENDER_INERT_PLUGIN_KEYS.has(k) &&
+        !DISPLAY_KEY_SET.has(k) &&
         k !== '_displayNameMap'
     )
   );
@@ -182,6 +283,9 @@ export function computeRenderHashes(params: {
   const groupOrderHash = groupedData
     .map((g) => (g.hasKey() ? (serializeGroupKey(g.key) ?? '') : ''))
     .join('\0');
+  const displayHash = JSON.stringify(
+    Array.from(RENDERED_DISPLAY_KEYS, (key) => settings[key])
+  );
   // groupByProperty, sortMethod, and visibleProperties are already inside settingsHash — not re-appended.
   // Entry paths/mtimes are deliberately absent: detectEntryChanges() is the sole
   // authority on entry churn, and building an O(n) string here every update cycle
@@ -191,9 +295,7 @@ export function computeRenderHashes(params: {
     '\0\0' +
     groupOrderHash +
     '\0\0' +
-    styleSettingsHash +
-    '\0\0' +
-    styleSettingsLayoutHash +
+    displayHash +
     '\0\0' +
     collapsedHash +
     '\0\0' +

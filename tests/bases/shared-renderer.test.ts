@@ -51,25 +51,9 @@ vi.mock('../../src/core/render-utils', () => ({
   isTimestampProperty: vi.fn(),
   splitDateSegments: vi.fn(() => []),
 }));
-vi.mock('../../src/utils/style-settings', () => ({
-  showTagHashPrefix: vi.fn(),
-  clearStyleSettingsCache: vi.fn(),
-  getHideEmptyMode: vi.fn(),
-  getEmptyValueMarker: vi.fn(),
-  shouldHideMissingProperties: vi.fn(),
-  getListSeparator: vi.fn(),
-  isSlideshowEnabled: vi.fn(),
-  isSlideshowIconEnabled: vi.fn(),
-  isThumbnailScrubbingDisabled: vi.fn(),
-  isCoverScrubMode: vi.fn(),
-  getCompactBreakpoint: vi.fn(),
-  // Delegates to real DOM state rather than a canned return — every existing
-  // test drives this by mutating document.body.classList directly, and a
-  // passthrough keeps that setup working now that the SUT reads body classes
-  // through this wrapper instead of the bare classList.
-  hasBodyClass: vi.fn((className: string) =>
-    document.body.classList.contains(className)
-  ),
+// The gap write's contract is when it drops the cached gap, not the read, which tests/utils/card-spacing.test.ts covers.
+vi.mock('../../src/utils/card-spacing', () => ({
+  clearCardSpacingCache: vi.fn(),
 }));
 vi.mock('../../src/core/property-display', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/property-display')>()),
@@ -185,17 +169,7 @@ import {
   syncPosterUrlButtonPlacement,
 } from '../../src/bases/shared-renderer';
 import { getOwnerWindow } from '../../src/utils/owner-window';
-import {
-  clearStyleSettingsCache,
-  getEmptyValueMarker,
-  getHideEmptyMode,
-  getListSeparator,
-  isCoverScrubMode,
-  isSlideshowEnabled,
-  isThumbnailScrubbingDisabled,
-  shouldHideMissingProperties,
-  showTagHashPrefix,
-} from '../../src/utils/style-settings';
+import { clearCardSpacingCache } from '../../src/utils/card-spacing';
 import {
   createPreloadState,
   createSlideshowNavigator,
@@ -282,9 +256,14 @@ function makeRenderApp() {
   };
 }
 
-/** A renderer over `app`. The other two injected fields are never reached from the paths under test. */
-const rendererFor = (app: object) =>
-  new SharedCardRenderer(app as never, {} as never, { current: null });
+/** The plugin surface the renderer reads: the card size observer's compact breakpoint, 0 so compact mode stays off unless a test turns it on. */
+const pluginWithBreakpoint = (compactBreakpoint = 0) => ({
+  persistenceManager: { getPluginSettings: () => ({ compactBreakpoint }) },
+});
+
+/** A renderer over `app`. The layout ref is never reached from the paths under test. */
+const rendererFor = (app: object, plugin: object = pluginWithBreakpoint()) =>
+  new SharedCardRenderer(app as never, plugin as never, { current: null });
 
 /** jsdom has no ResizeObserver, and renderCard reads one off the card's own window. */
 class InertResizeObserver {
@@ -304,7 +283,6 @@ function useCardContainer(): () => HTMLElement {
     (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
       InertResizeObserver;
     vi.mocked(getOwnerWindow).mockReturnValue(window);
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
     container = document.createElement('div');
     document.body.appendChild(container);
   });
@@ -1371,7 +1349,8 @@ describe('Empty title marker', () => {
     titleProperty: string,
     rawTitle: string,
     basename: string,
-    cardEl = titleCard()
+    cardEl = titleCard(),
+    emptyValueMarker = '—'
   ): { displayTitle: string; isTitleEmpty: boolean } {
     renderer.updateTitleText(
       cardEl,
@@ -1381,7 +1360,7 @@ describe('Empty title marker', () => {
         properties: [],
       } as unknown as CardData,
       { file: { basename } } as unknown as BasesEntry,
-      viewSettings({ titleProperty })
+      viewSettings({ titleProperty, emptyValueMarker })
     );
     const textEl = cardEl.querySelector<HTMLElement>('.card-title-text')!;
     return {
@@ -1389,10 +1368,6 @@ describe('Empty title marker', () => {
       isTitleEmpty: textEl.classList.contains('empty-value-marker'),
     };
   }
-
-  beforeEach(() => {
-    vi.mocked(getEmptyValueMarker).mockReturnValue('—');
-  });
 
   it('shows empty marker when titleProperty is set but title is empty', () => {
     const result = updateTitle('my-prop', '', 'note.md');
@@ -1425,10 +1400,16 @@ describe('Empty title marker', () => {
   });
 
   it('uses custom empty marker value', () => {
-    vi.mocked(getEmptyValueMarker).mockReturnValue('N/A');
-    const result = updateTitle('my-prop', '', 'note.md');
+    const result = updateTitle('my-prop', '', 'note.md', titleCard(), 'N/A');
     expect(result.isTitleEmpty).toBe(true);
     expect(result.displayTitle).toBe('N/A');
+  });
+
+  // A cleared field reads as the default, so an empty title still shows a mark
+  it('falls back to the default marker when the setting is cleared', () => {
+    const result = updateTitle('my-prop', '', 'note.md', titleCard(), '');
+    expect(result.isTitleEmpty).toBe(true);
+    expect(result.displayTitle).toBe('—');
   });
 
   describe('DOM class toggle', () => {
@@ -1536,7 +1517,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
         posterDisplayMode: 'overlay',
         posterInteractToShowDetails: false,
       }),
-      container
+      container,
+      false
     );
 
     expect(rAF).toHaveBeenCalledTimes(1);
@@ -1558,7 +1540,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
         posterDisplayMode: 'fade',
         posterInteractToShowDetails: false,
       }),
-      container
+      container,
+      false
     );
 
     expect(rAF).toHaveBeenCalledTimes(1);
@@ -1575,7 +1558,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
         posterDisplayMode: 'overlay',
         posterInteractToShowDetails: false,
       }),
-      container
+      container,
+      false
     );
 
     expect(rAF).not.toHaveBeenCalled();
@@ -1591,7 +1575,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
         posterDisplayMode: 'fade',
         posterInteractToShowDetails: false,
       }),
-      container
+      container,
+      false
     );
 
     expect(rAF).not.toHaveBeenCalled();
@@ -1607,7 +1592,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
         posterDisplayMode: 'overlay',
         posterInteractToShowDetails: true,
       }),
-      container
+      container,
+      false
     );
 
     expect(rAF).not.toHaveBeenCalled();
@@ -1634,9 +1620,9 @@ describe('applyCssOnlySettings — class swap gating', () => {
       posterInteractToShowDetails: true,
     });
 
-    applyCssOnlySettings(config, container);
+    applyCssOnlySettings(config, container, false);
     const remove = vi.spyOn(container.classList, 'remove');
-    applyCssOnlySettings(config, container);
+    applyCssOnlySettings(config, container, false);
 
     expect(remove).not.toHaveBeenCalled();
     expect(container.classList.contains('poster-mode-overlay')).toBe(true);
@@ -1651,9 +1637,9 @@ describe('applyCssOnlySettings — class swap gating', () => {
       posterInteractToShowDetails: true,
     });
 
-    applyCssOnlySettings(config, container);
+    applyCssOnlySettings(config, container, false);
     const remove = vi.spyOn(container.classList, 'remove');
-    applyCssOnlySettings(config, container);
+    applyCssOnlySettings(config, container, false);
 
     expect(remove).not.toHaveBeenCalled();
     expect(container.classList.contains('tint-dark')).toBe(true);
@@ -1665,11 +1651,13 @@ describe('applyCssOnlySettings — class swap gating', () => {
 
     applyCssOnlySettings(
       mockConfig({ tint: 'dark', posterInteractToShowDetails: true }),
-      container
+      container,
+      false
     );
     applyCssOnlySettings(
       mockConfig({ tint: 'light', posterInteractToShowDetails: true }),
-      container
+      container,
+      false
     );
 
     expect(container.classList.contains('tint-light')).toBe(true);
@@ -1683,11 +1671,13 @@ describe('applyCssOnlySettings — class swap gating', () => {
 
     applyCssOnlySettings(
       mockConfig({ tint: 'dark', posterInteractToShowDetails: true }),
-      container
+      container,
+      false
     );
     applyCssOnlySettings(
       mockConfig({ tint: 'match', posterInteractToShowDetails: true }),
-      container
+      container,
+      false
     );
 
     expect(container.classList.contains('tint-adapt')).toBe(true);
@@ -1703,7 +1693,8 @@ describe('applyCssOnlySettings — class swap gating', () => {
         imageFit: 'crop',
         posterInteractToShowDetails: true,
       }),
-      container
+      container,
+      false
     );
     applyCssOnlySettings(
       mockConfig({
@@ -1711,7 +1702,8 @@ describe('applyCssOnlySettings — class swap gating', () => {
         imageFit: 'contain',
         posterInteractToShowDetails: true,
       }),
-      container
+      container,
+      false
     );
 
     expect(container.classList.contains('poster-mode-overlay')).toBe(true);
@@ -1749,9 +1741,9 @@ describe('applyCssOnlySettings — text preview re-clip gating', () => {
   it('re-clips once when the line count is unchanged', () => {
     const container = makeStaticContainer();
 
-    applyCssOnlySettings(mockConfig(5), container);
-    applyCssOnlySettings(mockConfig(5), container);
-    applyCssOnlySettings(mockConfig(5), container);
+    applyCssOnlySettings(mockConfig(5), container, false);
+    applyCssOnlySettings(mockConfig(5), container, false);
+    applyCssOnlySettings(mockConfig(5), container, false);
 
     expect(clipPosterStaticOverflowBatch).toHaveBeenCalledTimes(1);
   });
@@ -1759,8 +1751,8 @@ describe('applyCssOnlySettings — text preview re-clip gating', () => {
   it('re-clips again when the line count changes', () => {
     const container = makeStaticContainer();
 
-    applyCssOnlySettings(mockConfig(5), container);
-    applyCssOnlySettings(mockConfig(6), container);
+    applyCssOnlySettings(mockConfig(5), container, false);
+    applyCssOnlySettings(mockConfig(6), container, false);
 
     expect(clipPosterStaticOverflowBatch).toHaveBeenCalledTimes(2);
   });
@@ -1771,10 +1763,10 @@ describe('applyCssOnlySettings — text preview re-clip gating', () => {
     const container = makeStaticContainer();
     container.classList.remove('poster-static');
 
-    applyCssOnlySettings(mockConfig(5, false), container);
+    applyCssOnlySettings(mockConfig(5, false), container, false);
     expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
 
-    applyCssOnlySettings(mockConfig(5, true), container);
+    applyCssOnlySettings(mockConfig(5, true), container, false);
 
     expect(clipPosterStaticOverflowBatch).toHaveBeenCalledTimes(1);
   });
@@ -1782,7 +1774,7 @@ describe('applyCssOnlySettings — text preview re-clip gating', () => {
 
 describe('applyViewContainerStyles — card gap variable', () => {
   beforeEach(() => {
-    vi.mocked(clearStyleSettingsCache).mockClear();
+    vi.mocked(clearCardSpacingCache).mockClear();
   });
 
   afterEach(() => {
@@ -1800,7 +1792,7 @@ describe('applyViewContainerStyles — card gap variable', () => {
     expect(
       container.style.getPropertyValue('--dynamic-views-card-spacing-phone')
     ).toBe('');
-    expect(clearStyleSettingsCache).toHaveBeenCalledTimes(1);
+    expect(clearCardSpacingCache).toHaveBeenCalledTimes(1);
   });
 
   it('writes the phone variable on a phone', () => {
@@ -1815,7 +1807,7 @@ describe('applyViewContainerStyles — card gap variable', () => {
     expect(
       container.style.getPropertyValue('--dynamic-views-card-spacing-desktop')
     ).toBe('');
-    expect(clearStyleSettingsCache).toHaveBeenCalledTimes(1);
+    expect(clearCardSpacingCache).toHaveBeenCalledTimes(1);
   });
 
   it('writes once and clears the cache once when the gap is unchanged', () => {
@@ -1829,7 +1821,7 @@ describe('applyViewContainerStyles — card gap variable', () => {
       ([name]) => name === '--dynamic-views-card-spacing-desktop'
     );
     expect(gapWrites).toHaveLength(1);
-    expect(clearStyleSettingsCache).toHaveBeenCalledTimes(1);
+    expect(clearCardSpacingCache).toHaveBeenCalledTimes(1);
     setProperty.mockRestore();
   });
 });
@@ -1882,48 +1874,65 @@ describe('applyViewContainerStyles — open file action class', () => {
 });
 
 describe('applyViewContainerStyles — subtitle scroll derivation', () => {
-  const SCROLL_BODY_CLASS = 'dynamic-views-subtitle-overflow-scroll';
-
-  const settings = (subtitleLines: number) =>
-    ({ ...VIEW_DEFAULTS, subtitleLines }) as ResolvedSettings;
-
-  afterEach(() => {
-    document.body.classList.remove(SCROLL_BODY_CLASS);
-  });
+  const settings = (subtitleLines: number, subtitleOverflowScroll: boolean) =>
+    ({
+      ...VIEW_DEFAULTS,
+      subtitleLines,
+      subtitleOverflowScroll,
+    }) as ResolvedSettings;
 
   /** Returns whether the scroll class landed, for the four-cell truth table below. */
   const applyWith = (
     subtitleLines: number,
-    bodyClass: boolean
+    overflowScroll: boolean
   ): HTMLElement => {
-    document.body.classList.toggle(SCROLL_BODY_CLASS, bodyClass);
     const container = document.createElement('div');
-    applyViewContainerStyles(container, settings(subtitleLines));
+    applyViewContainerStyles(
+      container,
+      settings(subtitleLines, overflowScroll)
+    );
     return container;
   };
 
-  it('scrolls a single-line subtitle while the body class is set', () => {
+  it('scrolls a single-line subtitle while the setting is on', () => {
     expect(applyWith(1, true).classList.contains('subtitle-scroll')).toBe(true);
   });
 
-  it('does not scroll a single-line subtitle without the body class', () => {
+  it('does not scroll a single-line subtitle with the setting off', () => {
     expect(applyWith(1, false).classList.contains('subtitle-scroll')).toBe(
       false
     );
   });
 
   // A wrapped subtitle has nothing to scroll, so the wrap rules must stay live.
-  it('does not scroll a multi-line subtitle even with the body class', () => {
+  it('does not scroll a multi-line subtitle even with the setting on', () => {
     expect(applyWith(2, true).classList.contains('subtitle-scroll')).toBe(
       false
     );
   });
 
-  it('does not scroll a multi-line subtitle without the body class', () => {
+  it('does not scroll a multi-line subtitle with the setting off', () => {
     expect(applyWith(2, false).classList.contains('subtitle-scroll')).toBe(
       false
     );
   });
+
+  // The CSS fast path runs before the render, so a line count change lands at once with the setting it is passed
+  it.each([true, false])(
+    'derives the same class on the CSS fast path (setting %s)',
+    (overflowScroll) => {
+      const container = document.createElement('div');
+      const config = {
+        get: (key: string) => (key === 'subtitleLines' ? 1 : undefined),
+      } as unknown as BasesViewConfig;
+
+      applyCssOnlySettings(config, container, overflowScroll);
+
+      expect(container.classList.contains('subtitle-scroll')).toBe(
+        overflowScroll
+      );
+    }
+  );
 
   it('writes the subtitle line count regardless of the scroll mode', () => {
     expect(
@@ -2532,7 +2541,8 @@ describe('applyCssOnlySettings — colour fast path', () => {
 
     applyCssOnlySettings(
       mockConfig({ titleColor: 'blue', viewBackgroundColor: 'nord' }),
-      container
+      container,
+      false
     );
 
     expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
@@ -2547,9 +2557,9 @@ describe('applyCssOnlySettings — colour fast path', () => {
   // empty. Substituting the default there would flash it.
   it('leaves the previous class in place when the value is absent', () => {
     const { container } = mountView();
-    applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);
+    applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container, false);
 
-    applyCssOnlySettings(mockConfig({}), container);
+    applyCssOnlySettings(mockConfig({}), container, false);
 
     expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
       true
@@ -2562,10 +2572,14 @@ describe('applyCssOnlySettings — colour fast path', () => {
   // repairConfig() never repaired the value, and the view stayed blank.
   it('ignores a value classList cannot accept instead of throwing', () => {
     const { container } = mountView();
-    applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container);
+    applyCssOnlySettings(mockConfig({ titleColor: 'blue' }), container, false);
 
     expect(() =>
-      applyCssOnlySettings(mockConfig({ titleColor: 'light blue' }), container)
+      applyCssOnlySettings(
+        mockConfig({ titleColor: 'light blue' }),
+        container,
+        false
+      )
     ).not.toThrow();
     expect(container.classList.contains('dynamic-views-title-color-blue')).toBe(
       true
@@ -2575,7 +2589,11 @@ describe('applyCssOnlySettings — colour fast path', () => {
   it('leaves no stray class for a value outside the option list', () => {
     const { container } = mountView();
 
-    applyCssOnlySettings(mockConfig({ titleColor: 'chartreuse' }), container);
+    applyCssOnlySettings(
+      mockConfig({ titleColor: 'chartreuse' }),
+      container,
+      false
+    );
 
     expect(
       [...container.classList].some((cls) =>
@@ -3631,12 +3649,19 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       properties: [],
     }) as unknown as CardData;
 
+  /** The cover navigation mode the next render reads — scrub unless a test switches it. */
+  let coverNavigation: 'scrub' | 'slide' = 'scrub';
+
+  // Multi-image affordances at all, in the mode the test asks for — the cover gate reads both navigation settings.
   const settings = (imageFormat: 'cover' | 'thumbnail') =>
     ({
       ...VIEW_DEFAULTS,
       imageFormat,
       imagePosition: 'top',
       imageProperty: 'note.image',
+      coverDisableNavigation: false,
+      coverNavigation,
+      thumbnailDisableNavigation: false,
     }) as ResolvedSettings;
 
   const container = useCardContainer();
@@ -3668,11 +3693,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       navigate: navigateMock,
       reset: vi.fn(),
     });
-    // Multi-image affordances at all, and scrub rather than slide — the cover
-    // gate reads both.
-    vi.mocked(isSlideshowEnabled).mockReturnValue(true);
-    vi.mocked(isCoverScrubMode).mockReturnValue(true);
-    vi.mocked(isThumbnailScrubbingDisabled).mockReturnValue(false);
+    coverNavigation = 'scrub';
     // Cleared, not just reset — the preload-claim tests below index
     // createPreloadState's calls by position, and a call left over from an
     // earlier test would shift that index.
@@ -3728,7 +3749,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // Unlike scrub, slide never sets the attribute: Obsidian's own reader of it
   // only runs on mobile, and slide never renders there.
   it('leaves a slide-mode cover unmarked', () => {
-    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+    coverNavigation = 'slide';
 
     const slideshowEl = render('cover').querySelector<HTMLElement>(
       '.card-cover-slideshow'
@@ -3742,13 +3763,11 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     );
   });
 
-  // isCoverScrubMode() now resolves to true on mobile regardless of the
-  // stored class (src/utils/style-settings.ts) — mocked true here to stand in
-  // for that resolution. The renderer must trust it: no independent isMobile
-  // check of its own should still be able to route mobile to the slide path.
-  it('renders a scrub surface on mobile when isCoverScrubMode resolves true', () => {
+  // Slide is desktop-only: the is-mobile body class routes a cover to the scrub surface whatever the setting says.
+  it('renders a scrub surface on mobile even in slide mode', () => {
     app.isMobile = true;
-    vi.mocked(isCoverScrubMode).mockReturnValue(true);
+    document.body.classList.add('is-mobile');
+    coverNavigation = 'slide';
 
     const cardEl = render('cover');
     const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
@@ -3780,7 +3799,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // unconditionally — there is no longer a mobile branch to skip it.
   it('wires hover-zoom eligibility on the slide path regardless of isMobile', () => {
     app.isMobile = true;
-    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+    coverNavigation = 'slide';
 
     render('cover');
 
@@ -3817,7 +3836,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // `slideshow.ts` is mocked here — the navigator's own degrade branch is
   // unreachable from this file and belongs with the navigator's tests.
   it('marks a slide cover single when the set degrades to one image', () => {
-    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+    coverNavigation = 'slide';
 
     const cardEl = render('cover');
     const slideshowEl = cardEl.querySelector<HTMLElement>(
@@ -3841,7 +3860,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // preload state.
   describe('slide cover preload claim', () => {
     beforeEach(() => {
-      vi.mocked(isCoverScrubMode).mockReturnValue(false);
+      coverNavigation = 'slide';
     });
 
     it("hands the navigator the card's preload state", () => {
@@ -3893,7 +3912,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // image-ready and no ratio, so it stayed collapsed; it now takes the same
   // settle as every other failure path.
   it('settles a slide cover through the shared failure schedule once every image has failed', () => {
-    vi.mocked(isCoverScrubMode).mockReturnValue(false);
+    coverNavigation = 'slide';
     vi.mocked(scheduleAllImagesFailed).mockClear();
 
     const cardEl = render('cover');
@@ -3938,6 +3957,8 @@ describe('renderCard — sequential image fallback', () => {
       imageFormat,
       imagePosition: 'top',
       imageProperty: 'note.image',
+      coverDisableNavigation: true,
+      thumbnailDisableNavigation: true,
     }) as ResolvedSettings;
 
   const container = useCardContainer();
@@ -3952,8 +3973,6 @@ describe('renderCard — sequential image fallback', () => {
 
   beforeEach(() => {
     vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
-    vi.mocked(isSlideshowEnabled).mockReturnValue(false);
-    vi.mocked(isThumbnailScrubbingDisabled).mockReturnValue(true);
     vi.mocked(markImageBroken).mockClear();
     vi.mocked(scheduleAllImagesFailed).mockClear();
   });
@@ -4159,6 +4178,30 @@ describe('SharedCardRenderer — card size observer', () => {
     renderer.cleanup();
 
     expect(onlyObserver().disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  // Read from the plugin settings on each delivery, not from the render's settings: the observer outlives the render that built it
+  it("toggles compact mode against the plugin's compact breakpoint", () => {
+    const renderer = rendererFor(app, pluginWithBreakpoint(390));
+    const narrow = renderer.renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      viewSettings()
+    ).el;
+    const wide = renderer.renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      viewSettings()
+    ).el;
+    setCardSize(narrow, 300, 400);
+    setCardSize(wide, 400, 400);
+
+    onlyObserver().deliver([narrow, wide]);
+
+    expect(narrow.classList.contains('compact-mode')).toBe(true);
+    expect(wide.classList.contains('compact-mode')).toBe(false);
   });
 
   it('measures every resized card in one batch, and clips only the clippable cards whose size changed', () => {
@@ -4458,18 +4501,12 @@ describe('SharedCardRenderer render context', () => {
 
   beforeEach(() => {
     stubPropertyRendering();
-    for (const mock of [
-      canHover,
-      canHoverInput,
-      shouldHideMissingProperties,
-      getHideEmptyMode,
-      computeInvertPairs,
-    ]) {
+    for (const mock of [canHover, canHoverInput, computeInvertPairs]) {
       vi.mocked(mock).mockClear();
     }
   });
 
-  it('reads hover capability and the hide flags once for every card sharing a settings object', () => {
+  it('reads hover capability once for every card sharing a settings object', () => {
     const renderer = rendererFor(app);
     const settings = viewSettings();
 
@@ -4484,8 +4521,6 @@ describe('SharedCardRenderer render context', () => {
 
     expect(canHoverInput).toHaveBeenCalledTimes(1);
     expect(canHover).toHaveBeenCalledTimes(1);
-    expect(shouldHideMissingProperties).toHaveBeenCalledTimes(1);
-    expect(getHideEmptyMode).toHaveBeenCalledTimes(1);
   });
 
   // Settings are re-resolved into a new object on every data update, and every full render runs cleanup — either one must re-read
@@ -4533,7 +4568,6 @@ describe('renderCard — tag classes', () => {
 
   beforeEach(() => {
     stubPropertyRendering();
-    vi.mocked(getListSeparator).mockReturnValue(', ');
   });
 
   it('renders subtitle tags as plain list text, with no anchor or tag class', () => {
@@ -4594,7 +4628,11 @@ describe('renderCard — tag classes', () => {
   } as unknown as CardData;
 
   const subtitleSettings = (subtitleProperty: string) =>
-    viewSettings({ titleProperty: 'note.title', subtitleProperty });
+    viewSettings({
+      titleProperty: 'note.title',
+      subtitleProperty,
+      listSeparator: ', ',
+    });
 
   const subtitleTags = (el: HTMLElement) => [
     ...el.querySelectorAll<HTMLElement>(
@@ -4740,14 +4778,12 @@ describe('renderCard — tag classes', () => {
   it.each([false, true])(
     'leaves # off subtitle tags and follows the tag hash setting (%s) on row tags',
     (hashOn) => {
-      vi.mocked(showTagHashPrefix).mockReturnValue(hashOn);
       const { el } = rendererFor(app).renderCard(
         container(),
         { ...TAGGED_CARD, properties: [{ name: 'file.tags', value: 'alpha' }] },
         NOTE_ENTRY,
-        subtitleSettings('note.tags')
+        { ...subtitleSettings('note.tags'), showTagHash: hashOn }
       );
-      vi.mocked(showTagHashPrefix).mockReset();
 
       expect(subtitleTags(el).map((item) => item.textContent)).toEqual([
         'alpha',
@@ -4764,7 +4800,6 @@ describe('renderCard — tag classes', () => {
 
   /** A card whose one property row is the tag list, rendered with the tag hash on so the anchor text carries a # the tag itself does not. */
   function renderRowTags(rowApp: object): HTMLElement {
-    vi.mocked(showTagHashPrefix).mockReturnValue(true);
     const { el } = rendererFor(rowApp).renderCard(
       container(),
       {
@@ -4773,9 +4808,8 @@ describe('renderCard — tag classes', () => {
         properties: [{ name: 'note.tags', value: 'alpha' }],
       },
       NOTE_ENTRY,
-      viewSettings({ titleProperty: 'note.title' })
+      viewSettings({ titleProperty: 'note.title', showTagHash: true })
     );
-    vi.mocked(showTagHashPrefix).mockReset();
     return el;
   }
 
@@ -4831,7 +4865,6 @@ describe('renderCard — array values', () => {
   });
 
   beforeEach(() => {
-    vi.mocked(getListSeparator).mockReturnValue(' · ');
     vi.mocked(findLinksInText).mockImplementation((text: string) =>
       text === '[[Target]]'
         ? [
@@ -4876,7 +4909,7 @@ describe('renderCard — array values', () => {
         properties: [{ name: 'note.related', value: LIST_VALUE }],
       } as unknown as CardData,
       NOTE_ENTRY,
-      viewSettings({ titleProperty: 'note.title' })
+      viewSettings({ titleProperty: 'note.title', listSeparator: ' · ' })
     );
 
     expectLinkAndPlainItems(el, '.card-properties');
@@ -4895,9 +4928,54 @@ describe('renderCard — array values', () => {
       viewSettings({
         titleProperty: 'note.title',
         subtitleProperty: 'note.related',
+        listSeparator: ' · ',
       })
     );
 
     expectLinkAndPlainItems(el, '.card-subtitle');
+  });
+});
+
+describe('renderCard — title extension suffix', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    vi.mocked(getFileExtInfo).mockReturnValue({ ext: '.pdf' });
+  });
+
+  afterEach(() => vi.mocked(getFileExtInfo).mockReset());
+
+  const PDF_ENTRY = { file: { basename: 'Report' } } as unknown as BasesEntry;
+
+  /** The title text a PDF card renders under the given title property and resolved title value. */
+  function titleOf(titleProperty: string, title: string): HTMLElement {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      { path: 'Docs/Report.pdf', title, properties: [] } as unknown as CardData,
+      PDF_ENTRY,
+      viewSettings({ titleProperty })
+    );
+    return el.querySelector<HTMLElement>('.card-title-text')!;
+  }
+
+  it('shows a file name title as the basename plus the styled extension', () => {
+    const text = titleOf('file.name', 'Report.pdf');
+    expect(text.textContent).toBe('Report.pdf');
+    expect(text.querySelector('.card-title-ext-suffix')?.textContent).toBe(
+      '.pdf'
+    );
+  });
+
+  // Appending it to any other title tacked an extension onto labels and doubled a path's
+  it.each([
+    ['file.basename', 'Report'],
+    ['formula.label', 'Report label'],
+    ['file.path', 'Docs/Report.pdf'],
+  ])('leaves a %s title as is, with no extension suffix', (prop, title) => {
+    const text = titleOf(prop, title);
+    expect(text.textContent).toBe(title);
+    expect(text.querySelector('.card-title-ext-suffix')).toBeNull();
   });
 });

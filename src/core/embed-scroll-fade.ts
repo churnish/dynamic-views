@@ -16,7 +16,6 @@
  */
 
 import { getOwnerWindow } from '../utils/owner-window';
-import { hasBodyClass } from '../utils/style-settings';
 
 /** Fade distance in px. The strip height in _grid-masonry-shared.scss must match. */
 export const FADE_DISTANCE = 28;
@@ -37,9 +36,6 @@ export const FADE_DISTANCE = 28;
  */
 const TOP_FADE_CLASS = 'dynamic-views-embed-fade-top';
 const BOTTOM_FADE_CLASS = 'dynamic-views-embed-fade-bottom';
-
-/** Style Settings opt-out. Every rule that sizes and paints the strips is gated on its absence. */
-const HIDE_FADE_CLASS = 'dynamic-views-hide-embed-scroll-fade';
 
 /** Opacity of each edge fade, 0–1. */
 export interface EdgeFadeProgress {
@@ -97,9 +93,6 @@ export function createEmbedScrollFade(
   const bottomFade = win.createDiv(BOTTOM_FADE_CLASS);
 
   const update = (): void => {
-    // Nothing to drive while the opt-out is set — the strips get no height,
-    // paint or sticky offset, so their opacity is unobservable.
-    if (hasBodyClass(HIDE_FADE_CLASS)) return;
     // Re-attach rather than assume: a re-render can empty the scroller, and a
     // detached strip fails silently — the fade just stops appearing. Position
     // matters as much as presence: the sticky top/bottom offsets and the

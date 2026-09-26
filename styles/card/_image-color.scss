@@ -9,7 +9,7 @@
    JS writes --dynamic-views-image-color and the .image-color marker together on
    the surface element, and builds no embed, no img and no multi-image wiring —
    so the image-only affordances (the fade, hover zoom, the multi-image icon,
-   the viewer trigger) have nothing to attach to and need no suppression here.
+   the image viewer trigger) have nothing to attach to and need no suppression here.
    The one that does is the dimmed placeholder background the surface paints
    under an image, which the rule below replaces.
 
@@ -155,56 +155,23 @@ body.theme-light
    The surface keeps the dimmed placeholder background an image cover paints, so
    the glyph reads as drawn on the image area rather than floating on the card —
    which is why there is no background rule here at all. The fade, hover zoom,
-   multi-image icon and viewer trigger are all img-scoped and an SVG is not an
+   multi-image icon and image viewer trigger are all img-scoped and an SVG is not an
    img, so none of them reach this either. */
 
-/* A darker shade of the surface the glyph actually sits on, sign-flipped per
-   theme so a dark surface lightens rather than disappearing into black.
-
-   That surface is not a single variable. The cover background is a three-way
-   Style Settings choice — Dimmed, Transparent, Custom — so deriving from
-   --dynamic-views-image-background-dimmed would strengthen against a colour that
-   is not on screen under the other two, and deriving from --card-bg would do the
-   same under Dimmed. --dynamic-views-image-surface-color resolves the choice
-   once, mirroring the three arms in _cover-elements.scss, and every other format
-   takes the dimmed default those arms do not cover.
-
-   Declared at .card, not at the container: --card-bg is declared on the container
-   by the Flat/Subtle/Strong/hue/Custom presets and at the card by the Property
-   arm, and only a card-level declaration reads both. */
-.dynamic-views .card {
-  --dynamic-views-image-surface-color: var(
-    --dynamic-views-image-background-dimmed
-  );
-}
-
-body.dynamic-views-cover-bg-transparent
-  .dynamic-views
-  .card.image-format-cover {
-  /* Nothing painted, so the card itself is what the glyph sits on. */
-  --dynamic-views-image-surface-color: var(--card-bg);
-}
-
-body.dynamic-views-cover-bg-custom .dynamic-views .card.image-format-cover {
-  --dynamic-views-image-surface-color: var(
-    --dynamic-views-cover-background-color-custom,
-    var(--dynamic-views-image-background-dimmed)
-  );
-}
-
+/* A darker shade of the surface the glyph sits on — the dimmed image background every format paints — sign-flipped per theme so a dark surface lightens rather than disappearing into black. Declared at .card because that background is: it derives from --card-bg there, so the hover shift that re-declares it moves the glyph with it. */
 .dynamic-views {
   .card {
     --dynamic-views-image-icon-color: rgb(
-      from var(--dynamic-views-image-surface-color) calc(r - 60) calc(g - 60)
-        calc(b - 60)
+      from var(--dynamic-views-image-background-dimmed) calc(r - 60)
+        calc(g - 60) calc(b - 60)
     );
   }
 }
 
 .theme-dark .dynamic-views .card {
   --dynamic-views-image-icon-color: rgb(
-    from var(--dynamic-views-image-surface-color) calc(r + 60) calc(g + 60)
-      calc(b + 60)
+    from var(--dynamic-views-image-background-dimmed) calc(r + 60)
+      calc(g + 60) calc(b + 60)
   );
 }
 
@@ -249,7 +216,7 @@ body.dynamic-views-cover-bg-custom .dynamic-views .card.image-format-cover {
 
    Like the icon arm, the surface keeps the dimmed placeholder background an
    image cover paints, so the emoji reads as drawn on the image area. The fade,
-   hover zoom, multi-image icon and viewer trigger are all img-scoped, and there
+   hover zoom, multi-image icon and image viewer trigger are all img-scoped, and there
    is no img here. */
 
 /* Two elements, not one, and that is measured. container-type: size on the

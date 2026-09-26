@@ -98,7 +98,7 @@ div.card                                    ← data-path="{path}"
 └─ div.card-cover-wrapper                   ← cover format, position=bottom|right (after .card-content)
 ```
 
-**Title icon note**: `.card-title-icon` hosts two different icons. Without an `iconProperty` it carries the file-type icon, shown only when the File type indicator style setting is on `Icon`. With one, the resolved Lucide icon **replaces** it — never sits beside it — and the span gains `.is-custom`, which shows it regardless of that style setting. The id is resolved by `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) and carried on `CardData.icon`; a value naming no registered icon leaves no span at all, since an empty one still carries its margin.
+**Title icon note**: `.card-title-icon` hosts two different icons. Without an `iconProperty` it carries the file-type icon, shown only when the File type indicator setting is `Icon`. With one, the resolved Lucide icon **replaces** it — never sits beside it — and the span gains `.is-custom`, which shows it regardless of that setting. The id is resolved by `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) and carried on `CardData.icon`; a value naming no registered icon leaves no span at all, since an empty one still carries its margin.
 
 **Title emoji note**: An `iconProperty` holding an emoji builds `.card-title-emoji` **instead of** `.card-title-icon`, and suppresses the file-type icon along with it — the whole icon chain is gated on `CardData.emoji` being absent, so a non-Markdown file with an emoji shows one marker, not two. A distinct class rather than a modifier: `.card-title-icon` carries `float: inline-start`, `margin-right` and svg sizing, none of which apply to text, and unsetting four properties would be a specificity fight. `.card-title-emoji` has no rules at all — it inherits the title's font, size and line height, which is the entire requirement. The span holds the emoji plus one trailing space; the space lives **inside** it because `updateTitleText` overwrites the first direct text-node child of `.card-title-text`. Two consequences follow from not floating, both accepted as what a typed emoji does: a long unbreakable title token still strands the emoji on its own line (the #418 mechanism the Lucide arm escapes by floating), and under Flair the floated extension badge renders to the left of the emoji whatever the DOM order.
 
@@ -185,7 +185,7 @@ Both backends use the shared `VISIBLE_BODY_SELECTOR` module-level constant:
 
 `has-url-icon` is derived from the DOM rather than from `CardData.hasValidUrl`: the class must track the icon, and a valid URL on a card with no `.card-content` renders no icon at all.
 
-Both exclude `.card-previews.thumbnail-placeholder-only` — a previews container with only a thumbnail placeholder, hidden by CSS when the "Show thumbnail placeholder" style setting is off. The CSS rule scoping (`body:not(.dynamic-views-show-thumbnail-placeholder)`) ensures `card-body` is never hidden when placeholders are visible.
+Both exclude `.card-previews.thumbnail-placeholder-only` — a previews container with only a thumbnail placeholder, hidden by CSS when Images › Thumbnail › Show placeholders is off. The CSS rule scoping (`body:not(.dynamic-views-show-thumbnail-placeholder)`) ensures `card-body` is never hidden when placeholders are visible.
 
 For the full interaction gating architecture (pointer type filtering, `canHover`, touch press feedback), see [hover-and-touch.md](../patterns/hover-and-touch.md).
 

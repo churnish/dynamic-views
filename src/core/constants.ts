@@ -5,6 +5,9 @@
 /** Scroll position tolerance in pixels */
 export const SCROLL_TOLERANCE = 1;
 
+/** Absorbs sub-pixel rounding between a card's rendered height and its layout height. */
+export const CARD_HEIGHT_DRIFT_TOLERANCE_PX = 1;
+
 /** Pane height multiplier for infinite scroll trigger threshold */
 export const PANE_MULTIPLIER = 3;
 
@@ -158,21 +161,6 @@ export const VISIBLE_BODY_SELECTOR =
 /** Selector for the URL button anchor in a card header — used by shared-renderer and poster clipping. */
 export const URL_ICON_SELECTOR = '.card-title-url-icon';
 
-// Trim letterbox bars body classes (Style Settings class-select options).
-// The class names a view where bars ARE trimmed; a view absent from the value keeps the full slider height, which is what the JS below tests for.
-export const TRIM_COVER_BARS_GRID = 'dynamic-views-trim-cover-bars-grid';
-export const TRIM_COVER_BARS_MASONRY = 'dynamic-views-trim-cover-bars-masonry';
-export const TRIM_COVER_BARS_BOTH = 'dynamic-views-trim-cover-bars-both';
-export const TRIM_COVER_BARS_NONE = 'dynamic-views-trim-cover-bars-none';
-
-/** @public */
-export const TRIM_POSTER_BARS_GRID = 'dynamic-views-trim-poster-bars-grid';
-export const TRIM_POSTER_BARS_MASONRY =
-  'dynamic-views-trim-poster-bars-masonry';
-/** @public */
-export const TRIM_POSTER_BARS_BOTH = 'dynamic-views-trim-poster-bars-both';
-export const TRIM_POSTER_BARS_NONE = 'dynamic-views-trim-poster-bars-none';
-
 /** Size-adaptive hover scale for a card — consistent gap consumption regardless of height.
     Returns empty string for invalid heights (removes property, falls back to CSS default). */
 export function computeHoverScale(height: number): string {
@@ -185,6 +173,12 @@ export const DIRECTION_ACCUM_THRESHOLD = 50;
 
 /** Scroll velocity (px/s) above which row commits are suppressed to avoid transient positions during scrollbar drags and trackpad flicks. */
 export const HIGH_VELOCITY_THRESHOLD = 4000;
+
+/** How long after an edge key (Home/End, ⌘↑/⌘↓) a landing still counts as an edge jump: an edge key's smooth scroll lands within about 5 frames, and Grid's scroll-idle sync runs SCROLL_IDLE_SYNC_MS after that. A counted landing then holds until the pane leaves the edge — see CardViewShared.isEdgeJump. */
+export const EDGE_KEY_FILL_MS = 1000;
+
+/** How long before a scroll session's first scroll an input still counts as starting it: a wheel, touch or scrollbar press comes within a frame or two, while a status-bar tap right after a fling's momentum ends is at least a second clear of the fling's last touch. */
+export const SCROLL_INPUT_LEAD_MS = 500;
 
 /** Accumulated downward scroll (px) to trigger full screen hide */
 export const FULL_SCREEN_HIDE_DEAD_ZONE = 30;

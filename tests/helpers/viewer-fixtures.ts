@@ -3,6 +3,7 @@ import type { App } from 'obsidian';
 
 import {
   cleanupAllViewers,
+  noteImageViewerTriggerPress,
   setViewerImageSet,
 } from '../../src/core/image-viewer';
 import {
@@ -41,12 +42,22 @@ export function makeApp(): App {
   } as unknown as App;
 }
 
-/** A click on the embed, with `currentTarget` pinned as the real listener would leave it. */
+/** A click on the embed, with `currentTarget` pinned as the real listener would leave it, after the press that began it. `pressPointerType` is the pointer type that press reports — WebKit reports a tap's click as `mouse` too, so only the press tells a finger from a hover pointer. */
 export function triggerClick(
   embed: HTMLElement,
   x: number,
-  y: number
+  y: number,
+  pressPointerType: 'mouse' | 'pen' | 'touch' = 'mouse'
 ): MouseEvent {
+  noteImageViewerTriggerPress(
+    embed,
+    new PointerEvent('pointerdown', {
+      pointerType: pressPointerType,
+      pressure: 0.5,
+      clientX: x,
+      clientY: y,
+    })
+  );
   const e = new MouseEvent('click', { bubbles: true, clientX: x, clientY: y });
   Object.defineProperty(e, 'currentTarget', { value: embed });
   return e;

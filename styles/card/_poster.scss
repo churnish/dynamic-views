@@ -134,8 +134,7 @@ body.dynamic-views-poster-disable-scroll
   -webkit-mask-image: none;
 }
 
-/* Poster img: opacity for load fade-in + theme dimming,
-   filter for overlay tint. Independent of zoom. */
+/* Poster img: opacity for load fade-in, filter for overlay tint. Independent of zoom. */
 .dynamic-views .card.image-format-poster .card-poster img {
   transition:
     opacity var(--dynamic-views-anim-duration-moderate) ease,
@@ -740,7 +739,7 @@ body.theme-light
   }
 }
 
-/* Grid fixed poster height: slider value (default — fires with or without Style Settings).
+/* Grid fixed poster height: slider value.
    Imageless cards are included so every card in a Grid row resolves to the same
    ratio-derived height. `.card.image-format-poster` already sets overflow:hidden,
    which zeroes the automatic minimum size so the ratio wins over content height.
@@ -811,31 +810,10 @@ body:is(
   }
 }
 
-/* Poster background variants — gated on .has-poster so imageless cards
+/* Poster background: always dimmed — gated on .has-poster so imageless cards
    (where image failed to load) show --card-bg instead of poster placeholder */
-body:is(
-    .dynamic-views-poster-bg-dimmed,
-    :not([class*='dynamic-views-poster-bg-'])
-  )
-  .dynamic-views
-  .card.image-format-poster.has-poster
-  .card-poster {
+.dynamic-views .card.image-format-poster.has-poster .card-poster {
   background-color: var(--dynamic-views-image-background-dimmed);
-}
-body.dynamic-views-poster-bg-transparent
-  .dynamic-views
-  .card.image-format-poster.has-poster
-  .card-poster {
-  background-color: transparent;
-}
-body.dynamic-views-poster-bg-custom
-  .dynamic-views
-  .card.image-format-poster.has-poster
-  .card-poster {
-  background-color: var(
-    --dynamic-views-poster-background-color-custom,
-    var(--dynamic-views-image-background-dimmed)
-  );
 }
 
 /* Overlay: text color overrides (light tint → dark text).

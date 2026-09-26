@@ -2,7 +2,7 @@
 title: Doc index
 description: Index of all project docs — when and why to read each one.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-23
+updated: 2026-09-26
 ---
 # Doc index
 
@@ -25,12 +25,12 @@ Stable reference docs for system internals — data structures, render pipelines
 | Doc | Read before |
 |---|---|
 | [card-dom-structure.md](arch/card-dom-structure.md) | Working on card internals, card CSS selectors, or property rows — documents the full card hierarchy, class names, and property row structure. |
-| [config-reactivity.md](arch/config-reactivity.md) | Working on config-change propagation, render hash, dirty-checking, `onDataUpdated`, stale config guards, CSS fast-path, Style Settings reactivity, or incremental update paths — documents the full pipeline from config change to re-render decision. |
+| [config-reactivity.md](arch/config-reactivity.md) | Working on config-change propagation, render hash, dirty-checking, `onDataUpdated`, stale config guards, CSS fast-path, plugin settings reactivity, or incremental update paths — documents the full pipeline from config change to re-render decision. |
 | [drag-handlers.md](arch/drag-handlers.md) | Working on drag handlers, DataTransfer, drop behavior, hover suppression during drag, or WebKit touch handling — documents the factory system, platform quirks, dataset freshness pattern, and drag ghost implementation. |
 | [full-screen.md](arch/full-screen.md) | Working on full screen bar hide/show, spacer + scroll anchoring (Android), margin bridge + settle (iOS), gradient swap mask-image, WAAPI animations, direction detection, height locking, tap shield, or platform-specific branches — documents the complete architecture, state model, settle sequences, and invariants. |
 | [grid-layout.md](arch/grid-layout.md) | Working on grid layout, CSS Grid columns, content visibility, or grid-specific resize/infinite scroll — documents the full architecture, data structures, render pipeline, guard system, and invariants. |
 | [image-loading.md](arch/image-loading.md) | Working on image loading, caching, aspect ratios, broken URL tracking, embed extraction, the content-loader dedup pipeline, or YouTube thumbnails (WebP serving, rung selection by target width, the placeholder width check, probe memoisation) — documents the two-tier cache architecture, fallback chain, load handler wiring, and invariants. |
-| [image-viewer.md](arch/image-viewer.md) | Working on image viewer gestures, keyboard handlers, arrow and swipe navigation (`viewer-navigation.ts`), desktop wheel/pointer gestures, mobile touch handling, viewer cleanup, or the YouTube full-resolution upgrade — documents the two gesture backends, keyboard handler map, navigable image set snapshot, cleanup lifecycle, and invariants. |
+| [image-viewer.md](arch/image-viewer.md) | Working on image viewer gestures, keyboard handlers, arrow and swipe navigation (`viewer-navigation.ts`), desktop wheel/pointer gestures, mobile touch handling, image viewer cleanup, or the YouTube full-resolution upgrade — documents the two gesture backends, keyboard handler map, navigable image set snapshot, cleanup lifecycle, and invariants. |
 | [keyboard-nav.md](arch/keyboard-nav.md) | Working on keyboard focus management, arrow-key navigation, hover-to-start or tab-to-start activation, roving tabindex, or focus state flags — documents the spatial navigation algorithm, activation flows, container state interfaces, popout rebinding, and invariants. |
 | [masonry-layout.md](arch/masonry-layout.md) | **Frozen** — not kept up to date due to extensive masonry work. Verify against source code. |
 | [poster.md](arch/poster.md) | Working on poster static clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, or the `posterInteractToShowDetails` setting boundary — documents the clipping pipeline, reset lifecycle, interaction handlers, and invariants. |
@@ -63,11 +63,10 @@ Reusable conventions and recipes — coding patterns, CSS quirks, and configurat
 
 | Doc | Read before |
 |---|---|
-| [css-variable-wrapping.md](patterns/css-variable-wrapping.md) | Adding, modifying, or locally overriding external Obsidian CSS variables, or declaring a variable derived from one — documents the plugin-namespaced wrapper pattern, resolution semantics, the local override gotcha, and why card-scoped palettes require derived variables to be declared inside the card. |
+| [css-variable-wrapping.md](patterns/css-variable-wrapping.md) | Adding, modifying, or locally overriding external Obsidian CSS variables, declaring a variable derived from one, or choosing a selector for a default-valued class (`:not()` exclusion, `:is()` over `[class*=]`) — documents the plugin-namespaced wrapper pattern, resolution semantics, the local override gotcha, and why card-scoped palettes require derived variables to be declared inside the card. |
 | [eslint-config.md](patterns/eslint-config.md) | Modifying [eslint.config.js](../eslint.config.js), adding eslint overrides, or troubleshooting lint errors. |
 | [hover-and-touch.md](patterns/hover-and-touch.md) | Adding, modifying, or debugging hover or touch press behavior — complete inventory of all hover and touch interactions, pointer type support (mouse/pen/touch), gating mechanisms (`canHover`, `isHoverPointer`, `isTouchPointer`, `@media (any-hover: hover)`), device behavior matrix, and touch press feedback architecture. |
 | [plugin-view-navigation.md](patterns/plugin-view-navigation.md) | Probing, querying, or targeting Dynamic Views elements via CDP, WebKit Inspector, or DOM queries, or driving an interaction with synthetic events — documents the full view hierarchy, correct selectors, platform-specific probing patterns, and which gestures cannot be synthesised. |
 | [popout-window-safety.md](patterns/popout-window-safety.md) | Using `getOwnerWindow(el)`, `el.ownerDocument`, or `setDocumentProvider` in code that may run in popout windows — documents the DOM-derived pattern, safe exceptions, and common mistakes. |
 | [scss-nesting-conventions.md](patterns/scss-nesting-conventions.md) | Adding or restructuring `.dynamic-views` selectors in SCSS partials — covers what to nest and what to leave flat. |
-| [style-settings-fallbacks.md](patterns/style-settings-fallbacks.md) | Adding, modifying, or debugging Style Settings options (`class-select`, `class-toggle`, `variable-number-slider`), or consolidating per-variant body-class rules into CSS variable consumption with `[class*=...]` gates — documents fallback patterns for CSS defaults that must work without the Style Settings plugin installed. |
 | [view-configuration.md](patterns/view-configuration.md) | Configuring per-view settings for Bases — setting keys, defaults, ranges, templates, workflows, and per-view CSS variable overrides via `cssclasses`. |

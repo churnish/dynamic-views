@@ -1,9 +1,6 @@
 // Dynamic Views — SCSS entry point.
 // All partials loaded in dependency order.
 
-// Style Settings YAML — must be first.
-@use 'style-settings';
-
 // Foundation
 @use 'variables';
 @use 'focus';

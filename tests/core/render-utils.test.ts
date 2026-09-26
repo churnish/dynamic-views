@@ -1,5 +1,3 @@
-import { vi } from 'vitest';
-import type { Mock } from 'vitest';
 import {
   formatTimestamp,
   getTimestampIcon,
@@ -7,58 +5,49 @@ import {
   isBasesDateValue,
   extractTimestamp,
   splitDateSegments,
+  type TimestampFormatSettings,
 } from '../../src/core/render-utils';
 import type { ResolvedSettings } from '../../src/types';
 
-// Mock style-settings module
-vi.mock('../../src/utils/style-settings', () => ({
-  shouldShowRecentTimeOnly: vi.fn(),
-  shouldShowOlderDateOnly: vi.fn(),
-  getDatetimeFormat: vi.fn(() => 'YYYY-MM-DD, HH:mm'),
-  getDateFormat: vi.fn(() => 'YYYY-MM-DD'),
-  getTimeFormat: vi.fn(() => 'HH:mm'),
-}));
-
 describe('render-utils', () => {
-  let mockStyleSettings: {
-    shouldShowRecentTimeOnly: Mock;
-    shouldShowOlderDateOnly: Mock;
-    getDatetimeFormat: Mock;
-    getDateFormat: Mock;
-    getTimeFormat: Mock;
-  };
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    mockStyleSettings = (await import('../../src/utils/style-settings')) as any;
-    mockStyleSettings.shouldShowRecentTimeOnly.mockReturnValue(true);
-    mockStyleSettings.shouldShowOlderDateOnly.mockReturnValue(true);
-  });
-
   describe('formatTimestamp', () => {
+    /** Both shortening rules on, as most cases below want — each case overrides what it tests. */
+    const makeFormat = (
+      overrides: Partial<TimestampFormatSettings> = {}
+    ): TimestampFormatSettings => ({
+      dateFormat: 'YYYY-MM-DD',
+      timeFormat: 'HH:mm',
+      datetimeFormat: 'YYYY-MM-DD, HH:mm',
+      timestampRecentShort: true,
+      timestampPastShort: true,
+      ...overrides,
+    });
+
     it('should format date-only timestamps using date format', () => {
       const timestamp = 1000000;
-      const result = formatTimestamp(timestamp, true, false);
+      const result = formatTimestamp(timestamp, makeFormat(), true, false);
       expect(result).toBe(`${timestamp}-YYYY-MM-DD`);
-      expect(mockStyleSettings.getDateFormat).toHaveBeenCalled();
     });
 
     it('should format recent styled timestamps as time only when setting enabled', () => {
       const now = Date.now();
       const recentTimestamp = now - 1000; // 1 second ago
 
-      const result = formatTimestamp(recentTimestamp, false, true);
+      const result = formatTimestamp(
+        recentTimestamp,
+        makeFormat(),
+        false,
+        true
+      );
       expect(result).toBe(`${recentTimestamp}-HH:mm`);
-      expect(mockStyleSettings.getTimeFormat).toHaveBeenCalled();
     });
 
     it('should format older styled timestamps as date only when setting enabled', () => {
       const now = Date.now();
       const oldTimestamp = now - 86400000 * 2; // 2 days ago
 
-      const result = formatTimestamp(oldTimestamp, false, true);
+      const result = formatTimestamp(oldTimestamp, makeFormat(), false, true);
       expect(result).toBe(`${oldTimestamp}-YYYY-MM-DD`);
-      expect(mockStyleSettings.getDateFormat).toHaveBeenCalled();
     });
 
     it('should treat yesterday at 11pm as older (not today), not recent', () => {
@@ -69,9 +58,13 @@ describe('render-utils', () => {
       yesterday.setDate(yesterday.getDate() - 1);
       yesterday.setHours(23, 0, 0, 0); // 11pm yesterday
 
-      const result = formatTimestamp(yesterday.getTime(), false, true);
+      const result = formatTimestamp(
+        yesterday.getTime(),
+        makeFormat(),
+        false,
+        true
+      );
       expect(result).toBe(`${yesterday.getTime()}-YYYY-MM-DD`);
-      expect(mockStyleSettings.getDateFormat).toHaveBeenCalled();
     });
 
     it('should treat earlier today as recent (same calendar date)', () => {
@@ -85,37 +78,41 @@ describe('render-utils', () => {
         0
       ); // 1 hour ago, same day
 
-      const result = formatTimestamp(earlierToday.getTime(), false, true);
+      const result = formatTimestamp(
+        earlierToday.getTime(),
+        makeFormat(),
+        false,
+        true
+      );
       expect(result).toBe(`${earlierToday.getTime()}-HH:mm`);
-      expect(mockStyleSettings.getTimeFormat).toHaveBeenCalled();
     });
 
     it('should format styled timestamps as full datetime when settings disabled', () => {
-      mockStyleSettings.shouldShowRecentTimeOnly.mockReturnValue(false);
-      mockStyleSettings.shouldShowOlderDateOnly.mockReturnValue(false);
+      const format = makeFormat({
+        timestampRecentShort: false,
+        timestampPastShort: false,
+      });
 
       const now = Date.now();
       const recentTimestamp = now - 1000;
 
-      const result = formatTimestamp(recentTimestamp, false, true);
+      const result = formatTimestamp(recentTimestamp, format, false, true);
       expect(result).toBe(`${recentTimestamp}-YYYY-MM-DD, HH:mm`);
     });
 
     it('should format non-styled timestamps using datetime format', () => {
       const timestamp = 1000000;
-      const result = formatTimestamp(timestamp, false, false);
+      const result = formatTimestamp(timestamp, makeFormat(), false, false);
       expect(result).toBe(`${timestamp}-YYYY-MM-DD, HH:mm`);
-      expect(mockStyleSettings.getDatetimeFormat).toHaveBeenCalled();
     });
 
     it('should handle zero timestamp with datetime format', () => {
-      const result = formatTimestamp(0, false, false);
+      const result = formatTimestamp(0, makeFormat(), false, false);
       expect(result).toBe('0-YYYY-MM-DD, HH:mm');
-      expect(mockStyleSettings.getDatetimeFormat).toHaveBeenCalled();
     });
 
     it('should handle NaN timestamp gracefully', () => {
-      const result = formatTimestamp(NaN, false, true);
+      const result = formatTimestamp(NaN, makeFormat(), false, true);
       // NaN comparisons fail (isToday = false), treated as "older" → date only
       expect(result).toBe('NaN-YYYY-MM-DD');
     });
@@ -125,7 +122,12 @@ describe('render-utils', () => {
       const laterToday = new Date(now);
       laterToday.setHours(23, 59, 59, 999);
 
-      const result = formatTimestamp(laterToday.getTime(), false, true);
+      const result = formatTimestamp(
+        laterToday.getTime(),
+        makeFormat(),
+        false,
+        true
+      );
       expect(result).toBe(`${laterToday.getTime()}-HH:mm`);
     });
 
@@ -134,29 +136,52 @@ describe('render-utils', () => {
       tomorrow.setDate(tomorrow.getDate() + 1);
       tomorrow.setHours(12, 0, 0, 0);
 
-      const result = formatTimestamp(tomorrow.getTime(), false, true);
+      const result = formatTimestamp(
+        tomorrow.getTime(),
+        makeFormat(),
+        false,
+        true
+      );
       expect(result).toBe(`${tomorrow.getTime()}-YYYY-MM-DD, HH:mm`);
     });
 
-    it('should show full datetime for older timestamps when shouldShowOlderDateOnly is false', () => {
-      mockStyleSettings.shouldShowRecentTimeOnly.mockReturnValue(true);
-      mockStyleSettings.shouldShowOlderDateOnly.mockReturnValue(false);
+    it('should show full datetime for older timestamps when past shortening is off', () => {
+      const format = makeFormat({ timestampPastShort: false });
 
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
 
-      const result = formatTimestamp(yesterday.getTime(), false, true);
+      const result = formatTimestamp(yesterday.getTime(), format, false, true);
       expect(result).toBe(`${yesterday.getTime()}-YYYY-MM-DD, HH:mm`);
     });
 
-    it('should show full datetime for today when shouldShowRecentTimeOnly is false', () => {
-      mockStyleSettings.shouldShowRecentTimeOnly.mockReturnValue(false);
-      mockStyleSettings.shouldShowOlderDateOnly.mockReturnValue(true);
+    it('should show full datetime for today when recent shortening is off', () => {
+      const format = makeFormat({ timestampRecentShort: false });
 
       const now = Date.now();
-      const result = formatTimestamp(now - 1000, false, true);
+      const result = formatTimestamp(now - 1000, format, false, true);
       expect(result).toBe(`${now - 1000}-YYYY-MM-DD, HH:mm`);
     });
+
+    // A cleared format field reads as the locale's own pattern rather than printing nothing
+    it.each([
+      ['date', 'L', true, false, 1000000],
+      ['datetime', 'L, LT', false, false, 1000000],
+      ['time', 'LT', false, true, Date.now() - 1000],
+    ] as const)(
+      'should fall back to the locale %s pattern when that format is empty',
+      (_label, token, isDateOnly, styled, timestamp) => {
+        const format = makeFormat({
+          dateFormat: '',
+          timeFormat: '',
+          datetimeFormat: '',
+        });
+
+        expect(formatTimestamp(timestamp, format, isDateOnly, styled)).toBe(
+          `${timestamp}-${token}`
+        );
+      }
+    );
   });
 
   describe('getTimestampIcon', () => {
@@ -230,14 +255,15 @@ describe('render-utils', () => {
       expect(isTimestampProperty('created time', settings)).toBe(true);
     });
 
-    it('should return false for custom names when smartTimestamp is OFF', () => {
+    // Smart timestamp governs only the switch to whichever timestamp the view sorts by
+    it('should return true for custom names when smartTimestamp is OFF', () => {
       const settings = makeSettings({
         smartTimestamp: false,
         createdTimeProperty: 'ctd',
         modifiedTimeProperty: 'upd',
       });
-      expect(isTimestampProperty('ctd', settings)).toBe(false);
-      expect(isTimestampProperty('upd', settings)).toBe(false);
+      expect(isTimestampProperty('ctd', settings)).toBe(true);
+      expect(isTimestampProperty('upd', settings)).toBe(true);
     });
 
     it('should return true for custom names when smartTimestamp is ON', () => {

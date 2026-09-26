@@ -87,7 +87,7 @@ describe('setupHoverZoomEligibility', () => {
     expect(eligible()).toBe(false);
   });
 
-  it('keeps eligibility when the viewer is open', () => {
+  it('keeps eligibility when the image viewer is open', () => {
     enter('mouse');
     card.classList.add('viewer-active');
     leave('mouse');

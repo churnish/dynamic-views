@@ -8,35 +8,7 @@
   }
 }
 
-/* Placeholder background: follows cover background setting */
-body:is(
-    .dynamic-views-cover-bg-dimmed,
-    :not([class*='dynamic-views-cover-bg-'])
-  )
-  .dynamic-views
-  .card.image-format-cover
-  .card-cover-placeholder {
-  background-color: var(--dynamic-views-image-background-dimmed);
-}
-/* Custom */
-body.dynamic-views-cover-bg-custom
-  .dynamic-views
-  .card.image-format-cover
-  .card-cover-placeholder {
-  background-color: var(
-    --dynamic-views-cover-background-color-custom,
-    var(--dynamic-views-image-background-dimmed)
-  );
-}
-/* Transparent */
-body.dynamic-views-cover-bg-transparent
-  .dynamic-views
-  .card.image-format-cover
-  .card-cover-placeholder {
-  background-color: transparent;
-}
-
-/* Show placeholder in Grid by default (when no Style Settings class present) */
+/* Show placeholder in Grid by default — fires unless the setting is Masonry, Both or None. */
 body:not(.dynamic-views-show-cover-placeholder-masonry):not(
     .dynamic-views-show-cover-placeholder-both
   ):not(.dynamic-views-show-cover-placeholder-none)

@@ -10,10 +10,23 @@ import {
   PLUGIN_SETTINGS_CHANGE,
   VIEW_DEFAULTS,
   VIEW_KINDS,
+  DISPLAY_SLIDER_RANGES,
+  type SliderKey,
 } from './constants';
 import { sanitizeObject } from './utils/sanitize';
 import { isPlainRecord } from './utils/plain-record';
 import { repairViewSettingsRecord } from './core/view-validation';
+import {
+  CROP_ALIGNMENT_PRESETS,
+  VIEW_SCOPE_PRESETS,
+  COVER_SHADOW_PRESETS,
+  COVER_NAVIGATION_PRESETS,
+  FILE_TYPE_INDICATOR_PRESETS,
+  OMIT_FIRST_LINE_PRESETS,
+  HIDE_EMPTY_PROPERTIES_PRESETS,
+  PROPERTY_ALIGNMENT_PRESETS,
+  TAG_STYLE_PRESETS,
+} from './core/preset-values';
 
 const VIEW_DEFAULTS_KEYS = new Set(Object.keys(VIEW_DEFAULTS));
 const PLUGIN_SETTINGS_KEYS = new Set(Object.keys(PLUGIN_SETTINGS));
@@ -47,6 +60,20 @@ function migratePreventSidebarSwipe(
 /** Every value each string-enum plugin setting can hold — the options its dropdown offers. */
 const VALID_PLUGIN_SETTINGS_VALUES = {
   revealInNotebookNavigator: ['disable', 'files-folders', 'tags', 'all'],
+  fileTypeIndicator: FILE_TYPE_INDICATOR_PRESETS,
+  omitFirstLine: OMIT_FIRST_LINE_PRESETS,
+  hideEmptyProperties: HIDE_EMPTY_PROPERTIES_PRESETS,
+  fullRowPropertyAlignment: PROPERTY_ALIGNMENT_PRESETS,
+  tagStyle: TAG_STYLE_PRESETS,
+  backdropCrop: CROP_ALIGNMENT_PRESETS,
+  posterCrop: CROP_ALIGNMENT_PRESETS,
+  trimPosterBars: VIEW_SCOPE_PRESETS,
+  thumbnailCrop: CROP_ALIGNMENT_PRESETS,
+  coverCrop: CROP_ALIGNMENT_PRESETS,
+  trimCoverBars: VIEW_SCOPE_PRESETS,
+  showCoverPlaceholder: VIEW_SCOPE_PRESETS,
+  coverShadow: COVER_SHADOW_PRESETS,
+  coverNavigation: COVER_NAVIGATION_PRESETS,
 } as const satisfies {
   [K in keyof PluginSettings]?: readonly PluginSettings[K][];
 };
@@ -84,6 +111,20 @@ function cleanupPluginSettings(settings: Record<string, unknown>): boolean {
         key as keyof typeof VALID_PLUGIN_SETTINGS_VALUES
       ];
     if (validValues && !validValues.includes(String(settings[key]))) {
+      delete settings[key];
+      changed = true;
+      continue;
+    }
+
+    // A slider value outside its range can only come from a hand edit — the same treatment as an invalid enum: deleted, not clamped, so the setting falls back to its (in-range) default.
+    const range: { min: number; max: number } | undefined =
+      DISPLAY_SLIDER_RANGES[key as SliderKey];
+    const value = settings[key];
+    if (
+      range &&
+      typeof value === 'number' &&
+      (value < range.min || value > range.max)
+    ) {
       delete settings[key];
       changed = true;
       continue;
@@ -277,5 +318,21 @@ export class PersistenceManager {
   async clearSettingsTemplates(): Promise<void> {
     for (const kind of VIEW_KINDS) delete this.data.templates[kind];
     await this.save();
+  }
+
+  /** Resets every plugin setting to its default in one save. */
+  async clearPluginSettings(): Promise<void> {
+    const previous = this.data.pluginSettings;
+    const changedKeys = diffSparseSettingsKeys(previous, {});
+    if (changedKeys.size === 0) return;
+
+    this.data.pluginSettings = {};
+    try {
+      await this.save();
+    } catch (error) {
+      this.data.pluginSettings = previous;
+      throw error;
+    }
+    this.plugin.app.workspace.trigger(PLUGIN_SETTINGS_CHANGE, changedKeys);
   }
 }
