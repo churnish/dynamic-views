@@ -200,9 +200,7 @@ export class FullScreenController {
   // the top of hideBarsUI), reused in showBarsUI iOS path to avoid a forced
   // layout read (offsetHeight) that kills UIScrollView momentum.
   private cachedToolbarH = 0;
-  // Touch tracking — touchActive distinguishes active finger from momentum.
-  // true from touchstart until touchend (finger lifted → momentum begins).
-  private touchActive = false;
+  // Tap detection only. Toggles are deliberately not gated on a finger being down: WebKit sends no touch events for a flick that catches a running fling, so such a gate misses those flicks outright.
   private touchStartY = 0;
   private touchStartTime = 0;
   private pendingRevealTimer: number | null = null;
@@ -271,6 +269,9 @@ export class FullScreenController {
 
     this.mounted = true;
     this.container.classList.add('dynamic-views-full-screen-enabled');
+    // iOS: positions the scroller's parent once, for the whole mount — switching it on every show killed the fling's momentum (see _full-screen.scss).
+    if (!this.isAndroid)
+      this.leafContent.classList.add('dynamic-views-full-screen-mounted');
 
     // Store original margin-top (before class changes it)
     this.originalMarginTop =
@@ -902,6 +903,9 @@ export class FullScreenController {
     }
     // Clean up spacer + locked height + padding class
     this.container.classList.remove('dynamic-views-full-screen-enabled');
+    // A layout switch may mount the next view in this leaf before this one unmounts, so the leaf keeps its class while any view in it is still mounted.
+    if (!this.leafContent.querySelector('.dynamic-views-full-screen-enabled'))
+      this.leafContent.classList.remove('dynamic-views-full-screen-mounted');
     this.container.style.removeProperty('margin-top');
     this.container.style.removeProperty('transition');
     this.container.style.removeProperty('--dynamic-views-scroll-past-end');
@@ -1015,7 +1019,6 @@ export class FullScreenController {
       // at 0 (Math.max clamp), which would trigger auto-show on the next
       // event if the user is still scrolling down post-hide.
       if (this.barsHidden && delta <= 0) {
-        if (!this.isAndroid && !this.touchActive) return;
         this.lastToggleTime = now;
         this.barsHidden = false;
         this.showBarsUI();
@@ -1046,7 +1049,6 @@ export class FullScreenController {
       !this.barsHidden &&
       sustainMet
     ) {
-      if (!this.isAndroid && !this.touchActive) return;
       // Ensure totalShift is measured (mount-time getBoundingClientRect
       // returns 0 when CSS selectors don't match at construction time)
       this.measureTotalShift();
@@ -1060,7 +1062,6 @@ export class FullScreenController {
       this.barsHidden &&
       sustainMet
     ) {
-      if (!this.isAndroid && !this.touchActive) return;
       this.barsHidden = false;
       this.lastToggleTime = now;
       this.showBarsUI();
@@ -1766,14 +1767,12 @@ export class FullScreenController {
   // ---------------------------------------------------------------------------
 
   private onTouchStart(e: TouchEvent): void {
-    this.touchActive = true;
     this.accumulatedDelta = 0;
     this.touchStartY = e.touches[0].clientY;
     this.touchStartTime = Date.now();
   }
 
   private onTouchEnd(e: TouchEvent): void {
-    this.touchActive = false;
     if (!this.barsHidden) return;
 
     const dy = Math.abs(

@@ -47,10 +47,11 @@ function makePlugin(fullScreen: boolean) {
 
 describe('createFullScreenController', () => {
   beforeEach(() => {
-    // Clear DOM between tests
+    // Clear DOM and body classes between tests
     while (document.body.firstChild) {
       document.body.removeChild(document.body.firstChild);
     }
+    document.body.className = '';
   });
 
   it('should return null when .mobile-navbar is missing', () => {
@@ -199,5 +200,86 @@ describe('createFullScreenController', () => {
     ).toBe(false);
 
     vi.restoreAllMocks();
+  });
+
+  describe('leaf mounted class (iOS)', () => {
+    const MOUNTED = 'dynamic-views-full-screen-mounted';
+
+    beforeEach(() => {
+      document.body.classList.add('is-phone', 'auto-full-screen');
+      vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+        getPropertyValue: () => '0',
+        marginTop: '0',
+      } as unknown as CSSStyleDeclaration);
+    });
+
+    it('should hold the class on the leaf from mount until unmount', () => {
+      const { scrollEl, containerEl } = makeDOM();
+      const leafContent = scrollEl.closest('.view-content')!.parentElement!;
+      const register = vi.fn();
+
+      createFullScreenController(
+        scrollEl,
+        containerEl,
+        makePlugin(true),
+        register,
+        () => false
+      );
+      expect(leafContent.classList.contains(MOUNTED)).toBe(true);
+
+      (register.mock.calls[0][0] as () => void)();
+      expect(leafContent.classList.contains(MOUNTED)).toBe(false);
+
+      vi.restoreAllMocks();
+    });
+
+    it('should keep the class while another view in the leaf is still mounted', () => {
+      const { scrollEl, containerEl } = makeDOM();
+      const leafContent = scrollEl.closest('.view-content')!.parentElement!;
+      const nextContainerEl = document.createElement('div');
+      scrollEl.appendChild(nextContainerEl);
+      const registerFirst = vi.fn();
+      const registerNext = vi.fn();
+
+      createFullScreenController(
+        scrollEl,
+        containerEl,
+        makePlugin(true),
+        registerFirst,
+        () => false
+      );
+      createFullScreenController(
+        scrollEl,
+        nextContainerEl,
+        makePlugin(true),
+        registerNext,
+        () => false
+      );
+
+      (registerFirst.mock.calls[0][0] as () => void)();
+      expect(leafContent.classList.contains(MOUNTED)).toBe(true);
+
+      (registerNext.mock.calls[0][0] as () => void)();
+      expect(leafContent.classList.contains(MOUNTED)).toBe(false);
+
+      vi.restoreAllMocks();
+    });
+
+    it('should not add the class on Android', () => {
+      document.body.classList.add('is-android');
+      const { scrollEl, containerEl } = makeDOM();
+      const leafContent = scrollEl.closest('.view-content')!.parentElement!;
+
+      createFullScreenController(
+        scrollEl,
+        containerEl,
+        makePlugin(true),
+        vi.fn(),
+        () => false
+      );
+      expect(leafContent.classList.contains(MOUNTED)).toBe(false);
+
+      vi.restoreAllMocks();
+    });
   });
 });

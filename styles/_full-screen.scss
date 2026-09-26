@@ -256,7 +256,12 @@
   .view-content {
   margin-top: var(--dynamic-views-view-top-spacing) !important;
   transition: none !important;
-  // Containing block for search row absolute overlay
+}
+
+// iOS: containing block for the search row overlay, held for the whole mount rather than switched per show — switching `position` on the scroller's parent killed the fling's momentum on every show (iPhone device A/B, 2026-09).
+.is-phone:not(.is-android)
+  [data-type='bases'].dynamic-views-full-screen-mounted
+  .view-content {
   position: relative;
 }
 
