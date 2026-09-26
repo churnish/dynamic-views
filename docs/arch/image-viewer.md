@@ -8,7 +8,7 @@ updated: 2026-09-26
 
 See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/blob/main/electron-popout-quirks.md)
 
-`src/core/image-viewer.ts` implements a full screen zoom/pan image viewer overlay, with keyboard handling and history-back integration; the single gesture backend that pans, zooms and navigates lives in `src/core/image-viewer-gestures.ts`. `image-viewer.ts`'s public surface is five functions; everything else, including the `CloneElement` expando type, is private.
+`src/core/image-viewer.ts` implements a full screen zoom/pan image viewer overlay, with keyboard handling and history-back integration; the single gesture backend that pans, zooms and navigates lives in `src/core/image-viewer-gestures.ts`. `image-viewer.ts`'s public surface is six functions; everything else, including the `CloneElement` expando type, is private.
 
 | Export | Role |
 |---|---|
