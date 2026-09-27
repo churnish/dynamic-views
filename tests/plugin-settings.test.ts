@@ -290,7 +290,7 @@ describe('Other › Configuration', () => {
       ],
       [
         'Reset default view settings',
-        'Clear saved defaults for new plugin views.',
+        'Clear the saved defaults for new plugin views.',
       ],
       ['Clear settings', 'Reset all plugin settings to default.'],
     ]);
@@ -633,24 +633,68 @@ describe('tab root structure', () => {
     ]);
   });
 
-  it('holds Cards and view in one headingless group of six rows, in order', () => {
+  it('holds Cards and view in Interaction effects, View details and Mobile groups, in order', () => {
     const { tab } = createHarness();
     const page = getDefinitions(tab).find(
       (def) => def.name === 'Cards and view'
     );
 
-    expect(page?.items).toHaveLength(1);
-    const group = page?.items?.[0];
-    expect(group?.type).toBe('group');
-    expect(group?.heading).toBeUndefined();
-    expect(group?.items?.map((row) => row.name)).toEqual([
-      'Enlarge',
-      'Lift',
-      'Disable background shift',
-      'Show group result count',
-      'Hide end of view line',
-      'Disable embed scroll fade',
+    expect(
+      page?.items?.map((group) => ({
+        type: group.type,
+        heading: group.heading,
+        rows: group.items?.map((row) => row.name),
+      }))
+    ).toEqual([
+      {
+        type: 'group',
+        heading: 'Interaction effects',
+        rows: ['Enlarge', 'Lift', 'Disable background shift'],
+      },
+      {
+        type: 'group',
+        heading: 'View details',
+        rows: [
+          'Show group result count',
+          'Hide end of view line',
+          'Disable embed scroll fade',
+        ],
+      },
+      {
+        type: 'group',
+        heading: 'Mobile',
+        rows: ['Full screen', 'Disable sidebar swipe'],
+      },
     ]);
+  });
+
+  it('holds Date and time in Formats, Separators and Timestamps groups, in order', () => {
+    const { tab } = createHarness();
+    const page = getDefinitions(tab).find(
+      (def) => def.name === 'Date and time'
+    );
+
+    expect(page?.items?.map((group) => group.heading)).toEqual([
+      'Formats',
+      'Separators',
+      'Timestamps',
+    ]);
+    expect(page?.items?.[0]?.items?.map((row) => row.name)).toEqual([
+      'Date format',
+      'Time format',
+      'Datetime format',
+    ]);
+    expect(page?.items?.[1]?.items?.map((row) => row.name)).toEqual([
+      'Disable separator dimming',
+      'Disable separator padding',
+    ]);
+  });
+
+  it('leaves Other without a Mobile group', () => {
+    const { tab } = createHarness();
+    const page = getDefinitions(tab).find((def) => def.name === 'Other');
+
+    expect(page?.items?.map((group) => group.heading)).not.toContain('Mobile');
   });
 });
 

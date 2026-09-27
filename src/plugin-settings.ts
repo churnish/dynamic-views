@@ -407,7 +407,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             items: [
               {
                 name: 'Press title to open',
-                desc: 'Open files by pressing the card title. Allows selecting card text.',
+                desc: 'Open files by pressing the card title. Turn this on to select card text.',
                 control: { type: 'toggle', key: 'openOnTitle' },
               },
               {
@@ -567,6 +567,11 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         desc: 'Thumbnail, cover, poster, backdrop.',
         items: [
           {
+            name: 'Dim images in dark mode',
+            desc: 'Fade card images and brighten on interaction when the app color scheme is dark.',
+            control: { type: 'toggle', key: 'dimImagesInDarkMode' },
+          },
+          {
             name: 'Disable image viewer',
             desc: 'Do not expand thumbnails and covers to fill the window.',
             control: { type: 'toggle', key: 'imageViewerDisabled' },
@@ -575,11 +580,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             name: 'Disable HDR',
             desc: 'Show card images in standard dynamic range instead of at full brightness.',
             control: { type: 'toggle', key: 'disableImageHdr' },
-          },
-          {
-            name: 'Dim images in dark mode',
-            desc: 'Fade card images and brighten on interaction.',
-            control: { type: 'toggle', key: 'dimImagesInDarkMode' },
           },
           {
             type: 'group',
@@ -634,8 +634,14 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 },
               },
               {
+                name: 'Disable image zoom',
+                desc: 'Do not zoom cover images on hover.',
+                visible: () => !Platform.isMobile,
+                control: { type: 'toggle', key: 'coverDisableHoverZoom' },
+              },
+              {
                 name: 'Trim letterbox bars',
-                desc: 'Shrink empty space above and below contained cover images.',
+                desc: 'Shrink the empty space above and below contained cover images.',
                 control: {
                   type: 'dropdown',
                   key: 'trimCoverBars',
@@ -652,7 +658,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 },
               },
               {
-                name: 'Left/right cover height',
+                name: 'Side cover height',
                 desc: 'Minimum height for cards with a left or right cover position. Set to 0 to let cards shrink to fit their content.',
                 control: sliderControl('leftRightCoverHeight'),
               },
@@ -671,12 +677,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 name: 'Inset',
                 desc: 'Distance from the card edge to the cover.',
                 control: sliderControl('coverInset'),
-              },
-              {
-                name: 'Disable image zoom',
-                desc: 'Do not zoom cover images on hover.',
-                visible: () => !Platform.isMobile,
-                control: { type: 'toggle', key: 'coverDisableHoverZoom' },
               },
               {
                 name: 'Divider line',
@@ -737,8 +737,17 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 control: { type: 'toggle', key: 'posterDisableRevealZoom' },
               },
               {
+                name: 'Trim letterbox bars',
+                desc: 'Shrink the empty space above and below contained poster images.',
+                control: {
+                  type: 'dropdown',
+                  key: 'trimPosterBars',
+                  options: VIEW_SCOPE_LABELS,
+                },
+              },
+              {
                 name: 'Disable scroll',
-                desc: "Do not vertically scroll poster card content when it does not fit. Applies when 'Interact to show details' is enabled.",
+                desc: 'Do not vertically scroll poster card content when it does not fit.',
                 control: { type: 'toggle', key: 'posterDisableScroll' },
               },
               {
@@ -756,15 +765,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 desc: 'Blur poster images when the overlay tint is applied.',
                 control: sliderControl('posterOverlayBlur'),
               },
-              {
-                name: 'Trim letterbox bars',
-                desc: 'Shrink empty space above and below contained poster images.',
-                control: {
-                  type: 'dropdown',
-                  key: 'trimPosterBars',
-                  options: VIEW_SCOPE_LABELS,
-                },
-              },
             ],
           },
           {
@@ -781,6 +781,12 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 },
               },
               {
+                name: 'Image zoom',
+                desc: 'Zoom backdrop images on hover.',
+                visible: () => !Platform.isMobile,
+                control: { type: 'toggle', key: 'backdropHoverZoom' },
+              },
+              {
                 name: 'Light overlay strength',
                 desc: 'Opacity of the light backdrop overlay.',
                 control: sliderControl('backdropOverlayLight'),
@@ -795,12 +801,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 desc: 'Blur backdrop images when the overlay tint is applied.',
                 control: sliderControl('backdropOverlayBlur'),
               },
-              {
-                name: 'Image zoom',
-                desc: 'Zoom backdrop images on hover.',
-                visible: () => !Platform.isMobile,
-                control: { type: 'toggle', key: 'backdropHoverZoom' },
-              },
             ],
           },
         ],
@@ -809,10 +809,11 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Cards and view',
-        desc: 'Interaction effects, view details.',
+        desc: 'Interaction effects, view details, mobile.',
         items: [
           {
             type: 'group',
+            heading: 'Interaction effects',
             items: [
               {
                 name: 'Enlarge',
@@ -834,6 +835,13 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   key: 'cardHoverNoBackgroundShift',
                 },
               },
+            ],
+          },
+
+          {
+            type: 'group',
+            heading: 'View details',
+            items: [
               {
                 name: 'Show group result count',
                 desc: 'Show the number of files in each group.',
@@ -851,6 +859,23 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               },
             ],
           },
+
+          {
+            type: 'group',
+            heading: 'Mobile',
+            items: [
+              {
+                name: 'Full screen',
+                desc: 'Automatically hide interface elements when scrolling down on phones.',
+                control: { type: 'toggle', key: 'fullScreen' },
+              },
+              {
+                name: 'Disable sidebar swipe',
+                desc: 'Prevent sidebars from opening unintentionally when scrolling horizontally.',
+                control: { type: 'toggle', key: 'preventSidebarSwipe' },
+              },
+            ],
+          },
         ],
       },
 
@@ -860,43 +885,59 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         desc: 'Formats, separators, timestamps.',
         items: [
           {
-            name: 'Date format',
-            desc: momentFormatDesc(
-              " format for date-only properties. Leave empty to use your locale's format."
-            ),
-            control: {
-              type: 'text',
-              key: 'dateFormat',
-              placeholder: 'YYYY-MM-DD',
-            },
+            type: 'group',
+            heading: 'Formats',
+            items: [
+              {
+                name: 'Date format',
+                desc: momentFormatDesc(
+                  " format for date-only properties. Leave empty to use your locale's format."
+                ),
+                control: {
+                  type: 'text',
+                  key: 'dateFormat',
+                  placeholder: 'YYYY-MM-DD',
+                },
+              },
+              {
+                name: 'Time format',
+                desc: momentFormatDesc(
+                  " format for time-only display. Leave empty to use your locale's format."
+                ),
+                control: {
+                  type: 'text',
+                  key: 'timeFormat',
+                  placeholder: 'HH:mm',
+                },
+              },
+              {
+                name: 'Datetime format',
+                desc: momentFormatDesc(
+                  " format for date & time properties. Leave empty to use your locale's format."
+                ),
+                control: {
+                  type: 'text',
+                  key: 'datetimeFormat',
+                  placeholder: 'YYYY-MM-DD HH:mm',
+                },
+              },
+            ],
           },
           {
-            name: 'Time format',
-            desc: momentFormatDesc(
-              " format for time-only display. Leave empty to use your locale's format."
-            ),
-            control: { type: 'text', key: 'timeFormat', placeholder: 'HH:mm' },
-          },
-          {
-            name: 'Datetime format',
-            desc: momentFormatDesc(
-              " format for date & time properties. Leave empty to use your locale's format."
-            ),
-            control: {
-              type: 'text',
-              key: 'datetimeFormat',
-              placeholder: 'YYYY-MM-DD HH:mm',
-            },
-          },
-          {
-            name: 'Disable separator dimming',
-            desc: 'Make separators in dates and times solid.',
-            control: { type: 'toggle', key: 'dateSeparatorsSolid' },
-          },
-          {
-            name: 'Disable separator padding',
-            desc: 'Remove space around separators in dates and times.',
-            control: { type: 'toggle', key: 'dateSeparatorsUnpadded' },
+            type: 'group',
+            heading: 'Separators',
+            items: [
+              {
+                name: 'Disable separator dimming',
+                desc: 'Make separators in dates and times solid.',
+                control: { type: 'toggle', key: 'dateSeparatorsSolid' },
+              },
+              {
+                name: 'Disable separator padding',
+                desc: 'Shrink the space around separators in dates and times.',
+                control: { type: 'toggle', key: 'dateSeparatorsUnpadded' },
+              },
+            ],
           },
           {
             type: 'group',
@@ -942,7 +983,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   setting.setDesc(
                     createFragment((frag) => {
                       frag.appendText(
-                        'Automatically switch between created time and modified time to match sort order.'
+                        'Automatically switch between created time and modified time to match the sort order.'
                       );
                       frag
                         .createSpan({
@@ -976,7 +1017,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Other',
-        desc: 'Commands, mobile, integrations, configuration.',
+        desc: 'Commands, integrations, configuration.',
         items: [
           {
             type: 'group',
@@ -984,7 +1025,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             items: [
               {
                 name: 'Folder commands',
-                desc: 'Show commands to create new Grid or Masonry base in folder context menus.',
+                desc: 'Show commands to create a new Grid or Masonry base in folder context menus.',
                 control: { type: 'toggle', key: 'folderCommands' },
               },
               {
@@ -993,23 +1034,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   ? 'When opening a random file, open it in a new tab instead of the same tab.'
                   : 'When opening a random file, open it in a new tab instead of the same tab. Hold Ctrl/Cmd to override.',
                 control: { type: 'toggle', key: 'openRandomInNewTab' },
-              },
-            ],
-          },
-
-          {
-            type: 'group',
-            heading: 'Mobile',
-            items: [
-              {
-                name: 'Full screen',
-                desc: 'Automatically hide interface elements when scrolling down on phone.',
-                control: { type: 'toggle', key: 'fullScreen' },
-              },
-              {
-                name: 'Disable sidebar swipe',
-                desc: 'Prevent sidebars from opening unintentionally when scrolling horizontally.',
-                control: { type: 'toggle', key: 'preventSidebarSwipe' },
               },
             ],
           },
@@ -1119,7 +1143,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               ),
               buttonRow(
                 'Reset default view settings',
-                'Clear saved defaults for new plugin views.',
+                'Clear the saved defaults for new plugin views.',
                 [
                   (button) =>
                     button.setButtonText('Reset').onClick(async () => {
@@ -1130,7 +1154,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                       // The action leaves nothing on screen to confirm it, and it is
                       // user-initiated, so a notice is the only feedback available.
                       showNotice(
-                        'Cleared saved defaults for new plugin views.'
+                        'Cleared the saved defaults for new plugin views.'
                       );
                     }),
                 ]
