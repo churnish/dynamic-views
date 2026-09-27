@@ -2,7 +2,7 @@
 title: Keyboard navigation
 description: Spatial arrow-key navigation across card views — activation modes, focus state flags, virtual rect navigation, and popout rebinding.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Keyboard navigation
 
@@ -17,7 +17,7 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 | [keyboard-nav.ts](../../src/core/keyboard-nav.ts) | Core module: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `initializeContainerFocus()` (focusout handler), `isArrowKey()`, `isImageViewerBlockingNav()`, `holdsFocus()` (virtual-scroll cull guard), `holdKeyboardNavAcrossDelete()`/`releaseKeyboardNavHold()` (delete hold), `resolveSuccessorIndex()`/`findNearestIndex()` (delete successor resolvers). |
 | [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS` removed from focus targets before `.focus()`. |
 | [styles/_focus.scss](../../styles/_focus.scss) | Card focus ring via `:focus-visible::after` box-shadow. |
-| [styles/_image-viewer.scss](../../styles/_image-viewer.scss) | Suppresses focus ring during image viewer zoom. |
+| [styles/_image-viewer.scss](../../styles/_image-viewer.scss) | Suppresses the focus ring on the card the open image viewer came from. |
 
 ### Bases
 

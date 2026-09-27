@@ -1,8 +1,8 @@
 ---
 title: Image viewer
-description: Full screen image viewer architecture — the merged pointer-type-routed gesture backend, the safe-area media box, keyboard handler map (hotkeys first), history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, cleanup lifecycle, and invariants.
+description: Full screen image viewer architecture — the merged pointer-type-routed gesture backend, the safe-area media box, keyboard handler map (hotkeys first), focus and Tab, history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Image viewer
 
@@ -50,9 +50,13 @@ The overlay also opts out of the browser's default touch behaviours wholesale (`
 
 **The image viewer never streams a picture, as native never does.** Native builds each picture with `decoding: "async"`, holds the one it opens on until `load`, and paints nothing of a picture stepped to mid-download until its file is complete. The image viewer shows a picture only once its file is complete too, on open and on every step, whatever the source: an external frame's blob, which arrives whole; an external frame's raw URL, which a step receives while a card's worker is loading the frame or after a transient failure, and which can stream; a vault frame's raw URL (`app://` on desktop), which can stream too; or the card's own URL, still streaming. Cards are unaffected — they still stream their first picture, their vault frames and, into an emptied element, their external frames (see [image-loading.md](image-loading.md#first-rows-watch-watchfirstrows) and [image-navigation.md](image-navigation.md#streaming-into-an-emptied-element)).
 
+**Measured, not inferred.** In a desktop popout, over a note in Reading view, native's open builds one `img` per image in the note, each with its `src` set, and holds only the one it opens on at opacity 0 until `load`. An arrow step onto a picture still streaming changed the title and showed an `img` reading `naturalWidth` 2400, `complete` false, opacity 1 and visible — yet it painted nothing, while the dimmed note behind showed that same picture's rows. So native streams pictures in notes and on Cards view cards, but never in its own image viewer, on open or on step.
+
 **The one divergence: the chrome opens at once.** Native shows nothing at all until `load`, which here would leave an invisible overlay swallowing every click and cursor over the card for as long as the download takes. Instead the backdrop and titlebar are revealed the moment the image viewer opens, faded in on the normal open's keyframes and timing, and the close button, Escape and back work from then on. The picture waits under `.dynamic-views-viewer-loading`, the treatment a stepped-to frame downloads under, so the two look identical, and appears in place on its `load` — with no grow out of the card — with gestures attached then.
 
-**Observed**: 2026-09-25, Obsidian 1.14.2 — `app.js:97388-97398` (background, titlebar), `:97593` (image), `:97642` (the wait). Re-resolve by string literal.
+**Rejected on the way here**, in order: a press doing nothing, over an arrow cursor; a press passing through to the card and opening the note; nothing until first rows, then the whole native-style open; a blank picture-shaped box; and streaming the picture inside the image viewer, an interim fix that opened at first pixels.
+
+**Observed**: 2026-09-25, Obsidian 1.14.2 — `app.js:97388-97398` (background, titlebar), `:97474` (one `img` per image, `src` set), `:97593` (image), `:97642` (the wait). Re-resolve by string literal.
 
 ```
 openImageViewer
@@ -194,7 +198,7 @@ Desktop then needs a single `requestAnimationFrame`. **Mobile defers until the v
 
 The open path arms one of two sets of deferred triggers, depending on the picture: the download wait's `load` and `error` listeners, or the normal open's mobile settle timer, its backstop, their `resize` listeners and a rAF (the scheduler's, then `runOpen`'s own), then the animation's fallback timer. **An `AbortController` alone is not enough** — `signal` detaches listeners, but clears no `setTimeout` and cancels no `requestAnimationFrame`.
 
-All of it is composed into the clone's `viewerCleanupFns` entry, `clearOpenSchedulers()` — composed, never overwritten; that entry also holds the gesture cleanup, the mobile swipe abort and the `contextmenu` removal. Stage 1 of the close runs it, and `openImageViewer`'s setup `catch` already invokes it. Without it, closing during the mobile settle window leaves the 700ms backstop live, which then measures a removed clone and attaches wheel/pointer/touch listeners to it, and closing during the download wait leaves its `load` listener to attach them the moment the picture arrives.
+All of it is composed into the clone's `viewerCleanupFns` entry, `clearOpenSchedulers()` — composed, never overwritten; that entry also holds the gesture cleanup, the mobile long-press guard's abort and the `contextmenu` removal. Stage 1 of the close runs it, and `openImageViewer`'s setup `catch` already invokes it. Without it, closing during the mobile settle window leaves the 700ms backstop live, which then measures a removed clone and attaches wheel/pointer/touch listeners to it, and closing during the download wait leaves its `load` listener to attach them the moment the picture arrives.
 
 ### Gesture attachment is deferred
 
@@ -227,6 +231,15 @@ When the close does animate, it starts from wherever the chrome and image actual
 ## Gesture system
 
 Implemented in `src/core/image-viewer-gestures.ts` (`setupImageViewerGestures()`), called from `openImageViewer()` in `image-viewer.ts`.
+
+| Parameter | What the image viewer passes |
+|---|---|
+| `imgEl` | The image the gestures transform |
+| `container` | The clone, which carries `is-pannable`, `is-dismissing` and `is-grabbing` |
+| `mediaEl` | The media box — see [The media box](#the-media-box) |
+| `chrome` | `{ backdropEl, closeButtonEl }`, the chrome drag-down dismiss and pinch-to-close fade by hand with the finger, as native fades its own `bgEl` and `closeButtonEl`. The titlebar fades through CSS keyed on `.is-dismissing`, in both |
+| `onDismiss` | The close, with `animate: false` — see [Close behavior](#close-behavior) |
+| `onSwipeNavigate` | Steps the image viewer for a committed swipe; omitted for a single-image card — see [Swipe navigation](#swipe-navigation) |
 
 **One backend, on every platform.** The former split — a hand-rolled desktop wheel/pointer backend and a separate native-style mobile touch backend, which never coexisted and attached by `Platform.isMobile` — is gone. `attachGestures()` is one closure holding one set of state (`scale`, `panX`, `panY`, `dismissOffset`, `swipeOffset`, and the touch/pinch/pen bookkeeping below), and input is routed by **pointer type**, not by platform: a mouse, trackpad or pen takes the pointer route wherever it is attached — a tablet with a trackpad included — and only finger touches reach the touch route.
 
@@ -346,7 +359,7 @@ Three things the obvious implementation gets wrong:
 
 - **The image viewer has no video ID and cannot recover one with the forward parser.** `getYouTubeVideoId` returns null for a thumbnail URL — `vi` is not an ID-carrying path segment, and the WebP host is not a `youtube.com` name at all. `getVideoIdFromThumbnailUrl` is the reverse parser, deliberately limited to the two hosts the plugin emits.
 - **Arrow navigation would revert it.** `showIndex` re-reads the card's raw URLs, so upgrading only at open lets a single `→` `←` round trip drop the image back to the card's rung permanently. The upgrade runs on **every index change**, not just at open.
-- **The open path is synchronous and the probe is not.** By the time the probe answers, the image viewer may have closed, been torn down by `cleanupAllViewers`, or navigated elsewhere. The swap is guarded on `imgEl.isConnected`, on `currentIndex` not having moved since the probe started, and on `currentRawUrl` not having been superseded. None of the three subsumes the others.
+- **The open path is synchronous and the probe is not.** By the time the probe answers, the image viewer may be closing, have closed, been torn down by `cleanupAllViewers`, or navigated elsewhere. The swap is guarded four ways: on `imgEl.isConnected`; on the clone not carrying `data-closing`, since a closing clone stays connected through its close animation, where a swap would change the picture mid-shrink and start a download for a clone about to go; on `currentIndex` not having moved since the probe started; and on `currentRawUrl` not having been superseded. None of the four subsumes the others.
 
 `currentRawUrl` is updated to the upgraded URL so a later probe can tell whether it has been superseded. The titlebar deliberately keeps the name it opened with — it is a label, not an address, and rewriting it mid-view to a different rung is visible noise.
 
@@ -376,6 +389,11 @@ Every one of these returns `false`, so a key the image viewer handles never reac
 ### Focus
 
 The clone takes focus (`tabindex="-1"`, `.focus({ preventScroll: true })`) **on every platform** — not desktop-only, as an earlier version of this document claimed. That is what routes keys to the clone rather than the card, whose own keydown listener never sees them and whose scope is popped on blur; the card also stops showing a `:focus-visible` ring while the image viewer is open. A capture-phase `pointerdown` on the clone re-focuses it after a tab switch.
+
+**Tab is not trapped, as in native.** Tab is not one of the image viewer's keys, so the browser moves focus off the clone to the focusable elements behind the overlay, and the image viewer stays open. The native image viewer traps nothing either: measured with trusted keys in a desktop popout over a note in Reading view (Obsidian 1.14.2), focus left it for the view header's buttons and cycled through them, never returning, with the native image viewer still open.
+
+- **A card Tab reaches draws its ring under the backdrop.** Accepted as native parity, where a focusable element behind the native image viewer shows its ring under the dim. The card reached is whichever holds the roving tabindex, not necessarily the source card.
+- **The source card is the exception.** `.card.viewer-active:focus-visible::after` (`_image-viewer.scss`) resets its ring to the card's own border while its image viewer is open. It is keyed on the card's own `viewer-active` rather than a body class, so toggling it restyles that card alone, never every card in the view.
 
 **Focus only returns to the card on desktop close** — mirroring native's `onLightboxClose`, which hands focus back to whatever opened the native image viewer on physical-keyboard devices. `Platform.hasPhysicalKeyboard` is not public, so this is gated on `!Platform.isMobile` instead. A `restoreHoverIntent: false` close — one image viewer pre-empting another — skips the return, since the new image viewer is about to take focus itself.
 
@@ -414,11 +432,13 @@ Two render sites in `shared-renderer.ts` populate it, both with a state built fr
 
 **The image viewer steps a snapshot, not the live array.** The `WeakMap` stores the state the renderer passed, by reference; the copy is taken in `openImageViewer` (`state.imageUrls.slice()`). Taking it at open rather than at registration is both cheaper — cards whose image viewer never opens pay for no copy — and better ordered, since URLs at indices 1+ are validated only on hover or first touch and the broken ones are spliced out of this very array before the copy is made. Both source arrays are spliced in place by the card's broken-URL recovery while the image viewer may be open (`createPreloadBrokenHandler` for slideshows, the `tryNextImage` and `nextImg` error handlers for scrubbable covers and thumbnails). Holding the live array would silently shift `currentIndex` mid-session and could shrink the set below the `length > 1` gate evaluated at open. Broken entries are still skipped — via the global `brokenImageUrls`, not via array mutation.
 
-**Opening the image viewer claims the card's preload slot**, exactly like a hover session or a swipe — the claim runs immediately after the snapshot above, past both `abandonViewerOpen` bails, so a failed open never claims. Each arrow step or swipe claims again, before computing the next index, mirroring `userNavigate` in `renderSlideshow`. See [Preload scheduling](image-navigation.md#preload-scheduling).
+**Opening the image viewer claims the card's preload slot**, exactly like a hover session or a swipe, through `focusFrame` with the opened frame as focus. The claim runs only once setup has succeeded, just before the image viewer registers itself, so no failed open claims — whether it fails at an early bail or in the setup `catch`. A frame the card waits on is fetched through that same claim. Each arrow step or swipe claims again through `focusFrame` in `showFrame`, once the next index is known; a retry past a broken frame never claims. See [Preload scheduling](image-navigation.md#preload-scheduling).
 
 ### Index independence
 
-The image viewer tracks its own `currentIndex`, resolved at open by matching the clicked image against the set. Card images render with raw `src`, and a slideshow or scrub step usually keeps one, but a frame served after a native failure is a `blob:` URL, and `imgEl.src` returns the resolved percent-encoded form — so four forms are matched (raw attribute, resolved `src`, and each through `getCachedBlobUrl`). No match falls back to index 0.
+The image viewer tracks its own `currentIndex`, resolved at open by `locateCardFrame()` from the card image's frame record (`frameRaw`, `src/core/frame-state.ts`). The record names the set entry whatever the element's `src` reads — a blob after a native failure, a raw URL in its serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. It is read from the card's own element, never the clone, since the record is keyed by element.
+
+Only an image whose record names no entry of the set — it has none, or the frame it names was spliced out as broken — falls back to matching its `src`, in four forms: the raw attribute, the resolved `src`, and each through `getCachedBlobUrl`. No match falls back to index 0.
 
 **A frame the card's image is waiting on outranks its `src`.** A scrub or Slide step onto a frame no worker has started loading yet — typically while both of the card's preload slots are busy — leaves the card's element awaiting that frame while it still holds the previous frame's `src` or has cleared it, so the `src` names the frame the card left, or nothing. When `awaitsFrame` holds for the card's own element — never the clone's, since frame state is keyed by element — the image viewer opens on the awaited frame instead: the clone's `src` is removed before it mounts, so the previous frame never paints, the frame is fetched through the same frame-scheduler path a step uses, carrying the open's claim, and it shows through that path too: hidden until its `load`, under the chrome the open revealed at once.
 
@@ -434,11 +454,13 @@ Navigating in the image viewer never advances the card underneath. Closing the i
 
 ### Navigation errors
 
-Navigation carries its own error handling. The gesture module's `errorHandler` cannot be reused: it exists only when the image was not already complete at open, it is `{ once: true }`, and its sole job is cancelling initial gesture attachment.
+Each step arms its own `load` and `error` listeners on one `AbortController`, `navStep`, and the next step aborts it before arming its own. Reassigning `img.src` mid-load fires no `error` for the aborted request, so a superseded listener would otherwise survive and, on a later genuine failure, mark a different — valid — URL broken in the session-global `brokenImageUrls`.
 
-Reassigning `img.src` mid-load fires no `error` for the aborted request, so superseded listeners would survive. A single `pendingNavError` slot holds at most one navigation error listener; each step removes the previous one before arming its own. Without that, stale listeners accumulate and all fire on a later genuine 404, each marking a different — valid — URL broken in the session-global `brokenImageUrls`.
+- **Armed once the source is applied.** The listeners attach when the frame's source is assigned, not at step start: until then the element still holds the previous source, whose late `load` must not reveal the wrong picture.
+- **One exit wins.** The step's `load` aborts its controller, disarming its `error`. The close aborts whatever step remains, from the `viewerListenerCleanups` entry.
+- **A pending frame found broken** — its worker load settled `broken` — takes the same error path with no `error` event.
 
-On error the handler marks the URL broken and retries in the same direction, bounded by an `attempts` counter independent of the stepper's exhaustion guard. `brokenImageUrls` is the shared skip set, and the only failure record: the Slide navigator keeps none of its own either.
+On error the handler marks the URL broken and retries in the same direction through `showIndex()`, bounded by an `attempts` counter independent of the stepper's exhaustion guard. A retry is recovery, not navigation: it shows its frame through `showFrameUnclaimed()` and never claims the preload slot. `brokenImageUrls` is the shared skip set, and the only failure record: the Slide navigator keeps none of its own either.
 
 **A step served raw that then fails is marked, never spliced.** A step handed its raw URL — while a card's worker loads the frame, or after a transient failure — shares that download and fails with it. `onNavError` marks the URL broken, and the card's worker leaves a failed load of a frame an element holds to that element, so the card's own set keeps the entry. See [image-navigation.md](image-navigation.md#failures).
 
@@ -458,8 +480,8 @@ Titles after navigation use `getImageDisplayName(url)` only — not the `title |
 
 ### Two-level tracking
 
-1. **`viewerCleanupFns`** (passed in from caller): Gesture cleanup, returned by `setupImageViewerGestures()` in `image-viewer-gestures.ts` — desktop wheel/pointer listeners and pending rAF, mobile touch handlers, momentum `cancelAnimationFrame()` — composed with the mobile swipe abort, the `contextmenu` removal, and the open animation's schedulers (the download wait's listeners + both settle timers and their listeners + the fallback timer + any pending rAF + the animation itself).
-2. **`viewerListenerCleanups`** (module-scope Map, owned by `image-viewer.ts`): Listener cleanup — all keyboard, click, pointer and touch handlers. Timeout cleanup. A close animation composes its own cancel into this entry while it runs.
+1. **`viewerCleanupFns`** (passed in from caller): Gesture cleanup, returned by `setupImageViewerGestures()` in `image-viewer-gestures.ts` — the wheel, pointer and touch listeners, the pending transform frame, momentum — composed with the mobile long-press guard's abort (the clone's `touchstart` stopPropagation), the `contextmenu` removal, and the open animation's schedulers (the download wait's listeners + both settle timers and their listeners + the fallback timer + any pending rAF + the animation itself).
+2. **`viewerListenerCleanups`** (module-scope Map, owned by `image-viewer.ts`): Listener cleanup — the keymap scope, all keyboard, click, pointer and touch handlers, and the navigation step in flight (`navStep`). Timeout cleanup. A close animation composes its own cancel into this entry while it runs.
 
 Both entries are **composed, never overwritten**, and every member is idempotent — the close runs them at stage 1 and may run them again on a second call.
 
@@ -469,9 +491,9 @@ Both entries are **composed, never overwritten**, and every member is idempotent
 
 ### Error rollback
 
-`openImageViewer()` wraps listener setup in try-catch. On failure, cleanup runs in reverse order: gesture → listeners → observers → DOM removal. Prevents orphaned clones.
+`openImageViewer()` wraps listener setup in try-catch. On failure, cleanup runs in reverse order of allocation: gesture → listeners → history-back entry → DOM removal → `abandonViewerOpen()`. Prevents orphaned clones.
 
-Two mutations happen *before* the try block — the body zoom class, and `viewer-active` on the source card, set by the trigger. Every exit that leaves without an image viewer must roll both back, or the body class suppresses card focus rings for the rest of the session and the card keeps hover deactivation suppressed. `abandonViewerOpen()` is that rollback, shared by the catch block and by both early returns.
+One mutation happens *before* the try block — `viewer-active` on the source card, set by the trigger. Every exit that leaves without an image viewer must roll it back, or the card keeps hover deactivation suppressed, and its focus ring with it (see [Focus](#focus)). `abandonViewerOpen()` is that rollback, shared by the catch block and by both early returns.
 
 ### Module-scope maps
 
@@ -480,7 +502,7 @@ Two mutations happen *before* the try block — the body zoom class, and `viewer
 - **`viewerCursorPositions`**: Last pointer position over each overlay, `WeakMap`-keyed by the source embed. Read on close to decide hover-intent restore and scrub resume.
 - **`triggerPressFromHoverPointer`**: Whether the press that began the next click on each source embed came from a hover pointer, `WeakMap`-keyed by the embed. Written by `noteImageViewerTriggerPress()`, read and deleted by that click; only a `true` entry lets the click seed `viewerCursorPositions`.
 
-The wheel listener needs no map: it is removed inside `desktopCleanup`, which closes over both the handler and the container, with the same `WHEEL_OPTIONS` object used to add it.
+The wheel listener needs no map: the gesture backend's `detach` removes it from the media box with the same `WHEEL_OPTIONS` object used to add it.
 
 Because these maps are module-scope, a probe that removes a clone with `el.remove()` strands every entry keyed to it, and the trigger then treats the image viewer as still open — the next click silently does nothing. Close image viewers the way the app does.
 
@@ -492,9 +514,9 @@ Because these maps are module-scope, a probe that removes a clone with `el.remov
 |---|---|---|
 | 1. Immediately | `data-closing` on the clone; the `viewerListenerCleanups` entry; the composed `viewerCleanupFns` entry (which cancels any open animation and, through the gesture cleanup, drops `is-grabbing` from the clone) | Keys, clicks and gestures must not survive the frame the close starts on. Map entries are **not** deleted yet |
 | 2. Animate | The shrink back into the card, the chrome fading out alone over a picture still downloading, or nothing — see [Close skip conditions](#close-skip-conditions) | |
-| 3. `runTeardown()` | `cloneEl.remove()`; **then** `dropZoomedBodyClass()`; then `viewer-active` removal and the `data-viewer-dismissing` flag with its timer; then the map deletions; then `restoreViewerSource()` | |
+| 3. `runTeardown()` | `cloneEl.remove()`; then the history-back release; then `viewer-active` removal and the `data-viewer-dismissing` flag with its timer; then the desktop focus return; then the map deletions; then `restoreViewerSource()` | |
 
-Two orderings inside stage 3 are load-bearing. `dropZoomedBodyClass()` queries for a still-present `.is-zoomed`, so running it before the removal finds this very clone and strands the body class. And the dismiss flag is armed here rather than at stage 1 so its window covers the moment the card becomes reachable again, not the moment the overlay started animating away.
+Two orderings inside stage 3 are load-bearing. Whether the clone held focus is read before the removal, which drops focus to the body, so the desktop return knows whether to hand it back. And the dismiss flag is armed here rather than at stage 1 so its window covers the moment the card becomes reachable again, not the moment the overlay started animating away.
 
 **`runTeardown` is idempotent, and the latch lives on the clone** — a module `WeakSet`, not a closure flag. Each call to `closeImageViewer` builds its own `runTeardown` closing over its own `restoreHoverIntent`, so a closure-local flag would let a superseded close's fallback timer run a second teardown after a pre-empting close already finished: a double `restoreViewerSource()`, with the `restoreHoverIntent = true` variant firing while the pointer sits on a different card. The clone's `viewerClones` entry is deleted only when it is still the registered one, since a pre-empting image viewer may already have claimed it.
 
@@ -550,10 +572,10 @@ The navigable set is the card's `PreloadState` (`src/core/slideshow.ts`), regist
 7. **Modals take keys, not the image viewer's existence.** A modal's parentless keymap scope shadows the image viewer's, so the image viewer stays open behind it and the first Escape closes only the modal. There is no DOM observation and no coupling in either direction — the earlier MutationObserver that closed image viewers on modal open was a plugin invention with no native counterpart.
 8. **Focus on every platform, return on desktop only.** The clone gets `tabindex="-1"` and focus regardless of platform, and a capture-phase pointerdown re-focuses it on tab switch. Only the RETURN of focus to the card on close is desktop-only — see [Focus](#focus).
 9. **The image viewer's image set is a snapshot.** Indices stay valid for the image viewer's lifetime even as the card splices broken URLs out of its own arrays.
-10. **At most one pending navigation error listener.** Each step clears `pendingNavError` before arming the next; cleanup removes whatever remains.
+10. **One navigation step's listeners at a time.** Each step aborts the previous step's controller (`navStep`) before arming its own `load` and `error`, which attach only once its source is applied; the close aborts whatever remains.
 11. **`imgEl.src` is never a reliable address.** An external image usually holds its raw URL, read back in serialized form, and a `blob:` URL only after a native failure — then both after the image viewer's own swap at open and, for a scrubbed or stepped card, before it. Read `currentRawUrl`.
 12. **Module-scope registries are pruned per clone, never cleared.** They are shared across all card views; clearing them from one view's teardown strands another view's open image viewer with no close path.
-13. **Every exit without an image viewer rolls back the body class and `viewer-active`.** Early returns and the setup catch share `abandonViewerOpen()`.
+13. **Every exit without an image viewer rolls back `viewer-active`.** Early returns and the setup catch share `abandonViewerOpen()`.
 14. **The YouTube resolution upgrade runs on every index change, never only at open.** Applying it once lets one arrow round trip revert the image permanently, because `showIndex` re-reads the card's raw URLs.
 15. **Every open reveals the chrome, and every path that skips or ends the open animation reveals the image viewer.** The hidden state is applied at clone-build time, so a path that leaves it on strands the user on an invisible layer that still hit-tests and still swallows every key. An open on a picture still downloading clears it at once; every other path clears it when its animation starts or the bail runs.
 16. **Animations never use `fill: 'forwards'`, and the underlying inline style always matches the animation's end value.** A forwards fill outranks inline style permanently and would override every gesture transform for the rest of the image viewer's life; a mismatched underlying value flashes the pre-animation state when `fill: 'none'` stops holding the end. Covers `clip-path` as well as `transform` — both are animated in the same call, and both are matched and cleared together.

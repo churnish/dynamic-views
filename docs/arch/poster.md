@@ -2,7 +2,7 @@
 title: Poster image format
 description: Poster image format architecture — static content clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, and the CSS-only vs full-render setting boundary.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Poster image format
 
@@ -223,7 +223,7 @@ Poster card height in Grid always follows the image aspect ratio — imageless c
 
 **Masonry is excluded.** Its four `aspect-ratio` rules keep `.has-poster` — Masonry sizes each card individually and writes an explicit inline height, so applying the ratio to imageless cards would clip content with no row uniformity to gain.
 
-**Row equalization**: with fixed poster height off, `equalizeRowPosterHeights()` writes `--row-poster-aspect-ratio` so every card in a row matches the tallest image. Its `matchCard` selects all poster cards, but the ratio *read* is gated on `has-poster` (`hasRatio` in the config). That gate is load-bearing, not an optimization: `image-loader.ts` writes the fallback `--actual-aspect-ratio: 0.75` at the same moment `showImagePlaceholder` drops `has-poster`, so a failed-image card is imageless *and* carries a real ratio that would otherwise poison the row max. The write loop is ungated — an all-imageless row writes `0`, and `aspect-ratio: 1 / 0` degenerates to natural height. Skipping the write instead would leave a stale ratio from a previous row composition, since row membership shifts with column count and virtual-scroll re-indexing.
+**Row equalization**: when Trim letterbox bars (`trimPosterBars`) names Grid and the fit is Contain, the Grid view's `equalizeRowHeights()` runs the shared pass `equalizeRowRatios()` ([grid-equalize.ts](../../src/bases/grid-equalize.ts)) with `POSTER_ROW_EQUALIZE`, writing `--row-poster-aspect-ratio` so every card in a row matches the tallest image. With trimming off in Grid or a Crop fit, the pass removes the variable instead, since a value left behind would cap the height once trimming or Contain came back. Its `matchCard` selects all poster cards, but the ratio *read* is gated on `has-poster` (`hasRatio` in the config). That gate is load-bearing, not an optimization: `scheduleAllImagesFailed()` in `image-loader.ts` writes the fallback `--actual-aspect-ratio: 0.75` in the same callback where `handleAllImagesFailed()` drops `has-poster`, so a failed-image card is imageless *and* carries a real ratio that would otherwise poison the row max. The write loop is ungated — an all-imageless row writes `0`, and `aspect-ratio: 1 / 0` degenerates to natural height. Skipping the write instead would leave a stale ratio from a previous row composition, since row membership shifts with column count and virtual-scroll re-indexing.
 
 ## Invariants
 

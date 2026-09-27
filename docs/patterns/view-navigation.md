@@ -1,10 +1,10 @@
 ---
-title: Plugin view navigation
-description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, and which interactions synthetic events cannot drive.
+title: View navigation
+description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
-# Plugin view navigation
+# View navigation
 
 Reference for navigating Dynamic Views plugin views and DOM elements via CDP (Chrome DevTools Protocol), WebKit Inspector, or direct DOM queries. Covers correct selectors and common pitfalls. All class names and paths verified empirically against live runtime.
 
@@ -310,6 +310,32 @@ Manual console access only — no programmatic CDP connection. Queries run in Sa
 5. **Ungrouped masonry is flat, grouped masonry has group wrappers** — ungrouped Masonry cards' slots are direct children of `.dynamic-views-masonry.masonry-container`, each card sitting inside its slot. When grouped, Masonry gets the same `.dynamic-views-group-section` → `.dynamic-views-group` structure as Grid, and `.masonry-container` moves from `.dynamic-views-masonry` to each `.dynamic-views-group`.
 6. **A leaf that is not the active tab measures `0×0`** — every `getBoundingClientRect()` inside it returns zeros, which reads as "the element is not rendered". Call `setActiveLeaf` and `revealLeaf` before any geometry probe.
 7. **A card's `parentElement` is its box-less slot** — its rect is all zeros in both views. Use `closest('.masonry-container, .bases-cards-group')` instead.
+
+## Probe preconditions
+
+**Observed**: 2026-09-26 to 2026-09-27, Electron 43.
+
+Each of these reads as a broken feature, or as a passing check, when a probe misses its precondition.
+
+### Mount state
+
+- **Scroll anchors hold the top card mounted.** Neither view's `unmountVirtualItem` removes the card its scroll anchors record — `settleAnchorPath`, `idleTopLeftPath` or `motionTopLeftPath` — so the top-left card stays mounted through the scroll that carries it past the unmount zone. It unmounts on the first sync after the next scroll-idle pass records a new top-left card. Measured in Masonry; Grid carries the same guard.
+  - **Precondition** for a probe that needs the top card unmounted: scroll far, wait for scrolling to go idle, then scroll again before checking. A check right after the first scroll reads the card as still mounted.
+- **Masonry's initial remeasure runs hidden only in a narrow window.** The remeasure `INITIAL_REMEASURE_MS` (500ms) after a render meets its hidden-pane bail only when the tab is hidden after the view's first render and within that delay. Hidden sooner, the render itself waits for the reveal (`pendingHiddenRender`), and nothing runs hidden.
+  - **Precondition** for a hidden-pane probe: poll for the first card, then hide.
+
+### Popout realms
+
+- **The path that drew a card decides its realm.** In a popout, a fresh draw and a virtual-scroll remount build a card from main-window elements — `instanceof HTMLElement` is true while `ownerDocument` is the popout's. Masonry's in-place replacement for a picture change builds popout-realm elements instead, since it renders into a scratch parent made by the popout window's own `createDiv()`.
+  - **Precondition** for a popout probe of a cross-window `instanceof` test: say which path drew the card.
+
+### Network requests
+
+- **YouTube thumbnail probes run in the main window, even for a popout card.** `validateYouTubeThumbnail()` in `youtube-preview.ts` loads each rung through a bare `new Image()`, which is the main window's. CDP `Network.setBlockedURLs` with `*i.ytimg.com*` on the main page target blocks the probes (`blockedReason: inspector`); the popout's target sees only the card's own `img`. While blocked, every fresh load re-probes each rung of its ladder, since a network failure is never memoized. Once unblocked, the next fresh load — a view switch — resolves the first rung and the card shows it.
+  - **Precondition** for a request-blocking probe: block on the target whose realm makes the request.
+- **Holding the image viewer's YouTube upgrade.** Enable CDP `Fetch` for `*i.ytimg.com*` on the main page target, where the probes run, and on the popout target too, where the card's own `img` loads. Use a made-up video ID, fresh per run, and fulfill every held request with a local JPEG at least 320px wide — a narrower one reads as YouTube's placeholder — except the one the image viewer's open sends, which stays held until the step under test.
+  - **Precondition**: a video ID the app has not resolved since it last started. The maxres-first result the image viewer asks for is memoized, so a second open of the same video answers from memory and holds nothing.
+  - **Precondition**: a card that shows a rung below `maxresdefault`, or the upgrade has nothing to swap in. A cover's target of 2 × card size × DPR already selects `maxresdefault` at the default card size on a 2x display; a thumbnail card's 128px × DPR target selects `mqdefault` at a DPR of 2.5 or less.
 
 ## Synthetic event limits
 

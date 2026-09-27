@@ -2,7 +2,7 @@
 title: Image navigation
 description: Card cover image slideshow — navigation, gesture detection, animation, native frame preloading with its blob fallback, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Image navigation
 
@@ -10,7 +10,7 @@ See also: [`odkb/webkit-compositor-constraints.md`](https://github.com/churnish/
 
 ## Overview
 
-The slideshow system enables multi-image navigation on card covers in Grid and Masonry views. All four cover positions are eligible — top, bottom, left and right. It supports arrow clicks, trackpad/wheel gestures, and touch swipes with animated transitions between images. The system spans two files: `src/core/slideshow.ts` (navigator, gesture detection, animation, preload, external blob cache) and `src/core/hover-and-touch.ts` (hover and touch interaction utilities). The renderer (`src/bases/shared-renderer.ts`) wires up the shared slideshow functions and owns the visibility reset IntersectionObserver.
+The slideshow system enables multi-image navigation on card covers in Grid and Masonry views. All four cover positions are eligible — top, bottom, left and right. It supports arrow clicks, trackpad/wheel gestures, and touch swipes with animated transitions between images. The system spans two files: `src/core/slideshow.ts` (navigator, gesture detection, animation, preload, external blob cache) and `src/core/hover-and-touch.ts` (hover and touch interaction utilities). The renderer (`src/bases/shared-renderer.ts`) wires up the shared slideshow functions and registers each multi-image surface with the shared visibility reset IntersectionObserver in `src/core/multi-image-nav.ts`.
 
 ### Relationship to the image viewer
 
@@ -50,7 +50,7 @@ The `Disable navigation` toggle (`dynamic-views-cover-disable-navigation`) still
 
 ### URL button dead zone
 
-Some layouts park the URL button over the image, where it sits directly in the pointer's path. `getDeadRect()` and `pointInRect()` inside `renderImage` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)) carve out a rectangle around that button which the hover scrub ignores.
+Some layouts park the URL button over the image, where it sits directly in the pointer's path. `getDeadRect()`, inside `renderImage` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)), carves out a rectangle around that button which the hover scrub ignores. The pointer is tested against it with `pointInRect()` ([point-in-rect.ts](../../src/utils/point-in-rect.ts)), an edge-inclusive test the image viewer's close restore shares.
 
 - **Eligibility is an intersection test.** The button's rect is tested against the image's rect, and no zone exists when the two do not overlap. The layouts that keep the button in the header away from the image are exactly the ones that need no zone, so naming none of them keeps layouts nobody has thought of yet correct for free.
 - **Geometry comes from live rects.** The zone is flush to the card's top and right edges, inset from the button on the left by the button's own right-hand gap and below it by the button's own top gap, then clipped to the image on every side. Card padding is a plugin setting slider and the button's box is bigger on mobile, so any literal would be wrong at most settings.
@@ -64,19 +64,24 @@ Both covers and thumbnails cap at `MAX_MULTI_IMAGES` (10) from `src/core/constan
 
 ## Navigator state
 
-`createSlideshowNavigator()` returns `{ navigate, reset }` and closes over:
+`createSlideshowNavigator(opts)` returns `{ navigate, reset }` and closes over:
 
 | Field                        | Type                                    | Purpose                                                                                     |
 | ---------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `currentIndex`               | `number`                                | Current displayed image (0-based)                                                           |
+| `currentIndex`               | `number`                                | The frame on screen's index as of the last step. A step starts from the frame on screen, found by value (`stepFromShownFrame`), so this is only the fallback once the set no longer holds that frame nor either of its neighbors |
+| `currentNeighbors`           | `FrameNeighbors \| null`                | The entries either side of the frame on screen when it was shown. A splice below the frame shifts `currentIndex`, never these, so they place its successor once the frame itself is spliced out |
 | `isAnimating`                | `boolean`                               | Active animation flag                                                                       |
 | `lastWrapFromFirstTimestamp` | `number \| null`                        | Timestamp of last First-to-Last wrap (undo window)                                          |
 | `activeAnimationTimeout`     | `number \| null`                        | setTimeout ID for animation completion                                                      |
 | `activeExitClass`            | `string`                                | Exit animation CSS class currently applied                                                  |
 | `activeEnterClass`           | `string`                                | Enter animation CSS class currently applied                                                 |
 | `activeNewIndex`             | `number`                                | Target index being animated toward                                                          |
+| `activeNeighbors`            | `FrameNeighbors \| null`                | The target's neighbors, which become `currentNeighbors` when the slide finishes             |
+| `stepsStarted`               | `number`                                | Steps started so far, so a frame that fails can tell whether a newer step has already left it |
+| `pendingMoveOn`              | `{ timeoutId, hiddenEl } \| null`       | The move-on a failed incoming frame armed, and the element it hid. Only the latest step arms one, and every newer step, or a reset that finds a first frame, cancels it and unhides the element |
+| `frameListeners`             | `Map<HTMLImageElement, AbortController>` | Each element's listeners for the frame it holds, on one controller per frame, so the listener of a pair that never fired cannot run on a later frame's events. Per element rather than per step: a frame keeps its listeners through its exit slide, where a failure must still be marked broken |
 | `pendingTimeouts`            | `Set<number>`                           | All pending timeouts for consolidated abort cleanup                                         |
-| `animationDuration`          | `number`                                | Read from CSS `--anim-duration-moderate` at init, fallback `SLIDESHOW_ANIMATION_MS` (300ms) |
+| `animationDuration`          | `number`                                | `opts.animationDuration`, read by the renderer; `SLIDESHOW_ANIMATION_MS` (300ms) when omitted |
 
 ## Gesture state (wheel/trackpad)
 
@@ -92,8 +97,8 @@ Both covers and thumbnails cap at `MAX_MULTI_IMAGES` (10) from `src/core/constan
 | `decayEventCount`      | `number`                                | Wheel events since entering decay phase        |
 | `minSinceDecay`        | `number`                                | Minimum \|deltaX\| during current decay phase  |
 | `gestureResetTimeout`  | `ReturnType<typeof setTimeout> \| null` | Quiet period timeout for gesture end           |
-| `requiresHoverIntent`  | `boolean`                               | `true` on hover-capable devices (`(hover: hover)` media query) |
-| `cardEl`               | `HTMLElement`                           | Card ancestor for hover intent class check (parameter) |
+| `requiresHoverIntent`  | `boolean`                               | The render's `canHover()` (`(any-hover: hover)`), read once per render and passed in: when true, the wheel listener exists only while the card holds hover intent (parameter) |
+| `cardEl`               | `HTMLElement`                           | Card whose hover intent attaches and detaches the wheel listener (parameter) |
 
 See [hover-and-touch.md](../patterns/hover-and-touch.md) for the `canHover()` gating architecture this flag participates in.
 
@@ -127,10 +132,11 @@ If `isAnimating` when `navigate()` is called, `finishAnimation()` snaps the curr
 
 1. Clear `activeAnimationTimeout`
 2. Remove animation classes from both images
-3. Swap role classes: current becomes next, next becomes current
-4. Clear `src` on the now-next element
-5. Update `currentIndex` to `activeNewIndex`
-6. Set `isAnimating = false`
+3. Swap role classes: current becomes next, next becomes current (`swapSlideshowRoles()`)
+4. Clear `src` on the now-next element (`clearFrame()`)
+5. Drop that element's frame listeners and hidden state, since the frame it held is gone
+6. Update `currentIndex` to `activeNewIndex` and `currentNeighbors` to `activeNeighbors`
+7. Set `isAnimating = false`
 
 ### Animation classes
 
@@ -145,7 +151,7 @@ Last-to-First wrap reversal: exit-right + enter-right (reversed direction to sig
 
 ### CSS animations
 
-All four keyframes use `--dynamic-views-anim-duration-moderate` (plugin-derived variable, set to `var(--anim-duration-moderate, 300ms)` in [_variables.scss](../../styles/_variables.scss)) with `ease` timing and `forwards` fill mode. JS reads the Obsidian variable `--anim-duration-moderate` directly at navigator init for timeout synchronization (fallback 300ms); both resolve to the same value.
+All four keyframes use `--dynamic-views-anim-duration-moderate` (plugin-derived variable, set to `var(--anim-duration-moderate, 300ms)` in [_variables.scss](../../styles/_variables.scss)) with `ease` timing and `forwards` fill mode. For timeout synchronization, the renderer reads the Obsidian variable `--anim-duration-moderate` once per render (`animDurationFor()`), from the first multi-image surface that asks — or its document's body, for a card built detached — and passes it in as `animationDuration`, to the Slide navigator and the scrub surface's touch swipe alike. An unset or non-positive value is passed as `undefined`, and the navigator falls back to `SLIDESHOW_ANIMATION_MS` (300ms); both resolve to the same value.
 
 ## Gesture boundary detection (peak + decay)
 
@@ -179,7 +185,7 @@ Immediate full reset if `sign(deltaX)` changes. Always intentional.
 
 ### DevTools testing caveat
 
-When testing wheel gestures via `dispatchEvent(new WheelEvent(...))` in DevTools, synchronous dispatches share gesture state — `navigatedThisGesture` persists across calls because the 150ms `gestureResetTimeout` never fires between them. Test navigation in isolation or add a 200ms delay between gesture sequences. Additionally, `e.defaultPrevented` is true for ALL horizontal wheel events that pass the hover intent guard (not just navigated ones), so it is not a reliable proxy for "navigation happened." Check `src` changes or animation classes instead.
+When testing wheel gestures via `dispatchEvent(new WheelEvent(...))` in DevTools, synchronous dispatches share gesture state — `navigatedThisGesture` persists across calls because the 150ms `gestureResetTimeout` never fires between them. Test navigation in isolation or add a 200ms delay between gesture sequences. Additionally, `e.defaultPrevented` is true for ALL horizontal wheel events the listener receives (not just navigated ones), so it is not a reliable proxy for "navigation happened." Check `src` changes or animation classes instead. On a hover-capable device the listener is attached only while the card holds hover intent, so a wheel event dispatched before hover intent arms reaches no listener at all.
 
 ## Looping
 
@@ -220,7 +226,7 @@ Four triggers bring the icon back:
 | Tap anywhere that is not a cover or thumbnail | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | `Platform.isMobile` |
 | The view's pane stops being the active leaf | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | `Platform.isMobile` |
 
-The visibility reset IntersectionObserver is **not** among them. `observeScrubReset` runs the reset closure `setupTouchSwipeNavigation` returns, which restores the image to frame 0 but never touches `activeIndicator` — a card that scrolls out and back gets its icon back through the scroll trigger it necessarily crossed, not through the observer.
+The visibility reset IntersectionObserver is **not** among them. `observeVisibilityReset` runs the reset closure `setupTouchSwipeNavigation` returns, which restores the image to frame 0 but never touches `activeIndicator` — a card that scrolls out and back gets its icon back through the scroll trigger it necessarily crossed, not through the observer.
 
 The last two are called once per view from the Grid and Masonry constructors, alongside the other container-level pointer wiring. They live for the view's lifetime rather than a render's: `containerEl` is created once and only emptied on re-render, so one delegated listener covers every card without accumulating, and `register`/`registerEvent` tear both down with the view.
 
@@ -269,10 +275,10 @@ The navigator keeps no failure record of its own. Every step reads the global br
 
 | Scenario                  | Behavior                                                                    |
 | ------------------------- | --------------------------------------------------------------------------- |
-| First image fails         | `skipAnimation=true`, auto-advance to next valid image                      |
-| Image fails mid-animation | Hide next img, wait `animationDuration + 50ms`, retry `navigate(direction)` |
-| Skip-animation failure    | Recursive `navigate()` with `skipAnimation=true`, same direction            |
-| All images exhausted      | `isAnimating = false`, call `onAllFailed()` callback                        |
+| First image fails         | `watchShownFrame()` marks it broken, hides it and steps on in place: `navigateFrame(1, false, skipAnimation = true, userInitiated = false)` |
+| Image fails mid-animation | `moveOnFromIncoming()` marks it broken and hides the incoming img. Unless a newer step has begun, it waits `animationDuration + 50ms`, then runs `navigateFrame(direction, honorGestureDirection, false, userInitiated = false)` |
+| Skip-animation failure    | `watchShownFrame()` again: `navigateFrame(direction, honorGestureDirection, true, false)`, same direction |
+| All images exhausted      | `onAllFailed()`, which the renderer answers with `scheduleAllImagesFailed()`; an exhaustion mid-slide also clears `isAnimating` |
 
 ### `slideshow-single` class
 
@@ -307,15 +313,18 @@ Only one card's state may pull new downloads at a time, tracked by the module-sc
 
 ### What triggers a claim
 
+Every claim but the hover one goes through `focusFrame()`, which claims the slot with the frame the user moved to as its focus.
+
 | Trigger | Where |
 |---|---|
-| Hover session starts | `setupImagePreload()`'s `onActivate`, via `setupHoverIntent` |
-| Arrow click, wheel gesture, or touch swipe (slide mode) | `userNavigate()` in `shared-renderer.ts`, which wraps the navigator's `navigate` |
-| Committed scrub frame change (touch) | `setupTouchSwipeNavigation()`'s `pointermove` handler in `multi-image-nav.ts` |
-| Opening the image viewer | `openImageViewer()` in `image-viewer.ts`, immediately after snapshotting the card's registered `PreloadState` |
-| Each arrow step or swipe inside the image viewer | `stepImage()` in `image-viewer.ts`, before computing the next index — mirrors `userNavigate()` |
+| Hover session starts | `setupImagePreload()`'s `onActivate`, via `setupHoverIntent` — wired only when the render's `canHoverInput()` holds |
+| Hover scrub frame change | `applyScrubImage()` in `multi-image-nav.ts` |
+| Arrow click, wheel gesture, or touch swipe (slide mode) | The navigator's own `navigate()`, which steps through `navigateFrame(…, userInitiated = true)` |
+| Committed scrub frame change (touch) | `commitSwipe()`, from `setupTouchSwipeNavigation()`'s `pointermove` handler in `multi-image-nav.ts` |
+| Opening the image viewer | `openImageViewer()` in `image-viewer.ts`, once setup has succeeded, just before the image viewer registers itself |
+| Each arrow step or swipe inside the image viewer | `showFrame()` in `image-viewer.ts`, once the next index is known |
 
-Automatic recovery navigation never claims — the first-image-fails auto-advance and the mid-animation failure retry both call the navigator's plain `navigate()` directly, not `userNavigate()`. A card whose first image fails at render time must not take the slot from the card the user is actively swiping. The image viewer's own recovery path is the same: its navigation-error retry calls `showIndex()` directly, not `stepImage()`, so it never claims either.
+Automatic recovery never claims. The Slide navigator's recovery — the first-image-fails auto-advance, the mid-animation failure retry, and every skip-animation step — goes through `navigateFrame(…, userInitiated = false)`, which shows its frame through `showFrameUnclaimed()` rather than `focusFrame()`. A reset shows its first frame the same way, and releases the focus (`releaseFocus()`). A card whose first image fails at render time must not take the slot from the card the user is actively swiping. The image viewer's own recovery path is the same: its navigation-error retry calls `showIndex()` with a raised attempt count, which shows the frame through `showFrameUnclaimed()`, so it never claims either.
 
 ### Native loads
 
@@ -375,23 +384,23 @@ A native `error` cannot tell a broken image from a dropped connection, so a work
 
 ## Hover intent integration
 
-`setupHoverIntent()` in [hover-and-touch.ts](../../src/core/hover-and-touch.ts) requires a `mousemove` event after `mouseenter` to activate. Prevents false triggers when elements scroll under a stationary cursor.
+`setupHoverIntent()` in [hover-and-touch.ts](../../src/core/hover-and-touch.ts) requires a `pointermove` after `pointerenter` to activate, both filtered through `isHoverPointer`, so a finger never activates it. Prevents false triggers when elements scroll under a stationary cursor.
 
-- **Wheel gesture guard**: On hover-capable devices (`(hover: hover)`), wheel events in `setupSwipeGestures` require `.interact` on the card before processing. Touch-primary devices bypass the guard (hover intent is never set up there). When the guard blocks an event, all gesture state is reset to prevent stale accumulation.
+- **Wheel gesture guard**: On hover-capable devices (`requiresHoverIntent`, the render's `canHover()`), `setupSwipeGestures` runs its own `setupHoverIntent` on the card and attaches its non-passive `wheel` listener only while hover intent holds — added on activate, removed on deactivate. A non-passive wheel listener is a blocking scroll handler for its region, so a cover the pointer merely crosses must not carry one. Removing it resets all gesture state, so nothing accumulated in one hover session leaks into the next. A deactivate while the card is `viewer-active` is ignored, so a wheel gesture right after the image viewer closes still navigates. Touch-primary devices attach the listener for good.
 - **Arrow visibility**: Hover-only, with no setting to change it — gated by the `.interact` class on the card (set by the shared hover intent system in both renderers)
 - **Image preload**: Claims the card's preload slot on hover intent activation — see [Preload scheduling](#preload-scheduling)
-- **Hover zoom eligibility**: `.hover-zoom-eligible` set on `mouseenter` to the current image, cleared from all images on `mouseleave` — unless the card carries `viewer-active`, since the open image viewer overlay fires `mouseleave` on a card the pointer never left, and dropping eligibility there replays the zoom-in when the image viewer closes — cleared from old image (now `.slideshow-img-next`) after animation completes via the callback returned by `setupHoverZoomEligibility()`. Covers only — thumbnails do not zoom — and the card, not the image, is the session boundary.
-- **Zoom cancel**: a frame change drops the zoom outright instead of easing out of it. `cancelHoverZoom()` adds `.zoom-cancel` — which suppresses the scale transition — before removing `.hover-zoom-eligible`, so the scale lands back at 1 within a single recalc rather than animating a zoom-out over the frame the pointer just moved to. The next `mouseenter` strips `.zoom-cancel` from every frame in the same recalc that marks the current one eligible, so a fresh hover animates normally.
+- **Hover zoom eligibility**: `.hover-zoom-eligible` set on a hover pointer's `pointerenter` to the current image, cleared from all images on its `pointerleave` — pointer events rather than mouse events, since WebKit synthesizes a `mouseleave`/`mouseenter` pair from a finger tap — unless the card carries `viewer-active`, since the open image viewer overlay fires `pointerleave` on a card the pointer never left, and dropping eligibility there replays the zoom-in when the image viewer closes — cleared from old image (now `.slideshow-img-next`) after animation completes via the callback returned by `setupHoverZoomEligibility()`. Covers only — thumbnails do not zoom — and the card, not the image, is the session boundary.
+- **Zoom cancel**: a frame change drops the zoom outright instead of easing out of it. `cancelHoverZoom()` adds `.zoom-cancel` — which suppresses the scale transition — before removing `.hover-zoom-eligible`, so the scale lands back at 1 within a single recalc rather than animating a zoom-out over the frame the pointer just moved to. The next `pointerenter` strips `.zoom-cancel` from every frame in the same recalc that marks the current one eligible, so a fresh hover animates normally.
 
 ## Visibility reset
 
-The IntersectionObserver that watches the slideshow container lives in the renderer ([src/bases/shared-renderer.ts](../../src/bases/shared-renderer.ts)), NOT in [slideshow.ts](../../src/core/slideshow.ts):
+One IntersectionObserver per window, in [multi-image-nav.ts](../../src/core/multi-image-nav.ts), watches every Slide cover and scrub surface (threshold 0). The renderer registers each surface with its reset closure — the navigator's `reset()`, or the touch swipe's `reset` for a scrub surface — through `observeVisibilityReset()`, and removes it with `unobserveVisibilityReset()` when the card's signal aborts:
 
-1. Track `wasHidden` flag (initially `false`)
+1. Track a per-element `wasHidden` flag (initially `false`)
 2. On not intersecting: set `wasHidden = true`
-3. On intersecting AND `wasHidden`: set `wasHidden = false`, call `reset()`
+3. On intersecting AND `wasHidden`: set `wasHidden = false`, run the reset closure
 
-The renderer uses `getOwnerWindow(slideshowEl).IntersectionObserver` to construct the observer from the correct window context (popout window support).
+The observer is built from `getOwnerWindow(el).IntersectionObserver`, so a popout's surfaces are observed from their own window.
 
 ### `reset()` behavior
 
@@ -424,15 +433,16 @@ Eviction runs when the cache would pass `BLOB_CACHE_LIMIT` (150) entries or its 
 
 ## Cleanup
 
-### Per-slideshow (AbortController)
+### Per-card (AbortSignal)
 
-Abort closure `() => controller.abort()` pushed to `slideshowCleanups[]` array (`(() => void)[]`) on the `SharedCardRenderer` instance. On batch cleanup or per-card teardown: iterate and call each cleanup function.
+A Slide cover runs on its card's own render signal, as a scrub surface does, so the renderer keeps nothing per slideshow. The signal belongs to the card's `AbortController` in the renderer's `cardAbortControllers`: the card's own cleanup aborts it when the card unmounts or is replaced, and the renderer's batch `cleanup()` aborts every card's at once.
 
 Abort behavior:
 
-- On abort signal: `finishAnimation()`, clear all `pendingTimeouts`, disconnect visibility observer
+- The navigator runs `finishAnimation()`, clears all `pendingTimeouts`, and aborts every element's frame listeners (`frameListeners`)
+- The renderer unobserves the cover from the shared visibility reset observer (`unobserveVisibilityReset()`)
 - The card's preload state gives up the slot, resolves every waiting demand `transient`, and drops every held load
-- All event listeners use `{ signal }` option for automatic removal
+- All event listeners use the `{ signal }` option for automatic removal
 
 ### Global (plugin unload)
 
@@ -475,8 +485,8 @@ Abort behavior:
 8. **Blob URLs revoked and caches cleared on unload.** `isCleanedUp` flag prevents orphaned blob URLs from completing fetches after cleanup.
 9. **Touch direction mapping inverted vs trackpad.** Swipe right = previous (natural scrolling), positive deltaX = next (trackpad convention).
 10. **Visibility reset only on hidden-to-visible transition.** `wasHidden` flag prevents reset on initial intersection or repeated visible states.
-11. **Wheel gesture guard matches hover intent gate.** The renderer gates `setupHoverIntent` behind `matchMedia('(hover: hover)')`. The wheel guard in `setupSwipeGestures` uses the same media query — if one is skipped, both are.
-12. **Gesture state reset on hover intent guard.** When the wheel handler's hover intent guard blocks an event, `accumulatedDeltaX`, `navigatedThisGesture`, `lastDeltaX`, `gestureResetTimeout`, and decay state are all reset. Without this, stale state from blocked events would leak into the next accepted gesture.
+11. **On hover-capable devices the wheel listener lives only while the card holds hover intent.** `setupSwipeGestures` attaches it on its own hover intent's activate and removes it on deactivate; where `canHover()` is false it attaches for good.
+12. **Gesture state resets when the wheel listener detaches.** `accumulatedDeltaX`, `navigatedThisGesture`, `lastDeltaX`, `gestureResetTimeout`, and decay state are all reset. Without this, state from one hover session would leak into the next accepted gesture.
 13. **At most one indicator hidden at a time.** `activeIndicator` is a single module-scope reference, not a set — `claimIndicator()` restores the previous one before taking it. Calling `restoreActiveIndicator()` when nothing is hidden is a no-op.
 14. **One `activeIndicator` in the codebase.** It lives only in `multi-image-icon.ts`; only Scrub mutates it now that Slide is desktop-only. A second copy would silently break exclusivity across cards.
 15. **Worker loads are built on the card's own window.** `new work.win.Image()`, never the main window's: a download is shared between clients of one document only, so any other window's `Image` downloads the frame a second time.

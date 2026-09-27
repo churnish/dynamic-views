@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Hover and touch interactions
 
@@ -12,24 +12,30 @@ Complete inventory of all hover and touch interactions in Dynamic Views — what
 
 ## Gating architecture
 
-Two mechanisms — JS `canHover()` and CSS `@media (any-hover: hover)`.
+Two mechanisms — the JS gates `canHoverInput()`, `canHover()` and `canPrimaryHover()`, and CSS `@media (any-hover: hover)`.
 
 Both use `any-hover`, which does NOT include an Apple Pencil on iPad: with only a Pencil connected, `(any-hover: hover)` is false while the Pencil still sends `pen` hover events and `(any-pointer: fine)` is true (measured on-device). Card hover intent is therefore wired through `canHoverInput()`, which adds the fine-pointer clause.
 
 ```
-canHover(el?)                        <- JS gate: matchMedia('(any-hover: hover)')
+canHoverInput(el?)                   <- (any-hover: hover) OR (any-pointer: fine) -- adds the Apple Pencil
     |
     +- setupHoverIntent()            <- pointer events + isHoverPointer() filter
     |   +- setInteractSource(el, 'hover', ...)
     |       +- .interact-hover       <- source flag (hover input only)
     |       +- .interact             <- derived union
+    +- hover-intent preloading
+
+canHover(el?)                        <- matchMedia('(any-hover: hover)')
     |
-    +- enableScrubbing               <- render-time boolean
-    |   +- onPointerEnter/Move/Leave + isHoverPointer() filter
-    |
-    +- canPrimaryHover(el?)          <- matchMedia('(hover: hover)') -- mouse/trackpad only
-        +- setupHoverIntent()
-            +- .poster-hover-active  <- class on card (too transient for pen)
+    +- title precise hover
+    +- Slide cover wheel gestures wait for hover intent
+
+canPrimaryHover(el?)                 <- matchMedia('(hover: hover)') -- mouse/trackpad only
+    +- setupHoverIntent()
+        +- .poster-hover-active      <- class on card (too transient for pen)
+
+scrub surface                        <- render-time: multi-image and (mobile or scrub navigation), no hover gate
+    +- onPointerEnter/Move/Leave + isHoverPointer() filter
 ```
 
 ```
@@ -75,7 +81,7 @@ The image viewer is not a source either. `viewer-active` makes the hover-intent 
 | Meaning | Hover OR touch press OR poster reveal | Hover input only (mouse, trackpad, pen in hover range) |
 | Gates | Hover colors, card background, elevation, cursors, slideshow arrows | Cover, poster and backdrop image zoom (desktop only — see below) |
 
-`interact-hover` is always a subset of `interact` — nothing sets it alone. Selectors that should answer both a mouse and a finger keep using `interact`; only effects that must never fire from a finger use `interact-hover`. The same split applies to JS reads: `hasInteractSource(el, 'hover')` answers for the hover source alone, which is what the slideshow wheel guard needs — reading the union would let a finger press unlock a trackpad gesture.
+`interact-hover` is always a subset of `interact` — nothing sets it alone. Selectors that should answer both a mouse and a finger keep using `interact`; only effects that must never fire from a finger use `interact-hover`. The same split holds in JS: the slideshow wheel guard never reads the union, which would let a finger press unlock a trackpad gesture. It runs its own `setupHoverIntent` on the card instead, which filters on `isHoverPointer`, and keeps its wheel listener attached only while that hover intent holds.
 
 ### Why `interact-hover` exists
 
@@ -137,7 +143,7 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | --------------------------------- | ------------ | ------------------- | ------------------ | ----------- |
 | Desktop (mouse/trackpad)          | Yes          | Yes                 | Yes (mouse)        | --          |
 | iPad + Magic Keyboard             | Yes          | Yes                 | Yes (trackpad)     | Yes         |
-| iPad + Apple Pencil (no trackpad) | Yes          | Yes                 | Yes (pen hover)    | Yes         |
+| iPad + Apple Pencil (no trackpad) | No           | No                  | Yes (pen hover, via `canHoverInput()`) | Yes |
 | iPad + both                       | Yes          | Yes                 | Yes (trackpad+pen) | Yes         |
 | iPad (touch only)                 | No           | No                  | No                 | Yes         |
 | iPhone (touch only)               | No           | No                  | No                 | Yes         |
@@ -150,8 +156,8 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 
 | Interaction                                                                | Pointer (mouse/trackpad)                          | Pen (hover)                                          | Touch (press)                         |
 | -------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------- | ------------------------------------- |
-| **Card hover/touch intent** -- `.interact` class, gates all card effects   | `setupHoverIntent` via `canHover`                 | `setupHoverIntent` via `canHover` + `isHoverPointer` | `setupTouchPress` via `isTouchPointer` |
-| **Card hover-input intent** -- `.interact-hover` class, gates image zoom    | `setupHoverIntent` via `canHover`                 | `setupHoverIntent` via `canHover` + `isHoverPointer` | -- (never set by touch)               |
+| **Card hover/touch intent** -- `.interact` class, gates all card effects   | `setupHoverIntent` via `canHoverInput`            | `setupHoverIntent` via `canHoverInput` + `isHoverPointer` | `setupTouchPress` via `isTouchPointer` |
+| **Card hover-input intent** -- `.interact-hover` class, gates image zoom    | `setupHoverIntent` via `canHoverInput`            | `setupHoverIntent` via `canHoverInput` + `isHoverPointer` | -- (never set by touch)               |
 | **Title accent** (open-on-title)                                           | CSS `.interact-hover .card-title a.is-title-hover-hit` | Same (class set by pen hover)                    | -- (touch gets `:active` opacity)   |
 | **File path segment hover color** (subtitle + property values)             | CSS `.interact` scoped                            | Same                                                 | `.interact`                          |
 | **Card background hover** (hardcoded strengthen)                           | CSS `.interact`                                    | Same                                                 | `.interact`                          |
@@ -174,10 +180,10 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Cover/thumbnail scrubbing** (hover)                                      | `onPointerMove` + `isHoverPointer`                | Same                                                 | --                                   |
 | **Cover/thumbnail scrubbing** (touch)                                      | --                                                 | --                                                    | `.scrub-hover` (horizontal swipe > 10px) |
 | **Slideshow wheel gesture guard**                                          | `requiresHoverIntent` flag via `canHover`         | Same                                                 | --                                   |
-| **Image preload on hover** (slideshow + scrubbing images)                  | `setupHoverIntent` (no `canHover` gate)           | Same                                                 | --                                   |
+| **Image preload on hover** (slideshow + scrubbing images)                  | `setupHoverIntent` via `canHoverInput`            | Same                                                 | --                                   |
 | **Hover state restore after closing image viewer**                         | Re-claims the `hover` source on dismiss           | Same                                                 | --                                   |
 | **Drag hover cleanup** -- releases the `hover` source and strips `.poster-hover-active` on drag start | Reactive cleanup (not a gate)   | Same                                                 | --                                   |
-| **Keyboard nav activation** -- hover-to-start                              | `setupHoverIntent` via `canHover`                 | Same                                                 | --                                   |
+| **Keyboard nav activation** -- hover-to-start                              | `setupHoverIntent` via `canHoverInput`            | Same                                                 | --                                   |
 | **Card container z-index stacking** -- `.has-hover-card`                   | `setupHoverIntent` (Bases only)                   | Same                                                 | `setupTouchPress` (Bases only)       |
 | **Non-card UI hovers** (plugin settings)                                   | CSS bare `:hover` in `@media (any-hover: hover)`  | CSS `:hover` fires for pen proximity                 | system `:active`                     |
 
@@ -194,16 +200,16 @@ A theme's own image dimming is suppressed separately and unconditionally — not
 
 | File                 | What                                    | Gate                                     |
 | -------------------- | --------------------------------------- | ---------------------------------------- |
-| `shared-renderer.ts` | Card hover intent (Bases)               | `canHover(cardEl)`                       |
+| `shared-renderer.ts` | Card hover intent (Bases)               | `context.canHoverInput` — the render's `canHoverInput()`, read once per render |
 | `shared-renderer.ts` | Card touch press (Bases)                | Always (pointer events filter internally)|
 | `hover-and-touch.ts` | Card touch press suppression on a swipe surface | `closest(SWIPE_SURFACE_SELECTOR)` -- `.card-thumbnail.multi-image, .card-cover.multi-image, .card-cover-slideshow` |
-| `shared-renderer.ts` | Poster hover intent (Bases)             | `canHover(cardEl)`                       |
+| `shared-renderer.ts` | Poster hover intent (Bases)             | `context.canPrimaryHover` — the render's `canPrimaryHover()` |
 | `shared-renderer.ts` | Scrubbing gate, covers + thumbnails (Bases) | No gate (multi-image + setting/mode)  |
 | `shared-renderer.ts` | Hover scrub handlers (Bases)            | `isHoverPointer(e)`                      |
 | `multi-image-nav.ts` | Touch scrub handlers (shared)           | `isTouchPointer(e)`                      |
 | `multi-image-nav.ts` | Scrub visibility reset IO (shared)      | Shared per-window IO via `getOwnerWindow`|
-| `slideshow.ts`       | Wheel gesture hover guard               | `canHover(coverEl)` + `hasInteractSource(cardEl, 'hover')` |
-| `slideshow.ts`       | Image preload on hover                  | No gate (benign on touch)                |
+| `slideshow.ts`       | Wheel gesture hover guard               | `requiresHoverIntent`, the render's `canHover()` passed in by the renderer; the wheel listener then lives only while the card's own hover intent holds |
+| `slideshow.ts`       | Image preload on hover                  | `hoverCapable`, the render's `canHoverInput()` passed in — `setupImagePreload()` wires nothing without it |
 
 
 ## CSS files with `@media (any-hover: hover)`

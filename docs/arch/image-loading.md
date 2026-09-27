@@ -1,70 +1,90 @@
 ---
 title: Image loading and caching pipeline
-description: Image URL resolution, two-tier dedup cache, broken URL tracking, aspect ratio caching, and load handler wiring for both backends.
+description: Image URL resolution, two-tier dedup cache, broken URL tracking, aspect ratio caching, load handler wiring for both backends, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Image loading and caching pipeline
 
 See also: [`odkb/webkit-compositor-constraints.md`](https://github.com/churnish/odkb/blob/main/webkit-compositor-constraints.md), [`odkb/android-chromium-quirks.md`](https://github.com/churnish/odkb/blob/main/android-chromium-quirks.md)
 
-The image loading pipeline resolves property values and in-note embeds into renderable URLs, deduplicates concurrent loads via a two-tier cache, skips failed URLs within a draw and retries them on the card's next draw, caches aspect ratios to prevent layout flash, and orchestrates fade-in transitions via a double-rAF pattern.
+The image loading pipeline resolves property values and in-note embeds into renderable URLs, deduplicates concurrent loads via a two-tier cache, skips failed URLs within a draw and retries them on the card's next draw, caches aspect ratios to prevent layout flash, orchestrates fade-in transitions via a double-rAF pattern, and releases the downloads of cards it discards.
 
 ## Files
 
 | File                           | Role                                                                                         |
 | ------------------------------ | -------------------------------------------------------------------------------------------- |
-| `src/core/content-loader.ts` | Async image/text loading with two-tier dedup (in-flight + per-caller).                       |
+| `src/core/content-loader.ts` | Async image/text loading through one cache path: caller cache, loads in flight, module results. |
 | `src/core/image-loader.ts`   | Image load/error handlers, aspect ratio caching, broken URL tracking, placeholder injection. |
-| `src/core/image.ts`           | Image path processing, embed extraction, YouTube thumbnail validation.                       |
+| `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`). |
+| `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`).                                          |
+| `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, thumbnail probes and their memo.                   |
 | `src/core/opaque-scan.ts`     | Positions where Markdown syntax is literal — code and comments — plus cardlink block bodies. |
+| `src/utils/image-release.ts`  | Strips `src`/`srcset` from a card's images as it unmounts, or after a grace delay once discarded. |
 | `src/bases/shared-renderer.ts` | Imperative image load handler setup.                                                         |
 
 ## Two-tier deduplication
 
-Two independent cache layers prevent redundant image loads.
+Two cache tiers stand between a card and a second read of its note: module channels shared by every view, and each view's own caller cache. `loadThroughCaches()` in `content-loader.ts` is the one path both loaders — `loadImageForEntry()` and `loadTextPreviewForEntry()` — take through them.
 
-### Tier 1: In-flight dedup (module-scoped)
+### Tier 1: Module channels (module-scoped)
 
-Prevents concurrent requests for the same image with the same configuration across all views.
+One `ContentChannel` per kind of load, `imageChannel` and `textPreviewChannel`, shared by every view in every window.
 
-| Structure              | Type                                          | Scope  | Lifetime                            |
-| ---------------------- | --------------------------------------------- | ------ | ----------------------------------- |
-| `inFlightImages`       | `Map<compositeKey, Promise<ImageLoadResult>>` | Module | Entry deleted after Promise settles |
-| `inFlightTextPreviews` | `Map<compositeKey, Promise<string>>`          | Module | Entry deleted after Promise settles |
+| Structure        | Type                                   | Purpose |
+| ---------------- | -------------------------------------- | ------- |
+| `inFlight`       | `Map<TFile, Map<key, Promise<Cached>>>` | Loads under way. A second caller with the same key joins the load rather than repeating it. A load drops only its own registration as it settles |
+| `cached`         | `Map<TFile, Map<key, Cached>>`          | Settled results, surviving view destruction. At most `MAX_CACHED_KEYS_PER_FILE` (2) keys per file, the least recently written dropped first |
+| `generations`    | `WeakMap<TFile, number>`                | Bumped by every invalidation that names the file. A load whose file's count moved while it ran answers neither its caller nor the module cache |
+| `promotionEpoch` | `number`                                | Bumped by an invalidation that cannot name the files it reaches. A load that sees it move still answers its caller, but is not promoted |
 
-**Composite key format** (image): `path|showFileImages|includeYoutube|includeCardLink|youtubeTargetWidth|maxImages`
-**Composite key format** (text): `path|showNoteContent|omitFirstLine|hasTextPreview[|fileName|titleString]|preserveHeadings|preserveNewlines`
+- **Keyed by `TFile`, then by a composite key.** Obsidian mutates `TFile.path` in place on rename, so a path key would orphan its entry and later serve it to whatever file takes the vacated path.
+- **Image key**: `propertyKey|showFileImages|includeYoutube|includeCardLink|youtubeKey`. `propertyKey` is the image property values joined with NUL (`\x00`), which no frontmatter string can contain. `youtubeKey` is `youtubeRungKey(youtubeTargetWidth)` — the first rung of the ladder the width selects — and is empty while YouTube embeds are excluded. Keyed by the raw width, every card size change missed every file. Keyed while YouTube embeds are excluded, where the ladder changes nothing, a card size change across a rung boundary missed every file for nothing.
+- **Text key**: `showNoteContent|omitFirstLine[|fileName|titleString]|preserveHeadings|preserveNewlines`, the name pair only under `omitFirstLine: 'ifMatchesTitle'`.
+- **Every parameter affecting output is in the key.** The same file under different settings is a different entry.
 
-Every parameter affecting output is encoded in the key. Same path with different config generates different entries.
+The module entry of an image result (`CachedImageResult`) carries the outcome plus what later events are matched against, derived once as the load settles: the decoded paths of its resource URLs, the lowercased names its unresolved links point at, and whether a YouTube probe failed on the network (`transient`).
 
-### Tier 2: Per-caller cache (caller-scoped)
+### Tier 2: Caller cache (per view)
 
-Deduplicates within a single batch. Each caller passes its own cache objects.
+`ContentCache` in [types.ts](../../src/types.ts), held by each view (`contentCache`).
 
-| Structure          | Type                               | Key    | Purpose                                                                                               |
-| ------------------ | ---------------------------------- | ------ | ----------------------------------------------------------------------------------------------------- |
-| `hasImageCache`    | `Record<path, boolean>`            | `path` | Tracks load completion per path — key present = attempted, `true` = images found, `false` = no images |
-| `imageCache`       | `Record<path, string \| string[]>` | `path` | Resolved image URL(s)                                                                                 |
-| `textPreviewCache` | `Record<path, string>`             | `path` | Resolved text preview                                                                                 |
+| Structure      | Type                           | Purpose |
+| -------------- | ------------------------------ | ------- |
+| `images`       | `WeakMap<TFile, ImageOutcome>` | The file's resolved outcome: `images`, `hasImage`, `color`, `icon`, `emoji` |
+| `textPreviews` | `WeakMap<TFile, string>`       | The file's resolved text preview |
 
-Per-caller caches use plain `path` (not composite key) because each caller has unique cache objects.
+A hit means this view already resolved the file, so the load returns before computing a key. Two maps rather than one, so a file resolved for one kind of content still loads the kind it misses. A view drops both when its settings change, both entries of a file an in-place update changed, and its text previews when a rendered display setting changes.
 
 ### Cache interaction
 
 ```
-loadImageForEntry(path, ...)
-  1. Check per-caller cache (path in hasImageCache?) → return if hit
-  2. Self-image check (sync) → return if image file with no property values
-  3. Check in-flight map (compositeKey in inFlightImages?) → await if hit, assign to caller cache
-  4. Create Promise, store in inFlightImages
-  5. Colour test, then icon test, then emoji test, then property images, then embeds → assign to caller cache
-  6. Delete from inFlightImages
+loadThroughCaches(channel, file, callerCache, plan)
+  1. File in the caller cache? → return
+  2. plan() answers at once (self-image; a text preview known without reading the note)? → caller cache, return
+  3. A load in flight under the same key? → await it; keep its result unless an invalidation named the file meanwhile
+  4. Module cache hit? → caller cache, return
+  5. Register the load and await it (image: color test, icon test, emoji test, property images, embeds)
+  6. File's generation moved? → drop the result
+     Else → caller cache, then promote while still the registered load, past no nameless invalidation, and canPromote
+  7. Release the load's own registration
 ```
 
-Every outcome writes all four caller records — `imageCache`/`hasImageCache`, `imageColorCache`, `imageIconCache`, `imageEmojiCache` — clearing the ones it did not produce. Overwriting rather than only setting is what keeps `mails → photo.png → red` from leaving a stale entry behind.
+Every image outcome is a whole `ImageOutcome` built on `EMPTY_IMAGE_OUTCOME`, so each field the outcome did not produce is at its empty value. Replacing the whole record is what keeps `mails → photo.png → red` from leaving a stale icon or image behind.
 
 An outcome with a transient YouTube miss (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)) answers its caller but is not promoted to the module cache (`canPromote` on the image channel).
+
+### Invalidation
+
+Registered in [main.ts](../../main.ts) on vault events.
+
+| Event | Call | Effect |
+| --- | --- | --- |
+| Any file modified or deleted | `invalidateContentCacheForFile(file)` | Both channels drop the file's results and its load in flight, and bump its generation |
+| Any file renamed | `invalidateImageResultsForFile(file)` | Image results only: embeds resolve against the note's folder, while text previews carry the name in their key wherever it changes the output |
+| Image file modified, deleted, created or renamed (old and new path) | `invalidateImageResultsReferencing(path)` | Bumps `promotionEpoch`, then visits only the files the `filesByReferencedName` index files under the image's `pathFileNameKey()`, dropping each entry whose decoded paths match the file or whose unresolved link names match its name |
+
+The create listener registers once the layout is ready, since the vault fires `create` for every existing file while it loads. An image file's modify also drops its measured aspect ratios (see [Aspect ratio caching](#aspect-ratio-caching)).
 
 ## Image path resolution
 
@@ -176,11 +196,11 @@ DPR is read **in the view** via `getOwnerWindow(containerEl)` and threaded down 
 
 The `MIN_THUMBNAIL_WIDTH` check is load-bearing and applies on both hosts. A missing rung answers **HTTP 404 carrying a decodable 120x90 grey image**, and `<img>` decides load-vs-error by whether the bytes decode, not by status -- so the placeholder fires `onload` and only the width check rejects it.
 
-The resolved-thumbnail memo is keyed by **video ID plus requested target width**. Keyed by ID alone, the first caller's rung would win for the whole session and a thumbnail-sized view would inherit a poster-sized view's 1280px image. The *resolved* rung cannot be the key -- it is unknown until the probe finishes. A `transient` result leaves the memo as it settles, only while the memo still holds that probe: callers already waiting on it share it, and the next caller probes afresh.
+The resolved-thumbnail memo (`thumbnailCache` in `resolveYouTubeThumbnail()`) is keyed by **video ID plus the rung ladder the target width selects** — `youtubeRungKey()`, the ladder's first rung. A width picks one of only four ladders, and every width that picks the same one probes the same rungs to the same answer; keyed by the raw width, each card size change re-probed every video. Keyed by ID alone, the first caller's rung would win for the whole session and a thumbnail-sized view would inherit a poster-sized view's 1280px image. The *resolved* rung cannot be the key -- it is unknown until the probe finishes. An omitted target, which is how the image viewer asks for full resolution, keys the maxres-first ladder. A `transient` result leaves the memo as it settles, only while the memo still holds that probe: callers already waiting on it share it, and the next caller probes afresh.
 
 Probes are pre-started concurrently before the resolution loop, keyed by **video ID** so `youtu.be/X` and `watch?v=X` share one (upstream dedup is by path). At most `maxImages` pre-start: a 100KB link dump admits thousands of YouTube embeds, and sequential requests for each would compete with real card images on a phone when only `maxImages` can be shown. Embeds past that bound resolve lazily inside the loop, which is reachable because a YouTube embed resolving to no thumbnail fills no result slot.
 
-Each embed the loop reaches whose result is `transient` reports its video ID through the `transientYouTubeIds` out-parameter; a pre-started probe the loop never reaches reports nothing.
+Each embed the loop reaches whose result is `transient` reports its video ID in the returned `transientYouTubeIds` (`ExtractedImageEmbeds`); a pre-started probe the loop never reaches reports nothing. `resolveImageOutcome()` gathers them, and a non-empty list marks the module entry `transient`, which `canPromote` refuses.
 
 ## Broken URL tracking
 
@@ -189,7 +209,7 @@ Each embed the loop reaches whose result is `transient` reports its video ID thr
 | `brokenImageUrls` | `Set<string>` | Module | Until the card that saw it draws again | Failures of cards drawn since plugin load that have not drawn again |
 
 - `markImageBroken(url)`: Called on any load error
-- `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — which then tries each URL again. Native Cards view parity: `w8` in app.js 1.14.2 sets a card's cover picture again whenever it draws the card into an item that last showed another value, and nothing there hides a picture that failed on an earlier draw
+- `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — which then tries each URL again. Native Cards view retries only when recycling redraws a card, see [Native comparison](#native-comparison)
 - **Skip set within a draw**: scrub, Slide, preload and the image viewer read it. An `img` `error` cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw
 - Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [slideshow.ts](../../src/core/slideshow.ts) (see [image-navigation.md](image-navigation.md) for the external blob cache lifecycle)
 
@@ -199,21 +219,33 @@ Accepted outcomes:
 - **Broken pictures are retried**: A genuinely broken picture (HTTP error, bad file) is requested again on each draw of its card and shows the empty cover until its `error`. The cover then takes the placeholder's size, moving the cards below. On a scroll-back remount that move waits until scrolling settles, since a remounted card's height stays locked until then (`mountVirtualItem` in both views).
 - **Shared addresses**: A card forgetting a URL also clears it for another card showing the same URL; that card's next Slide or image viewer step onto it tries it again. A card that spliced the URL out of its own frames (scrub frame recovery, the preload fallback's `broken`) keeps it out until its own next draw.
 
+Rejected: retrying only on a full redraw, and retrying when the device comes back online — nothing listens for `online`. Both views draw a card afresh when it scrolls back from beyond the mounted zone, so the per-draw retry needs no mechanism of its own.
+
 Two failure memories live outside this set:
 
 - **`failedValidationUrls`** in [slideshow.ts](../../src/core/slideshow.ts): a `requestUrl` fallback whose bytes failed validation answers `broken` for the plugin session.
 - **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts): a definitive miss, meaning every rung answered the placeholder, is memoised for the plugin session; a network failure is not (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
 
+### Native comparison
+
+**Observed**: 2026-09-26, Obsidian 1.14.2 — `app.js:182190-182240` (`updateVirtualDisplay`), `:181727` (`w8`).
+
+Native Cards view retries a failed cover only as a side effect of recycling its card items:
+
+- **Items are recycled, not redrawn.** `updateVirtualDisplay` keeps the item of an entry that stays visible, and draws an entering entry into an item popped from its unused pool, oldest first, or into a new one. The pool is capped at max(10, 2 × cards per row).
+- **The same value never refetches.** `w8` writes the cover's `background-image` only when it differs from that item's last value. Measured in Obsidian's Chromium: re-setting a failed `background-image` to the same value fetches nothing, while switching through `none` or another URL first fetches it again.
+- **So native retries by chance.** A card that scrolls out and back into an item that last showed another card retries its picture. One that stays on screen, or lands back in its own item, keeps the failure. Retrying on every draw is the deterministic superset.
+
 ## Aspect ratio caching
 
 | Structure            | Type                                 | Scope  | Bounded by               |
 | -------------------- | ------------------------------------ | ------ | ------------------------ |
-| `imageMetadataCache` | `Map<url, { aspectRatio?: number }>` | Module | User's vault image count |
+| `imageMetadataCache` | `Map<url, { aspectRatio: number; decodedPath: string \| null }>` | Module | User's vault image count |
 
 - **Default**: `DEFAULT_ASPECT_RATIO = 0.75` (4:3 landscape), used on error or invalid dimensions
 - **Set in** `handleImageLoad()` when `naturalWidth >= 1px` and `naturalHeight >= 1px` — or earlier, at first rows, by the first-rows watch for a card not yet carrying `image-ratio-known` (see [First-rows watch](#first-rows-watch-watchfirstrows) below)
 - **Applied pre-render** via `applyCachedImageMetadata()` -> sets `--actual-aspect-ratio` CSS variable
-- **Invalidated** on file modify via suffix matching decoded URL paths (`invalidateCacheForFile()`)
+- **Invalidated** by `invalidateCacheForFile()` on an image file's modify. A file-name index (`FileNameIndex`, keyed by `pathFileNameKey()`, the path's last segment lowercased) names the candidate keys, and the decoded suffix match confirms each, so the event visits only entries that can match rather than the whole cache. Each entry's decoded path is stored at insertion, so invalidation never decodes
 - **Lock flag**: `dataset.aspectRatioSet = '1'` prevents overwriting during slideshow navigation
 - **Unbounded by design**: Entries ~20 bytes each; eviction cost (layout flash) outweighs growth
 
@@ -227,9 +259,9 @@ Two failure memories live outside this set:
 | Key | Image src with its trailing pure-numeric mtime query stripped — vault resource URLs only. External URLs with semantic queries and query-less srcs are not eligible |
 | Value | Aspect ratio rounded to 3 decimals |
 | Cap | 2000 entries; the serialized payload drops from the front (oldest first) |
-| Save | Trailing debounce of 2000 ms, so a burst of image loads produces one write. `flushAspectRatioPersistence()` writes a pending save immediately on plugin unload |
+| Save | Trailing debounce of 2000 ms, so a burst of image loads produces one write. Only a changed ratio or a removed entry arms it: every load and remount re-measures a stored ratio, and an unchanged one only moves its key to the newest end of the recency order (`persistOrderDirty`). `flushAspectRatioPersistence()` on plugin unload writes a pending save, or a recency order that moved without one |
 | Hydration | Lazy — the store is parsed on first read or write, never at plugin load |
-| Invalidation | `invalidateCacheForFile()` deletes matching persisted keys alongside in-memory ones, using the same decoded suffix match |
+| Invalidation | `invalidateCacheForFile()` deletes matching persisted keys alongside in-memory ones, through a file-name index of its own and the same decoded suffix match |
 
 - **IO injection**: `initAspectRatioPersistence({ load, save })` is called from [main.ts](../../main.ts) `onload`. `core/` never touches `app` directly — the store only ever sees two closures.
 - **Read order**: `getCachedAspectRatio()` returns the in-memory entry when present (this session's measurement) and falls back to the persisted one. `applyCachedImageMetadata()` treats a persisted hit exactly like an in-memory hit: it sets `--actual-aspect-ratio` but not `image-ready`, so the fade still waits for the real load.
@@ -241,11 +273,14 @@ Two failure memories live outside this set:
 
 > For slideshow-specific image navigation, preloading, and failed image recovery, see [image-navigation.md](image-navigation.md).
 
-1. Apply cached metadata upfront (`applyCachedImageMetadata`)
+All three card loader entry points — `setupImageLoadHandler()`, `setupBackdropImageLoader()` and `setupSequentialFallback()` — take one options object (`CardImageOptions`: `signal`, `onLayoutUpdate`, `onFailed`) and return nothing. The render's `signal` is the whole teardown: every listener is bound to it, the first-rows watch stops on its `abort`, and a pending failure settle stands down once it has aborted.
+
+1. Apply cached metadata upfront (`applyCachedImageMetadata`), unless the card is already `image-ready`
 2. Check already-loaded state (`complete && naturalWidth > 0 && naturalHeight > 0 && !image-ready`)
-3. If loaded: force reflow (unless `skip-cover-fade`), call `handleImageLoad()` immediately
-4. Otherwise: register `load`/`error` listeners with `{ once: true }`, and start a first-rows watch (`watchFirstRows()`)
-5. Return cleanup function for listener removal (also stops the watch)
+3. If loaded: call `handleImageLoad()` at once — synchronously, inside `renderCard` — and return
+4. Otherwise: register `load`/`error` listeners with `{ once: true, signal }`, and start a first-rows watch (`watchFirstRows()`)
+5. On `load`: a remount whose ratio is already known bails through `handleKnownRatioRemountLoad()` (see the remount case below); any other load runs `handleImageLoad()`
+6. On `error`: ignored after a measured load (`aspectRatioSet`) or for a cleared `src` (`isClearedImageSrc()`). Otherwise the URL is marked broken and, unless the surface settles its own failure (`framesSettleOwnFailure`, set for a multi-frame surface), `scheduleAllImagesFailed()` settles the card two frames out — standing down if the element's `src` has moved on since (`failedSrc`)
 
 ### First-rows watch (`watchFirstRows()`)
 
@@ -258,7 +293,8 @@ No event marks an image's first painted rows — `naturalWidth`/`naturalHeight` 
 - **Then a 1s poll**: an entry still unresolved after 300 checks (30 seconds at 100ms) moves to a 1-second poll, so a stalled download costs a tenth of the callbacks — Chromium never aborts a body stalled after its headers arrive, so a slow server can still take minutes to finish.
 - **Main-window timers**: both polls run on the main window's `setTimeout`, never a popout's, per the timer rule in [popout-window-safety.md](../patterns/popout-window-safety.md) — a timer scheduled on a popout window is destroyed, silently, when that window closes.
 - **Element-keyed, not `src`-keyed**: an entry follows the `<img>` element itself. A `src` rewritten inside an `error` handler (the backdrop's own multi-URL fallback, or the Slide navigator's recovery path) is picked up on the watch's next check with no special-case code — the element simply reports `complete: false` again once a new `src` is assigned.
-- **Remount case**: a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, before any `load` or `error` can fire. A card carrying `image-ready` without `image-ratio-known` is left watched: a streaming remount gets its ratio, cached, from the watch at first rows, after which its `load` bails on the two classes; one arriving whole gets it from the load handler, which bails only once both classes are present (see [Guard conditions](#guard-conditions) below). A remount whose ratio is cached still bails on `load`, so scrolling adds no relayout per remount.
+- **Remount case**: a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, once `renderCard` returns — before any `load` or `error` event can fire. A card carrying `image-ready` without `image-ratio-known` is left watched: a streaming remount gets its ratio, cached, from the watch at first rows; one arriving whole gets it from `handleImageLoad()`. With both classes present, the asynchronous `load` bails through `handleKnownRatioRemountLoad()` — no re-measure, no relayout — but still marks the card measured (`aspectRatioSet`) when the picture decoded, so a later Slide step keeps the card's ratio and a later `error` stays ignored. The backdrop loader, which posters use too, runs the same guard (see [Guard conditions](#guard-conditions) below).
+- **A memory-cached picture never reaches that bail**: a cover, poster or backdrop already `complete` when its loader runs is handled synchronously inside `renderCard`, before the view adds `image-ready`, so `handleImageLoad()` runs and calls the layout callback. The call costs no layout read: Masonry's layout function returns before reading geometry while any card is unmounted, and the card being remounted counts as unmounted until `renderCard` returns. In Grid the callback is a no-op, since Grid never sets a layout function.
 - **Stops on**: disconnection, `image-has-pixels` already set, `image-ready` together with `image-ratio-known`, or `img.complete` becoming true (at which point the `load`/`error` handlers own the card).
 - **Known exclusion**: a scrub frame gets no watch of its own. External scrub frames now stream into an emptied element, which the watch does not watch unless it is the watched element itself: a scrub during a first picture's download can move the watched element onto the scrubbed-to `src` and have the watch measure that frame instead, external or vault, which `load` later overwrites once its own image finishes.
 
@@ -270,7 +306,7 @@ Executed after successful image load.
 2. Cache `aspectRatio = naturalHeight / naturalWidth`
 3. Set `--actual-aspect-ratio` CSS variable on card element
 4. Lock `dataset.aspectRatioSet` flag
-5. Fade-in: if `.skip-cover-fade` ancestor, add `image-ready` immediately (no transition); otherwise double-rAF pattern
+5. Fade-in: with a `.skip-cover-fade` ancestor or the card's own `skip-image-fade` (a remount), add `image-ready` immediately (no transition); otherwise double-rAF pattern
 6. Guard `isConnected` during both rAF callbacks
 7. Call optional `onLayoutUpdate` callback (masonry reflow)
 
@@ -289,35 +325,47 @@ Both callbacks guard `isConnected` to handle cards unmounted between frames.
 
 ## Backdrop multi-image fallback (`setupBackdropImageLoader()`)
 
-Backdrop format supports multiple image URLs with sequential fallback on error.
+Poster and backdrop images both load through `setupBackdropImageLoader()`, which falls back through the card's image set on error.
 
-1. Apply cached metadata, check already-loaded state
-2. On error: mark broken, advance `currentIndex`, set next URL as `imgEl.src`
-3. Repeat until success or all URLs exhausted
-4. All listeners bound to `AbortSignal` for cleanup — the [first-rows watch](#first-rows-watch-watchfirstrows) is stopped the same way, via the signal's `abort` event
-5. Double-rAF pattern on final failure (all images broken)
+1. Apply cached metadata, and handle an already-loaded image synchronously, as `setupImageLoadHandler()` does
+2. On `load`: stand down once the signal has aborted, bail through the remount guard (`handleKnownRatioRemountLoad()`), else run `handleImageLoad()`
+3. On `error`: `setupSequentialFallback()` walks the set (below)
+4. Start a [first-rows watch](#first-rows-watch-watchfirstrows), stopped by the signal's `abort` like every listener here
 
-**No placeholder injection**: Unlike cover/thumbnail, backdrop failure does NOT call `handleAllImagesFailed()`. The `<img>` is hidden and `image-ready` is added, but the backdrop wrapper remains without placeholder elements.
+### Sequential fallback (`setupSequentialFallback()`)
+
+Shared by the backdrop loader and by a cover or thumbnail with several images and no scrub surface (`renderImage`). It walks the set on one element, one entry per `error`, from entry 0, which the caller has already shown:
+
+- **A cleared `src` is no failure.** An `error` on an img whose `src` attribute is empty or missing (`isClearedImageSrc()`) is ignored, since clearing a `src` fires `error` too.
+- **Marked by set entry, not by `src`.** The failed entry goes into `brokenImageUrls`, the key every reader looks up. The element's `src` can read back as a blob URL wherever `show` served the frame from one.
+- **The next entry goes through `show`.** The caller's `show(raw)` gives the element the next entry: the raw URL, unhidden, for the backdrop loader, and a cached blob where one exists for `renderImage`. Nothing is shown for an aborted signal or a disconnected element.
+- **The last failure settles the card.** `scheduleAllImagesFailed()` then runs `handleAllImagesFailed()` two frames out, so a failed poster or backdrop loses its element like any other format (see below).
 
 ## Placeholder injection (`handleAllImagesFailed()`)
 
-Called when all card images fail to load at runtime. First unconditionally adds `.no-valid-images` to the card element, then branches by image format:
+Called through `scheduleAllImagesFailed()` once every card image has failed at runtime. The schedule runs two frames out, the deferral the load path's fade uses, and re-checks in each frame that the signal has not aborted and that the card and img are still connected; given a `failedSrc`, it also stands down once the img has moved on to another source. It then hides the broken img, calls `handleAllImagesFailed()` and the caller's `onFailed`, and — unless an earlier image already measured the card — adds `image-ready` with the fallback ratio and relays out.
+
+`handleAllImagesFailed()` first unconditionally adds `.no-valid-images` to the card element, then branches by image format:
 
 | Image format | DOM mutation                                                                                                |
 | ------------ | ----------------------------------------------------------------------------------------------------------- |
 | Thumbnail    | Remove `.card-thumbnail`, inject `.card-thumbnail-placeholder` (removal ensures `:only-child` CSS collapse) |
 | Cover        | Add `.card-cover-wrapper-placeholder` class, remove `.card-cover`, inject `.card-cover-placeholder`, and swap the card's `has-cover` for `has-cover-placeholder` + `has-cover-wrapper-placeholder`, the classes the render path gives an imageless cover |
+| Poster       | Remove `.card-poster` and the card's `has-poster`. The fade gradient, poster background and overlay filter are scoped to `.card-poster`, so an element left behind would paint a fade over an empty box |
+| Backdrop     | Remove `.card-backdrop` and the card's `has-backdrop` |
 
 ## Guard conditions
 
 | Guard                     | Prevents                                             | Location                                              |
 | ------------------------- | ---------------------------------------------------- | ----------------------------------------------------- |
-| Per-caller cache hit      | Re-loading already-resolved path within a batch      | `loadImageForEntry()`                                 |
-| In-flight dedup           | Concurrent same-config loads across views            | `loadImageForEntry()`                                 |
-| `isConnected` check       | DOM access on unmounted cards during rAF             | `handleImageLoad()`, error handlers                   |
-| `image-ready` class guard | Double-processing prevention. The load handler bails on `image-ready` together with `image-ratio-known`, and the error handler on a measured load (`aspectRatioSet`), since a remount adds `image-ready` before any outcome. On a multi-frame surface (`framesSettleOwnFailure`), the error handler only marks, and the surface's own recovery settles the placeholder | `setupImageLoadHandler()`                              |
-| `AbortSignal` check       | Orphaned operations after teardown                   | `setupBackdropImageLoader()`                          |
-| URL match on error        | Stale error handler after slideshow src swap         | `setupImageLoadHandler()` error                       |
+| Per-caller cache hit      | Re-loading a file the view already resolved          | `loadThroughCaches()`                                 |
+| In-flight dedup           | Concurrent same-config loads across views            | `loadThroughCaches()`                                 |
+| Generation and epoch      | A result read before an invalidation landing in a cache after it | `loadThroughCaches()` (`generations`, `promotionEpoch`) |
+| `isConnected` check       | DOM access on unmounted cards during rAF             | `handleImageLoad()`, `scheduleAllImagesFailed()`, `setupSequentialFallback()` |
+| `image-ready` class guard | Double-processing prevention. The load handler bails on `image-ready` together with `image-ratio-known` (`handleKnownRatioRemountLoad()`), and the error handler on a measured load (`aspectRatioSet`), since a remount adds `image-ready` before any outcome. On a multi-frame surface (`framesSettleOwnFailure`), the error handler only marks, and the surface's own recovery settles the placeholder | `setupImageLoadHandler()`, `setupBackdropImageLoader()` |
+| `AbortSignal` check       | Orphaned operations after teardown: every listener, the first-rows watch, a pending failure settle | All three loaders, `scheduleAllImagesFailed()` |
+| Cleared `src`             | Taking the `error` a cleared `src` fires for a failure | `isClearedImageSrc()` in `setupImageLoadHandler()` and `setupSequentialFallback()` |
+| URL match on error        | Settling a card whose img another handler has already advanced | `scheduleAllImagesFailed()` (`failedSrc`), passed by `setupImageLoadHandler()`'s error handler |
 | Dimension validation      | Bad aspect ratios from corrupt/broken images (< 1px) | `handleImageLoad()`                                   |
 
 ## Invariants
@@ -343,5 +391,21 @@ When a file's content changes and the image URL differs between old and new `Car
 - Compares length and element-wise equality
 
 This drives the update strategy in `updateCardsInPlace`:
-- **Image changed** → full card replacement via `renderCard` (image DOM is too intertwined with cover/slideshow/aspect-ratio to patch)
+- **Image changed** → full card replacement via `renderCard` (image DOM is too intertwined with cover/slideshow/aspect-ratio to patch). The old card's downloads are released after a grace delay, see [Releasing downloads](#releasing-downloads-image-releasets)
 - **Image unchanged** → surgical `updateCardContent()` (title, subtitle, properties, text preview, URL button, structural classes)
+
+## Releasing downloads (`image-release.ts`)
+
+**Observed**: 2026-09-27, Electron 43; macOS Safari 27.
+
+Removing an element does not abort its image request: a detached `img` keeps downloading to completion. Removing its `src` and `srcset` does abort it on Chromium, and hints WKWebView to release the decoded bitmap sooner. Both helpers remove the attributes rather than set them to `''`, since an empty `src` fires `error` and an absent one fires nothing.
+
+| Helper | Used by | When |
+| --- | --- | --- |
+| `releaseCardImages(root)` | Virtual-scroll unmount (`unmountVirtualItem`, both views) | At once |
+| `releaseDiscardedCardImages(root)` | A full redraw, just before the container is emptied; an in-place picture change (`updateCardsInPlace`, both views); a group collapse; view unload (`onunload`) | `DISCARDED_IMAGE_RELEASE_DELAY_MS` (2s) after the discard |
+
+- **Discarded cards wait for their successors.** The cards that replace them ask for the same pictures 17–70ms after the discard, in a later task (measured on desktop), and a large base's content load takes longer. Released at discard time instead, a picture still downloading restarted from zero on Chromium, on a view switch and on a card-size redraw alike, and an uncacheable one downloaded twice on WebKit, where removal never aborts.
+- **Measured with the delay**: one request serves both cards across a view switch or a redraw, and the old download aborts about 2.5s after a tab close, a picture change or a group collapse.
+- **Unmounting keeps its immediate strip.** Only the discard paths above take the delay.
+- **Main-window timer.** The delay runs on the main window's `setTimeout`, which outlives a closing popout, over the images collected at discard time, so the strip still reaches elements already detached.

@@ -2,13 +2,13 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # View configuration
 
 Centralized reference for configuring Dynamic Views per-view settings for Bases. Interface-agnostic — the same settings apply whether accessed via CLI eval, Chrome DevTools MCP, Safari Inspector, or ADB.
 
-See [plugin-view-navigation.md](plugin-view-navigation.md) for DOM hierarchy, selectors, and view identification.
+See [view-navigation.md](view-navigation.md) for DOM hierarchy, selectors, and view identification.
 
 ## API
 

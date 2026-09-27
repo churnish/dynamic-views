@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Project structure
 
@@ -36,7 +36,7 @@ dynamic-views/
 │   │   ├── color-scale-probe.ts      # Captures both --color-base-* scales from hidden probes; publishes the rungs the over-image text colours read
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
 │   │   ├── content-loader.ts         # Async image/text loading with dedup
-│   │   ├── content-visibility.ts     # IntersectionObserver-based visibility management
+│   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
 │   │   ├── css-color.ts              # CSS colour detection for property values that may hold a colour (memoised CSS.supports)
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation

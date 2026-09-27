@@ -186,8 +186,7 @@ body.is-ios .dynamic-views .dynamic-views-masonry {
   overflow-y: visible;
 }
 
-/* Force content rendering during masonry height measurement
-   (overrides IO-based .content-hidden on desktop) */
+/* Height measurement must see card content, so it overrides the scroll sync's .content-hidden */
 .masonry-measuring .card {
   content-visibility: visible !important;
 }

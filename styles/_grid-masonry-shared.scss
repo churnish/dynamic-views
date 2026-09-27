@@ -599,7 +599,7 @@ body:not(.dynamic-views-show-group-result-count)
     }
   }
 
-  /* Desktop: cards outside scrollport margin hidden by IO-based system */
+  /* Set by each view's scroll sync on a card scrolling away, before it unmounts: Grid off WebKit, Masonry on desktop only */
   .card.content-hidden {
     content-visibility: hidden;
     contain-intrinsic-height: auto 300px;

@@ -2,7 +2,7 @@
 title: Plugin overview
 description: High-level overview of the Dynamic Views plugin — what it does, architecture, data flow, and major systems.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Plugin overview
 
@@ -63,8 +63,9 @@ updated: 2026-09-26
 
 ## Layout engines
 
-- **Grid**: CSS Grid with responsive column counts. All cards are mounted in the DOM; render cost is managed by [content-visibility.ts](../src/core/content-visibility.ts) (IntersectionObserver-based gating). Infinite scroll appends cards in batches.
-- **Masonry**: Absolute positioning with a column-balancing algorithm ([masonry-layout.ts](../src/utils/masonry-layout.ts)). Only viewport-visible cards are mounted via [virtual-scroll.ts](../src/core/virtual-scroll.ts), which handles mount/unmount as the user scrolls. Infinite scroll loads additional batches on demand.
+- **Grid**: CSS Grid with responsive column counts ([grid-view.ts](../src/bases/grid-view.ts)). Cards mount into per-item slots. After the first user scroll, far-off cards unmount and their slots become sized placeholders (`placeholderEls`), and a card is drawn afresh when it scrolls back. See [grid-layout.md](arch/grid-layout.md). Infinite scroll appends cards in batches.
+- **Masonry**: Absolute positioning with a column-balancing algorithm ([masonry-layout.ts](../src/utils/masonry-layout.ts)). Only cards near the pane stay mounted; the view's scroll sync mounts and unmounts them as the user scrolls. Infinite scroll loads additional batches on demand.
+- **Both views** track every card as a `VirtualItem` ([virtual-scroll.ts](../src/core/virtual-scroll.ts), the records and shared helpers), mounted or not (`virtualItems`), and hide a card scrolling away with `content-visibility: hidden` before unmounting it — Grid everywhere but WebKit, Masonry on desktop only.
 
 ## Major systems
 
@@ -72,9 +73,9 @@ updated: 2026-09-26
 |---|---|---|
 | Card rendering | [card-data.ts](../src/core/card-data.ts), [shared-renderer.ts](../src/bases/shared-renderer.ts) | Defines `CardData`, builds card DOM, wires image viewer and slideshow triggers. |
 | Content loading | [content-loader.ts](../src/core/content-loader.ts)<br>[image-loader.ts](../src/core/image-loader.ts) | Async image/text loading with in-flight dedup and two-tier caching. |
-| Virtual scroll | [virtual-scroll.ts](../src/core/virtual-scroll.ts) | Masonry-only card mount/unmount by viewport position. |
-| Content visibility | [content-visibility.ts](../src/core/content-visibility.ts) | IntersectionObserver-based render gating for Grid. |
-| Image viewer | [image-viewer.ts](../src/core/image-viewer.ts)<br>[image-viewer-gestures.ts](../src/core/image-viewer-gestures.ts) | Full screen zoom/pan gestures, desktop and mobile backends. |
+| Virtual scroll | [virtual-scroll.ts](../src/core/virtual-scroll.ts) | `VirtualItem` records and the helpers both views' scroll syncs use to mount and unmount cards by position. Grid keeps an unmounted card's slot as a sized placeholder. |
+| Content visibility | [content-visibility.ts](../src/core/content-visibility.ts) | The `content-hidden` class (`CONTENT_HIDDEN_CLASS`) each view's scroll sync gives a card scrolling away, before it unmounts. |
+| Image viewer | [image-viewer.ts](../src/core/image-viewer.ts)<br>[image-viewer-gestures.ts](../src/core/image-viewer-gestures.ts) | Full screen zoom/pan image viewer, with one gesture backend routed by pointer type. |
 | Slideshow | [slideshow.ts](../src/core/slideshow.ts) | Multi-image card navigation, gesture detection, external blob cache. |
 | Property layout | [property-measure.ts](../src/core/property-measure.ts)<br>[scroll-gradient.ts](../src/core/scroll-gradient.ts) | Property field width measurement, paired layout, horizontal scroll gradients. |
 | Context menus | [context-menu.ts](../src/core/context-menu.ts) | Right-click menus for cards and links. |

@@ -2,7 +2,7 @@
 title: Popout window safety
 description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and the setDocumentProvider pattern for module-level code.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Popout window safety
 
@@ -61,7 +61,7 @@ getOwnerWindow(wrapper).getComputedStyle(wrapper).fontSize;
 
 ### Call sites
 
-`getOwnerWindow` is used across most of `src/core/` and `src/bases/`: `content-visibility.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `keyboard-nav.ts`, `poster.ts`, `property-helpers.ts`, `property-measure.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `slideshow.ts`, `text-preview-dom.ts`, `multi-image-nav.ts`, `context-menu.ts`, `image-viewer.ts`, `shared-renderer.ts`, `masonry-view.ts`.
+`getOwnerWindow` is used across most of `src/core/` and `src/bases/`: `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `keyboard-nav.ts`, `poster.ts`, `property-helpers.ts`, `property-measure.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `slideshow.ts`, `text-preview-dom.ts`, `multi-image-nav.ts`, `context-menu.ts`, `image-viewer.ts`, `shared-renderer.ts`, `masonry-view.ts`.
 
 ## `el.ownerDocument`
 

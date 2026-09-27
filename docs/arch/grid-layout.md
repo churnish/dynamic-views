@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, and committed-row lock mount ordering.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-27
 ---
 # Grid layout system
 
@@ -46,11 +46,10 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 
 Shared cache objects for deduplicating async content loading across renders and batch appends.
 
-| Field               | Type                      | Purpose                                        |
-| ------------------- | ------------------------- | ---------------------------------------------- |
-| `textPreviews`      | `Record<string, string>`  | Cached text preview content by file path.      |
-| `images`            | `Record<string, string \| string[]>` | Cached image URLs (or slideshow arrays) by file path. |
-| `hasImageAvailable` | `Record<string, boolean>` | Boolean flags for image availability per path. |
+| Field          | Type                           | Purpose                                                       |
+| -------------- | ------------------------------ | ------------------------------------------------------------- |
+| `textPreviews` | `WeakMap<TFile, string>`       | Cached text preview content per file.                         |
+| `images`       | `WeakMap<TFile, ImageOutcome>` | Cached image outcome per file: its URLs, or a colour, icon or emoji stand-in. |
 
 ### RenderState (`src/types.ts`)
 
@@ -764,7 +763,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 | **Column control**       | Single CSS variable (`--dynamic-views-grid-columns`)             | JavaScript calculates all positions per card               |
 | **Resize cost**          | ~0ms (CSS variable update only)                                  | ~3-5ms proportional, ~6-9ms correction                     |
 | **Virtual scrolling**    | Full `VirtualItem[]` tracking with mount/unmount (slots that turn into sized placeholders preserve CSS Grid flow) | Full `VirtualItem[]` tracking with mount/unmount (absolute positioning) |
-| **Content visibility**   | Content-hidden tier in `syncVirtualScroll` (non-WebKit) — class + inline style | IO-based `content-hidden` toggle (desktop only) — separate from virtual scroll |
+| **Content visibility**   | Content-hidden tier in `syncVirtualScroll` (non-WebKit) — class + inline style | Content-hidden tier in `syncVirtualScroll` (desktop only) — class + inline style |
 | **Image load handling**  | CSS Grid auto-reflows rows (no JS needed)                        | Coalesced RAF relayout per image batch                     |
 | **Group structure**      | CSS subgrid (cards aligned with parent columns)                  | Block containers with `position: relative`                 |
 | **Properties alignment** | `margin-top: auto` (works with `stretch`)                        | `margin-top: auto` (limited — no fixed card height)        |
