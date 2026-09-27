@@ -40,8 +40,6 @@ describe('setupSwipeGestures wheel hover gate', () => {
   let controller: AbortController;
 
   beforeEach(() => {
-    // Hover-capable device — the gate is only armed when canHover() is true
-    window.matchMedia = vi.fn(() => ({ matches: true })) as never;
     card = document.createElement('div');
     card.className = 'card';
     cover = document.createElement('div');
@@ -56,14 +54,19 @@ describe('setupSwipeGestures wheel hover gate', () => {
     vi.restoreAllMocks();
   });
 
+  /** Wire the gestures as the renderer does on a hover-capable device, the only one that arms the gate. */
+  function setupOnHoverDevice(): void {
+    setupSwipeGestures(cover, card, navigate, controller.signal, true);
+  }
+
   it('blocks a wheel gesture on a card with no interaction at all', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnHoverDevice();
     wheelRight(cover);
     expect(navigate).not.toHaveBeenCalled();
   });
 
   it('allows a wheel gesture once hover intent activates', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnHoverDevice();
     hoverIntent(card);
     wheelRight(cover);
     expect(navigate).toHaveBeenCalledWith(1, true);
@@ -71,14 +74,14 @@ describe('setupSwipeGestures wheel hover gate', () => {
 
   // Entry alone is what a card scrolling under a resting cursor produces
   it('entry without a pointer move does not unlock the gesture', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnHoverDevice();
     firePointer(card, 'pointerenter', { pointerType: 'mouse' });
     wheelRight(cover);
     expect(navigate).not.toHaveBeenCalled();
   });
 
   it('a finger press alone does not unlock the gesture', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnHoverDevice();
     firePointer(card, 'pointerenter', { pointerType: 'touch' });
     firePointer(card, 'pointermove', { pointerType: 'touch' });
     setInteractSource(card, 'press', true);
@@ -91,14 +94,14 @@ describe('setupSwipeGestures wheel hover gate', () => {
   });
 
   it('a poster reveal alone does not unlock the gesture', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnHoverDevice();
     setInteractSource(card, 'reveal', true);
     wheelRight(cover);
     expect(navigate).not.toHaveBeenCalled();
   });
 
   it('locks the gesture again once the pointer leaves', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnHoverDevice();
     hoverIntent(card);
     firePointer(card, 'pointerleave', { pointerType: 'mouse' });
     wheelRight(cover);
@@ -108,7 +111,7 @@ describe('setupSwipeGestures wheel hover gate', () => {
   // The open image viewer's overlay fires pointerleave on a card the pointer never
   // left, so the gesture has to survive it for the moment the image viewer closes.
   it('stays unlocked through the leave the image viewer overlay fires', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnHoverDevice();
     hoverIntent(card);
     card.classList.add('viewer-active');
     firePointer(card, 'pointerleave', { pointerType: 'mouse' });
@@ -120,15 +123,6 @@ describe('setupSwipeGestures wheel hover gate', () => {
   });
 
   it('skips the gate entirely on a device with no hover', () => {
-    window.matchMedia = vi.fn(() => ({ matches: false })) as never;
-    setupSwipeGestures(cover, card, navigate, controller.signal);
-    wheelRight(cover);
-    expect(navigate).toHaveBeenCalledWith(1, true);
-  });
-
-  // The renderer reads canHover once per render and hands it over, so the
-  // parameter, not a media query here, decides.
-  it('takes the gate from the caller when one is passed', () => {
     setupSwipeGestures(cover, card, navigate, controller.signal, false);
     wheelRight(cover);
     expect(navigate).toHaveBeenCalledWith(1, true);
@@ -146,9 +140,6 @@ describe('setupSwipeGestures touch swipe', () => {
   let controller: AbortController;
 
   beforeEach(() => {
-    // canHover(coverEl) runs unconditionally at setup, so matchMedia must be
-    // stubbed regardless of which gesture a test exercises.
-    window.matchMedia = vi.fn(() => ({ matches: true })) as never;
     card = document.createElement('div');
     card.className = 'card';
     cover = document.createElement('div');
@@ -178,8 +169,13 @@ describe('setupSwipeGestures touch swipe', () => {
     el.dispatchEvent(event);
   }
 
+  /** Wire the gestures as the renderer does on a touchscreen laptop: hover-capable, so the wheel gate is armed, which the touch path never consults. */
+  function setupOnTouchscreenLaptop(): void {
+    setupSwipeGestures(cover, card, navigate, controller.signal, true);
+  }
+
   it('a finger touch swipe navigates', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnTouchscreenLaptop();
     fireTouch(cover, 'touchstart', 50);
     fireTouch(cover, 'touchmove', 0);
     expect(navigate).toHaveBeenCalled();
@@ -188,7 +184,7 @@ describe('setupSwipeGestures touch swipe', () => {
   // Regression guard for the removed Pencil-stylus exclusion — a pen swipe is
   // no longer treated any differently from a finger swipe.
   it('a stylus touch swipe also navigates', () => {
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+    setupOnTouchscreenLaptop();
     fireTouch(cover, 'touchstart', 50, 'stylus');
     fireTouch(cover, 'touchmove', 0, 'stylus');
     expect(navigate).toHaveBeenCalled();

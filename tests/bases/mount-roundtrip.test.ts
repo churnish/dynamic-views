@@ -1115,3 +1115,213 @@ describe('armScrollIdleRemeasure', () => {
     expect(stub.remeasureAndReposition).toHaveBeenCalledTimes(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Masonry remeasureAndReposition — hidden pane and explicit-height release
+// ---------------------------------------------------------------------------
+
+// The real method, where the suites above stub it: its no-drift return is what strips mountVirtualItem's explicit heights at scroll idle, and a pass that lands on a hidden pane, where every card reads 0 tall, must write nothing.
+describe('Masonry remeasureAndReposition', () => {
+  const masonryProto = DynamicViewsMasonryView.prototype as unknown as {
+    remeasureAndReposition: (this: RemeasureStub) => boolean;
+    isPaneHidden: (this: RemeasureStub) => boolean;
+  };
+
+  interface RemeasureStub {
+    lastLayoutWidth: number;
+    lastLayoutCardWidth: number;
+    lastLayoutGap: number;
+    lastRenderedSettings: ResolvedSettings;
+    containerEl: HTMLElement;
+    scrollEl: { clientHeight: number; clientWidth: number; scrollTop: number };
+    isPaneHidden: () => boolean;
+    groupOffsetsDirty: boolean;
+    updateCachedGroupOffsets: ReturnType<typeof vi.fn>;
+    hasExplicitScrollHeights: boolean;
+    virtualItems: VirtualItem[];
+    setMeasuring: ReturnType<typeof vi.fn>;
+    initialRemeasureTimeout: number | null;
+  }
+
+  /** A mounted item carrying mountVirtualItem's explicit 250px height, whose card reads `offsetHeight` as `measured` — jsdom lays nothing out, so the read is defined per element. */
+  function mountedItem(index: number, measured: number): VirtualItem {
+    const el = document.createElement('div');
+    el.style.top = `${index * 258}px`;
+    el.style.height = '250px';
+    Object.defineProperty(el, 'offsetHeight', {
+      configurable: true,
+      get: () => measured,
+    });
+    return makeItem({ index, y: index * 258, el, hasBeenMounted: true });
+  }
+
+  function remeasureStub(
+    pane: { clientHeight: number; clientWidth: number },
+    virtualItems: VirtualItem[]
+  ): RemeasureStub {
+    return {
+      lastLayoutWidth: 800,
+      lastLayoutCardWidth: 300,
+      lastLayoutGap: 8,
+      lastRenderedSettings: {
+        minimumColumns: 2,
+        cardSize: 300,
+      } as ResolvedSettings,
+      containerEl: document.createElement('div'),
+      scrollEl: { ...pane, scrollTop: 0 },
+      // The real one, so the hidden case is decided by the pane's own size
+      isPaneHidden: masonryProto.isPaneHidden,
+      groupOffsetsDirty: true,
+      updateCachedGroupOffsets: vi.fn(),
+      hasExplicitScrollHeights: true,
+      virtualItems,
+      setMeasuring: vi.fn(),
+      initialRemeasureTimeout: null,
+    };
+  }
+
+  it('writes nothing and returns false on a hidden pane', () => {
+    const items = [mountedItem(0, 0), mountedItem(1, 0)];
+    const stub = remeasureStub({ clientHeight: 0, clientWidth: 0 }, items);
+
+    expect(masonryProto.remeasureAndReposition.call(stub)).toBe(false);
+
+    for (const [index, item] of items.entries()) {
+      expect(item.height).toBe(250);
+      expect(item.measuredHeight).toBe(250);
+      expect(item.y).toBe(index * 258);
+      expect(item.el!.style.top).toBe(`${index * 258}px`);
+      // Left for the next idle pass, which the raised flag still arms
+      expect(item.el!.style.height).toBe('250px');
+    }
+    expect(stub.hasExplicitScrollHeights).toBe(true);
+    // Group offsets read from a hidden pane's zero rects would be cached as 0
+    expect(stub.updateCachedGroupOffsets).not.toHaveBeenCalled();
+    expect(stub.setMeasuring).not.toHaveBeenCalled();
+  });
+
+  it('strips the explicit heights, lowers the flag and returns false when no card drifted', () => {
+    const items = [mountedItem(0, 250), mountedItem(1, 250)];
+    const stub = remeasureStub({ clientHeight: 1000, clientWidth: 800 }, items);
+
+    expect(masonryProto.remeasureAndReposition.call(stub)).toBe(false);
+
+    for (const item of items) {
+      expect(item.el!.style.height).toBe('');
+      expect(item.height).toBe(250);
+    }
+    expect(stub.hasExplicitScrollHeights).toBe(false);
+    expect(stub.setMeasuring).toHaveBeenLastCalledWith(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Masonry layout function — read-free early-outs
+// ---------------------------------------------------------------------------
+
+// A scroll-back remount of a memory-cached image calls the layout function with image-load from inside the mount loop, so a container rect read ahead of the early-outs forced a layout per remounted card and then returned anyway.
+describe('Masonry layout function early-outs', () => {
+  const setupMasonryLayout = (
+    DynamicViewsMasonryView.prototype as unknown as {
+      setupMasonryLayout: (
+        this: LayoutStub,
+        settings: ResolvedSettings
+      ) => void;
+    }
+  ).setupMasonryLayout;
+
+  interface LayoutStub {
+    masonryContainer: HTMLElement;
+    cardVerticalPadding: number | null;
+    updateLayoutRef: { current: ((source?: string) => void) | null };
+    batchLayoutPending: boolean;
+    virtualItems: VirtualItem[];
+    pendingImageRelayout: boolean;
+    isWebKitCoasting: () => boolean;
+    win: { requestAnimationFrame: (cb: FrameRequestCallback) => number };
+    correctionBlocked: () => boolean;
+    remeasureAndReposition: () => boolean;
+    observerWindow: Window;
+    layoutResizeObserver: { disconnect: () => void; observe: () => void };
+    cardResizeObserver: object;
+  }
+
+  function layoutStub(virtualItems: VirtualItem[]): {
+    stub: LayoutStub;
+    frames: FrameRequestCallback[];
+  } {
+    const frames: FrameRequestCallback[] = [];
+    const stub: LayoutStub = {
+      masonryContainer: document.createElement('div'),
+      cardVerticalPadding: null,
+      updateLayoutRef: { current: null },
+      batchLayoutPending: false,
+      virtualItems,
+      pendingImageRelayout: false,
+      isWebKitCoasting: () => false,
+      win: {
+        requestAnimationFrame: vi.fn((cb: FrameRequestCallback) =>
+          frames.push(cb)
+        ),
+      },
+      correctionBlocked: () => false,
+      remeasureAndReposition: vi.fn(() => false),
+      // Observers already bound to this window, so setup constructs no ResizeObserver, which jsdom lacks
+      observerWindow: window,
+      layoutResizeObserver: { disconnect: vi.fn(), observe: vi.fn() },
+      cardResizeObserver: {},
+    };
+    setupMasonryLayout.call(stub, { minimumColumns: 2 } as ResolvedSettings);
+    return { stub, frames };
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('returns on an unmounted item before reading the container rect', () => {
+    const { stub } = layoutStub([makeItem({ el: null, height: 250 })]);
+    const readRect = vi.spyOn(stub.masonryContainer, 'getBoundingClientRect');
+
+    stub.updateLayoutRef.current!('image-load');
+
+    expect(readRect).not.toHaveBeenCalled();
+    expect(stub.win.requestAnimationFrame).not.toHaveBeenCalled();
+    expect(stub.pendingImageRelayout).toBe(false);
+  });
+
+  it('coalesces image loads into one frame without reading the container rect', () => {
+    const { stub, frames } = layoutStub([
+      makeItem({ el: document.createElement('div') }),
+    ]);
+    const readRect = vi.spyOn(stub.masonryContainer, 'getBoundingClientRect');
+
+    for (let i = 0; i < 3; i++) stub.updateLayoutRef.current!('image-load');
+
+    expect(readRect).not.toHaveBeenCalled();
+    expect(frames).toHaveLength(1);
+    frames[0](0);
+    expect(stub.remeasureAndReposition).toHaveBeenCalledTimes(1);
+    expect(stub.pendingImageRelayout).toBe(false);
+  });
+
+  // The flag used to survive a blocked frame, so every later image load found it set and scheduled nothing
+  it('clears the pending flag on a blocked frame, so the next image load schedules a fresh one', () => {
+    const { stub, frames } = layoutStub([
+      makeItem({ el: document.createElement('div') }),
+    ]);
+    let blocked = true;
+    stub.correctionBlocked = () => blocked;
+
+    stub.updateLayoutRef.current!('image-load');
+    frames[0](0);
+
+    expect(stub.remeasureAndReposition).not.toHaveBeenCalled();
+    expect(stub.pendingImageRelayout).toBe(false);
+
+    blocked = false;
+    stub.updateLayoutRef.current!('image-load');
+
+    expect(frames).toHaveLength(2);
+    frames[1](0);
+    expect(stub.remeasureAndReposition).toHaveBeenCalledTimes(1);
+  });
+});

@@ -327,13 +327,13 @@ describe('image', () => {
         .fn()
         .mockReturnValue('app://local/image.png');
 
-      const result = resolveInternalImagePaths(
+      const { urls } = resolveInternalImagePaths(
         ['image.png'],
         'note.md',
         mockApp
       );
 
-      expect(result).toEqual(['app://local/image.png']);
+      expect(urls).toEqual(['app://local/image.png']);
       expect(mockApp.metadataCache.getFirstLinkpathDest).toHaveBeenCalledWith(
         'image.png',
         'note.md'
@@ -346,13 +346,13 @@ describe('image', () => {
         .fn()
         .mockReturnValue(mockFile);
 
-      const result = resolveInternalImagePaths(
+      const { urls } = resolveInternalImagePaths(
         ['document.pdf'],
         'note.md',
         mockApp
       );
 
-      expect(result).toEqual([]);
+      expect(urls).toEqual([]);
     });
 
     it('should skip files that cannot be found', () => {
@@ -360,13 +360,13 @@ describe('image', () => {
         .fn()
         .mockReturnValue(null);
 
-      const result = resolveInternalImagePaths(
+      const { urls } = resolveInternalImagePaths(
         ['missing.png'],
         'note.md',
         mockApp
       );
 
-      expect(result).toEqual([]);
+      expect(urls).toEqual([]);
     });
 
     // An image that does not exist yet resolves to no URL, so its link path is the only trace it leaves
@@ -374,13 +374,10 @@ describe('image', () => {
       mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) =>
         path === 'document.pdf' ? ({ extension: 'pdf' } as TFile) : null
       );
-      const unresolvedLinkPaths: string[] = [];
-
-      resolveInternalImagePaths(
+      const { unresolvedLinkPaths } = resolveInternalImagePaths(
         ['missing.png', 'document.pdf'],
         'note.md',
-        mockApp,
-        unresolvedLinkPaths
+        mockApp
       );
 
       // A path that resolves to a file that is not an image names no missing file
@@ -401,13 +398,13 @@ describe('image', () => {
         .mockReturnValueOnce('app://local/image1.png')
         .mockReturnValueOnce('app://local/image2.jpg');
 
-      const result = resolveInternalImagePaths(
+      const { urls } = resolveInternalImagePaths(
         ['image1.png', 'image2.jpg'],
         'note.md',
         mockApp
       );
 
-      expect(result).toEqual([
+      expect(urls).toEqual([
         'app://local/image1.png',
         'app://local/image2.jpg',
       ]);
@@ -434,13 +431,13 @@ describe('image', () => {
           .fn()
           .mockReturnValue(`app://local/image.${ext}`);
 
-        const result = resolveInternalImagePaths(
+        const { urls } = resolveInternalImagePaths(
           [`image.${ext}`],
           'note.md',
           mockApp
         );
 
-        expect(result.length).toBe(1);
+        expect(urls).toHaveLength(1);
       });
     });
   });
@@ -482,7 +479,7 @@ describe('image', () => {
       );
     });
 
-    it('should return empty string for blob URLs with no path basename', () => {
+    it('should return empty string for input that does not parse as a URL', () => {
       expect(getImageDisplayName('not-a-url')).toBe('');
     });
 

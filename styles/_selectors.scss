@@ -29,3 +29,6 @@
 // embed's `overflow: hidden` would clip — card shadows and hover transforms — and
 // the phone spacings measured against the mobile navbar.
 $bases-leaf: ".workspace-leaf-content[data-type='bases']";
+
+// Body classes under which the Trim letterbox bars cover setting leaves Grid untrimmed: `body:is()` on it gates Grid's fixed-height cover rules, `body:not()` its trimmed ones.
+$grid-covers-untrimmed: '.dynamic-views-trim-cover-bars-masonry, .dynamic-views-trim-cover-bars-none';

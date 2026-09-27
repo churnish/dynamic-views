@@ -8,7 +8,7 @@ updated: 2026-09-26
 
 See also: [`odkb/webkit-compositor-constraints.md`](https://github.com/churnish/odkb/blob/main/webkit-compositor-constraints.md), [`odkb/android-chromium-quirks.md`](https://github.com/churnish/odkb/blob/main/android-chromium-quirks.md)
 
-The image loading pipeline resolves property values and in-note embeds into renderable URLs, deduplicates concurrent loads via a two-tier cache, tracks broken URLs to skip on re-render, caches aspect ratios to prevent layout flash, and orchestrates fade-in transitions via a double-rAF pattern.
+The image loading pipeline resolves property values and in-note embeds into renderable URLs, deduplicates concurrent loads via a two-tier cache, skips failed URLs within a draw and retries them on the card's next draw, caches aspect ratios to prevent layout flash, and orchestrates fade-in transitions via a double-rAF pattern.
 
 ## Files
 

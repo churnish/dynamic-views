@@ -222,7 +222,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
   private async flushPendingTextWrite(key: string): Promise<void> {
     const pending = this.pendingTextWrites.get(key);
     if (!pending) return;
-    getOwnerWindow(this.containerEl).clearTimeout(pending.timeoutId);
+    window.clearTimeout(pending.timeoutId);
     this.pendingTextWrites.delete(key);
     await this.plugin.persistenceManager.setPluginSettings({
       [key]: pending.value,
@@ -238,10 +238,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
   private async flushPendingTextWrites(
     extra: Partial<PluginSettings> = {}
   ): Promise<void> {
-    const win = getOwnerWindow(this.containerEl);
     const values: Record<string, unknown> = {};
     for (const [key, pending] of this.pendingTextWrites) {
-      win.clearTimeout(pending.timeoutId);
+      window.clearTimeout(pending.timeoutId);
       values[key] = pending.value;
     }
     this.pendingTextWrites.clear();
@@ -296,9 +295,10 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       // and dropdowns fire far less often and stay on the immediate path below.
       const existing = this.pendingTextWrites.get(key);
       if (existing) {
-        getOwnerWindow(this.containerEl).clearTimeout(existing.timeoutId);
+        window.clearTimeout(existing.timeoutId);
       }
-      const timeoutId = getOwnerWindow(this.containerEl).setTimeout(() => {
+      // `window`, NOT the settings window: that window is destroyed on close, taking any timer scheduled on it with it
+      const timeoutId = window.setTimeout(() => {
         void this.flushPendingTextWrite(key);
       }, TEXT_FIELD_DEBOUNCE_MS);
       this.pendingTextWrites.set(key, { timeoutId, value });

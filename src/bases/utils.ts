@@ -756,8 +756,8 @@ export async function loadContentForEntries(
 
     await loadImagesForEntries(
       imageEntries,
-      settings.showFileImages,
       app,
+      settings.showFileImages,
       images,
       {
         includeYoutube: settings.showYoutubeThumbnails,

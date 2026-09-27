@@ -13,6 +13,26 @@ import {
 } from '../../src/core/content-loader';
 import type { ImageOutcome } from '../../src/types';
 import { MAX_MULTI_IMAGES } from '../../src/core/constants';
+import type { ExtractedImageEmbeds } from '../../src/core/image-extraction';
+import { deferred } from '../helpers/blob-cache-fixtures';
+import { flushMicrotasks } from '../helpers/multi-image-fixtures';
+
+/** What the mocked resolveInternalImagePaths answers: these URLs, and these paths as resolving to no file. */
+const resolvedPaths = (urls: string[], unresolvedLinkPaths: string[] = []) => ({
+  urls,
+  unresolvedLinkPaths,
+});
+
+/** What the mocked extractImageEmbeds answers: these URLs, with any traces the case needs. */
+const extractedEmbeds = (
+  urls: string[],
+  traces: Partial<Omit<ExtractedImageEmbeds, 'urls'>> = {}
+): ExtractedImageEmbeds => ({
+  urls,
+  unresolvedLinkPaths: [],
+  transientYouTubeIds: [],
+  ...traces,
+});
 
 // Mock image utilities — the rest stays real, since the real image-extraction module below reads it
 vi.mock('../../src/core/image', async (importOriginal) => ({
@@ -72,8 +92,8 @@ describe('content-loader', () => {
       internalPaths: [],
       externalUrls: [],
     });
-    mockImageUtils.resolveInternalImagePaths.mockReturnValue([]);
-    mockImageUtils.extractImageEmbeds.mockResolvedValue([]);
+    mockImageUtils.resolveInternalImagePaths.mockReturnValue(resolvedPaths([]));
+    mockImageUtils.extractImageEmbeds.mockResolvedValue(extractedEmbeds([]));
 
     mockPreviewUtils = (await import('../../src/core/text-preview')) as any;
     mockPreviewUtils.loadNotePreview.mockResolvedValue('preview text');
@@ -151,9 +171,9 @@ describe('content-loader', () => {
         internalPaths: ['assets/image.png'],
         externalUrls: [],
       });
-      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
-        'app://vault/assets/image.png',
-      ]);
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths(['app://vault/assets/image.png'])
+      );
 
       await loadImageForEntry(
         mockFile,
@@ -166,8 +186,7 @@ describe('content-loader', () => {
       expect(mockImageUtils.resolveInternalImagePaths).toHaveBeenCalledWith(
         ['assets/image.png'],
         'test/file.md',
-        mockApp,
-        expect.any(Array)
+        mockApp
       );
       expect(imageCache.get(mockFile)?.images).toBe(
         'app://vault/assets/image.png'
@@ -182,7 +201,9 @@ describe('content-loader', () => {
         internalPaths: [],
         externalUrls: ['property.png'],
       });
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
 
       await loadImageForEntry(
         mockFile,
@@ -200,9 +221,7 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         { includeYoutube: true, includeCardLink: true },
-        MAX_MULTI_IMAGES - 1,
-        expect.any(Array),
-        expect.any(Array)
+        MAX_MULTI_IMAGES - 1
       );
     });
 
@@ -226,9 +245,7 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         expect.anything(),
-        MAX_MULTI_IMAGES - 3,
-        expect.any(Array),
-        expect.any(Array)
+        MAX_MULTI_IMAGES - 3
       );
     });
 
@@ -246,18 +263,8 @@ describe('content-loader', () => {
 
     // A result missing a thumbnail only because the network failed must not outlive the view that loaded it
     it('answers its caller but does not promote a result with a YouTube probe that failed on the network', async () => {
-      mockImageUtils.extractImageEmbeds.mockImplementation(
-        async (
-          _file: TFile,
-          _app: App,
-          _options: unknown,
-          _budget: number,
-          _unresolvedLinkPaths: string[],
-          transientYouTubeIds: string[]
-        ) => {
-          transientYouTubeIds.push('AAAAAAAAAAA');
-          return ['embed.png'];
-        }
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'], { transientYouTubeIds: ['AAAAAAAAAAA'] })
       );
       const firstCache = new WeakMap<TFile, ImageOutcome>();
 
@@ -269,7 +276,9 @@ describe('content-loader', () => {
     });
 
     it('promotes a result with no YouTube probe that failed on the network', async () => {
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
 
       await loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
       const secondCache = new WeakMap<TFile, ImageOutcome>();
@@ -286,7 +295,9 @@ describe('content-loader', () => {
         internalPaths: [],
         externalUrls: [],
       });
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
 
       await loadImageForEntry(
         mockFile,
@@ -465,8 +476,8 @@ describe('content-loader', () => {
           { file: file1, imagePropertyValues: ['img1.png'] },
           { file: file2, imagePropertyValues: ['img2.png'] },
         ],
-        'never',
         mockApp,
+        'never',
         imageCache
       );
 
@@ -478,16 +489,12 @@ describe('content-loader', () => {
     // The same pool as the text preview loader: one slow note holds up only its
     // own worker, so the 33rd starts the moment any of the first 32 settles
     it('keeps 32 image loads in flight and starts the next as soon as any one settles', async () => {
-      const settleEmbeds: Array<(urls: string[]) => void> = [];
-      mockImageUtils.extractImageEmbeds.mockImplementation(
-        () =>
-          new Promise<string[]>((resolve) => {
-            settleEmbeds.push(resolve);
-          })
-      );
-      const flushMicrotasks = async () => {
-        for (let i = 0; i < 10; i++) await Promise.resolve();
-      };
+      const settleEmbeds: Array<(result: ExtractedImageEmbeds) => void> = [];
+      mockImageUtils.extractImageEmbeds.mockImplementation(() => {
+        const pending = deferred<ExtractedImageEmbeds>();
+        settleEmbeds.push(pending.resolve);
+        return pending.promise;
+      });
       const entries = Array.from({ length: 40 }, (_, i) => {
         const file = new TFile();
         file.path = `pool/${i}.md`;
@@ -496,16 +503,16 @@ describe('content-loader', () => {
       });
       const imageCache = new WeakMap<TFile, ImageOutcome>();
 
-      const done = loadImagesForEntries(entries, 'always', mockApp, imageCache);
+      const done = loadImagesForEntries(entries, mockApp, 'always', imageCache);
       await flushMicrotasks();
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(32);
 
-      settleEmbeds[5]([]);
+      settleEmbeds[5](extractedEmbeds([]));
       await flushMicrotasks();
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(33);
 
-      mockImageUtils.extractImageEmbeds.mockResolvedValue([]);
-      settleEmbeds.forEach((settle) => settle([]));
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(extractedEmbeds([]));
+      settleEmbeds.forEach((settle) => settle(extractedEmbeds([])));
       await done;
 
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(40);
@@ -554,7 +561,9 @@ describe('content-loader', () => {
     it.each(['always', 'if-unavailable'] as const)(
       'suppresses embed extraction in %s mode',
       async (showFileImages) => {
-        mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+        mockImageUtils.extractImageEmbeds.mockResolvedValue(
+          extractedEmbeds(['embed.png'])
+        );
 
         await load(['red'], showFileImages);
 
@@ -676,7 +685,9 @@ describe('content-loader', () => {
     it.each(['always', 'if-unavailable'] as const)(
       'suppresses embed extraction in %s mode',
       async (showFileImages) => {
-        mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+        mockImageUtils.extractImageEmbeds.mockResolvedValue(
+          extractedEmbeds(['embed.png'])
+        );
 
         await load(['mails'], showFileImages);
 
@@ -760,7 +771,9 @@ describe('content-loader', () => {
     it.each(['always', 'if-unavailable'] as const)(
       'suppresses embed extraction in %s mode',
       async (showFileImages) => {
-        mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+        mockImageUtils.extractImageEmbeds.mockResolvedValue(
+          extractedEmbeds(['embed.png'])
+        );
 
         await load(['🎉'], showFileImages);
 
@@ -995,15 +1008,11 @@ describe('content-loader', () => {
     // the 33rd entry starts the moment any of the first 32 settles.
     it('keeps 32 loads in flight and starts the next as soon as any one settles', async () => {
       const settleLoads: Array<(text: string) => void> = [];
-      mockPreviewUtils.loadNotePreview.mockImplementation(
-        () =>
-          new Promise<string>((resolve) => {
-            settleLoads.push(resolve);
-          })
-      );
-      const flushMicrotasks = async () => {
-        for (let i = 0; i < 10; i++) await Promise.resolve();
-      };
+      mockPreviewUtils.loadNotePreview.mockImplementation(() => {
+        const pending = deferred<string>();
+        settleLoads.push(pending.resolve);
+        return pending.promise;
+      });
       const entries = Array.from({ length: 40 }, (_, i) => {
         const file = new TFile();
         file.path = `pool/${i}.md`;
@@ -1117,7 +1126,9 @@ describe('content-loader', () => {
         internalPaths: [],
         externalUrls: [],
       });
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
 
       // Launch concurrent loads with same path but different showFileImages
       const promise1 = loadImageForEntry(
@@ -1153,7 +1164,9 @@ describe('content-loader', () => {
         internalPaths: [],
         externalUrls: [],
       });
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
 
       // Launch concurrent loads with different embedOptions
       const promise1 = loadImageForEntry(
@@ -1181,17 +1194,13 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         { includeYoutube: true, includeCardLink: false },
-        MAX_MULTI_IMAGES,
-        expect.any(Array),
-        expect.any(Array)
+        MAX_MULTI_IMAGES
       );
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledWith(
         mockFile,
         mockApp,
         { includeYoutube: false, includeCardLink: true },
-        MAX_MULTI_IMAGES,
-        expect.any(Array),
-        expect.any(Array)
+        MAX_MULTI_IMAGES
       );
     });
 
@@ -1481,9 +1490,9 @@ describe('content-loader', () => {
         internalPaths: ['Utility/pic one.jpg'],
         externalUrls: [],
       });
-      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
-        'app://x/Users/me/vault/Utility/pic%20one.jpg?111',
-      ]);
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths(['app://x/Users/me/vault/Utility/pic%20one.jpg?111'])
+      );
 
       await loadImageForEntry(
         mockFile,
@@ -1514,15 +1523,11 @@ describe('content-loader', () => {
         internalPaths: ['Utility/pic one.jpg'],
         externalUrls: [],
       });
-      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
-        'app://x/Users/me/vault/Utility/pic%20one.jpg?111',
-      ]);
-      let resolveEmbeds!: (urls: string[]) => void;
-      mockImageUtils.extractImageEmbeds.mockReturnValueOnce(
-        new Promise<string[]>((resolve) => {
-          resolveEmbeds = resolve;
-        })
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths(['app://x/Users/me/vault/Utility/pic%20one.jpg?111'])
       );
+      const embeds = deferred<ExtractedImageEmbeds>();
+      mockImageUtils.extractImageEmbeds.mockReturnValueOnce(embeds.promise);
 
       const staleCache = new WeakMap<TFile, ImageOutcome>();
       const pending = loadImageForEntry(
@@ -1533,16 +1538,16 @@ describe('content-loader', () => {
         staleCache
       );
       invalidateImageResultsReferencing('Utility/pic one.jpg');
-      resolveEmbeds([]);
+      embeds.resolve(extractedEmbeds([]));
       await pending;
       // The caller that started it still gets what it awaited
       expect(staleCache.get(mockFile)?.images).toBe(
         'app://x/Users/me/vault/Utility/pic%20one.jpg?111'
       );
 
-      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
-        'app://x/Users/me/vault/Utility/pic%20one.jpg?222',
-      ]);
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths(['app://x/Users/me/vault/Utility/pic%20one.jpg?222'])
+      );
       const freshCache = new WeakMap<TFile, ImageOutcome>();
       await loadImageForEntry(
         mockFile,
@@ -1563,9 +1568,9 @@ describe('content-loader', () => {
         internalPaths: ['Utility/pic one.jpg'],
         externalUrls: [],
       });
-      mockImageUtils.resolveInternalImagePaths.mockReturnValue([
-        'app://x/Users/me/vault/Utility/pic%20one.jpg?111',
-      ]);
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths(['app://x/Users/me/vault/Utility/pic%20one.jpg?111'])
+      );
 
       await loadImageForEntry(
         mockFile,
@@ -1588,19 +1593,62 @@ describe('content-loader', () => {
       expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
     });
 
+    // The scan visits only results filed under the edited image's name, and a shared name alone must not drop one: the path still has to match
+    it('keeps a cached result whose image shares the modified image name in another folder', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: ['Utility/pic one.jpg'],
+        externalUrls: [],
+      });
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths(['app://x/Users/me/vault/Utility/pic%20one.jpg?111'])
+      );
+      const load = () =>
+        loadImageForEntry(
+          mockFile,
+          mockApp,
+          ['pic one.jpg'],
+          'never',
+          new WeakMap()
+        );
+
+      await load();
+      invalidateImageResultsReferencing('Archive/pic one.jpg');
+      await load();
+
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(1);
+    });
+
+    // A reloaded result is filed again as it is cached, so the next edit to the same image still reaches it
+    it('re-loads on every edit to the image a cached result references', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: ['Utility/pic one.jpg'],
+        externalUrls: [],
+      });
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths(['app://x/Users/me/vault/Utility/pic%20one.jpg?111'])
+      );
+      const load = () =>
+        loadImageForEntry(
+          mockFile,
+          mockApp,
+          ['pic one.jpg'],
+          'never',
+          new WeakMap()
+        );
+
+      await load();
+      invalidateImageResultsReferencing('Utility/pic one.jpg');
+      await load();
+      invalidateImageResultsReferencing('Utility/pic one.jpg');
+      await load();
+
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledTimes(3);
+    });
+
     // An embed naming an image that does not exist yet holds no URL, so only the name it links can connect the note to the image created later
     it('re-loads a note whose embed named a missing image once an image of that name is created', async () => {
-      mockImageUtils.extractImageEmbeds.mockImplementation(
-        async (
-          _file: TFile,
-          _app: App,
-          _options: unknown,
-          _maxImages: number,
-          unresolvedLinkPaths?: string[]
-        ) => {
-          unresolvedLinkPaths?.push('Assets/Pic One.png');
-          return [];
-        }
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds([], { unresolvedLinkPaths: ['Assets/Pic One.png'] })
       );
       const load = () =>
         loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap());
@@ -1621,16 +1669,8 @@ describe('content-loader', () => {
         internalPaths: ['pic one.png'],
         externalUrls: [],
       });
-      mockImageUtils.resolveInternalImagePaths.mockImplementation(
-        (
-          _internalPaths: string[],
-          _sourcePath: string,
-          _app: App,
-          unresolvedLinkPaths?: string[]
-        ) => {
-          unresolvedLinkPaths?.push('pic one.png');
-          return [];
-        }
+      mockImageUtils.resolveInternalImagePaths.mockReturnValue(
+        resolvedPaths([], ['pic one.png'])
       );
       const load = () =>
         loadImageForEntry(
@@ -1781,11 +1821,8 @@ describe('content-loader', () => {
     it('does not let an in-flight load overwrite the cache after invalidation', async () => {
       const cache1 = new WeakMap<TFile, string>();
 
-      let resolveFirst!: (value: string) => void;
-      const firstLoad = new Promise<string>((resolve) => {
-        resolveFirst = resolve;
-      });
-      mockPreviewUtils.loadNotePreview.mockReturnValueOnce(firstLoad);
+      const firstLoad = deferred<string>();
+      mockPreviewUtils.loadNotePreview.mockReturnValueOnce(firstLoad.promise);
 
       // Start a load — it suspends on the deferred promise above
       const pending = loadTextPreviewForEntry(
@@ -1802,7 +1839,7 @@ describe('content-loader', () => {
       // it writes nowhere — not even into the cache of the caller that started
       // it, where it could land on top of the answer that caller's own re-render
       // of the edited note loads next.
-      resolveFirst('stale preview');
+      firstLoad.resolve('stale preview');
       await pending;
       expect(cache1.has(mockFile)).toBe(false);
 
@@ -1825,18 +1862,6 @@ describe('content-loader', () => {
   // load started after the edit is the one whose answer must survive — in the
   // module cache and in a view cache both loads write into.
   describe('a load in flight across an invalidation that names its file', () => {
-    /** A promise the test settles by hand. */
-    function deferred<T>(): {
-      promise: Promise<T>;
-      resolve: (value: T) => void;
-    } {
-      let resolve!: (value: T) => void;
-      const promise = new Promise<T>((settle) => {
-        resolve = settle;
-      });
-      return { promise, resolve };
-    }
-
     const loadImage = (cache: WeakMap<TFile, ImageOutcome>) =>
       loadImageForEntry(mockFile, mockApp, ['property.png'], 'always', cache);
 
@@ -1856,8 +1881,8 @@ describe('content-loader', () => {
     });
 
     it('promotes the image load started after the invalidation, even when the earlier one settles first', async () => {
-      const before = deferred<string[]>();
-      const after = deferred<string[]>();
+      const before = deferred<ExtractedImageEmbeds>();
+      const after = deferred<ExtractedImageEmbeds>();
       mockImageUtils.extractImageEmbeds
         .mockReturnValueOnce(before.promise)
         .mockReturnValueOnce(after.promise);
@@ -1865,9 +1890,9 @@ describe('content-loader', () => {
       const pendingBefore = loadImage(new WeakMap());
       invalidateContentCacheForFile(mockFile);
       const pendingAfter = loadImage(new WeakMap());
-      before.resolve(['old.png']);
+      before.resolve(extractedEmbeds(['old.png']));
       await pendingBefore;
-      after.resolve(['new.png']);
+      after.resolve(extractedEmbeds(['new.png']));
       await pendingAfter;
 
       const later = new WeakMap<TFile, ImageOutcome>();
@@ -1879,8 +1904,8 @@ describe('content-loader', () => {
     });
 
     it('keeps the fresh image in a view cache the stale load settles into last', async () => {
-      const before = deferred<string[]>();
-      const after = deferred<string[]>();
+      const before = deferred<ExtractedImageEmbeds>();
+      const after = deferred<ExtractedImageEmbeds>();
       mockImageUtils.extractImageEmbeds
         .mockReturnValueOnce(before.promise)
         .mockReturnValueOnce(after.promise);
@@ -1891,9 +1916,9 @@ describe('content-loader', () => {
       // The view drops the edited file's entry and loads it again into the same cache
       viewCache.delete(mockFile);
       const pendingAfter = loadImage(viewCache);
-      after.resolve(['new.png']);
+      after.resolve(extractedEmbeds(['new.png']));
       await pendingAfter;
-      before.resolve(['old.png']);
+      before.resolve(extractedEmbeds(['old.png']));
       await pendingBefore;
 
       expect(viewCache.get(mockFile)?.images).toEqual([
@@ -1947,14 +1972,14 @@ describe('content-loader', () => {
     // An image edit cannot name the notes it reaches, so it withholds promotion
     // from the loads under way instead of dropping every note's registration
     it('lets a caller join an image load in flight across an image edit', async () => {
-      const inFlight = deferred<string[]>();
+      const inFlight = deferred<ExtractedImageEmbeds>();
       mockImageUtils.extractImageEmbeds.mockReturnValueOnce(inFlight.promise);
       const second = new WeakMap<TFile, ImageOutcome>();
 
       const pendingFirst = loadImage(new WeakMap());
       invalidateImageResultsReferencing('Images/unrelated.png');
       const pendingSecond = loadImage(second);
-      inFlight.resolve(['embed.png']);
+      inFlight.resolve(extractedEmbeds(['embed.png']));
       await Promise.all([pendingFirst, pendingSecond]);
 
       expect(mockImageUtils.extractImageEmbeds).toHaveBeenCalledTimes(1);
@@ -1968,7 +1993,9 @@ describe('content-loader', () => {
   // The raw width in the key made every card size change a miss for every file
   describe('YouTube target width in the image key', () => {
     it('shares one result between widths that select the same rung ladder, and not across ladders', async () => {
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
       const load = (youtubeTargetWidth: number) =>
         loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap(), {
           youtubeTargetWidth,
@@ -1986,7 +2013,9 @@ describe('content-loader', () => {
 
     // With YouTube embeds off the rung changes nothing, so a card size change must not miss
     it('shares one result across rung ladders while YouTube embeds are off', async () => {
-      mockImageUtils.extractImageEmbeds.mockResolvedValue(['embed.png']);
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
       const load = (youtubeTargetWidth: number) =>
         loadImageForEntry(mockFile, mockApp, [], 'always', new WeakMap(), {
           includeYoutube: false,

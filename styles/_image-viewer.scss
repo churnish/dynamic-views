@@ -242,8 +242,8 @@ body.is-phone .dynamic-views-image-embed.is-zoomed .dynamic-views-viewer-close {
 
 /* No drag-layer overrides here, deliberately. The previous rules raised `.workspace-drop-overlay` by redefining `--layer-dragged-item` as 51, which silently demoted Obsidian's drag ghost from the native 80 the `body` layer block gives it (app.css:2415) to below notices, menus and tooltips for as long as any image viewer was open. Line numbers read against Obsidian 1.13.6; re-resolve by symbol. */
 
-/* Suppress card focus ring while image viewer is open — keyboard events trigger :focus-visible on the still-focused card, which is a visual artifact. Reset to normal card border instead of none (::after is shared). */
-body.dynamic-views-image-zoomed .dynamic-views .card:focus-visible::after {
+/* No focus ring on the source card while its image viewer is open. The clone takes focus on open, so this is reachable only by Tab escaping it back onto the card, whose ring would sit under the backdrop. Keyed on the card's own `viewer-active` rather than a body class, so toggling it restyles that card alone, never every card in the view; (0,4,1) beats the ring's (0,3,2) in _focus.scss. Resets to the card's own border rather than none, since `::after` is shared. */
+.dynamic-views .card.viewer-active:focus-visible::after {
   box-shadow: inset 0 0 0 1px
     var(
       --card-border-color-rendered,
@@ -296,15 +296,7 @@ body:not(.is-mobile) .dynamic-views-image-embed.is-zoomed img {
   cursor: grabbing !important;
 }
 
-/* Image viewer cursor — requires .interact, which means the card is pressed OR hovered, not hover intent alone. Its hover-only half is .interact-hover. */
-body:not(.dynamic-views-image-viewer-disabled)
-  .dynamic-views
-  .card.interact
-  .card-thumbnail
-  img {
-  cursor: zoom-in;
-}
-
+/* Image viewer cursor — requires .interact, which means the card is pressed OR hovered, not hover intent alone. Its hover-only half is .interact-hover. Set on the embed alone: its `img` is `pointer-events: none` below, so it is never the hit-test target whose cursor shows. */
 body:not(.dynamic-views-image-viewer-disabled)
   .dynamic-views
   .card.interact
@@ -327,6 +319,7 @@ body:not(.dynamic-views-image-viewer-disabled)
   pointer-events: auto;
 }
 
+/* Beats `.dynamic-views .card-thumbnail img { pointer-events: auto }` in card/_previews.scss, (0,3,2) to (0,2,1), so a press on a card image always lands on its embed */
 body:not(.dynamic-views-image-viewer-disabled)
   .dynamic-views
   .dynamic-views-image-embed
@@ -334,20 +327,7 @@ body:not(.dynamic-views-image-viewer-disabled)
   pointer-events: none;
 }
 
-body:not(.dynamic-views-image-viewer-disabled)
-  .dynamic-views
-  .card.interact
-  .dynamic-views-image-embed
-  img {
-  cursor: zoom-in;
-}
-
-/* Reset zoom cursor when all card images are broken — must match specificity of interact zoom-in rules above */
-body:not(.dynamic-views-image-viewer-disabled)
-  .dynamic-views
-  .card.no-valid-images.interact
-  .card-thumbnail
-  img,
+/* Reset zoom cursor when all card images are broken — each interact arm carries its zoom-in counterpart's selector plus `.no-valid-images`, which is what outranks it */
 body:not(.dynamic-views-image-viewer-disabled)
   .dynamic-views
   .card.no-valid-images.interact
@@ -360,18 +340,8 @@ body:not(.dynamic-views-image-viewer-disabled)
   .dynamic-views-image-embed,
 body:not(.dynamic-views-image-viewer-disabled)
   .dynamic-views
-  .card.no-valid-images.interact
-  .dynamic-views-image-embed
-  img,
-body:not(.dynamic-views-image-viewer-disabled)
-  .dynamic-views
   .card.no-valid-images
-  .dynamic-views-image-embed,
-body:not(.dynamic-views-image-viewer-disabled)
-  .dynamic-views
-  .card.no-valid-images
-  .dynamic-views-image-embed
-  img {
+  .dynamic-views-image-embed {
   cursor: inherit;
 }
 

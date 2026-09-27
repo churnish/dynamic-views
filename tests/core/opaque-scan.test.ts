@@ -223,7 +223,7 @@ describe('opaque-scan', () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue(content);
       const embeds = await extractImageEmbeds(mockFile, mockApp);
       return {
-        embedKept: embeds.includes(RESOURCE_PATH),
+        embedKept: embeds.urls.includes(RESOURCE_PATH),
         markerKept: sanitizeForTextPreview(content, 'never').includes('MARKER'),
       };
     }

@@ -7,7 +7,12 @@ import type { TFile } from 'obsidian';
 import { BasesEntry, Platform, QueryController } from 'obsidian';
 import { CardData } from '../core/card-data';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
+import { afterTwoFrames } from '../utils/after-two-frames';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
+import {
+  releaseCardImages,
+  releaseDiscardedCardImages,
+} from '../utils/image-release';
 import {
   basesEntryToCardData,
   createCardDataContext,
@@ -114,7 +119,7 @@ import {
   COVER_ROW_EQUALIZE,
   POSTER_ROW_EQUALIZE,
   equalizeRowRatios,
-  type RowEqualizeConfig,
+  type RowEqualizeContext,
 } from './grid-equalize';
 
 function setHoverScaleForCards(cards: HTMLElement[]): void {
@@ -294,7 +299,10 @@ export class DynamicViewsGridView extends CardViewShared {
       // synchronous so no paint occurs between emptying the group and adjusting
       // scroll (prevents flicker). Empty first so the measurement reflects
       // the final layout (group content removed).
-      if (groupEl) groupEl.empty();
+      if (groupEl) {
+        releaseDiscardedCardImages(groupEl);
+        groupEl.empty();
+      }
 
       // Find matching groupKey for VirtualItem cleanup
       let matchingGroupKey: string | undefined;
@@ -1272,6 +1280,8 @@ export class DynamicViewsGridView extends CardViewShared {
       this.focusState.cardIndex = 0;
 
       // Clear and re-render
+      // Released ahead of empty(), which leaves the old cards out of reach; deferred so the redraw's cards can join downloads still in flight
+      releaseDiscardedCardImages(this.containerEl);
       this.containerEl.empty();
       this.measureLane = null;
 
@@ -1848,12 +1858,10 @@ export class DynamicViewsGridView extends CardViewShared {
       // Clear skip-cover-fade after cached image load events have fired.
       // Double-rAF lets the browser process queued load events for cached images
       // before removing the class (matching handleImageLoad's double-rAF timing).
-      this.win.requestAnimationFrame(() => {
-        this.win.requestAnimationFrame(() => {
-          this.scrollEl
-            .closest('.workspace-leaf-content')
-            ?.classList.remove('skip-cover-fade');
-        });
+      afterTwoFrames(this.win, () => {
+        this.scrollEl
+          .closest('.workspace-leaf-content')
+          ?.classList.remove('skip-cover-fade');
       });
 
       // Note: Don't reset isLoading here - scroll listener may have started a batch
@@ -2036,6 +2044,8 @@ export class DynamicViewsGridView extends CardViewShared {
           vItem.handle?.cleanup();
           this.cardRenderer.abortCardRerenderControllers(vItem.el);
           this.cardResizeObserver?.unobserve(vItem.el);
+          // The old picture's download runs on unless released; deferred for the frames the new card shares
+          releaseDiscardedCardImages(vItem.el);
           vItem.el.remove();
 
           // Render straight back into the card's slot, connected, so the offsetWidth reads after it still see the grid cell. Uses cached index instead of hardcoded 0.
@@ -2710,11 +2720,7 @@ export class DynamicViewsGridView extends CardViewShared {
     this.cardRenderer.abortCardRerenderControllers(item.el);
     this.cardResizeObserver?.unobserve(item.el);
     this.scrollMountLockedEls.delete(item.el);
-    // Hint WKWebView to release decoded image bitmaps sooner
-    for (const img of item.el.querySelectorAll('img')) {
-      img.removeAttribute('src');
-      img.removeAttribute('srcset');
-    }
+    releaseCardImages(item.el);
     item.el = null;
     item.handle = null;
   }
@@ -3338,8 +3344,7 @@ export class DynamicViewsGridView extends CardViewShared {
           return;
         }
         this.remeasureMountedCards();
-        this.equalizeRowCoverHeights();
-        this.equalizeRowPosterHeights();
+        this.equalizeRowHeights();
       });
     });
   }
@@ -3373,8 +3378,7 @@ export class DynamicViewsGridView extends CardViewShared {
     this.scrollMountLockedEls.clear();
     this.cardResizeDirty = false;
     this.remeasureMountedCards();
-    this.equalizeRowCoverHeights();
-    this.equalizeRowPosterHeights();
+    this.equalizeRowHeights();
   }
 
   private remeasureMountedCards(): void {
@@ -3516,25 +3520,19 @@ export class DynamicViewsGridView extends CardViewShared {
     }
   }
 
-  /** Equalize image ratios within each row — the pass itself lives in grid-equalize.ts, where tests drive it directly. */
-  private equalizeRowHeights(config: RowEqualizeConfig): void {
+  /** Equalize image ratios within each row, covers and posters both — the pass itself lives in grid-equalize.ts, where tests drive it directly. Both run on every call: each opens on a format check, so the format the view is not showing costs nothing. */
+  private equalizeRowHeights(): void {
     if (!this.containerEl?.isConnected) return;
-    equalizeRowRatios(config, {
+    const context: RowEqualizeContext = {
       settings: this.lastRenderedSettings,
       isPaneCollapsed: () => this.scrollEl.clientHeight === 0,
       groups: this.virtualItemsByGroup,
       columns: this.lastColumnCount,
       readAspectRatio: (el) =>
         this.win.getComputedStyle(el).getPropertyValue('--actual-aspect-ratio'),
-    });
-  }
-
-  private equalizeRowCoverHeights(): void {
-    this.equalizeRowHeights(COVER_ROW_EQUALIZE);
-  }
-
-  private equalizeRowPosterHeights(): void {
-    this.equalizeRowHeights(POSTER_ROW_EQUALIZE);
+    };
+    equalizeRowRatios(COVER_ROW_EQUALIZE, context);
+    equalizeRowRatios(POSTER_ROW_EQUALIZE, context);
   }
 
   private onMountRemeasure(): void {
@@ -3577,8 +3575,7 @@ export class DynamicViewsGridView extends CardViewShared {
     }
 
     this.remeasureMountedCards();
-    this.equalizeRowCoverHeights();
-    this.equalizeRowPosterHeights();
+    this.equalizeRowHeights();
 
     // Defer clearing — ResizeObserver callbacks from lock release fire
     // between RAF and paint (same frame). Previously-mounted cards in
@@ -3590,8 +3587,7 @@ export class DynamicViewsGridView extends CardViewShared {
       if (this.cardResizeDirty) {
         this.cardResizeDirty = false;
         this.remeasureMountedCards();
-        this.equalizeRowCoverHeights();
-        this.equalizeRowPosterHeights();
+        this.equalizeRowHeights();
       }
     });
   }
@@ -3708,6 +3704,8 @@ export class DynamicViewsGridView extends CardViewShared {
     this.renderState.abortController?.abort();
     this.clearPendingDeleteFocus();
     this.focusCleanup?.();
+    // The cards are discarded with the view, and a discarded img keeps downloading; deferred so a view switched to can join downloads still in flight
+    releaseDiscardedCardImages(this.containerEl);
     this.cardRenderer.cleanup(true); // Force image viewer cleanup on view destruction
   }
 

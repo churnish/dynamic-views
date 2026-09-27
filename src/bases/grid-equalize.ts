@@ -12,7 +12,7 @@ import type { VirtualItem } from '../core/virtual-scroll';
 
 /** One image format's equalization rules. */
 export interface RowEqualizeConfig {
-  expectedFormat: string;
+  expectedFormat: ResolvedSettings['imageFormat'];
   matchCard: (el: HTMLElement) => boolean;
   /** Cards failing this contribute ratio 0 instead of their own value.
    *  Omitted = every matched card contributes. */

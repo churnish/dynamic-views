@@ -135,7 +135,12 @@ import {
   type ScrollAnchor,
 } from '../core/virtual-scroll';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
+import { afterTwoFrames } from '../utils/after-two-frames';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
+import {
+  releaseCardImages,
+  releaseDiscardedCardImages,
+} from '../utils/image-release';
 import { isCorrectionBlocked } from './correction-guards';
 
 /** Masonry layout dimensions derived without reading a single card's DOM */
@@ -203,7 +208,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private lastLayoutWidth: number = 0;
 
   private masonryContainer: HTMLElement | null = null;
-  private virtualItemCount: number = 50;
+  private virtualItemCount = 0;
   private isLoading: boolean = false;
   private batchLayoutPending: boolean = false;
   /** Data update arrived while a batch held isLoading — replayed when the batch settles or bails. */
@@ -346,6 +351,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // scroll (prevents flicker). Empty first so the measurement reflects
       // the final layout (group content removed).
       if (groupEl) {
+        releaseDiscardedCardImages(groupEl);
         groupEl.empty();
 
         // Clean up virtualItems for the collapsed group. Read the per-group
@@ -600,8 +606,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.momentumFlushScheduled = true;
       this.win.requestAnimationFrame(() => {
         this.momentumFlushScheduled = false;
-        if (!this.pendingImageRelayout || this.correctionBlocked()) return;
+        if (!this.pendingImageRelayout) return;
+        // Cleared before the block check, as in the layout function's image-load frame, so the next image load re-arms
         this.pendingImageRelayout = false;
+        if (this.correctionBlocked()) return;
         this.remeasureAndReposition();
       });
     }
@@ -706,9 +714,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     // Get plugin settings for feature flags
     const pluginSettings = plugin.persistenceManager.getPluginSettings();
-
-    // Placeholder - calculated dynamically on first render
-    this.virtualItemCount = 0;
 
     // Setup swipe prevention on mobile if enabled
     setupBasesSwipePrevention(this.containerEl, this.app, pluginSettings);
@@ -1322,6 +1327,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.focusState.cardIndex = 0;
 
       // Clear and re-render
+      // Released ahead of empty(), which leaves the old cards out of reach; deferred so the redraw's cards can join downloads still in flight
+      releaseDiscardedCardImages(this.containerEl);
       this.containerEl.empty();
 
       // Reset batch append state for full re-render — preserve the ephemeral
@@ -1643,12 +1650,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // Clear skip-cover-fade after cached image load events have fired.
       // Double-rAF lets the browser process queued load events for cached images
       // before removing the class (matching handleImageLoad's double-rAF timing).
-      this.win.requestAnimationFrame(() => {
-        this.win.requestAnimationFrame(() => {
-          this.scrollEl
-            .closest('.workspace-leaf-content')
-            ?.classList.remove('skip-cover-fade');
-        });
+      afterTwoFrames(this.win, () => {
+        this.scrollEl
+          .closest('.workspace-leaf-content')
+          ?.classList.remove('skip-cover-fade');
       });
     })().catch((e) => console.error('Dynamic Views: render failed', e));
   }
@@ -1664,14 +1669,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Profiling showed chunked async caused layout thrashing (224 InvalidateLayout events)
     this.updateLayoutRef.current = (source?: LayoutSource) => {
       if (!this.masonryContainer) return;
-      // Use cached width from ResizeObserver for resize sources (avoids forced reflow).
-      // Other sources fall back to getBoundingClientRect.
-      const containerWidth =
-        source === 'resize-observer' && this.pendingResizeWidth !== null
-          ? this.pendingResizeWidth
-          : Math.floor(this.masonryContainer.getBoundingClientRect().width);
-
-      if (containerWidth === 0) return;
 
       // Suppress full relayouts while an incremental batch layout is pending.
       // Image load callbacks would corrupt groupLayoutResults by including
@@ -1682,36 +1679,21 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // unmounted cards. Full relayout would see only mounted cards and
       // scramble VirtualItem positions. Allow specific sources that need
       // full DOM by remounting all items first.
+      // resize-observer is allowed through as well: its fast path measures mounted cards only.
       const hasUnmountedItems = this.virtualItems.some(
         (v) => !v.el && v.height > 0
       );
-
-      if (hasUnmountedItems) {
-        if (source === 'expand-group') {
-          // Fallback for an expand layoutExpandedGroup declined — before any layout, or after the width changed. Remount all items for accurate full-DOM measurement
-          for (const item of this.virtualItems) {
-            if (!item.el && item.height > 0) {
-              const container =
-                this.groupContainers.get(item.groupKey) ??
-                this.masonryContainer;
-              if (container && this.lastRenderedSettings) {
-                this.mountVirtualItem(
-                  item,
-                  container,
-                  this.lastRenderedSettings
-                );
-              }
-            }
-          }
-        } else if (source === 'resize-observer') {
-          // Allow through — fast path measures mounted cards only.
-        } else {
-          return;
-        }
+      if (
+        hasUnmountedItems &&
+        source !== 'expand-group' &&
+        source !== 'resize-observer'
+      ) {
+        return;
       }
 
       // Coalesce image-load relayouts — one layout per frame instead of one per image.
       // Without this, 60 cover images loading triggers 60 independent full relayouts.
+      // No width gate ahead of this block: a background tab still runs animation frames, so what keeps its continuations off a hidden pane is remeasureAndReposition()'s own hidden-pane bail.
       if (source === 'image-load') {
         if (!this.pendingImageRelayout) {
           this.pendingImageRelayout = true;
@@ -1727,13 +1709,40 @@ export class DynamicViewsMasonryView extends CardViewShared {
             return;
           }
           this.win.requestAnimationFrame(() => {
-            if (!this.pendingImageRelayout || this.correctionBlocked()) return;
+            if (!this.pendingImageRelayout) return;
+            // Cleared before the block check: a blocked frame that left it set made every later image load find it set and schedule nothing
             this.pendingImageRelayout = false;
+            if (this.correctionBlocked()) return;
             this.remeasureAndReposition();
           });
         }
         return;
       }
+
+      // Read only past the read-free early-outs above: a scroll-back remount of a cached image calls in with image-load from inside the mount loop, and a read ahead of them forced a layout per remounted card.
+      // Use cached width from ResizeObserver for resize sources (avoids forced reflow).
+      // Other sources fall back to getBoundingClientRect.
+      const containerWidth =
+        source === 'resize-observer' && this.pendingResizeWidth !== null
+          ? this.pendingResizeWidth
+          : Math.floor(this.masonryContainer.getBoundingClientRect().width);
+
+      // Zero on a hidden pane, whose cards would all measure 0 tall. Ahead of the expand-group remount below as well, so a tab switched away during an expand's content load mounts nothing.
+      if (containerWidth === 0) return;
+
+      if (hasUnmountedItems && source === 'expand-group') {
+        // Fallback for an expand layoutExpandedGroup declined — before any layout, or after the width changed. Remount all items for accurate full-DOM measurement
+        for (const item of this.virtualItems) {
+          if (!item.el && item.height > 0) {
+            const container =
+              this.groupContainers.get(item.groupKey) ?? this.masonryContainer;
+            if (container && this.lastRenderedSettings) {
+              this.mountVirtualItem(item, container, this.lastRenderedSettings);
+            }
+          }
+        }
+      }
+
       // A direct relayout (resize, initial-render) subsumes any pending image relayout
       this.pendingImageRelayout = false;
 
@@ -2432,6 +2441,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const gap = this.lastLayoutGap;
     const isGrouped = this.containerEl.classList.contains('is-grouped');
     if (!settings || cardWidth <= 0) return false;
+    // A hidden pane reads every mounted card's offsetHeight as 0, which the drift check below takes for real shrinkage: it zeroes those items' heights and stacks the cards at the top of each column. A frame or timer queued before a tab switch still lands here, because the correction block a hide arms comes from the container observer's width-0 delivery, which runs after that frame's animation callbacks. Ahead of the explicit-height strip and the offset refresh, so hasExplicitScrollHeights stays raised for the next idle pass and no offset is cached from zero rects.
+    if (this.isPaneHidden()) return false;
     const minColumns = settings.minimumColumns;
 
     // Lazy offset refresh: when updateCachedGroupOffsets was skipped in the
@@ -2464,7 +2475,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     if (firstMounted) void firstMounted.el!.offsetHeight;
 
     // Quick check: does any mounted item need repositioning?
-    // No collapsed-pane bail here, unlike Grid's remeasureMountedCards: every path into this method is already blocked while the tab is hidden — the layout function bails at containerWidth 0, the correction timer bails on its own rect read, and the card ResizeObserver is suppressed by the pending-correction block. Masonry's virtualItems geometry is measurably unchanged across a hide, so there are no zeroed heights to guard against.
     let needsReposition = false;
     for (const item of this.virtualItems) {
       // Tolerance absorbs sub-pixel rounding from offsetHeight
@@ -3034,9 +3044,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
   private cacheCardVerticalPadding(el: HTMLElement): void {
     if (this.cardVerticalPadding !== null) return;
-    const win = el.ownerDocument.defaultView;
-    if (!win) return;
-    const cs = win.getComputedStyle(el);
+    const cs = getOwnerWindow(el).getComputedStyle(el);
     this.cardVerticalPadding =
       parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
   }
@@ -3239,11 +3247,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       el.style.removeProperty('contain-intrinsic-height');
     }
     el.style.removeProperty('height');
-    // Hint WKWebView to release decoded image bitmaps sooner
-    for (const img of el.querySelectorAll('img')) {
-      img.removeAttribute('src');
-      img.removeAttribute('srcset');
-    }
+    releaseCardImages(el);
     this.cardResizeObserver?.unobserve(el);
     // Removes the slot's only child, so no sibling invalidation; the slot stays, since removing it would be a mid-list removal.
     el.remove();
@@ -3848,6 +3852,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
           const parent = item.el.parentElement;
           if (!parent) continue;
           const nextSibling = item.el.nextSibling;
+          // The old picture's download runs on unless released; deferred for the frames the new card shares
+          releaseDiscardedCardImages(item.el);
           item.el.remove();
 
           // Detached scratch parent — renderCard() builds into it, but only
@@ -4353,21 +4359,11 @@ export class DynamicViewsMasonryView extends CardViewShared {
         );
 
         const allNewCards = [...newCardsPerGroup.values()].flat();
-        const runAfterLayout = (fn: () => void) => {
-          this.win.requestAnimationFrame(() => {
-            if (!this.containerEl?.isConnected) {
-              this.abandonBatch();
-              return;
-            }
-            this.win.requestAnimationFrame(() => {
-              if (!this.containerEl?.isConnected) {
-                this.abandonBatch();
-                return;
-              }
-              fn();
-            });
+        const runAfterLayout = (fn: () => void) =>
+          afterTwoFrames(this.win, fn, {
+            isStale: () => !this.containerEl?.isConnected,
+            onStale: () => this.abandonBatch(),
           });
-        };
 
         // Deliberately conservative: requires BOTH cover and poster fixed even
         // though only one format may be active — a false negative here only
@@ -4376,30 +4372,16 @@ export class DynamicViewsMasonryView extends CardViewShared {
         if (isFixedCoverHeight && isFixedPosterHeight) {
           runAfterLayout(runPerGroupLayout);
         } else {
-          const newCardImages = allNewCards
+          // The batch rendered into connected slots, so the image loaders already marked every card whose ratio was cached or measured synchronously during renderCard; only the rest need a load wait. A thumbnail's img sits inside an image embed, so the embed query covers it.
+          const uncachedImages = allNewCards
+            .filter((card) => !card.classList.contains('image-ratio-known'))
             .flatMap((card) => [
               card.querySelector<HTMLImageElement>(
                 '.dynamic-views-image-embed img'
               ),
-              card.querySelector<HTMLImageElement>('.card-thumbnail img'),
               card.querySelector<HTMLImageElement>('.card-poster img'),
             ])
             .filter((img): img is HTMLImageElement => img !== null);
-
-          const uncachedImages = newCardImages.filter((img) => {
-            const cachedRatio = getCachedAspectRatio(img.src);
-            if (cachedRatio !== undefined) {
-              const card = img.closest<HTMLElement>('.card');
-              if (card) {
-                card.style.setProperty(
-                  '--actual-aspect-ratio',
-                  cachedRatio.toString()
-                );
-              }
-              return false;
-            }
-            return true;
-          });
 
           if (uncachedImages.length === 0) {
             runAfterLayout(runPerGroupLayout);
@@ -4652,6 +4634,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
     this.teardownEmbedScrollFade();
     this.clearPendingDeleteFocus();
     this.focusCleanup?.();
+    // The cards are discarded with the view, and a discarded img keeps downloading; deferred so a view switched to can join downloads still in flight
+    releaseDiscardedCardImages(this.containerEl);
     this.cardRenderer.cleanup(true); // Force image viewer cleanup on view destruction
   }
   // #endregion Cleanup

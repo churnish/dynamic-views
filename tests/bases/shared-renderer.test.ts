@@ -20,6 +20,8 @@ vi.mock('../../src/core/image-loader', () => {
   return {
     setupImageLoadHandler: vi.fn(),
     setupBackdropImageLoader: vi.fn(),
+    // Stubbed: the fallback's own behavior is pinned in tests/core/image-loader.test.ts, and the suite below asserts what the renderer hands it
+    setupSequentialFallback: vi.fn(),
     handleImageLoad: vi.fn(),
     scheduleAllImagesFailed: vi.fn(),
     markImageBroken: vi.fn(),
@@ -187,9 +189,10 @@ import {
 } from '../../src/core/slideshow';
 import {
   brokenImageUrls,
-  markImageBroken,
   scheduleAllImagesFailed,
+  setupSequentialFallback,
 } from '../../src/core/image-loader';
+import { frameRaw } from '../../src/core/frame-state';
 import { measureCardPairsBatch } from '../../src/core/property-measure';
 import { findLinksInText } from '../../src/utils/link-parser';
 import { createPreloadBrokenHandler } from '../../src/core/slideshow';
@@ -286,7 +289,7 @@ class InertResizeObserver {
 /**
  * Register the setup every renderCard suite shares, and return a reader for the container each test mounts its card into.
  *
- * Installs the inert ResizeObserver and the jsdom window as every card's owner, and pins the empty-value marker. Each test gets a fresh container attached to the document, removed after it. A suite's own beforeEach runs after this one, so it can override any of these.
+ * Installs the inert ResizeObserver and the jsdom window as every card's owner. Each test gets a fresh container attached to the document, removed after it. A suite's own beforeEach runs after this one, so it can override any of these.
  */
 function useCardContainer(): () => HTMLElement {
   let container: HTMLElement;
@@ -2303,34 +2306,70 @@ describe('per-card colour overrides', () => {
   });
 });
 
-describe('renderCard — colour cover', () => {
+/** One stand-in cover: the card field that selects it, the card-level marker it sets, and the check for what fills it. */
+interface StandInCoverCase {
+  kind: 'color' | 'icon' | 'emoji';
+  fields: Partial<CardData>;
+  /** The card-level twin of the surface marker, or null for a color, whose surface is a tinted one. */
+  cardMarker: string | null;
+  checkFill: (coverEl: HTMLElement) => void;
+}
+
+describe.each<StandInCoverCase>([
+  {
+    kind: 'color',
+    fields: { imageColor: 'red' },
+    cardMarker: null,
+    checkFill: (coverEl) => {
+      expect(
+        coverEl.style.getPropertyValue('--dynamic-views-image-color')
+      ).toBe('red');
+    },
+  },
+  {
+    kind: 'icon',
+    fields: { imageIcon: 'lucide-mails' },
+    cardMarker: 'has-image-icon',
+    // The mock setIcon records the id it was handed rather than building an SVG
+    checkFill: (coverEl) => {
+      expect(coverEl.getAttribute('data-icon')).toBe('lucide-mails');
+    },
+  },
+  {
+    kind: 'emoji',
+    fields: { imageEmoji: '🎉' },
+    cardMarker: 'has-image-emoji',
+    // Two levels are required: container-type: size on the padding-driven .card-cover resolves cqmin to 0px, so the abspos child is the container
+    checkFill: (coverEl) => {
+      const box = coverEl.querySelector<HTMLElement>(
+        '.dynamic-views-image-emoji'
+      );
+      expect(box).not.toBeNull();
+      expect(box!.children).toHaveLength(1);
+      expect(box!.firstElementChild!.tagName).toBe('SPAN');
+      expect(box!.firstElementChild!.textContent).toBe('🎉');
+    },
+  },
+])('renderCard — $kind cover', ({ kind, fields, cardMarker, checkFill }) => {
   const app = makeRenderApp();
-
-  const cardData = () =>
-    ({
-      path: 'Note.md',
-      title: 'Note',
-      imageColor: 'red',
-      properties: [],
-    }) as unknown as CardData;
-
-  const settings = () =>
-    ({
-      ...VIEW_DEFAULTS,
-      imageFormat: 'cover',
-      imagePosition: 'top',
-      imageProperty: 'note.swatch',
-    }) as ResolvedSettings;
-
   const container = useCardContainer();
   let cardEl: HTMLElement;
 
   beforeEach(() => {
     cardEl = rendererFor(app).renderCard(
       container(),
-      cardData(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        properties: [],
+        ...fields,
+      } as unknown as CardData,
       NOTE_ENTRY,
-      settings()
+      viewSettings({
+        imageFormat: 'cover',
+        imagePosition: 'top',
+        imageProperty: 'note.swatch',
+      })
     ).el;
   });
 
@@ -2343,15 +2382,20 @@ describe('renderCard — colour cover', () => {
     );
   });
 
-  it('builds a marked cover carrying the colour', () => {
+  it('builds a marked cover carrying its fill', () => {
     const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
 
     expect(coverEl).not.toBeNull();
-    expect(coverEl!.classList.contains('image-color')).toBe(true);
-    expect(coverEl!.style.getPropertyValue('--dynamic-views-image-color')).toBe(
-      'red'
-    );
+    expect(coverEl!.classList.contains(`image-${kind}`)).toBe(true);
     expect(cardEl.classList.contains('has-cover')).toBe(true);
+    checkFill(coverEl!);
+  });
+
+  // The forced-tint text overrides key on the card, and :has() is barred here
+  it('marks the card so forced tints can exclude an untinted surface', () => {
+    for (const marker of ['has-image-icon', 'has-image-emoji']) {
+      expect(cardEl.classList.contains(marker)).toBe(marker === cardMarker);
+    }
   });
 
   it('builds no image and no placeholder', () => {
@@ -2362,65 +2406,51 @@ describe('renderCard — colour cover', () => {
   });
 });
 
-describe('renderCard — icon cover', () => {
+// Every format builds its stand-in through the same builder as the cover, which the suites above pin in detail
+describe('renderCard — stand-in poster, backdrop and thumbnail', () => {
   const app = makeRenderApp();
-
-  const cardData = () =>
-    ({
-      path: 'Note.md',
-      title: 'Note',
-      imageIcon: 'lucide-mails',
-      properties: [],
-    }) as unknown as CardData;
-
-  const settings = () =>
-    ({
-      ...VIEW_DEFAULTS,
-      imageFormat: 'cover',
-      imagePosition: 'top',
-      imageProperty: 'note.swatch',
-    }) as ResolvedSettings;
-
   const container = useCardContainer();
-  let cardEl: HTMLElement;
 
-  beforeEach(() => {
-    cardEl = rendererFor(app).renderCard(
+  const render = (imageFormat: 'poster' | 'backdrop' | 'thumbnail') =>
+    rendererFor(app).renderCard(
       container(),
-      cardData(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        imageIcon: 'lucide-mails',
+        properties: [],
+      } as unknown as CardData,
       NOTE_ENTRY,
-      settings()
+      viewSettings({ imageFormat, imageProperty: 'note.swatch' })
     ).el;
-  });
 
-  // Same reason as the colour cover: nothing ever loads to measure the box
-  it('declares the ratio up front', () => {
-    expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
-    expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
-      'var(--dynamic-views-image-aspect-ratio)'
-    );
-  });
+  it.each([
+    { imageFormat: 'poster', surface: '.card-poster', cardClass: 'has-poster' },
+    {
+      imageFormat: 'backdrop',
+      surface: '.card-backdrop',
+      cardClass: 'has-backdrop',
+    },
+    { imageFormat: 'thumbnail', surface: '.card-thumbnail', cardClass: null },
+  ] as const)(
+    'builds a marked $imageFormat carrying the glyph',
+    ({ imageFormat, surface, cardClass }) => {
+      const cardEl = render(imageFormat);
+      const surfaceEl = cardEl.querySelector<HTMLElement>(surface);
 
-  it('builds a marked cover carrying the glyph', () => {
-    const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
+      expect(surfaceEl).not.toBeNull();
+      expect(surfaceEl!.classList.contains('image-icon')).toBe(true);
+      expect(surfaceEl!.getAttribute('data-icon')).toBe('lucide-mails');
+      if (cardClass) expect(cardEl.classList.contains(cardClass)).toBe(true);
+      expect(cardEl.querySelector('img')).toBeNull();
+    }
+  );
 
-    expect(coverEl).not.toBeNull();
-    expect(coverEl!.classList.contains('image-icon')).toBe(true);
-    // The mock setIcon records the id it was handed rather than building an SVG
-    expect(coverEl!.getAttribute('data-icon')).toBe('lucide-mails');
-    expect(cardEl.classList.contains('has-cover')).toBe(true);
-  });
+  // The fade mode's veil lives in the gradient child, so a poster with nothing to load needs one as much as an image poster does
+  it('gives a stand-in poster its gradient', () => {
+    const posterEl = render('poster').querySelector('.card-poster');
 
-  // The forced-tint text overrides key on the card, and :has() is barred here
-  it('marks the card so forced tints can exclude it', () => {
-    expect(cardEl.classList.contains('has-image-icon')).toBe(true);
-  });
-
-  it('builds no image and no placeholder', () => {
-    expect(cardEl.querySelector('img')).toBeNull();
-    expect(cardEl.querySelector('.dynamic-views-image-embed')).toBeNull();
-    expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
-    expect(cardEl.classList.contains('has-cover-placeholder')).toBe(false);
+    expect(posterEl!.querySelector(':scope > .poster-gradient')).not.toBeNull();
   });
 });
 
@@ -3522,76 +3552,6 @@ describe('title emoji', () => {
   });
 });
 
-describe('renderCard — emoji cover', () => {
-  const app = makeRenderApp();
-
-  const cardData = () =>
-    ({
-      path: 'Note.md',
-      title: 'Note',
-      imageEmoji: '🎉',
-      properties: [],
-    }) as unknown as CardData;
-
-  const settings = () =>
-    ({
-      ...VIEW_DEFAULTS,
-      imageFormat: 'cover',
-      imagePosition: 'top',
-      imageProperty: 'note.swatch',
-    }) as ResolvedSettings;
-
-  const container = useCardContainer();
-  let cardEl: HTMLElement;
-
-  beforeEach(() => {
-    cardEl = rendererFor(app).renderCard(
-      container(),
-      cardData(),
-      NOTE_ENTRY,
-      settings()
-    ).el;
-  });
-
-  // Same reason as the colour and icon covers: nothing ever loads to measure
-  it('declares the ratio up front', () => {
-    expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
-    expect(cardEl.style.getPropertyValue('--actual-aspect-ratio')).toBe(
-      'var(--dynamic-views-image-aspect-ratio)'
-    );
-  });
-
-  // Two levels are required: container-type: size on the padding-driven
-  // .card-cover resolves cqmin to 0px, so the abspos child is the container
-  it('builds the two-element emoji structure', () => {
-    const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
-
-    expect(coverEl).not.toBeNull();
-    expect(coverEl!.classList.contains('image-emoji')).toBe(true);
-
-    const box = coverEl!.querySelector<HTMLElement>(
-      '.dynamic-views-image-emoji'
-    );
-    expect(box).not.toBeNull();
-    expect(box!.children).toHaveLength(1);
-    expect(box!.firstElementChild!.tagName).toBe('SPAN');
-    expect(box!.firstElementChild!.textContent).toBe('🎉');
-    expect(cardEl.classList.contains('has-cover')).toBe(true);
-  });
-
-  // The forced-tint text overrides key on the card, and :has() is barred here
-  it('marks the card so forced tints can exclude it', () => {
-    expect(cardEl.classList.contains('has-image-emoji')).toBe(true);
-  });
-
-  it('builds no image and no placeholder', () => {
-    expect(cardEl.querySelector('img')).toBeNull();
-    expect(cardEl.querySelector('.dynamic-views-image-embed')).toBeNull();
-    expect(cardEl.querySelector('.card-cover-placeholder')).toBeNull();
-    expect(cardEl.classList.contains('has-cover-placeholder')).toBe(false);
-  });
-});
-
 describe('renderCard — multi-glyph emoji cover', () => {
   const app = makeRenderApp();
 
@@ -3717,7 +3677,6 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     // Mutated directly (not a fresh object per test), so tests that flip it
     // must restore it or the flag would leak into every test defined after.
     app.isMobile = false;
-    document.body.classList.remove('is-mobile');
   });
 
   // A failure from an earlier draw, a temporary one included, must not hide the picture: each draw tries it again, as native Cards view does
@@ -3774,10 +3733,9 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     );
   });
 
-  // Slide is desktop-only: the is-mobile body class routes a cover to the scrub surface whatever the setting says.
+  // Slide is desktop-only: mobile routes a cover to the scrub surface whatever the setting says.
   it('renders a scrub surface on mobile even in slide mode', () => {
     app.isMobile = true;
-    document.body.classList.add('is-mobile');
     coverNavigation = 'slide';
 
     const cardEl = render('cover');
@@ -3808,12 +3766,12 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
 
   // Slide is desktop-only now, so renderSlideshow wires hover-zoom eligibility
   // unconditionally — there is no longer a mobile branch to skip it.
-  it('wires hover-zoom eligibility on the slide path regardless of isMobile', () => {
-    app.isMobile = true;
+  it('wires hover-zoom eligibility on the slide path', () => {
     coverNavigation = 'slide';
 
-    render('cover');
+    const cardEl = render('cover');
 
+    expect(cardEl.querySelector('.card-cover-slideshow')).not.toBeNull();
     expect(setupHoverZoomEligibility).toHaveBeenCalled();
   });
 
@@ -3984,67 +3942,88 @@ describe('renderCard — sequential image fallback', () => {
 
   beforeEach(() => {
     vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
-    vi.mocked(markImageBroken).mockClear();
-    vi.mocked(scheduleAllImagesFailed).mockClear();
+    vi.mocked(setupSequentialFallback).mockClear();
   });
 
+  // The fallback itself is image-loader.ts's, shared with the backdrop loader; the renderer owes it the element, the whole set and how a frame is shown
   it.each([
     ['cover', '.card-cover'],
     ['thumbnail', '.card-thumbnail'],
   ] as const)(
-    'advances a %s to the next image on each failure',
-    (format, surface) => {
-      const img = render(format).querySelector<HTMLImageElement>(
-        `${surface} img`
-      )!;
-      expect(img.getAttribute('src')).toBe(IMAGE_URLS[0]);
-
-      img.dispatchEvent(new Event('error'));
-      expect(img.getAttribute('src')).toBe(IMAGE_URLS[1]);
-
-      img.dispatchEvent(new Event('error'));
-      expect(img.getAttribute('src')).toBe(IMAGE_URLS[2]);
-
-      expect(markImageBroken).toHaveBeenCalledWith(IMAGE_URLS[0]);
-      expect(markImageBroken).toHaveBeenCalledWith(IMAGE_URLS[1]);
-      expect(scheduleAllImagesFailed).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([
-    ['cover', '.card-cover'],
-    ['thumbnail', '.card-thumbnail'],
-  ] as const)(
-    'settles a %s through the shared failure schedule once its last image fails',
+    "hands a %s's element and whole set to the shared fallback",
     (format, surface) => {
       const cardEl = render(format);
       const img = cardEl.querySelector<HTMLImageElement>(`${surface} img`)!;
 
-      for (const _ of IMAGE_URLS) img.dispatchEvent(new Event('error'));
-
-      expect(markImageBroken).toHaveBeenLastCalledWith(IMAGE_URLS[2]);
-      expect(scheduleAllImagesFailed).toHaveBeenCalledTimes(1);
-      expect(scheduleAllImagesFailed).toHaveBeenCalledWith(
+      expect(img.getAttribute('src')).toBe(IMAGE_URLS[0]);
+      expect(setupSequentialFallback).toHaveBeenCalledTimes(1);
+      expect(setupSequentialFallback).toHaveBeenCalledWith(
         img,
         cardEl,
+        IMAGE_URLS,
         expect.objectContaining({
           signal: expect.any(AbortSignal),
           onFailed: expect.any(Function),
+          show: expect.any(Function),
         })
       );
     }
   );
 
-  it('ignores the error a cleared src fires', () => {
+  // The shown source may be the blob fallback's, but the frame record keeps the set entry every broken-image reader looks up
+  it('shows the next frame from its cached blob, recording the set entry', () => {
+    const blobUrl = 'blob:app://obsidian.md/fallback-b';
+    vi.mocked(getCachedBlobUrl).mockImplementation((url) =>
+      url === IMAGE_URLS[1] ? blobUrl : url
+    );
     const img =
       render('cover').querySelector<HTMLImageElement>('.card-cover img')!;
-    img.setAttribute('src', '');
+    const { show } = vi.mocked(setupSequentialFallback).mock.calls[0][3];
 
-    img.dispatchEvent(new Event('error'));
+    show(IMAGE_URLS[1]);
 
-    expect(markImageBroken).not.toHaveBeenCalled();
-    expect(img.getAttribute('src')).toBe('');
+    expect(img.getAttribute('src')).toBe(blobUrl);
+    expect(frameRaw(img)).toBe(IMAGE_URLS[1]);
   });
+});
+
+// Obsidian's createEl applies attr before it appends, building the element in the document the parent's createEl belongs to — the main window's for a view in a popout — so a src passed there would start its load in a document the img then leaves. tests/setup.ts's createEl keeps that order.
+describe('renderCard — card image src', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+  const IMAGE_URL = 'https://example.com/src-order.png';
+
+  it.each(['poster', 'backdrop', 'cover', 'thumbnail'] as const)(
+    'gives a %s image its src only once the img is in the card',
+    (imageFormat) => {
+      const createEl = vi.spyOn(Node.prototype, 'createEl');
+      try {
+        const cardEl = rendererFor(app).renderCard(
+          container(),
+          {
+            path: 'Note.md',
+            title: 'Note',
+            imageUrl: [IMAGE_URL],
+            properties: [],
+          } as unknown as CardData,
+          NOTE_ENTRY,
+          viewSettings({ imageFormat, imageProperty: 'note.image' })
+        ).el;
+
+        expect(cardEl.querySelector('img')?.getAttribute('src')).toBe(
+          IMAGE_URL
+        );
+        const imgCalls = createEl.mock.calls.filter(([tag]) => tag === 'img');
+        expect(imgCalls.length).toBeGreaterThan(0);
+        const srcThroughAttr = imgCalls.filter(
+          ([, info]) => typeof info === 'object' && !!info.attr?.src
+        );
+        expect(srcThroughAttr).toEqual([]);
+      } finally {
+        createEl.mockRestore();
+      }
+    }
+  );
 });
 
 describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
@@ -4074,6 +4053,82 @@ describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
     const stub = makeStub();
     SharedCardRenderer.prototype.cleanup.call(stub as never, true);
     expect(stub.releaseModNavSuppression).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A virtual-scroll unmount runs only the card's own cleanup until the next full render, so whatever the renderer still holds for the card keeps its detached DOM reachable until then
+describe('SharedCardRenderer — per-card cleanup', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  const cardData = (path: string, imageUrl: string[] = []): CardData =>
+    ({ path, title: 'Note', imageUrl, properties: [] }) as unknown as CardData;
+
+  /** The controllers the renderer holds for the cards it has rendered. */
+  const heldControllers = (renderer: SharedCardRenderer) =>
+    (renderer as unknown as { cardAbortControllers: Set<AbortController> })
+      .cardAbortControllers;
+
+  it("drops the card's controller, and only that card's", () => {
+    const renderer = rendererFor(app);
+    const first = renderer.renderCard(
+      container(),
+      cardData('A.md'),
+      NOTE_ENTRY,
+      viewSettings()
+    );
+    renderer.renderCard(
+      container(),
+      cardData('B.md'),
+      NOTE_ENTRY,
+      viewSettings()
+    );
+    expect(heldControllers(renderer).size).toBe(2);
+
+    first.cleanup();
+
+    expect(heldControllers(renderer).size).toBe(1);
+  });
+
+  // A Slide cover runs on its card's signal, so no per-slideshow closure outlives the card
+  it('takes a Slide cover down with its card', () => {
+    // The Slide cover registers with the per-window observer that resets it when the view reappears
+    (
+      window as unknown as { IntersectionObserver: unknown }
+    ).IntersectionObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(createSlideshowNavigator).mockReturnValue({
+      navigate: vi.fn(),
+      reset: vi.fn(),
+    });
+    const renderer = rendererFor(app);
+    const handle = renderer.renderCard(
+      container(),
+      cardData('Slides.md', [
+        'https://example.com/slide-a.png',
+        'https://example.com/slide-b.png',
+      ]),
+      NOTE_ENTRY,
+      viewSettings({
+        imageFormat: 'cover',
+        imagePosition: 'top',
+        imageProperty: 'note.image',
+        coverDisableNavigation: false,
+        coverNavigation: 'slide',
+      })
+    );
+    expect(handle.el.querySelector('.card-cover-slideshow')).not.toBeNull();
+    const { signal } = vi
+      .mocked(createSlideshowNavigator)
+      .mock.calls.at(-1)![0];
+
+    handle.cleanup();
+
+    expect(signal.aborted).toBe(true);
+    expect(heldControllers(renderer).size).toBe(0);
   });
 });
 

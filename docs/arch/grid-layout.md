@@ -690,7 +690,7 @@ The CSS mirrors the last two: each trim rule is gated on `.dynamic-views.image-f
 | Cover | `image-ratio-known` and `has-cover` | Variable removed — the card falls back to the slider. |
 | Poster | `has-poster` | `0` written — `aspect-ratio: 1 / 0` degenerates to natural height. |
 
-Cards failing the gate contribute `0` to the row max instead of their own value. The gate is load-bearing: a failed image keeps a real `--actual-aspect-ratio` (`image-loader.ts` writes the fallback without adding `image-ratio-known`, and drops `has-poster` at the same moment), which would otherwise poison the row max.
+Cards failing the gate contribute `0` to the row max instead of their own value. The gate is load-bearing: a failed image keeps a real `--actual-aspect-ratio`, which would otherwise poison the row max. The error path writes the fallback with `image-ratio-known` and drops `has-cover` (covers) or `has-poster` (posters), which is what the gate reads.
 
 The cover pass removes the variable on an all-unloaded row rather than writing `0`. `padding-top: calc(0 * 100%)` is a height an image load cannot change, and the card `ResizeObserver` is Grid's only trigger for the next equalize pass — `updateLayoutRef` is never assigned in `grid-view.ts`, so the image-load callback is a no-op here. A row pinned at `0` would therefore stay collapsed forever.
 

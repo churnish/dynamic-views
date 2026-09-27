@@ -285,28 +285,32 @@ describe('equalizeRowRatios', () => {
     expect(card._cssProps.has(POSTER_VAR)).toBe(false);
   });
 
-  it('cover row with no loaded image: clears rather than pinning the row at 0', () => {
-    // A cover without image-ratio-known contributes nothing even while it resolves a real --actual-aspect-ratio, so only the class gate can exclude it.
-    const failed = mockElement({
-      classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
-      computedProps: { '--actual-aspect-ratio': '0.75' },
+  // Pending covers — has-cover from the render, no image-ratio-known until a load or a failure writes one — have no ratio yet, and a row of them at 0 would never grow once their images arrive
+  it('cover row where no image has loaded yet: clears rather than pinning the row at 0', () => {
+    const pending = [
+      mockElement({
+        classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
+      }),
+      mockElement({
+        classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
+      }),
+    ];
+    // Left by an earlier pass, and the clear must take it off too
+    pending[1].style.setProperty(COVER_VAR, '0.6');
+    const ctx = makeCtx({
+      imageFormat: 'cover',
+      columns: 3,
+      groups: oneGroup(pending),
     });
-    const pending = mockElement({
-      classes: ['card-cover-top', 'image-format-cover', 'has-cover'],
-    });
-    pending.style.setProperty(COVER_VAR, '0.6');
+    const readAspectRatio = vi.spyOn(ctx, 'readAspectRatio');
 
-    equalizeRowRatios(
-      COVER_ROW_EQUALIZE,
-      makeCtx({
-        imageFormat: 'cover',
-        columns: 3,
-        groups: oneGroup([failed, pending]),
-      })
-    );
+    equalizeRowRatios(COVER_ROW_EQUALIZE, ctx);
 
-    expect(failed._cssProps.has(COVER_VAR)).toBe(false);
-    expect(pending._cssProps.has(COVER_VAR)).toBe(false);
+    // The class gate answers for both without a style read
+    expect(readAspectRatio).not.toHaveBeenCalled();
+    for (const card of pending) {
+      expect(card._cssProps.has(COVER_VAR)).toBe(false);
+    }
   });
 
   it('cover row with one loaded image: the unloaded card takes the row ratio', () => {

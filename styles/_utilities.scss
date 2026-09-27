@@ -89,7 +89,7 @@ body.dynamic-views-dragging .tooltip {
    painting an svg's box with `background-color: currentColor` and then masking
    it with their own artwork. Primary does this for 95 icon names, three of
    which this plugin uses for its own chrome: arrow-up-right on the URL button,
-   copy on the multi-image marks, and x on the viewer's close button.
+   copy on the multi-image marks, and x on the image viewer's close button.
 
    The substitution is drawn for Obsidian's 24px clickable icons and fills the
    whole mask box, where Lucide leaves padding and draws a thin stroke — so in a

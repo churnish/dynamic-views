@@ -27,6 +27,7 @@ import {
   handleImageLoad,
   markImageBroken,
 } from './image-loader';
+import { firstUnbrokenIndex } from './viewer-navigation';
 import { isClearedImageSrc } from './image';
 import {
   addScrollIndicatorRestore,
@@ -231,6 +232,109 @@ export function setupTouchSwipeNavigation(
     { signal, passive: true }
   );
 
+  /** Lock the press's direction once it crosses the threshold on either axis, the first axis to cross winning. Returns the horizontal distance when it locks horizontal, and null while undecided or once vertical has locked the swipe out. */
+  const decideDirection = (e: PointerEvent): number | null => {
+    const deltaX = e.clientX - touchStartX;
+    const deltaY = e.clientY - touchStartY;
+    const absX = Math.abs(deltaX);
+    const absY = Math.abs(deltaY);
+    if (absX <= SCRUB_DIRECTION_THRESHOLD && absY <= SCRUB_DIRECTION_THRESHOLD)
+      return null;
+    // First axis to cross threshold wins — vertical locks out the swipe entirely
+    directionLocked = true;
+    return absY >= absX ? null : deltaX;
+  };
+
+  /** Commit the one frame change a horizontal swipe makes, sliding the frame in, then hold the gesture until its lift. Swipe left (negative `deltaX`) = next, swipe right = previous (natural scrolling). */
+  const commitSwipe = (pointerId: number, deltaX: number): void => {
+    // stepFromShownFrame needs a frame to land on: its wrap produces NaN on an empty set. The hover path guards this at its own entry.
+    if (imageUrls.length === 0) return;
+
+    const roles = roleElements(scrubEl);
+    if (!roles) return;
+
+    // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. A swipe always wraps, unlike the hover path, which clamps. A slide still running counts as landed — the frame it brings in is the one this swipe steps from.
+    const { shownIndex, landingIndex: newIndex } = stepFromShownFrame(
+      animState.isAnimating ? roles.nextImg : roles.currImg,
+      imageUrls,
+      currentIndex,
+      deltaX > 0 ? -1 : 1
+    );
+    // Landing back on the frame on screen means it is the only one left, and the swipe stays idle: found before anything is armed, so no scroll lock, no blocked touchmove and no swallowed click follow a step that changes nothing. A null shownIndex, the frame spliced out, never matches.
+    if (newIndex === shownIndex) return;
+
+    swipeActive = true;
+    // Held to the surface so the lift is delivered here even off it: a finger is captured implicitly, a pen is not, and a pen lifted elsewhere left the scroll lock behind.
+    try {
+      scrubEl.setPointerCapture(pointerId);
+    } catch {
+      // A synthetic event has no active pointer, and capturing it throws — the pointerdown backstop still clears a lift that goes astray
+    }
+    // Freeze scroll container to prevent vertical drift during horizontal swipe
+    scrollContainer?.classList.add('dynamic-views-scroll-locked');
+    scrubEl.classList.add('scrub-hover');
+    // Hide multi-image indicator during the swipe (lazy query — indicator created after setup).
+    // claimIndicator hides it, marks this surface swiped, and restores the previously hidden indicator (exclusivity).
+    indicator ??= scrubEl.querySelector<HTMLElement>(
+      '.thumbnail-indicator, .slideshow-icon'
+    );
+    if (indicator) claimIndicator(indicator);
+
+    // Cancel any in-flight animation: finishing it hands the incoming frame the current role
+    const wasAnimating = animState.isAnimating;
+    if (wasAnimating) finishSwipeAnimation(animState, scrubEl);
+    const currImg = wasAnimating ? roles.nextImg : roles.currImg;
+    const nextImg = wasAnimating ? roles.currImg : roles.nextImg;
+
+    // A raw set entry, captured before anything can splice the set — recovery re-finds it by value
+    const incomingUrl = imageUrls[newIndex];
+
+    // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims through focusFrame, wrapping like the swipe itself; the claim is idempotent, so a saturated active card starts nothing new.
+    showRequestedFrame(
+      opts.preloadState,
+      nextImg,
+      incomingUrl,
+      focusFrame(opts.preloadState, incomingUrl, true),
+      opts.onFrameBroken
+    );
+
+    // The first frame never loaded — the finished slide clears its src — so the incoming frame is the first to load and stands in for it, as the Slide navigator's onSlideChange does
+    if (!opts.cardEl.classList.contains('image-ready')) {
+      nextImg.addEventListener(
+        'load',
+        () => {
+          // Re-checked: the first frame can still load before the slide clears it. Its load sets the ratio flag at once but the ready class two frames later, so the flag closes that window, as in the Slide path.
+          if (
+            opts.cardEl.classList.contains('image-ready') ||
+            opts.cardEl.dataset.aspectRatioSet
+          )
+            return;
+          handleImageLoad(nextImg, opts.cardEl, opts.onLayoutUpdate);
+        },
+        { once: true, signal }
+      );
+    }
+
+    // Content follows finger: right swipe → exit-right + enter-right
+    //                         left swipe  → exit-left + enter-left
+    const { exitClass, enterClass } = slideClassesFor(deltaX < 0);
+    animState.exitClass = exitClass;
+    animState.enterClass = enterClass;
+    animState.targetUrl = incomingUrl;
+    animState.isAnimating = true;
+
+    currImg.classList.add(animState.exitClass);
+    nextImg.classList.add(animState.enterClass);
+
+    currentIndex = newIndex;
+    opts.onFrameChange?.();
+
+    animState.timeout = window.setTimeout(() => {
+      animState.timeout = null;
+      finishSwipeAnimation(animState, scrubEl);
+    }, animationDuration);
+  };
+
   scrubEl.addEventListener(
     'pointermove',
     (e: PointerEvent) => {
@@ -240,107 +344,8 @@ export function setupTouchSwipeNavigation(
         directionLocked
       )
         return;
-      const deltaX = e.clientX - touchStartX;
-      const deltaY = e.clientY - touchStartY;
-      const absX = Math.abs(deltaX);
-      const absY = Math.abs(deltaY);
-      if (
-        absX <= SCRUB_DIRECTION_THRESHOLD &&
-        absY <= SCRUB_DIRECTION_THRESHOLD
-      )
-        return;
-      // First axis to cross threshold wins — vertical locks out the swipe entirely
-      directionLocked = true;
-      if (absY >= absX) return;
-
-      // A zero-length set would make the wrap modulo below produce NaN. The hover path guards this at its own entry; this path had no equivalent.
-      if (imageUrls.length === 0) return;
-
-      const roles = roleElements(scrubEl);
-      if (!roles) return;
-
-      // From the frame on screen, not currentIndex: the set is spliced in place as frames prove broken, and a stored index goes stale with every splice before it. A swipe always wraps, unlike the hover path, which clamps. A slide still running counts as landed — the frame it brings in is the one this swipe steps from.
-      const { shownIndex, landingIndex: newIndex } = stepFromShownFrame(
-        animState.isAnimating ? roles.nextImg : roles.currImg,
-        imageUrls,
-        currentIndex,
-        deltaX > 0 ? -1 : 1
-      );
-      // Landing back on the frame on screen means it is the only one left, and the swipe stays idle: found before anything is armed, so no scroll lock, no blocked touchmove and no swallowed click follow a step that changes nothing. A null shownIndex, the frame spliced out, never matches.
-      if (newIndex === shownIndex) return;
-
-      // One swipe = one image change, then lock until pointerup
-      // Swipe left (negative deltaX) = next, swipe right = previous (natural scrolling)
-      swipeActive = true;
-      // Held to the surface so the lift is delivered here even off it: a finger is captured implicitly, a pen is not, and a pen lifted elsewhere left the scroll lock behind.
-      try {
-        scrubEl.setPointerCapture(e.pointerId);
-      } catch {
-        // A synthetic event has no active pointer, and capturing it throws — the pointerdown backstop still clears a lift that goes astray
-      }
-      // Freeze scroll container to prevent vertical drift during horizontal swipe
-      scrollContainer?.classList.add('dynamic-views-scroll-locked');
-      scrubEl.classList.add('scrub-hover');
-      // Hide multi-image indicator during the swipe (lazy query — indicator created after setup).
-      // claimIndicator hides it, marks this surface swiped, and restores the previously hidden indicator (exclusivity).
-      indicator ??= scrubEl.querySelector<HTMLElement>(
-        '.thumbnail-indicator, .slideshow-icon'
-      );
-      if (indicator) claimIndicator(indicator);
-
-      // Cancel any in-flight animation: finishing it hands the incoming frame the current role
-      const wasAnimating = animState.isAnimating;
-      if (wasAnimating) finishSwipeAnimation(animState, scrubEl);
-      const currImg = wasAnimating ? roles.nextImg : roles.currImg;
-      const nextImg = wasAnimating ? roles.currImg : roles.nextImg;
-
-      // A raw set entry, captured before anything can splice the set — recovery re-finds it by value
-      const incomingUrl = imageUrls[newIndex];
-
-      // A committed frame change is an unambiguous statement of intent — a locked horizontal direction alone is not one, since the lock happens before the index is known to move. Every commit claims through focusFrame, wrapping like the swipe itself; the claim is idempotent, so a saturated active card starts nothing new.
-      showRequestedFrame(
-        opts.preloadState,
-        nextImg,
-        incomingUrl,
-        focusFrame(opts.preloadState, incomingUrl, true),
-        opts.onFrameBroken
-      );
-
-      // The first frame never loaded — the finished slide clears its src — so the incoming frame is the first to load and stands in for it, as the Slide navigator's onSlideChange does
-      if (!opts.cardEl.classList.contains('image-ready')) {
-        nextImg.addEventListener(
-          'load',
-          () => {
-            // Re-checked: the first frame can still load before the slide clears it. Its load sets the ratio flag at once but the ready class two frames later, so the flag closes that window, as in the Slide path.
-            if (
-              opts.cardEl.classList.contains('image-ready') ||
-              opts.cardEl.dataset.aspectRatioSet
-            )
-              return;
-            handleImageLoad(nextImg, opts.cardEl, opts.onLayoutUpdate);
-          },
-          { once: true, signal }
-        );
-      }
-
-      // Content follows finger: right swipe → exit-right + enter-right
-      //                         left swipe  → exit-left + enter-left
-      const { exitClass, enterClass } = slideClassesFor(deltaX < 0);
-      animState.exitClass = exitClass;
-      animState.enterClass = enterClass;
-      animState.targetUrl = incomingUrl;
-      animState.isAnimating = true;
-
-      currImg.classList.add(animState.exitClass);
-      nextImg.classList.add(animState.enterClass);
-
-      currentIndex = newIndex;
-      opts.onFrameChange?.();
-
-      animState.timeout = window.setTimeout(() => {
-        animState.timeout = null;
-        finishSwipeAnimation(animState, scrubEl);
-      }, animationDuration);
+      const deltaX = decideDirection(e);
+      if (deltaX !== null) commitSwipe(e.pointerId, deltaX);
     },
     { signal, passive: true }
   );
@@ -413,7 +418,9 @@ export function setupTouchSwipeNavigation(
     if (!roles) return;
     clearFrame(roles.nextImg);
     // Past any entry marked broken yet still in the set — by another card sharing the image, or the image viewer — which would only fetch a blank frame for recovery to splice
-    const firstIndex = imageUrls.findIndex((url) => !brokenImageUrls.has(url));
+    const firstIndex = firstUnbrokenIndex(0, 1, imageUrls, (url) =>
+      brokenImageUrls.has(url)
+    );
     if (firstIndex === -1) {
       // Every entry is marked broken, so each is spliced through the one recovery path, whose last splice reports every image failed. Reported against the emptied incoming element, which holds none of them, so recovery only splices rather than moving the frame on screen back here.
       for (const url of [...imageUrls]) {

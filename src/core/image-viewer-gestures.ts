@@ -8,15 +8,15 @@ import { Platform } from 'obsidian';
 
 import { isTouchSynthesizedMouseEvent } from './hover-and-touch';
 import {
+  clampZoom,
   classifyHorizontalDrag,
   computeExitDurationMs,
   computeKeyZoom,
   decideSwipeCommit,
   EXIT_OVERSHOOT_PX,
   GESTURE_MIN_TRAVEL_PX,
-  VIEWER_MAX_ZOOM,
 } from './viewer-navigation';
-import type { OwnerWindow } from '../utils/owner-window';
+import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 
 /** Wheel event listener options (stored for proper cleanup) */
 const WHEEL_OPTIONS: AddEventListenerOptions = { passive: false };
@@ -35,6 +35,14 @@ const WHEEL_PAN_MULTIPLIER = 1.5;
 const PAN_THRESHOLD_PX = 5;
 /** Native weights the fresh sample and the running average equally. */
 const VELOCITY_EMA_WEIGHT = 0.5;
+
+/** One sample of native's per-axis exponential moving average, shared by the pan, swipe and dismiss samplers. A zero `dt` — two events in the same tick, or a pan's arming frame — leaves the average untouched rather than dividing by zero. */
+function emaVelocity(previous: number, delta: number, dt: number): number {
+  return dt > 0
+    ? VELOCITY_EMA_WEIGHT * (delta / dt) + (1 - VELOCITY_EMA_WEIGHT) * previous
+    : previous;
+}
+
 /** Both thresholds are squared so no frame ever pays for a square root. */
 const MOMENTUM_MIN_START_VELOCITY_SQ = 0.03 * 0.03;
 const MOMENTUM_STOP_VELOCITY_SQ = (0.1 / 16) * (0.1 / 16);
@@ -74,6 +82,8 @@ const DISMISS_SPRING_BACK_MS = 200;
 const SWIPE_SPRING_BACK_MS = 200;
 const SLIDE_IN_MS = 250;
 const SLIDE_IN_OFFSET_FRACTION = 0.2;
+/** The outgoing image's centering box while a slide runs — native's `.media-wrapper.is-sliding`. */
+const VIEWER_SLIDE_CLASS = 'dynamic-views-viewer-slide';
 
 /**
  * Pinch-to-close, from `handlePinchMove`'s close branch, `endPinch` and `animatePinchClose`. The chrome fade is a straight line through zoom, floored at the same minimum the drag-down dismiss uses.
@@ -134,6 +144,7 @@ function easeViewerAnimation(progress: number): number {
  * `settle` exists for that interruption: it applies the end state and completes, so no caller can strand a half-faded backdrop or a sub-1x zoom.
  */
 interface ViewerTween {
+  /** Arm a tween, settling the one it replaces first. */
   run(
     durationMs: number,
     onFrame: (eased: number) => void,
@@ -159,9 +170,18 @@ function createViewerTween(win: OwnerWindow): ViewerTween {
     onDone = null;
   };
 
+  const settle = (): void => {
+    const step = onFrame;
+    const finish = onDone;
+    clear();
+    step?.(1);
+    finish?.();
+  };
+
   return {
     run(durationMs, frameCallback, doneCallback) {
-      clear();
+      // Settled, never dropped: every external entry point settles first, but a chain inside one gesture does not, and a pinch spring-back replacing a dismiss spring-back froze the dismiss offset mid-flight, leaving the image off-center for good. Every caller runs from an event handler, so the new tween's first frame, at progress 0, overwrites the settled chrome before the next paint. Nothing replaces an exit tween — `isDestroying` shuts out every caller once one runs — so this never re-enters `onDismiss`.
+      settle();
       onFrame = frameCallback;
       onDone = doneCallback ?? null;
       // Seeded from the first rAF timestamp rather than a clock read, so the frame the animation is measured against is the one it paints in
@@ -184,13 +204,7 @@ function createViewerTween(win: OwnerWindow): ViewerTween {
       };
       frameId = win.requestAnimationFrame(tick);
     },
-    settle() {
-      const step = onFrame;
-      const finish = onDone;
-      clear();
-      step?.(1);
-      finish?.();
-    },
+    settle,
     cancel: clear,
   };
 }
@@ -236,6 +250,18 @@ interface ViewerCloseState {
   exiting: boolean;
 }
 
+/** The close state before gestures attach, when nothing has moved. Shared with the image viewer's own fallback so the two idle states cannot drift apart. */
+export const IDLE_CLOSE_STATE: Readonly<ViewerCloseState> = {
+  zoom: 1,
+  exiting: false,
+};
+
+/** The chrome the dismiss gestures fade by hand, as native fades its own `bgEl` and `closeButtonEl`. The titlebar is CSS-driven off `.is-dismissing` in both. */
+interface ViewerChrome {
+  backdropEl: HTMLElement;
+  closeButtonEl: HTMLElement;
+}
+
 export interface ViewerGestureControls {
   cleanup: () => void;
   /** Drop zoom/pan instantly so a newly navigated image starts at 1x. */
@@ -255,6 +281,7 @@ export interface ViewerGestureControls {
  * @param imgEl - The image the gestures transform.
  * @param container - The clone. It carries `is-pannable`, `is-dismissing` and `is-grabbing`, holds the chrome the dismiss gestures fade, takes the touch-synthesis and pen listeners, and supplies the two full-height measurements native takes from its `containerEl`: the dismiss fade and the dismiss exit.
  * @param mediaEl - The inset media box, native's `mediaContainerEl`, whose box equals the `.lightbox-content` native binds `wheel` to. The touch, wheel and double-click listeners sit on it, and it is what every other measurement reads: the pan clamp, the wheel, double-tap and pinch centres, the swipe commit width, the dismiss commit height, and the slide distances.
+ * @param chrome - The backdrop and close button the image viewer built, which the drag-down dismiss and pinch-to-close fade with the finger.
  * @param onDismiss - destroys the image viewer. Drag-down dismiss and pinch-to-close animate the clone away themselves before calling it, so the caller must skip its own close animation — otherwise the shrink-back plays on top of the exit that just ran.
  * @param onSwipeNavigate - steps the image viewer one image for a committed swipe (1 next, -1 previous) and returns whether it moved to another image. The outgoing image slides off only when it did; left out, every swipe springs back.
  */
@@ -262,10 +289,11 @@ export function setupImageViewerGestures(
   imgEl: HTMLImageElement,
   container: HTMLElement,
   mediaEl: HTMLElement,
+  chrome: ViewerChrome,
   onDismiss?: () => void,
   onSwipeNavigate?: (direction: 1 | -1) => boolean
 ): ViewerGestureControls {
-  // Native's `openTime`, capturable here because this runs synchronously inside the image viewer's own open path. Only the double-click guard reads it.
+  // Native's `openTime`, a `Date.now()` stamp there too (app.js:97512, Obsidian 1.14.2; re-resolve by string literal) — hence the one wall clock in a file that otherwise times by event timestamps and `performance.now()`. Capturable here because this runs synchronously inside the image viewer's own open path. Only the double-click guard reads it.
   const viewerOpenTime = Date.now();
   // Images are draggable by default, so this has to be written even though the image viewer never allows a drag: the overlay covers the whole window, leaving a drag started on it nowhere to land. Set here rather than at attach, because nothing attaches while the first image is broken.
   imgEl.draggable = false;
@@ -276,9 +304,7 @@ export function setupImageViewerGestures(
   let finishSlide: (() => void) | null = null;
   let stepZoom: ((direction: 1 | -1) => void) | null = null;
   let readCloseState: (() => ViewerCloseState) | null = null;
-  let momentumFrame = 0;
-  const gestureDoc = container.ownerDocument;
-  const gestureWin = gestureDoc.defaultView ?? window;
+  const gestureWin = getOwnerWindow(container);
 
   /**
    * Closed-fist cursor while a pointer drag pans the image, on from the moment the drag crosses its threshold — native's `start` callback — so a plain click on a zoomed image never flashes it.
@@ -318,13 +344,7 @@ export function setupImageViewerGestures(
 
     const tween = createViewerTween(gestureWin);
 
-    // Chrome the dismiss gestures fade by hand, as native fades its own `bgEl` and `closeButtonEl`. The titlebar is CSS-driven off `.is-dismissing` in both. Queried once: the image viewer builds all three before it wires gestures.
-    const backdropEl = container.querySelector<HTMLElement>(
-      '.dynamic-views-viewer-backdrop'
-    );
-    const closeButtonEl = container.querySelector<HTMLElement>(
-      '.dynamic-views-viewer-close'
-    );
+    const { backdropEl, closeButtonEl } = chrome;
     /**
      * Tracked so an animation can start its fade from wherever the finger left it, which is what native's `style.opacity || "1"` reads recover.
      */
@@ -333,13 +353,13 @@ export function setupImageViewerGestures(
     const setChromeOpacity = (opacity: number): void => {
       chromeOpacity = opacity;
       const value = String(opacity);
-      if (backdropEl) backdropEl.style.opacity = value;
-      if (closeButtonEl) closeButtonEl.style.opacity = value;
+      backdropEl.style.opacity = value;
+      closeButtonEl.style.opacity = value;
     };
     const clearChromeOpacity = (): void => {
       chromeOpacity = 1;
-      backdropEl?.style.removeProperty('opacity');
-      closeButtonEl?.style.removeProperty('opacity');
+      backdropEl.style.removeProperty('opacity');
+      closeButtonEl.style.removeProperty('opacity');
     };
 
     // `.is-pannable` drives the zoom-dependent styling — the titlebar hide and the grab cursor. Guarded: writeTransform runs every gesture frame, and the container has `contain: strict`, so a needless class write would invalidate style on each one.
@@ -403,6 +423,7 @@ export function setupImageViewerGestures(
     let velocityY = 0;
     /** Native's `lastMoveTime` — the timestamp the next velocity sample spans. */
     let lastMoveTime = 0;
+    let momentumFrame = 0;
 
     /**
      * Native's `stopMomentum`. Cancelling the frame is only half of it: the velocities have to be zeroed too, because the moving average carries across events and would otherwise seed the next gesture's first samples with the previous flick.
@@ -454,17 +475,11 @@ export function setupImageViewerGestures(
     };
 
     /**
-     * Native's `applyPanMove` without its write: one sample of the per-axis moving average, then the pan step. A zero `dt` — two events in the same tick, or the touch pan's arming frame — leaves the average untouched rather than dividing by zero. Callers advance their own anchors and schedule the write.
+     * Native's `applyPanMove` without its write: one sample of the per-axis moving average, then the pan step. Callers advance their own anchors and schedule the write.
      */
     const panBy = (deltaX: number, deltaY: number, dt: number) => {
-      if (dt > 0) {
-        velocityX =
-          VELOCITY_EMA_WEIGHT * (deltaX / dt) +
-          (1 - VELOCITY_EMA_WEIGHT) * velocityX;
-        velocityY =
-          VELOCITY_EMA_WEIGHT * (deltaY / dt) +
-          (1 - VELOCITY_EMA_WEIGHT) * velocityY;
-      }
+      velocityX = emaVelocity(velocityX, deltaX, dt);
+      velocityY = emaVelocity(velocityY, deltaY, dt);
       panX += deltaX;
       panY += deltaY;
     };
@@ -491,6 +506,9 @@ export function setupImageViewerGestures(
       panX = 0;
       panY = 0;
       swipeOffset = 0;
+      // A navigated image inherits no dismiss offset any more than a pan — nothing else writes it again until the next drag-down
+      dismissOffset = 0;
+      container.classList.remove('is-dismissing');
       // `slideHoldsPannable` is not cleared here: a running slide-in's completion clears it through the settle above, and the swipe commit navigating right now needs it kept
       clampPan();
       writeTransform();
@@ -685,7 +703,7 @@ export function setupImageViewerGestures(
 
       // Built before navigating, which swaps `imgEl.src`. The snapshot keeps the outgoing zoom and pan while its wrapper carries the swipe offset, as native's wrapper does. Inside the media box, so the snapshot centres in the same box as the live image.
       const offset = swipeOffset;
-      const wrapper = mediaEl.createDiv('dynamic-views-viewer-slide');
+      const wrapper = mediaEl.createDiv(VIEWER_SLIDE_CLASS);
       imgEl.before(wrapper);
       wrapper.style.transform = `translateX(${offset}px)`;
       const snapshot = imgEl.cloneNode(false) as HTMLImageElement;
@@ -780,7 +798,7 @@ export function setupImageViewerGestures(
       );
     };
 
-    /** Native's `applyDoubleTapZoom`, reached from `checkDoubleTap`. */
+    /** Native's `applyDoubleTapZoom`, reached from `checkDoubleTap` and the double-click alike, as native binds both to it. */
     const applyDoubleTapZoom = (clientX: number, clientY: number) => {
       applyZoomAnimated(
         computeDoubleTapZoomTarget(mediaEl, clientX, clientY, scale, panX, panY)
@@ -834,6 +852,19 @@ export function setupImageViewerGestures(
       }
     };
 
+    /** Takes every pinch anchor from one pair of touches. Distance and center are symmetric in the two, so their order — which carries no relation to the tracked slots — does not matter. */
+    const capturePinchAnchor = (first: Touch, second: Touch) => {
+      initialPinchDistance = Math.hypot(
+        first.clientX - second.clientX,
+        first.clientY - second.clientY
+      );
+      initialPinchZoom = scale;
+      initialPinchCenterX = (first.clientX + second.clientX) / 2;
+      initialPinchCenterY = (first.clientY + second.clientY) / 2;
+      initialPinchPanX = panX;
+      initialPinchPanY = panY;
+    };
+
     /**
      * Native's `startPinch`. Captured eagerly, when the second finger lands, rather than on the first two-finger move frame: a third finger arriving before that frame freezes the gesture, and the anchor a later 3 -> 2 drop resumes against has to be the one from the original two-finger moment.
      */
@@ -846,18 +877,7 @@ export function setupImageViewerGestures(
         isDismissGesture = false;
         resetDismissTransform();
       }
-      const first = touches[0];
-      const second = touches[1];
-      // Both quantities are symmetric in the two touches, so the list order — which carries no relation to the tracked slots — does not matter
-      initialPinchDistance = Math.hypot(
-        first.clientX - second.clientX,
-        first.clientY - second.clientY
-      );
-      initialPinchZoom = scale;
-      initialPinchCenterX = (first.clientX + second.clientX) / 2;
-      initialPinchCenterY = (first.clientY + second.clientY) / 2;
-      initialPinchPanX = panX;
-      initialPinchPanY = panY;
+      capturePinchAnchor(touches[0], touches[1]);
     };
 
     /** Native's `endPinch`, run when the gesture drops below two fingers. */
@@ -1006,15 +1026,7 @@ export function setupImageViewerGestures(
 
           // Two coincident touches give a zero anchor distance, and dividing by it yields NaN, which poisons `panX`/`scale` permanently: the resulting transform string is invalid, so the write silently no-ops and nothing recovers. Native bails on the same condition in `handlePinchMove` and never recovers; re-capturing once the fingers separate costs nothing and cannot mask a stale anchor, since a successful capture is non-zero by definition.
           if (initialPinchDistance === 0) {
-            initialPinchDistance = Math.hypot(
-              prevTouch1.clientX - prevTouch2.clientX,
-              prevTouch1.clientY - prevTouch2.clientY
-            );
-            initialPinchZoom = scale;
-            initialPinchCenterX = (prevTouch1.clientX + prevTouch2.clientX) / 2;
-            initialPinchCenterY = (prevTouch1.clientY + prevTouch2.clientY) / 2;
-            initialPinchPanX = panX;
-            initialPinchPanY = panY;
+            capturePinchAnchor(prevTouch1, prevTouch2);
           }
 
           if (initialPinchDistance > 0) {
@@ -1046,10 +1058,7 @@ export function setupImageViewerGestures(
                 container.classList.remove('is-dismissing');
                 clearChromeOpacity();
               }
-              const nextScale = Math.max(
-                1,
-                Math.min(VIEWER_MAX_ZOOM, initialPinchZoom * ratio)
-              );
+              const nextScale = clampZoom(initialPinchZoom * ratio);
               const midX = (currTouch1.clientX + currTouch2.clientX) / 2;
               const midY = (currTouch1.clientY + currTouch2.clientY) / 2;
               // The image point that sat under the starting pinch centre, in unscaled image space — it stays pinned under the moving centre
@@ -1072,25 +1081,22 @@ export function setupImageViewerGestures(
           detectGesture(deltaFromStartX, deltaFromStartY);
 
           if (isSwipeGesture) {
-            const dt = e.timeStamp - gestureMoveTime;
-            if (dt > 0) {
-              swipeVelocityX =
-                VELOCITY_EMA_WEIGHT * ((currTouch1.clientX - swipePrevX) / dt) +
-                (1 - VELOCITY_EMA_WEIGHT) * swipeVelocityX;
-            }
+            swipeVelocityX = emaVelocity(
+              swipeVelocityX,
+              currTouch1.clientX - swipePrevX,
+              e.timeStamp - gestureMoveTime
+            );
             swipePrevX = currTouch1.clientX;
             gestureMoveTime = e.timeStamp;
             swipeOffset = deltaFromStartX;
             // In place, as native's `applySwipeTransform` writes it
             writeTransform();
           } else if (isDismissGesture) {
-            const dt = e.timeStamp - gestureMoveTime;
-            if (dt > 0) {
-              dismissVelocityY =
-                VELOCITY_EMA_WEIGHT *
-                  ((currTouch1.clientY - dismissPrevY) / dt) +
-                (1 - VELOCITY_EMA_WEIGHT) * dismissVelocityY;
-            }
+            dismissVelocityY = emaVelocity(
+              dismissVelocityY,
+              currTouch1.clientY - dismissPrevY,
+              e.timeStamp - gestureMoveTime
+            );
             dismissPrevY = currTouch1.clientY;
             gestureMoveTime = e.timeStamp;
             // Clamped at zero so dragging back above the start rests at the origin rather than translating the image upward
@@ -1219,7 +1225,7 @@ export function setupImageViewerGestures(
         // Trackpads emit fractional deltas; native doubles those on macOS only
         if (Platform.isMacOS && !Number.isInteger(e.deltaY)) step *= 2;
 
-        const nextScale = Math.min(VIEWER_MAX_ZOOM, Math.max(1, scale + step));
+        const nextScale = clampZoom(scale + step);
         if (nextScale === scale) return;
 
         // Native's focal update, verbatim: the cursor offset from the media box centre stays fixed on screen while everything else scales around it
@@ -1259,16 +1265,7 @@ export function setupImageViewerGestures(
         return;
       }
       if (Date.now() - viewerOpenTime < DOUBLE_CLICK_OPEN_GUARD_MS) return;
-      applyZoomAnimated(
-        computeDoubleTapZoomTarget(
-          mediaEl,
-          e.clientX,
-          e.clientY,
-          scale,
-          panX,
-          panY
-        )
-      );
+      applyDoubleTapZoom(e.clientX, e.clientY);
     };
 
     // The pointer route, native's `handleMouseDown` plus its drag helper (app.js:97909, 53306): every pointer that is not a finger — a mouse, a trackpad, a pen — drags a zoomed image, on every platform, as native routes `pen` to `handleMouseDown` too. The listeners live on `imgEl`, so only the image starts a drag, as native requires, and `setPointerCapture` retargets the rest of the stream to it: no document-level listener is needed. The capture also lands the post-drag click on the image rather than the backdrop (measured), which is why native's click swallow is not ported. Line numbers read against Obsidian 1.14.2; re-resolve by string literal.
@@ -1424,6 +1421,6 @@ export function setupImageViewerGestures(
       attachGestures();
     },
     zoomByStep: (direction) => stepZoom?.(direction),
-    getCloseState: () => readCloseState?.() ?? { zoom: 1, exiting: false },
+    getCloseState: () => readCloseState?.() ?? IDLE_CLOSE_STATE,
   };
 }

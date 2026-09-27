@@ -150,9 +150,9 @@ body.dynamic-views-thumbnail-crop-bottom .dynamic-views .card-thumbnail img {
 /* HDR images are rendered at full brightness by Chromium, which makes them
    glare next to SDR neighbours in a grid. `standard` clamps them to SDR.
    Cards only: the image viewer shows one image at a time with nothing to glare
-   against, and it deliberately reproduces Obsidian's own lightbox, which does
+   against, and it deliberately reproduces the native image viewer, which does
    not clamp. Scoped to `.dynamic-views` rather than `body` so the rest of
-   Obsidian is unaffected — and the viewer clone is mounted on `body`, outside
+   Obsidian is unaffected — and the image viewer clone is mounted on `body`, outside
    that subtree, so it falls outside this rule by construction. */
 body.dynamic-views-disable-image-hdr .dynamic-views img {
   dynamic-range-limit: standard;

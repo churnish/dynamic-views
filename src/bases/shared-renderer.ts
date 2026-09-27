@@ -1,11 +1,4 @@
-/**
- * Shared Card Renderer for Bases Views
- * Consolidates duplicate card rendering logic from Grid and Masonry
- */
-
-/** Hover parent type — Obsidian stores the active HoverPopover here and auto-dismisses on replacement. */
-/* `hide()`, NOT `unload()`: Obsidian's popover runs `onHide()` and then `unload()` from inside `hide()`, and `onHide` is what clears `parent.hoverPopover` — guarded on `=== this`, so a popover only ever releases its own slot. Calling `unload()` directly skips that, leaving the parent pointing at a dead popover, which every `if (hoverParent.hoverPopover)` check then reads as "a preview is live" for the rest of the view's life. Verified against app.js, where `onShow` dismisses a previous popover the same way. */
-type HoverParent = { hoverPopover: { hide(): void } | null };
+/** Card renderer shared by the Grid and Masonry views. */
 
 import {
   App,
@@ -28,13 +21,12 @@ import {
 import {
   setupImageLoadHandler,
   setupBackdropImageLoader,
+  setupSequentialFallback,
   handleImageLoad,
   scheduleAllImagesFailed,
   setKnownAspectRatio,
   forgetBrokenUrls,
-  markImageBroken,
 } from '../core/image-loader';
-import { isClearedImageSrc } from '../core/image';
 import { showFileContextMenu } from '../core/context-menu';
 import {
   updateScrollGradient,
@@ -53,7 +45,6 @@ import {
   createTagDragHandler,
   createUrlButtonDragHandlers,
 } from '../core/drag';
-import { hasBodyClass } from '../utils/body-class';
 import { clearCardSpacingCache } from '../utils/card-spacing';
 import {
   getPropertyDisplayName,
@@ -140,7 +131,12 @@ import {
   applyScrubImage,
   type TouchSwipeHandle,
 } from '../core/multi-image-nav';
-import { assignFrame, frameRaw, roleElements } from '../core/frame-state';
+import {
+  assignFrame,
+  frameRaw,
+  roleElements,
+  slideshowElementsOf,
+} from '../core/frame-state';
 import {
   handleArrowNavigation,
   holdKeyboardNavAcrossDelete,
@@ -183,6 +179,7 @@ import {
   computeInvertPairs,
 } from '../core/property-helpers';
 import { getOwnerWindow } from '../utils/owner-window';
+import { pointInRect } from '../utils/point-in-rect';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import {
   clipPosterStaticOverflowBatch,
@@ -191,6 +188,10 @@ import {
   resetPosterClipping,
   resetPosterScroll,
 } from '../core/poster';
+
+/** Hover parent type — Obsidian stores the active HoverPopover here and auto-dismisses on replacement. */
+/* `hide()`, NOT `unload()`: Obsidian's popover runs `onHide()` and then `unload()` from inside `hide()`, and `onHide` is what clears `parent.hoverPopover` — guarded on `=== this`, so a popover only ever releases its own slot. Calling `unload()` directly skips that, leaving the parent pointing at a dead popover, which every `if (hoverParent.hoverPopover)` check then reads as "a preview is live" for the rest of the view's life. Verified against app.js, where `onShow` dismisses a previous popover the same way. */
+type HoverParent = { hoverPopover: { hide(): void } | null };
 
 type InkRect = { left: number; top: number; right: number; bottom: number };
 
@@ -484,6 +485,52 @@ function buildImageEmoji(surfaceEl: HTMLElement, emoji: string): void {
     String(Math.max(1, emojiAdvanceUnits(emoji)))
   );
   box.createSpan({ text: emoji });
+}
+
+/** What fills a card's image box when its image property resolved to something other than an image — each value validated when the card's content loaded. */
+interface ImageStandIn {
+  kind: 'color' | 'icon' | 'emoji';
+  value: string;
+}
+
+/** The stand-in a card's image property resolved to, or null for none. Color, then icon, then emoji: content-loader.ts tests them in that order and already leaves at most one set, and the order is restated here so the render cannot drift from it. */
+function resolveImageStandIn(card: CardData): ImageStandIn | null {
+  if (card.imageColor) return { kind: 'color', value: card.imageColor };
+  if (card.imageIcon) return { kind: 'icon', value: card.imageIcon };
+  if (card.imageEmoji) return { kind: 'emoji', value: card.imageEmoji };
+  return null;
+}
+
+/** Build a stand-in surface — `surfaceClass` names the format's own box, `card-cover`, `card-thumbnail`, `card-poster` or `card-backdrop` — marked with its kind and filled. It takes exactly the box an image would, with no img and none of the affordances one carries. */
+function buildImageStandIn(
+  parent: HTMLElement,
+  surfaceClass: string,
+  standIn: ImageStandIn
+): HTMLElement {
+  const surfaceEl = parent.createDiv(`${surfaceClass} image-${standIn.kind}`);
+  switch (standIn.kind) {
+    case 'color':
+      surfaceEl.style.setProperty('--dynamic-views-image-color', standIn.value);
+      break;
+    case 'icon':
+      setIcon(surfaceEl, standIn.value);
+      break;
+    case 'emoji':
+      buildImageEmoji(surfaceEl, standIn.value);
+      break;
+  }
+  return surfaceEl;
+}
+
+/** Append an img to `parent`, and only then give it its `src`. Obsidian's `createEl` sets `attr` before it appends, building the element in the document of the window whose `createEl` the parent inherits — the main window's for a view in a popout, whose leaf Obsidian builds with the main window's `createDiv` — so a src passed through `attr` starts its load in a document the img then leaves, and a download is shared only within one document. */
+function appendImage(
+  parent: HTMLElement,
+  src: string,
+  info: DomElementInfo
+): HTMLImageElement {
+  const img = parent.createEl('img', info);
+  img.src = src;
+  return img;
 }
 
 /** Current poster display mode from container classes. `null` means neither class is set yet (first call). */
@@ -1068,6 +1115,14 @@ export function syncStructuralClasses(
   }
 }
 
+/** `syncStructuralClasses` for a card whose DOM changed after its render — a failed image's placeholder swap, a moved URL button, an in-place content update — looking up the body it reads. */
+function resyncCardStructure(cardEl: HTMLElement): void {
+  syncStructuralClasses(
+    cardEl,
+    cardEl.querySelector<HTMLElement>('.card-body')
+  );
+}
+
 /** Move a poster card's URL button between the title area and the card itself.
  *  Fade bottom-aligns the title area, so the button is pinned to the card to reach
  *  its top-right; overlay's title area already sits at the card's top edge and keeps
@@ -1096,10 +1151,7 @@ export function syncPosterUrlButtonPlacement(
     if (!titleAreaEl) return;
     titleAreaEl.appendChild(icon);
   }
-  syncStructuralClasses(
-    cardEl,
-    cardEl.querySelector<HTMLElement>('.card-body')
-  );
+  resyncCardStructure(cardEl);
 }
 
 /**
@@ -1462,14 +1514,6 @@ function invertPairsFor(
   const pairs = computeInvertPairs(props, context.invertPairingSet);
   context.invertPairs = { names: props.map((prop) => prop.name), pairs };
   return pairs;
-}
-
-/** Re-derive a card's structural classes after its images failed — the placeholder swap changes what `syncStructuralClasses` reads. */
-function resyncCardStructure(cardEl: HTMLElement): void {
-  syncStructuralClasses(
-    cardEl,
-    cardEl.querySelector<HTMLElement>('.card-body')
-  );
 }
 
 /** Where `renderPropertyContent` puts a value: a property row, or the card subtitle. */
@@ -1890,9 +1934,9 @@ export class SharedCardRenderer {
       // link wrapping this image. That retargeting IS the fix: the gesture then
       // produces the card or link drag the user expects instead of a bare image
       // payload. Every <img> the plugin creates carries it for this reason.
-      const img = container.createEl('img', {
+      const img = appendImage(container, link.url, {
         cls: 'external-embed',
-        attr: { src: link.url, alt: link.caption, draggable: 'false' },
+        attr: { alt: link.caption, draggable: 'false' },
       });
       img.addEventListener(
         'click',
@@ -2595,7 +2639,10 @@ export class SharedCardRenderer {
             dirty = true;
           });
           observer.observe(link, { characterData: true, subtree: true });
-          signal.addEventListener('abort', () => observer.disconnect());
+          // Once, so the aborted signal lets go of the closure and the link it reaches
+          signal.addEventListener('abort', () => observer.disconnect(), {
+            once: true,
+          });
 
           const fireHoverLink = (e: MouseEvent) => {
             // Through the shared gate, so this link fires against the renderer's
@@ -2767,21 +2814,10 @@ export class SharedCardRenderer {
     forgetBrokenUrls(imageUrls);
     const hasImage = imageUrls.length > 0;
 
-    // Validated at load time (content-loader.ts) — the renderer only paints it.
-    const imageColor = card.imageColor;
-    const hasImageColor = !!imageColor && !hasImage;
-
-    // Validated at load time too. The colour test runs first there, so the two
-    // are already mutually exclusive; restated here so the render order cannot
-    // drift from the resolution order.
-    const imageIcon = card.imageIcon;
-    const hasImageIcon = !!imageIcon && !hasImage && !hasImageColor;
-
-    // Validated at load time too, and last of the three stand-ins — the loader
-    // tests colour, then icon, then emoji.
-    const imageEmoji = card.imageEmoji;
-    const hasImageEmoji =
-      !!imageEmoji && !hasImage && !hasImageColor && !hasImageIcon;
+    // An image outranks every stand-in; resolveImageStandIn orders the three among themselves
+    const standIn = hasImage ? null : resolveImageStandIn(card);
+    // The image box holds something: an image or a stand-in
+    const hasImageSurface = hasImage || standIn !== null;
 
     // A colour, icon or emoji block reserves exactly the box an image would, but
     // nothing ever loads to measure, so the ratio has to be declared up front or
@@ -2790,10 +2826,7 @@ export class SharedCardRenderer {
     // literal: imageRatio is CSS-only, so a number frozen here would stop
     // tracking the slider. The `1` is unreachable, applyViewContainerStyles
     // always writes the variable on the container.
-    if (
-      (hasImageColor || hasImageIcon || hasImageEmoji) &&
-      (format === 'cover' || format === 'poster')
-    ) {
+    if (standIn && (format === 'cover' || format === 'poster')) {
       setKnownAspectRatio(cardEl, 'var(--dynamic-views-image-aspect-ratio)');
     }
 
@@ -2802,8 +2835,8 @@ export class SharedCardRenderer {
     // key on the card class alone, and neither surface is a tinted one — so they
     // have to be able to exclude both, and :has() is barred on card-quantity
     // selectors.
-    cardEl.classList.toggle('has-image-icon', hasImageIcon);
-    cardEl.classList.toggle('has-image-emoji', hasImageEmoji);
+    cardEl.classList.toggle('has-image-icon', standIn?.kind === 'icon');
+    cardEl.classList.toggle('has-image-emoji', standIn?.kind === 'emoji');
 
     // Check if a subtitle will be rendered — hasTitle is resolved further up,
     // where renderTitleContent needs it.
@@ -2812,24 +2845,17 @@ export class SharedCardRenderer {
     // Covers: create wrapper BEFORE .card-content for top/left position
     if (
       format === 'cover' &&
-      (hasImage ||
-        hasImageColor ||
-        hasImageIcon ||
-        hasImageEmoji ||
-        hasImageSource) &&
+      (hasImageSurface || hasImageSource) &&
       (position === 'top' || position === 'left')
     ) {
       this.renderCoverWrapper(
         cardEl,
         imageUrls,
-        hasImage,
         settings,
         effectiveOpenOnTitle,
         card,
         signal,
-        hasImageColor ? imageColor : undefined,
-        hasImageIcon ? imageIcon : undefined,
-        hasImageEmoji ? imageEmoji : undefined
+        standIn
       );
     }
 
@@ -2844,7 +2870,7 @@ export class SharedCardRenderer {
     // reach the card corner. See card/_url-button.scss.
     const pinsUrlButtonToCard =
       format === 'poster' &&
-      (hasImage || hasImageColor || hasImageIcon || hasImageEmoji) &&
+      hasImageSurface &&
       settings.posterDisplayMode === 'fade';
     const urlButtonValue =
       card.hasValidUrl && card.urlValue ? card.urlValue : null;
@@ -2919,53 +2945,26 @@ export class SharedCardRenderer {
       cardEl.classList.add('has-poster');
       // draggable: 'false' retargets the WebKit long-press drag — see the
       // external-embed img in renderLink().
-      const img = bgWrapper.createEl('img', {
-        attr: { src: imageUrls[0], alt: '', draggable: 'false' },
+      const img = appendImage(bgWrapper, imageUrls[0], {
+        attr: { alt: '', draggable: 'false' },
       });
       // Real DOM gradient overlay (replaces ::after pseudo-element).
       // ::after forces WebKit to create a separate compositor layer on fresh DOM
       // insertion, causing 1-3 frame blank flash on virtual scroll remount.
       // A real element in the initial render tree avoids async layer creation.
       bgWrapper.createDiv('poster-gradient');
-      setupBackdropImageLoader(
-        img,
-        cardEl,
-        imageUrls,
-        this.imageLayoutCallback,
+      setupBackdropImageLoader(img, cardEl, imageUrls, {
         signal,
-        () => resyncCardStructure(cardEl)
-      );
+        onLayoutUpdate: this.imageLayoutCallback,
+        onFailed: () => resyncCardStructure(cardEl),
+      });
     }
 
-    // POSTER, colour: its own branch rather than a widened `hasImage`, which is
-    // read from the URL list — forcing it true would emit an img with an
-    // undefined src and run the backdrop loader over an empty list. The
-    // gradient child is built here too: the fade mode's veil lives in it.
-    if (format === 'poster' && hasImageColor) {
-      const bgWrapper = cardEl.createDiv('card-poster image-color');
+    // POSTER, stand-in: its own branch rather than a widened `hasImage`, which is read from the URL list — forcing it true would emit an img with an undefined src and run the backdrop loader over an empty list
+    if (format === 'poster' && standIn) {
+      const bgWrapper = buildImageStandIn(cardEl, 'card-poster', standIn);
       cardEl.classList.add('has-poster');
-      bgWrapper.style.setProperty('--dynamic-views-image-color', imageColor);
-      bgWrapper.createDiv('poster-gradient');
-    }
-
-    // POSTER, icon — its own branch for the same reason as the colour one. The
-    // setIcon call comes BEFORE the gradient: setIcon clears the parent's first
-    // child when it is not already the wanted SVG, so building the gradient
-    // first would delete it.
-    if (format === 'poster' && hasImageIcon) {
-      const bgWrapper = cardEl.createDiv('card-poster image-icon');
-      cardEl.classList.add('has-poster');
-      setIcon(bgWrapper, imageIcon);
-      bgWrapper.createDiv('poster-gradient');
-    }
-
-    // POSTER, emoji — its own branch for the same reason as the colour one, and
-    // it builds the gradient child for the same reason: the fade veil lives in
-    // it. Order is free here, unlike the icon branch — nothing clears children.
-    if (format === 'poster' && hasImageEmoji) {
-      const bgWrapper = cardEl.createDiv('card-poster image-emoji');
-      cardEl.classList.add('has-poster');
-      buildImageEmoji(bgWrapper, imageEmoji);
+      // Built for every stand-in, since the fade mode's veil lives in it, and after the fill: setIcon clears the parent's first child when it is not already the wanted SVG, so a gradient built first would be deleted
       bgWrapper.createDiv('poster-gradient');
     }
 
@@ -2975,38 +2974,20 @@ export class SharedCardRenderer {
       cardEl.classList.add('has-backdrop');
       // draggable: 'false' retargets the WebKit long-press drag — see the
       // external-embed img in renderLink().
-      const img = bgWrapper.createEl('img', {
-        attr: { src: imageUrls[0], alt: '', draggable: 'false' },
+      const img = appendImage(bgWrapper, imageUrls[0], {
+        attr: { alt: '', draggable: 'false' },
       });
-      setupBackdropImageLoader(
-        img,
-        cardEl,
-        imageUrls,
-        this.imageLayoutCallback,
+      setupBackdropImageLoader(img, cardEl, imageUrls, {
         signal,
-        () => resyncCardStructure(cardEl)
-      );
+        onLayoutUpdate: this.imageLayoutCallback,
+        onFailed: () => resyncCardStructure(cardEl),
+      });
     }
 
-    // BACKDROP, colour — see the poster colour branch for why it is separate
-    if (format === 'backdrop' && hasImageColor) {
-      const bgWrapper = cardEl.createDiv('card-backdrop image-color');
+    // BACKDROP, stand-in — see the poster stand-in branch for why it is separate
+    if (format === 'backdrop' && standIn) {
+      buildImageStandIn(cardEl, 'card-backdrop', standIn);
       cardEl.classList.add('has-backdrop');
-      bgWrapper.style.setProperty('--dynamic-views-image-color', imageColor);
-    }
-
-    // BACKDROP, icon — see the poster icon branch
-    if (format === 'backdrop' && hasImageIcon) {
-      const bgWrapper = cardEl.createDiv('card-backdrop image-icon');
-      cardEl.classList.add('has-backdrop');
-      setIcon(bgWrapper, imageIcon);
-    }
-
-    // BACKDROP, emoji — see the poster emoji branch
-    if (format === 'backdrop' && hasImageEmoji) {
-      const bgWrapper = cardEl.createDiv('card-backdrop image-emoji');
-      cardEl.classList.add('has-backdrop');
-      buildImageEmoji(bgWrapper, imageEmoji);
     }
 
     // Universal card-body: contains properties and previews
@@ -3025,12 +3006,7 @@ export class SharedCardRenderer {
     const isThumbnailFormat = format === 'thumbnail';
     // Only show thumbnail placeholder when an image source is configured
     const showThumbnail =
-      isThumbnailFormat &&
-      (hasImage ||
-        hasImageColor ||
-        hasImageIcon ||
-        hasImageEmoji ||
-        hasImageSource);
+      isThumbnailFormat && (hasImageSurface || hasImageSource);
 
     // Only create card-previews if it will have children
     let previewsEl: HTMLElement | null = null;
@@ -3074,15 +3050,8 @@ export class SharedCardRenderer {
             const indicator = imageEl.createDiv('thumbnail-indicator');
             setIcon(indicator, 'lucide-copy');
           }
-        } else if (hasImageColor) {
-          const imageEl = previewsEl.createDiv('card-thumbnail image-color');
-          imageEl.style.setProperty('--dynamic-views-image-color', imageColor);
-        } else if (hasImageIcon) {
-          const imageEl = previewsEl.createDiv('card-thumbnail image-icon');
-          setIcon(imageEl, imageIcon);
-        } else if (hasImageEmoji) {
-          const imageEl = previewsEl.createDiv('card-thumbnail image-emoji');
-          buildImageEmoji(imageEl, imageEmoji);
+        } else if (standIn) {
+          buildImageStandIn(previewsEl, 'card-thumbnail', standIn);
         } else {
           previewsEl.createDiv('card-thumbnail-placeholder');
           // Only a placeholder child — mark for CSS targeting
@@ -3101,24 +3070,17 @@ export class SharedCardRenderer {
     // Covers: create wrapper AFTER .card-content for bottom/right position
     if (
       format === 'cover' &&
-      (hasImage ||
-        hasImageColor ||
-        hasImageIcon ||
-        hasImageEmoji ||
-        hasImageSource) &&
+      (hasImageSurface || hasImageSource) &&
       (position === 'bottom' || position === 'right')
     ) {
       this.renderCoverWrapper(
         cardEl,
         imageUrls,
-        hasImage,
         settings,
         effectiveOpenOnTitle,
         card,
         signal,
-        hasImageColor ? imageColor : undefined,
-        hasImageIcon ? imageIcon : undefined,
-        hasImageEmoji ? imageEmoji : undefined
+        standIn
       );
     }
 
@@ -3323,51 +3285,24 @@ export class SharedCardRenderer {
   private renderCoverWrapper(
     cardEl: HTMLElement,
     imageUrls: string[],
-    hasImage: boolean,
     settings: ResolvedSettings,
-    /**
-     * renderCard's title-aware open mode. Threaded rather than read from
-     * `settings` because with the image viewer disabled this value decides
-     * whether an image click opens the file, and the trigger stops
-     * propagation — the card-level handler cannot compensate.
-     */
+    /** renderCard's title-aware open mode — see renderImage. */
     effectiveOpenOnTitle: boolean,
     card: CardData,
     signal: AbortSignal,
-    /** Set when the image property resolved to a CSS colour — the cover is a
-     *  flat block with no embed, no img and none of the affordances those carry. */
-    imageColor?: string,
-    /** Set when the image property named a registered icon — same shape as the
-     *  colour cover, with a glyph in place of the fill. */
-    imageIcon?: string,
-    /** Set when the image property held an emoji — same shape again, with the
-     *  glyph drawn as text rather than as an SVG. */
-    imageEmoji?: string
+    /** What fills the cover in place of an image — the cover then has no embed, no img and none of the affordances those carry. */
+    standIn: ImageStandIn | null
   ): void {
+    const hasImage = imageUrls.length > 0;
     const coverWrapper = cardEl.createDiv(
-      hasImage || imageColor || imageIcon || imageEmoji
+      hasImage || standIn
         ? 'card-cover-wrapper'
         : 'card-cover-wrapper card-cover-wrapper-placeholder'
     );
 
-    if (imageColor) {
+    if (standIn) {
       cardEl.classList.add('has-cover');
-      const colorEl = coverWrapper.createDiv('card-cover image-color');
-      colorEl.style.setProperty('--dynamic-views-image-color', imageColor);
-      return;
-    }
-
-    if (imageIcon) {
-      cardEl.classList.add('has-cover');
-      const iconEl = coverWrapper.createDiv('card-cover image-icon');
-      setIcon(iconEl, imageIcon);
-      return;
-    }
-
-    if (imageEmoji) {
-      cardEl.classList.add('has-cover');
-      const emojiEl = coverWrapper.createDiv('card-cover image-emoji');
-      buildImageEmoji(emojiEl, imageEmoji);
+      buildImageStandIn(coverWrapper, 'card-cover', standIn);
       return;
     }
 
@@ -3378,8 +3313,7 @@ export class SharedCardRenderer {
         !settings.coverDisableNavigation && slideshowUrls.length >= 2;
       // Slide is desktop-only — mobile has no hover arrows or wheel gestures, so a scrub surface (swipe + pen hover) is what mobile uses regardless of the setting.
       const shouldScrub =
-        isMulti &&
-        (hasBodyClass('is-mobile') || settings.coverNavigation === 'scrub');
+        isMulti && (this.app.isMobile || settings.coverNavigation === 'scrub');
       const shouldShowSlideshow = isMulti && !shouldScrub;
 
       if (shouldShowSlideshow) {
@@ -3389,7 +3323,6 @@ export class SharedCardRenderer {
         this.renderSlideshow(
           slideshowEl,
           slideshowUrls,
-          'cover',
           settings,
           effectiveOpenOnTitle,
           card.path,
@@ -3421,21 +3354,12 @@ export class SharedCardRenderer {
     }
   }
 
-  /**
-   * Renders slideshow for covers with multiple images
-   * Uses two-image swap with keyframe animations (0.4.0 carousel approach)
-   */
+  /** Renders a Slide cover over several images: two stacked images swapped by keyframe animations. */
   private renderSlideshow(
     slideshowEl: HTMLElement,
     imageUrls: string[],
-    format: 'thumbnail' | 'cover',
     settings: ResolvedSettings,
-    /**
-     * renderCard's title-aware open mode. Threaded rather than read from
-     * `settings` because with the image viewer disabled this value decides
-     * whether an image click opens the file, and the trigger stops
-     * propagation — the card-level handler cannot compensate.
-     */
+    /** renderCard's title-aware open mode — see renderImage. */
     effectiveOpenOnTitle: boolean,
     cardPath: string,
     /** The card's own signal, so the slideshow comes down with its card as a scrub surface does, and the renderer keeps nothing per slideshow for an unmounted card. */
@@ -3509,13 +3433,12 @@ export class SharedCardRenderer {
     setViewerImageSet(imageEmbedContainer, preloadState);
 
     // Handle image load for masonry layout
-    setupImageLoadHandler(
-      currentImg,
-      cardEl,
-      this.imageLayoutCallback,
-      () => resyncCardStructure(cardEl),
-      { framesSettleOwnFailure: true }
-    );
+    setupImageLoadHandler(currentImg, cardEl, {
+      signal,
+      onLayoutUpdate: this.imageLayoutCallback,
+      onFailed: () => resyncCardStructure(cardEl),
+      framesSettleOwnFailure: true,
+    });
 
     // Setup image preloading
     setupImagePreload(cardEl, preloadState, context.canHoverInput);
@@ -3530,14 +3453,11 @@ export class SharedCardRenderer {
     // Create navigator with shared logic. It also watches the first frame, shown above, and steps past it in place if it fails.
     const { navigate, reset } = createSlideshowNavigator({
       imageUrls,
-      getElements: () => {
-        const roles = roleElements(imageEmbedContainer);
-        return roles ? { imageEmbed: imageEmbedContainer, ...roles } : null;
-      },
+      getElements: () => slideshowElementsOf(imageEmbedContainer),
       signal,
       // The navigator claims for the user's navigations only. Recovery skips the animation, which never claims, or a card whose first image fails while rendering would take the slot from the card the user is swiping.
       preloadState,
-      onSlideChange: (_newIndex, nextImg) => {
+      onSlideChange: (nextImg) => {
         // Only set aspect ratio if not yet set by a successful image load
         // (first image may have failed and set default ratio)
         if (!cardEl.dataset.aspectRatioSet) {
@@ -3659,7 +3579,10 @@ export class SharedCardRenderer {
     const onLayoutUpdate =
       format === 'cover' ? this.imageLayoutCallback : undefined;
     const onImagesFailed = () => resyncCardStructure(cardEl);
-    setupImageLoadHandler(imgEl, cardEl, onLayoutUpdate, onImagesFailed, {
+    setupImageLoadHandler(imgEl, cardEl, {
+      signal,
+      onLayoutUpdate,
+      onFailed: onImagesFailed,
       framesSettleOwnFailure: imageUrls.length > 1,
     });
 
@@ -3687,32 +3610,13 @@ export class SharedCardRenderer {
 
     // Fallback to next valid image if current fails (for multi-image cards). A scrub surface recovers through setupFrameRecovery below instead.
     if (imageUrls.length > 1 && scrubbableUrls === null) {
-      // Non-scrubbing fallback uses sequential index (covers, disabled scrubbing)
-      let currentUrlIndex = 0;
-      const tryNextImage = () => {
-        if (signal.aborted) return;
-        // Ignore spurious errors from a cleared src
-        if (isClearedImageSrc(imgEl)) return;
-        const failedSrc = imgEl.src;
-        markImageBroken(failedSrc);
-        currentUrlIndex++;
-        if (currentUrlIndex < imageUrls.length) {
-          if (signal.aborted || !imgEl.isConnected) return;
-          assignFrame(
-            imgEl,
-            imageUrls[currentUrlIndex],
-            getCachedBlobUrl(imageUrls[currentUrlIndex])
-          );
-          return;
-        }
-        // All images failed
-        scheduleAllImagesFailed(imgEl, cardEl, {
-          signal,
-          onLayoutUpdate,
-          onFailed: onImagesFailed,
-        });
-      };
-      imgEl.addEventListener('error', tryNextImage, { signal });
+      setupSequentialFallback(imgEl, cardEl, imageUrls, {
+        signal,
+        onLayoutUpdate,
+        onFailed: onImagesFailed,
+        // A frame the blob fallback already fetched shows from its blob, while the frame record keeps the set entry
+        show: (raw) => assignFrame(imgEl, raw, getCachedBlobUrl(raw)),
+      });
     }
 
     // Scrubbing for covers and thumbnails (hover + touch), capped at MAX_MULTI_IMAGES
@@ -3808,12 +3712,6 @@ export class SharedCardRenderer {
       // undefined = not measured yet, null = measured and this card has none.
       let cachedDeadRect: DOMRect | null | undefined;
 
-      const pointInRect = (e: PointerEvent, rect: DOMRect): boolean =>
-        e.clientX >= rect.left &&
-        e.clientX <= rect.right &&
-        e.clientY >= rect.top &&
-        e.clientY <= rect.bottom;
-
       /**
        * The region around the URL button that scrubbing ignores, in client
        * coordinates — null when this card has no URL button over its image.
@@ -3886,7 +3784,7 @@ export class SharedCardRenderer {
           // not drag the frame with it. Frozen, not reset: the frame the user scrubbed to
           // is still the one they want when they come back.
           const deadRect = getDeadRect();
-          if (deadRect && pointInRect(e, deadRect)) return;
+          if (deadRect && pointInRect(e.clientX, e.clientY, deadRect)) return;
           // Use cached rect, or cache on first mousemove if mouseenter didn't fire
           const rect = (cachedRect ??= imageEl.getBoundingClientRect());
           const x = e.clientX - rect.left;
@@ -3912,7 +3810,7 @@ export class SharedCardRenderer {
           // pointerleave fires when the pointer moves onto the URL button, which is not a
           // descendant of the cover. Leaving into the dead zone is not leaving the cover.
           const deadRect = getDeadRect();
-          if (deadRect && pointInRect(e, deadRect)) return;
+          if (deadRect && pointInRect(e.clientX, e.clientY, deadRect)) return;
           imageEl.classList.remove('scrub-hover');
           // Invalidate cached rect for next hover (handles resize)
           cachedRect = null;
@@ -4124,10 +4022,7 @@ export class SharedCardRenderer {
     this.updateTitleIcon(cardEl, card, settings);
     // Last — updateUrlButton() is the final body mutation, and every class here
     // is derived from the DOM the calls above just rewrote.
-    syncStructuralClasses(
-      cardEl,
-      cardEl.querySelector<HTMLElement>('.card-body')
-    );
+    resyncCardStructure(cardEl);
   }
 
   /** Compare old/new CardData image URLs to detect image changes */

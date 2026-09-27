@@ -6,10 +6,8 @@ import {
   noteImageViewerTriggerPress,
   setViewerImageSet,
 } from '../../src/core/image-viewer';
-import {
-  createPreloadState,
-  type PreloadState,
-} from '../../src/core/slideshow';
+import type { PreloadState } from '../../src/core/slideshow';
+import { mainWindowPreloadState } from './multi-image-fixtures';
 
 /** Fixed card rect every image viewer hover/preload test positions a cursor against. */
 export const CARD_RECT = {
@@ -66,14 +64,20 @@ export function triggerClick(
 /** `.card > .card-cover > img` — the cover is the embed the trigger fires on. */
 export function buildCard(): { card: HTMLElement; embed: HTMLElement };
 /**
- * `.card > .dynamic-views-image-embed > img`, registered with a real `PreloadState` — the shape `renderSlideshow`/`renderImage` leave behind. `tag` keeps each test's entries in the shared, module-scope `brokenImageUrls` set from colliding with another test's.
+ * `.card > .dynamic-views-image-embed > img`, registered with a real `PreloadState` — the shape `renderSlideshow`/`renderImage` leave behind. `tag` keeps each test's entries in the shared, module-scope `brokenImageUrls` set from colliding with another test's. `vault` gives the card vault pictures: raw `app://` URLs the engine fetches, and can stream, itself — no blob stands between them and the image viewer, as one does for an external frame.
  */
-export function buildCard(tag: string): {
+export function buildCard(
+  tag: string,
+  options?: { vault?: boolean }
+): {
   card: HTMLElement;
   embed: HTMLElement;
   state: PreloadState;
 };
-export function buildCard(tag?: string): {
+export function buildCard(
+  tag?: string,
+  options: { vault?: boolean } = {}
+): {
   card: HTMLElement;
   embed: HTMLElement;
   state?: PreloadState;
@@ -93,14 +97,15 @@ export function buildCard(tag?: string): {
     return { card, embed };
   }
 
-  const urls = [1, 2, 3].map((n) => `https://example.com/${tag}-${n}.png`);
+  const origin = options.vault ? 'app://local' : 'https://example.com';
+  const urls = [1, 2, 3].map((n) => `${origin}/${tag}-${n}.png`);
   embed.className = 'dynamic-views-image-embed';
   img.setAttribute('src', urls[0]);
   embed.appendChild(img);
   card.appendChild(embed);
   document.body.appendChild(card);
   stubRect(card, CARD_RECT);
-  const state = createPreloadState(urls, new AbortController().signal);
+  const state = mainWindowPreloadState(urls, new AbortController().signal);
   setViewerImageSet(embed, state);
   return { card, embed, state };
 }
@@ -148,21 +153,21 @@ export interface ViewerTestSetup extends ViewerTestHarness {
   animateCalls: AnimateCall[];
 }
 
-// `Element.animate` as it stood before the harness replaced it, for teardown to put back. jsdom has none, so this is normally undefined and teardown removes the stub outright.
-let animateBeforeHarness: PropertyDescriptor | undefined;
+/** A recording `Element.animate`, and the way to take it down again. */
+export interface AnimateRecorder {
+  /** Every `Element.animate` call since the recorder went in, in call order. */
+  animateCalls: AnimateCall[];
+  /** Puts back whatever `Element.animate` was before — under jsdom, which ships no Web Animations API, nothing at all. */
+  restore: () => void;
+}
 
-/** Fresh app/cleanup maps, a hover-capable matchMedia and a recording `Element.animate` — the setup every image viewer describe block in image-viewer-hover.test.ts and image-viewer-preload.test.ts repeats. */
-export function setupViewerHarness(): ViewerTestSetup {
-  const app = makeApp();
-  const cleanupFns = new Map<HTMLElement, () => void>();
-  const clones = new Map<HTMLElement, HTMLElement>();
-  window.matchMedia = vi.fn(() => ({ matches: true })) as never;
+/** Stubs `Element.animate` with a recorder, since jsdom ships no Web Animations API and every open, close, fade and swipe exit the image viewer runs goes through it. */
+export function installAnimateRecorder(): AnimateRecorder {
   const animateCalls: AnimateCall[] = [];
-  animateBeforeHarness = Object.getOwnPropertyDescriptor(
+  const animateBefore = Object.getOwnPropertyDescriptor(
     Element.prototype,
     'animate'
   );
-  // jsdom ships no Web Animations API and loads no picture, so every image viewer it opens waits on a download, and that open fades its chrome in through `Element.animate` at once
   Object.defineProperty(Element.prototype, 'animate', {
     configurable: true,
     writable: true,
@@ -181,6 +186,36 @@ export function setupViewerHarness(): ViewerTestSetup {
       return animation;
     },
   });
+  return {
+    animateCalls,
+    restore: () => {
+      if (animateBefore) {
+        Object.defineProperty(Element.prototype, 'animate', animateBefore);
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'animate');
+      }
+    },
+  };
+}
+
+// The recorder `setupViewerHarness` installed, for `teardownViewerHarness` to take down
+let restoreHarnessAnimate: (() => void) | null = null;
+// Undone at teardown: a direct assignment outlives the test, and jsdom has no matchMedia to fall back to
+let restoreHarnessMatchMedia: (() => void) | null = null;
+
+/** Fresh app/cleanup maps, a hover-capable matchMedia and a recording `Element.animate` — the setup every image viewer describe block in image-viewer-hover.test.ts and image-viewer-preload.test.ts repeats. */
+export function setupViewerHarness(): ViewerTestSetup {
+  const app = makeApp();
+  const cleanupFns = new Map<HTMLElement, () => void>();
+  const clones = new Map<HTMLElement, HTMLElement>();
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn(() => ({ matches: true })) as never;
+  restoreHarnessMatchMedia = () => {
+    window.matchMedia = originalMatchMedia;
+  };
+  // jsdom loads no picture, so every image viewer it opens waits on a download, and that open fades its chrome in through `Element.animate` at once
+  const { animateCalls, restore } = installAnimateRecorder();
+  restoreHarnessAnimate = restore;
   return { app, cleanupFns, clones, animateCalls };
 }
 
@@ -199,10 +234,8 @@ export function teardownViewerHarness(harness: ViewerTestHarness): void {
   document.body.replaceChildren();
   document.body.className = '';
   vi.restoreAllMocks();
-  if (animateBeforeHarness) {
-    Object.defineProperty(Element.prototype, 'animate', animateBeforeHarness);
-  } else {
-    Reflect.deleteProperty(Element.prototype, 'animate');
-  }
-  animateBeforeHarness = undefined;
+  restoreHarnessAnimate?.();
+  restoreHarnessAnimate = null;
+  restoreHarnessMatchMedia?.();
+  restoreHarnessMatchMedia = null;
 }

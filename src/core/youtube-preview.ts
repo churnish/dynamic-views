@@ -24,10 +24,14 @@ const YOUTUBE_THUMBNAIL_RUNGS = [
 /** Path segments that carry the video ID directly after them */
 const YOUTUBE_ID_SEGMENTS = ['embed', 'shorts', 'v', 'live'];
 
+/** A URL's hostname in the form every host test here compares: lowercased, and without the trailing dot a fully-qualified name may carry, which would otherwise never match. */
+function normalizedHost(parsed: URL): string {
+  return parsed.hostname.toLowerCase().replace(/\.+$/, '');
+}
+
 /** Which YouTube page host a URL is on — the short-link host or a youtube.com name — or null for any other host. */
 function getYouTubePageHost(parsed: URL): 'youtu.be' | 'youtube.com' | null {
-  // A fully-qualified name may carry a trailing dot, which never matches
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  const host = normalizedHost(parsed);
   if (host === 'youtu.be') return 'youtu.be';
   // Any subdomain counts — music. and gaming. serve the same videos as www. — except img., which serves thumbnails, and a thumbnail is an image
   if (
@@ -86,7 +90,7 @@ const THUMBNAIL_PATH_REGEX =
  * Recover a video ID from a thumbnail URL this module produced.
  *
  * `getYouTubeVideoId` cannot do this: `vi` is not a video-ID segment, and the
- * WebP host is not a youtube.com name at all. The viewer needs the ID to
+ * WebP host is not a youtube.com name at all. The image viewer needs the ID to
  * re-resolve a card's downscaled rung at full resolution, and the card only ever
  * holds the thumbnail URL.
  *
@@ -96,7 +100,7 @@ const THUMBNAIL_PATH_REGEX =
 export function getVideoIdFromThumbnailUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const host = normalizedHost(parsed);
     if (host !== 'img.youtube.com' && host !== 'i.ytimg.com') return null;
     return THUMBNAIL_PATH_REGEX.exec(parsed.pathname)?.[1] ?? null;
   } catch {

@@ -85,6 +85,7 @@ dynamic-views/
 │   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
 │   │
 │   ├── utils/                        # Pure utility functions
+│   │   ├── after-two-frames.ts       # Runs work two animation frames out, standing it down when a caller-supplied guard finds it stale in either frame
 │   │   ├── bases-embed.ts            # The `.bases-embed` wrapper an element sits inside, covering both embed forms
 │   │   ├── body-class.ts             # Main-window body class reads for app-wide state (`is-mobile`, `is-phone`)
 │   │   ├── card-spacing.ts           # Card gap reads for the layout math, cached per view container
@@ -92,12 +93,14 @@ dynamic-views/
 │   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
+│   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards so their successors can join downloads in flight
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
 │   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
 │   │   ├── notice.ts                 # Notice creation with the detached-container re-attach workaround
 │   │   ├── owner-window.ts           # Popout-safe window reference from DOM element
 │   │   ├── plain-record.ts           # Plain-object guard for untrusted stored data (data.json, localStorage)
+│   │   ├── point-in-rect.ts          # Edge-inclusive point-in-rect test for client coordinates (scrub dead zone, image viewer close restore)
 │   │   └── sanitize.ts               # Control character removal (localStorage safety)
 │   │
 │   ├── constants.ts                  # Default settings, view defaults, the Grid/Masonry card view table
@@ -185,6 +188,7 @@ dynamic-views/
 │   │   ├── image-loader.test.ts
 │   │   ├── image-viewer-gestures.test.ts
 │   │   ├── image-viewer-hover.test.ts
+│   │   ├── image-viewer-lifecycle.test.ts
 │   │   ├── image-viewer-preload.test.ts
 │   │   ├── image.test.ts
 │   │   ├── keyboard-nav-arrows.test.ts
@@ -227,16 +231,21 @@ dynamic-views/
 │   ├── helpers/                      # Shared test fixture factories
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
 │   │   ├── blob-cache-fixtures.ts    # Preload worker and blob cache stubs: SizedBlob, the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), object-URL stubs, mockFrame, deferred
+│   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue the image viewer and image loader suites flush frame by frame
 │   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks, mountDualImageEmbed
-│   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub + finishAnimations, setup/teardown
+│   │   ├── thumbnail-urls.ts         # youtubeThumbnailUrl — the YouTube rung URL written out independently, so suites pin its format
+│   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + finishAnimations, setup/teardown
 │   ├── utils/
+│   │   ├── after-two-frames.test.ts
 │   │   ├── card-spacing.test.ts
 │   │   ├── class-swap.test.ts
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts
 │   │   ├── icon-name.test.ts
+│   │   ├── image-release.test.ts
 │   │   ├── link-parser.test.ts
 │   │   ├── masonry-layout.test.ts
+│   │   ├── point-in-rect.test.ts
 │   │   └── sanitize.test.ts
 │   ├── constants.test.ts
 │   ├── main.test.ts

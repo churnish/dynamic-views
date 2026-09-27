@@ -75,3 +75,18 @@ export function roleElements(
   );
   return currImg && nextImg ? { currImg, nextImg } : null;
 }
+
+/** A Slide cover's embed and its two frame elements by role. */
+export interface SlideshowElements {
+  imageEmbed: HTMLElement;
+  currImg: HTMLImageElement;
+  nextImg: HTMLImageElement;
+}
+
+/** A Slide cover's embed with its two frame elements by role, as the navigator's `getElements` hands them back. Null while either element is missing. */
+export function slideshowElementsOf(
+  imageEmbed: HTMLElement
+): SlideshowElements | null {
+  const roles = roleElements(imageEmbed);
+  return roles ? { imageEmbed, ...roles } : null;
+}

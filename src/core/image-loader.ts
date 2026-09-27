@@ -1,3 +1,4 @@
+import { afterTwoFrames } from '../utils/after-two-frames';
 import { getOwnerWindow } from '../utils/owner-window';
 import { isClearedImageSrc } from './image';
 
@@ -82,14 +83,18 @@ export function handleAllImagesFailed(cardEl: HTMLElement): void {
   }
 }
 
-/** Options for {@link scheduleAllImagesFailed}. Every field is a difference between its callers, so each is optional. */
-interface AllImagesFailedOptions {
-  /** Stands the schedule down once the card is torn down or re-rendered. */
+/** The options every card image entry point below takes. Every field is a difference between their callers, so each is optional. */
+interface CardImageOptions {
+  /** Stands the work down once the card is torn down or re-rendered: listeners come off, the first-rows watch ends and a pending failure settle stands down. */
   signal?: AbortSignal;
   /** Relayout once the card has changed shape (masonry). */
   onLayoutUpdate?: (() => void) | null;
-  /** Runs once the placeholder is in, for DOM-derived state the caller owns — the renderer re-derives its structural classes here, which core/ cannot reach. */
+  /** Runs once a failed card's placeholder is in, for DOM-derived state the caller owns — the renderer re-derives its structural classes here, which core/ cannot reach. */
   onFailed?: () => void;
+}
+
+/** Options for {@link scheduleAllImagesFailed}. */
+interface AllImagesFailedOptions extends CardImageOptions {
   /** The src the failure was observed on. When set, the schedule stands down if the img has moved on since: another handler has already advanced it to an image that may load. */
   failedSrc?: string;
 }
@@ -105,14 +110,10 @@ export function scheduleAllImagesFailed(
   options: AllImagesFailedOptions = {}
 ): void {
   const { signal, onLayoutUpdate, onFailed, failedSrc } = options;
-  const isStale = () =>
-    !!signal?.aborted || !cardEl.isConnected || !imgEl.isConnected;
   if (signal?.aborted) return;
-  const win = getOwnerWindow(cardEl);
-  win.requestAnimationFrame(() => {
-    if (isStale()) return;
-    win.requestAnimationFrame(() => {
-      if (isStale()) return;
+  afterTwoFrames(
+    getOwnerWindow(cardEl),
+    () => {
       if (failedSrc !== undefined && imgEl.src !== failedSrc) return;
       // Hide broken image to prevent placeholder icon
       imgEl.addClass('dynamic-views-hidden');
@@ -125,8 +126,12 @@ export function scheduleAllImagesFailed(
         setKnownAspectRatio(cardEl, DEFAULT_ASPECT_RATIO);
         onLayoutUpdate?.();
       }
-    });
-  });
+    },
+    {
+      isStale: () =>
+        !!signal?.aborted || !cardEl.isConnected || !imgEl.isConnected,
+    }
+  );
 }
 
 /** A resource URL's path, decoded and stripped of its query — the form a vault-relative path is matched against. Null for a malformed URL, which can never match. */
@@ -151,6 +156,45 @@ export function decodedPathMatchesFile(
   );
 }
 
+/** A path's last segment, lowercased — the key the file-name indexes here and content-loader's image-result index file an entry under. A decoded path that matches a file ends in that file's own last segment, whichever separator precedes it, so the file's key finds every entry that can match it. Lowercased so an unresolved link name, which matches case-insensitively, can share it. */
+export function pathFileNameKey(path: string): string {
+  return path
+    .slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
+    .toLowerCase();
+}
+
+/** One store's keys filed under their decoded path's {@link pathFileNameKey}, so a file event visits only the entries that can match it rather than the whole store. */
+class FileNameIndex {
+  private readonly keysByName = new Map<string, Set<string>>();
+
+  add(key: string, decodedPath: string | null): void {
+    // A key that failed to decode matches no file, so it needs no filing
+    if (decodedPath === null) return;
+    const name = pathFileNameKey(decodedPath);
+    const keys = this.keysByName.get(name);
+    if (keys) keys.add(key);
+    else this.keysByName.set(name, new Set([key]));
+  }
+
+  remove(key: string, decodedPath: string | null): void {
+    if (decodedPath === null) return;
+    const name = pathFileNameKey(decodedPath);
+    const keys = this.keysByName.get(name);
+    if (!keys) return;
+    keys.delete(key);
+    if (keys.size === 0) this.keysByName.delete(name);
+  }
+
+  /** Every key whose decoded path can point at the file: a superset the caller confirms with the exact match, and a copy, so the caller can remove keys as it goes. */
+  candidates(filePath: string): string[] {
+    return Array.from(this.keysByName.get(pathFileNameKey(filePath)) ?? []);
+  }
+
+  clear(): void {
+    this.keysByName.clear();
+  }
+}
+
 /** A measured ratio beside its key's decoded path, so file-modify invalidation never has to decode the cache. */
 interface CachedImageMetadata {
   aspectRatio: number;
@@ -161,6 +205,7 @@ interface CachedImageMetadata {
 // Unbounded cache growth is intentional and harmless - entries are small (~20 bytes each)
 // and bounded by user's vault image count; eviction would cause re-measurement flash
 const imageMetadataCache = new Map<string, CachedImageMetadata>();
+const imageMetadataIndex = new FileNameIndex();
 
 // Default aspect ratio for failed images to prevent layout issues
 export const DEFAULT_ASPECT_RATIO = 0.75; // 4:3 landscape
@@ -184,9 +229,12 @@ interface PersistedRatio {
 
 // Survives app restarts, unlike imageMetadataCache. Keyed by resource URL with the mtime query stripped; insertion order is the recency order the cap evicts from.
 const persistedRatios = new Map<string, PersistedRatio>();
+const persistedRatioIndex = new FileNameIndex();
 let persistenceIO: AspectRatioPersistenceIO | null = null;
 let persistedHydrated = false;
 let persistSaveTimer: number | null = null;
+/** Set when an unchanged ratio moved up the recency order without arming a save, so the unload flush still writes that order. */
+let persistOrderDirty = false;
 
 /**
  * Install the storage backend for the persisted aspect-ratio store.
@@ -201,7 +249,9 @@ export function initAspectRatioPersistence(io: AspectRatioPersistenceIO): void {
   }
   persistenceIO = io;
   persistedHydrated = false;
+  persistOrderDirty = false;
   persistedRatios.clear();
+  persistedRatioIndex.clear();
 }
 
 /** Read the store on first use — keeps plugin load free of the parse cost. */
@@ -213,10 +263,9 @@ function hydratePersistedRatios(): void {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return;
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof value === 'number' && Number.isFinite(value)) {
-      persistedRatios.set(key, {
-        ratio: value,
-        decodedPath: decodeResourcePath(key),
-      });
+      const decodedPath = decodeResourcePath(key);
+      persistedRatios.set(key, { ratio: value, decodedPath });
+      persistedRatioIndex.add(key, decodedPath);
     }
   }
 }
@@ -230,6 +279,8 @@ function stripTimestampQuery(src: string): string | null {
 
 function savePersistedRatios(): void {
   if (!persistenceIO) return;
+  // This write carries the current recency order too
+  persistOrderDirty = false;
   const entries = [...persistedRatios].map(
     ([key, entry]) => [key, entry.ratio] as const
   );
@@ -250,11 +301,13 @@ function schedulePersistSave(): void {
   }, PERSIST_SAVE_DEBOUNCE_MS);
 }
 
-/** Write a pending debounced save immediately — call before the plugin goes away. */
+/** Write a pending debounced save immediately, or a recency order that moved without arming one — call before the plugin goes away. */
 export function flushAspectRatioPersistence(): void {
-  if (persistSaveTimer === null) return;
-  window.clearTimeout(persistSaveTimer);
-  persistSaveTimer = null;
+  if (persistSaveTimer === null && !persistOrderDirty) return;
+  if (persistSaveTimer !== null) {
+    window.clearTimeout(persistSaveTimer);
+    persistSaveTimer = null;
+  }
   savePersistedRatios();
 }
 
@@ -264,14 +317,18 @@ function persistAspectRatio(imgSrc: string, aspectRatio: number): void {
   const key = stripTimestampQuery(imgSrc);
   if (key === null) return;
   hydratePersistedRatios();
-  const decodedPath =
-    persistedRatios.get(key)?.decodedPath ?? decodeResourcePath(key);
+  const ratio = Math.round(aspectRatio * 1000) / 1000;
+  const stored = persistedRatios.get(key);
+  const decodedPath = stored?.decodedPath ?? decodeResourcePath(key);
   // delete + set re-inserts at the end, keeping the Map ordered oldest-first for the cap
   persistedRatios.delete(key);
-  persistedRatios.set(key, {
-    ratio: Math.round(aspectRatio * 1000) / 1000,
-    decodedPath,
-  });
+  persistedRatios.set(key, { ratio, decodedPath });
+  if (!stored) persistedRatioIndex.add(key, decodedPath);
+  // Every load and remount re-measures a stored ratio, and a full-store write for a move up the recency order alone would follow each quiet period: the order waits for the next real change or the unload flush instead
+  if (stored?.ratio === ratio) {
+    persistOrderDirty = true;
+    return;
+  }
   schedulePersistSave();
 }
 
@@ -310,18 +367,22 @@ function storedPathMatchesFile(
  */
 export function invalidateCacheForFile(filePath: string): void {
   // Cache keys are app:// URLs with timestamps, e.g., app://local/<path>?123456
-  for (const [key, entry] of imageMetadataCache) {
-    if (storedPathMatchesFile(entry.decodedPath, filePath)) {
+  for (const key of imageMetadataIndex.candidates(filePath)) {
+    const entry = imageMetadataCache.get(key);
+    if (entry && storedPathMatchesFile(entry.decodedPath, filePath)) {
       imageMetadataCache.delete(key);
+      imageMetadataIndex.remove(key, entry.decodedPath);
     }
   }
 
   // Hydrate first, or a stale on-disk entry survives and is read back later
   hydratePersistedRatios();
   let removedPersisted = false;
-  for (const [key, entry] of persistedRatios) {
-    if (storedPathMatchesFile(entry.decodedPath, filePath)) {
+  for (const key of persistedRatioIndex.candidates(filePath)) {
+    const entry = persistedRatios.get(key);
+    if (entry && storedPathMatchesFile(entry.decodedPath, filePath)) {
       persistedRatios.delete(key);
+      persistedRatioIndex.remove(key, entry.decodedPath);
       removedPersisted = true;
     }
   }
@@ -361,25 +422,23 @@ export function applyCachedImageMetadata(
   const ratio = getCachedAspectRatio(imgSrc);
   if (ratio === undefined) return;
 
-  // Guard against unmounted elements
-  if (!cardEl.isConnected) return;
-
+  // No connection guard: Masonry's in-place image change builds the card detached and inserts it after, and the class and variable travel with the element
   setKnownAspectRatio(cardEl, ratio);
   // Don't add image-ready here - wait for actual image load to trigger fade-in
 }
 
 /** Records a measured ratio for a src in the in-memory cache and the persisted store. Caches only: the card's own `aspectRatioSet` mark stays with the load path, since it marks a measured load rather than first rows. */
 function cacheMeasuredAspectRatio(src: string, aspectRatio: number): void {
-  const decodedPath =
-    imageMetadataCache.get(src)?.decodedPath ?? decodeResourcePath(src);
+  const cached = imageMetadataCache.get(src);
+  const decodedPath = cached?.decodedPath ?? decodeResourcePath(src);
   imageMetadataCache.set(src, { aspectRatio, decodedPath });
+  if (!cached) imageMetadataIndex.add(src, decodedPath);
   persistAspectRatio(src, aspectRatio);
 }
 
 /**
  * Core logic for handling image load
  * Caches aspect ratio and triggers layout update
- * Can be called from both addEventListener and JSX onLoad handlers
  *
  * No blob copy of the loaded image is made here: the engine's own cache already re-serves it instantly when navigation returns to it, and on iOS a requestUrl copy is a second full download that queues ahead of the preload (measured).
  *
@@ -409,7 +468,7 @@ export function handleImageLoad(
     cardEl.dataset.aspectRatioSet = '1';
   }
 
-  // Set actual aspect ratio for masonry contain mode (used when "Fixed cover height" is OFF)
+  // Set actual aspect ratio for masonry contain mode (used when Trim letterbox bars names Masonry — see isFixedHeightForMasonry)
   // Use default ratio for invalid/missing dimensions to prevent layout issues
   setKnownAspectRatio(cardEl, aspectRatio ?? DEFAULT_ASPECT_RATIO);
 
@@ -427,16 +486,16 @@ export function handleImageLoad(
   } else {
     // Double rAF for truly async loads — ensures browser paints initial opacity:0
     // before triggering the transition to opacity:1
-    getOwnerWindow(cardEl).requestAnimationFrame(() => {
-      if (!cardEl.isConnected) return;
-      getOwnerWindow(cardEl).requestAnimationFrame(() => {
-        if (!cardEl.isConnected) return;
+    afterTwoFrames(
+      getOwnerWindow(cardEl),
+      () => {
         cardEl.classList.add('image-ready');
         if (onLayoutUpdate) {
           onLayoutUpdate();
         }
-      });
-    });
+      },
+      { isStale: () => !cardEl.isConnected }
+    );
   }
 }
 
@@ -451,6 +510,29 @@ function isLoadedUnhandled(
     imgEl.naturalHeight > 0 &&
     !cardEl.classList.contains('image-ready')
   );
+}
+
+/**
+ * Handles a load on a remount whose ratio is already known — cached, or measured at first rows — which needs no measure and no relayout. Returns whether the load was that case.
+ *
+ * It is still a measured load, so it marks the card as the load path does: a Slide step after it then keeps the card's ratio rather than taking the next frame's.
+ */
+function handleKnownRatioRemountLoad(
+  imgEl: HTMLImageElement,
+  cardEl: HTMLElement
+): boolean {
+  // Not image-ready alone: a remount adds that class before any outcome arrives, so a remount with no known ratio still measures
+  if (
+    !cardEl.classList.contains('image-ready') ||
+    !cardEl.classList.contains('image-ratio-known')
+  ) {
+    return false;
+  }
+  // The load path's own test for a measurement, so a picture with no decoded size leaves a later error free to settle the card
+  if (imgEl.naturalWidth >= 1 && imgEl.naturalHeight >= 1) {
+    cardEl.dataset.aspectRatioSet = '1';
+  }
+  return true;
 }
 
 /** One watched image's wait for its first painted rows: the entry the fast and slow polls both read and mutate. */
@@ -575,7 +657,7 @@ function tickFirstRowsSlowPoll(): void {
 /**
  * Starts watching `imgEl` for its first painted rows, lifting `cardEl`'s fade and known aspect ratio the moment they arrive. See {@link firstRowsWatch} for the mechanism.
  *
- * Returns a cleanup that drops the entry from whichever set holds it. Both production callers discard it — the polls' own stale checks are what end a watch in practice, so this exists for API completeness.
+ * Returns a cleanup that drops the entry from whichever set holds it, which both loaders run when their signal aborts.
  */
 function watchFirstRows(
   imgEl: HTMLImageElement,
@@ -607,29 +689,30 @@ function watchFirstRows(
 }
 
 /** Options for {@link setupImageLoadHandler}. */
-interface ImageLoadHandlerOptions {
+interface ImageLoadHandlerOptions extends CardImageOptions {
   /** A multi-frame surface, whose own recovery settles the placeholder once its last frame fails, the first frame's own failure included. The handler then only marks the URL: the frame on screen can fail while a Slide or swipe takes it off, and that recovery leaves the failed src on the element on purpose, so the failedSrc stand-down would not fire and the placeholder would replace a live frame. */
   framesSettleOwnFailure?: boolean;
 }
 
 /**
- * Sets up image load event handler for card images (for imperative DOM / Bases)
+ * Sets up image load event handler for card images
  * Handles aspect ratio caching and layout updates
  *
  * @param imgEl - The image element
  * @param cardEl - The card element
- * @param onLayoutUpdate - Optional callback to trigger layout update (for masonry)
- * @param onFailed - Optional callback run once the failed image's placeholder is in
- * @param options - `framesSettleOwnFailure` for a multi-frame surface that settles its own failure
- * @returns Cleanup function to remove event listeners
+ * @param options - The render's `signal`, the layout and failure hooks, and `framesSettleOwnFailure` for a multi-frame surface that settles its own failure
  */
 export function setupImageLoadHandler(
   imgEl: HTMLImageElement,
   cardEl: HTMLElement,
-  onLayoutUpdate?: () => void,
-  onFailed?: () => void,
-  { framesSettleOwnFailure = false }: ImageLoadHandlerOptions = {}
-): () => void {
+  options: ImageLoadHandlerOptions = {}
+): void {
+  const {
+    signal,
+    onLayoutUpdate,
+    onFailed,
+    framesSettleOwnFailure = false,
+  } = options;
   // Apply cached metadata immediately to prevent flash on re-render
   if (imgEl.src && !cardEl.classList.contains('image-ready')) {
     applyCachedImageMetadata(imgEl.src, cardEl);
@@ -638,19 +721,12 @@ export function setupImageLoadHandler(
   // Handle already-loaded images (skip if already processed via cache)
   if (isLoadedUnhandled(imgEl, cardEl)) {
     handleImageLoad(imgEl, cardEl, onLayoutUpdate);
-    return () => {};
+    return;
   }
 
-  // Event handlers for cleanup
   // Guard against double-processing if cache was applied
   const loadHandler = () => {
-    // Not image-ready alone: a remount adds that class before any outcome arrives, so a remount with no known ratio still measures here
-    if (
-      cardEl.classList.contains('image-ready') &&
-      cardEl.classList.contains('image-ratio-known')
-    ) {
-      return;
-    }
+    if (handleKnownRatioRemountLoad(imgEl, cardEl)) return;
     handleImageLoad(imgEl, cardEl, onLayoutUpdate);
   };
   const errorHandler = () => {
@@ -664,6 +740,7 @@ export function setupImageLoadHandler(
     if (framesSettleOwnFailure) return;
     // failedSrc: another handler (e.g. the Slide navigator's first-frame watch in slideshow.ts) may already have advanced to the next image
     scheduleAllImagesFailed(imgEl, cardEl, {
+      signal,
       onLayoutUpdate,
       onFailed,
       failedSrc,
@@ -671,39 +748,68 @@ export function setupImageLoadHandler(
   };
 
   // Add load/error listeners for pending images
-  imgEl.addEventListener('load', loadHandler, { once: true });
-  imgEl.addEventListener('error', errorHandler, { once: true });
+  imgEl.addEventListener('load', loadHandler, { once: true, signal });
+  imgEl.addEventListener('error', errorHandler, { once: true, signal });
 
   const stopWatch = watchFirstRows(imgEl, cardEl, onLayoutUpdate);
+  signal?.addEventListener('abort', stopWatch, { once: true });
+}
 
-  // Return cleanup function
-  return () => {
-    imgEl.removeEventListener('load', loadHandler);
-    imgEl.removeEventListener('error', errorHandler);
-    // Both production callers discard this return — the loop's own stale checks are what end the watch in practice; this call exists for API completeness
-    stopWatch();
+/** Options for {@link setupSequentialFallback}. */
+interface SequentialFallbackOptions extends CardImageOptions {
+  /** Gives the element the set entry it falls back to — raw, or from a source the caller already holds for it. */
+  show: (raw: string) => void;
+}
+
+/**
+ * Falls back through a card's image set on one element, one entry per `error`, starting from entry 0, which the caller has already shown, and settles the card once the last entry has failed.
+ *
+ * A failure is marked by its set entry, the key every reader of `brokenImageUrls` looks up, never by the element's `src`: that reads back as a blob URL wherever `show` served the frame from one.
+ */
+export function setupSequentialFallback(
+  imgEl: HTMLImageElement,
+  cardEl: HTMLElement,
+  imageUrls: readonly string[],
+  options: SequentialFallbackOptions
+): void {
+  const { signal, onLayoutUpdate, onFailed, show } = options;
+  let currentIndex = 0;
+  const tryNextImage = () => {
+    if (signal?.aborted) return;
+    // A cleared src fires error too, and is no failed load
+    if (isClearedImageSrc(imgEl)) return;
+    markImageBroken(imageUrls[currentIndex]);
+    currentIndex++;
+    if (currentIndex < imageUrls.length) {
+      // The element sits inside its card, so this stands down for an unmounted card too
+      if (!imgEl.isConnected) return;
+      show(imageUrls[currentIndex]);
+      return;
+    }
+    scheduleAllImagesFailed(imgEl, cardEl, {
+      signal,
+      onLayoutUpdate,
+      onFailed,
+    });
   };
+  imgEl.addEventListener('error', tryNextImage, { signal });
 }
 
 /**
  * Setup backdrop image loader with AbortSignal support and multi-image fallback
- * Consolidates backdrop-specific handling from shared-renderer.ts
  *
  * @param imgEl - The backdrop image element
  * @param cardEl - The card element
  * @param imageUrls - Array of image URLs for fallback
- * @param onLayoutUpdate - Optional callback to trigger layout update
- * @param signal - AbortSignal for cleanup
- * @param onFailed - Optional callback run once the failed image's placeholder is in
+ * @param options - The render's `signal`, and the layout and failure hooks
  */
 export function setupBackdropImageLoader(
   imgEl: HTMLImageElement,
   cardEl: HTMLElement,
   imageUrls: string[],
-  onLayoutUpdate?: (() => void) | null,
-  signal?: AbortSignal,
-  onFailed?: () => void
+  options: CardImageOptions = {}
 ): void {
+  const { signal, onLayoutUpdate, onFailed } = options;
   // Apply cached metadata immediately (prevents flash on re-render)
   applyCachedImageMetadata(imgEl.src, cardEl);
 
@@ -718,30 +824,23 @@ export function setupBackdropImageLoader(
     'load',
     () => {
       if (signal?.aborted) return;
+      // The cover handler's remount guard, so a remounted poster or backdrop whose ratio is known neither re-persists it nor relays out
+      if (handleKnownRatioRemountLoad(imgEl, cardEl)) return;
       handleImageLoad(imgEl, cardEl, onLayoutUpdate);
     },
     { signal }
   );
 
-  // Falls back through the set one image per error; a lone image is a set of one, which settles on its first
-  let currentIndex = 0;
-  const tryNextImage = () => {
-    if (signal?.aborted) return;
-    markImageBroken(imgEl.src);
-    currentIndex++;
-    if (currentIndex < imageUrls.length) {
-      if (signal?.aborted || !cardEl.isConnected || !imgEl.isConnected) return;
+  // A lone image is a set of one, which settles on its first error
+  setupSequentialFallback(imgEl, cardEl, imageUrls, {
+    signal,
+    onLayoutUpdate,
+    onFailed,
+    show: (raw) => {
       imgEl.removeClass('dynamic-views-hidden');
-      imgEl.src = imageUrls[currentIndex];
-      return;
-    }
-    scheduleAllImagesFailed(imgEl, cardEl, {
-      signal,
-      onLayoutUpdate,
-      onFailed,
-    });
-  };
-  imgEl.addEventListener('error', tryNextImage, { signal });
+      imgEl.src = raw;
+    },
+  });
 
   const stopWatch = watchFirstRows(imgEl, cardEl, onLayoutUpdate);
   signal?.addEventListener('abort', stopWatch, { once: true });

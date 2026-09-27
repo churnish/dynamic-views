@@ -30,7 +30,7 @@ export function toSerializedUrl(url: string): string {
 }
 
 /**
- * Extract the display name for an image, matching Obsidian's native lightbox titlebar:
+ * Extract the display name for an image, matching the native image viewer's titlebar:
  * the basename of the URL's decoded path. Works for both `app://` and external URLs.
  * @returns File name, or empty string for data URIs and unparseable input
  */
@@ -133,21 +133,28 @@ export function processImagePaths(imagePaths: string[]): {
   return { internalPaths, externalUrls };
 }
 
+/** What {@link resolveInternalImagePaths} resolves a set of internal paths to. */
+interface ResolvedInternalImagePaths {
+  /** Resource URLs of the paths that resolve to an image file, in input order. */
+  urls: string[];
+  /** Each path that resolves to no file — an image that does not exist yet leaves no URL, so this is the only trace of it. */
+  unresolvedLinkPaths: string[];
+}
+
 /**
  * Convert internal image paths to resource URLs
  * @param internalPaths - Array of internal file paths
  * @param sourcePath - Path of the source file (for link resolution)
  * @param app - Obsidian App instance
- * @param unresolvedLinkPaths - Receives each path that resolves to no file — an image that does not exist yet leaves no URL, so this is the only trace of it
- * @returns Array of resource URLs
+ * @returns The resource URLs, and the paths that resolve to no file
  */
 export function resolveInternalImagePaths(
   internalPaths: string[],
   sourcePath: string,
-  app: App,
-  unresolvedLinkPaths?: string[]
-): string[] {
-  const resourcePaths: string[] = [];
+  app: App
+): ResolvedInternalImagePaths {
+  const urls: string[] = [];
+  const unresolvedLinkPaths: string[] = [];
 
   for (const propPath of internalPaths) {
     const imageFile = app.metadataCache.getFirstLinkpathDest(
@@ -155,12 +162,11 @@ export function resolveInternalImagePaths(
       sourcePath
     );
     if (imageFile && VALID_IMAGE_EXTENSIONS.includes(imageFile.extension)) {
-      const resourcePath = app.vault.getResourcePath(imageFile);
-      resourcePaths.push(resourcePath);
+      urls.push(app.vault.getResourcePath(imageFile));
     } else if (!imageFile) {
-      unresolvedLinkPaths?.push(propPath);
+      unresolvedLinkPaths.push(propPath);
     }
   }
 
-  return resourcePaths;
+  return { urls, unresolvedLinkPaths };
 }

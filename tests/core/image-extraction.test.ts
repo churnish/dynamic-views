@@ -2,6 +2,14 @@ import { vi } from 'vitest';
 import { extractImageEmbeds } from '../../src/core/image-extraction';
 import { clearYouTubeThumbnailCache } from '../../src/core/youtube-preview';
 import { App, TFile } from 'obsidian';
+import { youtubeThumbnailUrl } from '../helpers/thumbnail-urls';
+
+/** The extracted URLs alone — all most cases here assert on. The extraction starts on the call, as a direct call's does. */
+async function extractUrls(
+  ...args: Parameters<typeof extractImageEmbeds>
+): Promise<string[]> {
+  return (await extractImageEmbeds(...args)).urls;
+}
 
 /** The subset of the mock `Image` from `tests/setup.ts` these tests drive. */
 interface MockImage {
@@ -24,7 +32,7 @@ async function waitForProbe(
   videoId: string,
   quality: string
 ): Promise<MockImage> {
-  const url = `https://i.ytimg.com/vi_webp/${videoId}/${quality}.webp`;
+  const url = youtubeThumbnailUrl(videoId, quality);
   for (let tick = 0; tick < 50; tick++) {
     const img = mockImages().find((candidate) => candidate.src === url);
     if (img) return img;
@@ -58,7 +66,7 @@ describe('image-extraction', () => {
     it('should return empty array for empty file', async () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('');
 
-      const result = await extractImageEmbeds(mockFile, mockApp);
+      const result = await extractUrls(mockFile, mockApp);
 
       expect(result).toEqual([]);
     });
@@ -75,7 +83,7 @@ describe('image-extraction', () => {
         .fn()
         .mockReturnValue('app://local/image.png');
 
-      const result = await extractImageEmbeds(mockFile, mockApp);
+      const result = await extractUrls(mockFile, mockApp);
 
       expect(result).toContain('app://local/image.png');
     });
@@ -88,7 +96,7 @@ image: https://example.com/cover.png
 \`\`\`
       `);
 
-      const result = await extractImageEmbeds(mockFile, mockApp, {
+      const result = await extractUrls(mockFile, mockApp, {
         includeCardLink: false,
       });
 
@@ -101,7 +109,7 @@ image: https://example.com/cover.png
           .fn()
           .mockResolvedValue('`![[image_1.jpg]]`');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -113,7 +121,7 @@ image: https://example.com/cover.png
 \`\`\`
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -125,7 +133,7 @@ image: https://example.com/cover.png
 \`\`\`\`
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -137,7 +145,7 @@ image: https://example.com/cover.png
 \`\`\`
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -149,7 +157,7 @@ image: https://example.com/cover.png
 ~~~
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -161,7 +169,7 @@ image: https://example.com/cover.png
 ~~~~
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -171,7 +179,7 @@ image: https://example.com/cover.png
           .fn()
           .mockResolvedValue('\t![[image_7.jpg]]');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -181,7 +189,7 @@ image: https://example.com/cover.png
           .fn()
           .mockResolvedValue('    ![[image_8.jpg]]');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -191,7 +199,7 @@ image: https://example.com/cover.png
           .fn()
           .mockResolvedValue('`![alt](https://example.com/image_9.png)`');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -203,7 +211,7 @@ image: https://example.com/cover.png
 \`\`\`
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -224,7 +232,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/valid_image.jpg');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toContain('app://local/valid_image.jpg');
       });
@@ -256,7 +264,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/image_87.jpg');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toHaveLength(1);
         expect(result).toContain('app://local/image_87.jpg');
@@ -275,7 +283,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/image.jpg');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toContain('app://local/image.jpg');
       });
@@ -286,7 +294,7 @@ image: https://example.com/cover.png
 
     ![[image.jpg]]`);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -309,7 +317,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/valid.jpg');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         // Only valid.jpg should be extracted, nested.jpg is inside outer block
         expect(result).toHaveLength(1);
@@ -324,7 +332,7 @@ image: https://example.com/cover.png
 \`\`\`
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([]);
       });
@@ -337,7 +345,7 @@ image: https://example.com/cover.png
 \`\`\`
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toContain('https://example.com/cover.png');
       });
@@ -357,7 +365,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/image.jpg');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         // Current behavior: embed IS extracted (block never closed)
         // Note: This differs from CommonMark which treats unclosed fences as code to EOF
@@ -366,7 +374,6 @@ image: https://example.com/cover.png
 
       it('should NOT close fence with mismatched length', async () => {
         // 3 backticks cannot be closed by 4 backticks
-        const mockImageFile = { extension: 'jpg' } as TFile;
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`
 \`\`\`
 ![[inside.jpg]]
@@ -374,17 +381,22 @@ image: https://example.com/cover.png
 
 ![[outside.jpg]]
         `);
-        mockApp.metadataCache.getFirstLinkpathDest = vi
-          .fn()
-          .mockReturnValue(mockImageFile);
-        mockApp.vault.getResourcePath = vi
-          .fn()
-          .mockReturnValue('app://local/outside.jpg');
+        // A URL per file, so the assertion can tell both embeds from one
+        mockApp.metadataCache.getFirstLinkpathDest = vi.fn((path: string) => ({
+          extension: 'jpg',
+          path,
+        })) as any;
+        mockApp.vault.getResourcePath = vi.fn(
+          (file: TFile) => `app://local/${file.path}`
+        );
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         // Both embeds extracted since fence never properly closed
-        expect(result.length).toBeGreaterThanOrEqual(1);
+        expect(result).toEqual([
+          'app://local/inside.jpg',
+          'app://local/outside.jpg',
+        ]);
       });
 
       it('should NOT close fence when closing line has trailing content', async () => {
@@ -397,7 +409,7 @@ image: https://example.com/cover.png
 \`\`\`
         `);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         // Both embeds inside the block (first "closing" fence has content, doesn't close)
         // Only the final ``` properly closes, so all embeds are inside code
@@ -414,7 +426,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/image.jpg');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toContain('app://local/image.jpg');
       });
@@ -432,7 +444,7 @@ key: value
           .fn()
           .mockReturnValue('app://local/image.jpg');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         // Embed should be extracted since frontmatter is malformed
         expect(result).toContain('app://local/image.jpg');
@@ -456,7 +468,7 @@ key: value
           .fn()
           .mockResolvedValue('Text\n%%\n![[image.jpg]]\n%%\nMore');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
       it('should skip embeds in an inline Obsidian comment', async () => {
@@ -464,7 +476,7 @@ key: value
           .fn()
           .mockResolvedValue('Text %%![[image.jpg]]%% more');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
       it('should skip embeds in an HTML comment', async () => {
@@ -472,7 +484,7 @@ key: value
           .fn()
           .mockResolvedValue('Text\n<!-- ![[image.jpg]] -->\nMore');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
       it('should skip Markdown images in an HTML comment', async () => {
@@ -480,7 +492,7 @@ key: value
           .fn()
           .mockResolvedValue('<!-- ![alt](https://example.org/a.png) -->');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
       it('should skip embeds after an unclosed Obsidian comment', async () => {
@@ -488,7 +500,7 @@ key: value
           .fn()
           .mockResolvedValue('Text\n%%\n![[image.jpg]]\nno closing delimiter');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
       it('should skip embeds after an unclosed HTML comment', async () => {
@@ -498,7 +510,7 @@ key: value
             'Text\n<!--\n![[image.jpg]]\nno closing delimiter'
           );
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
 
       it('should still extract embeds outside a comment', async () => {
@@ -506,7 +518,7 @@ key: value
           .fn()
           .mockResolvedValue('%%hidden%%\n![[image.jpg]]');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toContain(
+        expect(await extractUrls(mockFile, mockApp)).toContain(
           'app://local/image.jpg'
         );
       });
@@ -516,7 +528,7 @@ key: value
           .fn()
           .mockResolvedValue('`%%`\n![[image.jpg]]');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toContain(
+        expect(await extractUrls(mockFile, mockApp)).toContain(
           'app://local/image.jpg'
         );
       });
@@ -533,7 +545,7 @@ description: Save 50%% now
 
 ![[image.jpg]]`);
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toContain(
+        expect(await extractUrls(mockFile, mockApp)).toContain(
           'app://local/image.jpg'
         );
       });
@@ -546,7 +558,7 @@ description: a <!-- b
 
 ![[image.jpg]]`);
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toContain(
+        expect(await extractUrls(mockFile, mockApp)).toContain(
           'app://local/image.jpg'
         );
       });
@@ -558,7 +570,7 @@ description: a <!-- b
 
 ![[image.jpg]]`);
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toContain(
+        expect(await extractUrls(mockFile, mockApp)).toContain(
           'app://local/image.jpg'
         );
       });
@@ -571,7 +583,7 @@ image: https://example.com/cover.png
 \`\`\`
 %%`);
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+        expect(await extractUrls(mockFile, mockApp)).toEqual([]);
       });
     });
 
@@ -580,8 +592,6 @@ image: https://example.com/cover.png
     describe('YouTube thumbnail resolution', () => {
       const VIDEO_A = 'AAAAAAAAAAA';
       const VIDEO_B = 'BBBBBBBBBBB';
-      const thumbnail = (videoId: string, quality = 'maxresdefault') =>
-        `https://i.ytimg.com/vi_webp/${videoId}/${quality}.webp`;
 
       beforeEach(() => {
         vi.useFakeTimers();
@@ -600,7 +610,7 @@ image: https://example.com/cover.png
             `![](https://www.youtube.com/watch?v=${VIDEO_A})\n\n![](https://youtu.be/${VIDEO_B})`
           );
 
-        const promise = extractImageEmbeds(mockFile, mockApp);
+        const promise = extractUrls(mockFile, mockApp);
 
         // Settling the second video first proves both probes were in flight at
         // once — resolving one at a time would not have requested B yet — and
@@ -608,7 +618,10 @@ image: https://example.com/cover.png
         await succeedProbe(VIDEO_B);
         await succeedProbe(VIDEO_A);
 
-        expect(await promise).toEqual([thumbnail(VIDEO_A), thumbnail(VIDEO_B)]);
+        expect(await promise).toEqual([
+          youtubeThumbnailUrl(VIDEO_A),
+          youtubeThumbnailUrl(VIDEO_B),
+        ]);
       });
 
       it('should share one probe between two URL forms of the same video', async () => {
@@ -618,14 +631,17 @@ image: https://example.com/cover.png
             `![](https://youtu.be/${VIDEO_A})\n\n![](https://www.youtube.com/watch?v=${VIDEO_A})`
           );
 
-        const promise = extractImageEmbeds(mockFile, mockApp);
+        const promise = extractUrls(mockFile, mockApp);
         await succeedProbe(VIDEO_A);
         const result = await promise;
 
         // Dedup upstream is by path, so both embeds survive it — keying probes
         // by video ID is what stops the same thumbnail being fetched twice
         expect(mockImages()).toHaveLength(1);
-        expect(result).toEqual([thumbnail(VIDEO_A), thumbnail(VIDEO_A)]);
+        expect(result).toEqual([
+          youtubeThumbnailUrl(VIDEO_A),
+          youtubeThumbnailUrl(VIDEO_A),
+        ]);
       });
 
       it('should resolve past the pre-start cap lazily', async () => {
@@ -661,7 +677,7 @@ image: https://example.com/cover.png
         await failProbe(VIDEO_A, 'mqdefault');
         await succeedProbe(VIDEO_B);
 
-        expect(await promise).toEqual([thumbnail(VIDEO_B)]);
+        expect((await promise).urls).toEqual([youtubeThumbnailUrl(VIDEO_B)]);
 
         vi.doUnmock('../../src/core/constants');
       });
@@ -683,7 +699,7 @@ image: https://example.com/cover.png
             `![[one.png]]\n![[two.png]]\n![](https://youtu.be/${VIDEO_A})\n![](https://youtu.be/${VIDEO_B})\n![](https://youtu.be/${VIDEO_C})`
           );
 
-        const promise = extractImageEmbeds(mockFile, mockApp, undefined, 3);
+        const promise = extractUrls(mockFile, mockApp, undefined, 3);
         await waitForProbe(VIDEO_A, 'maxresdefault');
         expect(mockImages()).toHaveLength(1);
         await succeedProbe(VIDEO_A);
@@ -691,7 +707,7 @@ image: https://example.com/cover.png
         expect(await promise).toEqual([
           'app://local/one.png',
           'app://local/two.png',
-          thumbnail(VIDEO_A),
+          youtubeThumbnailUrl(VIDEO_A),
         ]);
       });
 
@@ -701,7 +717,7 @@ image: https://example.com/cover.png
           .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
 
         expect(
-          await extractImageEmbeds(mockFile, mockApp, { includeYoutube: false })
+          await extractUrls(mockFile, mockApp, { includeYoutube: false })
         ).toEqual([]);
         expect(mockImages()).toEqual([]);
       });
@@ -713,12 +729,14 @@ image: https://example.com/cover.png
 
         // The whole point of threading the width down five signatures: without
         // it the card fetches 1280px for a thumbnail it renders at 128px
-        const promise = extractImageEmbeds(mockFile, mockApp, {
+        const promise = extractUrls(mockFile, mockApp, {
           youtubeTargetWidth: 384,
         });
         await succeedProbe(VIDEO_A, 'hqdefault');
 
-        expect(await promise).toEqual([thumbnail(VIDEO_A, 'hqdefault')]);
+        expect(await promise).toEqual([
+          youtubeThumbnailUrl(VIDEO_A, 'hqdefault'),
+        ]);
         expect(mockImages()).toHaveLength(1);
       });
 
@@ -727,20 +745,15 @@ image: https://example.com/cover.png
         mockApp.vault.cachedRead = vi
           .fn()
           .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
-        const transientYouTubeIds: string[] = [];
 
         // 128 walks mqdefault alone
-        const promise = extractImageEmbeds(
-          mockFile,
-          mockApp,
-          { youtubeTargetWidth: 128 },
-          undefined,
-          undefined,
-          transientYouTubeIds
-        );
+        const promise = extractImageEmbeds(mockFile, mockApp, {
+          youtubeTargetWidth: 128,
+        });
         await failProbe(VIDEO_A, 'mqdefault');
+        const { urls, transientYouTubeIds } = await promise;
 
-        expect(await promise).toEqual([]);
+        expect(urls).toEqual([]);
         expect(transientYouTubeIds).toEqual([VIDEO_A]);
       });
 
@@ -748,21 +761,16 @@ image: https://example.com/cover.png
         mockApp.vault.cachedRead = vi
           .fn()
           .mockResolvedValue(`![](https://www.youtube.com/watch?v=${VIDEO_A})`);
-        const transientYouTubeIds: string[] = [];
 
-        const promise = extractImageEmbeds(
-          mockFile,
-          mockApp,
-          { youtubeTargetWidth: 128 },
-          undefined,
-          undefined,
-          transientYouTubeIds
-        );
+        const promise = extractImageEmbeds(mockFile, mockApp, {
+          youtubeTargetWidth: 128,
+        });
         const probe = await waitForProbe(VIDEO_A, 'mqdefault');
         probe.naturalWidth = 120;
         probe.onload?.();
+        const { urls, transientYouTubeIds } = await promise;
 
-        expect(await promise).toEqual([]);
+        expect(urls).toEqual([]);
         expect(transientYouTubeIds).toEqual([]);
       });
 
@@ -771,7 +779,7 @@ image: https://example.com/cover.png
           .fn()
           .mockResolvedValue('![](https://example.org/a.png)');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([
+        expect(await extractUrls(mockFile, mockApp)).toEqual([
           'https://example.org/a.png',
         ]);
         expect(mockImages()).toEqual([]);
@@ -791,9 +799,9 @@ image: https://example.com/cover.png
             '![](https://www.youtube.com/watch?v=)\n![[one.png]]'
           );
 
-        expect(
-          await extractImageEmbeds(mockFile, mockApp, undefined, 1)
-        ).toEqual(['app://local/one.png']);
+        expect(await extractUrls(mockFile, mockApp, undefined, 1)).toEqual([
+          'app://local/one.png',
+        ]);
         expect(mockImages()).toEqual([]);
       });
     });
@@ -806,7 +814,7 @@ image: https://example.com/cover.png
         const raw = 'https://example.com/my photo.png';
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         const img = document.createElement('img');
         img.src = raw;
@@ -817,7 +825,7 @@ image: https://example.com/cover.png
         const raw = 'https://example.com/фото.png';
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         const img = document.createElement('img');
         img.src = raw;
@@ -828,7 +836,7 @@ image: https://example.com/cover.png
         const raw = 'https://EXAMPLE.com/photo.png';
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual(['https://example.com/photo.png']);
       });
@@ -838,7 +846,7 @@ image: https://example.com/cover.png
         const raw = 'https://exa mple.com/a.png';
         mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`![](${raw})`);
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(result).toEqual([raw]);
       });
@@ -856,7 +864,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/bracket.png');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(getDest).toHaveBeenCalledWith('Image[1355x762].png', 'note.md');
         expect(result).toContain('app://local/bracket.png');
@@ -872,7 +880,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/bracket.png');
 
-        await extractImageEmbeds(mockFile, mockApp);
+        await extractUrls(mockFile, mockApp);
 
         expect(getDest).toHaveBeenCalledWith('Image[1].png', 'note.md');
       });
@@ -882,7 +890,7 @@ image: https://example.com/cover.png
           .fn()
           .mockResolvedValue('![Alt [1355x762]](https://example.org/a.png)');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toContain(
+        expect(await extractUrls(mockFile, mockApp)).toContain(
           'https://example.org/a.png'
         );
       });
@@ -901,7 +909,7 @@ image: https://example.com/cover.png
           .fn()
           .mockReturnValue('app://local/my-image.png');
 
-        const result = await extractImageEmbeds(mockFile, mockApp);
+        const result = await extractUrls(mockFile, mockApp);
 
         expect(getDest).toHaveBeenCalledWith(
           'Attachments/my image.png',
@@ -915,7 +923,7 @@ image: https://example.com/cover.png
           .fn()
           .mockResolvedValue('![](<https://example.org/a b.png> "Title")');
 
-        expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([
+        expect(await extractUrls(mockFile, mockApp)).toEqual([
           'https://example.org/a%20b.png',
         ]);
       });
@@ -934,7 +942,7 @@ image: https://example.com/cover.png
         .fn()
         .mockReturnValue('app://local/hero.png');
 
-      expect(await extractImageEmbeds(mockFile, mockApp)).toEqual([]);
+      expect(await extractUrls(mockFile, mockApp)).toEqual([]);
     });
 
     // An image that does not exist yet yields no URL, so the caller needs its link path to notice the image arriving
@@ -950,17 +958,13 @@ image: https://example.com/cover.png
         .mockResolvedValue(
           '![[present.png]]\n![[Assets/missing.png]]\n![](missing%20two.png)'
         );
-      const unresolvedLinkPaths: string[] = [];
 
-      const result = await extractImageEmbeds(
+      const { urls, unresolvedLinkPaths } = await extractImageEmbeds(
         mockFile,
-        mockApp,
-        undefined,
-        undefined,
-        unresolvedLinkPaths
+        mockApp
       );
 
-      expect(result).toEqual(['app://local/present.png']);
+      expect(urls).toEqual(['app://local/present.png']);
       expect(unresolvedLinkPaths).toEqual([
         'Assets/missing.png',
         'missing two.png',

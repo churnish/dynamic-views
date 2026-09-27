@@ -40,13 +40,10 @@ import {
 } from '../../src/core/multi-image-nav';
 import {
   claimPreload,
-  cleanupImageCaches,
   createPreloadBrokenHandler,
-  createPreloadState,
   focusFrame,
   getCachedBlobUrl,
   getExternalBlobUrl,
-  initImageCaches,
   readyFrameSrc,
   type PreloadState,
 } from '../../src/core/slideshow';
@@ -56,6 +53,7 @@ import {
   awaitsFrame,
   frameRaw,
   heldFrame,
+  roleElements,
 } from '../../src/core/frame-state';
 import { brokenImageUrls, markImageBroken } from '../../src/core/image-loader';
 import {
@@ -66,17 +64,17 @@ import {
   deferred,
   frameResponse,
   HttpFailingImage,
-  installBlobCacheStubs,
   LoadingImage,
   mockFrame,
   notFoundError,
   timeoutError,
-  type BlobCacheStubs,
+  useBlobCacheStubs,
   type FrameResponse,
 } from '../helpers/blob-cache-fixtures';
 import {
   firePointer,
   flushMicrotasks,
+  mainWindowPreloadState,
   mountDualImageEmbed,
 } from '../helpers/multi-image-fixtures';
 
@@ -147,24 +145,20 @@ describe('computeScrubIndex', () => {
 // ── applyScrubImage ───────────────────────────────────────────────────────
 
 describe('applyScrubImage', () => {
+  useBlobCacheStubs(requestUrl);
   let imgEl: HTMLImageElement;
-  let stubs: BlobCacheStubs;
   let controller: AbortController;
   let onFrameBroken: Mock;
 
   /** A card on web images, its first frame shown natively as every card's is. */
   const webState = (tag: string): PreloadState =>
-    createPreloadState(
+    mainWindowPreloadState(
       [`https://example.com/${tag}-0.jpg`, `https://example.com/${tag}-1.jpg`],
       controller.signal
     );
 
   beforeEach(async () => {
     imgEl = document.createElement('img');
-    stubs = installBlobCacheStubs();
-    requestUrl.mockReset();
-    cleanupImageCaches();
-    initImageCaches();
     controller = new AbortController();
     onFrameBroken = vi.fn();
     // The real one, so readiness comes from the workers and the blob cache themselves
@@ -177,11 +171,6 @@ describe('applyScrubImage', () => {
 
   afterEach(() => {
     controller.abort();
-    // Re-initialised as well as cleaned: cleanup alone leaves the cache refusing every fetch for the suites after this one
-    cleanupImageCaches();
-    initImageCaches();
-    stubs.restore();
-    vi.unstubAllGlobals();
     vi.mocked(focusFrame).mockImplementation(readyEverywhere);
   });
 
@@ -292,7 +281,7 @@ describe('applyScrubImage', () => {
   it('treats an Android local file URL as local, with no loading placeholder', () => {
     const url =
       'http://localhost/_capacitor_file_/storage/emulated/0/Vault/img.jpg';
-    const state = createPreloadState(
+    const state = mainWindowPreloadState(
       ['app://local/android-0.jpg', url],
       controller.signal
     );
@@ -376,7 +365,7 @@ describe('setupTouchSwipeNavigation', () => {
     imageUrls = ['/img/a.jpg', '/img/b.jpg', '/img/c.jpg'];
     controller = new AbortController();
     brokenHandler = vi.fn();
-    preloadState = createPreloadState(
+    preloadState = mainWindowPreloadState(
       imageUrls,
       controller.signal,
       brokenHandler
@@ -427,6 +416,34 @@ describe('setupTouchSwipeNavigation', () => {
     return swipe;
   }
 
+  /** Touch down and cross the direction threshold leftward — commits the next frame without lifting. */
+  function commitLeftSwipe(): void {
+    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
+    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+  }
+
+  /** A left swipe past the direction threshold, then the lift — one committed frame change. */
+  function swipeLeft(): void {
+    commitLeftSwipe();
+    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+  }
+
+  /** A pen pressing on the surface and swiping left past the direction threshold, as pointer `pointerId` — the default pointer when omitted. */
+  function penSwipeLeft(pointerId?: number): void {
+    firePointer(thumbEl, 'pointerdown', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      pointerId,
+      clientX: 50,
+    });
+    firePointer(thumbEl, 'pointermove', {
+      pointerType: 'pen',
+      pressure: 0.5,
+      pointerId,
+      clientX: 38,
+    });
+  }
+
   // ── Preload trigger ─────────────────────────────────────────────────────
   //
   // Entry is not intent. A finger landing on a scrubbable surface is as often
@@ -434,13 +451,6 @@ describe('setupTouchSwipeNavigation', () => {
   // for the first frame the gesture actually commits — even though that costs
   // the first swipe on a cold card a placeholder. Every later commit claims
   // too; the claim's own dedup decides whether that starts new work.
-
-  /** A left swipe past the direction threshold — one committed frame change. */
-  function swipeLeft(): void {
-    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
-    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
-    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
-  }
 
   it('warms nothing when a finger merely lands on the surface', () => {
     mountSurface();
@@ -496,15 +506,8 @@ describe('setupTouchSwipeNavigation', () => {
   it('enters scrub mode on pointermove > 10px delta', () => {
     mountSurface();
 
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
     // Negative delta (left swipe) — advances to next image (natural scrolling)
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
+    commitLeftSwipe();
 
     expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
   });
@@ -565,14 +568,7 @@ describe('setupTouchSwipeNavigation', () => {
       onFrameChange,
     });
 
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
+    commitLeftSwipe();
 
     expect(onFrameChange).toHaveBeenCalledTimes(1);
   });
@@ -598,15 +594,8 @@ describe('setupTouchSwipeNavigation', () => {
   it('applies animation classes on swipe (left swipe → exit-left + enter-left = next)', () => {
     mountSurface();
 
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
     // Left swipe (negative delta) → next image (natural scrolling)
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
+    commitLeftSwipe();
 
     expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
     expect(nextImg.classList.contains('slideshow-enter-left')).toBe(true);
@@ -618,26 +607,13 @@ describe('setupTouchSwipeNavigation', () => {
     mountSurface();
 
     // Left swipe to advance to index 1
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
-    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    swipeLeft();
 
     // Finish animation to swap roles
     vi.runAllTimers();
 
     // Right swipe to go back — re-query after role swap
-    const newCurr = thumbEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
-    )!;
-    const newNext = thumbEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-next'
-    )!;
+    const { currImg: newCurr, nextImg: newNext } = roleElements(thumbEl)!;
 
     firePointer(thumbEl, 'pointerdown', {
       pointerType: 'touch',
@@ -657,37 +633,17 @@ describe('setupTouchSwipeNavigation', () => {
     mountSurface();
 
     // First swipe (left — advance)
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
-    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    swipeLeft();
 
     // Animation is in progress — exit-left on currImg
     expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
 
     // Second swipe (left again) — should cancel first and start new
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
+    commitLeftSwipe();
 
     // After cancel-and-restart, roles should have swapped (finishSwipeAnimation ran)
     // The new current img should now have the exit class
-    const newCurr = thumbEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
-    )!;
-    const newNext = thumbEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-next'
-    )!;
+    const { currImg: newCurr, nextImg: newNext } = roleElements(thumbEl)!;
     expect(newCurr.classList.contains('slideshow-exit-left')).toBe(true);
     expect(newNext.classList.contains('slideshow-enter-left')).toBe(true);
   });
@@ -816,9 +772,7 @@ describe('setupTouchSwipeNavigation', () => {
     reset();
 
     // After reset: current img shows first URL
-    const curr = thumbEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
-    )!;
+    const curr = roleElements(thumbEl)!.currImg;
     expect(curr.src).toContain('/img/a.jpg');
     // Animation classes removed
     expect(curr.classList.contains('slideshow-exit-right')).toBe(false);
@@ -829,14 +783,7 @@ describe('setupTouchSwipeNavigation', () => {
     const { reset } = mountSurface();
 
     // Enter scrub mode via horizontal swipe
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
+    commitLeftSwipe();
 
     expect(thumbEl.classList.contains('scrub-hover')).toBe(true);
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
@@ -938,31 +885,14 @@ describe('setupTouchSwipeNavigation', () => {
     mountSurface();
 
     // Left swipe → advance to index 1
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
-    firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
+    swipeLeft();
     vi.runAllTimers();
 
     // Now at index 1 (last). Left swipe again — should wrap to 0
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
+    commitLeftSwipe();
 
     // Animation should fire (wrapping to first image)
-    const curr = thumbEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
-    )!;
+    const curr = roleElements(thumbEl)!.currImg;
     expect(curr.classList.contains('slideshow-exit-left')).toBe(true);
   });
 
@@ -992,8 +922,7 @@ describe('setupTouchSwipeNavigation', () => {
       false
     );
 
-    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
-    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+    commitLeftSwipe();
 
     expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
       true
@@ -1003,8 +932,7 @@ describe('setupTouchSwipeNavigation', () => {
   it('restores the hidden indicator on the next scroll of the view', () => {
     mountSurface();
 
-    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
-    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+    commitLeftSwipe();
     expect(indicator.classList.contains('dynamic-views-icon-hidden')).toBe(
       true
     );
@@ -1024,8 +952,7 @@ describe('setupTouchSwipeNavigation', () => {
     const onFrameChange = vi.fn();
     mountSurface({ imageUrls: [], onFrameChange });
 
-    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
-    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+    commitLeftSwipe();
 
     expect(onFrameChange).not.toHaveBeenCalled();
     expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
@@ -1048,8 +975,7 @@ describe('setupTouchSwipeNavigation', () => {
     imageUrls = ['/img/a.jpg'];
     mountSurface();
 
-    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
-    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
+    commitLeftSwipe();
     const touchmove = new Event('touchmove', { cancelable: true });
     thumbEl.dispatchEvent(touchmove);
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
@@ -1076,37 +1002,10 @@ describe('setupTouchSwipeNavigation', () => {
     thumbEl.setPointerCapture = setPointerCapture;
     mountSurface();
 
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      pointerId: 7,
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      pointerId: 7,
-      clientX: 38,
-    });
+    penSwipeLeft(7);
 
     expect(setPointerCapture).toHaveBeenCalledWith(7);
   });
-
-  /** A pen pressing on the surface and swiping left past the direction threshold. */
-  function penSwipeLeft(pointerId: number): void {
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      pointerId,
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      pointerId,
-      clientX: 38,
-    });
-  }
 
   // A lifted pen reports pressure 0, which the swipe filter reads as hovering
   // rather than pressing — yet it is this gesture's own lift
@@ -1157,16 +1056,7 @@ describe('setupTouchSwipeNavigation', () => {
 
   it('drops a swipe whose lift never arrived at the next press', () => {
     mountSurface();
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'pen',
-      pressure: 0.5,
-      clientX: 38,
-    });
+    penSwipeLeft();
     expect(basesView.classList.contains('dynamic-views-scroll-locked')).toBe(
       true
     );
@@ -1296,14 +1186,7 @@ describe('setupTouchSwipeNavigation', () => {
     mountSurface();
 
     // Left swipe to advance
-    firePointer(thumbEl, 'pointerdown', {
-      pointerType: 'touch',
-      clientX: 50,
-    });
-    firePointer(thumbEl, 'pointermove', {
-      pointerType: 'touch',
-      clientX: 38,
-    });
+    commitLeftSwipe();
 
     // Before timeout: currImg is still "current"
     expect(currImg.classList.contains('slideshow-img-current')).toBe(true);
@@ -1320,12 +1203,6 @@ describe('setupTouchSwipeNavigation', () => {
   });
 
   // ── Broken destination frame ────────────────────────────────────────────
-
-  /** Touch down and cross the direction threshold leftward — commits the next frame without lifting. */
-  function commitLeftSwipe(): void {
-    firePointer(thumbEl, 'pointerdown', { pointerType: 'touch', clientX: 50 });
-    firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 38 });
-  }
 
   // Finishing the slide used to hand the broken frame the current role, and the
   // splice left the index pointing one past the frame that replaced it.
@@ -1647,7 +1524,7 @@ describe('setupTouchSwipeNavigation', () => {
       'https://example.com/once-3.png',
     ];
     imageUrls.splice(0, imageUrls.length, ...urls);
-    preloadState = createPreloadState(imageUrls, controller.signal);
+    preloadState = mainWindowPreloadState(imageUrls, controller.signal);
     assignFrame(currImg, urls[0], urls[0]);
     mountSurface();
 
@@ -1688,16 +1565,7 @@ describe('setupTouchSwipeNavigation', () => {
     it('a pen pointer sequence does not change the frame', () => {
       mountSurface();
 
-      firePointer(thumbEl, 'pointerdown', {
-        pointerType: 'pen',
-        pressure: 0.5,
-        clientX: 50,
-      });
-      firePointer(thumbEl, 'pointermove', {
-        pointerType: 'pen',
-        pressure: 0.5,
-        clientX: 38,
-      });
+      penSwipeLeft();
       firePointer(thumbEl, 'pointerup', { pointerType: 'pen', pressure: 0.5 });
 
       expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
@@ -1707,14 +1575,7 @@ describe('setupTouchSwipeNavigation', () => {
     it('a touch sequence still changes the frame', () => {
       mountSurface();
 
-      firePointer(thumbEl, 'pointerdown', {
-        pointerType: 'touch',
-        clientX: 50,
-      });
-      firePointer(thumbEl, 'pointermove', {
-        pointerType: 'touch',
-        clientX: 38,
-      });
+      commitLeftSwipe();
 
       expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
     });

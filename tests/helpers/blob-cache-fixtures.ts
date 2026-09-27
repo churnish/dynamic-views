@@ -1,4 +1,5 @@
-import { vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, vi, type Mock } from 'vitest';
+import { cleanupImageCaches, initImageCaches } from '../../src/core/slideshow';
 
 // Stubs for driving the preload workers and the external blob cache under jsdom, shared by the blob-cache and preload suites. A worker loads every frame through the `Image` stub, and `requestUrl` is the seam of the blob fallback behind a failed one: each suite hoists its own mock and hands it to `mockFrame`.
 
@@ -173,6 +174,32 @@ export function installBlobCacheStubs(
     restore: () => {
       URL.createObjectURL = realCreateObjectURL;
       URL.revokeObjectURL = realRevokeObjectURL;
+    },
+  };
+}
+
+/** Wrap every test of the calling describe block — or file, called at its top level — in `installBlobCacheStubs(image)`, a reset `requestUrl` and an empty blob cache, all taken down after it. Returns a view of the running test's revokes. */
+export function useBlobCacheStubs(
+  requestUrl: Mock,
+  image?: new () => object
+): Pick<BlobCacheStubs, 'revoked'> {
+  let stubs: BlobCacheStubs;
+  beforeEach(() => {
+    stubs = installBlobCacheStubs(image);
+    requestUrl.mockReset();
+    cleanupImageCaches();
+    initImageCaches();
+  });
+  afterEach(() => {
+    cleanupImageCaches();
+    // Re-initialised as well as cleaned: cleanup alone leaves the cache refusing every fetch for the suites after this one
+    initImageCaches();
+    stubs.restore();
+    vi.unstubAllGlobals();
+  });
+  return {
+    get revoked() {
+      return stubs.revoked;
     },
   };
 }

@@ -8,15 +8,12 @@ import {
   clearYouTubeThumbnailCache,
   youtubeRungKey,
 } from '../../src/core/youtube-preview';
-
-/** Serving URL for a rung — mirrors the module's own builder */
-const rungUrl = (id: string, rung: string) =>
-  `https://i.ytimg.com/vi_webp/${id}/${rung}.webp`;
+import { youtubeThumbnailUrl } from '../helpers/thumbnail-urls';
 
 /** The result a probe that settled on a rung resolves to */
 const found = (id: string, rung: string) => ({
   kind: 'found',
-  url: rungUrl(id, rung),
+  url: youtubeThumbnailUrl(id, rung),
 });
 
 describe('youtube-preview', () => {
@@ -230,7 +227,7 @@ describe('youtube-preview', () => {
       const promise = resolveYouTubeThumbnail('dQw4w9WgXcQ', 384);
 
       const img = (global as any).__imageInstances[0];
-      expect(img.src).toBe(rungUrl('dQw4w9WgXcQ', 'hqdefault'));
+      expect(img.src).toBe(youtubeThumbnailUrl('dQw4w9WgXcQ', 'hqdefault'));
       img.onload();
 
       expect(await promise).toEqual(found('dQw4w9WgXcQ', 'hqdefault'));
@@ -247,7 +244,7 @@ describe('youtube-preview', () => {
       await Promise.resolve();
 
       img = (global as any).__imageInstances[1];
-      expect(img.src).toBe(rungUrl('dQw4w9WgXcQ', 'mqdefault'));
+      expect(img.src).toBe(youtubeThumbnailUrl('dQw4w9WgXcQ', 'mqdefault'));
       img.onload();
 
       expect(await promise).toEqual(found('dQw4w9WgXcQ', 'mqdefault'));
@@ -258,7 +255,7 @@ describe('youtube-preview', () => {
       const promise = resolveYouTubeThumbnail('dQw4w9WgXcQ', 128);
 
       const img = (global as any).__imageInstances[0];
-      expect(img.src).toBe(rungUrl('dQw4w9WgXcQ', 'mqdefault'));
+      expect(img.src).toBe(youtubeThumbnailUrl('dQw4w9WgXcQ', 'mqdefault'));
       answerPlaceholder(img);
 
       expect(await promise).toEqual({ kind: 'none' });
@@ -269,7 +266,7 @@ describe('youtube-preview', () => {
       const promise = resolveYouTubeThumbnail('dQw4w9WgXcQ', 4000);
 
       const img = (global as any).__imageInstances[0];
-      expect(img.src).toBe(rungUrl('dQw4w9WgXcQ', 'maxresdefault'));
+      expect(img.src).toBe(youtubeThumbnailUrl('dQw4w9WgXcQ', 'maxresdefault'));
       img.onload();
 
       expect(await promise).toEqual(found('dQw4w9WgXcQ', 'maxresdefault'));
@@ -284,7 +281,7 @@ describe('youtube-preview', () => {
       const narrow = resolveYouTubeThumbnail('dQw4w9WgXcQ', 384);
       const img = (global as any).__imageInstances[1];
       expect(img).toBeDefined();
-      expect(img.src).toBe(rungUrl('dQw4w9WgXcQ', 'hqdefault'));
+      expect(img.src).toBe(youtubeThumbnailUrl('dQw4w9WgXcQ', 'hqdefault'));
       img.onload();
       expect(await narrow).toEqual(found('dQw4w9WgXcQ', 'hqdefault'));
     });
@@ -303,7 +300,7 @@ describe('youtube-preview', () => {
       // 600 starts at sddefault, a ladder that can resolve a different rung
       const wider = resolveYouTubeThumbnail('dQw4w9WgXcQ', 600);
       const img = (global as any).__imageInstances[1];
-      expect(img.src).toBe(rungUrl('dQw4w9WgXcQ', 'sddefault'));
+      expect(img.src).toBe(youtubeThumbnailUrl('dQw4w9WgXcQ', 'sddefault'));
       img.onload();
       expect(await wider).toEqual(found('dQw4w9WgXcQ', 'sddefault'));
     });
@@ -369,7 +366,7 @@ describe('youtube-preview', () => {
       expect(second).not.toBe(first);
       expect((global as any).__imageInstances.length).toBe(3);
       expect((global as any).__imageInstances[2].src).toBe(
-        rungUrl('dQw4w9WgXcQ', 'hqdefault')
+        youtubeThumbnailUrl('dQw4w9WgXcQ', 'hqdefault')
       );
     });
 
@@ -414,7 +411,9 @@ describe('youtube-preview', () => {
   describe('getVideoIdFromThumbnailUrl', () => {
     it('should recover the ID from a WebP thumbnail URL', () => {
       expect(
-        getVideoIdFromThumbnailUrl(rungUrl('dQw4w9WgXcQ', 'hqdefault'))
+        getVideoIdFromThumbnailUrl(
+          youtubeThumbnailUrl('dQw4w9WgXcQ', 'hqdefault')
+        )
       ).toBe('dQw4w9WgXcQ');
     });
 

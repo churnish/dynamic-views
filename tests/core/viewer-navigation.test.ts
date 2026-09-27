@@ -1,4 +1,5 @@
 import {
+  clampZoom,
   classifyHorizontalDrag,
   computeExitDurationMs,
   computeKeyZoom,
@@ -257,5 +258,17 @@ describe('computeKeyZoom', () => {
 
   it('clamps the ceiling from exactly at it', () => {
     expect(computeKeyZoom(10, 1)).toBe(10);
+  });
+});
+
+describe('clampZoom', () => {
+  it.each([
+    [0.5, 1],
+    [1, 1],
+    [2.5, 2.5],
+    [10, 10],
+    [12, 10],
+  ])('clamps %d into 1x–10x as %d', (zoom, clamped) => {
+    expect(clampZoom(zoom)).toBe(clamped);
   });
 });

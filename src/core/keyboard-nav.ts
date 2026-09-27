@@ -9,6 +9,7 @@
  * Visible focus requires explicit activation via keyboard interaction.
  */
 
+import { afterTwoFrames } from '../utils/after-two-frames';
 import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { hasOpenViewer } from './image-viewer';
@@ -393,7 +394,7 @@ function isClipped(card: HTMLElement, port: HTMLElement): boolean {
  * middle of the new card's scroll and the view visibly fights itself — the
  * "jumps around frantically" report. One reveal, one live correction.
  */
-let pendingCorrection: { win: Window; id: number } | null = null;
+let pendingCorrection: number | null = null;
 
 /** Disposer for the current correction's user-scroll-intent watch, or null
  *  between corrections — see correctAfterScroll. */
@@ -404,8 +405,8 @@ let pendingCorrectionIntentDispose: (() => void) | null = null;
 function cancelPendingCorrection(): void {
   pendingCorrectionIntentDispose?.();
   pendingCorrectionIntentDispose = null;
-  if (!pendingCorrection) return;
-  pendingCorrection.win.clearTimeout(pendingCorrection.id);
+  if (pendingCorrection === null) return;
+  window.clearTimeout(pendingCorrection);
   pendingCorrection = null;
 }
 
@@ -418,10 +419,8 @@ function correctAfterScroll(
   let remaining = SCROLL_SETTLE_SAMPLES;
   let previousScrollTop = Number.NaN;
   const schedule = () => {
-    pendingCorrection = {
-      win,
-      id: win.setTimeout(check, SCROLL_SETTLE_INTERVAL_MS),
-    };
+    // `window`, NOT the card's own window: a timer scheduled on a popout is destroyed when it closes, and check() already stands down once the card is gone
+    pendingCorrection = window.setTimeout(check, SCROLL_SETTLE_INTERVAL_MS);
   };
   const check = () => {
     pendingCorrection = null;
@@ -512,10 +511,9 @@ function revealCard(card: HTMLElement, block: ScrollLogicalPosition): void {
     if (port) correctAfterScroll(card, port, 'nearest');
     return;
   }
-  const win = getOwnerWindow(card);
-  win.requestAnimationFrame(() => {
-    win.requestAnimationFrame(() => {
-      if (!card.isConnected) return;
+  afterTwoFrames(
+    getOwnerWindow(card),
+    () => {
       // The top row goes to the very top rather than to the scroll padding: only
       // the view's inset lies above it, and the padding would leave a sliver of
       // it hidden. No correction — mounts during the scroll land below the top,
@@ -538,8 +536,9 @@ function revealCard(card: HTMLElement, block: ScrollLogicalPosition): void {
       // with distance, so the long case it protected costs little.
       anchor.scrollIntoView({ block, behavior: 'smooth' });
       if (port) correctAfterScroll(anchor, port, block);
-    });
-  });
+    },
+    { isStale: () => !card.isConnected }
+  );
 }
 
 /** Find index of best navigation target from a list of positional rects.

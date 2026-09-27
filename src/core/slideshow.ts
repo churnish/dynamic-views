@@ -5,12 +5,7 @@
 import { Platform, requestUrl } from 'obsidian';
 import { SLIDESHOW_ANIMATION_MS } from './constants';
 import { isExternalUrl } from './image';
-import {
-  canHover,
-  canHoverInput,
-  isHoverPointer,
-  setupHoverIntent,
-} from './hover-and-touch';
+import { isHoverPointer, setupHoverIntent } from './hover-and-touch';
 import { brokenImageUrls, markImageBroken } from './image-loader';
 import {
   assignFrame,
@@ -19,6 +14,7 @@ import {
   clearFrame,
   frameRaw,
   heldFrame,
+  type SlideshowElements,
 } from './frame-state';
 import { firstUnbrokenIndex } from './viewer-navigation';
 import type { OwnerWindow } from '../utils/owner-window';
@@ -84,10 +80,9 @@ export function getCachedBlobUrl(url: string): string {
 }
 
 /**
- * Create the onBroken callback for a PreloadState.
- * Splices broken URL from array; calls onReduced when ≤1 remain.
+ * Create the onBroken callback for a PreloadState: splices the broken URL out of the live set, calls onReduced once one frame or none is left, and marks the card no-valid-images once none is.
  *
- * The preload queue skips index 0 (validated by the <img> error handler), so after removing all broken urls at indices 1+, index 0 may still be in the array despite being in the global broken set. Reconcile here.
+ * A frame can be marked broken and still sit in the set: the Slide navigator marks the frames it shows without splicing them, as do another card sharing a frame and the image viewer. Most often it is the first frame, whose failure only its element reports — no worker loads a frame an element was given raw. So the last frame left is checked against the broken set too.
  */
 export function createPreloadBrokenHandler(
   urls: string[],
@@ -97,7 +92,7 @@ export function createPreloadBrokenHandler(
   return (url) => {
     const idx = urls.indexOf(url);
     if (idx !== -1) urls.splice(idx, 1);
-    // Reconcile index 0 — may have been marked broken by <img> error handler
+    // Marked broken without a splice — most often the first frame, which only its element reports
     if (urls.length === 1 && brokenImageUrls.has(urls[0])) {
       urls.splice(0, 1);
     }
@@ -257,12 +252,6 @@ const WHEEL_DECAY_MIN_EVENTS = 5;
 const WHEEL_RESUME_RATIO = 3;
 const WHEEL_RESUME_DELTA = 15;
 
-export interface SlideshowElements {
-  imageEmbed: HTMLElement;
-  currImg: HTMLImageElement;
-  nextImg: HTMLImageElement;
-}
-
 /** What `createSlideshowNavigator` drives: a Slide cover's live image set, its two frame elements, and the renderer's hooks. */
 export interface SlideshowNavigatorOptions {
   /** Mutable array — spliced by the preload state's onBroken when a background prefetch finds a frame broken. A frame this navigator showed raw that then fails is marked broken by its own listeners instead, never spliced. */
@@ -271,10 +260,10 @@ export interface SlideshowNavigatorOptions {
   getElements: () => SlideshowElements | null;
   /** Listener and timer cleanup signal. */
   signal: AbortSignal;
-  /** This card's preload state. With it, every navigation made through `navigate` shows its frame through `focusFrame`, which claims the slot with that frame as focus; recovery and resets never claim. Without it, frames show from the blob cache or their raw URL, and nothing claims. */
-  preloadState?: PreloadState;
-  /** Runs once a frame a step or reset showed has loaded, with its index and element. */
-  onSlideChange?: (newIndex: number, nextImg: HTMLImageElement) => void;
+  /** This card's preload state. Every navigation made through `navigate` shows its frame through `focusFrame`, which claims the slot with that frame as focus; recovery and resets never claim. */
+  preloadState: PreloadState;
+  /** Runs once a frame a step or reset showed has loaded, with its element. */
+  onSlideChange?: (nextImg: HTMLImageElement) => void;
   /** Runs once a slide has landed. */
   onAnimationComplete?: () => void;
   /** Runs once no frame is left to show. */
@@ -501,23 +490,16 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
   const isExhausted = (): boolean =>
     imageUrls.every((url) => brokenImageUrls.has(url));
 
-  // Frames the user did not ask for never claim
-  const showUnclaimed = (el: HTMLImageElement, url: string): void => {
-    if (preloadState) showFrameUnclaimed(preloadState, el, url);
-    else assignFrame(el, url, getCachedBlobUrl(url));
-  };
-
   // Runs onSlideChange once the frame an element was just given has loaded
   const notifyOnLoad = (
     el: HTMLImageElement,
-    index: number,
     frameSignal: AbortSignal
   ): void => {
     if (!onSlideChange) return;
     el.addEventListener(
       'load',
       () => {
-        if (!signal.aborted) onSlideChange(index, el);
+        if (!signal.aborted) onSlideChange(el);
       },
       { once: true, signal: frameSignal }
     );
@@ -617,10 +599,10 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
         honorGestureDirection,
         frameSignal
       );
-      showUnclaimed(currImg, newUrl);
+      showFrameUnclaimed(preloadState, currImg, newUrl);
       currentIndex = newIndex;
       currentNeighbors = newNeighbors;
-      notifyOnLoad(currImg, newIndex, frameSignal);
+      notifyOnLoad(currImg, frameSignal);
       return;
     }
 
@@ -631,7 +613,7 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
     const frameSignal = listenForFrame(nextImg);
 
     // Notify about slide change. Armed here, past the skip branch: a step that shows its frame in place never loads this element, so a notice armed on it waited for the next slide's load and fired beside that slide's own.
-    notifyOnLoad(nextImg, newIndex, frameSignal);
+    notifyOnLoad(nextImg, frameSignal);
 
     // A failed incoming frame: hide it, let the slide finish, then move on without claiming. `loadFailed` records a load that failed here; a download found broken is already in brokenImageUrls, which the skip loop reads.
     const moveOnFromIncoming = (loadFailed: boolean): void => {
@@ -671,7 +653,7 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
       { once: true, signal: frameSignal }
     );
 
-    if (preloadState && userInitiated) {
+    if (userInitiated) {
       showRequestedFrame(
         preloadState,
         nextImg,
@@ -680,7 +662,7 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
         () => moveOnFromIncoming(false)
       );
     } else {
-      showUnclaimed(nextImg, newUrl);
+      showFrameUnclaimed(preloadState, nextImg, newUrl);
     }
 
     // Check if this is an "undo" of recent First→Last navigation
@@ -737,22 +719,18 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
   // Reset to first slide (called when view becomes visible)
   const reset = () => {
     if (isAnimating) return;
-    // Find first non-broken image to reset to
-    let resetIndex = 0;
-    while (
-      resetIndex < imageUrls.length &&
-      brokenImageUrls.has(imageUrls[resetIndex])
-    ) {
-      resetIndex++;
-    }
+    // The first frame not marked broken, through the stepper the touch swipe's reset runs too
+    const resetIndex = firstUnbrokenIndex(0, 1, imageUrls, (url) =>
+      brokenImageUrls.has(url)
+    );
     // All images broken — nothing to reset to
-    if (resetIndex >= imageUrls.length) return;
+    if (resetIndex === -1) return;
     // Past both returns on purpose: a reset that changes nothing must leave the move-on to take the cover off its broken frame, while one that lands on the first frame supersedes it
     cancelPendingMoveOn();
     currentIndex = resetIndex;
     currentNeighbors = neighborsAt(imageUrls, resetIndex);
     lastWrapFromFirstTimestamp = null;
-    if (preloadState) releaseFocus(preloadState);
+    releaseFocus(preloadState);
     const elements = getElements();
     if (!elements) return;
     const { currImg } = elements;
@@ -761,9 +739,9 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
     if (heldFrame(currImg)?.raw === resetUrl) return;
     const frameSignal = listenForFrame(currImg);
     watchShownFrame(currImg, resetUrl, 1, false, frameSignal);
-    showUnclaimed(currImg, resetUrl);
+    showFrameUnclaimed(preloadState, currImg, resetUrl);
     // Trigger onSlideChange callback on reset
-    notifyOnLoad(currImg, resetIndex, frameSignal);
+    notifyOnLoad(currImg, frameSignal);
   };
 
   const navigate = (
@@ -786,14 +764,14 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
 /**
  * Setup swipe gestures for slideshow navigation
  *
- * `requiresHoverIntent` is whether wheel gestures must wait for hover intent — true on hover-capable devices. The renderer passes the value it reads once per render; it defaults to reading it here.
+ * `requiresHoverIntent` is whether wheel gestures must wait for hover intent — `canHover()`, true on hover-capable devices, which the renderer reads once per render rather than per card.
  */
 export function setupSwipeGestures(
   coverEl: HTMLElement,
   cardEl: HTMLElement,
   navigate: (direction: 1 | -1, honorGestureDirection?: boolean) => void,
   signal: AbortSignal,
-  requiresHoverIntent = canHover(coverEl)
+  requiresHoverIntent: boolean
 ): void {
   let accumulatedDeltaX = 0;
   let lastDeltaX = 0;
@@ -982,13 +960,7 @@ export function setupSwipeGestures(
 /**
  * How many preloads may be in flight at once.
  *
- * The whole set used to start together, which on a phone buys nothing: the frame
- * the user is about to reach competes with every other frame for the same radio.
- * Measured on an iPhone against an 8-image card — the preload started on touch,
- * yet the swipe landed before index 1's blob was cached, so
- * `getCachedBlobUrl` returned the raw URL and `applyScrubImage` took its uncached
- * branch: placeholder instead of the image. A narrow window keeps the near frames
- * first while still overlapping a little.
+ * The whole set used to start together, which on a phone buys nothing: the frame the user is about to reach competes with every other frame for the same radio. Measured on an iPhone against an 8-image card — the preload started on touch, yet the swipe landed before index 1 had arrived, and showed the placeholder instead of the image. A narrow window keeps the near frames first while still overlapping a little.
  */
 const PRELOAD_CONCURRENCY = 2;
 
@@ -1051,12 +1023,12 @@ const preloadWork = new WeakMap<PreloadState, PreloadWork>();
 /** The one card currently allowed to start new preload downloads. */
 let activePreload: PreloadState | null = null;
 
-/** Build a card's preload handle. `win` is the window the card's elements live in, which every worker load is built on. */
+/** Build a card's preload handle. `win` is the window the card's elements live in, which every worker load is built on — never defaulted, since a load built on another window is a second download of every frame. */
 export function createPreloadState(
   imageUrls: string[],
   signal: AbortSignal,
-  onBroken?: (url: string) => void,
-  win: OwnerWindow = window
+  onBroken: (url: string) => void,
+  win: OwnerWindow
 ): PreloadState {
   const state: PreloadState = { imageUrls, signal };
   const work: PreloadWork = {
@@ -1274,6 +1246,16 @@ function settleDemand(
   demand.resolve(result);
 }
 
+/** Mark a frame broken for every card, and tell this card's broken handler while its render is live. */
+function reportBroken(
+  state: PreloadState,
+  work: PreloadWork,
+  url: string
+): void {
+  markImageBroken(url);
+  if (!state.signal.aborted) work.onBroken?.(url);
+}
+
 /** Start loading `url` through an `Image` built on `win`: `loaded` settles true on its `load` and false on its `error`. */
 function loadNatively(
   url: string,
@@ -1300,8 +1282,7 @@ async function loadPreloadUrl(
     if (await loaded) {
       work.loaded.add(url);
     } else {
-      markImageBroken(url);
-      if (!state.signal.aborted) work.onBroken?.(url);
+      reportBroken(state, work, url);
     }
     return;
   }
@@ -1324,8 +1305,7 @@ async function loadPreloadUrl(
   }
   const result = await getExternalBlobUrl(url);
   if (result.kind === 'broken') {
-    markImageBroken(url);
-    if (!state.signal.aborted) work.onBroken?.(url);
+    reportBroken(state, work, url);
   } else if (result.kind === 'transient') {
     work.deferred.add(url);
   }
@@ -1344,6 +1324,11 @@ export function readyFrameSrc(state: PreloadState, url: string): string | null {
   const work = preloadWork.get(state);
   if (work && (work.native.has(url) || work.nativeLoads.has(url))) return url;
   return null;
+}
+
+/** Whether `src` is frame `raw`'s own external URL, rather than a blob or a vault path: the source an element fetches over the network itself, or streams a worker's load of. */
+function isExternalRaw(src: string, raw: string): boolean {
+  return src === raw && isExternalUrl(raw);
 }
 
 /** How the wait of a frame the user navigated to ended: `native` once a worker has started loading it, so its element takes the raw URL and joins that download, or else the blob fallback's outcome — `transient` too for a card torn down first. */
@@ -1390,7 +1375,7 @@ export function focusFrame(
   claimPreload(state, { url, wraps });
   if (ready !== null) {
     // Every caller gives this source to an element, which from then on fetches the frame itself or streams the worker's load of it
-    if (ready === url && isExternalUrl(url)) markShownNatively(state, url);
+    if (isExternalRaw(ready, url)) markShownNatively(state, url);
     return { src: ready };
   }
   if (demand) return { pending: demand.promise };
@@ -1409,7 +1394,7 @@ export function markShownNatively(state: PreloadState, url: string): void {
 /** A frame's source when nothing is waited for: its ready source, or else its raw URL for the element to fetch itself. An external raw URL is recorded either way, a worker's load of it included, since the caller gives it to an element. */
 function unclaimedSrc(state: PreloadState, raw: string): string {
   const src = readyFrameSrc(state, raw) ?? raw;
-  if (src === raw && isExternalUrl(raw)) markShownNatively(state, raw);
+  if (isExternalRaw(src, raw)) markShownNatively(state, raw);
   return src;
 }
 
@@ -1443,7 +1428,7 @@ export function showRequestedFrame(
   onBroken: (raw: string, el: HTMLImageElement) => void
 ): void {
   if ('src' in request) {
-    if (request.src === raw && isExternalUrl(raw)) streamFrame(el, raw);
+    if (isExternalRaw(request.src, raw)) streamFrame(el, raw);
     else assignFrame(el, raw, request.src);
     return;
   }
@@ -1457,7 +1442,7 @@ export function showRequestedFrame(
     }
     const src =
       result.kind === 'cached' ? result.blobUrl : unclaimedSrc(state, raw);
-    if (src === raw && isExternalUrl(raw)) {
+    if (isExternalRaw(src, raw)) {
       streamFrame(el, raw);
       return;
     }
@@ -1487,12 +1472,12 @@ export function releaseFocus(state: PreloadState): void {
  * Claim the preload slot on hover intent.
  * Every frame loads through an `Image` built on the card's window; an external one falls back to a requestUrl blob only after a native failure.
  *
- * `hoverCapable` is `canHoverInput()` — the renderer passes the value it reads once per render, and it defaults to reading it here.
+ * `hoverCapable` is `canHoverInput()` for the card, which the renderer reads once per render rather than per card.
  */
 export function setupImagePreload(
   cardEl: HTMLElement,
   preloadState: PreloadState,
-  hoverCapable = canHoverInput(cardEl)
+  hoverCapable: boolean
 ): void {
   // Hover intent is the only trigger wired here, and a finger-only device never delivers a hover pointer, so its listeners would only ever filter events out
   if (!hoverCapable) return;
@@ -1549,10 +1534,10 @@ export function setupHoverZoomEligibility(
     'pointerenter',
     (e) => {
       if (!isHoverPointer(e)) return;
-      // Removing the viewer overlay fires a genuine pointerenter on the card even
+      // Removing the image viewer overlay fires a genuine pointerenter on the card even
       // though the pointer never left it, so re-arming here would clear
-      // zoom-cancel and animate the zoom back in on every viewer close. The
-      // state the card had before the viewer opened is the one to keep — the
+      // zoom-cancel and animate the zoom back in on every image viewer close. The
+      // state the card had before the image viewer opened is the one to keep — the
       // mouseleave guard below preserves it.
       //
       // Consumed rather than timed out: the re-entry fires on the user's next
@@ -1576,9 +1561,9 @@ export function setupHoverZoomEligibility(
     'pointerleave',
     (e) => {
       if (!isHoverPointer(e)) return;
-      // The viewer overlay's pointer-events fire pointerleave on the card while it
+      // The image viewer overlay's pointer-events fire pointerleave on the card while it
       // is open. Dropping eligibility here would replay the zoom-in when the
-      // viewer closes and the pointer lands back on the card — the card never
+      // image viewer closes and the pointer lands back on the card — the card never
       // stopped being hovered. Mirrors the same guard on the card's hover-intent
       // leave callback in shared-renderer.ts.
       const leftCard = hoverTarget.closest<HTMLElement>('.card');

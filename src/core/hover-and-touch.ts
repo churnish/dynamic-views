@@ -347,8 +347,13 @@ export function setupTouchPress(
 
   el.addEventListener('pointerup', deactivate, { signal, passive: true });
   el.addEventListener('pointercancel', deactivate, { signal, passive: true });
-  signal.addEventListener('abort', () => {
-    if (timer) window.clearTimeout(timer);
-    cancelPendingPress();
-  });
+  // Once, so a signal something still holds after the abort — an open image viewer holds the card's — does not keep this closure, and the card with it, reachable
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (timer) window.clearTimeout(timer);
+      cancelPendingPress();
+    },
+    { once: true }
+  );
 }

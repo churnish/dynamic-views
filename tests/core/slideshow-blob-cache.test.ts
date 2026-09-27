@@ -9,7 +9,7 @@
  * is the only place a test can decide how many bytes an image weighs.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 
 const requestUrl = vi.hoisted(() => vi.fn());
 vi.mock('obsidian', async (importOriginal) => ({
@@ -22,14 +22,12 @@ import {
   cleanupImageCaches,
   getCachedBlobUrl,
   getExternalBlobUrl,
-  initImageCaches,
 } from '../../src/core/slideshow';
 import {
   deferred,
   frameResponse,
-  installBlobCacheStubs,
   mockFrame,
-  type BlobCacheStubs,
+  useBlobCacheStubs,
   type FrameResponse,
 } from '../helpers/blob-cache-fixtures';
 
@@ -37,7 +35,7 @@ import {
 // Fixtures
 // ---------------------------------------------------------------------------
 
-let stubs: BlobCacheStubs;
+const stubs = useBlobCacheStubs(requestUrl);
 
 /** Fetch and cache one external image of a declared weight. */
 async function cacheImage(url: string, megabytes: number): Promise<void> {
@@ -48,19 +46,9 @@ async function cacheImage(url: string, megabytes: number): Promise<void> {
 /** The cache answers with the original URL for anything it does not hold. */
 const isCached = (url: string) => getCachedBlobUrl(url) !== url;
 
-beforeEach(() => {
-  stubs = installBlobCacheStubs();
-  requestUrl.mockReset();
-  cleanupImageCaches();
-  initImageCaches();
-});
-
 afterEach(() => {
-  cleanupImageCaches();
   document.body.replaceChildren();
   Platform.isMobile = false;
-  stubs.restore();
-  vi.unstubAllGlobals();
 });
 
 // ---------------------------------------------------------------------------

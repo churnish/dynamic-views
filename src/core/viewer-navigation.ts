@@ -6,6 +6,11 @@
 
 /** Native's zoom ceiling, shared by every zoom path — wheel, pinch, keys. */
 export const VIEWER_MAX_ZOOM = 10;
+
+/** Native's 1x–10x zoom range, the one clamp the wheel, the pinch and the keys share. Pinch-to-close alone writes below 1x, on purpose, and so never comes through here. */
+export function clampZoom(zoom: number): number {
+  return Math.min(VIEWER_MAX_ZOOM, Math.max(1, zoom));
+}
 /** The multiplicative step of native's `=` and `-` keys. */
 const KEY_ZOOM_FACTOR = 1.2;
 
@@ -54,7 +59,7 @@ export function firstUnbrokenIndex(
 export function getNextImageIndex(
   current: number,
   direction: 1 | -1,
-  urls: string[],
+  urls: readonly string[],
   isBroken: (url: string) => boolean
 ): number {
   if (urls.length <= 1) return -1;
@@ -133,5 +138,5 @@ export function computeKeyZoom(zoom: number, direction: 1 | -1): number {
   const factor = direction > 0 ? KEY_ZOOM_FACTOR : 1 / KEY_ZOOM_FACTOR;
   const round = direction > 0 ? Math.ceil : Math.floor;
   const stepped = round(10 * Number((zoom * factor).toFixed(2))) / 10;
-  return Math.min(VIEWER_MAX_ZOOM, Math.max(1, stepped));
+  return clampZoom(stepped);
 }

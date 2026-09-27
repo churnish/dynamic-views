@@ -1,3 +1,5 @@
+@use 'selectors' as *;
+
 /* Grid: remove margins (gap handles spacing), fill the subgrid row (equal-height
    cards + margin-top: auto alignment — every host that can mount a card view is
    already a bases leaf or a .bases-embed, so gating this on one is a no-op), and
@@ -206,18 +208,12 @@ body.dynamic-views-hide-group-divider-line
    inert there. They are what the contain-gated trim rule below hands crop back
    to — without them a crop cover would match neither arm and get no height at
    all. Masonry states the same split as a separate crop rule in card/_cover.scss. */
-body:is(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:is(#{$grid-covers-untrimmed})
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
   .card-cover,
-body:is(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:is(#{$grid-covers-untrimmed})
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
@@ -240,18 +236,12 @@ body:is(
    single image taller than the slider stretched its whole row past the height the
    slider asked for — measured at 0.5625 against a slider of 0.25. Mirrors the
    poster rule in card/_poster.scss, which has carried this cap all along. */
-body:not(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
   .card-cover,
-body:not(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
@@ -276,10 +266,7 @@ body:not(
    before anything loads. Scoped to .has-cover so imageless cards keep their
    reserved space. Mirrors the cover-bottom rule in card/_cover-elements.scss and
    the Masonry rule in card/_cover.scss. */
-body:not(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover.has-cover:not(.image-ratio-known)

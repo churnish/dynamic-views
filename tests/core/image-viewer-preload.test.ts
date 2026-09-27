@@ -25,10 +25,11 @@ vi.mock('../../src/core/image-viewer-gestures', async (importOriginal) => {
 import {
   handleImageViewerTrigger,
   setViewerImageSet,
+  VIEWER_ANIM_FALLBACK_MS,
+  VIEWER_ANIM_TIMING,
 } from '../../src/core/image-viewer';
 import { VIEWER_DISMISS_SUPPRESS_MS } from '../../src/core/constants';
 import {
-  createPreloadState,
   focusFrame,
   type ExternalBlobResult,
   type FrameResult,
@@ -43,8 +44,10 @@ import { setupImageViewerGestures } from '../../src/core/image-viewer-gestures';
 import { deferred } from '../helpers/blob-cache-fixtures';
 import {
   flushMicrotasks,
+  mainWindowPreloadState,
   mountDualImageEmbed,
 } from '../helpers/multi-image-fixtures';
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import {
   buildCard,
   CARD_RECT,
@@ -68,26 +71,6 @@ function gesturesAttached(): boolean {
   const attached = controls.getCloseState().zoom > 1;
   controls.resetZoom();
   return attached;
-}
-
-/** `buildCard(tag)`'s shape with vault pictures: raw `app://` URLs the engine fetches, and can stream, itself — no blob stands between them and the image viewer, as one does for an external frame. */
-function buildVaultCard(tag: string): { embed: HTMLElement; urls: string[] } {
-  const card = document.createElement('div');
-  card.className = 'card';
-  const embed = document.createElement('div');
-  embed.className = 'dynamic-views-image-embed';
-  const img = document.createElement('img');
-  const urls = [1, 2, 3].map((n) => `app://local/${tag}-${n}.png`);
-  img.setAttribute('src', urls[0]);
-  embed.appendChild(img);
-  card.appendChild(embed);
-  document.body.appendChild(card);
-  stubRect(card, CARD_RECT);
-  setViewerImageSet(
-    embed,
-    createPreloadState(urls, new AbortController().signal)
-  );
-  return { embed, urls };
 }
 
 describe('Image viewer preload claim', () => {
@@ -141,7 +124,7 @@ describe('Image viewer preload claim', () => {
     vi.mocked(focusFrame).mockClear();
     const onSwipeNavigate = vi
       .mocked(setupImageViewerGestures)
-      .mock.calls.at(-1)?.[4];
+      .mock.calls.at(-1)?.[5];
     const img = clones.get(embed)!.querySelector('img')!;
     const srcBefore = img.src;
 
@@ -291,7 +274,7 @@ describe('Image viewer navigation to an image still loading', () => {
 
   // A vault frame is assigned its raw URL at once, which can stream: the image viewer still shows nothing of it until its file is complete
   it('keeps a vault frame hidden until its load, then shows it with gestures', () => {
-    const { embed, urls } = buildVaultCard('vault-step');
+    const { embed, state } = buildCard('vault-step', { vault: true });
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10),
       'n.md',
@@ -311,7 +294,7 @@ describe('Image viewer navigation to an image still loading', () => {
 
     stepRight();
 
-    expect(img.getAttribute('src')).toBe(urls[1]);
+    expect(img.getAttribute('src')).toBe(state.imageUrls[1]);
     expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
 
     loaded.add(img.src);
@@ -512,42 +495,6 @@ describe('showIndex data-navigated tracking', () => {
   });
 });
 
-// A manually-flushed queue, mirroring image-viewer-gestures.test.ts's own rAF stub — lets a test see whether the open scheduled a frame at all, and run the normal open's two frames one at a time.
-interface FakeRaf {
-  flush: (now?: number) => void;
-  pending: () => number;
-}
-function installFakeRaf(): FakeRaf {
-  let nextId = 1;
-  const callbacks = new Map<number, FrameRequestCallback>();
-  window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
-    const id = nextId++;
-    callbacks.set(id, cb);
-    return id;
-  };
-  window.cancelAnimationFrame = (handle: number): void => {
-    callbacks.delete(handle);
-  };
-  return {
-    flush(now = 0) {
-      const pending = Array.from(callbacks.values());
-      callbacks.clear();
-      for (const cb of pending) cb(now);
-    },
-    pending: () => callbacks.size,
-  };
-}
-
-// Matches VIEWER_ANIM_TIMING in image-viewer.ts, the one timing the normal open, the chrome fade over a picture still downloading and every close share.
-const VIEWER_TIMING = {
-  duration: 200,
-  easing: 'cubic-bezier(0.4, 0, 0.22, 1)',
-  fill: 'none',
-};
-
-// Matches VIEWER_ANIM_FALLBACK_MS in image-viewer.ts.
-const ANIM_FALLBACK_MS = 250;
-
 /** Which parts of the image viewer are hidden: the backdrop and titlebar under the open's hidden class, and the image under the open's measuring class or the loading class a picture still downloading waits under. */
 const hiddenState = (
   clone: HTMLElement
@@ -645,8 +592,6 @@ describe.each<[label: string, pixelsAtOpen: number]>([
     let complete = false;
     let pixels = 0;
     let savedImageState: ImageStateDescriptors;
-    let originalRaf: typeof window.requestAnimationFrame;
-    let originalCancelRaf: typeof window.cancelAnimationFrame;
 
     let app: App;
     let cleanupFns: Map<HTMLElement, () => void>;
@@ -680,8 +625,6 @@ describe.each<[label: string, pixelsAtOpen: number]>([
     beforeEach(() => {
       ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      originalRaf = window.requestAnimationFrame;
-      originalCancelRaf = window.cancelAnimationFrame;
       raf = installFakeRaf();
       complete = false;
       pixels = pixelsAtOpen;
@@ -695,8 +638,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
     afterEach(() => {
       teardownViewerHarness({ app, cleanupFns, clones });
       restoreImageState(savedImageState);
-      window.requestAnimationFrame = originalRaf;
-      window.cancelAnimationFrame = originalCancelRaf;
+      raf.restore();
       vi.useRealTimers();
     });
 
@@ -708,9 +650,9 @@ describe.each<[label: string, pixelsAtOpen: number]>([
       expect(animateCalls.map((call) => call.target)).toEqual(chromeOf(clone));
       for (const call of animateCalls) {
         expect(call.keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }]);
-        expect(call.options).toEqual(VIEWER_TIMING);
+        expect(call.options).toEqual(VIEWER_ANIM_TIMING);
       }
-      // No normal open is scheduled and no poll runs: the picture's own `load` and `error` are all that is left to wait on. Past the opening click's own guard, no timer remains.
+      // No normal open is scheduled and no poll runs: the picture's own `load` and `error` are all that is left to wait on. The one timer is jsdom's own — focusing the clone queues a zero-delay `selectionchange` — so it runs first.
       expect(raf.pending()).toBe(0);
       vi.advanceTimersByTime(1);
       expect(vi.getTimerCount()).toBe(0);
@@ -731,7 +673,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
 
     it('closing while it waits fades the chrome out alone, and leaves no clone, timer or listener behind', () => {
       const { clone, img } = open(buildCard('downloading-close').embed);
-      // The opening click's own guard
+      // jsdom's own zero-delay `selectionchange` from focusing the clone, run so the timers counted below are the close's alone
       vi.advanceTimersByTime(1);
       const openingAnimations = animateCalls.length;
 
@@ -742,7 +684,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
       expect(closing.map((call) => call.target)).toEqual(chromeOf(clone));
       for (const call of closing) {
         expect(call.keyframes.at(-1)).toEqual({ opacity: 0 });
-        expect(call.options).toEqual(VIEWER_TIMING);
+        expect(call.options).toEqual(VIEWER_ANIM_TIMING);
       }
       expect(clone.dataset.closing).toBe('1');
       expect(clone.isConnected).toBe(true);
@@ -765,7 +707,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
       const { clone } = open(buildCard('downloading-backstop').embed);
 
       lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
-      vi.advanceTimersByTime(ANIM_FALLBACK_MS);
+      vi.advanceTimersByTime(VIEWER_ANIM_FALLBACK_MS);
 
       expect(clone.isConnected).toBe(false);
       expect(clones.size).toBe(0);
@@ -806,8 +748,6 @@ describe.each<[label: string, pixelsAtOpen: number]>([
 
 describe('Image viewer open on a complete picture', () => {
   let savedImageState: ImageStateDescriptors;
-  let originalRaf: typeof window.requestAnimationFrame;
-  let originalCancelRaf: typeof window.cancelAnimationFrame;
 
   let app: App;
   let cleanupFns: Map<HTMLElement, () => void>;
@@ -817,8 +757,6 @@ describe('Image viewer open on a complete picture', () => {
 
   beforeEach(() => {
     ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
-    originalRaf = window.requestAnimationFrame;
-    originalCancelRaf = window.cancelAnimationFrame;
     raf = installFakeRaf();
     savedImageState = saveImageState();
     forceImageState(
@@ -830,8 +768,7 @@ describe('Image viewer open on a complete picture', () => {
   afterEach(() => {
     teardownViewerHarness({ app, cleanupFns, clones });
     restoreImageState(savedImageState);
-    window.requestAnimationFrame = originalRaf;
-    window.cancelAnimationFrame = originalCancelRaf;
+    raf.restore();
   });
 
   it('grows the picture out of the card pose while the chrome fades in, and attaches gestures once the grow ends', () => {
@@ -880,7 +817,7 @@ describe('Image viewer open on a complete picture', () => {
       { transform: 'translate(0px, 0px) scale(1)' },
     ]);
     for (const call of animateCalls) {
-      expect(call.options).toEqual(VIEWER_TIMING);
+      expect(call.options).toEqual(VIEWER_ANIM_TIMING);
     }
     expect(gesturesAttached()).toBe(false);
 
@@ -1054,8 +991,6 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
   // Sources whose file is complete, read against each element's own src so an image reports complete, with pixels, for exactly the frame it holds
   let loaded: Set<string>;
   let savedImageState: ImageStateDescriptors;
-  let originalRaf: typeof window.requestAnimationFrame;
-  let originalCancelRaf: typeof window.cancelAnimationFrame;
 
   let app: App;
   let cleanupFns: Map<HTMLElement, () => void>;
@@ -1072,7 +1007,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     const urls = [1, 2, 3].map((n) => `https://example.com/${tag}-${n}.png`);
     const { embed, currImg } = mountDualImageEmbed(card, urls[0]);
     loaded.add(urls[0]);
-    const state = createPreloadState(urls, new AbortController().signal);
+    const state = mainWindowPreloadState(urls, new AbortController().signal);
     setViewerImageSet(embed, state);
     return { embed, currImg, state, urls };
   };
@@ -1100,8 +1035,6 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     ({ app, cleanupFns, clones, animateCalls } = setupViewerHarness());
     vi.mocked(focusFrame).mockClear();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    originalRaf = window.requestAnimationFrame;
-    originalCancelRaf = window.cancelAnimationFrame;
     raf = installFakeRaf();
     loaded = new Set();
     savedImageState = saveImageState();
@@ -1117,8 +1050,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
   afterEach(() => {
     teardownViewerHarness({ app, cleanupFns, clones });
     restoreImageState(savedImageState);
-    window.requestAnimationFrame = originalRaf;
-    window.cancelAnimationFrame = originalCancelRaf;
+    raf.restore();
     vi.useRealTimers();
   });
 

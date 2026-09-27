@@ -41,22 +41,22 @@ import {
   type FrameRequest,
   type FrameResult,
 } from '../../src/core/slideshow';
-import { roleElements } from '../../src/core/frame-state';
+import { slideshowElementsOf } from '../../src/core/frame-state';
 import type { OwnerWindow } from '../../src/utils/owner-window';
 import {
   DeferredImage,
   deferred,
   frameResponse,
   HttpFailingImage,
-  installBlobCacheStubs,
   mockFrame,
   notFoundError,
   timeoutError,
-  type BlobCacheStubs,
+  useBlobCacheStubs,
   type FrameResponse,
 } from '../helpers/blob-cache-fixtures';
 import {
   flushMicrotasks,
+  mainWindowPreloadState,
   mountDualImageEmbed,
 } from '../helpers/multi-image-fixtures';
 
@@ -98,7 +98,9 @@ const pendingOf = (request: FrameRequest): Promise<FrameResult> => {
 /** Another card taking the slot, holding nothing of its own to load. Abort the controller it returns when done. */
 function claimAnotherCard(): AbortController {
   const other = new AbortController();
-  claimPreload(createPreloadState(['app://local/other-0.png'], other.signal));
+  claimPreload(
+    mainWindowPreloadState(['app://local/other-0.png'], other.signal)
+  );
   return other;
 }
 
@@ -126,10 +128,9 @@ describe('claimPreload', () => {
     vi.restoreAllMocks();
   });
 
-  // Index 0 is already on screen and validated by the <img> error handler that
-  // rendered it — warming it again would spend the first slot on a decoded frame.
+  // Index 0 was given to its element raw at render, so the element loads it itself — a worker load would spend the first slot on a frame already on screen.
   it('starts at index 1, holds at most two in flight, and pulls the next only as one finishes', async () => {
-    const state = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const state = mainWindowPreloadState(INTERNAL, controller.signal, onBroken);
 
     claimPreload(state);
 
@@ -146,7 +147,7 @@ describe('claimPreload', () => {
   });
 
   it('spawns nothing on a re-claim once every local frame has loaded', async () => {
-    const state = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const state = mainWindowPreloadState(INTERNAL, controller.signal, onBroken);
     claimPreload(state);
 
     DeferredImage.instances[0].onload?.();
@@ -161,7 +162,7 @@ describe('claimPreload', () => {
   });
 
   it('stops pulling once the signal aborts', async () => {
-    const state = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const state = mainWindowPreloadState(INTERNAL, controller.signal, onBroken);
     claimPreload(state);
     expect(DeferredImage.instances).toHaveLength(2);
 
@@ -176,7 +177,7 @@ describe('claimPreload', () => {
   // The card this handler would splice from is gone by then — its render was
   // superseded, which is what aborted the signal.
   it('does not report a break that lands after the abort', async () => {
-    const state = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const state = mainWindowPreloadState(INTERNAL, controller.signal, onBroken);
     claimPreload(state);
 
     controller.abort();
@@ -187,7 +188,7 @@ describe('claimPreload', () => {
   });
 
   it('reports a break that lands while the signal is still live', async () => {
-    const state = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const state = mainWindowPreloadState(INTERNAL, controller.signal, onBroken);
     claimPreload(state);
 
     DeferredImage.instances[0].onerror?.();
@@ -197,7 +198,7 @@ describe('claimPreload', () => {
   });
 
   it('re-claiming while a worker is still mid-fetch never exceeds the concurrency cap', () => {
-    const state = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const state = mainWindowPreloadState(INTERNAL, controller.signal, onBroken);
     claimPreload(state);
     expect(DeferredImage.instances).toHaveLength(2);
 
@@ -208,7 +209,7 @@ describe('claimPreload', () => {
   });
 
   it('a claim against the already-active, saturated card returns false and starts nothing', () => {
-    const state = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const state = mainWindowPreloadState(INTERNAL, controller.signal, onBroken);
     claimPreload(state);
 
     expect(claimPreload(state)).toBe(false);
@@ -218,7 +219,7 @@ describe('claimPreload', () => {
   // A drained card still has to bump the previous holder — the user has moved
   // on to it even though there is nothing left to fetch.
   it('a claim from a drained card returns false but still preempts the previous holder', async () => {
-    const stateY = createPreloadState(
+    const stateY = mainWindowPreloadState(
       [
         'app://local/y0.png',
         'app://local/y1.png',
@@ -236,7 +237,7 @@ describe('claimPreload', () => {
 
     const controllerX = new AbortController();
     // A single-URL set has nothing to queue — index 0 is the only entry.
-    const stateX = createPreloadState(
+    const stateX = mainWindowPreloadState(
       ['app://local/x0.png'],
       controllerX.signal,
       onBroken
@@ -261,7 +262,7 @@ describe('claimPreload', () => {
   // An aborted state can never hold the slot, so a live card mid-queue is
   // undisturbed by it.
   it('a claim against an aborted state returns false and does not take the slot from a live holder', async () => {
-    const stateY = createPreloadState(
+    const stateY = mainWindowPreloadState(
       [
         'app://local/y0.png',
         'app://local/y1.png',
@@ -275,7 +276,7 @@ describe('claimPreload', () => {
 
     const controllerZ = new AbortController();
     controllerZ.abort();
-    const stateZ = createPreloadState(
+    const stateZ = mainWindowPreloadState(
       ['app://local/z0.png', 'app://local/z1.png'],
       controllerZ.signal,
       onBroken
@@ -298,9 +299,13 @@ describe('claimPreload', () => {
   // Preemption and resume together: B taking the slot stops A partway through
   // its queue, and reclaiming later picks up exactly where A left off.
   it('preemption stops a partial queue, and a later re-claim resumes it without re-requesting earlier items', async () => {
-    const stateA = createPreloadState(INTERNAL, controller.signal, onBroken);
+    const stateA = mainWindowPreloadState(
+      INTERNAL,
+      controller.signal,
+      onBroken
+    );
     const controllerB = new AbortController();
-    const stateB = createPreloadState(
+    const stateB = mainWindowPreloadState(
       ['app://local/b0.png', 'app://local/b1.png', 'app://local/b2.png'],
       controllerB.signal,
       onBroken
@@ -357,7 +362,7 @@ describe('claimPreload', () => {
 
     it('holds the same two-load window open, loading natively rather than through requestUrl', () => {
       const urls = external('window');
-      const state = createPreloadState(urls, controller.signal, onBroken);
+      const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
 
@@ -371,7 +376,7 @@ describe('claimPreload', () => {
     it('reports a frame whose native load fails and whose fallback fetch fails with an HTTP error status', async () => {
       const urls = external('fails');
       requestUrl.mockRejectedValueOnce(notFoundError());
-      const state = createPreloadState(urls, controller.signal, onBroken);
+      const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
       DeferredImage.of(urls[1]).settle(false);
@@ -386,7 +391,7 @@ describe('claimPreload', () => {
     it('stays silent about a frame its fallback finds broken after the abort', async () => {
       const urls = external('aborted');
       requestUrl.mockRejectedValueOnce(notFoundError());
-      const state = createPreloadState(urls, controller.signal, onBroken);
+      const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
       controller.abort();
@@ -406,7 +411,7 @@ describe('claimPreload', () => {
         'https://example.com/transient-c.png',
       ];
       requestUrl.mockRejectedValueOnce(timeoutError());
-      const state = createPreloadState(urls, controller.signal, onBroken);
+      const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
       DeferredImage.of(urls[1]).settle(false);
@@ -428,7 +433,7 @@ describe('claimPreload', () => {
     it('retries a transiently failed frame only after the card’s other cold frames', async () => {
       const urls = external('order');
       requestUrl.mockRejectedValue(timeoutError());
-      const state = createPreloadState(urls, controller.signal, onBroken);
+      const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
       // b fails, natively and through its fallback, and another card takes the slot before b's worker can pull d
@@ -488,8 +493,7 @@ describe('createPreloadBrokenHandler', () => {
     expect(cardEl.classList.contains('no-valid-images')).toBe(false);
   });
 
-  // The queue never fetches index 0 — the card's own <img> validates it — so a
-  // first frame its error handler already marked broken outlives every splice.
+  // No worker loads index 0, which its element was given raw, so only the element reports it — and a Slide cover's marks it broken without a splice, which leaves it outliving every other splice.
   it('drops a broken index 0 once it is the only frame left', () => {
     const urls = ['a.png', 'b.png', 'c.png'];
     brokenImageUrls.add('a.png');
@@ -524,34 +528,26 @@ describe('createPreloadBrokenHandler', () => {
 // ---------------------------------------------------------------------------
 
 describe('claimPreload against the external blob cache', () => {
-  let stubs: BlobCacheStubs;
+  const stubs = useBlobCacheStubs(requestUrl, HttpFailingImage);
   let controller: AbortController;
   let onBroken: Mock;
 
-  /** Wait until every URL is cached, then let the workers run out their loops. */
+  /** Let every URL's download cache — each link of its chain is a microtask under these stubs — check each is cached, then let the workers run out their loops. */
   async function waitForCached(urls: string[]): Promise<void> {
-    await vi.waitFor(() => {
-      for (const url of urls) expect(getCachedBlobUrl(url)).not.toBe(url);
-    });
+    await flushMicrotasks();
+    for (const url of urls) expect(getCachedBlobUrl(url)).not.toBe(url);
     await flushMicrotasks(QUEUE_HOPS);
   }
 
   beforeEach(() => {
     Platform.isMobile = true;
-    stubs = installBlobCacheStubs(HttpFailingImage);
-    requestUrl.mockReset();
-    cleanupImageCaches();
-    initImageCaches();
     controller = new AbortController();
     onBroken = vi.fn();
   });
 
   afterEach(() => {
     controller.abort();
-    cleanupImageCaches();
     Platform.isMobile = false;
-    stubs.restore();
-    vi.unstubAllGlobals();
   });
 
   it('re-fetches frames that were warmed, then cleared from the cache', async () => {
@@ -564,7 +560,7 @@ describe('claimPreload against the external blob cache', () => {
     mockFrame(requestUrl, 1);
     mockFrame(requestUrl, 1);
     mockFrame(requestUrl, 1);
-    const state = createPreloadState(urls, controller.signal, onBroken);
+    const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
     claimPreload(state);
     await waitForCached(urls.slice(1));
@@ -598,13 +594,14 @@ describe('claimPreload against the external blob cache', () => {
     ];
     const frames = urls.slice(1).map(() => deferred<FrameResponse>());
     frames.forEach((frame) => requestUrl.mockReturnValueOnce(frame.promise));
-    const state = createPreloadState(urls, controller.signal, onBroken);
+    const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
     claimPreload(state);
     for (let i = 0; i < frames.length; i++) {
       frames[i].resolve(frameResponse(20));
       const url = urls[i + 1];
-      await vi.waitFor(() => expect(getCachedBlobUrl(url)).not.toBe(url));
+      await flushMicrotasks();
+      expect(getCachedBlobUrl(url)).not.toBe(url);
     }
     await flushMicrotasks(QUEUE_HOPS);
 
@@ -668,30 +665,23 @@ async function cacheAsBlob(url: string): Promise<void> {
 }
 
 describe('focusFrame', () => {
-  let stubs: BlobCacheStubs;
+  useBlobCacheStubs(requestUrl, DeferredImage);
   let controller: AbortController;
 
   beforeEach(() => {
-    stubs = installBlobCacheStubs(DeferredImage);
-    requestUrl.mockReset();
     // A native load failing with no element to report it falls back here, and times out unless a case says otherwise
     requestUrl.mockRejectedValue(timeoutError());
-    cleanupImageCaches();
-    initImageCaches();
     controller = new AbortController();
   });
 
   afterEach(() => {
     controller.abort();
-    cleanupImageCaches();
-    stubs.restore();
-    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
   it('makes the demanded frame the first load on a card with nothing in flight', () => {
     const urls = webCard('first', 6);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     const request = focusFrame(state, urls[3], false);
 
@@ -703,7 +693,7 @@ describe('focusFrame', () => {
   // The element waiting on the frame joins the worker's load rather than waiting for it to finish
   it('settles a demand native the moment a worker starts loading its frame', async () => {
     const urls = webCard('demand-native', 3);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     const request = focusFrame(state, urls[1], false);
 
@@ -714,7 +704,7 @@ describe('focusFrame', () => {
 
   it('makes the demand the next load when both slots are busy', async () => {
     const urls = webCard('busy', 6);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
 
     focusFrame(state, urls[5], false);
@@ -727,7 +717,7 @@ describe('focusFrame', () => {
 
   it('never holds more than two loads in flight', async () => {
     const urls = webCard('cap', 8);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     claimPreload(state);
     focusFrame(state, urls[4], true);
@@ -747,7 +737,7 @@ describe('focusFrame', () => {
 
   it('answers a frame a worker is already loading with its raw URL, starting no second load', () => {
     const urls = webCard('inflight', 4);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
 
     const request = focusFrame(state, urls[2], false);
@@ -761,7 +751,7 @@ describe('focusFrame', () => {
   it('frees the slot of a load that stalls, and still uses its late result', async () => {
     vi.useFakeTimers();
     const urls = webCard('stall', 4);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     const request = focusFrame(state, urls[1], false);
     expect(DeferredImage.srcs).toEqual([urls[1], urls[2]]);
@@ -784,7 +774,7 @@ describe('focusFrame', () => {
   it('clears the stall timer once the load settles', async () => {
     vi.useFakeTimers();
     const urls = webCard('timer', 2);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     focusFrame(state, urls[1], false);
     expect(vi.getTimerCount()).toBe(1);
@@ -798,7 +788,7 @@ describe('focusFrame', () => {
   // it goes behind the frames the claim found cold.
   it('holds a preload frame that failed without an HTTP status back until the next claim, then retries it last', async () => {
     const urls = webCard('held', 6);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     await settleLoad(urls[2], true);
     // No element holds frame 1, so its failed load falls back to requestUrl, which times out
@@ -825,7 +815,7 @@ describe('focusFrame', () => {
   // left behind still owes its frame on screen a download, as one of its two.
   it('lets a preempted card load its demand, but nothing else', async () => {
     const urls = webCard('preempted', 6);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     focusFrame(state, urls[5], false);
     const other = claimAnotherCard();
@@ -847,7 +837,7 @@ describe('focusFrame', () => {
       'https://example.com/pair-0.png',
       'https://example.com/pair-1.png',
     ];
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     focusFrame(state, urls[1], true);
 
@@ -856,7 +846,7 @@ describe('focusFrame', () => {
 
   it('orders the rest outward from the focus, wrapping only when navigation wraps', async () => {
     const wrapping = webCard('wrap', 6);
-    const wrappingState = createPreloadState(wrapping, controller.signal);
+    const wrappingState = mainWindowPreloadState(wrapping, controller.signal);
     focusFrame(wrappingState, wrapping[5], true);
     await settleLoad(wrapping[4], true);
 
@@ -864,7 +854,7 @@ describe('focusFrame', () => {
     expect(DeferredImage.srcs).toEqual([wrapping[5], wrapping[4], wrapping[1]]);
 
     const clamped = webCard('clamp', 6);
-    const clampedState = createPreloadState(clamped, controller.signal);
+    const clampedState = mainWindowPreloadState(clamped, controller.signal);
     focusFrame(clampedState, clamped[5], false);
     await settleLoad(clamped[4], true);
 
@@ -877,7 +867,7 @@ describe('focusFrame', () => {
 
   it('returns a ready frame’s source at once, registering no demand', async () => {
     const urls = webCard('ready', 3);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     await cacheAsBlob(urls[2]);
 
     const request = focusFrame(state, urls[2], false);
@@ -891,7 +881,7 @@ describe('focusFrame', () => {
   // screen needs no slot, and the one left behind must not jump the order.
   it('stops taking a left frame first once the focus lands on a ready one', async () => {
     const urls = webCard('left', 6);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     await cacheAsBlob(urls[3]);
     claimPreload(state);
     focusFrame(state, urls[5], false);
@@ -904,7 +894,7 @@ describe('focusFrame', () => {
 
   it('resolves transient at once for a torn-down card, loading nothing', async () => {
     const urls = webCard('aborted', 3);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     controller.abort();
 
     const request = focusFrame(state, urls[1], false);
@@ -915,7 +905,7 @@ describe('focusFrame', () => {
 
   it('releases a demand still waiting when its card is torn down', async () => {
     const urls = webCard('released', 5);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     // Both slots busy, so the demand waits for one
     claimPreload(state);
     const request = focusFrame(state, urls[4], false);
@@ -927,7 +917,7 @@ describe('focusFrame', () => {
 
   it('orders the next claim from index 0 once the focus is released', async () => {
     const urls = webCard('release', 7);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     focusFrame(state, urls[5], false);
     expect(DeferredImage.srcs).toEqual([urls[5], urls[6]]);
 
@@ -945,23 +935,16 @@ describe('focusFrame', () => {
 // ---------------------------------------------------------------------------
 
 describe('native frame prefetch', () => {
-  let stubs: BlobCacheStubs;
+  useBlobCacheStubs(requestUrl, DeferredImage);
   let controller: AbortController;
 
   beforeEach(() => {
-    stubs = installBlobCacheStubs(DeferredImage);
-    requestUrl.mockReset();
     requestUrl.mockRejectedValue(timeoutError());
-    cleanupImageCaches();
-    initImageCaches();
     controller = new AbortController();
   });
 
   afterEach(() => {
     controller.abort();
-    cleanupImageCaches();
-    stubs.restore();
-    vi.unstubAllGlobals();
   });
 
   // A download is shared between clients of one document only, so a load built on the main window would be a second download of a frame a popout card streams
@@ -982,7 +965,7 @@ describe('native frame prefetch', () => {
     }
     const win = { Image: CardWindowImage } as unknown as OwnerWindow;
     const urls = webCard('own-window', 3);
-    const state = createPreloadState(urls, controller.signal, undefined, win);
+    const state = createPreloadState(urls, controller.signal, () => {}, win);
 
     claimPreload(state);
 
@@ -994,7 +977,7 @@ describe('native frame prefetch', () => {
 
   it('loads a frame no second time while its card holds the slot', async () => {
     const urls = webCard('held-slot', 3);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     await settleLoad(urls[1], true);
     await settleLoad(urls[2], true);
@@ -1006,7 +989,7 @@ describe('native frame prefetch', () => {
 
   it('records a frame focusFrame answers with its raw URL as shown natively', async () => {
     const urls = webCard('marks', 4);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     await settleLoad(urls[1], true);
     await settleLoad(urls[2], true);
@@ -1022,7 +1005,7 @@ describe('native frame prefetch', () => {
 
   it('records a frame shown unclaimed from its worker load as shown natively', async () => {
     const urls = webCard('unclaimed', 3);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     await settleLoad(urls[1], true);
     const img = document.createElement('img');
@@ -1038,7 +1021,7 @@ describe('native frame prefetch', () => {
   // The element reports the failure through its own error, which marks the frame broken, and a fallback fetch would only download it again
   it('leaves a failed load to the element holding its frame: no fallback fetch, and a retry on the next claim', async () => {
     const urls = webCard('held-by-element', 4);
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     markShownNatively(state, urls[1]);
 
@@ -1060,7 +1043,7 @@ describe('native frame prefetch', () => {
       const urls = webCard('fallback-broken', 3);
       const onBroken = vi.fn();
       requestUrl.mockRejectedValueOnce(notFoundError());
-      const state = createPreloadState(urls, controller.signal, onBroken);
+      const state = mainWindowPreloadState(urls, controller.signal, onBroken);
       claimPreload(state);
 
       await settleLoad(urls[1], false);
@@ -1073,7 +1056,7 @@ describe('native frame prefetch', () => {
     it('warms the frame as a blob when its fallback fetch succeeds', async () => {
       const urls = webCard('fallback-cached', 3);
       mockFrame(requestUrl, 1);
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
 
       await settleLoad(urls[1], false);
@@ -1084,7 +1067,7 @@ describe('native frame prefetch', () => {
 
     it('holds the frame back for the next claim when its fallback fetch fails without an HTTP status', async () => {
       const urls = webCard('fallback-transient', 3);
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
 
       await settleLoad(urls[1], false);
@@ -1101,7 +1084,7 @@ describe('native frame prefetch', () => {
       const urls = webCard('fallback-demand', 3);
       const download = deferred<FrameResponse>();
       requestUrl.mockReturnValueOnce(download.promise);
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
       await settleLoad(urls[1], false);
 
@@ -1119,7 +1102,7 @@ describe('native frame prefetch', () => {
   describe('what a card keeps', () => {
     it('drops its finished loads when another card claims, and its unfinished ones as they settle', async () => {
       const urls = webCard('release', 5);
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
       // Frame 1 done, frames 2 and 3 still loading
       await settleLoad(urls[1], true);
@@ -1136,7 +1119,7 @@ describe('native frame prefetch', () => {
     // A popout closing mid-load leaves its Image complete with neither load nor error (measured)
     it('drops a load a closed popout orphaned when another card claims', () => {
       const urls = webCard('orphaned', 3);
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
       DeferredImage.of(urls[1]).complete = true;
 
@@ -1148,7 +1131,7 @@ describe('native frame prefetch', () => {
 
     it('reloads a released frame on its next claim, but never one an element was given', async () => {
       const urls = webCard('reload', 4);
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
       await settleLoad(urls[1], true);
       await settleLoad(urls[2], true);
@@ -1171,7 +1154,7 @@ describe('native frame prefetch', () => {
 
     it('drops every load it holds once its render is torn down', async () => {
       const urls = webCard('teardown', 3);
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
       await settleLoad(urls[1], true);
 
@@ -1183,27 +1166,20 @@ describe('native frame prefetch', () => {
 });
 
 describe('readyFrameSrc', () => {
-  let stubs: BlobCacheStubs;
+  useBlobCacheStubs(requestUrl);
   let controller: AbortController;
 
   beforeEach(() => {
-    stubs = installBlobCacheStubs();
-    requestUrl.mockReset();
-    cleanupImageCaches();
-    initImageCaches();
     controller = new AbortController();
   });
 
   afterEach(() => {
     controller.abort();
-    cleanupImageCaches();
-    stubs.restore();
-    vi.unstubAllGlobals();
   });
 
   it('returns a vault image as it is', () => {
     const urls = ['app://local/vault-0.png', 'app://local/vault-1.png'];
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
   });
@@ -1213,7 +1189,7 @@ describe('readyFrameSrc', () => {
       'https://example.com/native-0.png',
       'https://example.com/native-1.png',
     ];
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
 
     // The first frame is rendered raw, so it starts out shown natively
     expect(readyFrameSrc(state, urls[0])).toBe(urls[0]);
@@ -1229,7 +1205,7 @@ describe('readyFrameSrc', () => {
       'app://local/loading-0.png',
       'https://example.com/loading-1.png',
     ];
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     expect(readyFrameSrc(state, urls[1])).toBeNull();
 
     claimPreload(state);
@@ -1242,7 +1218,7 @@ describe('readyFrameSrc', () => {
       'app://local/cached-0.png',
       'https://example.com/cached-1.png',
     ];
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     mockFrame(requestUrl, 1);
 
     await getExternalBlobUrl(urls[1]);
@@ -1258,7 +1234,7 @@ describe('readyFrameSrc', () => {
       'app://local/broken-1.png',
       'https://example.com/broken-2.png',
     ];
-    const state = createPreloadState(urls, controller.signal);
+    const state = mainWindowPreloadState(urls, controller.signal);
     mockFrame(requestUrl, 1);
     await getExternalBlobUrl(urls[2]);
 
@@ -1275,12 +1251,7 @@ describe('readyFrameSrc', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * `createSlideshowNavigator` claims the preload slot for its user
- * navigations, through `focusFrame`, and only when handed the card's preload
- * state — the renderer hands it one, and slideshow-navigator.test.ts covers
- * those claims. This suite wires the navigator and swipe gestures without
- * one, so it can only demonstrate the negative: neither a bare touchdown nor
- * a navigation reaches into the preload queue from here.
+ * `createSlideshowNavigator` claims the preload slot for its user navigations, through `focusFrame`, and slideshow-navigator.test.ts covers those claims. This suite wires the navigator and swipe gestures together as the renderer does, so the touch trigger shows end to end: a finger landing on the cover warms nothing, and only the navigation a swipe commits does.
  */
 describe('slide-mode preload trigger', () => {
   const SLIDE = [
@@ -1291,19 +1262,17 @@ describe('slide-mode preload trigger', () => {
 
   let controller: AbortController;
   let cover: HTMLElement;
-  let navigate: (direction: 1 | -1, honorGestureDirection?: boolean) => void;
 
-  /** jsdom builds no TouchEvent, and the handler reads only `touches[0]`. */
-  function touchStart(el: HTMLElement): void {
-    const event = new Event('touchstart', { bubbles: true, cancelable: true });
+  /** jsdom builds no TouchEvent, and the handlers read only `touches[0]`. */
+  function fireTouch(el: HTMLElement, type: string, clientX: number): void {
+    const event = new Event(type, { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'touches', {
-      value: [{ clientX: 0, clientY: 0 }],
+      value: [{ clientX, clientY: 0 }],
     });
     el.dispatchEvent(event);
   }
 
-  /** A cover wired exactly as the renderer wires one: navigator and swipe
-   *  gestures over the same card. */
+  /** A cover wired exactly as the renderer wires one on a touch-primary device: navigator and swipe gestures over the same card, with its preload state. */
   function mountCover(): void {
     const card = document.createElement('div');
     card.className = 'card';
@@ -1313,22 +1282,19 @@ describe('slide-mode preload trigger', () => {
     card.appendChild(cover);
     document.body.appendChild(card);
 
-    // Re-queried per call: finishAnimation swaps the two role classes.
-    ({ navigate } = createSlideshowNavigator({
+    const { navigate } = createSlideshowNavigator({
       imageUrls: SLIDE,
-      getElements: () => {
-        const roles = roleElements(embed);
-        return roles ? { imageEmbed: embed, ...roles } : null;
-      },
+      // Re-queried per call: finishAnimation swaps the two role classes.
+      getElements: () => slideshowElementsOf(embed),
       signal: controller.signal,
-    }));
-    setupSwipeGestures(cover, card, navigate, controller.signal);
+      preloadState: mainWindowPreloadState(SLIDE, controller.signal),
+    });
+    setupSwipeGestures(cover, card, navigate, controller.signal, false);
   }
 
   beforeEach(() => {
     DeferredImage.reset();
     vi.stubGlobal('Image', DeferredImage);
-    window.matchMedia = vi.fn(() => ({ matches: false })) as never;
     controller = new AbortController();
   });
 
@@ -1342,16 +1308,18 @@ describe('slide-mode preload trigger', () => {
   it('warms nothing when a finger merely lands on the cover', () => {
     mountCover();
 
-    touchStart(cover);
+    fireTouch(cover, 'touchstart', 50);
 
     expect(DeferredImage.instances).toHaveLength(0);
   });
 
-  it('does not warm the set on navigation without the card’s preload state', () => {
+  it('warms the set once a touch swipe navigates', () => {
     mountCover();
 
-    navigate(1, true);
+    fireTouch(cover, 'touchstart', 50);
+    fireTouch(cover, 'touchmove', 10);
 
-    expect(DeferredImage.instances).toHaveLength(0);
+    // The swipe steps to slide 1, a vault frame shown at once, and the claim warms outward from it: slide 2, as slide 0 is on screen already
+    expect(DeferredImage.srcs).toEqual([SLIDE[2]]);
   });
 });

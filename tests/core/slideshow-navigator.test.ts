@@ -30,12 +30,9 @@ import {
 } from '../../src/core/image-loader';
 import {
   claimPreload,
-  cleanupImageCaches,
-  createPreloadBrokenHandler,
-  createPreloadState,
   createSlideshowNavigator,
-  initImageCaches,
   stepFromShownFrame,
+  type PreloadState,
   type SlideshowNavigatorOptions,
 } from '../../src/core/slideshow';
 import {
@@ -45,24 +42,30 @@ import {
   frameRaw,
   heldFrame,
   roleElements,
+  slideshowElementsOf,
 } from '../../src/core/frame-state';
 import {
   DeferredImage,
   HttpFailingImage,
-  installBlobCacheStubs,
   LoadingImage,
   notFoundError,
-  type BlobCacheStubs,
+  useBlobCacheStubs,
 } from '../helpers/blob-cache-fixtures';
 import {
+  detachedBrokenHandler,
+  drainedPreloadState,
   flushMicrotasks,
+  mainWindowPreloadState,
   mountDualImageEmbed,
 } from '../helpers/multi-image-fixtures';
 
-/** An embed built the way renderSlideshow builds one, with a navigator over it. */
+/** An embed built the way renderSlideshow builds one, with a navigator over it. A case that hands it no preload state gets a drained one, so each step shows its frame at once and warms nothing: the navigation, not the preload, is what those cases pin. */
 function mountNavigator(
   urls: string[],
-  options: Omit<SlideshowNavigatorOptions, 'imageUrls' | 'getElements'>
+  options: Omit<
+    SlideshowNavigatorOptions,
+    'imageUrls' | 'getElements' | 'preloadState'
+  > & { preloadState?: PreloadState }
 ) {
   const cover = document.createElement('div');
   cover.className = 'card-cover card-cover-slideshow';
@@ -73,10 +76,9 @@ function mountNavigator(
   const { navigate, reset } = createSlideshowNavigator({
     ...options,
     imageUrls: urls,
-    getElements: () => {
-      const roles = roleElements(embed);
-      return roles ? { imageEmbed: embed, ...roles } : null;
-    },
+    getElements: () => slideshowElementsOf(embed),
+    preloadState:
+      options.preloadState ?? drainedPreloadState(urls, options.signal),
   });
   return { navigate, reset, embed, currImg, nextImg };
 }
@@ -374,9 +376,7 @@ describe('createSlideshowNavigator', () => {
       navigate(1);
       vi.advanceTimersByTime(300);
       reset();
-      const current = embed.querySelector<HTMLImageElement>(
-        '.slideshow-img-current'
-      )!;
+      const current = roleElements(embed)!.currImg;
       expect(current.getAttribute('src')).toBe(urls[0]);
 
       current.dispatchEvent(new Event('error'));
@@ -457,16 +457,15 @@ describe('createSlideshowNavigator', () => {
       const { embed, currImg, nextImg } = mountDualImageEmbed(cover, urls[0]);
       const onFailed = vi.fn();
       // Wired ahead of the navigator, in renderSlideshow's order
-      setupImageLoadHandler(currImg, cardEl, undefined, onFailed, {
+      setupImageLoadHandler(currImg, cardEl, {
+        onFailed,
         framesSettleOwnFailure: true,
       });
       const { navigate } = createSlideshowNavigator({
         imageUrls: urls,
-        getElements: () => {
-          const roles = roleElements(embed);
-          return roles ? { imageEmbed: embed, ...roles } : null;
-        },
+        getElements: () => slideshowElementsOf(embed),
         signal: controller.signal,
+        preloadState: drainedPreloadState(urls, controller.signal),
         onAllFailed,
       });
 
@@ -520,11 +519,11 @@ describe('createSlideshowNavigator', () => {
       nextImg.dispatchEvent(new Event('load'));
 
       expect(onSlideChange).toHaveBeenCalledTimes(2);
-      expect(onSlideChange).toHaveBeenLastCalledWith(2, nextImg);
+      expect(onSlideChange).toHaveBeenLastCalledWith(nextImg);
     });
 
-    // A frame that failed kept the notice armed for it, which then fired on the element's next load with the failed frame's index
-    it("notifies a later frame's load once, with its own index, on an element whose earlier frame failed", () => {
+    // A frame that failed kept the notice armed for it, which then fired a second notice on the element's next load
+    it("notifies a later frame's load once on an element whose earlier frame failed", () => {
       vi.useFakeTimers();
       const onSlideChange = vi.fn();
       const urls = [
@@ -550,7 +549,7 @@ describe('createSlideshowNavigator', () => {
       nextImg.dispatchEvent(new Event('load'));
 
       expect(onSlideChange).toHaveBeenCalledTimes(1);
-      expect(onSlideChange).toHaveBeenCalledWith(3, nextImg);
+      expect(onSlideChange).toHaveBeenCalledWith(nextImg);
     });
   });
 
@@ -569,7 +568,7 @@ describe('createSlideshowNavigator', () => {
 
       navigate(1);
       vi.advanceTimersByTime(499);
-      expect(embed.querySelector('.slideshow-img-current')).toBe(currImg);
+      expect(roleElements(embed)!.currImg).toBe(currImg);
 
       vi.advanceTimersByTime(1);
       expect(embed.querySelector('.slideshow-img-current')).toBe(nextImg);
@@ -590,7 +589,7 @@ describe('createSlideshowNavigator', () => {
 
       navigate(1);
       vi.advanceTimersByTime(299);
-      expect(embed.querySelector('.slideshow-img-current')).toBe(currImg);
+      expect(roleElements(embed)!.currImg).toBe(currImg);
 
       vi.advanceTimersByTime(1);
       expect(embed.querySelector('.slideshow-img-current')).toBe(nextImg);
@@ -683,22 +682,10 @@ describe('createSlideshowNavigator', () => {
   // the moves recovery makes on its own, which must not take the slot from
   // the card the user is working.
   describe('preload claims', () => {
-    let stubs: BlobCacheStubs;
+    useBlobCacheStubs(requestUrl);
 
     beforeEach(() => {
-      stubs = installBlobCacheStubs();
-      requestUrl.mockReset();
       requestUrl.mockReturnValue(new Promise(() => {}));
-      cleanupImageCaches();
-      initImageCaches();
-    });
-
-    afterEach(() => {
-      controller.abort();
-      cleanupImageCaches();
-      initImageCaches();
-      stubs.restore();
-      vi.unstubAllGlobals();
     });
 
     /** A cover on web images, navigated with its card's preload state. */
@@ -707,7 +694,7 @@ describe('createSlideshowNavigator', () => {
         { length: count },
         (_, i) => `https://example.com/${tag}-${i}.png`
       );
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       return {
         urls,
         ...mountNavigator(urls, {
@@ -762,7 +749,7 @@ describe('createSlideshowNavigator', () => {
         'app://local/retry-1.png',
         'https://example.com/retry-2.png',
       ];
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       const { navigate, currImg, nextImg } = mountNavigator(urls, {
         signal: controller.signal,
         onAllFailed,
@@ -774,7 +761,7 @@ describe('createSlideshowNavigator', () => {
       // Another card takes the slot, which drops this card's finished load of the retry's destination
       const other = new AbortController();
       claimPreload(
-        createPreloadState(['app://local/retry-other.png'], other.signal)
+        mainWindowPreloadState(['app://local/retry-other.png'], other.signal)
       );
       const loadsBefore = LoadingImage.instances.length;
       nextImg.dispatchEvent(new Event('error'));
@@ -797,7 +784,7 @@ describe('createSlideshowNavigator', () => {
         'https://example.com/found-1.png',
         'app://local/found-2.png',
       ];
-      const state = createPreloadState(urls, controller.signal);
+      const state = mainWindowPreloadState(urls, controller.signal);
       const { navigate, currImg, nextImg } = mountNavigator(urls, {
         signal: controller.signal,
         onAllFailed,
@@ -833,14 +820,10 @@ describe('createSlideshowNavigator', () => {
         'app://local/spliced-3.png',
       ];
       const [, broken, after] = urls;
-      const state = createPreloadState(
+      const state = mainWindowPreloadState(
         urls,
         controller.signal,
-        createPreloadBrokenHandler(
-          urls,
-          document.createElement('div'),
-          () => {}
-        )
+        detachedBrokenHandler(urls)
       );
       const { navigate, currImg, nextImg } = mountNavigator(urls, {
         signal: controller.signal,
@@ -868,22 +851,17 @@ describe('createSlideshowNavigator', () => {
       vi.stubGlobal('Image', DeferredImage);
       const urls = ['app://local/pair-0.png', 'https://example.com/pair-1.png'];
       const [kept, broken] = urls;
-      const state = createPreloadState(
+      const state = mainWindowPreloadState(
         urls,
         controller.signal,
-        createPreloadBrokenHandler(
-          urls,
-          document.createElement('div'),
-          () => {}
-        )
+        detachedBrokenHandler(urls)
       );
       const { navigate, embed } = mountNavigator(urls, {
         signal: controller.signal,
         onAllFailed,
         preloadState: state,
       });
-      const current = (): HTMLImageElement =>
-        embed.querySelector<HTMLImageElement>('.slideshow-img-current')!;
+      const current = (): HTMLImageElement => roleElements(embed)!.currImg;
 
       navigate(1);
       await flushMicrotasks();
@@ -930,22 +908,17 @@ describe('createSlideshowNavigator', () => {
         const frames = [...urls];
         // No element ever holds c, so its failed load falls back to a fetch, which finds it broken
         requestUrl.mockRejectedValue(notFoundError());
-        const state = createPreloadState(
+        const state = mainWindowPreloadState(
           urls,
           controller.signal,
-          createPreloadBrokenHandler(
-            urls,
-            document.createElement('div'),
-            () => {}
-          )
+          detachedBrokenHandler(urls)
         );
         const { navigate, embed } = mountNavigator(urls, {
           signal: controller.signal,
           onAllFailed,
           preloadState: state,
         });
-        const current = (): HTMLImageElement =>
-          embed.querySelector<HTMLImageElement>('.slideshow-img-current')!;
+        const current = (): HTMLImageElement => roleElements(embed)!.currImg;
 
         navigate(-1);
         await flushMicrotasks();
@@ -992,14 +965,10 @@ describe('createSlideshowNavigator', () => {
           `app://local/${tag}-4.png`,
         ];
         const frames = [...urls];
-        const state = createPreloadState(
+        const state = mainWindowPreloadState(
           urls,
           controller.signal,
-          createPreloadBrokenHandler(
-            urls,
-            document.createElement('div'),
-            () => {}
-          )
+          detachedBrokenHandler(urls)
         );
         const { navigate, reset, embed } = mountNavigator(urls, {
           signal: controller.signal,
@@ -1007,25 +976,23 @@ describe('createSlideshowNavigator', () => {
           animationDuration,
           preloadState: state,
         });
-        const inRole = (role: string): HTMLImageElement =>
-          embed.querySelector<HTMLImageElement>(`.${role}`)!;
         return {
           frames,
           navigate,
           reset,
           /** The element on screen — or, while a slide runs, the one leaving it. */
-          current: () => inRole('slideshow-img-current'),
+          current: () => roleElements(embed)!.currImg,
           /** The element a running slide brings in, empty between slides. */
-          incoming: () => inRole('slideshow-img-next'),
+          incoming: () => roleElements(embed)!.nextImg,
           /** Fail the web frame's download, which the worker's load and the element streaming it share, and let both failures land. */
           failDownload: async (): Promise<void> => {
             // The element joins the worker's load a microtask after the step, which fake timers never ran
             await flushMicrotasks();
             DeferredImage.of(frames[1]).settle(false);
-            const holder = [
-              inRole('slideshow-img-current'),
-              inRole('slideshow-img-next'),
-            ].find((el) => heldFrame(el)?.raw === frames[1]);
+            const { currImg, nextImg } = roleElements(embed)!;
+            const holder = [currImg, nextImg].find(
+              (el) => heldFrame(el)?.raw === frames[1]
+            );
             holder?.dispatchEvent(new Event('error'));
             await flushMicrotasks();
           },

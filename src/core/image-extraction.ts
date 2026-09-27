@@ -86,6 +86,25 @@ interface EmbedMatch {
 type EmbedCandidate =
   { url: string } | { videoId: string } | { unresolvedLinkPath: string } | null;
 
+/** What a note's embeds yield: the image URLs in document order, beside the traces a later event needs. */
+export interface ExtractedImageEmbeds {
+  urls: string[];
+  /** The link path of each embed ahead of the last slot that resolves to no file — an image that does not exist yet leaves no URL, so this is the only trace of it. */
+  unresolvedLinkPaths: string[];
+  /** The video ID of each YouTube embed the resolution loop reaches whose probe failed on the network — the URLs then lack a thumbnail only for now, so the caller must not keep them. */
+  transientYouTubeIds: string[];
+}
+
+/** Probe a video's thumbnail, reading a rejection as a network failure: one contract for a probe started ahead of the resolution loop, which the loop may abandon with nothing awaiting it, and one started lazily inside it, where a bare rejection would empty the whole outcome, property images included. */
+function probeThumbnail(
+  videoId: string,
+  targetWidth?: number
+): Promise<YouTubeThumbnailResult> {
+  return resolveYouTubeThumbnail(videoId, targetWidth).catch(
+    (): YouTubeThumbnailResult => ({ kind: 'transient' })
+  );
+}
+
 /** Resolve one embed path to what it contributes. The internal-path lookup is the costly part, which is why callers memoize the answer. */
 function resolveEmbedCandidate(
   path: string,
@@ -119,18 +138,14 @@ function resolveEmbedCandidate(
  * @param app - Obsidian App instance
  * @param options - Extraction options
  * @param maxImages - Slots left for embeds once the caller's own images are counted; bounds both the result and the YouTube probes started ahead of it
- * @param unresolvedLinkPaths - Receives the link path of each embed ahead of the last slot that resolves to no file — an image that does not exist yet leaves no URL, so this is the only trace of it
- * @param transientYouTubeIds - Receives the video ID of each YouTube embed the resolution loop reaches whose probe failed on the network — the result then lacks a thumbnail only for now, so the caller must not keep it
- * @returns Array of validated image resource URLs in document order
+ * @returns The validated image resource URLs in document order, with the unresolved links and failed YouTube probes met on the way
  */
 export async function extractImageEmbeds(
   file: TFile,
   app: App,
   options?: EmbedExtractionOptions,
-  maxImages: number = MAX_MULTI_IMAGES,
-  unresolvedLinkPaths?: string[],
-  transientYouTubeIds?: string[]
-): Promise<string[]> {
+  maxImages: number = MAX_MULTI_IMAGES
+): Promise<ExtractedImageEmbeds> {
   const { includeYoutube, includeCardLink, youtubeTargetWidth } =
     withEmbedExtractionDefaults(options);
 
@@ -254,19 +269,17 @@ export async function extractImageEmbeds(
         continue;
       }
       if (youtubeProbes.has(candidate.videoId)) continue;
-      // A probe the loop below never reaches is abandoned with nothing awaiting
-      // it, so attach the handler here rather than leave a rejection unobserved
       youtubeProbes.set(
         candidate.videoId,
-        resolveYouTubeThumbnail(candidate.videoId, youtubeTargetWidth).catch(
-          (): YouTubeThumbnailResult => ({ kind: 'transient' })
-        )
+        probeThumbnail(candidate.videoId, youtubeTargetWidth)
       );
     }
   }
 
   // Process embeds and resolve to URLs
   const resultUrls: string[] = [];
+  const unresolvedLinkPaths: string[] = [];
+  const transientYouTubeIds: string[] = [];
 
   for (
     let index = 0;
@@ -277,7 +290,7 @@ export async function extractImageEmbeds(
     if (!candidate) continue;
     // Recorded here rather than where candidates resolve, so only an embed an arriving image could put on the card is reported
     if ('unresolvedLinkPath' in candidate) {
-      unresolvedLinkPaths?.push(candidate.unresolvedLinkPath);
+      unresolvedLinkPaths.push(candidate.unresolvedLinkPath);
       continue;
     }
     if ('url' in candidate) {
@@ -286,14 +299,14 @@ export async function extractImageEmbeds(
     }
     // A YouTube embed resolving to no thumbnail fills no result slot, so this loop can run past the last pre-started probe — resolve those lazily
     const result = await (youtubeProbes.get(candidate.videoId) ??
-      resolveYouTubeThumbnail(candidate.videoId, youtubeTargetWidth));
+      probeThumbnail(candidate.videoId, youtubeTargetWidth));
     if (result.kind === 'found') {
       resultUrls.push(result.url);
     } else if (result.kind === 'transient') {
       // Reported only where the loop reaches it: a pre-started probe past the last filled slot could not have put a thumbnail on the card
-      transientYouTubeIds?.push(candidate.videoId);
+      transientYouTubeIds.push(candidate.videoId);
     }
   }
 
-  return resultUrls;
+  return { urls: resultUrls, unresolvedLinkPaths, transientYouTubeIds };
 }

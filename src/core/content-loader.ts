@@ -10,7 +10,11 @@ import {
   type EmbedExtractionOptions,
   type ResolvedEmbedExtractionOptions,
 } from './image-extraction';
-import { decodeResourcePath, decodedPathMatchesFile } from './image-loader';
+import {
+  decodeResourcePath,
+  decodedPathMatchesFile,
+  pathFileNameKey,
+} from './image-loader';
 import {
   loadNotePreview,
   hasTextPreviewValue,
@@ -33,6 +37,14 @@ interface CachedImageResult {
 /** Keys each module result cache keeps per file. A file shows under one settings combination at a time, and a second covers a view beside it or a setting flipped back; uncapped, every combination ever rendered stayed resident. */
 const MAX_CACHED_KEYS_PER_FILE = 2;
 
+/** State a channel derives from its module cache, kept in step with every change to it. */
+interface CachedResultIndex<Cached> {
+  /** Re-derive one file's share from its cached results as they now stand — undefined once it has none. */
+  update(file: TFile, results: ReadonlyMap<string, Cached> | undefined): void;
+  /** Drop everything, as the module cache itself is cleared. */
+  clear(): void;
+}
+
 /** The module-level state behind one kind of load, as the shared skeleton reads it. */
 interface ContentChannel<Result, Cached> {
   /** Loads under way, one per file and key, so a second caller joins rather than repeats one. */
@@ -47,6 +59,8 @@ interface ContentChannel<Result, Cached> {
   readonly unwrap: (cached: Cached) => Result;
   /** Whether a settled entry may enter the module cache. One that fails still answers the caller cache of the load that produced it. */
   readonly canPromote: (cached: Cached) => boolean;
+  /** Derived state told of every write to `cached`, for a channel that keeps any. */
+  readonly index?: CachedResultIndex<Cached>;
 }
 
 /** Every outcome field at its "nothing found" value — each loader outcome below is this with the field that differs spread over it. */
@@ -63,12 +77,19 @@ function getLinkPathFileName(linkPath: string): string {
   return linkPath.slice(linkPath.lastIndexOf('/') + 1).toLowerCase();
 }
 
+/** A file's image outcome beside the traces its resolution left, which its module cache entry keeps for later image file events: each link that named no file, and each YouTube video whose probe failed on the network. */
+interface ResolvedImageOutcome {
+  outcome: ImageOutcome;
+  unresolvedLinkPaths: string[];
+  transientYouTubeIds: string[];
+}
+
 /** Build an outcome's module cache entry, deriving its match keys now rather than on every invalidation. */
-function toCachedImageResult(
-  outcome: ImageOutcome,
-  unresolvedLinkPaths: readonly string[],
-  transientYouTubeIds: readonly string[]
-): CachedImageResult {
+function toCachedImageResult({
+  outcome,
+  unresolvedLinkPaths,
+  transientYouTubeIds,
+}: ResolvedImageOutcome): CachedImageResult {
   const urls =
     outcome.images === null
       ? []
@@ -104,6 +125,44 @@ const textPreviewChannel: ContentChannel<string, string> = {
   canPromote: () => true,
 };
 
+/** The files whose cached image results reference each {@link pathFileNameKey} — of a decoded path they hold, or of a name an unresolved link points at — so an image file event visits only the results that can name it. */
+const filesByReferencedName = new Map<string, Set<TFile>>();
+/** The keys each file is filed under, so re-deriving its share takes it out of the keys it no longer references, and a file with no results is held by neither map. */
+const referencedNamesByFile = new Map<TFile, Set<string>>();
+
+const imageResultIndex: CachedResultIndex<CachedImageResult> = {
+  update(file, results) {
+    const previous = referencedNamesByFile.get(file);
+    const current = new Set<string>();
+    for (const entry of results?.values() ?? []) {
+      for (const decodedPath of entry.decodedPaths) {
+        current.add(pathFileNameKey(decodedPath));
+      }
+      for (const name of entry.unresolvedLinkNames) {
+        current.add(pathFileNameKey(name));
+      }
+    }
+    for (const name of previous ?? []) {
+      if (current.has(name)) continue;
+      const files = filesByReferencedName.get(name);
+      files?.delete(file);
+      if (files?.size === 0) filesByReferencedName.delete(name);
+    }
+    for (const name of current) {
+      if (previous?.has(name)) continue;
+      const files = filesByReferencedName.get(name);
+      if (files) files.add(file);
+      else filesByReferencedName.set(name, new Set([file]));
+    }
+    if (current.size > 0) referencedNamesByFile.set(file, current);
+    else referencedNamesByFile.delete(file);
+  },
+  clear() {
+    filesByReferencedName.clear();
+    referencedNamesByFile.clear();
+  },
+};
+
 const imageChannel: ContentChannel<ImageOutcome, CachedImageResult> = {
   inFlight: new Map(),
   cached: new Map(),
@@ -111,6 +170,7 @@ const imageChannel: ContentChannel<ImageOutcome, CachedImageResult> = {
   promotionEpoch: 0,
   unwrap: (entry) => entry.outcome,
   canPromote: (entry) => !entry.transient,
+  index: imageResultIndex,
 };
 
 /** A file's invalidation count on one channel — 0 until an invalidator first names it. */
@@ -240,6 +300,7 @@ async function loadThroughCaches<Result, Cached>(
         entry,
         MAX_CACHED_KEYS_PER_FILE
       );
+      channel.index?.update(file, channel.cached.get(file));
     }
   } finally {
     // Only this load's own registration: an invalidation may have dropped it, and a newer load registered under the same key since
@@ -255,6 +316,7 @@ function clearChannel<Result, Cached>(
 ): void {
   channel.inFlight.clear();
   channel.cached.clear();
+  channel.index?.clear();
 }
 
 /** Drop one file's results on one channel, and cut off its loads in flight. */
@@ -263,6 +325,7 @@ function invalidateChannelForFile<Result, Cached>(
   file: TFile
 ): void {
   channel.cached.delete(file);
+  channel.index?.update(file, undefined);
   // A load already in flight for this file was reading pre-invalidation state. Dropping its registration sends the next caller to a fresh load rather than into it, and the bump stops it writing its result anywhere once it settles.
   channel.inFlight.delete(file);
   bumpGeneration(channel.generations, file);
@@ -317,7 +380,13 @@ export function invalidateImageResultsReferencing(filePath: string): void {
   if (cachedImageResults.size === 0) return;
   // By name alone, case-insensitively, as Obsidian looks a link up: a same-named image the link would not resolve to over-invalidates, which costs only a re-extract
   const fileName = getLinkPathFileName(filePath);
-  for (const [file, inner] of cachedImageResults) {
+  // Only a file the index holds under this file's key can hold a match. Copied, since re-deriving a file's share below edits the set.
+  const candidates = Array.from(
+    filesByReferencedName.get(pathFileNameKey(filePath)) ?? []
+  );
+  for (const file of candidates) {
+    const inner = cachedImageResults.get(file);
+    if (!inner) continue;
     for (const [key, entry] of inner) {
       if (
         entry.decodedPaths.some((decodedPath) =>
@@ -329,6 +398,7 @@ export function invalidateImageResultsReferencing(filePath: string): void {
       }
     }
     if (inner.size === 0) cachedImageResults.delete(file);
+    imageResultIndex.update(file, cachedImageResults.get(file));
   }
 }
 
@@ -359,21 +429,24 @@ export interface TextPreviewEntry {
 }
 
 /**
- * Resolve a file's image outcome: colour, icon or emoji from the first property value, else property images and in-note embeds. Never rejects.
- *
- * @param unresolvedLinkPaths - Receives each property image or embed link path that resolves to no file
- * @param transientYouTubeIds - Receives the video ID of each YouTube embed whose probe failed on the network
+ * Resolve a file's image outcome: colour, icon or emoji from the first property value, else property images and in-note embeds — beside each property image or embed link path that resolves to no file, and the video ID of each YouTube embed whose probe failed on the network. Never rejects.
  */
 async function resolveImageOutcome(
   file: TFile,
   app: App,
   imagePropertyValues: unknown[],
   showFileImages: ViewDefaults['showFileImages'],
-  embedOptions: ResolvedEmbedExtractionOptions,
-  unresolvedLinkPaths: string[],
-  transientYouTubeIds: string[]
-): Promise<ImageOutcome> {
+  embedOptions: ResolvedEmbedExtractionOptions
+): Promise<ResolvedImageOutcome> {
   const path = file.path;
+  // Gathered as each stage settles, outside the try, so a load that fails part-way still keeps the traces its earlier stages left
+  const unresolvedLinkPaths: string[] = [];
+  const transientYouTubeIds: string[] = [];
+  const withTraces = (outcome: ImageOutcome): ResolvedImageOutcome => ({
+    outcome,
+    unresolvedLinkPaths,
+    transientYouTubeIds,
+  });
   try {
     // A colour in the first slot makes the whole list a colour: nothing to
     // resolve, no embeds to read, and no image whose ratio could be measured.
@@ -381,7 +454,7 @@ async function resolveImageOutcome(
     // explicit colour outranks whatever the note happens to contain.
     const firstCandidate = getFirstImageCandidate(imagePropertyValues);
     if (isCssColor(firstCandidate)) {
-      return { ...EMPTY_IMAGE_OUTCOME, color: firstCandidate };
+      return withTraces({ ...EMPTY_IMAGE_OUTCOME, color: firstCandidate });
     }
 
     // Tested after the colour, never before: Lucide gains names steadily, so
@@ -391,7 +464,7 @@ async function resolveImageOutcome(
     // no colour syntax carries that prefix, so the colour test cannot claim it.
     const iconName = resolveLucideIconName(firstCandidate);
     if (iconName) {
-      return { ...EMPTY_IMAGE_OUTCOME, icon: iconName };
+      return withTraces({ ...EMPTY_IMAGE_OUTCOME, icon: iconName });
     }
 
     // Last of the three non-path outcomes. Order against the icon test is free
@@ -401,7 +474,7 @@ async function resolveImageOutcome(
     // register an emoji id and win it here. Pathological, and not coded around.
     const emoji = resolveEmojiValue(firstCandidate);
     if (emoji) {
-      return { ...EMPTY_IMAGE_OUTCOME, emoji };
+      return withTraces({ ...EMPTY_IMAGE_OUTCOME, emoji });
     }
 
     // Filter to only valid string paths before processing
@@ -414,15 +487,9 @@ async function resolveImageOutcome(
 
     // Convert internal paths to resource URLs using shared utility
     // External URLs are used directly (browser handles load/error at render time)
-    let validImages: string[] = [
-      ...resolveInternalImagePaths(
-        internalPaths,
-        path,
-        app,
-        unresolvedLinkPaths
-      ),
-      ...externalUrls,
-    ];
+    const propertyImages = resolveInternalImagePaths(internalPaths, path, app);
+    unresolvedLinkPaths.push(...propertyImages.unresolvedLinkPaths);
+    let validImages: string[] = [...propertyImages.urls, ...externalUrls];
 
     // Handle embed images based on showFileImages mode. 'never' needs no branch: it uses property images only, which validImages already holds.
     if (showFileImages === 'always') {
@@ -430,27 +497,28 @@ async function resolveImageOutcome(
       // Skip parsing if property already has max images
       if (validImages.length < MAX_MULTI_IMAGES) {
         // Only the slots the property images leave, which also bounds the YouTube probes extraction starts
-        const embedImages = await extractImageEmbeds(
+        const embeds = await extractImageEmbeds(
           file,
           app,
           embedOptions,
-          MAX_MULTI_IMAGES - validImages.length,
-          unresolvedLinkPaths,
-          transientYouTubeIds
+          MAX_MULTI_IMAGES - validImages.length
         );
-        validImages = [...validImages, ...embedImages];
+        unresolvedLinkPaths.push(...embeds.unresolvedLinkPaths);
+        transientYouTubeIds.push(...embeds.transientYouTubeIds);
+        validImages = [...validImages, ...embeds.urls];
       }
     } else if (showFileImages === 'if-unavailable') {
       // Only use embeds if no valid property images
       if (validImages.length === 0) {
-        validImages = await extractImageEmbeds(
+        const embeds = await extractImageEmbeds(
           file,
           app,
           embedOptions,
-          MAX_MULTI_IMAGES,
-          unresolvedLinkPaths,
-          transientYouTubeIds
+          MAX_MULTI_IMAGES
         );
+        unresolvedLinkPaths.push(...embeds.unresolvedLinkPaths);
+        transientYouTubeIds.push(...embeds.transientYouTubeIds);
+        validImages = embeds.urls;
       }
     }
 
@@ -458,19 +526,19 @@ async function resolveImageOutcome(
       // Limit images to slideshow max to avoid loading excess images
       const limitedImages = validImages.slice(0, MAX_MULTI_IMAGES);
       // Return as array if multiple, string if single
-      return {
+      return withTraces({
         ...EMPTY_IMAGE_OUTCOME,
         images: limitedImages.length > 1 ? limitedImages : limitedImages[0],
         hasImage: true,
-      };
+      });
     } else {
       // No images available
-      return { ...EMPTY_IMAGE_OUTCOME };
+      return withTraces({ ...EMPTY_IMAGE_OUTCOME });
     }
   } catch (error) {
     console.error(`Failed to load image for ${path}:`, error);
     // Return failure result to prevent infinite retry loops
-    return { ...EMPTY_IMAGE_OUTCOME };
+    return withTraces({ ...EMPTY_IMAGE_OUTCOME });
   }
 }
 
@@ -531,24 +599,16 @@ export async function loadImageForEntry(
     const propertyKey = imagePropertyValues.map((v) => String(v)).join('\x00');
     return {
       cacheKey: `${propertyKey}|${showFileImages}|${embedKey}`,
-      load: async () => {
-        const unresolvedLinkPaths: string[] = [];
-        const transientYouTubeIds: string[] = [];
-        const outcome = await resolveImageOutcome(
-          file,
-          app,
-          imagePropertyValues,
-          showFileImages,
-          options,
-          unresolvedLinkPaths,
-          transientYouTubeIds
-        );
-        return toCachedImageResult(
-          outcome,
-          unresolvedLinkPaths,
-          transientYouTubeIds
-        );
-      },
+      load: async () =>
+        toCachedImageResult(
+          await resolveImageOutcome(
+            file,
+            app,
+            imagePropertyValues,
+            showFileImages,
+            options
+          )
+        ),
     };
   });
 }
@@ -585,8 +645,8 @@ export async function loadImagesForEntries(
     file: TFile;
     imagePropertyValues: unknown[];
   }>,
-  showFileImages: ViewDefaults['showFileImages'],
   app: App,
+  showFileImages: ViewDefaults['showFileImages'],
   imageCache: WeakMap<TFile, ImageOutcome>,
   embedOptions?: EmbedExtractionOptions
 ): Promise<void> {

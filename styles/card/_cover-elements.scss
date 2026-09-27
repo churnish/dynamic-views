@@ -1,3 +1,5 @@
+@use '../selectors' as *;
+
 /* Single-image covers and thumbnails: the multi-image surfaces already set this
    (card/_previews.scss, card/_slideshow.scss) for gesture handling; matched here
    so every image surface declares the same touch behaviour. Whether pan-y is
@@ -74,31 +76,20 @@
    contain-gated trim rule below hands crop back to. Without them a crop cover
    would fall through to the .dynamic-views base rule above, which is
    height-driven rather than padding-driven. */
-body:is(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:is(#{$grid-covers-untrimmed})
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
   .card-cover,
-.dynamic-views:not(.image-fit-contain)
-  .dynamic-views-grid
-  .card.card-cover-bottom.image-format-cover
-  .card-cover {
-  height: 0;
-  min-height: 0;
-  padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
-}
-
-body:is(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:is(#{$grid-covers-untrimmed})
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
   .card-cover-placeholder,
+.dynamic-views:not(.image-fit-contain)
+  .dynamic-views-grid
+  .card.card-cover-bottom.image-format-cover
+  .card-cover,
 .dynamic-views:not(.image-fit-contain)
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
@@ -116,32 +107,12 @@ body:is(
    for. Measured before the cap at a slider of 0.5 with a row ratio of 0.9:
    cover-top 100px, cover-bottom 180px. Matches cover-top in _grid-view.scss and
    poster in _poster.scss, both of which have carried the cap. */
-body:not(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
-  .card-cover {
-  height: 0;
-  min-height: 0;
-  padding-top: calc(
-    min(
-        var(
-          --row-cover-aspect-ratio,
-          var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio))
-        ),
-        var(--dynamic-views-image-aspect-ratio)
-      ) *
-      100%
-  );
-}
-
-body:not(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+  .card-cover,
+body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover
@@ -165,10 +136,7 @@ body:not(
    Only the dynamic-height paths need this — everywhere else the height comes
    from the slider and is correct before anything loads. Scoped to .has-cover so
    placeholder cards, which never load an image, keep their reserved space. */
-body:not(
-    .dynamic-views-trim-cover-bars-masonry,
-    .dynamic-views-trim-cover-bars-none
-  )
+body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover.has-cover:not(.image-ratio-known)

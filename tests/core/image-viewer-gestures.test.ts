@@ -1,5 +1,5 @@
 /**
- * Tests for the merged gesture backend against jsdom's three gaps: no Web Animations API at all, no `Touch`/`TouchEvent` constructor, and a `PointerEvent` polyfill (tests/setup.ts) that never sets `isPrimary` — the WebIDL default is `false`, and the local class simply never reads it. Every helper below exists to paper over one of those three.
+ * Tests for the merged gesture backend against jsdom's three gaps: no Web Animations API at all, no `Touch`/`TouchEvent` constructor, and a `PointerEvent` polyfill (tests/setup.ts) that never sets `isPrimary` — the WebIDL default is `false`, and the local class simply never reads it. The shared helpers stand in for the first, since every swipe commit runs its exit animation through `Element.animate`, and for the frames the backend's own tween schedules; every helper below papers over one of the other two.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -8,67 +8,11 @@ import {
   setupImageViewerGestures,
   type ViewerGestureControls,
 } from '../../src/core/image-viewer-gestures';
-
-// ── Element.animate stub ────────────────────────────────────────────────
-// jsdom ships no Web Animations API, and every swipe commit in the gesture backend runs its exit animation through Element.animate — without a stub, attaching gestures at all would throw the moment a swipe commits.
-
-interface StubAnimation {
-  cancel: ReturnType<typeof vi.fn>;
-  finish: ReturnType<typeof vi.fn>;
-  onfinish: (() => void) | null;
-  oncancel: (() => void) | null;
-}
-
-interface AnimateCall {
-  target: Element;
-  keyframes: unknown;
-  options: unknown;
-  animation: StubAnimation;
-}
-
-let animateCalls: AnimateCall[] = [];
-
-Element.prototype.animate = function (
-  this: Element,
-  keyframes: unknown,
-  options: unknown
-): StubAnimation {
-  const animation: StubAnimation = {
-    cancel: vi.fn(),
-    finish: vi.fn(),
-    onfinish: null,
-    oncancel: null,
-  };
-  animateCalls.push({ target: this, keyframes, options, animation });
-  return animation;
-} as unknown as typeof Element.prototype.animate;
-
-// ── requestAnimationFrame stub ──────────────────────────────────────────
-// A manually-flushed queue rather than vi.useFakeTimers(): the gesture backend's own tween is what schedules frames, and letting the test decide exactly when one runs is what makes a mid-tween state (partial opacity, a still-running slide) reachable at all.
-
-interface FakeRaf {
-  flush: (now?: number) => void;
-}
-
-function installFakeRaf(): FakeRaf {
-  let nextId = 1;
-  const callbacks = new Map<number, FrameRequestCallback>();
-  window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
-    const id = nextId++;
-    callbacks.set(id, cb);
-    return id;
-  };
-  window.cancelAnimationFrame = (handle: number): void => {
-    callbacks.delete(handle);
-  };
-  return {
-    flush(now = 0) {
-      const pending = Array.from(callbacks.values());
-      callbacks.clear();
-      for (const cb of pending) cb(now);
-    },
-  };
-}
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
+import {
+  installAnimateRecorder,
+  type AnimateCall,
+} from '../helpers/viewer-fixtures';
 
 // ── Pointer capture stub ────────────────────────────────────────────────
 // jsdom has no Web API for it at all — undefined, not a no-op — so the pointer-drag route would throw calling it on the very first pointerdown.
@@ -128,9 +72,11 @@ interface Viewer {
   container: HTMLElement;
   mediaEl: HTMLElement;
   imgEl: HTMLImageElement;
+  backdropEl: HTMLElement;
+  closeEl: HTMLElement;
 }
 
-/** The clone's own box, its inset media box, and the live image — the three elements the gesture backend attaches to and measures. */
+/** The clone's own box, its inset media box, and the live image — the three elements the gesture backend attaches to and measures — plus the backdrop and close button its dismiss gestures fade. */
 function buildViewer(
   imgBox: { width: number; height: number } = { width: 400, height: 400 },
   mediaBox: { width: number; height: number } = { width: 400, height: 400 }
@@ -172,7 +118,23 @@ function buildViewer(
   });
   stubPointerCapture(imgEl);
 
-  return { container, mediaEl, imgEl };
+  return { container, mediaEl, imgEl, backdropEl, closeEl };
+}
+
+/** Sets gestures up on an image viewer from `buildViewer`, without attaching them. */
+function createGestures(
+  viewer: Viewer,
+  onDismiss?: () => void,
+  onSwipeNavigate?: (direction: 1 | -1) => boolean
+): ViewerGestureControls {
+  return setupImageViewerGestures(
+    viewer.imgEl,
+    viewer.container,
+    viewer.mediaEl,
+    { backdropEl: viewer.backdropEl, closeButtonEl: viewer.closeEl },
+    onDismiss,
+    onSwipeNavigate
+  );
 }
 
 /** Builds and attaches gestures in one step — `ensureGestures()` is the only attachment path, so nothing runs without it. */
@@ -181,13 +143,7 @@ function setupGestures(
   onDismiss?: () => void,
   onSwipeNavigate?: (direction: 1 | -1) => boolean
 ): ViewerGestureControls {
-  const controls = setupImageViewerGestures(
-    viewer.imgEl,
-    viewer.container,
-    viewer.mediaEl,
-    onDismiss,
-    onSwipeNavigate
-  );
+  const controls = createGestures(viewer, onDismiss, onSwipeNavigate);
   controls.ensureGestures();
   return controls;
 }
@@ -255,6 +211,19 @@ function commitSwipe(viewer: Viewer, deltaX: number): void {
   );
 }
 
+/** Dispatches one touch event on the image viewer's media box, where the touch listeners sit. */
+function sendTouch(
+  viewer: Viewer,
+  type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel',
+  touches: FakeTouch[],
+  changedTouches: FakeTouch[],
+  timeStamp: number
+): void {
+  viewer.mediaEl.dispatchEvent(
+    touchEvent(type, touches, changedTouches, timeStamp)
+  );
+}
+
 /** A PointerEvent with `isPrimary`/`timeStamp` forced — see the file header. */
 function pointerEvent(
   type: string,
@@ -284,16 +253,27 @@ function pointerEvent(
 // ── Shared hooks ─────────────────────────────────────────────────────────
 
 let raf: FakeRaf;
+let animateCalls: AnimateCall[];
+let restoreAnimate: () => void;
 
 beforeEach(() => {
   raf = installFakeRaf();
-  animateCalls = [];
+  ({ animateCalls, restore: restoreAnimate } = installAnimateRecorder());
 });
 
 afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  restoreAnimate();
+  raf.restore();
 });
+
+/** Runs frames until nothing is left queued, each one `stepMs` after the last — enough to finish any tween or exit the backend runs. */
+function runFramesToEnd(stepMs = 100): void {
+  for (let now = 0; raf.pending() > 0 && now <= 5000; now += stepMs) {
+    raf.flush(now);
+  }
+}
 
 describe('swipe navigation', () => {
   it('inserts the snapshot wrapper before the live image with the outgoing transform', () => {
@@ -629,11 +609,7 @@ describe('ensureGestures', () => {
       value: false,
       configurable: true,
     });
-    const controls = setupImageViewerGestures(
-      viewer.imgEl,
-      viewer.container,
-      viewer.mediaEl
-    );
+    const controls = createGestures(viewer);
 
     controls.ensureGestures();
     viewer.mediaEl.dispatchEvent(
@@ -657,11 +633,7 @@ describe('ensureGestures', () => {
       get: () => complete,
       configurable: true,
     });
-    const controls = setupImageViewerGestures(
-      viewer.imgEl,
-      viewer.container,
-      viewer.mediaEl
-    );
+    const controls = createGestures(viewer);
     controls.ensureGestures();
 
     complete = true;
@@ -686,11 +658,7 @@ describe('ensureGestures', () => {
       value: 0,
       configurable: true,
     });
-    const controls = setupImageViewerGestures(
-      viewer.imgEl,
-      viewer.container,
-      viewer.mediaEl
-    );
+    const controls = createGestures(viewer);
 
     controls.ensureGestures();
     viewer.mediaEl.dispatchEvent(
@@ -749,5 +717,392 @@ describe('getCloseState', () => {
     );
 
     expect(controls.getCloseState().exiting).toBe(true);
+  });
+});
+
+describe('drag-down dismiss', () => {
+  it('springs back from a short, slow drag, and the chrome and titlebar return with it', () => {
+    const viewer = buildViewer();
+    const onDismiss = vi.fn();
+    const controls = setupGestures(viewer, onDismiss);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 50)],
+      [touch(1, 200, 50)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 200, 100)],
+      [touch(1, 200, 100)],
+      500
+    );
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(true);
+    expect(viewer.backdropEl.style.opacity).not.toBe('');
+
+    sendTouch(viewer, 'touchend', [], [touch(1, 200, 100)], 510);
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
+    runFramesToEnd();
+
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.backdropEl.style.opacity).toBe('');
+    expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  // Either release test carries it: past a third of the media box's height, or a fling past 0.4px/ms
+  it.each([
+    ['a drag past a third of the height', 250, 5000],
+    ['a fling', 100, 10],
+  ])(
+    'commits on %s, and closes once the exit lands',
+    (_label, releaseY, moveAt) => {
+      const viewer = buildViewer();
+      const onDismiss = vi.fn();
+      const controls = setupGestures(viewer, onDismiss);
+
+      sendTouch(
+        viewer,
+        'touchstart',
+        [touch(1, 200, 50)],
+        [touch(1, 200, 50)],
+        0
+      );
+      sendTouch(
+        viewer,
+        'touchmove',
+        [touch(1, 200, releaseY)],
+        [touch(1, 200, releaseY)],
+        moveAt
+      );
+      sendTouch(viewer, 'touchend', [], [touch(1, 200, releaseY)], moveAt + 10);
+
+      expect(controls.getCloseState().exiting).toBe(true);
+      expect(onDismiss).not.toHaveBeenCalled();
+      runFramesToEnd();
+
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('a touchcancel mid-dismiss springs the image home and drops the dismissing state', () => {
+    const viewer = buildViewer();
+    const onDismiss = vi.fn();
+    const controls = setupGestures(viewer, onDismiss);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 50)],
+      [touch(1, 200, 50)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 200, 250)],
+      [touch(1, 200, 250)],
+      50
+    );
+    sendTouch(viewer, 'touchcancel', [], [touch(1, 200, 250)], 60);
+    runFramesToEnd();
+
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
+    expect(viewer.backdropEl.style.opacity).toBe('');
+    expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  // A navigated image must not inherit a dismiss offset any more than a pan
+  it('a zoom reset mid-drag drops the dismiss offset and the dismissing state', () => {
+    const viewer = buildViewer();
+    const controls = setupGestures(viewer);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 50)],
+      [touch(1, 200, 50)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 200, 250)],
+      [touch(1, 200, 250)],
+      50
+    );
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 200px) scale(1)');
+
+    controls.resetZoom();
+
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
+  });
+});
+
+describe('pinch-to-close', () => {
+  /** Two fingers 100px apart at the media box's center, then pinched in to `ratio` of that and both lifted. */
+  function pinchInAndRelease(viewer: Viewer, ratio: number): void {
+    const half = 50 * ratio;
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 200)],
+      [touch(1, 150, 200)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 200), touch(2, 250, 200)],
+      [touch(2, 250, 200)],
+      10
+    );
+    const pinched = [touch(1, 200 - half, 200), touch(2, 200 + half, 200)];
+    sendTouch(viewer, 'touchmove', pinched, pinched, 20);
+    sendTouch(viewer, 'touchend', [], pinched, 30);
+  }
+
+  it('commits below 0.75x, and closes once the exit lands', () => {
+    const viewer = buildViewer();
+    const onDismiss = vi.fn();
+    const controls = setupGestures(viewer, onDismiss);
+
+    pinchInAndRelease(viewer, 0.2);
+
+    expect(controls.getCloseState().exiting).toBe(true);
+    runFramesToEnd();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('springs back to 1x and full chrome above 0.75x', () => {
+    const viewer = buildViewer();
+    const onDismiss = vi.fn();
+    const controls = setupGestures(viewer, onDismiss);
+
+    pinchInAndRelease(viewer, 0.9);
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
+    runFramesToEnd();
+
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.backdropEl.style.opacity).toBe('');
+    expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  // The regression: the pinch spring-back replaced the dismiss spring-back mid-flight, which froze the dismiss offset and left the image resting low at 1x for good
+  it('a pinch spring-back landing on a running dismiss spring-back still brings the image home', () => {
+    const viewer = buildViewer();
+    const controls = setupGestures(viewer);
+
+    // A drag-down arms a dismiss
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 50)],
+      [touch(1, 200, 50)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 200, 250)],
+      [touch(1, 200, 250)],
+      50
+    );
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 200px) scale(1)');
+
+    // A second finger lands, springing the dismiss back over 200ms, and the frames run halfway
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 250), touch(2, 300, 250)],
+      [touch(2, 300, 250)],
+      60
+    );
+    raf.flush(0);
+    raf.flush(100);
+
+    // Pinched in to 0.9x and both fingers lifted, all inside the spring-back
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 200, 250), touch(2, 290, 250)],
+      [touch(2, 290, 250)],
+      120
+    );
+    sendTouch(
+      viewer,
+      'touchend',
+      [],
+      [touch(1, 200, 250), touch(2, 290, 250)],
+      130
+    );
+    for (const now of [200, 300, 400, 600, 900]) raf.flush(now);
+
+    expect(raf.pending()).toBe(0);
+    expect(viewer.imgEl.style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewer.backdropEl.style.opacity).toBe('');
+    expect(controls.getCloseState()).toEqual({ zoom: 1, exiting: false });
+  });
+});
+
+describe('pinch anchoring', () => {
+  it('anchors where the second finger lands, not on the first two-finger move', () => {
+    const viewer = buildViewer();
+    const controls = setupGestures(viewer);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 200)],
+      [touch(1, 150, 200)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 200), touch(2, 250, 200)],
+      [touch(2, 250, 200)],
+      10
+    );
+    const spread = [touch(1, 100, 200), touch(2, 300, 200)];
+    sendTouch(viewer, 'touchmove', spread, spread, 20);
+
+    // 200px apart against the 100px they landed at; an anchor taken at this move would read 1x
+    expect(controls.getCloseState().zoom).toBe(2);
+  });
+
+  it('a third finger freezes the pinch, and dropping it resumes against the original anchor', () => {
+    const viewer = buildViewer();
+    const controls = setupGestures(viewer);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 200)],
+      [touch(1, 150, 200)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 150, 200), touch(2, 250, 200)],
+      [touch(2, 250, 200)],
+      10
+    );
+    const spread = [touch(1, 100, 200), touch(2, 300, 200)];
+    sendTouch(viewer, 'touchmove', spread, spread, 20);
+    expect(controls.getCloseState().zoom).toBe(2);
+
+    const third = touch(3, 200, 300);
+    sendTouch(viewer, 'touchstart', [...spread, third], [third], 30);
+    const wider = [touch(1, 75, 200), touch(2, 325, 200)];
+    sendTouch(viewer, 'touchmove', [...wider, third], wider, 40);
+    expect(controls.getCloseState().zoom).toBe(2);
+
+    // 250px apart against the original 100px: 2.5x, where an anchor re-taken at the drop would hold 2x
+    sendTouch(viewer, 'touchend', wider, [third], 50);
+    expect(controls.getCloseState().zoom).toBe(2.5);
+  });
+
+  it('re-anchors on the finger a pinch leaves behind, so its next move does not jump', () => {
+    const viewer = buildViewer();
+    setupGestures(viewer);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 50)],
+      [touch(1, 200, 50)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 50), touch(2, 200, 300)],
+      [touch(2, 200, 300)],
+      10
+    );
+    sendTouch(
+      viewer,
+      'touchend',
+      [touch(2, 200, 300)],
+      [touch(1, 200, 50)],
+      20
+    );
+    // 15px from where the survivor rests, but 265px below where the first finger landed — far enough to arm a dismiss against the stale anchor
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(2, 200, 315)],
+      [touch(2, 200, 315)],
+      30
+    );
+
+    expect(viewer.container.classList.contains('is-dismissing')).toBe(false);
+  });
+});
+
+describe('momentum', () => {
+  it('a flick on a zoomed image coasts on after the release, and the next touch stops it', () => {
+    const viewer = buildViewer();
+    setupGestures(viewer);
+    viewer.mediaEl.dispatchEvent(
+      new WheelEvent('wheel', {
+        deltaY: -150,
+        ctrlKey: true,
+        clientX: 200,
+        clientY: 200,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+
+    // Arms the pan past its 5px threshold, then moves 20px in 10ms: 1px/ms
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 200)],
+      [touch(1, 200, 200)],
+      0
+    );
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 210, 200)],
+      [touch(1, 210, 200)],
+      10
+    );
+    sendTouch(
+      viewer,
+      'touchmove',
+      [touch(1, 230, 200)],
+      [touch(1, 230, 200)],
+      20
+    );
+    sendTouch(viewer, 'touchend', [], [touch(1, 230, 200)], 25);
+
+    // The finger left the pan at 30px; the first coast frame adds 16ms at 1px/ms
+    raf.flush(100);
+    expect(viewer.imgEl.style.transform).toBe('translate(46px, 0px) scale(2)');
+    expect(raf.pending()).toBe(1);
+
+    sendTouch(
+      viewer,
+      'touchstart',
+      [touch(1, 200, 200)],
+      [touch(1, 200, 200)],
+      200
+    );
+
+    expect(raf.pending()).toBe(0);
+    raf.flush(300);
+    expect(viewer.imgEl.style.transform).toBe('translate(46px, 0px) scale(2)');
   });
 });
