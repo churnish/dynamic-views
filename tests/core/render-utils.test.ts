@@ -306,6 +306,17 @@ describe('render-utils', () => {
       expect(isTimestampProperty('tags', settings)).toBe(false);
       expect(isTimestampProperty('note.tags', settings)).toBe(false);
     });
+
+    // The same guard getTimestampIcon applies: a cleared setting names no property, where a bare match would pair it with any name that strips to empty
+    it('should let a cleared Created or Modified time property match nothing', () => {
+      const settings = makeSettings({
+        createdTimeProperty: '',
+        modifiedTimeProperty: '',
+      });
+      expect(isTimestampProperty('note.', settings)).toBe(false);
+      expect(isTimestampProperty('file.ctime', settings)).toBe(true);
+      expect(getTimestampIcon('note.', settings)).toBe('clock');
+    });
   });
 
   describe('isBasesDateValue', () => {

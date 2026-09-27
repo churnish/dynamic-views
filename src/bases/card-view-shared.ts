@@ -244,6 +244,9 @@ export abstract class CardViewShared extends BasesView {
    *  window reference. Per-view — the observer and RAF sets differ. */
   protected abstract teardownObservers(): void;
 
+  /** Re-read the card metrics the view caches from a mounted card — its vertical padding — after a CSS change, which no render follows to re-read them. Per-view, because each view owns its cache. */
+  protected abstract invalidateCardMetrics(): void;
+
   /**
    * Path of the `.base` file this view's config is saved into, or undefined when
    * there is none — the fold store keys off it.
@@ -1393,7 +1396,7 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Subscribe the poster re-clip to Obsidian-level font and theme changes.
+   * Subscribe the cached card metrics and the poster re-clip to Obsidian-level CSS changes — fonts, themes and snippets.
    *
    * Registered once per view, from each constructor: a workspace event is document-independent, so a popout move must not re-register it.
    */
@@ -1401,6 +1404,8 @@ export abstract class CardViewShared extends BasesView {
     // Unfiltered on purpose: a slider or text-input drag in another plugin's settings still arrives debounced (~250ms), so poster views re-clip at most that often during one — and a theme font change now re-clips too, which filtering by source used to swallow.
     this.registerEvent(
       this.app.workspace.on('css-change', () => {
+        // Card padding changes only through a snippet or theme, and no render follows to re-read the padding content-hidden cards are sized by. A detached view is skipped: its cards compute no padding, and the NaN read would size every card it hides next; the render that reattaches it resets the cache anyway.
+        if (this.containerEl?.isConnected) this.invalidateCardMetrics();
         this.reclipPostersForTextMetrics();
       })
     );
@@ -1510,6 +1515,26 @@ export abstract class CardViewShared extends BasesView {
   protected remeasurePropertyPairs(): void {
     if (!this.containerEl?.isConnected) return;
     remeasureCardPairs(this.containerEl.querySelectorAll<HTMLElement>('.card'));
+  }
+
+  /** Size a content-hidden card to keep its layout height: contain-intrinsic-height sizes the content box, so the card's own vertical padding comes off. The one writer of that height, for the hidden-zone pass and a CSS padding change alike. */
+  protected writeHiddenCardHeight(
+    el: HTMLElement,
+    layoutHeight: number,
+    verticalPadding: number
+  ): void {
+    el.style.setProperty(
+      'contain-intrinsic-height',
+      `${Math.max(0, layoutHeight - verticalPadding)}px`
+    );
+  }
+
+  /** Re-size every card hidden right now from `verticalPadding`, one read of the new padding serving them all — the hidden-zone pass sizes a card only as it hides it. */
+  protected resizeContentHiddenCards(verticalPadding: number): void {
+    for (const item of this.virtualItems) {
+      if (!item.el?.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
+      this.writeHiddenCardHeight(item.el, item.height, verticalPadding);
+    }
   }
 
   /** One clip pass over the container's poster cards. */

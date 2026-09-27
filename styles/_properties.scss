@@ -615,3 +615,10 @@ body.dynamic-views-date-separators-solid
     display: none;
   }
 }
+
+/* Hide empty fields */
+.dynamic-views {
+  .property:empty {
+    display: none;
+  }
+}

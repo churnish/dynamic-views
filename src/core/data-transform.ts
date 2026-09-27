@@ -38,7 +38,13 @@ import {
   type TimestampFormatSettings,
 } from './render-utils';
 import {
+  isCreatedTimeProperty,
+  isFileBacklinksProperty,
+  isFileEmbedsProperty,
+  isFileLinksProperty,
+  isFileProperty,
   isFolderProperty,
+  isModifiedTimeProperty,
   isPathProperty,
   isTagProperty,
 } from './property-helpers';
@@ -264,27 +270,6 @@ function swapTimestampProperty(
 }
 
 /**
- * Apply smart timestamp logic to a single property name — the title or the
- * subtitle. Returns the property unchanged unless it names the timestamp that
- * is NOT being sorted by, in which case it becomes the sorted one.
- *
- * Deliberately carries no "already shows both" check: that guard inspects the
- * whole row list and has no meaning for a lone value.
- */
-export function smartTimestampFor(
-  property: string,
-  sortMethod: string,
-  settings: ResolvedSettings
-): string {
-  if (!property) return property;
-
-  const swap = resolveSmartTimestampSwap(sortMethod, settings);
-  if (!swap) return property;
-
-  return swapTimestampProperty(property, swap);
-}
-
-/**
  * The title and subtitle properties after substitution, resolved together.
  *
  * The pair has to be resolved as a pair, not one at a time. Substituting either
@@ -361,10 +346,11 @@ export function resolveTimestampProperty(
 
   const prop = propertyName.trim();
 
-  if (prop === 'file.ctime' || prop === 'created time') {
+  // The file's own timestamps only: a Created or Modified time setting naming a note property falls through to the caller's Bases read of that property's own value
+  if (isCreatedTimeProperty(prop)) {
     return formatTimestamp(ctime, format, false, styled);
   }
-  if (prop === 'file.mtime' || prop === 'modified time') {
+  if (isModifiedTimeProperty(prop)) {
     return formatTimestamp(mtime, format, false, styled);
   }
 
@@ -677,21 +663,15 @@ export function basesEntryToCardData(
 
 /**
  * Batch transform Bases entries to CardData array
+ * @param context - Built once per render or append loop and shared by every group it transforms: a grouped view calls this once per group, and a context per call walked the vault's references once per group for `file.backlinks`
  */
 export function transformBasesEntries(
   app: App,
   entries: BasesEntry[],
-  settings: ResolvedSettings,
-  sortMethod: string,
-  visibleProperties: string[],
+  context: CardDataContext,
   textPreviews: WeakMap<TFile, string>,
   images: WeakMap<TFile, ImageOutcome>
 ): CardData[] {
-  const context = createCardDataContext(
-    settings,
-    sortMethod,
-    visibleProperties
-  );
   return entries.map((entry) => {
     const outcome = images.get(entry.file);
     return basesEntryToCardData(
@@ -727,23 +707,23 @@ function resolveFileProperty(
     return cardData.folderPath === '' ? '/' : cardData.folderPath || null;
   }
 
-  if (propertyName === 'tags' || propertyName === 'note.tags') {
-    return cardData.yamlTags.length > 0 ? 'tags' : null;
+  // `file.tags` and `file tags` include tags written in the note body, `tags` and `note.tags` only the properties' own — the split the renderer's tag list makes
+  if (isTagProperty(propertyName)) {
+    const tags = isFileProperty(propertyName)
+      ? cardData.tags
+      : cardData.yamlTags;
+    return tags.length > 0 ? 'tags' : null;
   }
 
-  if (propertyName === 'file.tags' || propertyName === 'file tags') {
-    return cardData.tags.length > 0 ? 'tags' : null;
-  }
-
-  if (propertyName === 'file.links' || propertyName === 'file links') {
+  if (isFileLinksProperty(propertyName)) {
     return resolveFileLinksProperty(app, cardData.path, 'links');
   }
 
-  if (propertyName === 'file.embeds' || propertyName === 'file embeds') {
+  if (isFileEmbedsProperty(propertyName)) {
     return resolveFileLinksProperty(app, cardData.path, 'embeds');
   }
 
-  if (propertyName === 'file.backlinks' || propertyName === 'file backlinks') {
+  if (isFileBacklinksProperty(propertyName)) {
     return resolveFileBacklinksProperty(app, cardData.path, backlinks);
   }
 

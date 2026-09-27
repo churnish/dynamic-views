@@ -4,6 +4,8 @@
  */
 
 import type { ViewScopePreset } from '../types';
+import { median } from './median';
+import { viewScopeIncludes } from './view-scope';
 
 export interface MasonryPosition {
   left: number;
@@ -133,16 +135,6 @@ function countAscendingSteps(bottoms: number[]): number {
   return steps;
 }
 
-/** Median over a copy — the input is the caller's live heights array and must not be reordered. */
-function medianCardHeightOf(heights: number[]): number {
-  if (heights.length === 0) return 0;
-  const sorted = [...heights].sort((a, b) => a - b);
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 === 0
-    ? (sorted[mid - 1] + sorted[mid]) / 2
-    : sorted[mid];
-}
-
 /**
  * Assign the final `columns` cards one-per-column by exhaustive permutation search.
  * Returns the column index for each tail card, or null when the pass does not apply
@@ -233,6 +225,69 @@ export function assignBalancedTail(
   return bestAssignment;
 }
 
+/** Where `placeCards` put each card: its position, and the column it went to. */
+interface CardPlacement {
+  positions: MasonryPosition[];
+  columnAssignments: number[];
+}
+
+/**
+ * Place the first `count` cards onto `columnHeights`, advancing it in place: each card into the shortest column, or, at end of data, the last `columns` cards by `assignBalancedTail`'s exhaustive assignment. The one placement loop behind both the full and the incremental layout.
+ *
+ * `columns` sizes the tail, while `assignBalancedTail` sizes its search by `columnHeights.length` — kept apart so a caller whose two disagree falls back to greedy, as each layout did on its own.
+ */
+function placeCards(params: {
+  heights: readonly number[];
+  count: number;
+  columnHeights: number[];
+  columns: number;
+  cardWidth: number;
+  gap: number;
+  balancedTail: boolean | undefined;
+}): CardPlacement {
+  const { heights, count, columnHeights, columns, cardWidth, gap } = params;
+  const positions: MasonryPosition[] = [];
+  const columnAssignments: number[] = [];
+  const place = (index: number, column: number): void => {
+    positions.push({
+      left: column * (cardWidth + gap),
+      top: columnHeights[column],
+    });
+    columnAssignments.push(column);
+    columnHeights[column] += heights[index] + gap;
+  };
+
+  // `count <= columns` has no head to seed the tail pass, so it stays plain greedy
+  const tailStart =
+    params.balancedTail && count > columns ? count - columns : count;
+
+  for (let index = 0; index < tailStart; index++) {
+    place(index, findShortestColumn(columnHeights));
+  }
+
+  // Null assignment (pass not applicable, or greedy wins) falls through to greedy for the tail too
+  const tailAssignment =
+    tailStart < count
+      ? assignBalancedTail(
+          columnHeights,
+          heights.slice(tailStart, count),
+          gap,
+          median(heights)
+        )
+      : null;
+
+  for (let index = tailStart; index < count; index++) {
+    place(
+      index,
+      tailAssignment
+        ? tailAssignment[index - tailStart]
+        : findShortestColumn(columnHeights)
+    );
+  }
+
+  return { positions, columnAssignments };
+}
+
 /**
  * Calculate masonry layout positions for cards
  * IMPORTANT: Cards should already have their width set via style.width
@@ -252,11 +307,6 @@ export function calculateMasonryLayout(
     gap: params.gap,
   });
 
-  // Initialize column heights
-  const columnHeights: number[] = new Array(columns).fill(0) as number[];
-  const positions: MasonryPosition[] = [];
-  const columnAssignments: number[] = [];
-
   // Use pre-measured heights if provided and valid (avoids reflow in grouped mode),
   // otherwise batch read all card heights in single pass
   const heights =
@@ -272,48 +322,17 @@ export function calculateMasonryLayout(
     );
   }
 
-  // At end of data the last `columns` cards get an exhaustive assignment instead of greedy placement; `count <= columns` has no head to seed the pass, so it stays plain greedy
-  const tailStart =
-    params.balancedTail && count > columns ? count - columns : count;
-
-  for (let index = 0; index < tailStart; index++) {
-    const shortestColumn = findShortestColumn(columnHeights);
-
-    // Calculate position
-    const left = shortestColumn * (cardWidth + gap);
-    const top = columnHeights[shortestColumn];
-
-    positions.push({ left, top });
-    columnAssignments.push(shortestColumn);
-
-    // Update column height using pre-measured height
-    const cardHeight = heights[index];
-    columnHeights[shortestColumn] += cardHeight + gap;
-  }
-
-  // Null assignment (pass not applicable, or greedy wins) falls through to greedy for the tail too
-  const tailAssignment =
-    tailStart < count
-      ? assignBalancedTail(
-          columnHeights,
-          heights.slice(tailStart, count),
-          gap,
-          medianCardHeightOf(heights)
-        )
-      : null;
-
-  for (let index = tailStart; index < count; index++) {
-    const column = tailAssignment
-      ? tailAssignment[index - tailStart]
-      : findShortestColumn(columnHeights);
-
-    const left = column * (cardWidth + gap);
-    const top = columnHeights[column];
-
-    positions.push({ left, top });
-    columnAssignments.push(column);
-    columnHeights[column] += heights[index] + gap;
-  }
+  const columnHeights: number[] = new Array(columns).fill(0) as number[];
+  // At end of data the last `columns` cards get an exhaustive assignment instead of greedy placement
+  const { positions, columnAssignments } = placeCards({
+    heights,
+    count,
+    columnHeights,
+    columns,
+    cardWidth,
+    gap,
+    balancedTail: params.balancedTail,
+  });
 
   const containerHeight = finalizeContainerHeight(columnHeights, gap);
 
@@ -346,61 +365,24 @@ export function calculateIncrementalMasonryLayout(
     heights: preHeights,
   } = params;
 
-  // Clone column heights to avoid mutating previous state
-  const columnHeights = [...prevColumnHeights];
-  const positions: MasonryPosition[] = [];
-  const columnAssignments: number[] = [];
-
   // Use pre-measured heights if provided and valid, otherwise batch read
   const heights =
     preHeights && preHeights.length === newCards.length
       ? preHeights
       : newCards.map((card) => card.offsetHeight);
 
+  // Cloned so the previous result's column heights stay as they were
+  const columnHeights = [...prevColumnHeights];
   // Terminal slice: its last `columns` cards close the view, seeded by the prior columns' heights. A final slice no larger than the column count keeps the plain greedy edge — accepted limitation
-  const tailStart =
-    params.balancedTail && newCards.length > columns
-      ? newCards.length - columns
-      : newCards.length;
-
-  for (let index = 0; index < tailStart; index++) {
-    const shortestColumn = findShortestColumn(columnHeights);
-
-    // Calculate position
-    const left = shortestColumn * (cardWidth + gap);
-    const top = columnHeights[shortestColumn];
-
-    positions.push({ left, top });
-    columnAssignments.push(shortestColumn);
-
-    // Update column height
-    const cardHeight = heights[index];
-    columnHeights[shortestColumn] += cardHeight + gap;
-  }
-
-  // Null assignment (pass not applicable, or greedy wins) falls through to greedy for the tail too
-  const tailAssignment =
-    tailStart < newCards.length
-      ? assignBalancedTail(
-          columnHeights,
-          heights.slice(tailStart, newCards.length),
-          gap,
-          medianCardHeightOf(heights)
-        )
-      : null;
-
-  for (let index = tailStart; index < newCards.length; index++) {
-    const column = tailAssignment
-      ? tailAssignment[index - tailStart]
-      : findShortestColumn(columnHeights);
-
-    const left = column * (cardWidth + gap);
-    const top = columnHeights[column];
-
-    positions.push({ left, top });
-    columnAssignments.push(column);
-    columnHeights[column] += heights[index] + gap;
-  }
+  const { positions, columnAssignments } = placeCards({
+    heights,
+    count: newCards.length,
+    columnHeights,
+    columns,
+    cardWidth,
+    gap,
+    balancedTail: params.balancedTail,
+  });
 
   const containerHeight = finalizeContainerHeight(columnHeights, gap);
 
@@ -561,5 +543,5 @@ export function isFixedHeightForMasonry(
   imageFit: 'crop' | 'contain'
 ): boolean {
   if (imageFit === 'crop') return true;
-  return trimBars === 'grid' || trimBars === 'none';
+  return !viewScopeIncludes(trimBars, 'masonry');
 }

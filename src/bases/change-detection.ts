@@ -78,45 +78,64 @@ const DISPLAY_KEY_SET: ReadonlySet<string> = new Set<string>(
   DISPLAY_SETTING_KEYS
 );
 
-/** Whether a plugin settings key is one of the display settings. */
-function isDisplaySettingKey(key: string): key is keyof DisplaySettings {
-  return DISPLAY_KEY_SET.has(key);
-}
-
 /**
  * Display settings a render reads, in DisplaySettings table order. They reach renderHash through its one displayHash component and never settingsHash — see computeRenderHashes.
  */
-export const RENDERED_DISPLAY_KEYS: ReadonlySet<keyof DisplaySettings> =
-  new Set<keyof DisplaySettings>([
-    'titleOverflowScroll',
-    'subtitleOverflowScroll',
-    'omitFirstLine',
-    'textPreviewPreserveHeadings',
-    'textPreviewPreserveLineBreaks',
-    'listSeparator',
-    'emptyValueMarker',
-    'hideMissingProperties',
-    'hideEmptyProperties',
-    'compactBreakpoint',
-    'showTagHash',
-    'dateFormat',
-    'timeFormat',
-    'datetimeFormat',
-    'timestampRecentShort',
-    'timestampPastShort',
-    'imageViewerDisabled',
-    'trimPosterBars',
-    'thumbnailDisableNavigation',
-    'trimCoverBars',
-    'coverDisableNavigation',
-    'coverNavigation',
-    'hideEmbedScrollFade',
-  ]);
+export const RENDERED_DISPLAY_KEYS: ReadonlySet<string> = new Set<
+  keyof DisplaySettings
+>([
+  'titleOverflowScroll',
+  'subtitleOverflowScroll',
+  'omitFirstLine',
+  'textPreviewPreserveHeadings',
+  'textPreviewPreserveLineBreaks',
+  'listSeparator',
+  'emptyValueMarker',
+  'hideMissingProperties',
+  'hideEmptyProperties',
+  'compactBreakpoint',
+  'showTagHash',
+  'dateFormat',
+  'timeFormat',
+  'datetimeFormat',
+  'timestampRecentShort',
+  'timestampPastShort',
+  'imageViewerDisabled',
+  'trimPosterBars',
+  'thumbnailDisableNavigation',
+  'trimCoverBars',
+  'coverDisableNavigation',
+  'coverNavigation',
+  'hideEmbedScrollFade',
+]);
+
+/** RENDERED_DISPLAY_KEYS as typed keys, in the same table order, for reading their values off ResolvedSettings. */
+const RENDERED_DISPLAY_KEY_LIST = DISPLAY_SETTING_KEYS.filter((key) =>
+  RENDERED_DISPLAY_KEYS.has(key)
+);
 
 /** Display settings only the stylesheet reads — display-styles.ts writes them onto the page, and no card DOM changes with them, so they reach no hash at all. */
-export const CSS_ONLY_PLUGIN_KEYS: ReadonlySet<keyof DisplaySettings> = new Set(
+export const CSS_ONLY_PLUGIN_KEYS: ReadonlySet<string> = new Set(
   DISPLAY_SETTING_KEYS.filter((key) => !RENDERED_DISPLAY_KEYS.has(key))
 );
+
+/** The CSS-only display settings that also resize property text, intersected once rather than per change. */
+const CSS_ONLY_WIDTH_AFFECTING_KEYS: ReadonlySet<string> = new Set(
+  [...WIDTH_AFFECTING_PLUGIN_KEYS].filter((key) =>
+    CSS_ONLY_PLUGIN_KEYS.has(key)
+  )
+);
+
+/** Whether any key in `changedKeys` belongs to `keys` — every any-change test below is this against one set. */
+function anyKeyIn(
+  changedKeys: ReadonlySet<string>,
+  keys: ReadonlySet<string>
+): boolean {
+  for (const key of changedKeys) {
+    if (keys.has(key)) return true;
+  }
+  return false;
+}
 
 /** Whether every key in `changedKeys` is render-inert — the plugin-settings
  *  change handler skips its width-cache reset and re-render when this is true,
@@ -124,6 +143,7 @@ export const CSS_ONLY_PLUGIN_KEYS: ReadonlySet<keyof DisplaySettings> = new Set(
 export function allChangesRenderInert(
   changedKeys: ReadonlySet<keyof PluginSettings>
 ): boolean {
+  // An every-key test, so not anyKeyIn: phrasing it as "no render-affecting key" needs a complement set, which would read a key outside PluginSettings as inert
   for (const key of changedKeys) {
     if (!RENDER_INERT_PLUGIN_KEYS.has(key)) return false;
   }
@@ -134,45 +154,28 @@ export function allChangesRenderInert(
 export function anyChangeAffectsWidths(
   changedKeys: ReadonlySet<keyof PluginSettings>
 ): boolean {
-  for (const key of changedKeys) {
-    if (WIDTH_AFFECTING_PLUGIN_KEYS.has(key)) return true;
-  }
-  return false;
+  return anyKeyIn(changedKeys, WIDTH_AFFECTING_PLUGIN_KEYS);
 }
 
 /** Whether any key in `changedKeys` is a CSS-only display setting — the plugin-settings change handler then re-measures the text metrics the new styles moved, since no render follows. */
 export function anyChangeIsCssOnly(
   changedKeys: ReadonlySet<keyof PluginSettings>
 ): boolean {
-  for (const key of changedKeys) {
-    if (isDisplaySettingKey(key) && CSS_ONLY_PLUGIN_KEYS.has(key)) return true;
-  }
-  return false;
+  return anyKeyIn(changedKeys, CSS_ONLY_PLUGIN_KEYS);
 }
 
 /** Whether any key in `changedKeys` is a CSS-only display setting that resizes property text — the plugin-settings change handler then re-measures the mounted pairs, since no render follows and no card resizes. */
 export function anyCssOnlyChangeAffectsWidths(
   changedKeys: ReadonlySet<keyof PluginSettings>
 ): boolean {
-  for (const key of changedKeys) {
-    if (
-      WIDTH_AFFECTING_PLUGIN_KEYS.has(key) &&
-      isDisplaySettingKey(key) &&
-      CSS_ONLY_PLUGIN_KEYS.has(key)
-    )
-      return true;
-  }
-  return false;
+  return anyKeyIn(changedKeys, CSS_ONLY_WIDTH_AFFECTING_KEYS);
 }
 
 /** Whether any key in `changedKeys` is a display setting a render reads — the plugin-settings change handler then drops the cached text previews, which the settings hash cannot do for it. */
 export function anyChangeIsRenderedDisplay(
   changedKeys: ReadonlySet<keyof PluginSettings>
 ): boolean {
-  for (const key of changedKeys) {
-    if (isDisplaySettingKey(key) && RENDERED_DISPLAY_KEYS.has(key)) return true;
-  }
-  return false;
+  return anyKeyIn(changedKeys, RENDERED_DISPLAY_KEYS);
 }
 
 export interface RenderHashes {
@@ -284,7 +287,7 @@ export function computeRenderHashes(params: {
     .map((g) => (g.hasKey() ? (serializeGroupKey(g.key) ?? '') : ''))
     .join('\0');
   const displayHash = JSON.stringify(
-    Array.from(RENDERED_DISPLAY_KEYS, (key) => settings[key])
+    RENDERED_DISPLAY_KEY_LIST.map((key) => settings[key])
   );
   // groupByProperty, sortMethod, and visibleProperties are already inside settingsHash — not re-appended.
   // Entry paths/mtimes are deliberately absent: detectEntryChanges() is the sole

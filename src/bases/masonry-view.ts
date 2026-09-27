@@ -52,6 +52,7 @@ import {
   clearViewContainerStyles,
   applyCssOnlySettings,
   type CardHandle,
+  type CardKeyboardNavHooks,
 } from './shared-renderer';
 import { getCachedAspectRatio } from '../core/image-loader';
 import {
@@ -217,6 +218,48 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
   private scrollResizeObserver: ResizeObserver | null = null;
   private containerRef: { current: HTMLElement | null } = { current: null };
+  /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the two indices. Declared after the ref it captures, which is never reassigned. */
+  private readonly keyboardNavHooks: CardKeyboardNavHooks = {
+    containerRef: this.containerRef,
+    onFocusChange: (newIndex) => {
+      this.focusState.cardIndex = newIndex;
+    },
+    onHoverStart: (el) => {
+      this.focusState.hoveredEl = el;
+    },
+    onHoverEnd: () => {
+      this.focusState.hoveredEl = null;
+    },
+    getVirtualRects: () => {
+      // Group ordinals are display-order positions among distinct group
+      // keys — including the "no value" group's own key — so a grouped
+      // view's boundary walk (findColumnOnlyVerticalTarget /
+      // findColumnOnlyHorizontalTarget) never conflates that group with an
+      // actually ungrouped view, which has nothing to walk into.
+      const groupOrdinals = this.isGrouped
+        ? new Map<string | undefined, number>()
+        : null;
+      return this.virtualItems.map((v) => {
+        let group: number | undefined;
+        if (groupOrdinals) {
+          group = groupOrdinals.get(v.groupKey) ?? groupOrdinals.size;
+          groupOrdinals.set(v.groupKey, group);
+        }
+        return {
+          index: v.index,
+          x: v.x,
+          y: v.y + (this.cachedGroupOffsets.get(v.groupKey) ?? 0),
+          width: v.width,
+          height: v.height,
+          el: v.el,
+          group,
+        };
+      });
+    },
+    onMountItem: (idx) => this.mountVirtualItemByIndex(idx),
+    onCardDeleteRequested: (path) => this.recordPendingDeleteFocus(path),
+    onCardDeleteSettled: (path) => this.expirePendingDeleteFocus(path),
+  };
   private previousVirtualItemCount: number = 0;
   private layoutResizeObserver: ResizeObserver | null = null;
   private cardResizeObserver: ResizeObserver | null = null;
@@ -389,9 +432,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const cards = transformBasesEntries(
       this.app,
       entries,
-      settings,
-      sortMethod,
-      this.config.getOrder(),
+      createCardDataContext(settings, sortMethod, this.config.getOrder()),
       this.contentCache.textPreviews,
       this.contentCache.images
     );
@@ -1329,6 +1370,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
         settings.imageFit === 'contain' &&
         !isFixedHeightForMasonry(settings.trimCoverBars, settings.imageFit);
 
+      // One context for every group this render transforms, so a grouped view resolves its property lists and backlink index once rather than once per group
+      const cardDataContext = createCardDataContext(
+        settings,
+        sortMethod,
+        visibleProperties
+      );
+
       // Render groups with headers (or ungrouped cards directly)
       let displayedSoFar = 0;
       for (const processedGroup of processedGroups) {
@@ -1395,9 +1443,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         const cards = transformBasesEntries(
           this.app,
           groupEntries,
-          settings,
-          sortMethod,
-          visibleProperties,
+          cardDataContext,
           this.contentCache.textPreviews,
           this.contentCache.images
         );
@@ -2164,6 +2210,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Setup resize observer (only once, not per render)
     // ResizeObserver handles both pane and window resize (container resizes in both cases)
     if (!this.layoutResizeObserver) {
+      // Its compact toggles read the rendered settings, as the renderer's card size observer does — never the live plugin settings, which run ahead of the cards until the re-render a breakpoint change triggers
       this.layoutResizeObserver = new this.win.ResizeObserver(
         onContainerResize
       );
@@ -3055,6 +3102,14 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
   // #endregion Group offsets
   // #region Virtual scroll
+  protected invalidateCardMetrics(): void {
+    this.cardVerticalPadding = null;
+    const sample = this.virtualItems.find((item) => item.el)?.el;
+    if (!sample) return;
+    this.cacheCardVerticalPadding(sample);
+    this.resizeContentHiddenCards(this.cardVerticalPadding ?? 0);
+  }
+
   /** Clear all virtual scroll state for a full re-render. */
   private resetVirtualState(): void {
     this.previousVirtualItemCount = 0;
@@ -3348,9 +3403,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
           !item.el.classList.contains(CONTENT_HIDDEN_CLASS)
         ) {
           item.el.classList.add(CONTENT_HIDDEN_CLASS);
-          item.el.style.setProperty(
-            'contain-intrinsic-height',
-            `${Math.max(0, item.height - (this.cardVerticalPadding ?? 0))}px`
+          this.writeHiddenCardHeight(
+            item.el,
+            item.height,
+            this.cardVerticalPadding ?? 0
           );
         }
       } else if (itemTop >= unmountBottom || itemBottom <= unmountTop) {
@@ -3619,49 +3675,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
       entry,
       settings,
       {
+        ...this.keyboardNavHooks,
         index,
         focusableCardIndex: this.focusState.cardIndex,
-        containerRef: this.containerRef,
-        onFocusChange: (newIndex: number) => {
-          this.focusState.cardIndex = newIndex;
-        },
-        onHoverStart: (el: HTMLElement) => {
-          this.focusState.hoveredEl = el;
-        },
-        onHoverEnd: () => {
-          this.focusState.hoveredEl = null;
-        },
-        getVirtualRects: () => {
-          // Group ordinals are display-order positions among distinct group
-          // keys — including the "no value" group's own key — so a grouped
-          // view's boundary walk (findColumnOnlyVerticalTarget /
-          // findColumnOnlyHorizontalTarget) never conflates that group with an
-          // actually ungrouped view, which has nothing to walk into.
-          const groupOrdinals = this.isGrouped
-            ? new Map<string | undefined, number>()
-            : null;
-          return this.virtualItems.map((v) => {
-            let group: number | undefined;
-            if (groupOrdinals) {
-              group = groupOrdinals.get(v.groupKey) ?? groupOrdinals.size;
-              groupOrdinals.set(v.groupKey, group);
-            }
-            return {
-              index: v.index,
-              x: v.x,
-              y: v.y + (this.cachedGroupOffsets.get(v.groupKey) ?? 0),
-              width: v.width,
-              height: v.height,
-              el: v.el,
-              group,
-            };
-          });
-        },
-        onMountItem: (idx: number) => this.mountVirtualItemByIndex(idx),
-        onCardDeleteRequested: (path: string | null) =>
-          this.recordPendingDeleteFocus(path),
-        onCardDeleteSettled: (path: string) =>
-          this.expirePendingDeleteFocus(path),
       },
       renderOptions
     );
@@ -4022,6 +4038,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const startIndex = prevCount;
       const newCardEls: HTMLElement[] = [];
       const newCardsPerGroup = new Map<string | undefined, HTMLElement[]>();
+      // One context for every group this batch transforms — see the render loop's
+      const cardDataContext = createCardDataContext(
+        settings,
+        sortMethod,
+        this.config.getOrder()
+      );
 
       for (let groupIdx = 0; groupIdx < processedGroups.length; groupIdx++) {
         const range = batchRanges[groupIdx];
@@ -4081,9 +4103,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         const cards = transformBasesEntries(
           this.app,
           groupEntries,
-          settings,
-          sortMethod,
-          this.config.getOrder(),
+          cardDataContext,
           this.contentCache.textPreviews,
           this.contentCache.images
         );

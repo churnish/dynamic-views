@@ -222,8 +222,12 @@ describe('computeRenderHashes — display settings', () => {
     return `${String(value)}-changed`;
   };
 
+  /** The display keys in `set`, typed — the exported sets hold plain strings. */
+  const displayKeysIn = (set: ReadonlySet<string>) =>
+    DISPLAY_SETTING_KEYS.filter((key) => set.has(key));
+
   // A CSS-only key reaches the page through display-styles.ts alone — a render for it would rebuild every card for nothing
-  it.each([...CSS_ONLY_PLUGIN_KEYS])(
+  it.each(displayKeysIn(CSS_ONLY_PLUGIN_KEYS))(
     'a %s change leaves renderHash and settingsHash equal',
     (key) => {
       const before = computeRenderHashes(
@@ -238,7 +242,7 @@ describe('computeRenderHashes — display settings', () => {
   );
 
   // settingsHash must not move: a settings change drops every image outcome and restarts a deep scroll from the first batch
-  it.each([...RENDERED_DISPLAY_KEYS])(
+  it.each(displayKeysIn(RENDERED_DISPLAY_KEYS))(
     'a %s change moves renderHash and leaves settingsHash equal',
     (key) => {
       const before = computeRenderHashes(
@@ -783,22 +787,24 @@ describe('anyCssOnlyChangeAffectsWidths', () => {
     }
   );
 
-  // showTagHash is width-affecting but rendered, not CSS-only; cardPadding is
-  // CSS-only but does not affect widths; openOnTitle is neither.
-  it.each<keyof PluginSettings>(['showTagHash', 'cardPadding', 'openOnTitle'])(
-    'is false for %s',
-    (key) => {
-      expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(false);
-    }
-  );
+  // showTagHash is width-affecting but rendered, not CSS-only; thumbnailBorderRadius is CSS-only but does not affect widths; openOnTitle is neither.
+  it.each<keyof PluginSettings>([
+    'showTagHash',
+    'thumbnailBorderRadius',
+    'openOnTitle',
+  ])('is false for %s', (key) => {
+    expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(false);
+  });
 });
 
 describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
   it('tells a CSS-only display key from a rendered one', () => {
-    expect(anyChangeIsCssOnly(new Set(['cardPadding'] as const))).toBe(true);
-    expect(anyChangeIsRenderedDisplay(new Set(['cardPadding'] as const))).toBe(
-      false
-    );
+    expect(
+      anyChangeIsCssOnly(new Set(['thumbnailBorderRadius'] as const))
+    ).toBe(true);
+    expect(
+      anyChangeIsRenderedDisplay(new Set(['thumbnailBorderRadius'] as const))
+    ).toBe(false);
     expect(anyChangeIsCssOnly(new Set(['omitFirstLine'] as const))).toBe(false);
     expect(
       anyChangeIsRenderedDisplay(new Set(['omitFirstLine'] as const))
@@ -812,7 +818,7 @@ describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
   });
 
   it('answers for a change set that mixes the two', () => {
-    const keys = new Set(['cardPadding', 'omitFirstLine'] as const);
+    const keys = new Set(['thumbnailBorderRadius', 'omitFirstLine'] as const);
     expect(anyChangeIsCssOnly(keys)).toBe(true);
     expect(anyChangeIsRenderedDisplay(keys)).toBe(true);
   });

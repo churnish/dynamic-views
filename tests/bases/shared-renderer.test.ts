@@ -64,8 +64,13 @@ vi.mock('../../src/utils/link-parser', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/utils/link-parser')>()),
   findLinksInText: vi.fn(),
 }));
-vi.mock('../../src/core/image-viewer', () => ({
+// Hoisted so the trigger press suite can read what the image embed handed the image viewer
+const imageViewerTriggerMocks = vi.hoisted(() => ({
   handleImageViewerTrigger: vi.fn(),
+  noteImageViewerTriggerPress: vi.fn(),
+}));
+vi.mock('../../src/core/image-viewer', () => ({
+  ...imageViewerTriggerMocks,
   cleanupAllViewers: vi.fn(),
   setViewerImageSet: vi.fn(),
 }));
@@ -107,8 +112,10 @@ vi.mock('../../src/core/hover-and-touch', () => ({
   canHover: vi.fn(),
   canHoverInput: vi.fn(),
   canPrimaryHover: vi.fn(),
+  containerReadsHoverCard: vi.fn(),
   deferContainerHoverDrop: vi.fn(),
   isHoverPointer: vi.fn(),
+  markContainerHoverCard: vi.fn(),
   // The real tag drag handler releases the card's hover source through this
   setInteractSource: vi.fn(),
   setupHoverIntent: vi.fn(),
@@ -199,7 +206,11 @@ import type { ParsedLink } from '../../src/utils/link-parser';
 import {
   canHover,
   canHoverInput,
+  containerReadsHoverCard,
+  deferContainerHoverDrop,
+  markContainerHoverCard,
   setInteractSource,
+  setupHoverIntent,
 } from '../../src/core/hover-and-touch';
 import { setupElementScrollGradient } from '../../src/core/scroll-gradient';
 import { computeInvertPairs } from '../../src/core/property-helpers';
@@ -256,7 +267,7 @@ function makeRenderApp() {
   };
 }
 
-/** The plugin surface the renderer reads: the card size observer's compact breakpoint, 0 so compact mode stays off unless a test turns it on. */
+/** The plugin surface the renderer is built with. Its compact breakpoint is the live plugin setting, which the card size observer must not read — a test can set it apart from the rendered one to prove that. */
 const pluginWithBreakpoint = (compactBreakpoint = 0) => ({
   persistenceManager: { getPluginSettings: () => ({ compactBreakpoint }) },
 });
@@ -4043,11 +4054,9 @@ describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
     releaseModNavSuppression: vi.fn(),
     cardSizeObserver: null,
     cardSizeObserverWin: null,
-    slideshowCleanups: [],
     activeScope: null,
     app: {},
-    cardScopes: [],
-    cardAbortControllers: [],
+    cardAbortControllers: new Set(),
     propertyRerenderController: new Map(),
     subtitleRerenderController: new Map(),
     urlButtonRerenderController: new Map(),
@@ -4180,27 +4189,45 @@ describe('SharedCardRenderer — card size observer', () => {
     expect(onlyObserver().disconnect).toHaveBeenCalledTimes(1);
   });
 
-  // Read from the plugin settings on each delivery, not from the render's settings: the observer outlives the render that built it
-  it("toggles compact mode against the plugin's compact breakpoint", () => {
-    const renderer = rendererFor(app, pluginWithBreakpoint(390));
+  /** Two cards either side of 390px, rendered with `renderedBreakpoint` by a renderer whose plugin holds `liveBreakpoint`, then delivered together. */
+  function deliverAcrossBreakpoint(
+    renderedBreakpoint: number,
+    liveBreakpoint: number
+  ): { narrow: HTMLElement; wide: HTMLElement } {
+    const renderer = rendererFor(app, pluginWithBreakpoint(liveBreakpoint));
+    const settings = viewSettings({ compactBreakpoint: renderedBreakpoint });
     const narrow = renderer.renderCard(
       container(),
       cardData(),
       NOTE_ENTRY,
-      viewSettings()
+      settings
     ).el;
     const wide = renderer.renderCard(
       container(),
       cardData(),
       NOTE_ENTRY,
-      viewSettings()
+      settings
     ).el;
     setCardSize(narrow, 300, 400);
     setCardSize(wide, 400, 400);
 
     onlyObserver().deliver([narrow, wide]);
 
+    return { narrow, wide };
+  }
+
+  // The rendered settings, as every render-time compact pass and Masonry's layout observer read them: the live plugin value runs ahead of the cards until the re-render a breakpoint change triggers
+  it("toggles compact mode against the rendered settings' compact breakpoint", () => {
+    const { narrow, wide } = deliverAcrossBreakpoint(390, 0);
+
     expect(narrow.classList.contains('compact-mode')).toBe(true);
+    expect(wide.classList.contains('compact-mode')).toBe(false);
+  });
+
+  it('ignores a live plugin breakpoint the cards were not rendered with', () => {
+    const { narrow, wide } = deliverAcrossBreakpoint(0, 390);
+
+    expect(narrow.classList.contains('compact-mode')).toBe(false);
     expect(wide.classList.contains('compact-mode')).toBe(false);
   });
 
@@ -4300,6 +4327,69 @@ describe('SharedCardRenderer — card size observer', () => {
       poster,
     ]);
   });
+});
+
+// Virtual scroll mounts and culls the same cards for as long as a view scrolls, and only a full render runs the renderer's own cleanup — anything a cycle leaves behind accumulates, each entry keeping a detached card reachable
+describe('SharedCardRenderer — mount and cull cycles', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  const cardData = (): CardData =>
+    ({ path: 'Note.md', title: 'Note', properties: [] }) as unknown as CardData;
+
+  /** Everything the renderer holds per card, as counts. */
+  function heldState(renderer: SharedCardRenderer) {
+    const held = renderer as unknown as {
+      cardAbortControllers: Set<AbortController>;
+      propertyRerenderController: Map<HTMLElement, AbortController>;
+      subtitleRerenderController: Map<HTMLElement, AbortController>;
+      urlButtonRerenderController: Map<HTMLElement, AbortController>;
+      viewerCleanupFns: Map<HTMLElement, () => void>;
+      viewerClones: Map<HTMLElement, HTMLElement>;
+      activeScope: unknown;
+    };
+    return {
+      controllers: held.cardAbortControllers.size,
+      rerenderControllers:
+        held.propertyRerenderController.size +
+        held.subtitleRerenderController.size +
+        held.urlButtonRerenderController.size,
+      viewers: held.viewerCleanupFns.size + held.viewerClones.size,
+      activeScope: held.activeScope,
+    };
+  }
+
+  /** `cycles` mounts, each culled as virtual scroll culls a card, then one card left mounted. */
+  function afterCycles(cycles: number) {
+    const renderer = rendererFor(app);
+    for (let i = 0; i < cycles; i++) {
+      const handle = renderer.renderCard(
+        container(),
+        cardData(),
+        NOTE_ENTRY,
+        viewSettings()
+      );
+      handle.cleanup();
+      handle.el.remove();
+    }
+    renderer.renderCard(container(), cardData(), NOTE_ENTRY, viewSettings());
+    return heldState(renderer);
+  }
+
+  it.each([10, 100])(
+    'holds the same state after %i cycles as after one: the mounted card alone',
+    (cycles) => {
+      const single = afterCycles(1);
+
+      expect(afterCycles(cycles)).toEqual(single);
+      expect(single).toEqual({
+        controllers: 1,
+        rerenderControllers: 0,
+        viewers: 0,
+        activeScope: null,
+      });
+    }
+  );
 });
 
 describe('syncPosterUrlButtonPlacement', () => {
@@ -4978,4 +5068,149 @@ describe('renderCard — title extension suffix', () => {
     expect(text.textContent).toBe(title);
     expect(text.querySelector('.card-title-ext-suffix')).toBeNull();
   });
+});
+
+// The container raise exists only for the Enlarge and Lift hover effects, so a hover marks and drops it only while one of them is on
+describe('renderCard — hover container raise', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    vi.mocked(canHoverInput).mockReturnValue(true);
+    vi.mocked(setupHoverIntent).mockClear();
+    vi.mocked(markContainerHoverCard).mockClear();
+    vi.mocked(deferContainerHoverDrop).mockClear();
+  });
+
+  afterEach(() => {
+    vi.mocked(canHoverInput).mockReset();
+    vi.mocked(containerReadsHoverCard).mockReset();
+  });
+
+  /** A rendered card and the hover intent callbacks it registered on itself. */
+  function renderHoverCard(): {
+    cardEl: HTMLElement;
+    enter: () => void;
+    exit: () => void;
+  } {
+    const cardEl = rendererFor(app).renderCard(
+      container(),
+      { path: 'Note.md', title: 'Note', properties: [] } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings()
+    ).el;
+    const call = vi
+      .mocked(setupHoverIntent)
+      .mock.calls.find(([el]) => el === cardEl);
+    if (!call?.[2]) throw new Error('No card hover intent registered');
+    return { cardEl, enter: call[1], exit: call[2] };
+  }
+
+  it('leaves the container alone while neither effect can read it', () => {
+    vi.mocked(containerReadsHoverCard).mockReturnValue(false);
+    const { enter, exit } = renderHoverCard();
+
+    enter();
+    exit();
+
+    expect(markContainerHoverCard).not.toHaveBeenCalled();
+    expect(deferContainerHoverDrop).not.toHaveBeenCalled();
+  });
+
+  it('marks the container on the hover and drops it on the exit while one can', () => {
+    vi.mocked(containerReadsHoverCard).mockReturnValue(true);
+    const { cardEl, enter, exit } = renderHoverCard();
+
+    enter();
+    exit();
+
+    expect(markContainerHoverCard).toHaveBeenCalledWith(cardEl);
+    expect(deferContainerHoverDrop).toHaveBeenCalledWith(cardEl);
+  });
+
+  // Enlarge and Lift are CSS-only settings, so turning one on re-renders nothing: a card rendered before the toggle must still raise its container
+  it('raises the container for an effect turned on after the card rendered', () => {
+    vi.mocked(containerReadsHoverCard).mockReturnValue(false);
+    const { cardEl, enter } = renderHoverCard();
+    vi.mocked(containerReadsHoverCard).mockReturnValue(true);
+
+    enter();
+
+    expect(markContainerHoverCard).toHaveBeenCalledWith(cardEl);
+  });
+});
+
+// The image viewer seeds its cursor on close from the press that began the opening click, so the embed must see every press, whatever a handler below it does
+describe('renderCard — image viewer trigger press', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+  const URL_A = 'https://example.com/press-a.png';
+  const URL_B = 'https://example.com/press-b.png';
+
+  beforeEach(() => {
+    // A Slide cover registers with the shared per-window observer that resets it when the view reappears
+    (
+      window as unknown as { IntersectionObserver: unknown }
+    ).IntersectionObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
+    vi.mocked(createSlideshowNavigator).mockReturnValue({
+      navigate: vi.fn(),
+      reset: vi.fn(),
+    });
+    imageViewerTriggerMocks.noteImageViewerTriggerPress.mockClear();
+    imageViewerTriggerMocks.handleImageViewerTrigger.mockClear();
+  });
+
+  it.each([
+    ['a cover', 'cover', 'scrub', [URL_A]],
+    ['a thumbnail', 'thumbnail', 'scrub', [URL_A]],
+    ['a Slide cover', 'cover', 'slide', [URL_A, URL_B]],
+  ] as const)(
+    'records a touch press on %s before the click it begins',
+    (_label, imageFormat, coverNavigation, imageUrl) => {
+      const cardEl = rendererFor(app).renderCard(
+        container(),
+        {
+          path: 'Note.md',
+          title: 'Note',
+          imageUrl: [...imageUrl],
+          properties: [],
+        } as unknown as CardData,
+        NOTE_ENTRY,
+        viewSettings({
+          imageFormat,
+          imagePosition: 'top',
+          imageProperty: 'note.image',
+          coverNavigation,
+          coverDisableNavigation: false,
+        })
+      ).el;
+      const embed = cardEl.querySelector<HTMLElement>(
+        '.dynamic-views-image-embed'
+      )!;
+      const img = embed.querySelector('img')!;
+      // Stopped at the image itself: only a capture listener on the embed still sees it
+      img.addEventListener('pointerdown', (e) => e.stopPropagation());
+      const press = new PointerEvent('pointerdown', {
+        pointerType: 'touch',
+        bubbles: true,
+      });
+
+      img.dispatchEvent(press);
+      img.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      const { noteImageViewerTriggerPress, handleImageViewerTrigger } =
+        imageViewerTriggerMocks;
+      expect(noteImageViewerTriggerPress).toHaveBeenCalledTimes(1);
+      expect(noteImageViewerTriggerPress).toHaveBeenCalledWith(embed, press);
+      expect(handleImageViewerTrigger).toHaveBeenCalledTimes(1);
+      expect(
+        noteImageViewerTriggerPress.mock.invocationCallOrder[0]
+      ).toBeLessThan(handleImageViewerTrigger.mock.invocationCallOrder[0]);
+    }
+  );
 });

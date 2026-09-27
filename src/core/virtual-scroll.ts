@@ -12,6 +12,7 @@ import {
   SCROLL_INPUT_LEAD_MS,
   UNMEASURED_CARD_HEIGHT,
 } from './constants';
+import { median } from '../utils/median';
 
 /** Each virtual item's permanent card parent in both card views; a card insert or removal inside it never schedules Chromium's container-wide sibling invalidation walk. */
 export const CARD_SLOT_CLASS = 'dynamic-views-card-slot';
@@ -163,12 +164,18 @@ export function isEdgeKey(e: Pick<KeyboardEvent, 'key' | 'metaKey'>): boolean {
 
 /** Whether a scroll that has landed on an edge is an edge jump, which fills forward. Two cases count: an edge key pressed within EDGE_KEY_FILL_MS, or, when `inputlessCounts`, a scroll session that no user input started (a status-bar tap on iPhone or iPad, which no DOM event marks). Input "started" the session when it came no more than SCROLL_INPUT_LEAD_MS before the session's first scroll, or during it. */
 export function isEdgeJumpScroll(
-  t: { now: number; edgeKeyAt: number; inputAt: number; sessionAt: number },
+  timing: {
+    now: number;
+    edgeKeyAt: number;
+    inputAt: number;
+    sessionAt: number;
+  },
   inputlessCounts: boolean
 ): boolean {
   return (
-    t.now - t.edgeKeyAt <= EDGE_KEY_FILL_MS ||
-    (inputlessCounts && t.inputAt < t.sessionAt - SCROLL_INPUT_LEAD_MS)
+    timing.now - timing.edgeKeyAt <= EDGE_KEY_FILL_MS ||
+    (inputlessCounts &&
+      timing.inputAt < timing.sessionAt - SCROLL_INPUT_LEAD_MS)
   );
 }
 
@@ -315,15 +322,6 @@ export function hasCardImage(
   }
   const url = cardData.imageUrl;
   return Array.isArray(url) ? url.length > 0 : !!url;
-}
-
-function median(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 === 0
-    ? (sorted[mid - 1] + sorted[mid]) / 2
-    : sorted[mid];
 }
 
 /**

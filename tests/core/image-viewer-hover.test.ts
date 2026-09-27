@@ -484,6 +484,65 @@ describe('closeImageViewer scrub handover', () => {
 
     expect(received.map((e) => e.type)).toEqual(['pointerleave']);
   });
+
+  /** A click on the embed that no recorded press began — the embed's capture listener never saw one. */
+  function clickWithoutPress(embed: HTMLElement): MouseEvent {
+    const e = new MouseEvent('click', {
+      bubbles: true,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(e, 'currentTarget', { value: embed });
+    return e;
+  }
+
+  /** Every scrub event the surface receives from here on. */
+  function recordScrub(scrub: HTMLElement): PointerEvent[] {
+    const received: PointerEvent[] = [];
+    const record = (e: Event) => received.push(e as PointerEvent);
+    scrub.addEventListener('pointermove', record);
+    scrub.addEventListener('pointerleave', record);
+    return received;
+  }
+
+  const trigger = (e: MouseEvent) =>
+    handleImageViewerTrigger(e, 'n.md', app, cleanupFns, clones, false, false);
+
+  // Nothing tells a finger from a hover pointer without the press, so a click with none seeds nothing
+  it('seeds no cursor from a click with no recorded press', () => {
+    window.matchMedia = vi.fn(() => ({ matches: true })) as never;
+    const { scrub, embed } = buildMultiImageCard();
+    const received = recordScrub(scrub);
+
+    trigger(clickWithoutPress(embed));
+    expect(clones.get(embed)).toBeDefined();
+    trigger(clickWithoutPress(embed));
+    finishAnimations(animateCalls);
+
+    expect(received.map((e) => e.type)).toEqual(['pointerleave']);
+  });
+
+  // The click consumes the press it takes, so a later click the same press never began cannot answer for it
+  it('lets one mouse press seed only the click it began', () => {
+    window.matchMedia = vi.fn(() => ({ matches: true })) as never;
+    const { scrub, embed } = buildMultiImageCard();
+    const received = recordScrub(scrub);
+    trigger(triggerClick(embed, 10, 10));
+    trigger(clickWithoutPress(embed));
+    finishAnimations(animateCalls);
+    // The press seeded the round trip it began
+    expect(received.map((e) => e.type)).toEqual(['pointermove']);
+
+    trigger(clickWithoutPress(embed));
+    expect(clones.get(embed)).toBeDefined();
+    trigger(clickWithoutPress(embed));
+    finishAnimations(animateCalls);
+
+    expect(received.map((e) => e.type)).toEqual([
+      'pointermove',
+      'pointerleave',
+    ]);
+  });
 });
 
 describe('image viewer keyboard handling', () => {

@@ -765,9 +765,7 @@ describe('PersistenceManager', () => {
         new Error('disk full')
       );
 
-      await expect(manager.clearPluginSettings()).rejects.toThrow(
-        'disk full'
-      );
+      await expect(manager.clearPluginSettings()).rejects.toThrow('disk full');
 
       expect(manager.getPluginSettings().folderCommands).toBe(false);
       expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
@@ -860,12 +858,12 @@ describe('PersistenceManager — load validates plugin setting enums', () => {
 describe('PersistenceManager — load validates display slider ranges', () => {
   it('deletes a slider value above its range', async () => {
     const { plugin, manager } = managerLoading({
-      pluginSettings: { cardPadding: 9999, folderCommands: false },
+      pluginSettings: { thumbnailBorderRadius: 9999, folderCommands: false },
     });
 
     await manager.load();
 
-    expect(manager.getPluginSettings().cardPadding).toBe(8);
+    expect(manager.getPluginSettings().thumbnailBorderRadius).toBe(4);
     expect(plugin.saveData).toHaveBeenCalledWith({
       pluginSettings: { folderCommands: false },
     });
@@ -886,12 +884,12 @@ describe('PersistenceManager — load validates display slider ranges', () => {
 
   it('keeps an in-range slider value', async () => {
     const { plugin, manager } = managerLoading({
-      pluginSettings: { cardPadding: 12 },
+      pluginSettings: { thumbnailBorderRadius: 12 },
     });
 
     await manager.load();
 
-    expect(manager.getPluginSettings().cardPadding).toBe(12);
+    expect(manager.getPluginSettings().thumbnailBorderRadius).toBe(12);
     expect(plugin.saveData).not.toHaveBeenCalled();
   });
 });

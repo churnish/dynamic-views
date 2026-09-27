@@ -43,6 +43,7 @@
 }
 
 body:not(.is-mobile) .dynamic-views-end-indicator {
+  /* Keeps the line clear of Obsidian's status bar, which floats over the bottom of the window on desktop (27px, measured) and is hidden on mobile */
   height: 31px;
 }
 

@@ -3,7 +3,10 @@ import {
   ConfirmationModal,
   Platform,
   PluginSettingTab,
+  type ButtonComponent,
+  type Setting,
   type SettingDefinitionItem,
+  type SettingDefinitionRender,
   type SettingSliderControl,
 } from 'obsidian';
 import type DynamicViews from '../main';
@@ -18,6 +21,7 @@ import type {
   ViewScopePreset,
   CoverShadowPreset,
   CoverNavigationPreset,
+  RevealInNotebookNavigatorPreset,
 } from './types';
 import {
   PLUGIN_SETTINGS,
@@ -41,13 +45,6 @@ const PLUGIN_LINK_EMBED = 'Link Embed';
 // vault starts with, and the placeholder exists to name them.
 const DEFAULT_CREATED_TIME_PROPERTY = PLUGIN_SETTINGS.createdTimeProperty;
 const DEFAULT_MODIFIED_TIME_PROPERTY = PLUGIN_SETTINGS.modifiedTimeProperty;
-
-// Description containing proper nouns (not subject to sentence case)
-const OPEN_RANDOM_DESC = Platform.isPhone
-  ? 'When opening a random file, open it in a new tab instead of the same tab.'
-  : 'When opening a random file, open it in a new tab instead of the same tab. Hold Ctrl/Cmd to override.';
-const CONTEXT_MENU_DESC =
-  'Show commands to create new Grid or Masonry base in folder context menus.';
 
 const FEEDBACK_URL = 'https://github.com/churnish/dynamic-views/issues';
 const HELP_URL = 'https://github.com/churnish/dynamic-views/discussions';
@@ -85,7 +82,7 @@ const DEBOUNCED_TEXT_KEYS = [
   'emptyValueMarker',
   'createdTimeProperty',
   'modifiedTimeProperty',
-] as const;
+] as const satisfies readonly SettingKey[];
 
 /** Debounce delay for the free-text fields — the declarative text control
  *  fires on every keystroke, and without this each one would write data.json
@@ -93,7 +90,7 @@ const DEBOUNCED_TEXT_KEYS = [
  *  view answers with a full onDataUpdated()) once per character typed. */
 const TEXT_FIELD_DEBOUNCE_MS = 400;
 
-// Dropdown label maps — one per DisplaySettings string-preset family. Typed as
+// Dropdown label maps — one per string-preset family. Typed as
 // Record<Preset, string> rather than built from the preset arrays, so a preset
 // value added without a matching label here fails to compile.
 const FILE_TYPE_INDICATOR_LABELS: Record<FileTypeIndicatorPreset, string> = {
@@ -141,6 +138,15 @@ const COVER_NAVIGATION_LABELS: Record<CoverNavigationPreset, string> = {
   scrub: 'Scrub',
   slide: 'Slide',
 };
+const REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS: Record<
+  RevealInNotebookNavigatorPreset,
+  string
+> = {
+  'files-folders': 'Files & folders',
+  tags: 'Tags',
+  all: 'Files, folders & tags',
+  disable: 'Disable',
+};
 
 /**
  * Slider control for a DisplaySettings key ranged in DISPLAY_SLIDER_RANGES —
@@ -175,6 +181,26 @@ function momentFormatDesc(remainder: string): DocumentFragment {
     frag.createEl('a', { text: 'Moment', href: MOMENT_FORMAT_URL });
     frag.appendText(remainder);
   });
+}
+
+/** Configures one button of a buttonRow. The row's Setting comes along for a button that needs the row's own element. */
+type ButtonConfigurer = (button: ButtonComponent, setting: Setting) => unknown;
+
+/** A row made only of buttons. `render` rather than `action`, so each button keeps its label instead of the whole row turning into one click target. */
+function buttonRow(
+  name: string,
+  desc: string,
+  buttons: readonly ButtonConfigurer[]
+): SettingDefinitionRender {
+  return {
+    name,
+    desc,
+    render: (setting) => {
+      for (const configure of buttons) {
+        setting.addButton((button) => configure(button, setting));
+      }
+    },
+  };
 }
 
 export class DynamicViewsSettingTab extends PluginSettingTab {
@@ -292,11 +318,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
     return this.plugin.persistenceManager.getPluginSettings()[key];
   }
 
-  /** Read live rather than at definition time — `visible` predicates re-run on refresh */
-  private smartTimestampEnabled(): boolean {
-    return this.plugin.persistenceManager.getPluginSettings().smartTimestamp;
-  }
-
   /**
    * Link to a plugin's page in the community plugin directory.
    *
@@ -376,8 +397,8 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         desc: 'Title, subtitle, text preview, properties.',
         items: [
           {
-            name: 'Hide scroll gradients',
-            desc: 'Do not show a gradient fade on scrollable card text elements.',
+            name: 'Disable scroll fade',
+            desc: 'Do not show an edge fade on scrollable card text elements.',
             control: { type: 'toggle', key: 'hideScrollGradients' },
           },
           {
@@ -495,7 +516,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               },
               {
                 name: 'Hide missing properties',
-                desc: 'Hide properties that the note does not have.',
+                desc: 'Hide properties that the file does not have.',
                 control: { type: 'toggle', key: 'hideMissingProperties' },
               },
               {
@@ -788,22 +809,11 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Cards and view',
-        desc: 'Card shape, interaction effects, view details.',
+        desc: 'Interaction effects, view details.',
         items: [
           {
             type: 'group',
-            heading: 'Cards',
             items: [
-              {
-                name: 'Padding',
-                desc: 'Gap from the card edge to its content.',
-                control: sliderControl('cardPadding'),
-              },
-              {
-                name: 'Corner roundness',
-                desc: 'How round card corners should be.',
-                control: sliderControl('cardBorderRadius'),
-              },
               {
                 name: 'Enlarge',
                 desc: 'Make cards slightly bigger on hover. Does not apply in embedded views.',
@@ -824,21 +834,10 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   key: 'cardHoverNoBackgroundShift',
                 },
               },
-            ],
-          },
-          {
-            type: 'group',
-            heading: 'View',
-            items: [
               {
                 name: 'Show group result count',
                 desc: 'Show the number of files in each group.',
                 control: { type: 'toggle', key: 'showGroupResultCount' },
-              },
-              {
-                name: 'Hide group divider line',
-                desc: 'Do not show a horizontal rule between groups.',
-                control: { type: 'toggle', key: 'hideGroupDividerLine' },
               },
               {
                 name: 'Hide end of view line',
@@ -846,8 +845,8 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 control: { type: 'toggle', key: 'hideEndIndicator' },
               },
               {
-                name: 'Hide embed scroll fade',
-                desc: 'Do not fade the top and bottom edges of embedded views when there is more to scroll.',
+                name: 'Disable embed scroll fade',
+                desc: 'Do not fade the edges of embedded views when there is more to scroll.',
                 control: { type: 'toggle', key: 'hideEmbedScrollFade' },
               },
             ],
@@ -952,14 +951,14 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                         })
                         .toggleClass(
                           'dynamic-views-hidden',
-                          !this.smartTimestampEnabled()
+                          !this.liveSetting('smartTimestamp')
                         );
                     })
                   );
 
                   setting.addToggle((toggle) =>
                     toggle
-                      .setValue(this.smartTimestampEnabled())
+                      .setValue(this.liveSetting('smartTimestamp'))
                       .onChange(async (value) => {
                         await this.setControlValue('smartTimestamp', value);
                         setting.descEl
@@ -985,12 +984,14 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             items: [
               {
                 name: 'Folder commands',
-                desc: CONTEXT_MENU_DESC,
+                desc: 'Show commands to create new Grid or Masonry base in folder context menus.',
                 control: { type: 'toggle', key: 'folderCommands' },
               },
               {
                 name: 'Open random file in new tab',
-                desc: OPEN_RANDOM_DESC,
+                desc: Platform.isPhone
+                  ? 'When opening a random file, open it in a new tab instead of the same tab.'
+                  : 'When opening a random file, open it in a new tab instead of the same tab. Hold Ctrl/Cmd to override.',
                 control: { type: 'toggle', key: 'openRandomInNewTab' },
               },
             ],
@@ -1033,13 +1034,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 control: {
                   type: 'dropdown',
                   key: 'revealInNotebookNavigator',
-                  defaultValue: 'disable',
-                  options: {
-                    'files-folders': 'Files & folders',
-                    tags: 'Tags',
-                    all: 'Files, folders & tags',
-                    disable: 'Disable',
-                  },
+                  options: REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS,
                 },
               },
               {
@@ -1070,9 +1065,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 render: (setting) => {
                   setting.addToggle((toggle) =>
                     toggle
-                      .setValue(
-                        this.getControlValue('showCardLinkCovers') as boolean
-                      )
+                      .setValue(this.liveSetting('showCardLinkCovers'))
                       .onChange(async (value) => {
                         await this.setControlValue('showCardLinkCovers', value);
                       })
@@ -1115,25 +1108,20 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             type: 'group',
             heading: 'Configuration',
             items: [
-              {
-                // `render` rather than `action` so the buttons keep their
-                // labels instead of turning the whole row into a click
-                // target. Import and Export are placeholders until settings
-                // transfer lands.
-                name: 'Back up and restore',
-                desc: 'Export plugin settings to a file, or import from a backup.',
-                render: (setting) => {
-                  setting.addButton((button) => button.setButtonText('Import'));
-                  setting.addButton((button) => button.setButtonText('Export'));
-                },
-              },
-              {
-                // `render` rather than `action` so the button keeps its label
-                // instead of turning the whole row into a click target.
-                name: 'Reset default view settings',
-                desc: 'Clear saved defaults for new plugin views.',
-                render: (setting) => {
-                  setting.addButton((button) =>
+              // Import and Export are placeholders until settings transfer lands.
+              buttonRow(
+                'Back up and restore',
+                'Export plugin settings, or import from a backup.',
+                [
+                  (button) => button.setButtonText('Import'),
+                  (button) => button.setButtonText('Export'),
+                ]
+              ),
+              buttonRow(
+                'Reset default view settings',
+                'Clear saved defaults for new plugin views.',
+                [
+                  (button) =>
                     button.setButtonText('Reset').onClick(async () => {
                       // Single save — clearSettingsTemplates() deletes both keys at
                       // once, so a failure partway through cannot leave one view type
@@ -1144,24 +1132,20 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                       showNotice(
                         'Cleared saved defaults for new plugin views.'
                       );
-                    })
-                  );
-                },
-              },
-              {
-                // `render` rather than `action` so the button keeps its label
-                // instead of turning the whole row into a click target.
-                name: 'Clear settings',
-                desc: 'Reset all plugin settings to default.',
-                render: (setting) => {
-                  setting.addButton((button) =>
+                    }),
+                ]
+              ),
+              buttonRow(
+                'Clear settings',
+                'Reset all plugin settings to default.',
+                [
+                  (button) =>
                     button
                       .setButtonText('Clear')
                       .setDestructive()
-                      .onClick(() => this.confirmClearSettings())
-                  );
-                },
-              },
+                      .onClick(() => this.confirmClearSettings()),
+                ]
+              ),
             ],
           },
         ],
@@ -1175,33 +1159,18 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         type: 'group',
         heading: 'Support',
         items: [
-          {
-            // `render` rather than `action` so the button keeps its label
-            // instead of turning the whole row into a click target.
-            name: 'Help',
-            desc: 'View discussions or ask a question.',
-            render: (setting) => {
-              setting.addButton((button) =>
-                button.setButtonText('Open').onClick(() => {
-                  getOwnerWindow(setting.settingEl).open(HELP_URL, '_blank');
-                })
-              );
-            },
-          },
-          {
-            name: 'Send feedback',
-            desc: 'Request improvements or report bugs.',
-            render: (setting) => {
-              setting.addButton((button) =>
-                button.setButtonText('Open').onClick(() => {
-                  getOwnerWindow(setting.settingEl).open(
-                    FEEDBACK_URL,
-                    '_blank'
-                  );
-                })
-              );
-            },
-          },
+          buttonRow('Help', 'View discussions or ask a question.', [
+            (button, setting) =>
+              button.setButtonText('Open').onClick(() => {
+                getOwnerWindow(setting.settingEl).open(HELP_URL, '_blank');
+              }),
+          ]),
+          buttonRow('Send feedback', 'Request improvements or report bugs.', [
+            (button, setting) =>
+              button.setButtonText('Open').onClick(() => {
+                getOwnerWindow(setting.settingEl).open(FEEDBACK_URL, '_blank');
+              }),
+          ]),
         ],
       },
     ];

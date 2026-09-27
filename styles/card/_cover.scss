@@ -180,7 +180,7 @@
   padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
 }
 
-/* Masonry contain mode OFF: collapse top/bottom bars only (keep left/right) */
+/* Masonry under contain fit, trimming on: collapse top/bottom bars only (keep left/right) — the trimming-off rule below overrides it */
 /* Use min(actual, slider) - shrinks only when image is wider than slider ratio */
 [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
@@ -227,7 +227,7 @@ body:not(
   padding-top: 0;
 }
 
-/* Masonry contain mode ON: use slider value (top/bottom bars visible) */
+/* Masonry under contain fit, trimming off: use slider value (top/bottom bars visible) */
 body:is(
     .dynamic-views-trim-cover-bars-grid,
     .dynamic-views-trim-cover-bars-none

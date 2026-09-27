@@ -70,21 +70,12 @@ export const VIEW_KINDS: readonly ViewKind[] = Object.values(CARD_VIEWS).map(
  * DisplaySettings keys backed by a number slider — the single source for
  * their bounds, for the load-time cleanup that strips an out-of-range stored
  * value, and for the unit DISPLAY_STYLE_OUTPUTS' variable entries carry.
+ *
+ * Every numeric DisplaySettings key, derived rather than listed, so a numeric setting added without a range fails to compile at DISPLAY_SLIDER_RANGES.
  */
-export type SliderKey =
-  | 'backdropOverlayLight'
-  | 'backdropOverlayDark'
-  | 'backdropOverlayBlur'
-  | 'posterOverlayLight'
-  | 'posterOverlayDark'
-  | 'posterOverlayBlur'
-  | 'thumbnailBorderRadius'
-  | 'leftRightCoverHeight'
-  | 'coverBorderRadius'
-  | 'coverInset'
-  | 'cardPadding'
-  | 'cardBorderRadius'
-  | 'compactBreakpoint';
+export type SliderKey = {
+  [K in keyof DisplaySettings]: DisplaySettings[K] extends number ? K : never;
+}[keyof DisplaySettings];
 
 export const DISPLAY_SLIDER_RANGES: Record<
   SliderKey,
@@ -100,8 +91,6 @@ export const DISPLAY_SLIDER_RANGES: Record<
   leftRightCoverHeight: { min: 0, max: 400, step: 5, unit: 'px' },
   coverBorderRadius: { min: 0, max: 64, step: 1, unit: 'px' },
   coverInset: { min: 0, max: 32, step: 1, unit: 'px' },
-  cardPadding: { min: 0, max: 24, step: 1, unit: 'px' },
-  cardBorderRadius: { min: 0, max: 32, step: 1, unit: 'px' },
   compactBreakpoint: { min: 0, max: 800, step: 10, unit: '' },
 };
 
@@ -180,8 +169,6 @@ export const DISPLAY_SETTINGS: DisplaySettings = {
   coverNavigation: 'scrub',
   hideCoverIcon: false,
   // Cards
-  cardPadding: 8,
-  cardBorderRadius: 8,
   cardHoverEnlarge: false,
   cardHoverLift: false,
   cardHoverNoBackgroundShift: false,
@@ -189,7 +176,6 @@ export const DISPLAY_SETTINGS: DisplaySettings = {
   // View
   hideEmbedScrollFade: false,
   hideEndIndicator: false,
-  hideGroupDividerLine: false,
   showGroupResultCount: false,
 };
 

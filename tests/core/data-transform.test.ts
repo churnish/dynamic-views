@@ -6,7 +6,6 @@ import {
   transformBasesEntries,
   resolveBasesProperty,
   applySmartTimestamp,
-  smartTimestampFor,
 } from '../../src/core/data-transform';
 
 import { App, TFile, getLinkpath } from 'obsidian';
@@ -53,13 +52,12 @@ vi.mock('../../src/core/render-utils', () => ({
   ),
   extractTimestamp: vi.fn(() => null),
   isBasesDateValue: vi.fn(() => false),
-  isTimestampToday: vi.fn(() => false),
   isTimestampProperty: vi.fn(() => false),
 }));
 
 // Real implementations for the pure property-display helpers smart-timestamp
-// matching relies on — shared by applySmartTimestamp and smartTimestampFor,
-// which each ran an identical copy of this setup before it was hoisted here.
+// matching relies on — shared by every smart timestamp suite, which each ran an
+// identical copy of this setup before it was hoisted here.
 beforeEach(async () => {
   const { stripNotePrefix, toDisplayName, toSyntaxName } =
     (await import('../../src/core/property-display')) as any;
@@ -535,9 +533,7 @@ describe('data-transform', () => {
       const result = transformBasesEntries(
         mockApp,
         mockEntries,
-        mockSettings,
-        'alphabetical',
-        [],
+        createCardDataContext(mockSettings, 'alphabetical', []),
         textPreviews,
         images
       );
@@ -553,9 +549,7 @@ describe('data-transform', () => {
       const result = transformBasesEntries(
         mockApp,
         [],
-        mockSettings,
-        'alphabetical',
-        [],
+        createCardDataContext(mockSettings, 'alphabetical', []),
         new WeakMap(),
         new WeakMap()
       );
@@ -1392,84 +1386,6 @@ describe('data-transform', () => {
       expect(result).toEqual(['ctd']);
     });
   });
-
-  describe('smartTimestampFor', () => {
-    it('swaps a created property to modified when sorting by modified', () => {
-      expect(
-        smartTimestampFor('created time', 'modified time-desc', makeSettings())
-      ).toBe('modified time');
-    });
-
-    it('swaps a modified property to created when sorting by created', () => {
-      expect(
-        smartTimestampFor('modified time', 'created time-asc', makeSettings())
-      ).toBe('created time');
-    });
-
-    it('leaves the property alone when it already is the sorted timestamp', () => {
-      expect(
-        smartTimestampFor('modified time', 'modified time-desc', makeSettings())
-      ).toBe('modified time');
-    });
-
-    it('leaves a non-timestamp property alone', () => {
-      expect(
-        smartTimestampFor('author', 'modified time-desc', makeSettings())
-      ).toBe('author');
-    });
-
-    it('leaves an empty property alone', () => {
-      expect(smartTimestampFor('', 'modified time-desc', makeSettings())).toBe(
-        ''
-      );
-    });
-
-    it('leaves the property alone when smart timestamps are off', () => {
-      expect(
-        smartTimestampFor(
-          'created time',
-          'modified time-desc',
-          makeSettings({ smartTimestamp: false })
-        )
-      ).toBe('created time');
-    });
-
-    it('leaves the property alone when createdTimeProperty is empty', () => {
-      expect(
-        smartTimestampFor(
-          'created time',
-          'modified time-desc',
-          makeSettings({ createdTimeProperty: '' })
-        )
-      ).toBe('created time');
-    });
-
-    it('leaves the property alone when modifiedTimeProperty is empty', () => {
-      expect(
-        smartTimestampFor(
-          'created time',
-          'created time-asc',
-          makeSettings({ modifiedTimeProperty: '' })
-        )
-      ).toBe('created time');
-    });
-
-    it('leaves the property alone when sorting by neither timestamp', () => {
-      expect(
-        smartTimestampFor('created time', 'name-asc', makeSettings())
-      ).toBe('created time');
-      expect(smartTimestampFor('created time', 'none', makeSettings())).toBe(
-        'created time'
-      );
-    });
-
-    it('matches the property across name forms', () => {
-      // Settings use display names, the normalised property uses the internal name
-      expect(
-        smartTimestampFor('file.ctime', 'modified time-desc', makeSettings())
-      ).toBe('modified time');
-    });
-  });
 });
 
 describe('basesEntryToCardData — colour overrides', () => {
@@ -1877,9 +1793,11 @@ describe('file.backlinks', () => {
     transformBasesEntries(
       app,
       entries,
-      makeSettings({ titleProperty: '' }),
-      'none',
-      visibleProperties,
+      createCardDataContext(
+        makeSettings({ titleProperty: '' }),
+        'none',
+        visibleProperties
+      ),
       new WeakMap(),
       new WeakMap()
     );
@@ -1917,6 +1835,28 @@ describe('file.backlinks', () => {
     transform(app, entries, ['file.links']);
 
     expect(iterateAllRefs).not.toHaveBeenCalled();
+  });
+
+  // A grouped view transforms each group separately, and hands every group of one render the same context
+  it('walks the vault references once for every group sharing a context', () => {
+    const { app, entries, iterateAllRefs } = makeVault();
+    const context = createCardDataContext(
+      makeSettings({ titleProperty: '' }),
+      'none',
+      ['file.backlinks']
+    );
+
+    const groups = [entries.slice(0, 2), entries.slice(2)];
+    const cards = groups.flatMap((group) =>
+      transformBasesEntries(app, group, context, new WeakMap(), new WeakMap())
+    );
+
+    expect(iterateAllRefs).toHaveBeenCalledTimes(1);
+    cards.forEach((card, index) => {
+      expect(card.properties[0].value).toBe(
+        perCardBacklinks(app, entries[index].file)
+      );
+    });
   });
 });
 

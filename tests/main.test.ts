@@ -4,11 +4,20 @@
  * The caches they invalidate are mocked: each cache's own behavior is covered in its module's suite, and the question here is only which invalidators each vault event reaches.
  */
 
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeAll,
+  beforeEach,
+  afterEach,
+} from 'vitest';
 import { TFile } from 'obsidian';
 import { noticeLog, resetNoticeLog } from './__mocks__/obsidian';
 import {
   CARD_VIEWS,
+  PLUGIN_SETTINGS_CHANGE,
   VALID_IMAGE_EXTENSIONS,
   VIEW_KINDS,
 } from '../src/constants';
@@ -553,5 +562,135 @@ describe('onload — image delete and re-create', () => {
     vaultListeners.get('rename')!(note, 'Old/note.md');
 
     expect(invalidateImageResultsReferencing).not.toHaveBeenCalled();
+  });
+});
+
+// The stylesheet reads display settings only as body classes and variables, so every open document must carry them
+describe('onload — display styles', () => {
+  type SettingsListener = (changedKeys: ReadonlySet<string>) => void;
+
+  /** Load a plugin into a workspace holding one popout, keeping the PLUGIN_SETTINGS_CHANGE listener onload() registers. */
+  async function loadWithPopout() {
+    const { app } = makeApp();
+    const popoutDoc = document.implementation.createHTMLDocument('popout');
+    let onSettingsChange: SettingsListener | undefined;
+    const on = vi.fn((name: string, listener: SettingsListener) => {
+      if (name === PLUGIN_SETTINGS_CHANGE) onSettingsChange = listener;
+      return { name };
+    });
+    Object.assign(app.workspace, {
+      on,
+      floatingSplit: { children: [{ doc: popoutDoc }] },
+    });
+    const { default: DynamicViews } =
+      await vi.importActual<typeof import('../main')>('../main.ts');
+    const plugin = new DynamicViews(app as never, {} as never);
+    const registerBasesView = vi.fn(() => true);
+    Object.assign(plugin, {
+      app,
+      addSettingTab: vi.fn(),
+      registerBasesView,
+    });
+    await plugin.onload();
+    expect(onSettingsChange).toBeTypeOf('function');
+    return {
+      plugin,
+      docs: [document, popoutDoc],
+      on,
+      registerBasesView,
+      fire: (changedKeys: ReadonlySet<string>) =>
+        onSettingsChange!(changedKeys),
+    };
+  }
+
+  afterEach(() => {
+    document.body.className = '';
+    document.body.removeAttribute('style');
+  });
+
+  it('writes the classes and variables onto the main document and a popout', async () => {
+    const { docs } = await loadWithPopout();
+
+    for (const doc of docs) {
+      expect(
+        doc.body.classList.contains('dynamic-views-tag-style-outline')
+      ).toBe(true);
+      expect(
+        doc.body.style.getPropertyValue(
+          '--dynamic-views-thumbnail-border-radius'
+        )
+      ).toBe('4px');
+    }
+  });
+
+  it('re-applies them to every document when a display setting changes', async () => {
+    const { plugin, docs, fire } = await loadWithPopout();
+    await plugin.persistenceManager.setPluginSettings({
+      tagStyle: 'fill',
+      thumbnailBorderRadius: 12,
+    });
+
+    fire(new Set(['tagStyle', 'thumbnailBorderRadius']));
+
+    for (const doc of docs) {
+      expect(doc.body.classList.contains('dynamic-views-tag-style-fill')).toBe(
+        true
+      );
+      expect(
+        doc.body.classList.contains('dynamic-views-tag-style-outline')
+      ).toBe(false);
+      expect(
+        doc.body.style.getPropertyValue(
+          '--dynamic-views-thumbnail-border-radius'
+        )
+      ).toBe('12px');
+    }
+  });
+
+  it('leaves every document as it is when no display setting changed', async () => {
+    const { plugin, docs, fire } = await loadWithPopout();
+    await plugin.persistenceManager.setPluginSettings({
+      thumbnailBorderRadius: 12,
+    });
+
+    fire(new Set(['folderCommands']));
+
+    for (const doc of docs) {
+      expect(
+        doc.body.style.getPropertyValue(
+          '--dynamic-views-thumbnail-border-radius'
+        )
+      ).not.toBe('12px');
+    }
+  });
+
+  it('clears them from every document on unload', async () => {
+    const { plugin, docs } = await loadWithPopout();
+
+    plugin.onunload();
+
+    for (const doc of docs) {
+      expect(
+        doc.body.classList.contains('dynamic-views-tag-style-outline')
+      ).toBe(false);
+      expect(
+        doc.body.style.getPropertyValue(
+          '--dynamic-views-thumbnail-border-radius'
+        )
+      ).toBe('');
+    }
+  });
+
+  // Events.trigger dispatches in registration order, and a view's own listener re-measures against the styles this one writes
+  it('registers its listener before any Bases view', async () => {
+    const { on, registerBasesView } = await loadWithPopout();
+
+    const listenerCall = on.mock.calls.findIndex(
+      ([name]) => name === PLUGIN_SETTINGS_CHANGE
+    );
+
+    expect(on.mock.invocationCallOrder[listenerCall]).toBeLessThan(
+      registerBasesView.mock.invocationCallOrder[0]
+    );
   });
 });

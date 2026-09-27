@@ -330,8 +330,8 @@ describe('syncEmbedScrollFade', () => {
     expect(view.embedScrollFade).toBeNull();
   });
 
-  // Hide embed scroll fade moves renderHash, so the render it triggers is what releases the controller
-  it('releases the controller when the fade is hidden', () => {
+  // Disable embed scroll fade moves renderHash, so the render it triggers is what releases the controller
+  it('releases the controller when the fade is disabled', () => {
     createEmbedScrollFade.mockClear();
     const destroy = vi.fn();
     createEmbedScrollFade.mockReturnValue({ update: vi.fn(), destroy });
@@ -2419,6 +2419,7 @@ describe('bindPluginSettingsListener', () => {
     fire: SettingsListener;
     onDataUpdated: Mock;
     remeasureTextMetrics: Mock;
+    remeasurePropertyPairs: Mock;
     contentCache: {
       textPreviews: WeakMap<object, string>;
       images: WeakMap<object, unknown>;
@@ -2427,6 +2428,7 @@ describe('bindPluginSettingsListener', () => {
     let listener: SettingsListener | null = null;
     const onDataUpdated = vi.fn();
     const remeasureTextMetrics = vi.fn();
+    const remeasurePropertyPairs = vi.fn();
     const contentCache = {
       textPreviews: new WeakMap<object, string>(),
       images: new WeakMap<object, unknown>(),
@@ -2458,12 +2460,14 @@ describe('bindPluginSettingsListener', () => {
       contentCache,
       onDataUpdated,
       remeasureTextMetrics,
+      remeasurePropertyPairs,
     }) as { bindPluginSettingsListener: () => void };
     view.bindPluginSettingsListener();
     return {
       fire: (changedKeys) => listener?.(changedKeys),
       onDataUpdated,
       remeasureTextMetrics,
+      remeasurePropertyPairs,
       contentCache,
     };
   }
@@ -2520,7 +2524,7 @@ describe('bindPluginSettingsListener', () => {
       listenerStub();
     const { textPreviews } = contentCache;
 
-    fire(new Set(['cardPadding']));
+    fire(new Set(['fileTypeIndicator']));
 
     expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
     expect(contentCache.textPreviews).toBe(textPreviews);
@@ -2534,6 +2538,105 @@ describe('bindPluginSettingsListener', () => {
     fire(new Set(['listSeparator']));
 
     expect(resetPersistentWidthCache).toHaveBeenCalledTimes(1);
+  });
+
+  // Each step reads what the one before it wrote: the pairs measure against the fresh width cache and the new text metrics, and the no-op pass runs last
+  it.each(['tagStyle', 'dateSeparatorsUnpadded'])(
+    'drops the width cache, then re-measures text metrics, then the pairs, then re-renders, when %s changes',
+    (key) => {
+      const {
+        fire,
+        remeasureTextMetrics,
+        remeasurePropertyPairs,
+        onDataUpdated,
+      } = listenerStub();
+
+      fire(new Set([key]));
+
+      const order = [
+        resetPersistentWidthCache,
+        remeasureTextMetrics,
+        remeasurePropertyPairs,
+        onDataUpdated,
+      ].map((mock) => {
+        expect(mock).toHaveBeenCalledTimes(1);
+        return mock.mock.invocationCallOrder[0];
+      });
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+    }
+  );
+
+  // Hyphenation moves title text inside the card box but no property text, so the pairs keep their widths
+  it('re-measures text metrics but not the pairs for a CSS-only key that moves no property text', () => {
+    const { fire, remeasureTextMetrics, remeasurePropertyPairs } =
+      listenerStub();
+
+    fire(new Set(['titleHyphenate']));
+
+    expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
+    expect(remeasurePropertyPairs).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// bindFontChangeRemeasure — what a css-change redoes
+// ---------------------------------------------------------------------------
+
+describe('bindFontChangeRemeasure', () => {
+  /** Real prototype, with the two passes the handler runs stubbed so their order can be read. */
+  function cssChangeStub(connected = true): {
+    fire: () => void;
+    invalidateCardMetrics: Mock;
+    reclipPostersForTextMetrics: Mock;
+  } {
+    let listener: (() => void) | null = null;
+    // Abstract on CardViewShared, so the prototype has none to fall back on
+    const invalidateCardMetrics = vi.fn();
+    const reclipPostersForTextMetrics = vi.fn();
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      containerEl: { isConnected: connected },
+      app: {
+        workspace: {
+          on: vi.fn((name: string, callback: () => void) => {
+            if (name === 'css-change') listener = callback;
+            return {};
+          }),
+        },
+      },
+      invalidateCardMetrics,
+      reclipPostersForTextMetrics,
+    }) as { bindFontChangeRemeasure: () => void };
+    view.bindFontChangeRemeasure();
+    return {
+      fire: () => listener?.(),
+      invalidateCardMetrics,
+      reclipPostersForTextMetrics,
+    };
+  }
+
+  // Card padding changes only through a snippet or theme, and no render follows to re-read the padding content-hidden cards are sized by
+  it('invalidates the cached card metrics before re-clipping', () => {
+    const { fire, invalidateCardMetrics, reclipPostersForTextMetrics } =
+      cssChangeStub();
+
+    fire();
+
+    expect(invalidateCardMetrics).toHaveBeenCalledTimes(1);
+    expect(reclipPostersForTextMetrics).toHaveBeenCalledTimes(1);
+    expect(invalidateCardMetrics.mock.invocationCallOrder[0]).toBeLessThan(
+      reclipPostersForTextMetrics.mock.invocationCallOrder[0]
+    );
+  });
+
+  // A detached view's cards compute no padding, so a read there would cache NaN
+  it('leaves the cached card metrics alone in a detached view', () => {
+    const { fire, invalidateCardMetrics, reclipPostersForTextMetrics } =
+      cssChangeStub(false);
+
+    fire();
+
+    expect(invalidateCardMetrics).not.toHaveBeenCalled();
+    expect(reclipPostersForTextMetrics).toHaveBeenCalledTimes(1);
   });
 });
 

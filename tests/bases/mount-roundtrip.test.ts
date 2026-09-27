@@ -793,6 +793,76 @@ describe('Grid observeAfterMount', () => {
 });
 
 // ---------------------------------------------------------------------------
+// invalidateCardMetrics — a CSS padding change re-sizes the hidden cards
+// ---------------------------------------------------------------------------
+
+// A padding change from a snippet or theme takes no render, so the padding both views cache from their first measured card went stale while content-hidden cards kept sizing themselves by it
+describe.each([
+  { view: 'Grid', proto: DynamicViewsGridView.prototype },
+  { view: 'Masonry', proto: DynamicViewsMasonryView.prototype },
+])('$view invalidateCardMetrics', ({ proto: viewProto }) => {
+  interface MetricsStub {
+    cardVerticalPadding: number | null;
+    virtualItems: VirtualItem[];
+    invalidateCardMetrics: () => void;
+  }
+
+  /** The real view methods over just the two fields they read. */
+  function makeMetricsStub(
+    items: VirtualItem[],
+    cachedPadding: number | null
+  ): MetricsStub {
+    return Object.assign(Object.create(viewProto) as MetricsStub, {
+      cardVerticalPadding: cachedPadding,
+      virtualItems: items,
+    });
+  }
+
+  /** A mounted card whose computed padding is `top` + `bottom`, as the stylesheet would give it. */
+  function mountedCard(top: number, bottom: number, hidden: boolean) {
+    const el = document.createElement('div');
+    el.style.paddingTop = `${top}px`;
+    el.style.paddingBottom = `${bottom}px`;
+    if (hidden) {
+      el.classList.add(CONTENT_HIDDEN_CLASS);
+      el.style.setProperty('contain-intrinsic-height', '234px');
+    }
+    return makeItem({ el, height: 250 });
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('re-sizes every content-hidden card from one fresh padding read', () => {
+    const readStyle = vi.spyOn(window, 'getComputedStyle');
+    // The new padding, 12 + 12, on every card; the old one was 8 + 8
+    const hidden = [mountedCard(12, 12, true), mountedCard(12, 12, true)];
+    const visible = mountedCard(12, 12, false);
+    const stub = makeMetricsStub([visible, ...hidden], 16);
+
+    stub.invalidateCardMetrics();
+
+    expect(readStyle).toHaveBeenCalledTimes(1);
+    expect(stub.cardVerticalPadding).toBe(24);
+    for (const item of hidden) {
+      expect(item.el!.style.getPropertyValue('contain-intrinsic-height')).toBe(
+        '226px'
+      );
+    }
+    expect(visible.el!.style.getPropertyValue('contain-intrinsic-height')).toBe(
+      ''
+    );
+  });
+
+  it('drops the cached padding for the next mount to read when no card is mounted', () => {
+    const stub = makeMetricsStub([makeItem(), makeItem()], 16);
+
+    stub.invalidateCardMetrics();
+
+    expect(stub.cardVerticalPadding).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Masonry syncVirtualScroll post-mount pass
 // ---------------------------------------------------------------------------
 

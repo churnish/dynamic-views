@@ -45,6 +45,7 @@ import {
   applyCssOnlySettings,
   IMAGE_ASPECT_RATIO_VAR,
   type CardHandle,
+  type CardKeyboardNavHooks,
 } from './shared-renderer';
 import {
   PANE_MULTIPLIER,
@@ -60,6 +61,7 @@ import {
   DEFERRED_MOUNT_THRESHOLD,
   FALLBACK_PANE_HEIGHT,
   EPHEMERAL_OVERFETCH,
+  CARD_HEIGHT_DRIFT_TOLERANCE_PX,
 } from '../core/constants';
 import {
   setupBasesSwipePrevention,
@@ -185,6 +187,23 @@ export class DynamicViewsGridView extends CardViewShared {
     return this.observerWindow ?? window;
   }
   private feedContainerRef: { current: HTMLElement | null } = { current: null };
+  /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the two indices. Declared after the ref it captures, which is never reassigned. */
+  private readonly keyboardNavHooks: CardKeyboardNavHooks = {
+    containerRef: this.feedContainerRef,
+    onFocusChange: (newIndex) => {
+      this.focusState.cardIndex = newIndex;
+    },
+    onHoverStart: (el) => {
+      this.focusState.hoveredEl = el;
+    },
+    onHoverEnd: () => {
+      this.focusState.hoveredEl = null;
+    },
+    getVirtualRects: () => this.getVirtualRects(),
+    onMountItem: (idx) => this.mountVirtualItemByIndex(idx),
+    onCardDeleteRequested: (path) => this.recordPendingDeleteFocus(path),
+    onCardDeleteSettled: (path) => this.expirePendingDeleteFocus(path),
+  };
   private previousVirtualItemCount: number = 0;
   private isUpdatingColumns: boolean = false;
   private lastColumnCount: number = 0;
@@ -376,9 +395,7 @@ export class DynamicViewsGridView extends CardViewShared {
     const cards = transformBasesEntries(
       this.app,
       entries,
-      settings,
-      sortMethod,
-      this.config.getOrder(),
+      createCardDataContext(settings, sortMethod, this.config.getOrder()),
       this.contentCache.textPreviews,
       this.contentCache.images
     );
@@ -1305,6 +1322,13 @@ export class DynamicViewsGridView extends CardViewShared {
       this.focusCleanup?.();
       this.focusCleanup = initializeContainerFocus(feedEl);
 
+      // One context for every group this render transforms, so a grouped view resolves its property lists and backlink index once rather than once per group
+      const cardDataContext = createCardDataContext(
+        settings,
+        sortMethod,
+        visibleProperties
+      );
+
       // Render groups with headers
       let displayedSoFar = 0;
       for (const processedGroup of processedGroups) {
@@ -1359,9 +1383,7 @@ export class DynamicViewsGridView extends CardViewShared {
         const cards = transformBasesEntries(
           this.app,
           groupEntries,
-          settings,
-          sortMethod,
-          visibleProperties,
+          cardDataContext,
           this.contentCache.textPreviews,
           this.contentCache.images
         );
@@ -1853,24 +1875,9 @@ export class DynamicViewsGridView extends CardViewShared {
       entry,
       settings,
       {
+        ...this.keyboardNavHooks,
         index,
         focusableCardIndex: this.focusState.cardIndex,
-        containerRef: this.feedContainerRef,
-        onFocusChange: (newIndex: number) => {
-          this.focusState.cardIndex = newIndex;
-        },
-        onHoverStart: (el: HTMLElement) => {
-          this.focusState.hoveredEl = el;
-        },
-        onHoverEnd: () => {
-          this.focusState.hoveredEl = null;
-        },
-        getVirtualRects: () => this.getVirtualRects(),
-        onMountItem: (idx: number) => this.mountVirtualItemByIndex(idx),
-        onCardDeleteRequested: (path: string | null) =>
-          this.recordPendingDeleteFocus(path),
-        onCardDeleteSettled: (path: string) =>
-          this.expirePendingDeleteFocus(path),
       },
       renderOptions
     );
@@ -2220,6 +2227,12 @@ export class DynamicViewsGridView extends CardViewShared {
       let newCardsRendered = 0;
       const startIndex = prevCount;
       const newCardEls: HTMLElement[] = [];
+      // One context for every group this batch transforms — see the render loop's
+      const cardDataContext = createCardDataContext(
+        settings,
+        sortMethod,
+        this.config.getOrder()
+      );
 
       for (const processedGroup of processedGroups) {
         if (displayedSoFar >= currCount) break;
@@ -2297,9 +2310,7 @@ export class DynamicViewsGridView extends CardViewShared {
         const cards = transformBasesEntries(
           this.app,
           groupEntries,
-          settings,
-          sortMethod,
-          this.config.getOrder(),
+          cardDataContext,
           this.contentCache.textPreviews,
           this.contentCache.images
         );
@@ -2615,6 +2626,14 @@ export class DynamicViewsGridView extends CardViewShared {
     const cs = win.getComputedStyle(el);
     this.cardVerticalPadding =
       parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  }
+
+  protected invalidateCardMetrics(): void {
+    this.cardVerticalPadding = null;
+    const sample = this.virtualItems.find((item) => item.el)?.el;
+    if (!sample) return;
+    this.cacheCardVerticalPadding(sample);
+    this.resizeContentHiddenCards(this.cardVerticalPadding ?? 0);
   }
 
   private measureAllCardPositions(): void {
@@ -3144,9 +3163,10 @@ export class DynamicViewsGridView extends CardViewShared {
       ) {
         if (item.el && !item.el.classList.contains(CONTENT_HIDDEN_CLASS)) {
           item.el.classList.add(CONTENT_HIDDEN_CLASS);
-          item.el.style.setProperty(
-            'contain-intrinsic-height',
-            `${Math.max(0, item.height - (this.cardVerticalPadding ?? 0))}px`
+          this.writeHiddenCardHeight(
+            item.el,
+            item.height,
+            this.cardVerticalPadding ?? 0
           );
         }
       } else if (itemTop >= unmountBottom || itemBottom <= unmountTop) {
@@ -3367,7 +3387,11 @@ export class DynamicViewsGridView extends CardViewShared {
     // Check for height drift in mounted cards
     let needsReposition = false;
     for (const item of this.virtualItems) {
-      if (item.el && Math.abs(item.el.offsetHeight - item.height) > 1) {
+      if (
+        item.el &&
+        Math.abs(item.el.offsetHeight - item.height) >
+          CARD_HEIGHT_DRIFT_TOLERANCE_PX
+      ) {
         needsReposition = true;
         break;
       }

@@ -45,8 +45,18 @@
       flex-direction: row;
     }
 
-    /* Override flex-direction for no-image cards in Masonry */
-    .card:not([class*='card-thumbnail-']):not([class*='card-cover-'])
+    /* Override flex-direction for no-image cards in Masonry. Position classes enumerated rather than [class*=], to avoid substring invalidation on every class change; two :not()s, one per format, keep the specificity the two attribute tests had. */
+    .card:not(
+        .card-thumbnail-top,
+        .card-thumbnail-bottom,
+        .card-thumbnail-left,
+        .card-thumbnail-right
+      ):not(
+        .card-cover-top,
+        .card-cover-bottom,
+        .card-cover-left,
+        .card-cover-right
+      )
       .card-previews {
       flex-direction: row;
     }

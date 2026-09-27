@@ -23,6 +23,7 @@ import type {
   HIDE_EMPTY_PROPERTIES_PRESETS,
   PROPERTY_ALIGNMENT_PRESETS,
   TAG_STYLE_PRESETS,
+  REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS,
 } from './core/preset-values';
 
 /** The two Bases view types Dynamic Views registers. */
@@ -56,6 +57,10 @@ export type PropertyAlignmentPreset =
 
 /** Visual appearance of tags */
 export type TagStylePreset = (typeof TAG_STYLE_PRESETS)[number];
+
+/** Which presses reveal in Notebook Navigator instead of the default file explorer */
+export type RevealInNotebookNavigatorPreset =
+  (typeof REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS)[number];
 
 /**
  * Settings previously configured through a third-party settings plugin — now
@@ -134,8 +139,6 @@ export interface DisplaySettings {
   coverNavigation: CoverNavigationPreset;
   hideCoverIcon: boolean;
   // Cards
-  cardPadding: number;
-  cardBorderRadius: number;
   cardHoverEnlarge: boolean;
   cardHoverLift: boolean;
   cardHoverNoBackgroundShift: boolean;
@@ -143,7 +146,6 @@ export interface DisplaySettings {
   // View
   hideEmbedScrollFade: boolean;
   hideEndIndicator: boolean;
-  hideGroupDividerLine: boolean;
   showGroupResultCount: boolean;
 }
 
@@ -155,7 +157,7 @@ export interface PluginSettings extends DisplaySettings {
   createdTimeProperty: string;
   modifiedTimeProperty: string;
   preventSidebarSwipe: boolean;
-  revealInNotebookNavigator: 'disable' | 'files-folders' | 'tags' | 'all';
+  revealInNotebookNavigator: RevealInNotebookNavigatorPreset;
   showYoutubeThumbnails: boolean;
   showCardLinkCovers: boolean;
   folderCommands: boolean;

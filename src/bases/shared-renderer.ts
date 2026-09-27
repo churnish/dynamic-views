@@ -95,6 +95,7 @@ import {
 } from '../core/view-validation';
 import { createConfigGetters } from '../core/settings-schema';
 import { applyOpenFileActionClass } from '../core/open-file-action';
+import { hasCardImage } from '../core/virtual-scroll';
 import { releaseCustomClasses } from './change-detection';
 import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
@@ -121,6 +122,7 @@ import {
   canHover,
   canHoverInput,
   canPrimaryHover,
+  containerReadsHoverCard,
   deferContainerHoverDrop,
   isHoverPointer,
   markContainerHoverCard,
@@ -128,6 +130,7 @@ import {
   setupHoverIntent,
   setupTouchPress,
 } from '../core/hover-and-touch';
+import { parseCssTimeMs } from '../utils/css-time';
 import {
   setupFrameRecovery,
   setupTouchSwipeNavigation,
@@ -244,6 +247,12 @@ function measureTitleInkRects(link: HTMLElement): InkRect[] {
 }
 
 export type { CardHandle } from '../core/card-data';
+
+/** renderCard's keyboard navigation option minus the two indices that differ per card — the part a view builds once and hands every card it renders. */
+export type CardKeyboardNavHooks = Omit<
+  NonNullable<Parameters<SharedCardRenderer['renderCard']>[4]>,
+  'index' | 'focusableCardIndex'
+>;
 
 const PAIRED_PROPERTY_CLASSES = [
   'dynamic-views-paired-property-left',
@@ -607,7 +616,7 @@ export function applyViewContainerStyles(
   const gapValue = `${Platform.isPhone ? PHONE_CARD_GAP : settings.cardGap}px`;
   if (container.style.getPropertyValue(gapVar) !== gapValue) {
     container.style.setProperty(gapVar, gapValue);
-    clearCardSpacingCache();
+    clearCardSpacingCache(container);
   }
 
   // Platform-resolved alias. The -desktop/-phone pair above is what the `gap`
@@ -1418,12 +1427,12 @@ interface CardRenderContext {
 /** Read `--anim-duration-moderate` from a connected element. A card built into Masonry's detached scratch parent has no computed style to read, so its document's body stands in: Obsidian declares the duration on body, and every card inherits it from there. */
 function readAnimDurationModerate(el: HTMLElement): number | undefined {
   const source = el.isConnected ? el : el.ownerDocument.body;
-  const duration = parseInt(
+  const duration = parseCssTimeMs(
     getOwnerWindow(source)
       .getComputedStyle(source)
       .getPropertyValue('--anim-duration-moderate')
   );
-  return !isNaN(duration) && duration > 0 ? duration : undefined;
+  return duration !== null && duration > 0 ? duration : undefined;
 }
 
 /** The render's `--anim-duration-moderate`, read from the first multi-image surface that asks — one computed-style read per render rather than one per scrubbable image. */
@@ -1519,9 +1528,8 @@ export class SharedCardRenderer {
   private readonly cardSizeStates = new WeakMap<Element, CardSizeState>();
   private viewerCleanupFns: Map<HTMLElement, () => void> = new Map();
   private viewerClones: Map<HTMLElement, HTMLElement> = new Map();
-  private slideshowCleanups: (() => void)[] = [];
-  private cardScopes: Scope[] = [];
-  private cardAbortControllers: AbortController[] = [];
+  /** Every rendered card's controller, each dropped as its card unmounts: an aborted signal keeps every abort listener registered without `once`, and those reach the card's detached DOM. */
+  private cardAbortControllers = new Set<AbortController>();
   private propertyRerenderController = new Map<HTMLElement, AbortController>();
   private subtitleRerenderController = new Map<HTMLElement, AbortController>();
   private urlButtonRerenderController = new Map<HTMLElement, AbortController>();
@@ -1716,22 +1724,15 @@ export class SharedCardRenderer {
     this.cardSizeObserver = null;
     this.cardSizeObserverWin = null;
 
-    // Cleanup slideshow event listeners
-    this.slideshowCleanups.forEach((cleanup) => cleanup());
-    this.slideshowCleanups = [];
-
     // Pop any active scope to prevent scope leak on unmount
     if (this.activeScope) {
       this.app.keymap.popScope(this.activeScope);
       this.activeScope = null;
     }
 
-    // Clear scope references
-    this.cardScopes = [];
-
-    // Abort all card event listeners
+    // Abort all card event listeners, Slide covers' included
     this.cardAbortControllers.forEach((controller) => controller.abort());
-    this.cardAbortControllers = [];
+    this.cardAbortControllers.clear();
 
     // Abort all rerender-specific controllers
     for (const map of [
@@ -1985,9 +1986,6 @@ export class SharedCardRenderer {
       skipImageFade?: boolean;
     }
   ): CardHandle {
-    // Snapshot the slideshow cleanup count for per-card resource collection
-    const slideshowsBefore = this.slideshowCleanups.length;
-
     // Resolved up front because the open-on-title fallback below has to know
     // whether a title will render at all. Pure and cheap, and the single result
     // feeds both the fallback and the header — no extra work on this hot path.
@@ -2044,10 +2042,11 @@ export class SharedCardRenderer {
 
     // A colour, icon or emoji poster is a poster: it hides its content behind
     // the same reveal an image poster does.
+    // hasCardImage is the one definition of a card having an image, so an empty URL list counts as none here as it does everywhere else
     const isPosterClickReveal =
       isPoster &&
       hasImageSource &&
-      (card.imageUrl || card.imageColor || card.imageIcon || card.imageEmoji) &&
+      hasCardImage(card) &&
       settings.posterInteractToShowDetails &&
       this.app.isMobile;
 
@@ -2063,7 +2062,7 @@ export class SharedCardRenderer {
 
     // Create AbortController for event listener cleanup
     const abortController = new AbortController();
-    this.cardAbortControllers.push(abortController);
+    this.cardAbortControllers.add(abortController);
     const { signal } = abortController;
 
     // Keyboard navigation setup (roving tabindex pattern)
@@ -2147,7 +2146,6 @@ export class SharedCardRenderer {
       } else {
         cardScope.register([], 'Delete', trashCardFile);
       }
-      this.cardScopes.push(cardScope);
 
       // Update focus state and push scope when card receives focus
       cardEl.addEventListener(
@@ -2327,14 +2325,15 @@ export class SharedCardRenderer {
           // tablet with a trackpad still zooms, and a finger on that same tablet
           // does not, because the press source never claims 'hover'.
           setInteractSource(cardEl, 'hover', true);
-          markContainerHoverCard(cardEl);
+          // Asked per hover rather than resolved into the render context: Enlarge and Lift re-render nothing when toggled, so a render-time answer would miss either being turned on
+          if (containerReadsHoverCard(cardEl)) markContainerHoverCard(cardEl);
           keyboardNav?.onHoverStart?.(cardEl);
         },
         () => {
           // Image viewer overlay triggers pointerleave — keep hover state
           if (cardEl.classList.contains('viewer-active')) return;
           setInteractSource(cardEl, 'hover', false);
-          deferContainerHoverDrop(cardEl);
+          if (containerReadsHoverCard(cardEl)) deferContainerHoverDrop(cardEl);
           keyboardNav?.onHoverEnd?.();
         },
         signal
@@ -3165,16 +3164,14 @@ export class SharedCardRenderer {
       lastClipHeight: 0,
     });
 
-    // Collect per-card resources added during rendering (slideshows)
-    const cardSlideshows = this.slideshowCleanups.slice(slideshowsBefore);
-
     // Per-card cleanup for individual teardown (virtual scrolling)
     // All operations are idempotent — safe if batch cleanup() also runs
     const cleanup = () => {
       abortController.abort();
+      // Dropped here rather than at the next full render, or a scroll session would keep every card it ever mounted reachable until then
+      this.cardAbortControllers.delete(abortController);
       this.cardSizeObserver?.unobserve(cardEl);
       this.cardSizeStates.delete(cardEl);
-      for (const fn of cardSlideshows) fn();
       // Pop scope if this card was focused (blur listener removed by abort, so popScope never fires)
       if (cardScope && this.activeScope === cardScope) {
         this.app.keymap.popScope(cardScope);
@@ -3192,6 +3189,7 @@ export class SharedCardRenderer {
     if (!observer || win !== this.cardSizeObserverWin) {
       observer?.disconnect();
       // The owner window's own constructor — an observer built in another window never delivers for this window's elements
+      // Its compact toggles read the rendered settings, as Masonry's layout observer and every render-time pass do — never the live plugin settings, which run ahead of the cards until the re-render a breakpoint change triggers
       observer = new win.ResizeObserver((entries) =>
         this.handleCardResize(entries)
       );
@@ -3204,8 +3202,8 @@ export class SharedCardRenderer {
 
   /** One delivery for every card that resized: all size reads first, then the compact and thumbnail writes, then pair measurement and poster clipping each batched across the resized cards. */
   private handleCardResize(entries: ResizeObserverEntry[]): void {
-    const breakpoint =
-      this.plugin.persistenceManager.getPluginSettings().compactBreakpoint;
+    // Read at delivery rather than captured at construction: the observer outlives the render that built it, while every card render or in-place update refreshes the context. The context exists whenever the observer does — cleanup() drops both, and the next card drawn rebuilds both.
+    const breakpoint = this.renderContext?.settings.compactBreakpoint ?? 0;
     const resized: Array<{
       cardEl: HTMLElement;
       state: CardSizeState;
@@ -3394,7 +3392,8 @@ export class SharedCardRenderer {
           'cover',
           settings,
           effectiveOpenOnTitle,
-          card.path
+          card.path,
+          signal
         );
       } else {
         const imageEl = coverWrapper.createDiv('card-cover');
@@ -3438,16 +3437,13 @@ export class SharedCardRenderer {
      * propagation — the card-level handler cannot compensate.
      */
     effectiveOpenOnTitle: boolean,
-    cardPath: string
+    cardPath: string,
+    /** The card's own signal, so the slideshow comes down with its card as a scrub surface does, and the renderer keeps nothing per slideshow for an unmounted card. */
+    signal: AbortSignal
   ): void {
     const cardEl = slideshowEl.closest<HTMLElement>('.card');
     if (!cardEl) return;
     const context = this.renderContextFor(settings, cardEl);
-
-    // Create AbortController for cleanup
-    const controller = new AbortController();
-    const { signal } = controller;
-    this.slideshowCleanups.push(() => controller.abort());
 
     // Create image embed with two stacked images
     const imageEmbedContainer = slideshowEl.createDiv(

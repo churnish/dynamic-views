@@ -7,6 +7,7 @@ import {
   canPointerSwipe,
   canPrimaryHover,
   cardReadsHoverScale,
+  containerReadsHoverCard,
   deferContainerHoverDrop,
   isHoverPointer,
   isTouchPointer,
@@ -54,7 +55,7 @@ describe('setupHoverIntent', () => {
     controller = new AbortController();
   });
 
-  it('✓ pointermove after pointerenter activates', () => {
+  it('pointermove after pointerenter activates', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
 
     fire(el, 'pointerenter');
@@ -63,7 +64,7 @@ describe('setupHoverIntent', () => {
     expect(onActivate).toHaveBeenCalledTimes(1);
   });
 
-  it('✓ pointerenter alone does NOT trigger onActivate', () => {
+  it('pointerenter alone does NOT trigger onActivate', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
 
     fire(el, 'pointerenter');
@@ -71,7 +72,7 @@ describe('setupHoverIntent', () => {
     expect(onActivate).not.toHaveBeenCalled();
   });
 
-  it('✓ pointermove without a preceding pointerenter triggers onActivate (first move)', () => {
+  it('pointermove without a preceding pointerenter triggers onActivate (first move)', () => {
     // No pointerenter fired — the element starts with hasMoved = false,
     // so the very first pointermove should activate.
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
@@ -81,7 +82,7 @@ describe('setupHoverIntent', () => {
     expect(onActivate).toHaveBeenCalledTimes(1);
   });
 
-  it('✓ multiple pointermove events only trigger onActivate once', () => {
+  it('multiple pointermove events only trigger onActivate once', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
 
     fire(el, 'pointerenter');
@@ -92,7 +93,7 @@ describe('setupHoverIntent', () => {
     expect(onActivate).toHaveBeenCalledTimes(1);
   });
 
-  it('✓ pointerleave triggers onDeactivate and resets state so next enter+move re-activates', () => {
+  it('pointerleave triggers onDeactivate and resets state so next enter+move re-activates', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
 
     // First hover cycle
@@ -109,7 +110,7 @@ describe('setupHoverIntent', () => {
     expect(onActivate).toHaveBeenCalledTimes(2);
   });
 
-  it('✓ aborting the signal removes all listeners and suppresses further callbacks', () => {
+  it('aborting the signal removes all listeners and suppresses further callbacks', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
 
     controller.abort();
@@ -122,7 +123,7 @@ describe('setupHoverIntent', () => {
     expect(onDeactivate).not.toHaveBeenCalled();
   });
 
-  it('✓ omitting onDeactivate adds no pointerleave listener', () => {
+  it('omitting onDeactivate adds no pointerleave listener', () => {
     setupHoverIntent(el, onActivate, undefined, controller.signal);
 
     const addEventSpy = vi.spyOn(el, 'addEventListener');
@@ -208,7 +209,7 @@ describe('setupHoverIntent', () => {
     expect(onDeactivate).not.toHaveBeenCalled();
   });
 
-  it('✓ re-entry after leave activates twice total', () => {
+  it('re-entry after leave activates twice total', () => {
     setupHoverIntent(el, onActivate, onDeactivate, controller.signal);
 
     // First full cycle
@@ -254,12 +255,12 @@ describe('isHoverPointer', () => {
 });
 
 describe('canHover', () => {
-  it('returns true when (hover: hover) matches', () => {
+  it('returns true when (any-hover: hover) matches', () => {
     window.matchMedia = vi.fn(() => ({ matches: true })) as any;
     expect(canHover()).toBe(true);
   });
 
-  it('returns false when (hover: hover) does not match', () => {
+  it('returns false when (any-hover: hover) does not match', () => {
     window.matchMedia = vi.fn(() => ({ matches: false })) as any;
     expect(canHover()).toBe(false);
   });
@@ -799,9 +800,10 @@ describe('deferContainerHoverDrop', () => {
     expect(() => deferContainerHoverDrop(card)).not.toThrow();
   });
 
-  // Regression coverage for the slot-aware selector: the old per-child loop
-  // saw only slots (never `.card`) once a card sits one level deeper, so it
-  // fell through and dropped the raise while another card was still hovered.
+  // Regression coverage for the slot-aware scan: a loop that tested the
+  // container's own children for `.card` saw only slots once a card sits one
+  // level deeper, so it fell through and dropped the raise while another card
+  // was still hovered.
   it('keeps has-hover-card while a card inside a slot is still hovered', () => {
     const container = document.createElement('div');
     container.classList.add('bases-cards-group');
@@ -871,35 +873,51 @@ describe('deferContainerHoverDrop', () => {
     expect(container.classList.contains('has-hover-card')).toBe(false);
     vi.restoreAllMocks();
   });
+
+  // Two exits in a row each arm a drop, and the first to fire leaves the second nothing to do
+  it('reads no slot once an earlier drop has taken the class down', () => {
+    const container = document.createElement('div');
+    container.classList.add('bases-cards-group', 'has-hover-card');
+    const card = addSlottedCard(container);
+    const readChildren = vi.spyOn(container, 'children', 'get');
+
+    deferContainerHoverDrop(card);
+    container.classList.remove('has-hover-card');
+    vi.advanceTimersByTime(150);
+
+    expect(readChildren).not.toHaveBeenCalled();
+    expect(container.classList.contains('has-hover-card')).toBe(false);
+    readChildren.mockRestore();
+  });
 });
+
+/** Nest a card inside the given ancestors, outermost first, each a class string plus optional data-type. */
+function cardInside(...ancestors: Array<{ cls: string; type?: string }>): {
+  card: HTMLElement;
+  container: HTMLElement;
+} {
+  let parent: HTMLElement = document.body;
+  for (const { cls, type } of ancestors) {
+    const el = document.createElement('div');
+    el.className = cls;
+    if (type) el.dataset.type = type;
+    parent.appendChild(el);
+    parent = el;
+  }
+  const container = document.createElement('div');
+  container.className = 'dynamic-views';
+  parent.appendChild(container);
+  const card = document.createElement('div');
+  card.className = 'card';
+  container.appendChild(card);
+  return { card, container };
+}
 
 describe('cardReadsHoverScale', () => {
   afterEach(() => {
     document.body.className = '';
     document.body.replaceChildren();
   });
-
-  /** Nest a card inside the given ancestors, outermost first, each a class string plus optional data-type. */
-  function cardInside(...ancestors: Array<{ cls: string; type?: string }>): {
-    card: HTMLElement;
-    container: HTMLElement;
-  } {
-    let parent: HTMLElement = document.body;
-    for (const { cls, type } of ancestors) {
-      const el = document.createElement('div');
-      el.className = cls;
-      if (type) el.dataset.type = type;
-      parent.appendChild(el);
-      parent = el;
-    }
-    const container = document.createElement('div');
-    container.className = 'dynamic-views';
-    parent.appendChild(container);
-    const card = document.createElement('div');
-    card.className = 'card';
-    container.appendChild(card);
-    return { card, container };
-  }
 
   it('is true for a card in a Bases leaf on desktop', () => {
     const { card } = cardInside({
@@ -944,6 +962,49 @@ describe('cardReadsHoverScale', () => {
       { cls: 'bases-view' }
     );
     expect(cardReadsHoverScale(card)).toBe(false);
+  });
+});
+
+describe('containerReadsHoverCard', () => {
+  afterEach(() => {
+    document.body.className = '';
+    document.body.replaceChildren();
+  });
+
+  const BASES_LEAF = { cls: 'workspace-leaf-content', type: 'bases' };
+
+  // Both hover effects are off by default, and they are the raise's only reason to exist
+  it('is false for a card in a Bases leaf with neither Enlarge nor Lift on', () => {
+    const { card } = cardInside(BASES_LEAF);
+    expect(containerReadsHoverCard(card)).toBe(false);
+  });
+
+  it.each([
+    'dynamic-views-card-hover-enlarge',
+    'dynamic-views-card-hover-lift',
+  ])('is true under %s for a card in a Bases leaf on desktop', (effect) => {
+    document.body.classList.add(effect);
+    const { card } = cardInside(BASES_LEAF);
+    expect(containerReadsHoverCard(card)).toBe(true);
+  });
+
+  it('is false under a body carrying is-mobile, Enlarge on or not', () => {
+    document.body.classList.add(
+      'dynamic-views-card-hover-enlarge',
+      'is-mobile'
+    );
+    const { card } = cardInside(BASES_LEAF);
+    expect(containerReadsHoverCard(card)).toBe(false);
+  });
+
+  it('is false for a card in a note, Enlarge on or not', () => {
+    document.body.classList.add('dynamic-views-card-hover-enlarge');
+    const { card } = cardInside(
+      { cls: 'workspace-leaf-content', type: 'markdown' },
+      { cls: 'internal-embed bases-embed' },
+      { cls: 'bases-view' }
+    );
+    expect(containerReadsHoverCard(card)).toBe(false);
   });
 });
 

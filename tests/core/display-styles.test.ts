@@ -32,7 +32,9 @@ describe('resolveDisplayStyles', () => {
 
   it('appends the configured unit to a pixel variable', () => {
     expect(variables.get('--dynamic-views-backdrop-overlay-blur')).toBe('0px');
-    expect(variables.get('--dynamic-views-card-padding')).toBe('8px');
+    expect(variables.get('--dynamic-views-thumbnail-border-radius')).toBe(
+      '4px'
+    );
   });
 
   it('leaves a unitless variable as a bare number', () => {
@@ -56,8 +58,10 @@ describe('applyDisplayStyles', () => {
       document.body.classList.contains('dynamic-views-file-type-flair')
     ).toBe(false);
     expect(
-      document.body.style.getPropertyValue('--dynamic-views-card-padding')
-    ).toBe('8px');
+      document.body.style.getPropertyValue(
+        '--dynamic-views-thumbnail-border-radius'
+      )
+    ).toBe('4px');
   });
 
   it('queues no MutationRecord on body for a second apply of the same settings', () => {
@@ -76,6 +80,82 @@ describe('applyDisplayStyles', () => {
 
     expect(observer.takeRecords()).toHaveLength(0);
     observer.disconnect();
+  });
+
+  it('removes a toggle class once its setting turns off', () => {
+    applyDisplayStyles([document], { ...DISPLAY_SETTINGS, titleDivider: true });
+    expect(
+      document.body.classList.contains('dynamic-views-title-divider')
+    ).toBe(true);
+
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    expect(
+      document.body.classList.contains('dynamic-views-title-divider')
+    ).toBe(false);
+  });
+
+  it('swaps a select class, leaving only the new option on', () => {
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    applyDisplayStyles([document], {
+      ...DISPLAY_SETTINGS,
+      fileTypeIndicator: 'flair',
+    });
+
+    expect(
+      document.body.classList.contains('dynamic-views-file-type-flair')
+    ).toBe(true);
+    expect(
+      document.body.classList.contains('dynamic-views-file-type-none')
+    ).toBe(false);
+  });
+
+  it('rewrites a variable when its value changes', () => {
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    applyDisplayStyles([document], {
+      ...DISPLAY_SETTINGS,
+      thumbnailBorderRadius: 12,
+    });
+
+    expect(
+      document.body.style.getPropertyValue(
+        '--dynamic-views-thumbnail-border-radius'
+      )
+    ).toBe('12px');
+  });
+
+  it('skips the pass when no changed key is a display key', () => {
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    applyDisplayStyles(
+      [document],
+      { ...DISPLAY_SETTINGS, thumbnailBorderRadius: 12 },
+      new Set(['folderCommands'])
+    );
+
+    expect(
+      document.body.style.getPropertyValue(
+        '--dynamic-views-thumbnail-border-radius'
+      )
+    ).not.toBe('12px');
+  });
+
+  it('applies the pass when a changed key is a display key', () => {
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    applyDisplayStyles(
+      [document],
+      { ...DISPLAY_SETTINGS, thumbnailBorderRadius: 12 },
+      new Set(['folderCommands', 'thumbnailBorderRadius'])
+    );
+
+    expect(
+      document.body.style.getPropertyValue(
+        '--dynamic-views-thumbnail-border-radius'
+      )
+    ).toBe('12px');
   });
 });
 

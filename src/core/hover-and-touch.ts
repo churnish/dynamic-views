@@ -8,6 +8,7 @@ import {
 } from './constants';
 import { getOwnerWindow } from '../utils/owner-window';
 import { hasBodyClass } from '../utils/body-class';
+import { parseCssTimeMs } from '../utils/css-time';
 import { CARD_SLOT_CLASS } from './virtual-scroll';
 
 /** The Enlarge rule's scope in styles/_hover-and-touch.scss (`$bases-leaf` in styles/_selectors.scss). */
@@ -30,6 +31,10 @@ export function applyHoverScale(
   el.style.setProperty('--hover-scale-y', computeHoverScale(height));
 }
 
+/** Multi-image covers and thumbnails: the surfaces a hover scrubs and a touch swipes through their images. Here rather than in multi-image-nav.ts, which imports this module, so composing the selector below from it creates no import cycle. */
+export const SCRUB_SURFACE_SELECTOR =
+  '.card-thumbnail.multi-image, .card-cover.multi-image';
+
 /**
  * Surfaces where touch navigates images instead of pressing the card.
  *
@@ -37,8 +42,7 @@ export function applyHoverScale(
  * both spellings belong here — listing only the latter let a Slide swipe hold
  * the press highlight for the whole gesture.
  */
-const SWIPE_SURFACE_SELECTOR =
-  '.card-thumbnail.multi-image, .card-cover.multi-image, .card-cover-slideshow';
+const SWIPE_SURFACE_SELECTOR = `${SCRUB_SURFACE_SELECTOR}, .card-cover-slideshow`;
 
 /** Whether any connected pointer supports hover, as `(any-hover: hover)` reports it. Popout-safe when element provided. An iPad with only an Apple Pencil reports this FALSE even though the Pencil hovers — measured on-device — so gate hover wiring that must reach the Pencil on canHoverInput() instead. */
 export function canHover(el?: Element | null): boolean {
@@ -198,6 +202,15 @@ export function setupHoverIntent(
 /** The element that carries `.has-hover-card` — Masonry's positioning context, or a Grid card group. */
 const HOVER_CARD_CONTAINER_SELECTOR = '.masonry-container, .bases-cards-group';
 
+/** Whether the container raise in styles/_hover-and-touch.scss can ever read `.has-hover-card` for this card, so callers skip marking and dropping it where nothing will. Mirrors that rule's gate: the Enlarge or Lift body class, then cardReadsHoverScale's own. Never cache the answer across renders: both hover effects are CSS-only settings, so toggling one re-renders nothing and a cached answer would outlive the toggle. */
+export function containerReadsHoverCard(el: HTMLElement): boolean {
+  return (
+    (hasBodyClass('dynamic-views-card-hover-enlarge') ||
+      hasBodyClass('dynamic-views-card-hover-lift')) &&
+    cardReadsHoverScale(el)
+  );
+}
+
 /** Add .has-hover-card to a card's container, so the container can raise its stacking context while one of its cards is enlarged. Paired with deferContainerHoverDrop() for removal. */
 export function markContainerHoverCard(cardEl: HTMLElement): void {
   cardEl
@@ -211,15 +224,6 @@ const FALLBACK_HOVER_TRANSITION_MS = 140;
 /** Slack past the out-transition, so the raise outlasts its final frame. */
 const HOVER_DROP_BUFFER_MS = 10;
 
-/** A single CSS time value in milliseconds, or null for anything else. */
-function parseCssTimeMs(value: string): number | null {
-  const match = /^\s*([\d.]+)(ms|s)\s*$/i.exec(value);
-  if (!match) return null;
-  const amount = parseFloat(match[1]);
-  if (!Number.isFinite(amount)) return null;
-  return match[2].toLowerCase() === 's' ? amount * 1000 : amount;
-}
-
 /** Remove .has-hover-card from a card's container after the card's scale/translate out-transition completes. Checks that no other card in the container is still hovered before removing — the hover class, since only hover raises the container. */
 export function deferContainerHoverDrop(cardEl: HTMLElement): void {
   const container = cardEl.closest<HTMLElement>(HOVER_CARD_CONTAINER_SELECTOR);
@@ -232,13 +236,16 @@ export function deferContainerHoverDrop(cardEl: HTMLElement): void {
         .getPropertyValue('--dynamic-views-anim-duration-fast')
     ) ?? FALLBACK_HOVER_TRANSITION_MS;
   window.setTimeout(() => {
-    // Every card sits one slot below its container in both views, so only those are checked rather than every element inside every card
-    if (
-      container.querySelector(
-        `:scope > .${CARD_SLOT_CLASS} > .card.interact-hover`
+    // An earlier exit's drop already took it down
+    if (!container.classList.contains('has-hover-card')) return;
+    // Every card is its slot's first child, one level below the container in both views, so the scan reads the direct slots alone and never descends into a card
+    for (const slot of container.children) {
+      if (
+        slot.classList.contains(CARD_SLOT_CLASS) &&
+        slot.firstElementChild?.classList.contains('interact-hover')
       )
-    )
-      return;
+        return;
+    }
     container.classList.remove('has-hover-card');
   }, transitionMs + HOVER_DROP_BUFFER_MS);
 }

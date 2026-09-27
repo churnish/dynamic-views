@@ -58,8 +58,19 @@ function migratePreventSidebarSwipe(
   return true;
 }
 
+/** PluginSettings keys holding one of a fixed set of strings — every string key but the free-text ones, derived so a preset setting added without an entry below fails to compile. */
+type PresetPluginSettingKey = {
+  [K in keyof PluginSettings]: string extends PluginSettings[K]
+    ? never
+    : PluginSettings[K] extends string
+      ? K
+      : never;
+}[keyof PluginSettings];
+
 /** Every value each string-enum plugin setting can hold — the options its dropdown offers. */
-const VALID_PLUGIN_SETTINGS_VALUES = {
+const VALID_PLUGIN_SETTINGS_VALUES: {
+  readonly [K in PresetPluginSettingKey]: readonly PluginSettings[K][];
+} = {
   revealInNotebookNavigator: ['disable', 'files-folders', 'tags', 'all'],
   fileTypeIndicator: FILE_TYPE_INDICATOR_PRESETS,
   omitFirstLine: OMIT_FIRST_LINE_PRESETS,
@@ -75,8 +86,6 @@ const VALID_PLUGIN_SETTINGS_VALUES = {
   showCoverPlaceholder: VIEW_SCOPE_PRESETS,
   coverShadow: COVER_SHADOW_PRESETS,
   coverNavigation: COVER_NAVIGATION_PRESETS,
-} as const satisfies {
-  [K in keyof PluginSettings]?: readonly PluginSettings[K][];
 };
 
 /**

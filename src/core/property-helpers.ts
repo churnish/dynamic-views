@@ -2,6 +2,8 @@
  * Shared property type helpers
  */
 
+import { isSameProperty } from './property-display';
+
 /**
  * Check if a property is a tag property (tags or file tags)
  */
@@ -27,6 +29,51 @@ export function isPathProperty(propertyName: string | undefined): boolean {
  */
 export function isFolderProperty(propertyName: string | undefined): boolean {
   return propertyName === 'file.folder';
+}
+
+/**
+ * Check if a property shows a note's created time: the file's own (`file.ctime`, or its display name), or `createdTimeProperty` — the Created time property setting — when one is set.
+ *
+ * Omit `createdTimeProperty` to ask about the file's own created time alone, the one a file's stat can answer.
+ */
+export function isCreatedTimeProperty(
+  propertyName: string,
+  createdTimeProperty = ''
+): boolean {
+  return (
+    propertyName === 'file.ctime' ||
+    propertyName === 'created time' ||
+    (createdTimeProperty !== '' &&
+      isSameProperty(propertyName, createdTimeProperty))
+  );
+}
+
+/** Check if a property shows a note's modified time — `isCreatedTimeProperty`'s counterpart for `file.mtime` and the Modified time property setting. */
+export function isModifiedTimeProperty(
+  propertyName: string,
+  modifiedTimeProperty = ''
+): boolean {
+  return (
+    propertyName === 'file.mtime' ||
+    propertyName === 'modified time' ||
+    (modifiedTimeProperty !== '' &&
+      isSameProperty(propertyName, modifiedTimeProperty))
+  );
+}
+
+/** Check if a property is the file's outgoing links (`file.links`, or its display name). */
+export function isFileLinksProperty(propertyName: string): boolean {
+  return propertyName === 'file.links' || propertyName === 'file links';
+}
+
+/** Check if a property is the file's embeds (`file.embeds`, or its display name). */
+export function isFileEmbedsProperty(propertyName: string): boolean {
+  return propertyName === 'file.embeds' || propertyName === 'file embeds';
+}
+
+/** Check if a property is the files linking to this one (`file.backlinks`, or its display name). */
+export function isFileBacklinksProperty(propertyName: string): boolean {
+  return propertyName === 'file.backlinks' || propertyName === 'file backlinks';
 }
 
 /**

@@ -200,14 +200,7 @@ body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift):not(
   }
 }
 
-/* Freeze scroll container during active horizontal thumbnail scrub (JS-toggled) */
+/* Freeze the scroll container while a touch swipe moves a multi-image cover or thumbnail (JS-toggled) */
 .dynamic-views-scroll-locked {
-  overflow-y: hidden !important; /* Override inline/inherited overflow during scrub gesture */
-}
-
-.dynamic-views {
-  /* Hide empty fields */
-  .property:empty {
-    display: none;
-  }
+  overflow-y: hidden !important; /* Override inline/inherited overflow during the swipe */
 }

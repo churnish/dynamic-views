@@ -189,3 +189,11 @@ export const TAG_STYLE_PRESETS = [
   'plaintext',
   'theme',
 ] as const;
+
+/** Which presses reveal in Notebook Navigator instead of the default file explorer — a plugin setting JS reads directly, so it has no page output. */
+export const REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS = [
+  'files-folders',
+  'tags',
+  'all',
+  'disable',
+] as const;

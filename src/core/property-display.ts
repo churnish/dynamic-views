@@ -1,6 +1,6 @@
 /**
  * Property display and normalization utilities
- * Handles display names, label mapping, URI validation, and settings normalization
+ * Handles display names, label mapping, and settings normalization
  */
 
 import type { App } from 'obsidian';

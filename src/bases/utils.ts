@@ -35,30 +35,6 @@ import {
 import type { ImageOutcome, PluginSettings, ResolvedSettings } from '../types';
 import { getOwnerWindow } from '../utils/owner-window';
 
-/** Estimate pane entry indices from ephemeral scroll state.
- *  Returns [startIdx, endIdx) for slicing the entries array. */
-export function estimatePaneRange(
-  ephemeral: { top: number; height: number },
-  paneHeight: number,
-  totalCount: number
-): [number, number] {
-  const scrollHeight = ephemeral.height || 1;
-  // Wide buffer (5× pane) accounts for height estimation error between
-  // saved scroll state and restored placeholder-based container height
-  const startFraction = Math.max(
-    0,
-    (ephemeral.top - paneHeight * 2) / scrollHeight
-  );
-  const endFraction = Math.min(
-    1,
-    (ephemeral.top + paneHeight * 3) / scrollHeight
-  );
-  return [
-    Math.floor(startFraction * totalCount),
-    Math.ceil(endFraction * totalCount),
-  ];
-}
-
 /** Descendant query, not `:scope >` — sections are grandchildren of `.dynamic-views`,
  *  nested under `.dynamic-views-grid` or `.dynamic-views-masonry`, and that intermediate
  *  class differs per view so no single child selector covers both. */
@@ -509,10 +485,6 @@ function renderGroupValue(
   valueEl.setText(keyValue);
 }
 
-/**
- * Render group header with property name and value (or "None" for empty keys)
- * Header is rendered as sibling to card group (matching vanilla Bases structure)
- */
 /** Whether a click landed past the heading's own content, in the empty strip
  *  the stretched heading covers.
  *
@@ -529,6 +501,10 @@ function isBeyondHeadingContent(headerEl: HTMLElement, e: MouseEvent): boolean {
   return rtl ? e.clientX < edge.left : e.clientX > edge.right;
 }
 
+/**
+ * Render group header with property name and value (or "None" for empty keys)
+ * Header is rendered as sibling to card group (matching vanilla Bases structure)
+ */
 export function renderGroupHeader(
   containerEl: HTMLElement,
   group: { hasKey(): boolean; key?: unknown },
@@ -801,7 +777,7 @@ export async function loadContentForEntries(
  * Obsidian fires duplicate calls with stale config ~150-200ms after the correct call.
  * Leading-edge throttle accepts first call and ignores subsequent calls within window.
  */
-export const DATA_UPDATE_THROTTLE_MS = 250;
+const DATA_UPDATE_THROTTLE_MS = 250;
 
 /**
  * Check if an onDataUpdated call should be throttled.

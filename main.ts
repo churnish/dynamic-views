@@ -136,12 +136,13 @@ export default class DynamicViews extends Plugin {
     // Registered before any view exists (before registerBasesView below), so
     // Events.trigger's registration-order dispatch (1.14.2 app.js) calls this
     // listener before every view's own — a view's synchronous re-clip would
-    // otherwise measure the previous padding.
+    // otherwise measure the previous styles.
     this.registerEvent(
-      this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, () =>
+      this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, (changedKeys) =>
         applyDisplayStyles(
           this.getAllDocuments(),
-          this.persistenceManager.getPluginSettings()
+          this.persistenceManager.getPluginSettings(),
+          changedKeys
         )
       )
     );

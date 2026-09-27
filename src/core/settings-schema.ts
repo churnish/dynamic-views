@@ -51,20 +51,6 @@ import type { PersistenceManager } from '../persistence';
 type BasesConfig = Pick<BasesViewConfig, 'get' | 'getOrder'>;
 
 /**
- * Read a boolean config value, falling back on anything non-boolean, so a
- * hand-edited YAML string like "true" resolves to the default rather than to
- * JavaScript truthiness.
- */
-function getConfigBool(
-  config: Pick<BasesConfig, 'get'> | undefined,
-  key: string,
-  fallback: boolean
-): boolean {
-  const value = config?.get(key);
-  return typeof value === 'boolean' ? value : fallback;
-}
-
-/**
  * Every example spells the SAME colour on purpose — three notations for red read
  * as "these are the accepted notations", where three different colours would read
  * as "pick one of these".
@@ -1106,8 +1092,10 @@ export function createConfigGetters(config: BasesConfig | undefined) {
     return fallback;
   }
 
+  // Falls back on anything non-boolean, so a hand-edited YAML string like "true" resolves to the default rather than to JavaScript truthiness
   function getBool(key: string, fallback: boolean): boolean {
-    return getConfigBool(config, key, fallback);
+    const value = config?.get(key);
+    return typeof value === 'boolean' ? value : fallback;
   }
 
   // Clamped to the schema's slider bounds whenever a valid number is read: a

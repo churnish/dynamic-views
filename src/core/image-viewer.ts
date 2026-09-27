@@ -284,14 +284,18 @@ function restoreViewerSource(
   }
 }
 
-/** Where `object-position` puts an object-fitted image along one axis: the offset, in px, of the image's leading edge from its box's, for an image `free` px smaller than the box (negative when it overflows, as under `cover`). A computed component is a percentage of the free space or a length; anything else falls back to centred — including both axes of a position holding a `calc()`, whose inner spaces break the split below. */
+/** Where `object-position` puts an object-fitted image along one axis: the offset, in px, of the image's leading edge from its box's, for an image `free` px smaller than the box (negative when it overflows, as under `cover`). A computed component is a percentage of the free space or a length; anything else falls back to centred. That includes every piece of a position holding a `calc()`, whose inner spaces break the split below: `calc(50% - 10px) 50%` yields `calc(50%`, which ends in `%` yet is no percentage, then `-`. */
 function objectPositionOffset(
   component: string | undefined,
   free: number
 ): number {
-  if (component?.endsWith('%')) return (free * parseFloat(component)) / 100;
-  if (component?.endsWith('px')) return parseFloat(component);
-  return free / 2;
+  const centred = free / 2;
+  if (component === undefined || component.includes('(')) return centred;
+  const amount = parseFloat(component);
+  if (!Number.isFinite(amount)) return centred;
+  if (component.endsWith('%')) return (free * amount) / 100;
+  if (component.endsWith('px')) return amount;
+  return centred;
 }
 
 /**

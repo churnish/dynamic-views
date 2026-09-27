@@ -154,7 +154,7 @@ function clickPluginLink(
   return event;
 }
 
-interface SupportRow {
+interface RenderRow {
   name?: string;
   render: (setting: never) => void | (() => void);
 }
@@ -163,50 +163,56 @@ interface SupportRow {
 function getSupportGroup(): {
   type?: string;
   heading?: string;
-  items: SupportRow[];
+  items: RenderRow[];
 } {
   const { tab } = createHarness();
   const definitions = tab.getSettingDefinitions();
   return definitions[definitions.length - 1] as unknown as {
     type?: string;
     heading?: string;
-    items: SupportRow[];
+    items: RenderRow[];
   };
 }
 
-/** Drives a `render` callback without pulling in a real Setting. */
-function captureButton(render: SupportRow['render']) {
-  const button = {
-    text: '',
-    destructive: false,
-    clickHandler: undefined as undefined | (() => void | Promise<void>),
-    /** Teardown the `render` callback returned, when it returned one. */
-    cleanup: undefined as undefined | (() => void),
-    setButtonText(value: string) {
-      button.text = value;
-      return button;
-    },
-    setDestructive() {
-      button.destructive = true;
-      return button;
-    },
-    onClick(handler: () => void | Promise<void>) {
-      button.clickHandler = handler;
-      return button;
-    },
-  };
+/** One button as a `render` callback configured it. */
+interface CapturedButton {
+  text: string;
+  destructive: boolean;
+  clickHandler: undefined | (() => void | Promise<void>);
+}
+
+/** Drives a `render` callback without pulling in a real Setting, capturing every button it adds, in order. */
+function captureButtons(render: RenderRow['render']): CapturedButton[] {
+  const buttons: CapturedButton[] = [];
   const setting = {
-    // Owned by the main document, so the button's `getOwnerWindow` call lands
+    // Owned by the main document, so a button's `getOwnerWindow` call lands
     // on `window` and the spy below sees the opened URL.
     settingEl: document.createElement('div'),
-    addButton(cb: (b: typeof button) => unknown) {
+    addButton(cb: (b: unknown) => unknown) {
+      const button = {
+        text: '',
+        destructive: false,
+        clickHandler: undefined as undefined | (() => void | Promise<void>),
+        setButtonText(value: string) {
+          button.text = value;
+          return button;
+        },
+        setDestructive() {
+          button.destructive = true;
+          return button;
+        },
+        onClick(handler: () => void | Promise<void>) {
+          button.clickHandler = handler;
+          return button;
+        },
+      };
       cb(button);
+      buttons.push(button);
       return setting;
     },
   };
-  const teardown = render(setting as never);
-  button.cleanup = typeof teardown === 'function' ? teardown : undefined;
-  return button;
+  render(setting as never);
+  return buttons;
 }
 
 afterEach(() => {
@@ -280,7 +286,7 @@ describe('Other › Configuration', () => {
     expect(items.map((item) => [item.name, item.desc])).toEqual([
       [
         'Back up and restore',
-        'Export plugin settings to a file, or import from a backup.',
+        'Export plugin settings, or import from a backup.',
       ],
       [
         'Reset default view settings',
@@ -294,35 +300,16 @@ describe('Other › Configuration', () => {
     const { tab } = createHarness();
     const row = getConfigurationGroupItems(tab).find(
       (item) => item.name === 'Back up and restore'
-    ) as unknown as SupportRow;
-    const buttons: { text: string; hasClickHandler: boolean }[] = [];
-    const setting = {
-      settingEl: document.createElement('div'),
-      addButton(cb: (b: any) => unknown) {
-        const button = {
-          text: '',
-          clickHandler: undefined as undefined | (() => void),
-          setButtonText(value: string) {
-            button.text = value;
-            return button;
-          },
-          onClick(handler: () => void) {
-            button.clickHandler = handler;
-            return button;
-          },
-        };
-        cb(button);
-        buttons.push({
-          text: button.text,
-          hasClickHandler: button.clickHandler !== undefined,
-        });
-        return setting;
-      },
-    };
+    ) as unknown as RenderRow;
 
-    row.render(setting as never);
+    const buttons = captureButtons(row.render);
 
-    expect(buttons).toEqual([
+    expect(
+      buttons.map(({ text, clickHandler }) => ({
+        text,
+        hasClickHandler: clickHandler !== undefined,
+      }))
+    ).toEqual([
       { text: 'Import', hasClickHandler: false },
       { text: 'Export', hasClickHandler: false },
     ]);
@@ -332,9 +319,9 @@ describe('Other › Configuration', () => {
     const { tab } = createHarness();
     const row = getConfigurationGroupItems(tab).find(
       (item) => item.name === 'Clear settings'
-    ) as unknown as SupportRow;
+    ) as unknown as RenderRow;
 
-    const button = captureButton(row.render);
+    const [button] = captureButtons(row.render);
 
     expect(button.text).toBe('Clear');
     expect(button.destructive).toBe(true);
@@ -344,8 +331,8 @@ describe('Other › Configuration', () => {
     const { tab } = createHarness();
     const row = getConfigurationGroupItems(tab).find(
       (item) => item.name === 'Clear settings'
-    ) as unknown as SupportRow;
-    const button = captureButton(row.render);
+    ) as unknown as RenderRow;
+    const [button] = captureButtons(row.render);
 
     void button.clickHandler?.();
 
@@ -357,8 +344,8 @@ describe('Other › Configuration', () => {
     const { tab, clearPluginSettings } = createHarness();
     const row = getConfigurationGroupItems(tab).find(
       (item) => item.name === 'Clear settings'
-    ) as unknown as SupportRow;
-    const button = captureButton(row.render);
+    ) as unknown as RenderRow;
+    const [button] = captureButtons(row.render);
 
     void button.clickHandler?.();
     const [confirmButton] = confirmationModalLog[0].buttons;
@@ -382,8 +369,8 @@ describe('Other › Configuration', () => {
       clearPluginSettings.mockRejectedValueOnce(new Error('disk full'));
       const row = getConfigurationGroupItems(tab).find(
         (item) => item.name === 'Clear settings'
-      ) as unknown as SupportRow;
-      const button = captureButton(row.render);
+      ) as unknown as RenderRow;
+      const [button] = captureButtons(row.render);
 
       void button.clickHandler?.();
       const [confirmButton] = confirmationModalLog[0].buttons;
@@ -497,6 +484,35 @@ describe('DynamicViewsSettingTab.setControlValue — text field debounce', () =>
       createdTimeProperty: 'made on',
     });
   });
+
+  // Formats keep their whitespace, so the close flushes the value exactly as typed
+  it('flushes a pending write for a key it does not trim when the tab closes', async () => {
+    const { tab, setPluginSettings } = createHarness();
+
+    void tab.setControlValue('dateFormat', 'YYYY ');
+    tab.hide();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(setPluginSettings).toHaveBeenCalledTimes(1);
+    expect(setPluginSettings).toHaveBeenCalledWith({ dateFormat: 'YYYY ' });
+  });
+
+  it('lands a pending format and a property name trim in one write when the tab closes', async () => {
+    const { tab, setPluginSettings } = createHarness();
+    void tab.setControlValue('createdTimeProperty', '  created  ');
+    await vi.advanceTimersByTimeAsync(400);
+    setPluginSettings.mockClear();
+
+    void tab.setControlValue('dateFormat', 'YYYY');
+    tab.hide();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(setPluginSettings).toHaveBeenCalledTimes(1);
+    expect(setPluginSettings).toHaveBeenCalledWith({
+      dateFormat: 'YYYY',
+      createdTimeProperty: 'created',
+    });
+  });
 });
 
 describe('plugin link clicks', () => {
@@ -579,7 +595,7 @@ describe('Support group', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     const [row] = getSupportGroup().items;
 
-    const button = captureButton(row.render);
+    const [button] = captureButtons(row.render);
     expect(button.text).toBe('Open');
 
     void button.clickHandler?.();
@@ -593,7 +609,7 @@ describe('Support group', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     const [, row] = getSupportGroup().items;
 
-    const button = captureButton(row.render);
+    const [button] = captureButtons(row.render);
     expect(button.text).toBe('Open');
 
     void button.clickHandler?.();
@@ -614,6 +630,26 @@ describe('tab root structure', () => {
       'Date and time',
       'Other',
       'Support',
+    ]);
+  });
+
+  it('holds Cards and view in one headingless group of six rows, in order', () => {
+    const { tab } = createHarness();
+    const page = getDefinitions(tab).find(
+      (def) => def.name === 'Cards and view'
+    );
+
+    expect(page?.items).toHaveLength(1);
+    const group = page?.items?.[0];
+    expect(group?.type).toBe('group');
+    expect(group?.heading).toBeUndefined();
+    expect(group?.items?.map((row) => row.name)).toEqual([
+      'Enlarge',
+      'Lift',
+      'Disable background shift',
+      'Show group result count',
+      'Hide end of view line',
+      'Disable embed scroll fade',
     ]);
   });
 });

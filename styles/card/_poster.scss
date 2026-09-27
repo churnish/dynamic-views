@@ -471,6 +471,23 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
    state spells its identity chain out, for the reason on its rule.
    ============================================ */
 
+/* One tint's revealed overlay filter — the six arms below differ only in which tint they apply and when */
+@mixin poster-overlay-filter($tint) {
+  @if $tint == dark {
+    filter: brightness(
+        calc(1 - var(--dynamic-views-poster-overlay-dark, 70) * 0.01)
+      )
+      blur(var(--dynamic-views-poster-overlay-blur, 0px));
+  } @else if $tint == light {
+    filter: invert(1)
+      brightness(calc(1 - var(--dynamic-views-poster-overlay-light, 70) * 0.01))
+      invert(1)
+      blur(var(--dynamic-views-poster-overlay-blur, 0px));
+  } @else {
+    @error 'poster-overlay-filter: unknown tint #{$tint}';
+  }
+}
+
 /* Dark overlay defaults (unrevealed — easing pads none to brightness(1) blur(0px)) */
 .dynamic-views.tint-dark.poster-mode-overlay
   .card.image-format-poster
@@ -508,10 +525,7 @@ body.theme-dark
   .card.image-format-poster.poster-revealed
   .card-poster
   img {
-  filter: brightness(
-      calc(1 - var(--dynamic-views-poster-overlay-dark, 70) * 0.01)
-    )
-    blur(var(--dynamic-views-poster-overlay-blur, 0px));
+  @include poster-overlay-filter(dark);
 }
 
 /* Dark overlay static (always dimmed for readability) */
@@ -524,10 +538,7 @@ body.theme-dark
   .card.image-format-poster
   .card-poster
   img {
-  filter: brightness(
-      calc(1 - var(--dynamic-views-poster-overlay-dark, 70) * 0.01)
-    )
-    blur(var(--dynamic-views-poster-overlay-blur, 0px));
+  @include poster-overlay-filter(dark);
 }
 
 /* Light overlay revealed (tap/press) */
@@ -540,9 +551,7 @@ body.theme-light
   .card.image-format-poster.poster-revealed
   .card-poster
   img {
-  filter: invert(1)
-    brightness(calc(1 - var(--dynamic-views-poster-overlay-light, 70) * 0.01))
-    invert(1) blur(var(--dynamic-views-poster-overlay-blur, 0px));
+  @include poster-overlay-filter(light);
 }
 
 /* Light overlay static (always dimmed for readability) */
@@ -555,9 +564,7 @@ body.theme-light
   .card.image-format-poster
   .card-poster
   img {
-  filter: invert(1)
-    brightness(calc(1 - var(--dynamic-views-poster-overlay-light, 70) * 0.01))
-    invert(1) blur(var(--dynamic-views-poster-overlay-blur, 0px));
+  @include poster-overlay-filter(light);
 }
 
 /* Overlay revealed on hover intent (desktop) */
@@ -572,10 +579,7 @@ body.theme-light
     .card.image-format-poster.poster-hover-active
     .card-poster
     img {
-    filter: brightness(
-        calc(1 - var(--dynamic-views-poster-overlay-dark, 70) * 0.01)
-      )
-      blur(var(--dynamic-views-poster-overlay-blur, 0px));
+    @include poster-overlay-filter(dark);
   }
 
   /* Light hover reveal */
@@ -588,9 +592,7 @@ body.theme-light
     .card.image-format-poster.poster-hover-active
     .card-poster
     img {
-    filter: invert(1)
-      brightness(calc(1 - var(--dynamic-views-poster-overlay-light, 70) * 0.01))
-      invert(1) blur(var(--dynamic-views-poster-overlay-blur, 0px));
+    @include poster-overlay-filter(light);
   }
 }
 

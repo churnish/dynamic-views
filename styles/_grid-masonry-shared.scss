@@ -538,6 +538,7 @@ body:not(.dynamic-views-show-group-result-count)
     z-index: 1;
     box-sizing: border-box;
     border: none;
+    /* No setting writes the radius or padding variable: both are hooks for a snippet or theme, and every reader carries the same 8px fallback. */
     border-radius: var(--dynamic-views-card-border-radius, 8px);
     overflow: hidden; /* Clip covers at rounded corners */
     isolation: isolate; /* Contain internal z-indexes so hover effect z-index stacks above neighbors */

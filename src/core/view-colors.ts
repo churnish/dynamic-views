@@ -188,6 +188,21 @@ export function applyColorSetting(
     el.classList.toggle(setting.customMarkerClass, !!usable);
 }
 
+/** Each Property-capable setting's per-card variable and marker class, derived once: the override walk below runs per card on every render and every surgical update. */
+const CARD_OVERRIDE_TARGETS: readonly {
+  variable: string;
+  markerClass: string | undefined;
+}[] = VIEW_COLOR_SETTINGS.flatMap((setting) =>
+  setting.propertyKey
+    ? [
+        {
+          variable: colorPropertyVar(setting),
+          markerClass: setting.propertyMarkerClass,
+        },
+      ]
+    : []
+);
+
 /**
  * Write the per-card colour overrides `data-transform` resolved, clearing any
  * the card no longer carries.
@@ -205,14 +220,11 @@ export function applyCardColorOverrides(
   cardEl: HTMLElement,
   overrides: Readonly<Partial<Record<string, string>>> | undefined
 ): void {
-  for (const setting of VIEW_COLOR_SETTINGS) {
-    if (!setting.propertyKey) continue;
-    const variable = colorPropertyVar(setting);
+  for (const { variable, markerClass } of CARD_OVERRIDE_TARGETS) {
     const value = overrides?.[variable];
     if (value) cardEl.style.setProperty(variable, value);
     else cardEl.style.removeProperty(variable);
-    if (setting.propertyMarkerClass)
-      cardEl.classList.toggle(setting.propertyMarkerClass, !!value);
+    if (markerClass) cardEl.classList.toggle(markerClass, !!value);
   }
 }
 

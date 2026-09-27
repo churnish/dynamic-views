@@ -23,7 +23,7 @@
     z-index: 1;
   }
 
-  /* Scrub slideshow z-index (analogous to cover rules above) */
+  /* Multi-image cover/thumbnail z-index (analogous to cover rules above) */
   :is(.card-thumbnail, .card-cover).multi-image .slideshow-img-current {
     z-index: 2;
   }
@@ -88,7 +88,6 @@
   }
 }
 
-/* Navigation arrows */
 .dynamic-views {
   .slideshow-exit-left {
     animation: slideshow-exit-left var(--dynamic-views-anim-duration-moderate)
@@ -109,7 +108,10 @@
     animation: slideshow-enter-right var(--dynamic-views-anim-duration-moderate)
       ease forwards;
   }
+}
 
+/* Navigation arrows */
+.dynamic-views {
   .slideshow-nav-left,
   .slideshow-nav-right {
     position: absolute;
@@ -136,7 +138,7 @@
   }
 }
 
-/* Show arrows on hover (desktop only - mobile uses swipe gestures) */
+/* Show arrows on hover (hover-capable input only) */
 @media (any-hover: hover) {
   .dynamic-views {
     .card.interact .card-cover-slideshow .slideshow-nav-left,

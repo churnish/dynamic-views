@@ -1,12 +1,12 @@
-import { vi, type Mock } from 'vitest';
+import { vi } from 'vitest';
 import type { BasesEntry } from 'obsidian';
+import type { ResolvedSettings } from '../../src/types';
 import {
   processGroups,
   serializeGroupKey,
   getSortMethod,
   setupBasesSwipePrevention,
   setupIndicatorRestoreTriggers,
-  estimatePaneRange,
   getTopmostVisibleGroupIndex,
   scrollToGroupIndex,
   loadContentForEntries,
@@ -15,6 +15,10 @@ import {
   claimIndicator,
   restoreActiveIndicator,
 } from '../../src/core/multi-image-icon';
+import { resolveCardTitle } from '../../src/core/data-transform';
+import { getBasesPropertyValue } from '../../src/core/property-extraction';
+import { loadTextPreviewsForEntries } from '../../src/core/content-loader';
+import { extractTimestamp } from '../../src/core/render-utils';
 import { App, TFile } from 'obsidian';
 
 // Mock utils.ts's content-loading and navigation imports — the loadContentForEntries suite drives the loader mocks directly
@@ -289,51 +293,6 @@ describe('setupBasesSwipePrevention', () => {
   });
 });
 
-describe('estimatePaneRange', () => {
-  it('returns full range when ephemeral height is 0', () => {
-    const [start, end] = estimatePaneRange({ top: 500, height: 0 }, 1000, 100);
-    expect(start).toBe(0);
-    expect(end).toBe(100);
-  });
-
-  it('clamps endIdx to totalCount', () => {
-    const [start, end] = estimatePaneRange(
-      { top: 9500, height: 10000 },
-      1000,
-      100
-    );
-    expect(end).toBeLessThanOrEqual(100);
-    expect(start).toBeGreaterThanOrEqual(0);
-  });
-
-  it('estimates pane range for middle scroll position', () => {
-    const [start, end] = estimatePaneRange(
-      { top: 5000, height: 10000 },
-      1000,
-      1000
-    );
-    // startFraction = (5000-2000)/10000 = 0.3 → floor(300)
-    // endFraction = (5000+3000)/10000 = 0.8 → ceil(800)
-    expect(start).toBe(300);
-    expect(end).toBe(800);
-  });
-
-  it('starts at 0 for top of scroll', () => {
-    const [start, end] = estimatePaneRange(
-      { top: 0, height: 10000 },
-      1000,
-      1000
-    );
-    expect(start).toBe(0);
-    expect(end).toBeGreaterThan(0);
-  });
-
-  it('reaches totalCount for bottom of scroll', () => {
-    const [, end] = estimatePaneRange({ top: 9000, height: 10000 }, 1000, 1000);
-    expect(end).toBe(1000);
-  });
-});
-
 /** jsdom does no layout, so every rect is zeros unless stubbed. */
 function stubRectTop(el: HTMLElement, top: () => number): void {
   el.getBoundingClientRect = () => ({ top: top() }) as unknown as DOMRect;
@@ -507,95 +466,100 @@ describe('processGroups', () => {
   });
 });
 
+/** A Bases entry carrying only what loadContentForEntries reads: the file's path, name, extension and timestamps. */
+function makeLoaderEntry(extension = 'md'): BasesEntry {
+  return {
+    file: {
+      path: `note.${extension}`,
+      basename: 'note',
+      extension,
+      stat: { ctime: 1, mtime: 2 },
+    },
+    getValue: vi.fn(),
+  } as unknown as BasesEntry;
+}
+
+/** The settings loadContentForEntries reads, with no image loading unless a suite asks for it. */
+function makeLoaderSettings(
+  overrides: Partial<ResolvedSettings> = {}
+): ResolvedSettings {
+  return {
+    textPreviewProperty: '',
+    showNoteContent: false,
+    titleProperty: '',
+    imageProperty: '',
+    showFileImages: 'never',
+    ...overrides,
+  } as ResolvedSettings;
+}
+
+/** An app whose vault resolves every path to one Markdown file. */
+function makeLoaderApp(path: string): App {
+  const resolvedFile = new TFile();
+  resolvedFile.path = path;
+  const app = new App();
+  app.vault.getAbstractFileByPath = vi.fn().mockReturnValue(resolvedFile);
+  return app;
+}
+
+/** The entries the last loadTextPreviewsForEntries call was handed. */
+function lastTextPreviewEntries() {
+  const call = vi.mocked(loadTextPreviewsForEntries).mock.calls.at(-1);
+  expect(call).toBeDefined();
+  return call![0];
+}
+
 describe('loadContentForEntries — date-typed text preview', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   it('formats a Bases DateValue text preview property instead of falling through to note content', async () => {
-    const { getBasesPropertyValue } =
-      (await import('../../src/core/property-extraction')) as any;
-    const { extractTimestamp } =
-      (await import('../../src/core/render-utils')) as any;
-    const { loadTextPreviewsForEntries } =
-      (await import('../../src/core/content-loader')) as any;
-
-    const resolvedFile = new TFile();
-    resolvedFile.path = 'note.md';
-
-    const app = new App();
-    app.vault.getAbstractFileByPath = vi.fn().mockReturnValue(resolvedFile);
-
     const dateValue = {
       icon: 'lucide-calendar',
       date: new Date(7777),
       time: true,
     };
-    getBasesPropertyValue.mockReturnValue(dateValue);
-    extractTimestamp.mockReturnValueOnce({
+    vi.mocked(getBasesPropertyValue).mockReturnValue(dateValue);
+    vi.mocked(extractTimestamp).mockReturnValueOnce({
       timestamp: 7777,
       isDateOnly: false,
     });
 
-    const entry: any = {
-      file: { path: 'note.md', basename: 'note', stat: { ctime: 1, mtime: 2 } },
-      getValue: vi.fn(),
-    };
-    const settings: any = {
-      textPreviewProperty: 'due',
-      showNoteContent: false,
-      titleProperty: '',
-      imageProperty: '',
-      showFileImages: 'never',
-    };
-
     await loadContentForEntries(
-      [entry],
-      settings,
-      app,
+      [makeLoaderEntry()],
+      makeLoaderSettings({ textPreviewProperty: 'due' }),
+      makeLoaderApp('note.md'),
       new WeakMap(),
       new WeakMap(),
       1
     );
 
     expect(loadTextPreviewsForEntries).toHaveBeenCalledTimes(1);
-    const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls[0];
+    const textPreviewEntries = lastTextPreviewEntries();
     expect(textPreviewEntries).toHaveLength(1);
     expect(textPreviewEntries[0].textPreviewData).toBe('formatted-7777');
   });
 });
 
 describe('loadContentForEntries — property lists', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   it('walks the split text preview list', async () => {
-    const { getBasesPropertyValue } =
-      (await import('../../src/core/property-extraction')) as any;
-    const { loadTextPreviewsForEntries } =
-      (await import('../../src/core/content-loader')) as any;
-
-    const resolvedFile = new TFile();
-    resolvedFile.path = 'note.md';
-
-    const app = new App();
-    app.vault.getAbstractFileByPath = vi.fn().mockReturnValue(resolvedFile);
-
-    getBasesPropertyValue.mockReset();
-    getBasesPropertyValue.mockImplementation(
-      (_app: unknown, _entry: unknown, name: string) =>
-        name === 'note.summary' ? { data: 'Second wins' } : null
+    vi.mocked(getBasesPropertyValue).mockReset();
+    vi.mocked(getBasesPropertyValue).mockImplementation((_app, _entry, name) =>
+      name === 'note.summary' ? { data: 'Second wins' } : null
     );
 
-    const entry: any = {
-      file: { path: 'note.md', basename: 'note', stat: { ctime: 1, mtime: 2 } },
-      getValue: vi.fn(),
-    };
-    const settings: any = {
-      textPreviewProperty: ' note.blurb , , note.summary ',
-      showNoteContent: false,
-      titleProperty: 'note.title, file.name',
-      imageProperty: '',
-      showFileImages: 'never',
-    };
-
     await loadContentForEntries(
-      [entry],
-      settings,
-      app,
+      [makeLoaderEntry()],
+      makeLoaderSettings({
+        textPreviewProperty: ' note.blurb , , note.summary ',
+        titleProperty: 'note.title, file.name',
+      }),
+      makeLoaderApp('note.md'),
       new WeakMap(),
       new WeakMap(),
       1
@@ -603,58 +567,33 @@ describe('loadContentForEntries — property lists', () => {
 
     // Trimmed, empties dropped, walked in order until one holds a value
     expect(
-      getBasesPropertyValue.mock.calls.map((call: unknown[]) => call[2])
+      vi.mocked(getBasesPropertyValue).mock.calls.map(([, , name]) => name)
     ).toEqual(['note.blurb', 'note.summary']);
-    const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls.at(-1);
-    expect(textPreviewEntries[0].textPreviewData).toBe('Second wins');
+    expect(lastTextPreviewEntries()[0].textPreviewData).toBe('Second wins');
   });
 });
 
 // The title feeds only the loader's first-line comparison, so it is resolved only for a note the loader will read under ifMatchesTitle
 describe('loadContentForEntries — first-line title', () => {
-  let resolveCardTitle: Mock;
-  let getBasesPropertyValue: Mock;
-  let loadTextPreviewsForEntries: Mock;
-
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.clearAllMocks();
-    ({ resolveCardTitle } =
-      (await import('../../src/core/data-transform')) as any);
-    ({ getBasesPropertyValue } =
-      (await import('../../src/core/property-extraction')) as any);
-    ({ loadTextPreviewsForEntries } =
-      (await import('../../src/core/content-loader')) as any);
-    getBasesPropertyValue.mockReset();
-    getBasesPropertyValue.mockReturnValue(null);
+    vi.mocked(getBasesPropertyValue).mockReset();
+    vi.mocked(getBasesPropertyValue).mockReturnValue(null);
   });
 
   /** One entry through the text preview branch: what the loader was handed, and the arguments that produced it. */
   const run = async (
-    settingsOverrides: Record<string, unknown>,
+    settingsOverrides: Partial<ResolvedSettings>,
     extension = 'md'
   ) => {
-    const resolvedFile = new TFile();
-    resolvedFile.path = `note.${extension}`;
-    const app = new App();
-    app.vault.getAbstractFileByPath = vi.fn().mockReturnValue(resolvedFile);
-    const entry: any = {
-      file: {
-        path: `note.${extension}`,
-        basename: 'note',
-        extension,
-        stat: { ctime: 1, mtime: 2 },
-      },
-      getValue: vi.fn(),
-    };
-    const settings: any = {
-      textPreviewProperty: '',
+    const app = makeLoaderApp(`note.${extension}`);
+    const entry = makeLoaderEntry(extension);
+    const settings = makeLoaderSettings({
       showNoteContent: true,
       omitFirstLine: 'ifMatchesTitle',
       titleProperty: 'note.title, file.name',
-      imageProperty: '',
-      showFileImages: 'never',
       ...settingsOverrides,
-    };
+    });
     await loadContentForEntries(
       [entry],
       settings,
@@ -663,12 +602,16 @@ describe('loadContentForEntries — first-line title', () => {
       new WeakMap(),
       1
     );
-    const [textPreviewEntries] = loadTextPreviewsForEntries.mock.calls.at(-1)!;
-    return { app, entry, settings, textPreviewEntry: textPreviewEntries[0] };
+    return {
+      app,
+      entry,
+      settings,
+      textPreviewEntry: lastTextPreviewEntries()[0],
+    };
   };
 
   it('hands the title list over split for a note read under ifMatchesTitle', async () => {
-    resolveCardTitle.mockReturnValueOnce('My Title');
+    vi.mocked(resolveCardTitle).mockReturnValueOnce('My Title');
 
     const { app, entry, settings, textPreviewEntry } = await run({});
 
@@ -684,7 +627,7 @@ describe('loadContentForEntries — first-line title', () => {
   });
 
   it('resolves the title when the property holds only whitespace, which falls back to the note', async () => {
-    getBasesPropertyValue.mockReturnValue({ data: '   ' });
+    vi.mocked(getBasesPropertyValue).mockReturnValue({ data: '   ' });
 
     await run({ textPreviewProperty: 'note.summary' });
 
@@ -692,7 +635,7 @@ describe('loadContentForEntries — first-line title', () => {
   });
 
   it('skips the title when the text preview property holds a value', async () => {
-    getBasesPropertyValue.mockReturnValue({ data: 'A summary' });
+    vi.mocked(getBasesPropertyValue).mockReturnValue({ data: 'A summary' });
 
     const { textPreviewEntry } = await run({
       textPreviewProperty: 'note.summary',

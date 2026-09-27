@@ -2,6 +2,11 @@ import {
   isTagProperty,
   isFileProperty,
   isFormulaProperty,
+  isCreatedTimeProperty,
+  isModifiedTimeProperty,
+  isFileLinksProperty,
+  isFileEmbedsProperty,
+  isFileBacklinksProperty,
   shouldCollapseField,
 } from '../../src/core/property-helpers';
 
@@ -46,6 +51,90 @@ describe('property-helpers', () => {
       expect(isFormulaProperty('tags')).toBe(false);
       expect(isFormulaProperty('file.name')).toBe(false);
       expect(isFormulaProperty(undefined)).toBe(false);
+    });
+  });
+
+  describe.each([
+    {
+      name: 'isCreatedTimeProperty',
+      matches: isCreatedTimeProperty,
+      own: ['file.ctime', 'created time'],
+      other: ['file.mtime', 'modified time'],
+    },
+    {
+      name: 'isModifiedTimeProperty',
+      matches: isModifiedTimeProperty,
+      own: ['file.mtime', 'modified time'],
+      other: ['file.ctime', 'created time'],
+    },
+  ])('$name', ({ matches, own, other }) => {
+    it("matches the file's own timestamp under both of its names, with or without a setting", () => {
+      for (const propertyName of own) {
+        expect(matches(propertyName)).toBe(true);
+        expect(matches(propertyName, 'stamp')).toBe(true);
+      }
+    });
+
+    it("never matches the other timestamp's names", () => {
+      for (const propertyName of other) {
+        expect(matches(propertyName)).toBe(false);
+      }
+    });
+
+    it('matches the setting with or without the note. prefix', () => {
+      expect(matches('stamp', 'stamp')).toBe(true);
+      expect(matches('note.stamp', 'stamp')).toBe(true);
+      expect(matches('stamp', 'note.stamp')).toBe(true);
+      expect(matches('title', 'stamp')).toBe(false);
+    });
+
+    it('reads no setting when none is passed', () => {
+      expect(matches('stamp')).toBe(false);
+    });
+
+    // An unset setting names no property: the same name-to-empty match isSameProperty would otherwise make for a bare `note.`
+    it('lets an unset setting match nothing', () => {
+      expect(matches('', '')).toBe(false);
+      expect(matches('note.', '')).toBe(false);
+    });
+  });
+
+  describe.each([
+    {
+      name: 'isFileLinksProperty',
+      matches: isFileLinksProperty,
+      names: ['file.links', 'file links'],
+    },
+    {
+      name: 'isFileEmbedsProperty',
+      matches: isFileEmbedsProperty,
+      names: ['file.embeds', 'file embeds'],
+    },
+    {
+      name: 'isFileBacklinksProperty',
+      matches: isFileBacklinksProperty,
+      names: ['file.backlinks', 'file backlinks'],
+    },
+  ])('$name', ({ matches, names }) => {
+    it('matches the property id and its display name', () => {
+      for (const propertyName of names) {
+        expect(matches(propertyName)).toBe(true);
+      }
+    });
+
+    it('matches neither a note property of the same name nor another file list', () => {
+      const bare = names[0].slice('file.'.length);
+      expect(matches(bare)).toBe(false);
+      expect(matches(`note.${bare}`)).toBe(false);
+      const others = [
+        'file.links',
+        'file.embeds',
+        'file.backlinks',
+        'file.tags',
+      ].filter((id) => id !== names[0]);
+      for (const id of others) {
+        expect(matches(id)).toBe(false);
+      }
     });
   });
 

@@ -5,7 +5,10 @@
 
 import { moment } from 'obsidian';
 import type { PluginSettings, ResolvedSettings } from '../types';
-import { isSameProperty } from './property-display';
+import {
+  isCreatedTimeProperty,
+  isModifiedTimeProperty,
+} from './property-helpers';
 
 /** The settings a formatted timestamp reads. */
 export type TimestampFormatSettings = Pick<
@@ -53,7 +56,7 @@ interface DateValue {
 /**
  * Check if a timestamp is from today
  */
-export function isTimestampToday(timestamp: number): boolean {
+function isTimestampToday(timestamp: number): boolean {
   const timestampDate = new Date(timestamp);
   const todayDate = new Date();
   return (
@@ -146,16 +149,9 @@ export function getTimestampIcon(
   propertyName: string,
   settings: ResolvedSettings
 ): 'calendar' | 'clock' {
-  if (
-    propertyName === 'file.ctime' ||
-    propertyName === 'created time' ||
-    (settings.createdTimeProperty &&
-      isSameProperty(propertyName, settings.createdTimeProperty))
-  ) {
-    return 'calendar';
-  }
-
-  return 'clock';
+  return isCreatedTimeProperty(propertyName, settings.createdTimeProperty)
+    ? 'calendar'
+    : 'clock';
 }
 
 /**
@@ -167,17 +163,9 @@ export function isTimestampProperty(
   propertyName: string,
   settings: ResolvedSettings
 ): boolean {
-  if (
-    propertyName === 'file.mtime' ||
-    propertyName === 'file.ctime' ||
-    propertyName === 'modified time' ||
-    propertyName === 'created time'
-  ) {
-    return true;
-  }
   return (
-    isSameProperty(propertyName, settings.createdTimeProperty) ||
-    isSameProperty(propertyName, settings.modifiedTimeProperty)
+    isCreatedTimeProperty(propertyName, settings.createdTimeProperty) ||
+    isModifiedTimeProperty(propertyName, settings.modifiedTimeProperty)
   );
 }
 

@@ -58,9 +58,9 @@
   }
 
   /* Give-back, title-only card: paid out of the card's own bottom padding.
-     Subtracted rather than replaced — the padding is a plugin setting slider
-     (0–24px), so a literal would override the user's value. Below 4px there is
-     nothing left to give back and the card grows by the shortfall. */
+     Subtracted rather than replaced — a snippet or theme can set the padding,
+     so a literal would override its value. Below 4px there is nothing left to
+     give back and the card grows by the shortfall. */
   .card.image-format-poster.has-url-icon:not(
       .has-pinned-url-button,
       .has-card-content
@@ -122,11 +122,11 @@
        The padding is what is LEFT of --size-4-4 once the neighbouring gap is
        counted, so the visible space around a 32px glyph is 16px whatever sits
        next to it — three different neighbours, one number:
-         above         the card's own padding, a plugin setting slider
+         above         the card's own padding, which a snippet or theme can set
          below, title  nothing; .card-title-block declares no gap
          below, body   --size-2-3, .card-content's header-to-body gap
-       max() rather than a bare calc() because that slider runs to 24px: past
-       16px the card's own padding already exceeds the target and this row adds
+       max() rather than a bare calc() because that padding can be set past
+       16px, where it already exceeds the target and this row adds
        nothing. Clamping is what CSS would do anyway; saying so is cheaper than
        making a reader work it out. */
     display: flex;
@@ -372,9 +372,9 @@
     /* `Bottom`: in flow, last child of .card-content, so both neighbours differ
        from the stacked position's and the same 16px of visible space needs the
        two paddings swapped. Above is the previous .card-content child across
-       that box's --size-2-3 gap; below is the card's own padding, the Style
-       Settings slider, clamped for the same reason the stacked arm clamps it —
-       past 16px the card padding already exceeds the target. */
+       that box's --size-2-3 gap; below is the card's own padding, clamped for
+       the same reason the stacked arm clamps it — past 16px the card padding
+       already exceeds the target. */
     padding-block: calc(var(--size-4-4) - var(--size-2-3))
       max(0px, calc(var(--size-4-4) - var(--dynamic-views-card-padding, 8px)));
   }

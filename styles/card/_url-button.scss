@@ -107,8 +107,8 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
        where the header puts it. The anchor's border box carries --size-2-2 of
        .text-icon-button padding per side, so a margin of card-padding − that
        lands the glyph card-padding from the edge — the same distance the header's
-       own padding box gives it. Tracks the padding slider rather than a literal,
-       so the two layouts stay aligned at every setting. */
+       own padding box gives it. Tracks the padding variable rather than a
+       literal, so the two layouts stay aligned at any padding. */
     margin: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
   }
 }
@@ -284,7 +284,7 @@ body.theme-light
      side, so subtracting it lands the glyph at exactly card-padding from the
      card edge — the same distance the header's own padding box gives it, and
      the same the collapsed overlay reaches via margin. Tracks the padding
-     slider rather than a literal, so all variants stay aligned at every value. */
+     variable rather than a literal, so all variants stay aligned at any value. */
   top: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
   right: calc(var(--dynamic-views-card-padding, 8px) - var(--size-2-2));
   /* The base rule's negative margin cancels .text-icon-button padding in flow;

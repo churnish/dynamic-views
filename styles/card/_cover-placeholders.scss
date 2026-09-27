@@ -8,72 +8,14 @@
   }
 }
 
-/* Show placeholder in Grid by default — fires unless the setting is Masonry, Both or None. */
-body:not(.dynamic-views-show-cover-placeholder-masonry):not(
-    .dynamic-views-show-cover-placeholder-both
-  ):not(.dynamic-views-show-cover-placeholder-none)
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-top.image-format-cover
-  .card-cover-placeholder,
-body:not(.dynamic-views-show-cover-placeholder-masonry):not(
-    .dynamic-views-show-cover-placeholder-both
-  ):not(.dynamic-views-show-cover-placeholder-none)
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-bottom.image-format-cover
-  .card-cover-placeholder {
-  display: block;
-  width: 100%;
-  height: 0;
-  padding-top: calc(
-    min(
-        var(--row-cover-aspect-ratio, var(--dynamic-views-image-aspect-ratio)),
-        var(--dynamic-views-image-aspect-ratio)
-      ) *
-      100%
-  );
-}
-
-body:not(.dynamic-views-show-cover-placeholder-masonry):not(
-    .dynamic-views-show-cover-placeholder-both
-  ):not(.dynamic-views-show-cover-placeholder-none)
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-left.image-format-cover
-  .card-cover-placeholder,
-body:not(.dynamic-views-show-cover-placeholder-masonry):not(
-    .dynamic-views-show-cover-placeholder-both
-  ):not(.dynamic-views-show-cover-placeholder-none)
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-right.image-format-cover
-  .card-cover-placeholder {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
 /* Show placeholder for top/bottom covers in Grid */
-body.dynamic-views-show-cover-placeholder-grid
+body:is(
+    .dynamic-views-show-cover-placeholder-grid,
+    .dynamic-views-show-cover-placeholder-both
+  )
   .dynamic-views
   .dynamic-views-grid
-  .card.card-cover-top.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-grid
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-bottom.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-top.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-bottom.image-format-cover
+  .card:is(.card-cover-top, .card-cover-bottom).image-format-cover
   .card-cover-placeholder {
   display: block;
   width: 100%;
@@ -88,25 +30,13 @@ body.dynamic-views-show-cover-placeholder-both
 }
 
 /* Show placeholder for top/bottom covers in Masonry */
-body.dynamic-views-show-cover-placeholder-masonry
+body:is(
+    .dynamic-views-show-cover-placeholder-masonry,
+    .dynamic-views-show-cover-placeholder-both
+  )
   .dynamic-views
   .dynamic-views-masonry
-  .card.card-cover-top.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-masonry
-  .dynamic-views
-  .dynamic-views-masonry
-  .card.card-cover-bottom.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-masonry
-  .card.card-cover-top.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-masonry
-  .card.card-cover-bottom.image-format-cover
+  .card:is(.card-cover-top, .card-cover-bottom).image-format-cover
   .card-cover-placeholder {
   display: block;
   width: 100%;
@@ -115,25 +45,13 @@ body.dynamic-views-show-cover-placeholder-both
 }
 
 /* Show placeholder for left/right covers in Grid */
-body.dynamic-views-show-cover-placeholder-grid
+body:is(
+    .dynamic-views-show-cover-placeholder-grid,
+    .dynamic-views-show-cover-placeholder-both
+  )
   .dynamic-views
   .dynamic-views-grid
-  .card.card-cover-left.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-grid
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-right.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-left.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-right.image-format-cover
+  .card:is(.card-cover-left, .card-cover-right).image-format-cover
   .card-cover-placeholder {
   display: block;
   width: 100%;
@@ -141,25 +59,13 @@ body.dynamic-views-show-cover-placeholder-both
 }
 
 /* Show placeholder for left/right covers in Masonry */
-body.dynamic-views-show-cover-placeholder-masonry
+body:is(
+    .dynamic-views-show-cover-placeholder-masonry,
+    .dynamic-views-show-cover-placeholder-both
+  )
   .dynamic-views
   .dynamic-views-masonry
-  .card.card-cover-left.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-masonry
-  .dynamic-views
-  .dynamic-views-masonry
-  .card.card-cover-right.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-masonry
-  .card.card-cover-left.image-format-cover
-  .card-cover-placeholder,
-body.dynamic-views-show-cover-placeholder-both
-  .dynamic-views
-  .dynamic-views-masonry
-  .card.card-cover-right.image-format-cover
+  .card:is(.card-cover-left, .card-cover-right).image-format-cover
   .card-cover-placeholder {
   display: block;
   width: 100%;
@@ -169,11 +75,10 @@ body.dynamic-views-show-cover-placeholder-both
 /* Hide placeholder-only wrappers when placeholder shouldn't show */
 
 /* Grid: hide when setting is "In Masonry" or "Don't show" */
-body.dynamic-views-show-cover-placeholder-masonry
-  .dynamic-views
-  .dynamic-views-grid
-  .card-cover-wrapper.card-cover-wrapper-placeholder,
-body.dynamic-views-show-cover-placeholder-none
+body:is(
+    .dynamic-views-show-cover-placeholder-masonry,
+    .dynamic-views-show-cover-placeholder-none
+  )
   .dynamic-views
   .dynamic-views-grid
   .card-cover-wrapper.card-cover-wrapper-placeholder {
@@ -181,11 +86,10 @@ body.dynamic-views-show-cover-placeholder-none
 }
 
 /* Masonry: hide when setting is "In Grid" or "Don't show" */
-body.dynamic-views-show-cover-placeholder-grid
-  .dynamic-views
-  .dynamic-views-masonry
-  .card-cover-wrapper.card-cover-wrapper-placeholder,
-body.dynamic-views-show-cover-placeholder-none
+body:is(
+    .dynamic-views-show-cover-placeholder-grid,
+    .dynamic-views-show-cover-placeholder-none
+  )
   .dynamic-views
   .dynamic-views-masonry
   .card-cover-wrapper.card-cover-wrapper-placeholder {
@@ -199,11 +103,10 @@ body.dynamic-views-show-cover-placeholder-none
    is hidden has nothing there, so that trade leaves its content 1px from the
    edge while the other three sides keep the full padding. Grid only — the
    padding rule it corrects is itself scoped to .dynamic-views-grid. */
-body.dynamic-views-show-cover-placeholder-masonry
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-bottom.image-format-cover.has-cover-wrapper-placeholder,
-body.dynamic-views-show-cover-placeholder-none
+body:is(
+    .dynamic-views-show-cover-placeholder-masonry,
+    .dynamic-views-show-cover-placeholder-none
+  )
   .dynamic-views
   .dynamic-views-grid
   .card.card-cover-bottom.image-format-cover.has-cover-wrapper-placeholder {
@@ -214,34 +117,16 @@ body.dynamic-views-show-cover-placeholder-none
 body:is(
     .dynamic-views-trim-cover-bars-grid,
     .dynamic-views-trim-cover-bars-none
-  ).dynamic-views-show-cover-placeholder-masonry
+  ):is(
+    .dynamic-views-show-cover-placeholder-masonry,
+    .dynamic-views-show-cover-placeholder-both
+  )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
-  .card.image-format-cover:not(.image-ready).card-cover-top
-  .card-cover-wrapper.card-cover-wrapper-placeholder,
-body:is(
-    .dynamic-views-trim-cover-bars-grid,
-    .dynamic-views-trim-cover-bars-none
-  ).dynamic-views-show-cover-placeholder-masonry
-  [data-view-type='dynamic-views-masonry']
-  .dynamic-views.image-fit-contain
-  .card.image-format-cover:not(.image-ready).card-cover-bottom
-  .card-cover-wrapper.card-cover-wrapper-placeholder,
-body:is(
-    .dynamic-views-trim-cover-bars-grid,
-    .dynamic-views-trim-cover-bars-none
-  ).dynamic-views-show-cover-placeholder-both
-  [data-view-type='dynamic-views-masonry']
-  .dynamic-views.image-fit-contain
-  .card.image-format-cover:not(.image-ready).card-cover-top
-  .card-cover-wrapper.card-cover-wrapper-placeholder,
-body:is(
-    .dynamic-views-trim-cover-bars-grid,
-    .dynamic-views-trim-cover-bars-none
-  ).dynamic-views-show-cover-placeholder-both
-  [data-view-type='dynamic-views-masonry']
-  .dynamic-views.image-fit-contain
-  .card.image-format-cover:not(.image-ready).card-cover-bottom
+  .card.image-format-cover:not(.image-ready):is(
+    .card-cover-top,
+    .card-cover-bottom
+  )
   .card-cover-wrapper.card-cover-wrapper-placeholder {
   display: block;
 }

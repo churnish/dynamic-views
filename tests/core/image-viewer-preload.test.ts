@@ -953,37 +953,63 @@ describe('Image viewer open on a complete picture', () => {
     ]);
   });
 
-  it('closes a top-aligned crop back into the rows it grew from', () => {
-    const { embed } = buildCard('complete-close-top');
-    const cardImg = embed.querySelector('img')!;
-    stubRect(cardImg, { width: 100, height: 50, right: 100, bottom: 50 });
-    cardImg.style.objectPosition = '50% 0%';
-    handleImageViewerTrigger(
-      triggerClick(embed, 10, 10),
-      'n.md',
-      app,
-      cleanupFns,
-      clones,
-      false,
-      false
-    );
-    const clone = clones.get(embed)!;
-    const img = clone.querySelector('img')!;
-    stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
-    Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
-    Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
-    raf.flush();
-    raf.flush();
-    animateCalls.find((call) => call.target === img)!.animation.onfinish?.();
+  // The translate and the clip window follow the card's object-position on both axes. A computed calc() falls back to centred on every piece the split makes of it — before, its `calc(50%` read as a percentage and put NaN in the transform.
+  it.each([
+    [
+      'top',
+      '50% 0%',
+      'translate(-150px, -150px) scale(0.25)',
+      'inset(0px 0px 200px 0px)',
+    ],
+    [
+      'bottom',
+      '50% 100%',
+      'translate(-150px, -200px) scale(0.25)',
+      'inset(200px 0px 0px 0px)',
+    ],
+    [
+      'lengths',
+      '10px 20px',
+      'translate(-140px, -130px) scale(0.25)',
+      'inset(0px 40px 280px 0px)',
+    ],
+    [
+      'calc',
+      'calc(50% - 10px) 50%',
+      'translate(-150px, -175px) scale(0.25)',
+      'inset(100px 0px 100px 0px)',
+    ],
+  ])(
+    'closes a %s crop at object-position %s back into the rows it grew from',
+    (tag, objectPosition, transform, clipPath) => {
+      const { embed } = buildCard(`complete-close-${tag}`);
+      const cardImg = embed.querySelector('img')!;
+      stubRect(cardImg, { width: 100, height: 50, right: 100, bottom: 50 });
+      cardImg.style.objectPosition = objectPosition;
+      handleImageViewerTrigger(
+        triggerClick(embed, 10, 10),
+        'n.md',
+        app,
+        cleanupFns,
+        clones,
+        false,
+        false
+      );
+      const clone = clones.get(embed)!;
+      const img = clone.querySelector('img')!;
+      stubRect(img, { width: 400, height: 400, right: 400, bottom: 400 });
+      Object.defineProperty(img, 'offsetWidth', { get: () => 400 });
+      Object.defineProperty(img, 'offsetHeight', { get: () => 400 });
+      raf.flush();
+      raf.flush();
+      animateCalls.find((call) => call.target === img)!.animation.onfinish?.();
 
-    lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
+      lastScopeHandler(app)(new KeyboardEvent('keydown', { key: 'Escape' }));
 
-    const close = animateCalls.filter((call) => call.target === img).at(-1)!;
-    expect(close.keyframes.at(-1)).toEqual({
-      transform: 'translate(-150px, -150px) scale(0.25)',
-      clipPath: 'inset(0px 0px 200px 0px)',
-    });
-  });
+      const close = animateCalls.filter((call) => call.target === img).at(-1)!;
+      expect(close.keyframes.at(-1)).toEqual({ transform, clipPath });
+    }
+  );
 
   it('closes a centred crop back into the rows it grew from', () => {
     const { embed } = buildCard('complete-close-centered');
@@ -1196,5 +1222,74 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     img.dispatchEvent(new Event('load'));
 
     expect(hiddenState(clone)).toEqual(ALL_SHOWN);
+  });
+});
+
+// With the image viewer disabled, an image click is the card's to open: it never reaches the card as a click of its own, and it opens nothing where the card itself would not
+describe('Image viewer trigger with the image viewer disabled', () => {
+  let app: App;
+  let cleanupFns: Map<HTMLElement, () => void>;
+  let clones: Map<HTMLElement, HTMLElement>;
+
+  beforeEach(() => {
+    ({ app, cleanupFns, clones } = setupViewerHarness());
+  });
+
+  afterEach(() => {
+    teardownViewerHarness({ app, cleanupFns, clones });
+  });
+
+  const clickWithViewerDisabled = (embed: HTMLElement, openOnTitle: boolean) =>
+    handleImageViewerTrigger(
+      triggerClick(embed, 10, 10),
+      'n.md',
+      app,
+      cleanupFns,
+      clones,
+      openOnTitle,
+      true
+    );
+
+  it('opens nothing under open-on-title', () => {
+    const { embed } = buildCard('disabled-title');
+
+    clickWithViewerDisabled(embed, true);
+
+    expect(app.workspace.openLinkText).not.toHaveBeenCalled();
+    expect(clones.size).toBe(0);
+  });
+
+  it.each([false, true])(
+    'keeps the click off the card, with open-on-title %s',
+    (openOnTitle) => {
+      const { card, embed } = buildCard('disabled-bubble');
+      const cardClick = vi.fn();
+      card.addEventListener('click', cardClick);
+      embed.addEventListener('click', (e) =>
+        handleImageViewerTrigger(
+          e,
+          'n.md',
+          app,
+          cleanupFns,
+          clones,
+          openOnTitle,
+          true
+        )
+      );
+
+      embed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(cardClick).not.toHaveBeenCalled();
+    }
+  );
+
+  it('opens nothing for a card marked no-valid-images, even open-on-card', () => {
+    const { card, embed } = buildCard('disabled-noval');
+    card.classList.add('no-valid-images');
+
+    clickWithViewerDisabled(embed, false);
+
+    expect(app.workspace.openLinkText).not.toHaveBeenCalled();
+    expect(clones.size).toBe(0);
   });
 });
