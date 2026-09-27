@@ -654,7 +654,7 @@ export abstract class CardViewShared extends BasesView {
   private topmostVisibleCardPath(): string | null {
     const portRect = this.scrollEl.getBoundingClientRect();
     // In full screen a card showing only inside the notch band is hidden behind it, so visibility starts below the band.
-    const visibleTop = this.fullScreenNotchInset();
+    const visibleTop = this.fullScreenNotchInset(portRect.top);
     let bestTop = Infinity;
     let bestLeft = Infinity;
     let bestPath: string | null = null;
@@ -900,16 +900,18 @@ export abstract class CardViewShared extends BasesView {
     return this.topmostVisibleCardPath();
   }
 
-  /** Height of the notch band over the pane top, nonzero only while full screen runs the pane under it. */
-  private fullScreenNotchInset(): number {
-    if (!this.scrollEl.closest('.full-screen-active')) return 0;
-    return (
+  /** How much of the pane the notch band covers: nonzero only while full screen runs the pane under it. Read from the pane's visual top rather than a full screen class, since iOS lifts the pane under the band with transforms and no class says so. Pass `portTop` when the caller has already read the pane's rect. */
+  private fullScreenNotchInset(portTop?: number): number {
+    const safeTop =
       parseFloat(
         getOwnerWindow(this.containerEl)
           .getComputedStyle(this.containerEl.ownerDocument.body)
           .getPropertyValue('--safe-area-inset-top')
-      ) || 0
-    );
+      ) || 0;
+    // No band, no inset: without this, a capped embed scrolled above the window top on desktop would read its off-screen part as covered. Checked before the rect read, so a device with no band never forces layout here.
+    if (safeTop <= 0) return 0;
+    const top = portTop ?? this.scrollEl.getBoundingClientRect().top;
+    return Math.max(0, safeTop - top);
   }
 
   /** How far below the pane top a resize parks its anchor: one card gap, plus the notch band in full screen. */

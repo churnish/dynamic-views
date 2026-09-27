@@ -1,47 +1,20 @@
-// Phone full screen — hides view header, bases toolbar, and search row
-// when bars are hidden (full-screen-active). Restores when bars are
-// showing (full-screen-showing). Uses !important throughout to override
-// Obsidian's inline and !important styles on these elements.
+// Phone full screen — hides the view header, Bases toolbar and search row while the bars are hidden. Android: spacer + `full-screen-active`, with !important throughout to override Obsidian's inline and !important styles on these elements; iOS: lift under `dynamic-views-full-screen-lift`.
 //
-// Class target: both platforms apply full-screen-active on leafContent
-// ([data-type='bases']) to scope style invalidation to the leaf subtree.
-// Body-class invalidation causes a measurement race when two controllers
-// share the same body class, producing ~150px content jumps on Android.
+// Class target: both platforms put their state classes on leafContent ([data-type='bases']) to scope style invalidation to the leaf subtree. Body-class invalidation causes a measurement race when two controllers share the same body class, producing ~150px content jumps on Android.
 
 // .is-phone is Obsidian's body class — leave flat per nesting conventions.
 
-// Bases view-header is empty (Bases uses its own toolbar) — children
-// collapse to 0×0, so the header has no layout box. min-height creates
-// the tap shield surface. margin-top: 0 is set via .dynamic-views-tap-shield
-// class (applied by WAAPI onfinish / idle-settle) — not in the standard rule,
-// because it would misposition the header during the show animation.
-.is-android.is-phone [data-type='bases'].full-screen-active .view-header,
-.is-phone:not(.is-android) [data-type='bases'].full-screen-active .view-header {
+// Android: min-height holds the tap shield over the status bar and header band. margin-top: 0 is set via .dynamic-views-tap-shield (applied by WAAPI onfinish / idle-settle), not in the standard rule, because it would misposition the header during the show animation.
+.is-android.is-phone [data-type='bases'].full-screen-active .view-header {
   min-height: calc(
     var(--dynamic-views-safe-area-inset-top) +
       var(--dynamic-views-view-header-height)
   ) !important;
   top: 0 !important;
-  // Above grouped ::before scrim (z-index: 25) so tap shield receives
-  // touches in grouped views. Must be in CSS (not just tap-shield inlines)
-  // so it takes effect immediately — before idle settle applies inlines.
+  // Above the ::before scrim (z-index: 10) so tap shield receives
+  // touches. Must be in CSS (not just tap-shield inlines) so it takes
+  // effect immediately — before idle settle applies inlines.
   z-index: 30 !important;
-}
-
-// iOS: CSS controls header hide/show (transform + opacity).
-// After idle settle (2s), JS snaps header back to natural position
-// (inline transform:translateY(0) + opacity:0) as the tap shield.
-.is-phone:not(.is-android) [data-type='bases'].full-screen-active .view-header {
-  transform: translateY(
-    calc(
-      (
-          var(--dynamic-views-view-header-height) +
-            var(--dynamic-views-safe-area-inset-top)
-        ) *
-        -1
-    )
-  ) !important;
-  opacity: 0 !important;
 }
 
 // Android: JS/WAAPI controls header transform+opacity — CSS only handles
@@ -57,14 +30,10 @@
   pointer-events: none !important;
 }
 
-// Tap shield — invisible header at natural position absorbs status bar taps.
-// Applied by scroll idle timer (Android 500ms / iOS 2000ms).
+// Tap shield — invisible header at natural position absorbs status bar taps. Applied by the Android scroll idle timer (500ms).
 // Must beat full-screen-active hide rules (specificity 0,5,0) — adding
 // .dynamic-views-tap-shield raises to 0,6,0.
 .is-android.is-phone
-  [data-type='bases'].full-screen-active
-  .view-header.dynamic-views-tap-shield,
-.is-phone:not(.is-android)
   [data-type='bases'].full-screen-active
   .view-header.dynamic-views-tap-shield {
   transform: translateY(0) !important;
@@ -74,12 +43,8 @@
   pointer-events: auto !important;
 }
 
-// Header show state — collapses tap shield min-height, restores interaction.
-// Applied during show rAF (Android) and show path (iOS via applyShowOverlays).
+// Header show state — collapses tap shield min-height, restores interaction. Applied by the Android show path.
 .is-android.is-phone
-  [data-type='bases'].full-screen-active
-  .view-header.dynamic-views-header-show,
-.is-phone:not(.is-android)
   [data-type='bases'].full-screen-active
   .view-header.dynamic-views-header-show {
   z-index: 30 !important;
@@ -94,10 +59,7 @@
 // within the frame budget, causing a one-frame white flash (the area behind
 // the toolbar). opacity:0 keeps the element painted and layer-cached, so
 // showing is a compositor-only opacity flip with no rasterization.
-.is-android.is-phone [data-type='bases'].full-screen-active .bases-header,
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active
-  .bases-header {
+.is-android.is-phone [data-type='bases'].full-screen-active .bases-header {
   pointer-events: none !important;
   margin-bottom: calc(var(--dynamic-views-bases-header-height) * -1) !important;
   transition: none !important;
@@ -106,10 +68,7 @@
   opacity: 0;
 }
 
-.is-android.is-phone [data-type='bases'].full-screen-active .bases-search-row,
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active
-  .bases-search-row {
+.is-android.is-phone [data-type='bases'].full-screen-active .bases-search-row {
   pointer-events: none !important;
   transition: none !important;
   // Collapse vertical space — toolbar uses negative margin-bottom with a
@@ -123,10 +82,7 @@
   opacity: 0;
 }
 
-.is-android.is-phone [data-type='bases'].full-screen-active .view-content,
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active
-  .view-content {
+.is-android.is-phone [data-type='bases'].full-screen-active .view-content {
   margin-top: 0 !important;
   transition: none !important;
 }
@@ -135,21 +91,9 @@
 // Background-color for body/app-container/workspace is applied via
 // applyBackgroundInlines() — the leaf-scoped class can't reach ancestors.
 
-// iOS: :not(.full-screen-showing) reverts the instant showBarsUI adds the class.
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active:not(.full-screen-showing)::after {
-  display: none !important;
-}
+// iOS + Android: mask-image on .workspace-split.mod-root is managed via inline styles in JS (hide swaps in an opaque gradient, show swaps the cached gradient back, a settle or unmount removes it). Previously used a CSS :has() selector here, but :has() upward invalidation kills iOS momentum scroll — WebKit re-evaluates ancestor :has() during compositor scroll, preventing UIScrollView from resuming. Can't use CSS custom property because the restore value (Obsidian's gradient) is unknown.
 
-// iOS + Android: mask-image on .workspace-split.mod-root managed via inline
-// styles in JS (hideBarsUI sets none, show idle removes). Previously used a
-// CSS :has() selector here, but :has() upward invalidation kills iOS momentum
-// scroll — WebKit re-evaluates ancestor :has() during compositor scroll,
-// preventing UIScrollView from resuming. Can't use CSS custom property because
-// the restore value (Obsidian's gradient) is unknown.
-
-// Android: full-screen-showing is never used (inline styles instead).
-// ::after hidden by default during full-screen-active; shown via
+// Android: ::after hidden by default during full-screen-active; shown via
 // data-dynamic-views-show attribute during show transition.
 .is-android.is-phone [data-type='bases'].full-screen-active::after {
   display: none !important;
@@ -160,15 +104,9 @@
   display: block !important;
 }
 
-// Z-index stack (full-screen active):
-//   10  ::before scrim
-//   21  hovered card enlarge/elevate + masonry has-hover-card (_hover-and-touch.scss)
-//   30  header during show animation (full-screen.ts applyShowInlines + showBarsUI)
-//
 // Gradient scrim, passthrough taps. One variant for grouped and ungrouped alike:
 // group headings scroll with the cards, so nothing needs an opaque scrim over it.
-.is-android.is-phone [data-type='bases'].full-screen-active::before,
-.is-phone:not(.is-android) [data-type='bases'].full-screen-active::before {
+.is-android.is-phone [data-type='bases'].full-screen-active::before {
   content: '' !important;
   position: absolute !important;
   top: 0 !important;
@@ -200,85 +138,185 @@
   background: var(--dynamic-views-background-primary) !important;
 }
 
-// full-screen-showing: higher-specificity overrides to restore bars
-
-// full-screen-showing: lives on [data-type='bases'] (not body) to scope
-// style recalc to the leaf subtree. Adding a class to body triggers
-// document-wide selector matching that exceeds the single-threaded
-// Android WebView compositor's frame budget.
-
-// iOS: CSS restores header on show
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active.full-screen-showing
-  .view-header {
-  transform: translateY(0) !important;
-  opacity: 1 !important;
-  pointer-events: auto !important;
-}
-
-// Android: header show state (z-index) is applied via
-// inline styles in applyShowInlines() — no CSS rule needed.
-
-// full-screen-showing: iOS only — Android show state uses applyShowInlines()
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active.full-screen-showing
-  .bases-header {
-  pointer-events: auto !important;
-  margin-bottom: 0px !important;
-  opacity: 1 !important;
-  background: var(--dynamic-views-background-primary) !important;
-}
-
-// No full-screen-showing CSS rules for .bases-search-row on iOS — the
-// height:0→auto in-flow reflow kills WebKit UIScrollView momentum.
-// Instead, JS positions the search row as an absolute overlay (same
-// dynamic-views-show-overlay pattern as Android). Restored to normal
-// flow when full-screen-active is removed at idle settle.
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active.full-screen-showing
-  .bases-search-row.dynamic-views-show-overlay {
-  position: absolute !important;
-  left: 0 !important;
-  right: 0 !important;
-  z-index: 29 !important;
-  pointer-events: auto !important;
-  transition: none !important;
-  height: auto !important;
-  overflow: visible !important;
-  margin: 0 !important;
-  padding: 4px 8px !important;
-  opacity: 1 !important;
-  background: var(--dynamic-views-background-primary) !important;
-}
-
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active.full-screen-showing
-  .view-content {
-  margin-top: var(--dynamic-views-view-top-spacing) !important;
-  transition: none !important;
-}
-
-// iOS: containing block for the search row overlay, held for the whole mount rather than switched per show — switching `position` on the scroller's parent killed the fling's momentum on every show (iPhone device A/B, 2026-09).
+// iOS: containing block for the lift's absolute toolbar and search row, held for the whole mount rather than switched per show — switching `position` on the scroller's parent killed the fling's momentum on every show (iPhone device A/B, 2026-09). Keyed on the mount class rather than the lift class, so the position is pinned before the lift activates.
 .is-phone:not(.is-android)
   [data-type='bases'].dynamic-views-full-screen-mounted
   .view-content {
   position: relative;
 }
 
-// iOS: expand ::before scrim to cover the full margin-top gap on show.
-// The CSS header has min-height:0 (header-show class collapses tap shield)
-// and no background — it cannot cover the gap. Without the scrim, the 99px
-// view-content margin-top gap exposes the leaf background as a white flash.
-// Same pattern as Android show scrim (line 224).
-.is-phone:not(.is-android)
-  [data-type='bases'].full-screen-active.full-screen-showing::before {
-  height: var(--dynamic-views-view-top-spacing) !important;
-  background: var(--dynamic-views-background-primary) !important;
+// iOS lift layout. The scroller is laid out under the bars (margin-top SHIFT) for the whole mount, so the scroll indicator starts below the toolbar while they show. Hiding translates the scroller up by SHIFT and its content down by SHIFT and grows its box at the bottom edge: nothing on screen moves but the bars, and the scroll range is the same in every state. JS adds the scope class only once SHIFT and PANE are written, since every var() below is invalid before that.
+$ios-lift: ".is-phone:not(.is-android) [data-type='bases'].dynamic-views-full-screen-lift";
+// Durations match FULL_SCREEN_ANIM_MS and FULL_SCREEN_FADE_MS, which time the shield.
+$lift-bar-motion:
+  transform 300ms ease-in-out,
+  opacity 200ms ease-in-out;
+$lift-scroller-motion: transform 300ms ease-in-out;
+
+// clip, not hidden: as a scroll container, .view-content was itself scrolled by scrollIntoView in the overhang, dragging the scroller, toolbar and cover up for good. The scope's (0,5,0) beats app.css's (0,3,0) overflow: hidden.
+#{$ios-lift} .view-content {
+  margin-top: 0 !important;
+  overflow: clip;
 }
 
-// Android: ::before showing variant removed — scrim is always full-height
-// during full-screen-active (rule above standard ::before). Inline styles in
-// applyShowInlines() handle the show state instead of classList.
+// The box keeps its native geometry: margin-top: 0 dragged its children into the notch. translateY(0) on this and the other three bar elements pre-promotes their layers, keeping the first transform write — which kills momentum — out of the first mid-fling hide.
+#{$ios-lift} .view-header {
+  z-index: 30;
+  transform: translateY(0);
+  transition: $lift-bar-motion;
+}
+
+// Toolbar and search row overlay the scroller's top band, so hiding them never reflows it. Without left and right, each shrinks to its content width.
+#{$ios-lift} .bases-header {
+  position: absolute;
+  top: var(--dynamic-views-view-top-spacing);
+  left: 0 !important;
+  right: 0 !important;
+  margin-bottom: 0;
+  z-index: 29;
+  background-color: var(--dynamic-views-background-primary);
+  transform: translateY(0);
+  transition: $lift-bar-motion;
+}
+
+#{$ios-lift} .bases-search-row {
+  position: absolute;
+  top: calc(
+    var(--dynamic-views-view-top-spacing) +
+      var(--dynamic-views-bases-header-height)
+  );
+  left: 0 !important;
+  right: 0 !important;
+  z-index: 29;
+  background-color: var(--dynamic-views-background-primary);
+  transform: translateY(0);
+  transition: $lift-bar-motion;
+}
+
+// Paints the notch band and the gap above the toolbar while the bars show; without it, list content shows through both.
+#{$ios-lift} .dynamic-views-full-screen-cover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--dynamic-views-view-top-spacing);
+  background-color: var(--dynamic-views-background-primary);
+  z-index: 28;
+  pointer-events: none;
+  transform: translateY(0);
+  transition: $lift-bar-motion;
+}
+
+// Zero height until the hide has settled (see the shielded rule below), so it never blocks a tap on the shown header.
+#{$ios-lift} .dynamic-views-full-screen-shield {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0;
+  z-index: 31;
+}
+
+// flex: none because native .bases-view is flex-grow: 1 and would be squeezed back. The box is PANE tall and its bottom padding grown by SHIFT, which keeps the scroll range equal to the rest state's below.
+#{$ios-lift} .bases-view {
+  flex: none;
+  margin-top: var(--dynamic-views-full-screen-shift);
+  height: var(--dynamic-views-full-screen-pane);
+  padding-bottom: calc(
+    var(--bases-view-padding) + var(--dynamic-views-full-screen-shift)
+  );
+  transform: translateY(0);
+  transition: $lift-scroller-motion;
+}
+
+#{$ios-lift} .bases-view > .dynamic-views-bases-container {
+  transform: translateY(0);
+  transition: $lift-scroller-motion;
+}
+
+// Shown, at rest: the box ends at the pane bottom, so the scroll indicator's track ends there too.
+#{$ios-lift}.dynamic-views-full-screen-rest .bases-view {
+  height: calc(
+    var(--dynamic-views-full-screen-pane) - var(
+        --dynamic-views-full-screen-shift
+      )
+  );
+  padding-bottom: var(--bases-view-padding);
+}
+
+// Hidden: the bars leave by SHIFT; the scroller rises by SHIFT and its content drops by SHIFT, so the cards stay put and the vacated band shows the content that sat under the bars.
+#{$ios-lift}.dynamic-views-full-screen-hidden .view-header,
+#{$ios-lift}.dynamic-views-full-screen-hidden .bases-header,
+#{$ios-lift}.dynamic-views-full-screen-hidden .bases-search-row,
+#{$ios-lift}.dynamic-views-full-screen-hidden .dynamic-views-full-screen-cover {
+  transform: translateY(calc(var(--dynamic-views-full-screen-shift) * -1));
+  opacity: 0;
+  pointer-events: none;
+}
+
+#{$ios-lift}.dynamic-views-full-screen-hidden .bases-view {
+  transform: translateY(calc(var(--dynamic-views-full-screen-shift) * -1));
+}
+
+#{$ios-lift}.dynamic-views-full-screen-hidden
+  .bases-view
+  > .dynamic-views-bases-container {
+  transform: translateY(var(--dynamic-views-full-screen-shift));
+}
+
+// Obsidian shows .bases-error in place of the hidden .bases-view, as the first in-flow child of .view-content, which would put it at y = 0 under the cover and the toolbar. The view is hidden whenever the error shows, so the offset displaces nothing.
+#{$ios-lift} .bases-error {
+  margin-top: var(--dynamic-views-full-screen-shift);
+}
+
+// Overhang — shown, until the idle settle: the box still runs SHIFT past the pane bottom, so an `end` reveal would otherwise land in the clipped band below the screen. The longhand overrides the view's scroll-padding-block.
+#{$ios-lift}:not(.dynamic-views-full-screen-rest):not(
+    .dynamic-views-full-screen-hidden
+  )
+  .bases-view {
+  scroll-padding-bottom: calc(
+    var(--dynamic-views-scroll-padding) + var(--dynamic-views-full-screen-shift)
+  );
+}
+
+// Status bar scrim: present for the whole lift and faded by opacity, so no pseudo-element is created or destroyed mid-scroll.
+#{$ios-lift}::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--dynamic-views-safe-area-inset-top);
+  background: linear-gradient(
+    to bottom,
+    var(--dynamic-views-view-bg-color, var(--dynamic-views-background-primary))
+      0px,
+    transparent var(--dynamic-views-safe-area-inset-top)
+  );
+  z-index: 10;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms ease-in-out;
+}
+
+#{$ios-lift}.dynamic-views-full-screen-hidden::before {
+  opacity: 1;
+}
+
+// Grows the shield rather than toggling pointer-events: WebKit's compositor touch routing ignores pointer-events changes.
+#{$ios-lift}.dynamic-views-full-screen-hidden.dynamic-views-full-screen-shielded
+  .dynamic-views-full-screen-shield {
+  height: calc(
+    var(--dynamic-views-safe-area-inset-top) +
+      var(--dynamic-views-view-header-height)
+  );
+}
+
+// A SHIFT write or an idle settle changes layout and transforms in one recalc; no transition may start on it.
+#{$ios-lift}.dynamic-views-full-screen-instant .bases-view,
+#{$ios-lift}.dynamic-views-full-screen-instant .dynamic-views-bases-container {
+  transition: none !important;
+}
 
 // Navbar layer promotion — pre-promote to compositor layer at mount (Android).
 .mobile-navbar.dynamic-views-navbar-animated {
@@ -290,10 +328,12 @@
   pointer-events: none !important;
 }
 
-// Navbar show restore — visible position (iOS show path).
-.mobile-navbar.dynamic-views-navbar-show {
-  transform: translateY(0) !important;
-  opacity: 1 !important;
+// iOS: native's own list, raised to !important and set once at mount — WebKit collapses a transition and its target written in one tick, so it must already be in place before the first hide. margin-bottom stays in the list so native's keyboard slide under Floating navigation still animates.
+.mobile-navbar.dynamic-views-navbar-transition {
+  transition:
+    opacity 200ms ease-in-out,
+    margin-bottom 250ms ease-in-out,
+    transform 300ms ease-out !important;
 }
 
 // Spacer: in-flow element inside scrollEl that replaces the transform bridge

@@ -1,19 +1,17 @@
 /**
- * Full screen mobile scrolling — hides navigation bars on scroll-down,
- * shows on scroll-up. Android uses an in-flow spacer with overflow-anchor
- * for scroll-safe height changes + WAAPI animations. iOS uses a margin-top
- * offset to defer layout mutations until scroll-idle.
+ * Full screen mobile scrolling — hides navigation bars on scroll-down, shows on scroll-up.
  *
- * All bar animations (header, navbar slide/fade) match native Obsidian
- * full screen behavior in Markdown views.
+ * Android uses an in-flow spacer with overflow-anchor for scroll-safe height changes + WAAPI animations.
+ *
+ * iOS uses the lift layout: the scroller is laid out under the bars for the whole mount, and a hide translates it up and its content down by the same SHIFT, so a toggle moves nothing on screen but the bars and never writes scrollTop mid-fling. The only layout change is an idle settle after a reveal.
+ *
+ * All bar animations (header, navbar slide/fade) match native Obsidian full screen behavior in Markdown views.
  *
  * Guards: Platform.isPhone && body.has('auto-full-screen') && settings.fullScreen
- *
- * TODO: when Safari ships overflow-anchor, replace the iOS bridge with
- * the spacer approach — symmetric show/hide via overflow-anchor.
  */
 
 import { OPEN_ON_TITLE_CLASS } from '../core/open-file-action';
+import { afterTwoFrames } from '../utils/after-two-frames';
 import { getOwnerWindow } from '../utils/owner-window';
 import {
   FULL_SCREEN_HIDE_DEAD_ZONE,
@@ -74,6 +72,21 @@ const OPACITY_SHOW_FRAMES: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }];
 /** Fully-opaque mask gradient — keeps compositor render surface allocated during hide. */
 const OPAQUE_MASK = 'linear-gradient(rgb(0,0,0),rgb(0,0,0))';
 
+// iOS lift layout state, all on the leaf — see the lift block in _full-screen.scss.
+const LIFT_CLASS = 'dynamic-views-full-screen-lift';
+const REST_CLASS = 'dynamic-views-full-screen-rest';
+const HIDDEN_CLASS = 'dynamic-views-full-screen-hidden';
+const SHIELDED_CLASS = 'dynamic-views-full-screen-shielded';
+const INSTANT_CLASS = 'dynamic-views-full-screen-instant';
+const COVER_CLASS = 'dynamic-views-full-screen-cover';
+const SHIELD_CLASS = 'dynamic-views-full-screen-shield';
+const SHIFT_VAR = '--dynamic-views-full-screen-shift';
+const PANE_VAR = '--dynamic-views-full-screen-pane';
+const NAVBAR_TRANSITION_CLASS = 'dynamic-views-navbar-transition';
+
+/** What native restoreNavigation passes to StatusBar.show() (app.js 1.14.2); the iOS calls match it. */
+const STATUS_BAR_FADE = { animation: 'FADE' } as const;
+
 export interface FullScreenElements {
   scrollEl: HTMLElement; // .bases-view
   container: HTMLElement; // .dynamic-views-bases-container
@@ -81,12 +94,17 @@ export interface FullScreenElements {
   navbarEl: HTMLElement; // .mobile-navbar
 }
 
-// Capacitor StatusBar plugin — hides/shows iOS system status bar elements
+// Capacitor StatusBar plugin — hides/shows the system status bar on iOS and Android. Obsidian registers it at app init, before any community plugin loads, so this load-time capture is the proxy a call-time lookup would return.
 const capacitorStatusBar = (
   window as {
     Capacitor?: {
       Plugins?: {
-        StatusBar?: { show(): Promise<void>; hide(): Promise<void> };
+        StatusBar?: {
+          show(options?: {
+            animation?: 'FADE' | 'NONE' | 'SLIDE';
+          }): Promise<void>;
+          hide(): Promise<void>;
+        };
       };
     };
   }
@@ -117,6 +135,18 @@ function setStyles(el: HTMLElement, styles: [string, string, string?][]): void {
 /** Batch-remove inline style properties */
 function clearStyles(el: HTMLElement, props: string[]): void {
   for (const prop of props) el.style.removeProperty(prop);
+}
+
+/** Layout offset of `el`'s top from `ancestor`, summed along the offsetParent chain — transforms do not change it. A leaf with no layout gives a null offsetParent, which ends the walk rather than throwing. */
+function offsetTopWithin(el: HTMLElement, ancestor: HTMLElement): number {
+  let top = 0;
+  let node: HTMLElement | null = el;
+  while (node && node !== ancestor) {
+    top += node.offsetTop;
+    const parent: Element | null = node.offsetParent;
+    node = parent instanceof HTMLElement ? parent : null;
+  }
+  return top;
 }
 
 export class FullScreenController {
@@ -175,6 +205,8 @@ export class FullScreenController {
   private readonly onTouchStartBound: (e: TouchEvent) => void;
   private readonly onTouchEndBound: (e: TouchEvent) => void;
   private readonly onHeaderTapBound: (e: TouchEvent) => void;
+  private readonly onShieldTouchEndBound: (e: TouchEvent) => void;
+  private readonly onShieldClickBound: (e: MouseEvent) => void;
   private readonly onResizeBound: () => void;
   private readonly onDropBound: (e: Event) => void;
 
@@ -191,15 +223,22 @@ export class FullScreenController {
   // Opaque background behind toolbar/search during spacer show — prevents
   // content showing through during the WAAPI opacity fade-in.
   private toolbarBgEl: HTMLElement | null = null;
-  // Observes search row size changes — prevSearchRowHeight tracks previous
-  // height for iOS scrollTop compensation; syncShowLayoutForSearch re-syncs
-  // spacer/toolbarBg during Android show mode.
+  // Observes search row size changes — iOS re-syncs the lift's SHIFT; Android's syncShowLayoutForSearch re-syncs spacer/toolbarBg during show mode.
   private searchRowRO: ResizeObserver | null = null;
-  private prevSearchRowHeight = 0;
-  // Cached toolbar height — populated by computeEffectiveShift() (runs at
-  // the top of hideBarsUI), reused in showBarsUI iOS path to avoid a forced
-  // layout read (offsetHeight) that kills UIScrollView momentum.
-  private cachedToolbarH = 0;
+
+  // iOS lift layout. The cover and shield are shared by every view in the leaf.
+  private coverEl: HTMLElement | null = null;
+  private shieldEl: HTMLElement | null = null;
+  private shieldTimer: number | null = null;
+  private topZoneTimer: number | null = null;
+  // A search row change that arrived mid-scroll or while hidden, applied by the next idle settle.
+  private pendingSearchShift = false;
+  // Date.now() of the last user scroll event — the clock onScroll stamps with.
+  private lastScrollAt = 0;
+  // Last values written to the leaf, compared before each write: a write on the leaf restyles every card under it.
+  private writtenShift = 0;
+  private writtenPane = 0;
+  private viewContentRO: ResizeObserver | null = null;
   // Tap detection only. Toggles are deliberately not gated on a finger being down: WebKit sends no touch events for a flick that catches a running fling, so such a gate misses those flicks outright.
   private touchStartY = 0;
   private touchStartTime = 0;
@@ -219,10 +258,7 @@ export class FullScreenController {
       elements.viewContent.parentElement?.querySelector<HTMLElement>(
         '.view-header'
       ) ?? null;
-    // iOS: full-screen-showing class lives on leaf content (not body).
-    // Android: class is never used — show-state is applied via absolute
-    // overlay inlines to avoid style invalidation that exceeds the
-    // single-threaded WebView compositor's frame budget.
+    // State classes live on leaf content (not body). Android applies its show state as absolute overlay inlines instead of a class, to avoid style invalidation that exceeds the single-threaded WebView compositor's frame budget.
     this.leafContent = elements.viewContent.parentElement!;
     const ownerDoc = this.scrollEl.ownerDocument;
     this.body = ownerDoc.body;
@@ -254,6 +290,12 @@ export class FullScreenController {
     this.onTouchStartBound = (e: TouchEvent): void => this.onTouchStart(e);
     this.onTouchEndBound = (e: TouchEvent): void => this.onTouchEnd(e);
     this.onHeaderTapBound = (e: TouchEvent): void => this.onHeaderTap(e);
+    this.onShieldTouchEndBound = (e: TouchEvent): void => this.onHeaderTap(e);
+    // Eats the shield's own synthesized click, so a reveal tap does nothing but reveal.
+    this.onShieldClickBound = (e: MouseEvent): void => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
     this.onResizeBound = (): void => this.onResize();
     this.onDropBound = (e: Event): void => {
       if (this.barsHidden) e.preventDefault();
@@ -292,21 +334,25 @@ export class FullScreenController {
     this.headerToContentGap =
       this.originalMarginTop - this.headerShift - safeAreaAtMount;
 
-    // Measure totalShift: toggle full-screen-active, read scrollEl rect delta
-    const beforeTop = this.scrollEl.getBoundingClientRect().top;
-    this.classTarget.classList.add('full-screen-active');
-    const afterTop = this.scrollEl.getBoundingClientRect().top;
-    this.classTarget.classList.remove('full-screen-active');
-    this.totalShift = beforeTop - afterTop;
-    if (this.totalShift > 0) this.totalShiftMeasured = true;
+    // iOS measures SHIFT in syncLiftGeometry() and never locks the height: the lift rules size the scroller themselves.
+    if (this.isAndroid) {
+      // Measure totalShift: toggle full-screen-active, read scrollEl rect delta
+      const beforeTop = this.scrollEl.getBoundingClientRect().top;
+      this.classTarget.classList.add('full-screen-active');
+      const afterTop = this.scrollEl.getBoundingClientRect().top;
+      this.classTarget.classList.remove('full-screen-active');
+      this.totalShift = beforeTop - afterTop;
+      if (this.totalShift > 0) this.totalShiftMeasured = true;
 
-    // Lock scroll container height — decouples clientHeight from flex layout
-    // changes during full screen transitions (prevents scroll indicator teleport)
-    this.lockedScrollHeight = this.scrollEl.offsetHeight;
-    // Batch clientHeight read with offsetHeight — both before any writes
+      // Lock scroll container height — decouples clientHeight from flex layout
+      // changes during full screen transitions (prevents scroll indicator teleport)
+      this.lockedScrollHeight = this.scrollEl.offsetHeight;
+    }
+    // Batch clientHeight read with offsetHeight — both before any writes. On iOS it reads the native layout, ahead of activateLift().
     const scrollPadding = Math.round(this.scrollEl.clientHeight * 0.5);
 
-    setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
+    if (this.isAndroid)
+      setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
 
     // Scroll range padding — mirrors native CM6 scrollPastEnd (~50% pane).
     // Set as CSS variable so the margin-bottom calc in _container.scss adapts
@@ -329,6 +375,12 @@ export class FullScreenController {
     this.pendingLayout = null;
     this.isActiveHider = false;
     this.safeAreaSettling = false;
+    this.pendingSearchShift = false;
+    this.clearLiftTimers();
+    // 0, so the first search row change at rest applies at once
+    this.lastScrollAt = 0;
+    this.writtenShift = 0;
+    this.writtenPane = 0;
 
     // Pre-promote navbar to compositor layer (Android only).
     // Eliminates first-transform layer promotion stall during animation.
@@ -358,28 +410,293 @@ export class FullScreenController {
       this.viewHeaderEl.addEventListener('drop', this.onDropBound);
     }
 
-    // Observe search row size — when user opens/closes search during show
-    // mode, the spacer needs re-syncing to clear the search bar.
+    // Observe search row size — when the user opens/closes search, the spacer (Android, show mode) or the lift's SHIFT (iOS) needs re-syncing to clear the search bar.
     if (this.searchRowEl && !this.searchRowRO) {
       const win = this.scrollEl.ownerDocument.defaultView;
       if (win) {
-        this.prevSearchRowHeight = this.searchRowEl.offsetHeight;
-        this.searchRowRO = new win.ResizeObserver((entries) => {
-          // compensate must run first — syncShowLayout sets
-          // programmaticScroll=true, which would suppress compensation.
-          this.compensateSearchRowResize(entries);
-          this.syncShowLayoutForSearch();
+        this.searchRowRO = new win.ResizeObserver(() => {
+          if (this.isAndroid) this.syncShowLayoutForSearch();
+          else this.onSearchRowResizeLift();
         });
         this.searchRowRO.observe(this.searchRowEl);
       }
     }
+
+    if (!this.isAndroid) this.mountLift();
   }
 
-  /** Resize handler — deferred remeasure for spacer/heading recalculation.
+  // ---------------------------------------------------------------------------
+  // iOS lift layout — the scroller is laid out under the bars (margin-top SHIFT) for the whole mount. Hiding translates it up by SHIFT and its content down by SHIFT and grows its box at the bottom edge, so nothing on screen moves but the bars, and the scroll range is the same in every state. See the lift block in _full-screen.scss.
+  // ---------------------------------------------------------------------------
+
+  /** iOS: set up the leaf's shared chrome, then activate the lift once the leaf has layout. */
+  private mountLift(): void {
+    // Set once rather than per toggle: WebKit collapses a transition and its target written in one tick.
+    this.navbarEl.classList.add(NAVBAR_TRANSITION_CLASS);
+
+    // Adopted rather than created when present: a Grid ↔ Masonry switch can mount the next view before the old one unmounts.
+    this.coverEl =
+      this.leafContent.querySelector<HTMLElement>(`.${COVER_CLASS}`) ??
+      this.leafContent.createDiv({ cls: COVER_CLASS });
+    this.shieldEl =
+      this.leafContent.querySelector<HTMLElement>(`.${SHIELD_CLASS}`) ??
+      this.leafContent.createDiv({ cls: SHIELD_CLASS });
+    // Non-passive — onHeaderTap calls preventDefault() to suppress click synthesis.
+    this.shieldEl.addEventListener('touchend', this.onShieldTouchEndBound);
+    this.shieldEl.addEventListener('click', this.onShieldClickBound, {
+      capture: true,
+    });
+
+    this.activateLift();
+
+    // Covers a mount without layout (a hidden tab, a stale-view rebuild), which activates once the leaf gets layout, and rotation: PANE is written in the frame the size changes, not 500ms later.
+    const win = this.scrollEl.ownerDocument.defaultView;
+    if (win && !this.viewContentRO) {
+      this.viewContentRO = new win.ResizeObserver(() => {
+        if (this.leafContent.classList.contains(LIFT_CLASS))
+          this.syncLiftGeometry();
+        else this.activateLift();
+      });
+      this.viewContentRO.observe(this.viewContent);
+    }
+  }
+
+  /** iOS: switch the leaf to the lift layout. Keyed on a class added only after SHIFT and PANE are written: before that, every var() in the lift rules is invalid and the scroller sizes to its content. */
+  private activateLift(): void {
+    if (!this.syncLiftGeometry()) return;
+    if (this.leafContent.classList.contains(LIFT_CLASS)) return;
+    this.leafContent.classList.add(LIFT_CLASS, REST_CLASS);
+  }
+
+  /**
+   * iOS: measure SHIFT (the layout bottom of the bars block within the leaf) and PANE (the leaf's height) and write them for the lift rules.
+   *
+   * Offset-based, so it reads the same numbers under the hidden transforms and in the native layout. PANE is the leaf's own height because `.view-content` shrinks by its top margin in the native layout. Returns false without writing when the leaf has no layout, or Bases hid the toolbar for a query error.
+   */
+  private syncLiftGeometry(): boolean {
+    const bars =
+      this.searchRowEl && this.searchRowEl.offsetHeight > 0
+        ? this.searchRowEl
+        : this.toolbarEl;
+    if (!bars) return false;
+    const shift = Math.round(
+      offsetTopWithin(bars, this.leafContent) + bars.offsetHeight
+    );
+    const pane = this.leafContent.clientHeight;
+    if (shift <= 0 || pane <= 0) return false;
+
+    if (shift !== this.writtenShift) {
+      // Transitions off for the write: under -hidden the transforms would otherwise animate for 300ms while margin and height jump, uncovering up to the difference at the screen edge.
+      this.leafContent.classList.add(INSTANT_CLASS);
+      setStyle(this.leafContent, SHIFT_VAR, `${shift}px`);
+      this.writtenShift = shift;
+      afterTwoFrames(
+        getOwnerWindow(this.scrollEl),
+        () => this.leafContent.classList.remove(INSTANT_CLASS),
+        { isStale: () => !this.mounted }
+      );
+    }
+    if (pane !== this.writtenPane) {
+      setStyle(this.leafContent, PANE_VAR, `${pane}px`);
+      this.writtenPane = pane;
+    }
+    this.totalShift = shift;
+    this.totalShiftMeasured = true;
+    return true;
+  }
+
+  /** iOS hide — the bars slide and fade while the scroller lifts and its content drops by SHIFT in the same recalc; the box grows at its bottom edge only, so a fling keeps its momentum. */
+  private hideLift(navbarHeight: number): void {
+    // One tick: a toggle landing while -instant is still on (within two frames of a SHIFT write or a settle) would snap the scroller and container while the bars slide.
+    this.leafContent.classList.remove(REST_CLASS, INSTANT_CLASS);
+    this.leafContent.classList.add(HIDDEN_CLASS);
+
+    this.clearLiftTimers();
+    this.shieldTimer = window.setTimeout(() => {
+      this.shieldTimer = null;
+      if (this.barsHidden) this.leafContent.classList.add(SHIELDED_CLASS);
+    }, FULL_SCREEN_ANIM_MS);
+    // Mirrors onScroll's auto-show: a reversal that ends inside the top band during the cooldown would otherwise leave the band blank until the next scroll.
+    this.topZoneTimer = window.setTimeout(() => {
+      this.topZoneTimer = null;
+      if (
+        !this.barsHidden ||
+        this.safeAreaSettling ||
+        this.scrollEl.scrollTop >= this.totalShift
+      )
+        return;
+      this.lastToggleTime = Date.now();
+      this.barsHidden = false;
+      this.showBarsUI();
+      this.accumulatedDelta = 0;
+    }, FULL_SCREEN_TOGGLE_COOLDOWN_MS);
+
+    // Inline: dynamic navbar height. The transition class set at mount animates it.
+    setStyles(this.navbarEl, [
+      ['transform', `translateY(${navbarHeight}px)`, 'important'],
+      ['opacity', '0', 'important'],
+      ['pointer-events', 'none', 'important'],
+    ]);
+
+    // Swap mask-image to fully-opaque gradient (no visual masking).
+    // Using an opaque gradient instead of 'none' keeps the compositor render
+    // surface allocated — show path swaps back to cached gradient without
+    // the expensive surface recreation + cross-subtree rasterization.
+    // Inline: class change on .workspace-split.mod-root triggers broader style recalc than targeted property set.
+    if (this.workspaceSplitEl) {
+      setStyle(
+        this.workspaceSplitEl,
+        '-webkit-mask-image',
+        OPAQUE_MASK,
+        'important'
+      );
+      setStyle(this.workspaceSplitEl, 'mask-image', OPAQUE_MASK, 'important');
+    }
+
+    this.pendingLayout = null;
+    this.armIdleSettle();
+  }
+
+  /** iOS show — the bars, scroller and content slide back. The box keeps its bottom overhang until the idle settle, so the slide never uncovers the bottom band. */
+  private showLift(): void {
+    this.clearLiftTimers();
+    // One tick, for the same reason as in hideLift.
+    this.leafContent.classList.remove(
+      HIDDEN_CLASS,
+      SHIELDED_CLASS,
+      INSTANT_CLASS
+    );
+    void capacitorStatusBar?.show(STATUS_BAR_FADE);
+    // The transition class set at mount animates the return.
+    this.clearNavbarInlines();
+    this.restoreMaskImage();
+    this.isActiveHider = false;
+    this.pendingLayout = (): void => this.settleLiftRest();
+    this.armIdleSettle();
+  }
+
+  /** iOS idle settle after a reveal: drop the bottom overhang, which otherwise leaves the scroll indicator's bottom end off-screen. Layout only, with transitions off; the scroll range does not change, so there is no scrollTop to compensate beyond a deferred search row change. */
+  private settleLiftRest(): void {
+    this.programmaticScroll = true;
+    this.leafContent.classList.add(INSTANT_CLASS, REST_CLASS);
+    if (this.pendingSearchShift) {
+      this.applySearchShift();
+      this.pendingSearchShift = false;
+    }
+    // The cached gradient restored on show is the rule's own, so removing it here changes nothing on screen; left inline, it would override any later change to Obsidian's mask, and outlive this view, since isActiveHider is already false.
+    this.clearMaskImageInline();
+    this.releaseProgrammaticScroll(() =>
+      this.leafContent.classList.remove(INSTANT_CLASS)
+    );
+  }
+
+  /** iOS: re-sync SHIFT after a search row change and scroll by the difference, so the cards keep their place on screen. */
+  private applySearchShift(): void {
+    const before = this.scrollEl.scrollTop;
+    const oldShift = this.totalShift;
+    if (!this.syncLiftGeometry()) return;
+    const delta = this.totalShift - oldShift;
+    if (delta !== 0) this.scrollEl.scrollTop = Math.max(0, before + delta);
+    // Synchronous, so the write's own scroll event reads a zero delta even once programmaticScroll is released.
+    this.prevScrollTop = this.scrollEl.scrollTop;
+  }
+
+  /** iOS search row ResizeObserver. Deferred to the idle settle unless the bars show and the list is idle, so a search collapse caused by the hide's blur never moves the scroller's top edge mid-fling. */
+  private onSearchRowResizeLift(): void {
+    if (!this.leafContent.classList.contains(LIFT_CLASS)) return;
+    if (
+      !this.barsHidden &&
+      this.pendingLayout === null &&
+      Date.now() - this.lastScrollAt >= FULL_SCREEN_SCROLL_IDLE_MS
+    ) {
+      // Inside the settle's wrapper: a bare write reads as a user scroll at rest, which hides the bars and blurs the search input that just opened.
+      this.programmaticScroll = true;
+      this.applySearchShift();
+      this.releaseProgrammaticScroll();
+      return;
+    }
+    this.pendingSearchShift = true;
+    if (!this.barsHidden) {
+      this.pendingLayout = (): void => this.settleLiftRest();
+      this.armIdleSettle();
+    }
+  }
+
+  /** Release programmaticScroll two frames out, once the layout or scrollTop write it covered has produced its own scroll event. */
+  private releaseProgrammaticScroll(beforeRelease?: () => void): void {
+    afterTwoFrames(
+      getOwnerWindow(this.scrollEl),
+      () => {
+        beforeRelease?.();
+        this.programmaticScroll = false;
+        this.prevScrollTop = this.scrollEl.scrollTop;
+      },
+      { isStale: () => !this.mounted }
+    );
+  }
+
+  private clearLiftTimers(): void {
+    if (this.shieldTimer != null) {
+      window.clearTimeout(this.shieldTimer);
+      this.shieldTimer = null;
+    }
+    if (this.topZoneTimer != null) {
+      window.clearTimeout(this.topZoneTimer);
+      this.topZoneTimer = null;
+    }
+  }
+
+  /** iOS: drop this view's lift state. The leaf's shared state goes only with the last mounted view in the leaf. */
+  private unmountLift(): void {
+    this.shieldEl?.removeEventListener('touchend', this.onShieldTouchEndBound);
+    this.shieldEl?.removeEventListener('click', this.onShieldClickBound, {
+      capture: true,
+    });
+    this.viewContentRO?.disconnect();
+    this.viewContentRO = null;
+    this.pendingSearchShift = false;
+
+    const classes = this.leafContent.classList;
+    classes.remove(HIDDEN_CLASS, SHIELDED_CLASS, INSTANT_CLASS);
+    if (this.leafContent.querySelector('.dynamic-views-full-screen-enabled')) {
+      // The surviving view lands in its rest geometry, not the overhang.
+      classes.add(REST_CLASS);
+    } else {
+      classes.remove(LIFT_CLASS, REST_CLASS);
+      this.coverEl?.remove();
+      this.shieldEl?.remove();
+      this.leafContent.style.removeProperty(SHIFT_VAR);
+      this.leafContent.style.removeProperty(PANE_VAR);
+      this.navbarEl.classList.remove(NAVBAR_TRANSITION_CLASS);
+    }
+    this.coverEl = null;
+    this.shieldEl = null;
+  }
+
+  /** Arm the idle settle for pendingLayout, replacing any armed one. Also called from the iOS toggles: a reveal with no scroll after it — a tap reveal, or the last event of a slow drag — would otherwise never settle. */
+  private armIdleSettle(): void {
+    if (this.scrollIdleTimer != null) window.clearTimeout(this.scrollIdleTimer);
+    if (this.pendingLayout) {
+      this.scrollIdleTimer = window.setTimeout(
+        () => {
+          if (this.pendingLayout) {
+            this.pendingLayout();
+            this.pendingLayout = null;
+          }
+        },
+        this.isAndroid
+          ? FULL_SCREEN_SCROLL_IDLE_ANDROID_MS
+          : FULL_SCREEN_SCROLL_IDLE_MS
+      );
+    }
+  }
+
+  /** Resize handler — deferred remeasure for spacer recalculation.
    *  Toolbar positioning uses CSS calc() with live CSS variables (set in
    *  applyShowOverlays), so it needs no JS remeasure during rotation.
    *  The debounced remeasure updates originalMarginTop and totalShift
-   *  for spacer height and heading top calculations only. */
+   *  for spacer height calculations only.
+   *  On iOS it re-syncs the lift geometry and re-arms the idle settle instead. */
   private onResize(): void {
     if (!this.mounted) return;
     if (this.resizeDebounceTimer != null)
@@ -394,18 +711,20 @@ export class FullScreenController {
       window.clearTimeout(this.scrollIdleTimer);
       this.scrollIdleTimer = null;
     }
-    this.pendingLayout = null;
+    // iOS keeps its pendingLayout: the lift settle reads no geometry, and remeasureAfterResize re-arms it.
+    if (this.isAndroid) this.pendingLayout = null;
 
     // Batch all reads before the write to avoid interleaved layout flushes.
     // headerShift + navbarHeight settle instantly (headerH=44 across all
     // landscape readings, navbarH=52 constant). Do NOT update
     // originalMarginTop or totalShift here — CSS safe area variables
     // transiently overshoot to 0px, producing wrong values.
-    this.lockedScrollHeight = this.scrollEl.offsetHeight;
+    if (this.isAndroid) this.lockedScrollHeight = this.scrollEl.offsetHeight;
     this.headerShift = this.viewHeaderEl?.offsetHeight || 91;
     this.navbarHeight = this.navbarEl.offsetHeight || 86;
     // Single write after all reads
-    setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
+    if (this.isAndroid)
+      setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
 
     this.resizeDebounceTimer = window.setTimeout(() => {
       this.resizeDebounceTimer = null;
@@ -429,6 +748,13 @@ export class FullScreenController {
   private remeasureAfterResize(): void {
     // Navbar is outside the view hierarchy — unaffected by full-screen-active
     this.navbarHeight = this.navbarEl.offsetHeight || 86;
+
+    if (!this.isAndroid) {
+      this.syncLiftGeometry();
+      // onResize's timer clear dropped any armed settle, and onScroll re-arms only once safeAreaSettling drops, so a rotation with no scroll after it would otherwise never settle.
+      this.armIdleSettle();
+      return;
+    }
 
     // GBR approach (same as mount): measure scrollEl top delta when toggling
     // full-screen-active. Directly captures the shift regardless of which CSS
@@ -482,15 +808,8 @@ export class FullScreenController {
     // Re-queue cancelled settle if bars are hidden but not yet settled.
     // onResize clears pendingLayout to prevent stale-value settle; now that
     // totalShift/originalMarginTop are fresh, re-queue so the settle
-    // completes with correct values on next scroll idle. Android only —
-    // iOS settle closure captures state that must be re-created by the
-    // scroll handler's hide path; it self-heals on next scroll event.
-    if (
-      this.isAndroid &&
-      this.barsHidden &&
-      !this.settled &&
-      !this.pendingLayout
-    ) {
+    // completes with correct values on next scroll idle.
+    if (this.barsHidden && !this.settled && !this.pendingLayout) {
       this.pendingLayout = (): void => this.settleAndroidSpacerHide();
     }
   }
@@ -503,16 +822,8 @@ export class FullScreenController {
 
   /** Clear navbar state classes and inline styles set during hide/show */
   private clearNavbarInlines(): void {
-    this.navbarEl.classList.remove(
-      'dynamic-views-navbar-show',
-      'dynamic-views-navbar-hidden'
-    );
-    clearStyles(this.navbarEl, [
-      'transform',
-      'opacity',
-      'pointer-events',
-      'transition',
-    ]);
+    this.navbarEl.classList.remove('dynamic-views-navbar-hidden');
+    clearStyles(this.navbarEl, ['transform', 'opacity', 'pointer-events']);
   }
 
   /** Restore cached mask-image gradient via inline swap (not property removal).
@@ -727,44 +1038,6 @@ export class FullScreenController {
     this.viewHeaderEl?.classList.add('dynamic-views-tap-shield');
   }
 
-  /** Compensate scrollTop when search row resizes during iOS idle or show state. Prevents content shift from flex reflow. Called by searchRowRO — ResizeObserver delivers after layout, before paint. */
-  private compensateSearchRowResize(entries: ResizeObserverEntry[]): void {
-    if (!this.searchRowEl) return;
-
-    const currentHeight = entries[0].borderBoxSize[0].blockSize;
-    const delta = currentHeight - this.prevSearchRowHeight;
-    this.prevSearchRowHeight = currentHeight;
-
-    if (delta === 0) return;
-
-    // RO fires at two moments during a hide/show cycle: when full-screen-active
-    // is added (CSS collapses search to 0 — suppressed by barsHidden guard) and
-    // removed (show-settle restores height — suppressed by programmaticScroll,
-    // which settle sets true before class removal).
-    if (
-      this.isAndroid ||
-      !this.mounted ||
-      this.barsHidden ||
-      this.programmaticScroll
-    )
-      return;
-    // Block during hide state (search collapsed to height:0 by CSS). During
-    // show state (full-screen-active + full-screen-showing), CSS restores
-    // search row to normal flow — compensation is needed.
-    if (
-      this.classTarget.classList.contains('full-screen-active') &&
-      !this.leafContent.classList.contains('full-screen-showing')
-    )
-      return;
-
-    // Search row grew → content pushed down → add delta.
-    // Search row shrank → content pulled up → subtract delta.
-    this.programmaticScroll = true;
-    this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + delta);
-    this.prevScrollTop = this.scrollEl.scrollTop;
-    this.programmaticScroll = false;
-  }
-
   /** Re-sync the spacer and toolbar background when search row visibility changes during active show mode. Called by the searchRowRO ResizeObserver. Coalesced via rAF — programmaticScroll set synchronously for immediate scroll suppression. */
   private syncShowLayoutForSearch(): void {
     if (!this.spacerActive || this.barsHidden) return;
@@ -886,30 +1159,30 @@ export class FullScreenController {
       window.clearTimeout(this.resizeVerifyTimer);
       this.resizeVerifyTimer = null;
     }
-    // Remove full screen state only if this instance set it
+    this.clearLiftTimers();
+    // Remove full screen state only if this instance set it. On iOS showLift resets isActiveHider, so it is true exactly while hidden: an unmount with the bars shown leaves the status bar to whoever owns it (native hidden navigation in a Markdown note, say).
     if (this.isActiveHider) {
       if (this.isAndroid) {
         this.clearShowOverlays();
         this.clearHideSpacerCover();
-      } else {
-        this.clearBarInlines();
-        this.leafContent.classList.remove('full-screen-showing');
+        this.classTarget.classList.remove('full-screen-active');
+        this.clearBackgroundInlines();
       }
       this.clearMaskImageInline();
-      this.classTarget.classList.remove('full-screen-active');
-      this.clearBackgroundInlines();
-      void capacitorStatusBar?.show();
+      if (this.isAndroid) void capacitorStatusBar?.show();
+      else void capacitorStatusBar?.show(STATUS_BAR_FADE);
       this.isActiveHider = false;
+    } else if (!this.isAndroid && this.pendingLayout) {
+      // iOS: showLift leaves the cached gradient inline for the idle settle to remove, so an unmount before that settle would strand it.
+      this.clearMaskImageInline();
     }
     // Clean up spacer + locked height + padding class
     this.container.classList.remove('dynamic-views-full-screen-enabled');
     // A layout switch may mount the next view in this leaf before this one unmounts, so the leaf keeps its class while any view in it is still mounted.
     if (!this.leafContent.querySelector('.dynamic-views-full-screen-enabled'))
       this.leafContent.classList.remove('dynamic-views-full-screen-mounted');
-    this.container.style.removeProperty('margin-top');
-    this.container.style.removeProperty('transition');
+    if (!this.isAndroid) this.unmountLift();
     this.container.style.removeProperty('--dynamic-views-scroll-past-end');
-    this.container.style.removeProperty('transform');
     this.clearSpacerChrome();
     this.scrollEl.style.removeProperty('height');
 
@@ -941,6 +1214,7 @@ export class FullScreenController {
     if (!this.container.isConnected || this.programmaticScroll) return;
 
     const now = Date.now();
+    this.lastScrollAt = now;
     const currentTop = this.scrollEl.scrollTop;
     const delta = currentTop - this.prevScrollTop;
     this.prevScrollTop = currentTop;
@@ -961,20 +1235,7 @@ export class FullScreenController {
     }
 
     // Idle settle for pending layout (hide settle or show class removal)
-    if (this.scrollIdleTimer != null) window.clearTimeout(this.scrollIdleTimer);
-    if (this.pendingLayout) {
-      this.scrollIdleTimer = window.setTimeout(
-        () => {
-          if (this.pendingLayout) {
-            this.pendingLayout();
-            this.pendingLayout = null;
-          }
-        },
-        this.isAndroid
-          ? FULL_SCREEN_SCROLL_IDLE_ANDROID_MS
-          : FULL_SCREEN_SCROLL_IDLE_MS
-      );
-    }
+    this.armIdleSettle();
 
     // Spacer resolve: no unwind needed (no transform), just resolve at top
     if (this.isAndroid && this.spacerActive && !this.barsHidden) {
@@ -1009,8 +1270,11 @@ export class FullScreenController {
     // scrolling upward. During downward scroll, use normal zone to avoid
     // hide→auto-show cycling (bars hide at ~80px, well below totalShift).
     // accumulatedDelta reflects previous events (checked before update).
+    // iOS has no settled state: hidden, the band above the scroller shows the totalShift px above scrollTop, which empties as the list nears its top.
     const autoShowZone =
-      !this.settled && this.barsHidden && this.accumulatedDelta < 0
+      this.barsHidden &&
+      this.accumulatedDelta < 0 &&
+      (!this.isAndroid || !this.settled)
         ? this.totalShift
         : FULL_SCREEN_TOP_ZONE;
     if (currentTop <= autoShowZone) {
@@ -1049,6 +1313,16 @@ export class FullScreenController {
       !this.barsHidden &&
       sustainMet
     ) {
+      // iOS: hidden, the band above the scroller shows the totalShift px above scrollTop, which are empty near the list's top; before activation there is no lift geometry to hide into.
+      if (
+        !this.isAndroid &&
+        (currentTop < this.totalShift ||
+          !this.leafContent.classList.contains(LIFT_CLASS))
+      ) {
+        this.accumulatedDelta = 0;
+        return;
+      }
+
       // Ensure totalShift is measured (mount-time getBoundingClientRect
       // returns 0 when CSS selectors don't match at construction time)
       this.measureTotalShift();
@@ -1093,7 +1367,6 @@ export class FullScreenController {
     searchH: number;
   } {
     const toolbarH = this.toolbarEl?.offsetHeight ?? 0;
-    this.cachedToolbarH = toolbarH;
     const searchH = this.searchRowEl?.offsetHeight ?? 0;
     return {
       shift: this.originalMarginTop + toolbarH + searchH,
@@ -1114,11 +1387,6 @@ export class FullScreenController {
 
   /** HIDE — immediate, momentum-safe */
   private hideBarsUI(): void {
-    // Capture live bar heights before blur — Obsidian auto-collapses
-    // the search row when the search input loses focus, making
-    // offsetHeight 0 by the time the iOS bridge reads it.
-    const { shift: preBlurShift } = this.computeEffectiveShift();
-
     this.isActiveHider = true;
 
     if (this.spacerResolveTimer != null) {
@@ -1138,11 +1406,6 @@ export class FullScreenController {
 
     const wasSpacerActive = this.spacerActive;
 
-    // Remove show-state if rapid show→hide before idle
-    if (!this.isAndroid) {
-      this.leafContent.classList.remove('full-screen-showing');
-    }
-
     // Cancel deferred capacitor status bar (rapid show→hide)
     if (this.capacitorRafId != null) {
       cancelAnimationFrame(this.capacitorRafId);
@@ -1159,15 +1422,7 @@ export class FullScreenController {
 
       // Clear show-path inlines (rapid show→hide before idle)
       this.clearNavbarInlines();
-      this.container.style.removeProperty('margin-top');
-      this.container.style.removeProperty('transform');
-      this.container.style.removeProperty('transition');
       this.clearHeaderInlines();
-      // Clean up iOS search row overlay from show path
-      if (this.searchRowEl) {
-        this.searchRowEl.classList.remove('dynamic-views-show-overlay');
-        clearStyles(this.searchRowEl, ['top', 'opacity']);
-      }
 
       // Re-measure ONLY in clean state (no full screen classes).
       // During rapid show→hide, full-screen-active is still on the class target —
@@ -1183,7 +1438,8 @@ export class FullScreenController {
       if (wasSpacerActive) return this.hideAndroidAgain(navbarHeight);
       return this.hideAndroidFirst(navbarHeight);
     }
-    this.hideIos(preBlurShift, navbarHeight);
+    // The status bar hide above is iOS's too: hideLift does not repeat it.
+    this.hideLift(navbarHeight);
   }
 
   /** Android subsequent hide — spacer already active. */
@@ -1397,84 +1653,7 @@ export class FullScreenController {
     });
   }
 
-  /** iOS hide — margin bridge + deferred settle. */
-  private hideIos(preBlurShift: number, navbarHeight: number): void {
-    const applyNavbarHide = (): void => {
-      setStyles(this.navbarEl, [
-        ['transform', `translateY(${navbarHeight}px)`, 'important'],
-        ['opacity', '0', 'important'],
-        ['pointer-events', 'none', 'important'],
-      ]);
-    };
-
-    // Swap mask-image to fully-opaque gradient (no visual masking).
-    // Using an opaque gradient instead of 'none' keeps the compositor render
-    // surface allocated — show path swaps back to cached gradient without
-    // the expensive surface recreation + cross-subtree rasterization.
-    // Inline: class change on .workspace-split.mod-root triggers broader style recalc than targeted property set.
-    if (this.workspaceSplitEl) {
-      setStyle(
-        this.workspaceSplitEl,
-        '-webkit-mask-image',
-        OPAQUE_MASK,
-        'important'
-      );
-      setStyle(this.workspaceSplitEl, 'mask-image', OPAQUE_MASK, 'important');
-    }
-
-    // Use pre-blur shift — search row may have been visible before blur
-    // dismissed it. Android handles this via computeEffectiveShift() in
-    // show overlays; iOS uses totalShift for bridge + settle compensation.
-    if (preBlurShift > 0) this.totalShift = preBlurShift;
-
-    // iOS: bridge + deferred settle (scrollTop writes kill momentum)
-    setStyle(this.container, 'margin-top', `${this.totalShift}px`);
-    // Inline: paired with dynamic margin-top above, applied/removed together.
-    setStyle(this.container, 'transition', 'none');
-    this.leafContent.classList.add('full-screen-active');
-    this.applyBackgroundInlines();
-    this.settled = false;
-
-    // WebKit needs double-rAF — passive scroll listener optimization
-    // collapses transition+target into one style recalc if set in same frame.
-    const iosNavTransition = `transform ${FULL_SCREEN_ANIM_MS}ms ease-out, opacity ${FULL_SCREEN_FADE_MS}ms ease-in-out`;
-    this.pendingRafId = window.requestAnimationFrame(() => {
-      // Inline: iOS double-rAF timing — transient, cleared by clearNavbarInlines().
-      setStyle(this.navbarEl, 'transition', iosNavTransition, 'important');
-      this.pendingRafId = window.requestAnimationFrame(applyNavbarHide);
-    });
-
-    // Idle settle: remove bridge + scrollTop -= totalShift
-    this.pendingLayout = () => {
-      const before = this.scrollEl.scrollTop;
-
-      this.programmaticScroll = true;
-
-      // Unlock → measure → relock. The 2s settle delay outlasts the iOS
-      // scroll indicator fade, so the unlock-relock is invisible.
-      this.scrollEl.style.removeProperty('height');
-      this.container.style.removeProperty('margin-top');
-      this.container.style.removeProperty('transition');
-      // Clamp to 0 — near top, scrollTop can't fully compensate for
-      // totalShift, but margin must still be removed.
-      this.scrollEl.scrollTop = Math.max(0, before - this.totalShift);
-      this.settled = true;
-
-      // Snap header to tap-shield position — invisible but absorbing taps
-      // in the status bar zone. CSS class sets transform, opacity,
-      // margin-top, z-index, and pointer-events.
-      this.viewHeaderEl?.classList.add('dynamic-views-tap-shield');
-
-      this.pendingRafId = window.requestAnimationFrame(() => {
-        this.programmaticScroll = false;
-        this.prevScrollTop = this.scrollEl.scrollTop;
-        this.lockedScrollHeight = this.scrollEl.offsetHeight;
-        setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
-      });
-    };
-  }
-
-  /** SHOW — single CSS class override (momentum-safe), class removal at idle. */
+  /** SHOW — momentum-safe. Android shows over its spacer, resolved at the top; iOS slides the lift back and settles its layout at idle. */
   private showBarsUI(): void {
     // Cancel pending hide animation
     if (this.pendingRafId != null) {
@@ -1629,137 +1808,7 @@ export class FullScreenController {
       return;
     }
 
-    // iOS: synchronous layout + rAF animation + deferred settle.
-    // Layout MUST be synchronous (same frame as scroll event) — deferring
-    // to rAF creates two consecutive compositor pauses that kill momentum.
-    // The hide path follows the same pattern: synchronous layout, rAF animation.
-    void capacitorStatusBar?.show();
-
-    // Clear tap-shield class + inlines BEFORE adding show class — the
-    // tap-shield CSS (opacity:0, transform) would block the full-screen-showing
-    // CSS that restores the header.
-    this.clearHeaderInlines();
-    // Collapse header during show — standard rule sets min-height: ~91px for
-    // tap shield, but during show the inflated header overlaps the toolbar.
-    // CSS class sets min-height:0, z-index:30, pointer-events:auto.
-    if (this.viewHeaderEl) {
-      this.viewHeaderEl.classList.add('dynamic-views-header-show');
-      // No forced recalc — batching header-show + full-screen-showing into
-      // a single style recalc eliminates the intermediate paint frame that
-      // caused a white flash on WebKit (children not composited for 1 frame).
-      // Trade-off: header entrance transition may not animate (browser sees
-      // start=end state), but the header is behind the toolbar anyway.
-    }
-
-    // Synchronous layout — single compositor pause, UIScrollView resumes
-    this.leafContent.classList.add('full-screen-showing');
-
-    // Position search row as absolute overlay — the in-flow height:0→auto
-    // reflow kills WebKit UIScrollView momentum. Absolute positioning
-    // avoids reflow entirely (same pattern as Android show overlays).
-    if (this.searchRowEl) {
-      const toolbarH = this.cachedToolbarH;
-      this.searchRowEl.classList.add('dynamic-views-show-overlay');
-      setStyle(this.searchRowEl, 'top', `${toolbarH}px`, 'important');
-      setStyle(this.searchRowEl, 'opacity', '1');
-    }
-
-    // iOS margin-top compensation — settled vs unsettled
-    if (!this.settled) {
-      // Hide offset still active — remove it (bars returning, shift no longer needed).
-      // Offset removal + bar restoration cancel geometrically (zero net shift).
-      this.container.style.removeProperty('margin-top');
-      this.container.style.removeProperty('transition');
-    }
-    // Settled: no reverse offset — content shifts down naturally as bars
-    // appear (same as Safari address bar). Settle adjusts scrollTop at idle.
-
-    // Navbar restore — clear hide-path inlines that block the CSS class
-    // (inline !important beats rule !important). Keep transition — it
-    // persists from hide, producing an animated reveal (slide up + fade in).
-    this.navbarEl.style.removeProperty('transform');
-    this.navbarEl.style.removeProperty('opacity');
-    this.navbarEl.style.removeProperty('pointer-events');
-    this.navbarEl.classList.add('dynamic-views-navbar-show');
-
-    // Restore mask-image gradient — gradient swap (opaque → cached) keeps the compositor render surface allocated (same as Android show rAF).
-    this.restoreMaskImage();
-
-    // Toolbar + search WAAPI fade-in — deferred to rAF.
-    // WAAPI is compositor-driven (no continuous main-thread work).
-    this.pendingRafId = window.requestAnimationFrame(() => {
-      if (this.toolbarEl) {
-        this.barAnims.push(
-          this.toolbarEl.animate(OPACITY_SHOW_FRAMES, UI_FADE_OPTS)
-        );
-      }
-      if (this.searchRowEl) {
-        this.barAnims.push(
-          this.searchRowEl.animate(OPACITY_SHOW_FRAMES, UI_FADE_OPTS)
-        );
-      }
-    });
-
-    // Idle: remove classes + unlock → measure → relock height
-    this.pendingLayout = () => {
-      // Block all scroll events during settle — class removal and height
-      // changes produce layout-induced scroll deltas on WebKit
-      this.programmaticScroll = true;
-
-      this.container.style.removeProperty('margin-top');
-      this.container.style.removeProperty('transition');
-
-      if (this.settled) {
-        // Re-measure totalShift — search row overlay keeps natural height
-        // (position:absolute, height:auto), so computeEffectiveShift()
-        // returns the correct live value including search.
-        const { shift: liveShift } = this.computeEffectiveShift();
-        if (liveShift > 0) this.totalShift = liveShift;
-
-        // Compensate for geometry shift when inlines are cleared and classes
-        // removed (Obsidian margins push scroll container down). Skip near
-        // top — bars appeared naturally, and adding totalShift scrolls the
-        // first cards off-screen.
-        const before = this.scrollEl.scrollTop;
-        if (before >= this.totalShift) {
-          this.scrollEl.scrollTop = before + this.totalShift;
-        }
-      }
-
-      // Unlock → remove classes → flex recalculates → measure → relock.
-      // The 2s settle delay outlasts the iOS scroll indicator fade,
-      // so the unlock-relock is invisible.
-      this.scrollEl.style.removeProperty('height');
-      // Cancel WAAPI before class removal — same reason as hide path
-      this.cancelAnimations();
-      // Clear search row overlay before class removal — batched into
-      // the same style recalc so the search row transitions directly
-      // from overlay to natural state (no intermediate hidden frame).
-      if (this.searchRowEl) {
-        this.searchRowEl.classList.remove('dynamic-views-show-overlay');
-        clearStyles(this.searchRowEl, ['top', 'opacity']);
-      }
-      this.leafContent.classList.remove('full-screen-showing');
-      this.clearHeaderInlines();
-      this.leafContent.classList.remove('full-screen-active');
-      this.clearBackgroundInlines();
-      this.isActiveHider = false;
-
-      this.clearMaskImageInline();
-
-      // Navbar cleanup
-      this.clearNavbarInlines();
-
-      this.settled = false;
-
-      this.pendingRafId = window.requestAnimationFrame(() => {
-        this.programmaticScroll = false;
-        this.prevScrollTop = this.scrollEl.scrollTop;
-        this.accumulatedDelta = 0;
-        this.lockedScrollHeight = this.scrollEl.offsetHeight;
-        setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
-      });
-    };
+    this.showLift();
   }
 
   // ---------------------------------------------------------------------------
@@ -1831,7 +1880,7 @@ export class FullScreenController {
     // Default mode (tap card to open): no reveal — navigation handles it
   }
 
-  /** Tap on invisible view-header (status bar zone) — deferred reveal.
+  /** Tap on the invisible view-header (Android) or shield (iOS) in the status bar zone — deferred reveal.
    *  Two-layer momentum guard:
    *  1. Recency check — if fast scroll events occurred within
    *     REVEAL_RECENCY_MS, the tap landed during active momentum and
@@ -1844,6 +1893,11 @@ export class FullScreenController {
    *  suppresses reveal but slow/dying momentum allows it. */
   private onHeaderTap(e: TouchEvent): void {
     if (!this.barsHidden) return;
+    // The element the tap landed on — the iOS shield or the Android header. Captured now: currentTarget is null once dispatch ends, and an eater armed on the header after a shield tap would swallow the next real header tap.
+    const tapTarget =
+      e.currentTarget instanceof HTMLElement
+        ? e.currentTarget
+        : this.viewHeaderEl;
 
     // Suppress click synthesis — without this, the browser fires a click
     // ~300ms after touchend on the header child (title, triple-dot button).
@@ -1864,7 +1918,7 @@ export class FullScreenController {
       // Eat synthesized click — preventDefault on touchend alone doesn't
       // reliably suppress it on Android WebView. Without this, the click
       // fires ~300ms later on an invisible header child (title, back button).
-      this.viewHeaderEl?.addEventListener(
+      tapTarget?.addEventListener(
         'click',
         (ev) => {
           ev.stopPropagation();
@@ -1883,7 +1937,7 @@ export class FullScreenController {
       // Eat the synthesized click from the touch that triggered this
       // reveal — without this, the click lands on an invisible header
       // child (e.g., triple-dot button) and opens it concurrently.
-      this.viewHeaderEl?.addEventListener(
+      tapTarget?.addEventListener(
         'click',
         (e) => {
           e.stopPropagation();

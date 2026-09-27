@@ -1322,6 +1322,40 @@ function stubClientWidth(
   };
 }
 
+describe('fullScreenNotchInset', () => {
+  /** Runs the shipped method against a body carrying `safeTop` as its safe area inset, the way Obsidian publishes it. */
+  function notchInset(safeTop: number, portTop: number): number {
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    document.body.style.setProperty('--safe-area-inset-top', `${safeTop}px`);
+    try {
+      const view = Object.assign(Object.create(CardViewShared.prototype), {
+        containerEl,
+      }) as { fullScreenNotchInset(portTop: number): number };
+      return view.fullScreenNotchInset(portTop);
+    } finally {
+      document.body.style.removeProperty('--safe-area-inset-top');
+      containerEl.remove();
+    }
+  }
+
+  it('covers the whole band when the pane top sits at the screen top (iOS bars hidden)', () => {
+    expect(notchInset(47, 0)).toBe(47);
+  });
+
+  it('covers nothing when the pane starts below the band (bars shown)', () => {
+    expect(notchInset(47, 151)).toBe(0);
+  });
+
+  it('covers only the part of the band the pane runs under', () => {
+    expect(notchInset(47, 20)).toBe(27);
+  });
+
+  it('covers nothing without a band, even for a pane scrolled above the window', () => {
+    expect(notchInset(0, -300)).toBe(0);
+  });
+});
+
 describe('scheduleResizeSettle', () => {
   let frames: ReturnType<typeof manualFrames>;
   // tests/setup.ts installs a CSS stub carrying only supports(); the anchor query escapes its path
