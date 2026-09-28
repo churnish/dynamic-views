@@ -581,12 +581,12 @@ function closeImageViewer(
 /**
  * Handles image viewer click events
  * @param e - Mouse event
- * @param cardPath - Path to the card's file
+ * @param cardPath - Path to the card's file. Unused since a disabled image viewer hands the click to the card's own click handler
  * @param app - Obsidian app instance
  * @param viewerCleanupFns - Map storing cleanup functions
  * @param viewerClones - Map storing original → clone element mappings
- * @param openOnTitle - Whether the title, rather than the card, opens the file
- * @param imageViewerDisabled - The Disable image viewer setting — an image click then opens the file, or does nothing under open-on-title
+ * @param openOnTitle - Whether the title, rather than the card, opens the file. Unused since a disabled image viewer hands the click to the card's own click handler
+ * @param imageViewerDisabled - The Disable image viewer setting — the click is then handed, unstopped, to the card's own click handler, which opens the file in the pane its modifiers ask for, or opens nothing under open-on-title
  */
 export function handleImageViewerTrigger(
   e: MouseEvent,
@@ -597,27 +597,21 @@ export function handleImageViewerTrigger(
   openOnTitle: boolean,
   imageViewerDisabled: boolean
 ): void {
-  // Always stop propagation, to keep third-party plugins (e.g., Image Toolkit) off image clicks
-  e.stopPropagation();
-
   const embedEl = e.currentTarget as HTMLElement;
   // Taken before any early return: one press per click, so a click that opens nothing leaves no entry for the next one to misread
   const pressFromHoverPointer =
     triggerPressFromHoverPointer.get(embedEl) === true;
   triggerPressFromHoverPointer.delete(embedEl);
 
+  // Returned before the stop below, so the click reaches the card's own click handler: an open from here skipped that handler's guards (context menu, long touch, poster reveal, drag-select) and its split and window pane types. That handler stops the click itself.
+  if (imageViewerDisabled) return;
+
+  // Stop every click the image viewer takes, to keep third-party plugins (e.g., Image Toolkit) off image clicks
+  e.stopPropagation();
+
   // Skip image viewer when all card images are broken (discovered via preload)
   const cardEl = embedEl.closest('.card');
   if (cardEl?.classList.contains('no-valid-images')) return;
-
-  if (imageViewerDisabled) {
-    // When image viewer disabled, only open-on-card opens the file — with open-on-title an image click has no action
-    if (!openOnTitle) {
-      const newLeaf = e.metaKey || e.ctrlKey;
-      void app.workspace.openLinkText(cardPath, '', newLeaf);
-    }
-    return;
-  }
 
   // Check if this element already has an image viewer clone
   const existingClone = viewerClones.get(embedEl);

@@ -78,7 +78,7 @@ describe('Image viewer preload claim', () => {
   let cleanupFns: Map<HTMLElement, () => void>;
   let clones: Map<HTMLElement, HTMLElement>;
 
-  const open = (embed: HTMLElement, imageViewerDisabled = false) =>
+  const open = (embed: HTMLElement) =>
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10),
       'n.md',
@@ -86,7 +86,7 @@ describe('Image viewer preload claim', () => {
       cleanupFns,
       clones,
       false,
-      imageViewerDisabled
+      false
     );
 
   beforeEach(() => {
@@ -195,13 +195,20 @@ describe('Image viewer preload claim', () => {
     expect(clones.size).toBe(0);
   });
 
+  // A real bubbling click, since what a disabled image viewer owes the card is the click itself: it opens nothing and leaves the click unstopped for the card's own click handler
   it('does not claim when the image viewer is disabled', () => {
-    const { embed } = buildCard('disabled');
+    const { card, embed } = buildCard('disabled');
+    embed.addEventListener('click', (e) =>
+      handleImageViewerTrigger(e, 'n.md', app, cleanupFns, clones, false, true)
+    );
+    const cardClick = vi.fn();
+    card.addEventListener('click', cardClick);
 
-    open(embed, true);
+    embed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
     expect(focusFrame).not.toHaveBeenCalled();
-    expect(app.workspace.openLinkText).toHaveBeenCalled();
+    expect(app.workspace.openLinkText).not.toHaveBeenCalled();
+    expect(cardClick).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1157,7 +1164,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
   });
 });
 
-// With the image viewer disabled, an image click is the card's to open: it never reaches the card as a click of its own, and it opens nothing where the card itself would not
+// With the image viewer disabled, an image click is the card's to open: the trigger opens nothing and stops nothing, and the card's own click handler decides, with its guards and pane types (tests/bases/shared-renderer.test.ts)
 describe('Image viewer trigger with the image viewer disabled', () => {
   let app: App;
   let cleanupFns: Map<HTMLElement, () => void>;
@@ -1192,7 +1199,7 @@ describe('Image viewer trigger with the image viewer disabled', () => {
   });
 
   it.each([false, true])(
-    'keeps the click off the card, with open-on-title %s',
+    'leaves the click to the card, with open-on-title %s',
     (openOnTitle) => {
       const { card, embed } = buildCard('disabled-bubble');
       const cardClick = vi.fn();
@@ -1211,17 +1218,24 @@ describe('Image viewer trigger with the image viewer disabled', () => {
 
       embed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
-      expect(cardClick).not.toHaveBeenCalled();
+      expect(cardClick).toHaveBeenCalledTimes(1);
     }
   );
 
-  it('opens nothing for a card marked no-valid-images, even open-on-card', () => {
+  // Skipping a card whose images are all broken is the image viewer's own concern, so a disabled one hands that card's click on as well
+  it('leaves the click of a card marked no-valid-images to the card too', () => {
     const { card, embed } = buildCard('disabled-noval');
     card.classList.add('no-valid-images');
+    const cardClick = vi.fn();
+    card.addEventListener('click', cardClick);
+    embed.addEventListener('click', (e) =>
+      handleImageViewerTrigger(e, 'n.md', app, cleanupFns, clones, false, true)
+    );
 
-    clickWithViewerDisabled(embed, false);
+    embed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
     expect(app.workspace.openLinkText).not.toHaveBeenCalled();
     expect(clones.size).toBe(0);
+    expect(cardClick).toHaveBeenCalledTimes(1);
   });
 });

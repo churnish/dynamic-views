@@ -2306,6 +2306,14 @@ export class SharedCardRenderer {
     cardEl.addEventListener(
       'click',
       (e) => {
+        // A disabled image viewer's trigger leaves an image click unstopped for this handler, so the stop that keeps third-party plugins (e.g., Image Toolkit) off image clicks happens here, ahead of every guard that returns
+        if (
+          settings.imageViewerDisabled &&
+          (e.target as HTMLElement).closest('.dynamic-views-image-embed')
+        ) {
+          e.stopPropagation();
+        }
+
         // Suppress click after context menu or long touch.
         // Long touches that miss Android's contextmenu threshold
         // would otherwise open the file on lift.
@@ -3526,12 +3534,7 @@ export class SharedCardRenderer {
     imageUrls: string[],
     format: 'thumbnail' | 'cover',
     settings: ResolvedSettings,
-    /**
-     * renderCard's title-aware open mode. Threaded rather than read from
-     * `settings` because with the image viewer disabled this value decides
-     * whether an image click opens the file, and the trigger stops
-     * propagation — the card-level handler cannot compensate.
-     */
+    /** renderCard's title-aware open mode, still handed to the trigger, which no longer reads it: with the image viewer disabled, the card's own click handler decides from this same value whether an image click opens the file. */
     effectiveOpenOnTitle: boolean,
     cardEl: HTMLElement,
     signal: AbortSignal,

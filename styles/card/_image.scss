@@ -21,10 +21,11 @@
   opacity: 1 !important;
 }
 
-/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the slideshow frame swap and the !important skip-fade states; a colour, icon or emoji surface (.image-color) is not an image; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
+/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the slideshow frame swap and the !important skip-fade states; a colour, icon or emoji surface (.image-color, .image-icon, .image-emoji) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
 body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
-  &.image-format-poster .card-poster:not(.image-color) {
+  &.image-format-poster
+    .card-poster:not(.image-color, .image-icon, .image-emoji) {
     opacity: 0.7;
     transition: opacity var(--dynamic-views-anim-duration-moderate);
   }
@@ -33,7 +34,8 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   // .viewer-active holds the image viewer's source card at full strength until the close teardown removes it in the same task as the full-strength clone, so the card fades down to the dim instead of switching the moment the clone leaves
   &:is(.interact, .poster-revealed, .poster-hover-active, .viewer-active) {
     :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
-    &.image-format-poster .card-poster:not(.image-color) {
+    &.image-format-poster
+      .card-poster:not(.image-color, .image-icon, .image-emoji) {
       opacity: 1;
     }
   }

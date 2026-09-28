@@ -5269,3 +5269,90 @@ describe('renderCard — image viewer trigger press', () => {
     }
   );
 });
+
+// With the image viewer disabled, an image click is a card click: the trigger leaves it to the card's own handler, which opens it in the pane its modifiers ask for and stops it in the trigger's place
+describe('renderCard — image click with the image viewer disabled', () => {
+  const openFile = vi.fn();
+  const getLeaf = vi.fn(() => ({ openFile }));
+  const noteFile = Object.assign(new TFile(), { path: 'Note.md' });
+  const app = {
+    ...makeRenderApp(),
+    workspace: { trigger: vi.fn(), getLeaf },
+    vault: { getAbstractFileByPath: vi.fn(() => noteFile) },
+  };
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    openFile.mockClear();
+    getLeaf.mockClear();
+  });
+
+  /** The img a click on the cover of a titled card lands on, rendered with the image viewer disabled. */
+  function renderCoverImage(openOnTitle: boolean): HTMLImageElement {
+    const cardEl = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        imageUrl: ['https://example.com/viewer-disabled.png'],
+        properties: [],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({
+        imageFormat: 'cover',
+        imagePosition: 'top',
+        imageProperty: 'note.image',
+        imageViewerDisabled: true,
+        openOnTitle,
+        titleProperty: 'note.title',
+      })
+    ).el;
+    return cardEl.querySelector<HTMLImageElement>(
+      '.dynamic-views-image-embed img'
+    )!;
+  }
+
+  // Mod is metaKey on macOS and ctrlKey elsewhere; each Mod case sets both, so it holds whichever platform the mock reports
+  it.each([
+    ['a plain click', {}, false],
+    ['Mod', { metaKey: true, ctrlKey: true }, 'tab'],
+    ['Mod+Alt', { metaKey: true, ctrlKey: true, altKey: true }, 'split'],
+    [
+      'Mod+Alt+Shift',
+      { metaKey: true, ctrlKey: true, altKey: true, shiftKey: true },
+      'window',
+    ],
+  ] as const)(
+    'opens the note on %s in the pane it asks for',
+    (_label, modifiers, paneType) => {
+      renderCoverImage(false).dispatchEvent(
+        new MouseEvent('click', { bubbles: true, ...modifiers })
+      );
+
+      expect(getLeaf).toHaveBeenCalledExactlyOnceWith(paneType);
+      expect(openFile).toHaveBeenCalledExactlyOnceWith(noteFile);
+    }
+  );
+
+  it.each([false, true])(
+    'keeps the click from reaching past the card, with open-on-title %s',
+    (openOnTitle) => {
+      const img = renderCoverImage(openOnTitle);
+      const aboveCard = vi.fn();
+      container().addEventListener('click', aboveCard);
+
+      img.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(aboveCard).not.toHaveBeenCalled();
+    }
+  );
+
+  it('opens nothing under open-on-title', () => {
+    renderCoverImage(true).dispatchEvent(
+      new MouseEvent('click', { bubbles: true })
+    );
+
+    expect(getLeaf).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+});
