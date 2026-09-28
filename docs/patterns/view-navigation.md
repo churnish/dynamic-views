@@ -1,8 +1,8 @@
 ---
 title: View navigation
-description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request), and which interactions synthetic events cannot drive.
+description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-28
 ---
 # View navigation
 
@@ -313,7 +313,7 @@ Manual console access only — no programmatic CDP connection. Queries run in Sa
 
 ## Probe preconditions
 
-**Observed**: 2026-09-26 to 2026-09-27, Electron 43.
+**Observed**: 2026-09-26 to 2026-09-28, Electron 43.
 
 Each of these reads as a broken feature, or as a passing check, when a probe misses its precondition.
 
@@ -336,6 +336,11 @@ Each of these reads as a broken feature, or as a passing check, when a probe mis
 - **Holding the image viewer's YouTube upgrade.** Enable CDP `Fetch` for `*i.ytimg.com*` on the main page target, where the probes run, and on the popout target too, where the card's own `img` loads. Use a made-up video ID, fresh per run, and fulfill every held request with a local JPEG at least 320px wide — a narrower one reads as YouTube's placeholder — except the one the image viewer's open sends, which stays held until the step under test.
   - **Precondition**: a video ID the app has not resolved since it last started. The maxres-first result the image viewer asks for is memoized, so a second open of the same video answers from memory and holds nothing.
   - **Precondition**: a card that shows a rung below `maxresdefault`, or the upgrade has nothing to swap in. A cover's target of 2 × card size × DPR already selects `maxresdefault` at the default card size on a 2x display; a thumbnail card's 128px × DPR target selects `mqdefault` at a DPR of 2.5 or less.
+
+### Opened notes
+
+- **A leaf count misses split leaves opened in a popout.** Diffing `app.workspace.iterateAllLeaves` before and after a click counted 5 leaves both times, while four leaves showing the clicked note existed in the popout. `getLeavesOfType('markdown')` filtered by the note's path found them.
+  - **Precondition** for a probe that asserts a click opened, or did not open, a note: find the note's leaves by type and path. For which pane it opened in, wrap `app.workspace.getLeaf` in a pass-through recorder and read its argument, since a new tab's tab group can differ from the clicked view's.
 
 ## Synthetic event limits
 

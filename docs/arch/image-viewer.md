@@ -2,7 +2,7 @@
 title: Image viewer
 description: Full screen image viewer architecture — the merged pointer-type-routed gesture backend, the safe-area media box, keyboard handler map (hotkeys first), focus and Tab, history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-28
 ---
 # Image viewer
 
@@ -18,6 +18,8 @@ See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/bl
 | `cleanupAllViewers()` | Force teardown on view destruction |
 | `closeAllViewers()` | Closes every open image viewer, wherever its owning view lives |
 | `hasOpenViewer()` | O(1) "is any image viewer open" test, for hot keyboard paths |
+
+**No image click travels past the card.** `handleImageViewerTrigger` stops every click it takes, keeping third-party image plugins (e.g., Image Toolkit) off image clicks. With the image viewer disabled it returns before that stop: the click reaches the card's own click handler, which stops it there, then opens the note through that handler's guards (context menu, long touch, poster reveal, drag-select) in the pane its modifier keys pick, or opens nothing when notes open from the title.
 
 ## Design principle: native parity takes priority
 
@@ -46,7 +48,7 @@ The overlay also opts out of the browser's default touch behaviours wholesale (`
 
 ## Opening on a picture still downloading
 
-**A press on a card image opens the image viewer whether or not its picture has arrived, for mouse, pen and touch alike.** A picture that has not arrived, a scrubbed-to frame still behind `scrub-loading`, and a card image still at `opacity: 0` all show the `zoom-in` cursor and open at once, like any other card image. `handleImageViewerTrigger` stops propagation as its first step, keeping third-party image plugins (e.g., Image Toolkit) off every image click.
+**A press on a card image opens the image viewer whether or not its picture has arrived, for mouse, pen and touch alike.** A picture that has not arrived, a scrubbed-to frame still behind `scrub-loading`, and a card image still at `opacity: 0` all show the `zoom-in` cursor and open at once, like any other card image.
 
 **The image viewer never streams a picture, as native never does.** Native builds each picture with `decoding: "async"`, holds the one it opens on until `load`, and paints nothing of a picture stepped to mid-download until its file is complete. The image viewer shows a picture only once its file is complete too, on open and on every step, whatever the source: an external frame's blob, which arrives whole; an external frame's raw URL, which a step receives while a card's worker is loading the frame or after a transient failure, and which can stream; a vault frame's raw URL (`app://` on desktop), which can stream too; or the card's own URL, still streaming. Cards are unaffected — they still stream their first picture, their vault frames and, into an emptied element, their external frames (see [image-loading.md](image-loading.md#first-rows-watch-watchfirstrows) and [image-navigation.md](image-navigation.md#streaming-into-an-emptied-element)).
 

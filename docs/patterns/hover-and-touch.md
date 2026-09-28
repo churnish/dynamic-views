@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-28
 ---
 # Hover and touch interactions
 
@@ -187,7 +187,7 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Card container z-index stacking** -- `.has-hover-card`                   | `setupHoverIntent` (Bases only)                   | Same                                                 | `setupTouchPress` (Bases only)       |
 | **Non-card UI hovers** (plugin settings)                                   | CSS bare `:hover` in `@media (any-hover: hover)`  | CSS `:hover` fires for pen proximity                 | system `:active`                     |
 
-The row above is gated by `.interact` because it is the plugin's own **Dim images in dark mode** setting revealing on hover/touch. Two more states hold an image at full strength:
+The row above is gated by `.interact` because it is the plugin's own **Dim images in dark mode** setting revealing on hover/touch. The dim reaches pictures only, in covers, thumbnails and posters: a color, icon or emoji surface is not an image and never dims, and a backdrop never dims because its overlay already darkens the picture. Two more states hold an image at full strength:
 
 - **`.viewer-active` on the card**: the image viewer's source card stays at full strength while the viewer is open. The close teardown removes the class in the same task as the viewer's own full-strength image, so the card fades down to the dim rather than switching.
 - **`.dynamic-views-swiped` on a `.card-cover` or `.card-thumbnail`**: a surface a touch swipe navigated stays at full strength until its multi-image icon returns — scroll, a tap elsewhere, the pane losing focus, or another card's swipe. `claimIndicator()` sets both marks and every restore clears both; see [image-navigation.md](../arch/image-navigation.md#indicator-exclusivity-and-restore).
