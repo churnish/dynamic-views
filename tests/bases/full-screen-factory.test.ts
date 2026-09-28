@@ -330,7 +330,6 @@ describe('createFullScreenController', () => {
     const MOUNTED = 'dynamic-views-full-screen-mounted';
     const COVER = '.dynamic-views-full-screen-cover';
     const SHIELD = '.dynamic-views-full-screen-shield';
-    const NAVBAR_TRANSITION = 'dynamic-views-navbar-transition';
     const SHIFT_VAR = '--dynamic-views-full-screen-shift';
     const PANE_VAR = '--dynamic-views-full-screen-pane';
     /** FULL_SCREEN_SCROLL_IDLE_MS — the iOS idle settle delay */
@@ -499,7 +498,6 @@ describe('createFullScreenController', () => {
       expect(leafContent.querySelectorAll(SHIELD)).toHaveLength(1);
       expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('151px');
       expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('600px');
-      expect(navbar().classList.contains(NAVBAR_TRANSITION)).toBe(true);
       unmount();
     });
 
@@ -706,7 +704,6 @@ describe('createFullScreenController', () => {
       expect(leafContent.querySelectorAll(SHIELD)).toHaveLength(0);
       expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('');
       expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('');
-      expect(navbar().classList.contains(NAVBAR_TRANSITION)).toBe(false);
     });
 
     it('should hide the status bar bare and show it with a fade, as native does', () => {
@@ -730,7 +727,6 @@ describe('createFullScreenController', () => {
       expect(leafContent.querySelectorAll(COVER)).toHaveLength(0);
       expect(leafContent.querySelectorAll(SHIELD)).toHaveLength(0);
       expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('');
-      expect(navbar().classList.contains(NAVBAR_TRANSITION)).toBe(false);
       unmount();
     });
   });

@@ -1353,6 +1353,8 @@ export abstract class CardViewShared extends BasesView {
    *  from onDataUpdated() — on Android, .mobile-navbar may not exist yet at
    *  construction time (FUSE filesystem delays DOM assembly). */
   protected initFullScreen(): void {
+    // Native full screen follows the note's own scroll, and a controller on an embed hid the bars from the embed's scroll alone.
+    if (this.isEmbedded) return;
     if (this.fullScreen) return;
     const plugin = this.plugin;
     if (!plugin) return;

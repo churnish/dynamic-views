@@ -35,6 +35,13 @@ import {
 const createEmbedScrollFade = vi.hoisted(() => vi.fn());
 vi.mock('../../src/core/embed-scroll-fade', () => ({ createEmbedScrollFade }));
 
+// initFullScreen's contract is which views get a controller at all — tests/bases/full-screen-factory.test.ts drives the real one.
+const createFullScreenController = vi.hoisted(() => vi.fn());
+vi.mock('../../src/bases/full-screen', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/bases/full-screen')>()),
+  createFullScreenController,
+}));
+
 // The store's own round trip is covered in tests/core/group-fold-store.test.ts;
 // here the question is only which key and which folds the commands hand it.
 const saveGroupFolds = vi.hoisted(() => vi.fn());
@@ -346,6 +353,66 @@ describe('syncEmbedScrollFade', () => {
 
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(view.embedScrollFade).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// initFullScreen — which views get a full screen controller
+// ---------------------------------------------------------------------------
+
+const initFullScreen = (
+  CardViewShared.prototype as unknown as {
+    initFullScreen: (this: unknown) => void;
+  }
+).initFullScreen;
+
+/** Built on the real prototype so the plugin getter resolves through the registry as a view's does. Both call sites check Platform.isPhone before calling, so a direct call is the phone case. */
+function fullScreenStub(isEmbedded: boolean): { fullScreen: unknown } {
+  return Object.assign(Object.create(CardViewShared.prototype), {
+    isEmbedded,
+    app: {
+      plugins: {
+        plugins: {
+          'dynamic-views': {
+            persistenceManager: {
+              getPluginSettings: () => ({ fullScreen: true }),
+            },
+          },
+        },
+      },
+    },
+    scrollEl: document.createElement('div'),
+    containerEl: document.createElement('div'),
+    fullScreen: null,
+  });
+}
+
+describe('initFullScreen', () => {
+  beforeEach(() => {
+    createFullScreenController.mockClear();
+    createFullScreenController.mockReturnValue({
+      mount: vi.fn(),
+      unmount: vi.fn(),
+    });
+  });
+
+  // Native full screen follows the note's own scroll, so a controller here would hide the bars from the embed's scroll alone
+  it('creates no controller for an embedded view', () => {
+    const view = fullScreenStub(true);
+
+    initFullScreen.call(view);
+
+    expect(createFullScreenController).not.toHaveBeenCalled();
+    expect(view.fullScreen).toBeNull();
+  });
+
+  it('creates a controller for a standalone view', () => {
+    const view = fullScreenStub(false);
+
+    initFullScreen.call(view);
+
+    expect(createFullScreenController).toHaveBeenCalledOnce();
+    expect(view.fullScreen).not.toBeNull();
   });
 });
 

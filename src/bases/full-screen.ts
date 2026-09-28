@@ -81,7 +81,6 @@ const COVER_CLASS = 'dynamic-views-full-screen-cover';
 const SHIELD_CLASS = 'dynamic-views-full-screen-shield';
 const SHIFT_VAR = '--dynamic-views-full-screen-shift';
 const PANE_VAR = '--dynamic-views-full-screen-pane';
-const NAVBAR_TRANSITION_CLASS = 'dynamic-views-navbar-transition';
 
 /** What native restoreNavigation passes to StatusBar.show() (app.js 1.14.2); the iOS calls match it. */
 const STATUS_BAR_FADE = { animation: 'FADE' } as const;
@@ -423,9 +422,6 @@ export class FullScreenController {
 
   /** iOS: set up the leaf's shared chrome, then activate the lift once the leaf has layout. */
   private mountLift(): void {
-    // Set once rather than per toggle: WebKit collapses a transition and its target written in one tick.
-    this.navbarEl.classList.add(NAVBAR_TRANSITION_CLASS);
-
     // Adopted rather than created when present: a Grid ↔ Masonry switch can mount the next view before the old one unmounts.
     this.coverEl =
       this.leafContent.querySelector<HTMLElement>(`.${COVER_CLASS}`) ??
@@ -538,7 +534,7 @@ export class FullScreenController {
       this.accumulatedDelta = 0;
     }, FULL_SCREEN_TOGGLE_COOLDOWN_MS);
 
-    // Inline: dynamic navbar height. The transition class set at mount animates it.
+    // Inline: dynamic navbar height. Native's own navbar transition animates it.
     setStyles(this.navbarEl, [
       ['transform', `translateY(${navbarHeight}px)`, 'important'],
       ['opacity', '0', 'important'],
@@ -574,7 +570,7 @@ export class FullScreenController {
       INSTANT_CLASS
     );
     void capacitorStatusBar?.show(STATUS_BAR_FADE);
-    // The transition class set at mount animates the return.
+    // Native's own navbar transition animates the return.
     this.clearNavbarInlines();
     this.restoreMaskImage();
     this.isActiveHider = false;
@@ -622,7 +618,6 @@ export class FullScreenController {
       this.shieldEl?.remove();
       this.leafContent.style.removeProperty(SHIFT_VAR);
       this.leafContent.style.removeProperty(PANE_VAR);
-      this.navbarEl.classList.remove(NAVBAR_TRANSITION_CLASS);
     }
     this.coverEl = null;
     this.shieldEl = null;
@@ -819,7 +814,8 @@ export class FullScreenController {
     if (!this.viewHeaderEl) return;
     this.viewHeaderEl.classList.remove(
       'dynamic-views-tap-shield',
-      'dynamic-views-header-show'
+      'dynamic-views-header-show',
+      'dynamic-views-header-opaque'
     );
     clearStyles(this.viewHeaderEl, [
       'transform',
@@ -829,7 +825,6 @@ export class FullScreenController {
       'z-index',
       'margin-top',
       'min-height',
-      'background',
     ]);
   }
 
@@ -1707,18 +1702,8 @@ export class FullScreenController {
         // min-height:0 collapses the tap shield so it doesn't cover
         // the toolbar overlay (z-index 30 > 29, 90px overlap).
         this.viewHeaderEl?.classList.add('dynamic-views-header-show');
-        // Opaque header bg during show slide — prevents content visible
-        // through the transparent header area. Set AFTER clearHeaderInlines
-        // (which clears background). Removed at idle by clearHeaderInlines.
-        // Inline: Android-only — adding to shared header-show CSS class would affect iOS.
-        if (this.viewHeaderEl) {
-          setStyle(
-            this.viewHeaderEl,
-            'background',
-            'var(--dynamic-views-background-primary)',
-            'important'
-          );
-        }
+        // Opaque through the show slide, so content never shows through the transparent header area; added after clearHeaderInlines, which removes it.
+        this.viewHeaderEl?.classList.add('dynamic-views-header-opaque');
 
         this.barAnims.push(
           this.navbarEl.animate(

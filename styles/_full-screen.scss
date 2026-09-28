@@ -52,6 +52,13 @@
   min-height: 0 !important;
 }
 
+// Opaque header through the Android show slide, so content never shows through the transparent header area. A class of its own: applyShowOverlays also adds header-show, and that path sets no header background.
+.is-android.is-phone
+  [data-type='bases'].full-screen-active
+  .view-header.dynamic-views-header-opaque {
+  background: var(--dynamic-views-background-primary) !important;
+}
+
 // Toolbar + search row: opacity:0 instead of visibility:hidden.
 // visibility:hidden removes the element from the compositor's paint list
 // entirely — re-showing requires rasterization from scratch. On Chromium
@@ -237,6 +244,8 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   transform: translateY(0);
   will-change: transform;
   transition: $lift-scroller-motion;
+  // WebKit's scroll anchoring (Safari 27) counts the container's running counter-slide as the anchor moving, so any layout mid-slide scrolled the view by the slide's progress (76px over 10 frames in a device self-test). The views' own corrections take over, as on older WebKit.
+  overflow-anchor: none;
 }
 
 #{$ios-lift} .bases-view > .dynamic-views-bases-container {
@@ -326,14 +335,6 @@ $lift-scroller-motion: transform 300ms ease-in-out;
 // Navbar hidden — disable interaction during hide (Android rAF).
 .mobile-navbar.dynamic-views-navbar-hidden {
   pointer-events: none !important;
-}
-
-// iOS: native's own list, raised to !important and set once at mount — WebKit collapses a transition and its target written in one tick, so it must already be in place before the first hide. margin-bottom stays in the list so native's keyboard slide under Floating navigation still animates.
-.mobile-navbar.dynamic-views-navbar-transition {
-  transition:
-    opacity 200ms ease-in-out,
-    margin-bottom 250ms ease-in-out,
-    transform 300ms ease-out !important;
 }
 
 // Spacer: in-flow element inside scrollEl that replaces the transform bridge
