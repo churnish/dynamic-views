@@ -218,7 +218,6 @@ describe('computeRenderHashes — display settings', () => {
   const changedValue = (key: keyof typeof DISPLAY_SETTINGS): unknown => {
     const value = DISPLAY_SETTINGS[key];
     if (typeof value === 'boolean') return !value;
-    if (typeof value === 'number') return value + 1;
     return `${String(value)}-changed`;
   };
 
@@ -762,17 +761,14 @@ describe('WIDTH_AFFECTING_PLUGIN_KEYS', () => {
   // Every one of these changes the text a property row prints, or whether a row prints at all
   it.each<keyof PluginSettings>([
     'listSeparator',
-    'emptyValueMarker',
     'hideMissingProperties',
     'hideEmptyProperties',
-    'showTagHash',
     'dateFormat',
     'timeFormat',
     'datetimeFormat',
     'timestampRecentShort',
     'timestampPastShort',
     'tagStyle',
-    'dateSeparatorsUnpadded',
   ])('counts the display key %s as changing measured property text', (key) => {
     expect(WIDTH_AFFECTING_PLUGIN_KEYS.has(key)).toBe(true);
     expect(anyChangeAffectsWidths(new Set([key]))).toBe(true);
@@ -780,17 +776,17 @@ describe('WIDTH_AFFECTING_PLUGIN_KEYS', () => {
 });
 
 describe('anyCssOnlyChangeAffectsWidths', () => {
-  it.each<keyof PluginSettings>(['tagStyle', 'dateSeparatorsUnpadded'])(
+  it.each<keyof PluginSettings>(['tagStyle'])(
     'is true for the CSS-only width-affecting key %s',
     (key) => {
       expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(true);
     }
   );
 
-  // showTagHash is width-affecting but rendered, not CSS-only; thumbnailBorderRadius is CSS-only but does not affect widths; openOnTitle is neither.
+  // listSeparator is width-affecting but rendered, not CSS-only; posterOverlayBlur is CSS-only but does not affect widths; openOnTitle is neither.
   it.each<keyof PluginSettings>([
-    'showTagHash',
-    'thumbnailBorderRadius',
+    'listSeparator',
+    'posterOverlayBlur',
     'openOnTitle',
   ])('is false for %s', (key) => {
     expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(false);
@@ -799,11 +795,11 @@ describe('anyCssOnlyChangeAffectsWidths', () => {
 
 describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
   it('tells a CSS-only display key from a rendered one', () => {
+    expect(anyChangeIsCssOnly(new Set(['posterOverlayBlur'] as const))).toBe(
+      true
+    );
     expect(
-      anyChangeIsCssOnly(new Set(['thumbnailBorderRadius'] as const))
-    ).toBe(true);
-    expect(
-      anyChangeIsRenderedDisplay(new Set(['thumbnailBorderRadius'] as const))
+      anyChangeIsRenderedDisplay(new Set(['posterOverlayBlur'] as const))
     ).toBe(false);
     expect(anyChangeIsCssOnly(new Set(['omitFirstLine'] as const))).toBe(false);
     expect(
@@ -817,8 +813,17 @@ describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
     expect(anyChangeIsRenderedDisplay(keys)).toBe(false);
   });
 
+  // Truncation clips a value without changing its natural width, which is what pairs are measured from — so a toggle redraws no card and re-measures no pair
+  it('keeps Truncate long properties CSS-only and out of the width keys', () => {
+    const keys = new Set(['truncatePropertyValues'] as const);
+    expect(anyChangeIsCssOnly(keys)).toBe(true);
+    expect(anyChangeIsRenderedDisplay(keys)).toBe(false);
+    expect(anyChangeAffectsWidths(keys)).toBe(false);
+    expect(anyCssOnlyChangeAffectsWidths(keys)).toBe(false);
+  });
+
   it('answers for a change set that mixes the two', () => {
-    const keys = new Set(['thumbnailBorderRadius', 'omitFirstLine'] as const);
+    const keys = new Set(['posterOverlayBlur', 'omitFirstLine'] as const);
     expect(anyChangeIsCssOnly(keys)).toBe(true);
     expect(anyChangeIsRenderedDisplay(keys)).toBe(true);
   });

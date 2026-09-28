@@ -11,7 +11,7 @@ import {
 const OUTPUTS: DisplayStyleOutput[] = Object.values(DISPLAY_STYLE_OUTPUTS);
 
 describe('resolveDisplayStyles', () => {
-  const { classes, variables } = resolveDisplayStyles(DISPLAY_SETTINGS);
+  const classes = resolveDisplayStyles(DISPLAY_SETTINGS);
 
   it('turns on exactly one class per select group at defaults', () => {
     for (const output of OUTPUTS) {
@@ -29,17 +29,6 @@ describe('resolveDisplayStyles', () => {
       expect(classes.get(output.className)).toBe(false);
     }
   });
-
-  it('appends the configured unit to a pixel variable', () => {
-    expect(variables.get('--dynamic-views-backdrop-overlay-blur')).toBe('0px');
-    expect(variables.get('--dynamic-views-thumbnail-border-radius')).toBe(
-      '4px'
-    );
-  });
-
-  it('leaves a unitless variable as a bare number', () => {
-    expect(variables.get('--dynamic-views-backdrop-overlay-light')).toBe('70');
-  });
 });
 
 describe('applyDisplayStyles', () => {
@@ -48,7 +37,7 @@ describe('applyDisplayStyles', () => {
     document.body.removeAttribute('style');
   });
 
-  it('sets the default select class and a variable on body', () => {
+  it('sets the default select class on body', () => {
     applyDisplayStyles([document], DISPLAY_SETTINGS);
 
     expect(
@@ -57,11 +46,6 @@ describe('applyDisplayStyles', () => {
     expect(
       document.body.classList.contains('dynamic-views-file-type-flair')
     ).toBe(false);
-    expect(
-      document.body.style.getPropertyValue(
-        '--dynamic-views-thumbnail-border-radius'
-      )
-    ).toBe('4px');
   });
 
   it('queues no MutationRecord on body for a second apply of the same settings', () => {
@@ -83,15 +67,50 @@ describe('applyDisplayStyles', () => {
   });
 
   it('removes a toggle class once its setting turns off', () => {
-    applyDisplayStyles([document], { ...DISPLAY_SETTINGS, titleDivider: true });
+    applyDisplayStyles([document], {
+      ...DISPLAY_SETTINGS,
+      truncatePropertyValues: true,
+    });
     expect(
-      document.body.classList.contains('dynamic-views-title-divider')
+      document.body.classList.contains('dynamic-views-truncate-property-values')
     ).toBe(true);
 
     applyDisplayStyles([document], DISPLAY_SETTINGS);
 
     expect(
-      document.body.classList.contains('dynamic-views-title-divider')
+      document.body.classList.contains('dynamic-views-truncate-property-values')
+    ).toBe(false);
+  });
+
+  it('writes the truncate class while Truncate long properties is on', () => {
+    applyDisplayStyles([document], {
+      ...DISPLAY_SETTINGS,
+      truncatePropertyValues: true,
+    });
+    expect(
+      document.body.classList.contains('dynamic-views-truncate-property-values')
+    ).toBe(true);
+
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    expect(
+      document.body.classList.contains('dynamic-views-truncate-property-values')
+    ).toBe(false);
+  });
+
+  it('writes the overlay blur class while Overlay blur is on', () => {
+    applyDisplayStyles([document], {
+      ...DISPLAY_SETTINGS,
+      posterOverlayBlur: true,
+    });
+    expect(
+      document.body.classList.contains('dynamic-views-poster-overlay-blur')
+    ).toBe(true);
+
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    expect(
+      document.body.classList.contains('dynamic-views-poster-overlay-blur')
     ).toBe(false);
   });
 
@@ -111,35 +130,18 @@ describe('applyDisplayStyles', () => {
     ).toBe(false);
   });
 
-  it('rewrites a variable when its value changes', () => {
-    applyDisplayStyles([document], DISPLAY_SETTINGS);
-
-    applyDisplayStyles([document], {
-      ...DISPLAY_SETTINGS,
-      thumbnailBorderRadius: 12,
-    });
-
-    expect(
-      document.body.style.getPropertyValue(
-        '--dynamic-views-thumbnail-border-radius'
-      )
-    ).toBe('12px');
-  });
-
   it('skips the pass when no changed key is a display key', () => {
     applyDisplayStyles([document], DISPLAY_SETTINGS);
 
     applyDisplayStyles(
       [document],
-      { ...DISPLAY_SETTINGS, thumbnailBorderRadius: 12 },
+      { ...DISPLAY_SETTINGS, posterOverlayBlur: true },
       new Set(['folderCommands'])
     );
 
     expect(
-      document.body.style.getPropertyValue(
-        '--dynamic-views-thumbnail-border-radius'
-      )
-    ).not.toBe('12px');
+      document.body.classList.contains('dynamic-views-poster-overlay-blur')
+    ).toBe(false);
   });
 
   it('applies the pass when a changed key is a display key', () => {
@@ -147,15 +149,13 @@ describe('applyDisplayStyles', () => {
 
     applyDisplayStyles(
       [document],
-      { ...DISPLAY_SETTINGS, thumbnailBorderRadius: 12 },
-      new Set(['folderCommands', 'thumbnailBorderRadius'])
+      { ...DISPLAY_SETTINGS, posterOverlayBlur: true },
+      new Set(['folderCommands', 'posterOverlayBlur'])
     );
 
     expect(
-      document.body.style.getPropertyValue(
-        '--dynamic-views-thumbnail-border-radius'
-      )
-    ).toBe('12px');
+      document.body.classList.contains('dynamic-views-poster-overlay-blur')
+    ).toBe(true);
   });
 });
 
@@ -165,13 +165,13 @@ describe('clearDisplayStyles', () => {
     document.body.removeAttribute('style');
   });
 
-  it('leaves no owned class or variable behind', () => {
+  it('leaves no owned class behind', () => {
     // Non-default values first, so the clear has something to actually remove
     // — clearing an all-default state would pass even if clearDisplayStyles
     // did nothing.
     applyDisplayStyles([document], {
       ...DISPLAY_SETTINGS,
-      titleDivider: true,
+      truncatePropertyValues: true,
       fileTypeIndicator: 'flair',
     });
 
@@ -180,14 +180,12 @@ describe('clearDisplayStyles', () => {
     for (const output of OUTPUTS) {
       if (output.kind === 'toggle') {
         expect(document.body.classList.contains(output.className)).toBe(false);
-      } else if (output.kind === 'select') {
+      } else {
         for (const value of output.values) {
           expect(
             document.body.classList.contains(`${output.stem}-${value}`)
           ).toBe(false);
         }
-      } else {
-        expect(document.body.style.getPropertyValue(output.name)).toBe('');
       }
     }
   });

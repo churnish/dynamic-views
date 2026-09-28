@@ -471,18 +471,29 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
    state spells its identity chain out, for the reason on its rule.
    ============================================ */
 
+/* Overlay blur (posterOverlayBlur) opts poster cards in through its body class, and the filters below blur by 0px without it. The amount reads --dynamic-views-poster-overlay-blur, which the plugin never declares, so a snippet setting it on body wins by inheritance with no specificity to beat; 3px otherwise. */
+/* Declared on the card rather than body because var() substitutes where the property is declared: resolved here, it picks up a value set on any ancestor, a view's own container included. */
+body.dynamic-views-poster-overlay-blur
+  .dynamic-views
+  .card.image-format-poster {
+  --dynamic-views-poster-overlay-blur-applied: var(
+    --dynamic-views-poster-overlay-blur,
+    3px
+  );
+}
+
 /* One tint's revealed overlay filter — the six arms below differ only in which tint they apply and when */
 @mixin poster-overlay-filter($tint) {
   @if $tint == dark {
     filter: brightness(
         calc(1 - var(--dynamic-views-poster-overlay-dark, 70) * 0.01)
       )
-      blur(var(--dynamic-views-poster-overlay-blur, 0px));
+      blur(var(--dynamic-views-poster-overlay-blur-applied, 0px));
   } @else if $tint == light {
     filter: invert(1)
       brightness(calc(1 - var(--dynamic-views-poster-overlay-light, 70) * 0.01))
       invert(1)
-      blur(var(--dynamic-views-poster-overlay-blur, 0px));
+      blur(var(--dynamic-views-poster-overlay-blur-applied, 0px));
   } @else {
     @error 'poster-overlay-filter: unknown tint #{$tint}';
   }

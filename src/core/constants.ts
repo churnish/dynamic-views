@@ -43,7 +43,7 @@ export const MAX_BATCH_SIZE = 70;
  *  Conservative estimate — corrected when the item mounts and gets measured. */
 export const UNMEASURED_CARD_HEIGHT = 200;
 
-/** Card count above which ephemeral scroll restore uses deferred mount (creates unmounted VirtualItems + pane-only mount via syncVirtualScroll). */
+/** Card count above which back/forward restore, a full re-render of a view that already shows cards, and a group expansion all take the deferred-mount path: items are built unmounted and only the window around the pane mounts. */
 export const DEFERRED_MOUNT_THRESHOLD = 200;
 
 /** Fallback pane height (px) when the scroll container reports 0 (hidden or not yet laid out). */
@@ -89,8 +89,8 @@ export const GRID_ROW_BUDGET = 2;
  *  deceleration (which is killed by any programmatic scrollTop write). */
 export const MOMENTUM_GUARD_MS = 3000;
 
-/** Max wait (ms) for uncached batch images before layout proceeds — stalled requests must not strand batch flags; partial heights self-correct via the batch-settle remeasure. */
-export const BATCH_IMAGE_WAIT_MS = 3000;
+/** Max wait (ms) for uncached batch images before layout proceeds — stalled requests must not strand batch flags; partial heights self-correct via the batch-settle remeasure. 2s, not 3s: measured for 30 fresh remote images, a whole batch lands in 1.0-2.0s unthrottled and on Fast 4G, so this cap never bites there, while on Slow 4G the batch takes 6s+ and the third second loaded only ~5 more of 30 images for a longer blank wait. */
+export const BATCH_IMAGE_WAIT_MS = 2000;
 
 /** Delay for safety net remeasure after initial render.
  * Catches slow async height changes that the double-rAF deferred remeasure misses. */
@@ -143,8 +143,14 @@ export const CONTEXT_MENU_SUPPRESS_MS = 500;
 /** JSON prefix for checkbox property markers */
 export const CHECKBOX_MARKER_PREFIX = '{"type":"checkbox"';
 
+/** What an empty property value, and an empty title, shows. */
+export const EMPTY_VALUE_MARKER = '—';
+
 /** Phone card gap is fixed — a phone pane has no room to benefit from a wider gap. */
 export const PHONE_CARD_GAP = 6;
+
+/** Card width (px) below which a card enters compact mode and its side-by-side properties stack vertically. */
+export const COMPACT_BREAKPOINT = 390;
 
 /** Thumbnail stacking threshold multiplier (card stacks when width < thumbnail * this) */
 export const THUMBNAIL_STACK_MULTIPLIER = 3;
@@ -179,6 +185,9 @@ export const EDGE_KEY_FILL_MS = 1000;
 
 /** How long before a scroll session's first scroll an input still counts as starting it: a wheel, touch or scrollbar press comes within a frame or two, while a status-bar tap right after a fling's momentum ends is at least a second clear of the fling's last touch. */
 export const SCROLL_INPUT_LEAD_MS = 500;
+
+/** Longest a keyboard smooth scroll is taken to run when no scrollend closes it: measured in Chromium, Home, End and Page Up/Down take 140–200 ms (16–18 scroll events at 120 Hz), and a key that scrolls nothing fires no scrollend. */
+export const KEY_SCROLL_MAX_MS = 1000;
 
 /** Accumulated downward scroll (px) to trigger full screen hide */
 export const FULL_SCREEN_HIDE_DEAD_ZONE = 30;

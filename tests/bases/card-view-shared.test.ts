@@ -264,18 +264,13 @@ const syncEmbedScrollFade = (
 ).syncEmbedScrollFade;
 
 /** Built on the real prototype so teardownEmbedScrollFade runs rather than being stubbed out. */
-function fadeStub(
-  isEmbedded: boolean,
-  embeddedHeight: number,
-  hideEmbedScrollFade = false
-) {
+function fadeStub(isEmbedded: boolean, embeddedHeight: number) {
   return Object.assign(Object.create(CardViewShared.prototype), {
     isEmbedded,
     scrollEl: document.createElement('div'),
     containerEl: document.createElement('div'),
     lastRenderedSettings: {
       embeddedHeight,
-      hideEmbedScrollFade,
     } as unknown as ResolvedSettings,
     embedScrollFade: null,
   });
@@ -320,35 +315,6 @@ describe('syncEmbedScrollFade', () => {
 
     syncEmbedScrollFade.call(view);
     view.lastRenderedSettings = { embeddedHeight: 0 };
-    syncEmbedScrollFade.call(view);
-
-    expect(destroy).toHaveBeenCalledTimes(1);
-    expect(view.embedScrollFade).toBeNull();
-  });
-
-  // Every rule that sizes and paints the strips is gated on the setting's body class, so there is nothing to drive
-  it('builds nothing for a capped embed while the fade is hidden', () => {
-    createEmbedScrollFade.mockClear();
-    const view = fadeStub(true, 400, true);
-
-    syncEmbedScrollFade.call(view);
-
-    expect(createEmbedScrollFade).not.toHaveBeenCalled();
-    expect(view.embedScrollFade).toBeNull();
-  });
-
-  // Disable embed scroll fade moves renderHash, so the render it triggers is what releases the controller
-  it('releases the controller when the fade is disabled', () => {
-    createEmbedScrollFade.mockClear();
-    const destroy = vi.fn();
-    createEmbedScrollFade.mockReturnValue({ update: vi.fn(), destroy });
-    const view = fadeStub(true, 400);
-
-    syncEmbedScrollFade.call(view);
-    view.lastRenderedSettings = {
-      embeddedHeight: 400,
-      hideEmbedScrollFade: true,
-    };
     syncEmbedScrollFade.call(view);
 
     expect(destroy).toHaveBeenCalledTimes(1);
@@ -2642,7 +2608,7 @@ describe('bindPluginSettingsListener', () => {
   });
 
   // Each step reads what the one before it wrote: the pairs measure against the fresh width cache and the new text metrics, and the no-op pass runs last
-  it.each(['tagStyle', 'dateSeparatorsUnpadded'])(
+  it.each(['tagStyle'])(
     'drops the width cache, then re-measures text metrics, then the pairs, then re-renders, when %s changes',
     (key) => {
       const {
@@ -2667,12 +2633,12 @@ describe('bindPluginSettingsListener', () => {
     }
   );
 
-  // Hyphenation moves title text inside the card box but no property text, so the pairs keep their widths
-  it('re-measures text metrics but not the pairs for a CSS-only key that moves no property text', () => {
+  // Truncation clips property text inside widths it does not change, so the pairs keep them
+  it('re-measures text metrics but not the pairs for a CSS-only key outside the width keys', () => {
     const { fire, remeasureTextMetrics, remeasurePropertyPairs } =
       listenerStub();
 
-    fire(new Set(['titleHyphenate']));
+    fire(new Set(['truncatePropertyValues']));
 
     expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
     expect(remeasurePropertyPairs).not.toHaveBeenCalled();

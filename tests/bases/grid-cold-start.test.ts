@@ -95,6 +95,7 @@ function makeFillStub(options: {
       hasUserScrolled: true,
       isLayoutBusy: false,
       isMountRemeasuring: false,
+      scrollPinDepth: 1,
       frameMountCount: 0,
       lastColumnCount: COLUMNS,
       scrollEl: {

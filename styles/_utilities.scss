@@ -47,10 +47,6 @@ body:not(.is-mobile) .dynamic-views-end-indicator {
   height: 31px;
 }
 
-body.dynamic-views-hide-end-indicator .dynamic-views-end-indicator {
-  display: none;
-}
-
 /* Programmatic utility classes */
 .dynamic-views-height-preserved {
   min-height: var(--dynamic-views-preserve-height);

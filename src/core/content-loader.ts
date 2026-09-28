@@ -714,13 +714,13 @@ export async function loadTextPreviewForEntry(
       // - showNoteContent: determines whether file content is used as fallback
       // - omitFirstLine: affects whether first line is stripped from text preview
       // - fileName/titleString: included when omitFirstLine="ifMatchesTitle" (affects first-line comparison)
-      // - preserveHeadings/preserveNewlines: affect how text is stripped/normalized
+      // - preserveHeadings: affects how text is stripped
       const titleKey =
         options.omitFirstLine === 'ifMatchesTitle'
           ? `|${entry.fileName ?? ''}|${entry.titleString ?? ''}`
           : '';
       return {
-        cacheKey: `${options.showNoteContent}|${options.omitFirstLine}${titleKey}|${options.preserveHeadings ?? false}|${options.preserveNewlines ?? false}`,
+        cacheKey: `${options.showNoteContent}|${options.omitFirstLine}${titleKey}|${options.preserveHeadings ?? false}`,
         load: () => resolveTextPreview(entry, app, options),
       };
     }

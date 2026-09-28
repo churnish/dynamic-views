@@ -379,6 +379,15 @@ describe('readBasesSettings — posterInteractToShowDetails', () => {
   });
 });
 
+describe('readBasesSettings — compactBreakpoint', () => {
+  // A literal rather than COMPACT_BREAKPOINT, so a change to the breakpoint fails here instead of passing silently
+  it('carries the fixed compact breakpoint', () => {
+    const config = createMockConfig({}, []);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.compactBreakpoint).toBe(390);
+  });
+});
+
 describe('readBasesSettings — subtitleLines', () => {
   it('should read subtitleLines from config', () => {
     const config = createMockConfig({ subtitleLines: 1 }, []);
@@ -1248,13 +1257,17 @@ describe('readBasesSettings — icon property', () => {
   });
 
   // VALID_VIEW_VALUES is what catches this; without the registration an
-  // out-of-list value would pass through untouched.
-  it('rejects an out-of-list icon position', () => {
-    const config = createMockConfig({ iconPosition: 'above' }, []);
-    expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').iconPosition
-    ).toBe('top');
-  });
+  // out-of-list value would pass through untouched. `right` and `bottom` are
+  // the two retired positions, now out of the list like any other stray value.
+  it.each(['above', 'right', 'bottom'])(
+    'rejects the out-of-list icon position %s',
+    (iconPosition) => {
+      const config = createMockConfig({ iconPosition }, []);
+      expect(
+        readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').iconPosition
+      ).toBe('top');
+    }
+  );
 });
 
 describe('getBasesViewOptions — icon rows', () => {
@@ -1350,7 +1363,7 @@ describe('getBasesViewOptions — icon rows', () => {
     expect(findItem(opts, 'iconColorCustom').shouldHide()).toBe(true);
   });
 
-  // Gated on the Icon property alone. Four of the five positions are meaningful
+  // Gated on the Icon property alone. Two of the three positions are meaningful
   // on a titleless card, so the title half of the old gate is gone.
   it.each([
     [

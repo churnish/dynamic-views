@@ -201,10 +201,7 @@
   );
 }
 
-/* Shape not known yet: collapse rather than reserve space at the slider
-   fallback. Contain mode only — the crop path above pins the height to the
-   slider ratio regardless of the image. See _cover-elements.scss for the Grid
-   counterpart and the .has-cover scoping rationale.
+/* Shape not known yet: collapse rather than reserve space at the slider fallback. Contain mode only — the crop path above pins the height to the slider ratio regardless of the image. Scoped to .has-cover so placeholder cards, which never load an image, keep their reserved space.
 
    The body:not() is load-bearing, not decorative: with fixed height on, the
    height comes from the slider and is known before anything loads, so there is

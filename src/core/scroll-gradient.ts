@@ -26,6 +26,22 @@ const VERTICAL_GRADIENT_CLASSES = [
 /** Separate cache for vertical gradient classes (element can have both horizontal + vertical) */
 const verticalGradientClassCache = new WeakMap<HTMLElement, string | null>();
 
+/** Cards a property gradient pass skipped while content-hidden. A reveal changes no size, so nothing else re-runs the pass, and the reveal paths catch these cards up from here. Weak, so a culled card leaves nothing behind. */
+const staleGradientCards = new WeakSet<HTMLElement>();
+
+/** True when `field` sits in a content-hidden card, which is then recorded as stale. A dimension read inside such a card forces layout of a subtree the browser skipped and raises Chromium's content-visibility warning, so every property gradient pass skips it. */
+function deferIfContentHidden(field: HTMLElement): boolean {
+  const card = field.closest<HTMLElement>('.card');
+  if (!card?.classList.contains(CONTENT_HIDDEN_CLASS)) return false;
+  staleGradientCards.add(card);
+  return true;
+}
+
+/** True when a property gradient pass skipped `card` while it was content-hidden and none has refreshed it since. A set lookup, so a reveal can test every card it shows without reading layout. */
+export function hasStaleScrollGradients(card: HTMLElement): boolean {
+  return staleGradientCards.has(card);
+}
+
 /**
  * Creates a throttled version of a function using requestAnimationFrame.
  * Limits execution to once per animation frame for smooth updates.
@@ -116,11 +132,8 @@ export function updateElementScrollGradient(element: HTMLElement): void {
  * @param element - The property field element (parent container)
  */
 export function updateScrollGradient(element: HTMLElement): void {
-  // Guard: skip if element disconnected or in content-hidden card
-  if (
-    !element.isConnected ||
-    element.closest('.card')?.classList.contains(CONTENT_HIDDEN_CLASS)
-  ) {
+  // Guard: skip if element disconnected or in content-hidden card, which the reveal then refreshes
+  if (!element.isConnected || deferIfContentHidden(element)) {
     return;
   }
 
@@ -331,11 +344,8 @@ export function initializeScrollGradients(container: HTMLElement): void {
       .closest('.dynamic-views')
       ?.classList.contains('dynamic-views-paired-property-column') ?? false;
 
-  // Skip fields in content-hidden cards (dimension reads trigger
-  // Chromium "subtree hidden by content-visibility" warnings)
-  const fields = Array.from(allFields).filter(
-    (f) => !f.closest('.card')?.classList.contains(CONTENT_HIDDEN_CLASS)
-  );
+  // Fields in content-hidden cards are skipped, and their cards left for the reveal to refresh
+  const fields = Array.from(allFields).filter((f) => !deferIfContentHidden(f));
 
   initializeGradientFields(fields, isColumnMode);
 }
@@ -354,6 +364,12 @@ export function initializeScrollGradientsForCards(cards: HTMLElement[]): void {
 
   const fields: HTMLElement[] = [];
   for (const card of cards) {
+    // The same skip deferIfContentHidden makes per field, taken once per card; a card read here is caught up, so its reveal has nothing left to refresh
+    if (card.classList.contains(CONTENT_HIDDEN_CLASS)) {
+      staleGradientCards.add(card);
+      continue;
+    }
+    staleGradientCards.delete(card);
     fields.push(...card.querySelectorAll<HTMLElement>('.property'));
   }
 
@@ -364,10 +380,8 @@ export function initializeScrollGradientsForCards(cards: HTMLElement[]): void {
 export function updateScrollGradients(fields: Iterable<HTMLElement>): void {
   const visibleFields: HTMLElement[] = [];
   for (const field of fields) {
-    // Dimension reads inside a content-hidden card trigger Chromium's content-visibility warning
-    if (!field.closest('.card')?.classList.contains(CONTENT_HIDDEN_CLASS)) {
-      visibleFields.push(field);
-    }
+    // Fields in content-hidden cards are skipped, and their cards left for the reveal to refresh
+    if (!deferIfContentHidden(field)) visibleFields.push(field);
   }
   initializeGradientFields(visibleFields, false);
 }

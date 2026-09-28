@@ -2,9 +2,12 @@ import { vi } from 'vitest';
 import {
   updateElementScrollGradient,
   updateScrollGradient,
+  updateScrollGradients,
   setupElementScrollGradient,
   setupScrollGradients,
   initializeScrollGradients,
+  initializeScrollGradientsForCards,
+  hasStaleScrollGradients,
 } from '../../src/core/scroll-gradient';
 import { SCROLL_TOLERANCE } from '../../src/core/constants';
 
@@ -583,6 +586,132 @@ describe('scroll-gradient', () => {
       initializeScrollGradients(container);
 
       expect(field.classList.contains('is-scrollable')).toBe(false);
+    });
+  });
+
+  describe('updateScrollGradients', () => {
+    /** Overflows its 100px wrapper, so an update marks it scrollable. */
+    const overflowingField = () =>
+      createPropertyField({
+        wrapperClientWidth: 100,
+        contentScrollWidth: 200,
+        contentClientWidth: 200,
+      });
+
+    it('✓ writes the classes updateScrollGradient writes, on every field passed', () => {
+      const overflowing = overflowingField();
+      const fitting = createPropertyField({
+        wrapperClientWidth: 100,
+        contentScrollWidth: 80,
+        contentClientWidth: 80,
+      });
+      fitting.classList.add('is-scrollable');
+
+      updateScrollGradients([overflowing, fitting]);
+
+      expect(overflowing.classList.contains('is-scrollable')).toBe(true);
+      expect(
+        overflowing
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(true);
+      expect(fitting.classList.contains('is-scrollable')).toBe(false);
+    });
+
+    it('✓ skips fields inside a content-hidden card', () => {
+      const card = document.createElement('div');
+      card.className = 'card content-hidden';
+      const field = overflowingField();
+      card.appendChild(field);
+
+      updateScrollGradients([field]);
+
+      expect(field.classList.contains('is-scrollable')).toBe(false);
+    });
+
+    it('✓ skips a paired field until its pair is measured', () => {
+      const pair = document.createElement('div');
+      pair.className = 'property-pair';
+      const field = overflowingField();
+      field.classList.add('pair-left');
+      pair.appendChild(field);
+
+      updateScrollGradients([field]);
+      expect(field.classList.contains('is-scrollable')).toBe(false);
+
+      pair.classList.add('property-measured');
+      updateScrollGradients([field]);
+      expect(field.classList.contains('is-scrollable')).toBe(true);
+    });
+  });
+
+  // A reveal changes no size, so the gradient passes record every card they skip while it is content-hidden, for the reveal paths to catch up
+  describe('stale gradients on content-hidden cards', () => {
+    /** A card holding one row that overflows its 100px wrapper, so any pass that reads it writes a right fade. */
+    function cardWithOverflowingRow(options: { hidden: boolean }): {
+      card: HTMLElement;
+      field: HTMLElement;
+      wrapper: HTMLElement;
+    } {
+      const card = document.createElement('div');
+      card.className = options.hidden ? 'card content-hidden' : 'card';
+      const field = createPropertyField({
+        wrapperClientWidth: 100,
+        contentScrollWidth: 200,
+        contentClientWidth: 200,
+      });
+      card.appendChild(field);
+      const wrapper = field.querySelector<HTMLElement>(
+        '.property-content-wrapper'
+      )!;
+      return { card, field, wrapper };
+    }
+
+    it('✓ initializeScrollGradientsForCards skips a hidden card and reports it stale', () => {
+      const { card, field, wrapper } = cardWithOverflowingRow({ hidden: true });
+
+      initializeScrollGradientsForCards([card]);
+
+      expect(field.classList.contains('is-scrollable')).toBe(false);
+      expect(wrapper.classList.contains('scroll-gradient-right')).toBe(false);
+      expect(hasStaleScrollGradients(card)).toBe(true);
+    });
+
+    it('✓ initializeScrollGradientsForCards catches the card up once un-hidden and clears its stale state', () => {
+      const { card, field, wrapper } = cardWithOverflowingRow({ hidden: true });
+      initializeScrollGradientsForCards([card]);
+
+      card.classList.remove('content-hidden');
+      initializeScrollGradientsForCards([card]);
+
+      expect(field.classList.contains('is-scrollable')).toBe(true);
+      expect(wrapper.classList.contains('scroll-gradient-right')).toBe(true);
+      expect(hasStaleScrollGradients(card)).toBe(false);
+    });
+
+    it('✓ initializeScrollGradients records a hidden card and not a visible one', () => {
+      const hidden = cardWithOverflowingRow({ hidden: true });
+      const visible = cardWithOverflowingRow({ hidden: false });
+      const container = document.createElement('div');
+      container.append(hidden.card, visible.card);
+
+      initializeScrollGradients(container);
+
+      expect(hidden.field.classList.contains('is-scrollable')).toBe(false);
+      expect(hasStaleScrollGradients(hidden.card)).toBe(true);
+      expect(visible.field.classList.contains('is-scrollable')).toBe(true);
+      expect(hasStaleScrollGradients(visible.card)).toBe(false);
+    });
+
+    it('✓ the field-scoped passes record a hidden card too', () => {
+      const batched = cardWithOverflowingRow({ hidden: true });
+      const single = cardWithOverflowingRow({ hidden: true });
+
+      updateScrollGradients([batched.field]);
+      updateScrollGradient(single.field);
+
+      expect(hasStaleScrollGradients(batched.card)).toBe(true);
+      expect(hasStaleScrollGradients(single.card)).toBe(true);
     });
   });
 

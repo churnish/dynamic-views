@@ -10,8 +10,6 @@ import {
   PLUGIN_SETTINGS_CHANGE,
   VIEW_DEFAULTS,
   VIEW_KINDS,
-  DISPLAY_SLIDER_RANGES,
-  type SliderKey,
 } from './constants';
 import { sanitizeObject } from './utils/sanitize';
 import { isPlainRecord } from './utils/plain-record';
@@ -23,12 +21,10 @@ import {
 import {
   CROP_ALIGNMENT_PRESETS,
   VIEW_SCOPE_PRESETS,
-  COVER_SHADOW_PRESETS,
   COVER_NAVIGATION_PRESETS,
   FILE_TYPE_INDICATOR_PRESETS,
   OMIT_FIRST_LINE_PRESETS,
   HIDE_EMPTY_PROPERTIES_PRESETS,
-  PROPERTY_ALIGNMENT_PRESETS,
   TAG_STYLE_PRESETS,
 } from './core/preset-values';
 
@@ -75,7 +71,6 @@ const VALID_PLUGIN_SETTINGS_VALUES: {
   fileTypeIndicator: FILE_TYPE_INDICATOR_PRESETS,
   omitFirstLine: OMIT_FIRST_LINE_PRESETS,
   hideEmptyProperties: HIDE_EMPTY_PROPERTIES_PRESETS,
-  fullRowPropertyAlignment: PROPERTY_ALIGNMENT_PRESETS,
   tagStyle: TAG_STYLE_PRESETS,
   backdropCrop: CROP_ALIGNMENT_PRESETS,
   posterCrop: CROP_ALIGNMENT_PRESETS,
@@ -83,8 +78,6 @@ const VALID_PLUGIN_SETTINGS_VALUES: {
   thumbnailCrop: CROP_ALIGNMENT_PRESETS,
   coverCrop: CROP_ALIGNMENT_PRESETS,
   trimCoverBars: VIEW_SCOPE_PRESETS,
-  showCoverPlaceholder: VIEW_SCOPE_PRESETS,
-  coverShadow: COVER_SHADOW_PRESETS,
   coverNavigation: COVER_NAVIGATION_PRESETS,
 };
 
@@ -121,20 +114,6 @@ function cleanupPluginSettings(settings: Record<string, unknown>): boolean {
         key as keyof typeof VALID_PLUGIN_SETTINGS_VALUES
       ];
     if (validValues && !validValues.includes(String(settings[key]))) {
-      delete settings[key];
-      changed = true;
-      continue;
-    }
-
-    // A slider value outside its range can only come from a hand edit — the same treatment as an invalid enum: deleted, not clamped, so the setting falls back to its (in-range) default.
-    const range: { min: number; max: number } | undefined =
-      DISPLAY_SLIDER_RANGES[key as SliderKey];
-    const value = settings[key];
-    if (
-      range &&
-      typeof value === 'number' &&
-      (value < range.min || value > range.max)
-    ) {
       delete settings[key];
       changed = true;
       continue;

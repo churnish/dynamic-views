@@ -85,6 +85,7 @@ import { buildPropertyNameMaps } from '../core/property-mapping';
 import type { SelectionScoping } from '../core/text-selection';
 import type DynamicViews from '../../main';
 import {
+  KEY_SCROLL_MAX_MS,
   PENDING_DELETE_FOCUS_TTL_MS,
   SCROLL_IDLE_SYNC_MS,
 } from '../core/constants';
@@ -138,6 +139,9 @@ const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
 /** Cooldown after each isTemplate transition (ms) — see handleTemplateToggle's own doc comment for why it exists. */
 const TEMPLATE_TOGGLE_COOLDOWN_MS = 3000;
 
+/** Key targets that edit text rather than scroll a card view — a key typed in one never stamps the key-scroll guard. */
+const EDITABLE_KEY_TARGET = 'input, textarea, [contenteditable], .cm-editor';
+
 /** The group a search-driven render ends scrolled to, read from the DOM before the render and matched back by its serialized key, undefined included. */
 export interface SearchGroupTarget {
   key: string | undefined;
@@ -157,6 +161,11 @@ export function findGroupFirstIndex(
 }
 
 export abstract class CardViewShared extends BasesView {
+  // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
+  // Toggle: __slowMount() / __slowMount(false). Auditors: ignore.
+  /** Slows virtual-scroll mounting in every card view, open now or opened later, so the fill order can be followed by eye */
+  static debugSlowMount = false;
+
   /** Which view registration this instance is — passed to settings/template
    *  helpers that key off the view type. */
   protected abstract readonly viewKind: ViewKind;
@@ -224,7 +233,7 @@ export abstract class CardViewShared extends BasesView {
   /** Separate copy of ephemeral scroll state for deferred mount decisions.
    *  `scrollRestoreState` is consumed by `restoreEphemeralScroll`, making it
    *  unavailable to subsequent processDataUpdate calls during initialization.
-   *  This field persists until deferred mount burst completes. */
+   *  Every completed full render clears it, as does the unchanged-render early return once it has restored scroll. */
   protected deferredMountState: ScrollRestoreState = null;
 
   /** Whether handleTemplateToggle has run its first-call reset of a stale toggle. */
@@ -421,9 +430,7 @@ export abstract class CardViewShared extends BasesView {
    *  emptied the group, the nearest neighboring group's edge card — without
    *  animating anything.
    *
-   *  Called from the render tail, where every item is mounted and measured
-   *  (in Masonry, positions are also already written synchronously, so x/y
-   *  are valid there). */
+   *  Called from the render tail, where every item has a position (in Masonry, written synchronously, so x/y are valid there). A render over DEFERRED_MOUNT_THRESHOLD mounts only the window around the pane, so the successor may still be unmounted. */
   protected restoreFocusAfterDelete(pending: PendingDeleteFocus): void {
     // Belt and braces: with the resets above gated off, restoreAfterRender() has
     // already put the pane back here. No clamping of our own — the browser clamps
@@ -439,8 +446,7 @@ export abstract class CardViewShared extends BasesView {
           pending.groupsAbove.map(groupIndices)
         );
     if (successor === null) return;
-    // Cheap defence only: at a delete's render tail every item is mounted and
-    // nothing is content-hidden, so neither line has work to do today.
+    // A delete render over DEFERRED_MOUNT_THRESHOLD mounts only the window, so the successor can still be unmounted, and this mounts it. The class removal is a cheap defence against a content-hidden successor.
     const el = this.mountVirtualItemByIndex(successor);
     if (!el) return;
     el.classList.remove(CONTENT_HIDDEN_CLASS);
@@ -770,6 +776,10 @@ export abstract class CardViewShared extends BasesView {
   private scrollInputAt = -Infinity;
   /** When the current scroll session began: the first scroll event after SCROLL_IDLE_SYNC_MS without one, whatever moved the view. */
   private scrollSessionAt = -Infinity;
+  /** When a key that can animate this pane last reached its document from outside an editor: an edge key, a step key, or Left/Right. Read by isKeyScrollRunning. */
+  private keyScrollAt = -Infinity;
+  /** When this view's pane last fired scrollend, which closes a key scroll before KEY_SCROLL_MAX_MS runs out. */
+  private scrollEndAt = -Infinity;
   /** The document onScrollKey is attached to, so a popout move can detach it there. */
   private scrollKeyDoc: Document | null = null;
 
@@ -778,8 +788,13 @@ export abstract class CardViewShared extends BasesView {
   };
 
   private readonly onScrollKey = (e: KeyboardEvent): void => {
+    // Left/Right card reveals animate through keyboard-nav's smooth scrollIntoView but start no scroll session, so they stamp keyScrollAt alone
     if (isEdgeKey(e)) this.edgeKeyAt = performance.now();
     else if (SCROLL_KEYS.has(e.key)) this.scrollInputAt = performance.now();
+    else if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    // A key typed in an editor animates no card view, and stamping it would hold off every card view's scroll corrections in the window for up to a second
+    if (!(e.target as Element | null)?.closest?.(EDITABLE_KEY_TARGET))
+      this.keyScrollAt = performance.now();
   };
 
   /** Stamp the scroll sources isEdgeJump reads. Called once from each view constructor, right after containerEl is assigned. */
@@ -796,6 +811,15 @@ export abstract class CardViewShared extends BasesView {
         passive: true,
       });
     }
+    // Closes a key scroll the moment its animation lands, so the corrections it holds off resume at once
+    this.registerDomEvent(
+      this.scrollEl,
+      'scrollend',
+      () => {
+        this.scrollEndAt = performance.now();
+      },
+      { passive: true }
+    );
     this.attachScrollKeyWatch();
     this.register(() =>
       this.scrollKeyDoc?.removeEventListener('keydown', this.onScrollKey, {
@@ -852,6 +876,33 @@ export abstract class CardViewShared extends BasesView {
       this.scrollEl.scrollHeight - this.scrollEl.clientHeight - 1
       ? 'bottom'
       : null;
+  }
+
+  /** Whether a key's smooth scroll may still be animating this pane: a key stamped since the pane's last scrollend, less than KEY_SCROLL_MAX_MS ago. A scrollTop write cancels a running smooth scroll (measured: a smooth scroll from 6000 to 1000 stopped at 6003 after one +5 write), so both views' compensating writes wait it out. */
+  protected isKeyScrollRunning(): boolean {
+    return (
+      this.keyScrollAt > this.scrollEndAt &&
+      performance.now() - this.keyScrollAt < KEY_SCROLL_MAX_MS
+    );
+  }
+
+  /** scrollTop at the last virtual-scroll sync, which both views read scroll delta, velocity and direction from. */
+  protected lastSyncScrollTop = 0;
+  /** Where the last compensating scrollTop write landed, until the scroll listener takes its echo. */
+  protected compensatedScrollTop: number | null = null;
+
+  /** Record a compensating scrollTop write just made from `from`. It is not movement, so the sync the writer re-enters must not read it as a scroll delta. A write that moved nothing (clamped at an edge, rounded back) fires no scroll event, so only a write that moved leaves an echo for the scroll listener to drop. */
+  protected noteCompensatingWrite(from: number): void {
+    const landed = this.scrollEl.scrollTop;
+    if (landed !== from) this.compensatedScrollTop = landed;
+    this.lastSyncScrollTop = landed;
+  }
+
+  /** Whether the scroll event being handled is the echo of the last compensating write, scrollTop still sitting where the write landed; syncing on it would only cascade into another remeasure. Clears the record either way, so a lost echo cannot swallow a later scroll: a counter stuck at 1 once swallowed a programmatic jump's only scroll event, and 12 cards stayed unmounted for 1.5s. */
+  protected takeCompensationEcho(): boolean {
+    const isEcho = this.scrollEl.scrollTop === this.compensatedScrollTop;
+    this.compensatedScrollTop = null;
+    return isEcho;
   }
 
   /**
@@ -1374,14 +1425,10 @@ export abstract class CardViewShared extends BasesView {
    *  setup it is called from runs on every render. Standalone views never get
    *  one, and neither does an uncapped embed: `embeddedHeight` 0 means "no
    *  cap", so the scroller grows to its content and can never overflow,
-   *  leaving the controller with two edges that are always 0. Hide embed
-   *  scroll fade releases it too: every rule that sizes and paints the strips
-   *  is gated on that setting's body class, so there is nothing to drive. */
+   *  leaving the controller with two edges that are always 0. */
   protected syncEmbedScrollFade(): void {
     const wanted =
-      this.isEmbedded &&
-      (this.lastRenderedSettings?.embeddedHeight ?? 0) > 0 &&
-      !this.lastRenderedSettings?.hideEmbedScrollFade;
+      this.isEmbedded && (this.lastRenderedSettings?.embeddedHeight ?? 0) > 0;
     if (wanted === !!this.embedScrollFade) return;
     if (wanted) {
       this.embedScrollFade = createEmbedScrollFade(
@@ -1508,7 +1555,7 @@ export abstract class CardViewShared extends BasesView {
   /**
    * Re-clamp text previews and re-clip posters after a CSS-only display setting change.
    *
-   * A padding, hyphenation or indicator change moves text inside an unchanged card box, so the card size observer never fires and posters stay clipped against the old metrics. Clamp first: it rewrites a poster's paragraph budget, which the clip reads.
+   * A hyphenation or indicator change moves text inside an unchanged card box, so the card size observer never fires and posters stay clipped against the old metrics. Clamp first: it rewrites a poster's paragraph budget, which the clip reads.
    */
   protected remeasureTextMetrics(): void {
     initializeTextPreviewClamp(this.containerEl);

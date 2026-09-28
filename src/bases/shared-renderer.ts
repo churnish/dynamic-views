@@ -31,7 +31,6 @@ import { showFileContextMenu } from '../core/context-menu';
 import {
   updateScrollGradient,
   setupScrollGradients,
-  setupElementScrollGradient,
   setupVerticalScrollGradient,
 } from '../core/scroll-gradient';
 import {
@@ -92,7 +91,6 @@ import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
 import { emojiAdvanceUnits } from '../utils/emoji-value';
 import type DynamicViews from '../../main';
-import { DISPLAY_SETTINGS } from '../constants';
 import type {
   HideEmptyMode,
   ResolvedSettings,
@@ -113,10 +111,7 @@ import {
   canHover,
   canHoverInput,
   canPrimaryHover,
-  containerReadsHoverCard,
-  deferContainerHoverDrop,
   isHoverPointer,
-  markContainerHoverCard,
   setInteractSource,
   setupHoverIntent,
   setupTouchPress,
@@ -152,6 +147,7 @@ import {
 import {
   CHECKBOX_MARKER_PREFIX,
   CONTEXT_MENU_SUPPRESS_MS,
+  EMPTY_VALUE_MARKER,
   MAX_MULTI_IMAGES,
   PHONE_CARD_GAP,
   THUMBNAIL_STACK_MULTIPLIER,
@@ -333,8 +329,6 @@ export const IMAGE_ASPECT_RATIO_VAR = '--dynamic-views-image-aspect-ratio';
 interface LineAndModeValues {
   titleLines?: number;
   subtitleLines?: number;
-  /** Read only alongside subtitleLines: the scroll class needs both, so it is written only when subtitleLines is. */
-  subtitleOverflowScroll?: boolean;
   textPreviewLines?: number;
   imageRatio?: number;
   thumbnailSize?: number;
@@ -375,12 +369,6 @@ function applyLineAndModeVariables(
       String(values.subtitleLines)
     );
     el.classList.toggle('subtitle-single-line', values.subtitleLines === 1);
-    // Scroll mode only applies to single-line subtitles — a wrapped subtitle has
-    // nothing to scroll, so the wrap rules must stay live in that state.
-    el.classList.toggle(
-      'subtitle-scroll',
-      values.subtitleLines === 1 && values.subtitleOverflowScroll === true
-    );
   }
 
   if (values.textPreviewLines !== undefined) {
@@ -402,7 +390,7 @@ function applyLineAndModeVariables(
   }
 
   // Feeds --card-border-thickness-fixed, which every border consumer resolves
-  // from: the frame, the cover/poster/backdrop insets and the title divider.
+  // from: the frame and the cover/poster/backdrop insets.
   if (values.cardBorderThickness !== undefined) {
     el.style.setProperty(
       '--dynamic-views-card-border-thickness',
@@ -562,7 +550,6 @@ export function applyViewContainerStyles(
   applyLineAndModeVariables(container, {
     titleLines: settings.titleLines,
     subtitleLines: settings.subtitleLines,
-    subtitleOverflowScroll: settings.subtitleOverflowScroll,
     textPreviewLines: settings.textPreviewLines,
     imageRatio: settings.imageRatio,
     thumbnailSize: settings.thumbnailSize,
@@ -763,14 +750,10 @@ export function clearViewContainerStyles(container: HTMLElement): void {
  */
 const lastClippedTextPreviewLines = new WeakMap<HTMLElement, number>();
 
-/**
- * Apply CSS-only settings immediately for instant feedback (bypasses throttle)
- * @param subtitleOverflowScroll - The plugin's Scroll one-line subtitles setting, which decides the subtitle-scroll class alongside the view's subtitle line count.
- */
+/** Apply CSS-only settings immediately for instant feedback (bypasses throttle) */
 export function applyCssOnlySettings(
   config: BasesViewConfig,
-  containerEl: HTMLElement,
-  subtitleOverflowScroll: boolean
+  containerEl: HTMLElement
 ): void {
   if (!config || !containerEl) return;
 
@@ -844,7 +827,6 @@ export function applyCssOnlySettings(
   applyLineAndModeVariables(containerEl, {
     titleLines: getNumber('titleLines'),
     subtitleLines: getNumber('subtitleLines'),
-    subtitleOverflowScroll,
     textPreviewLines,
     imageRatio: getNumber('imageRatio'),
     thumbnailSize: getNumber('thumbnailSize'),
@@ -1019,8 +1001,8 @@ function syncCompactAndStackClasses(
 }
 
 /**
- * Marks the element a promoted marker row hangs off. Under `Left` and `Right` the
- * row is positioned against it, so it carries the containing block and the
+ * Marks the element a promoted marker row hangs off. Under `Left` the row is
+ * positioned against it, so it carries the containing block and the
  * reservation for the glyph's height — see card/_title-area.scss.
  */
 const MARKER_HOST_CLASS = 'marker-host';
@@ -1048,7 +1030,7 @@ export function syncStructuralClasses(
     'has-body-content',
     !!bodyEl.querySelector(VISIBLE_BODY_SELECTOR)
   );
-  // has-card-content: card-level flag for cover padding and title divider CSS rules.
+  // has-card-content: card-level flag for cover padding CSS rules.
   cardEl.classList.toggle(
     'has-card-content',
     !!cardEl.querySelector(VISIBLE_BODY_SELECTOR)
@@ -1086,19 +1068,20 @@ export function syncStructuralClasses(
     'has-title-block',
     !!cardEl.querySelector('.card-title-block')
   );
-  // Distinct from has-title-block, which a marker-only card also sets: the title
-  // divider must follow the title element itself. A marker-only card has no title
-  // to draw a line under; a card whose glyph is promoted above a title still has
-  // one, so the two classes are independent rather than opposed.
+  // Distinct from has-title-block, which a marker-only card also sets: the
+  // promoted marker row's block-end padding must follow the title element itself.
+  // A marker-only card has no title under its row; a card whose glyph is promoted
+  // above a title still has one, so the two classes are independent rather than
+  // opposed.
   cardEl.classList.toggle('has-title', !!cardEl.querySelector('.card-title'));
   // The card carries a promoted marker row at all — which is what the gutter arms
   // need: reserving inline padding on the view would give every icon-less card a
   // phantom gutter, and narrowing it back with :has() is banned at card scale.
   // Says nothing about WHERE the row hangs; the container's position class decides
-  // which arms read this, so Top and Bottom set it and read nothing from it.
+  // which arms read this, so Top sets it and reads nothing from it.
   const markerRowEl = cardEl.querySelector<HTMLElement>('.card-title-markers');
   cardEl.classList.toggle('has-promoted-markers', !!markerRowEl);
-  // The host: the element the row is positioned against under Left and Right.
+  // The host: the element the row is positioned against under Left.
   // Only .card-body reads the class — .card-content carries its arms whenever the
   // card has a gutter row at all — but it is written wherever the row actually
   // hangs, so the DOM states which box is acting as the host rather than leaving a
@@ -1228,7 +1211,7 @@ function appendTitleMarkers(
  *
  * `Title` is the only value with a precondition: it needs a title to sit beside.
  * A titleless card falls back to `Top`, the default and the position `Title` most
- * resembles — the alternative is a glyph that renders nowhere. The other four name
+ * resembles — the alternative is a glyph that renders nowhere. The other two name
  * a side of the card and are meaningful with or without a title, which is why the
  * setting's row is no longer hidden on a titleless view.
  *
@@ -1275,8 +1258,8 @@ function resolvePromotedMarkers(
 }
 
 /**
- * The element a `Left` or `Right` marker row hangs off: the box whose padding box
- * starts where the card's first text does.
+ * The element a `Left` marker row hangs off: the box whose padding box starts
+ * where the card's first text does.
  *
  * That is the whole point of the choice. The row is pinned one cap clamp below
  * its host's padding box, so a host whose top the first text does not share makes
@@ -1315,21 +1298,16 @@ function resolveMarkerHost(contentEl: HTMLElement): HTMLElement {
  * The one authority for which parent the row hangs off, so the render path and
  * the in-place update path cannot place it differently.
  *
- * `Bottom` lands in `.card-content`, appended last: it needs to be there in flow,
- * after `.card-body`, which is exactly what appending to `.card-content` gives —
- * the title block cannot reach past it.
- *
- * `Left` and `Right` are taken out of flow by the CSS and pinned against the box
- * whose top the card's first text shares — see `resolveMarkerHost`. That is
- * `.card-content` for most cards, so those two share `Bottom`'s parent, and
- * `.card-body` on a titleless one.
+ * `Left` is taken out of flow by the CSS and pinned against the box whose top
+ * the card's first text shares — see `resolveMarkerHost`. That is
+ * `.card-content` for most cards, and `.card-body` on a titleless one.
  *
  * `Top` is the deliberate asymmetry: it stays inside `.card-title-block`, where
  * its spacing was tuned against a container that declares no gap. Moving it to
- * `.card-content` alongside `Bottom` would silently add that box's
- * `--size-2-3` gap under the glyph. It prepends at two levels — first child of
- * the block so the glyph renders above the title rather than under it, and the
- * block precedes the URL button so the markers stay left of it.
+ * `.card-content` would silently add that box's `--size-2-3` gap under the
+ * glyph. It prepends at two levels — first child of the block so the glyph
+ * renders above the title rather than under it, and the block precedes the URL
+ * button so the markers stay left of it.
  * `prependTitleArea` creates unconditionally — the reuse lives in the `??` at
  * each call site — and without it a titleless card that already carries a
  * button-only header would gain a second one: two flex gaps, with the button
@@ -1353,10 +1331,6 @@ function ensureMarkerRow(
   // `title` reaches here only on a titleless card, which has no title line to
   // sit in and so takes the stacked position's ancestry.
   const stacked = iconPosition === 'top' || iconPosition === 'title';
-  if (iconPosition === 'bottom') {
-    if (existing) return existing;
-    return contentEl.createDiv({ cls: 'card-title-markers' });
-  }
   if (!stacked) {
     const hostEl = resolveMarkerHost(contentEl);
     if (existing) {
@@ -1460,10 +1434,6 @@ interface CardRenderContext {
   readonly hideEmptyMode: HideEmptyMode;
   /** The separator between list items, with a cleared setting read as the default. */
   readonly listSeparator: string;
-  /** The mark an empty value shows, with a cleared setting read as the default. */
-  readonly emptyValueMarker: string;
-  /** Whether property-row tags print their leading `#`. */
-  readonly showTagHash: boolean;
   /** `canHoverInput()` — whether card hover intent and hover-intent preloading are wired at all. */
   readonly canHoverInput: boolean;
   /** `canHover()` — gates the title's precise hover, and whether a Slide cover's wheel gestures wait for hover intent. */
@@ -1519,18 +1489,11 @@ function invertPairsFor(
 /** Where `renderPropertyContent` puts a value: a property row, or the card subtitle. */
 type PropertyContentRole = 'row' | 'subtitle';
 
-/** The Empty value marker a render prints. A cleared field reads as the default, so an empty value always shows a mark. */
-function resolveEmptyValueMarker(
-  settings: Pick<ResolvedSettings, 'emptyValueMarker'>
-): string {
-  return settings.emptyValueMarker || DISPLAY_SETTINGS.emptyValueMarker;
-}
-
-/** The List separator a render prints. A cleared field reads as the default, so list items never run together. */
+/** The List item separator a render prints. An empty field separates items with a single space, so list items never run together. */
 function resolveListSeparator(
   settings: Pick<ResolvedSettings, 'listSeparator'>
 ): string {
-  return settings.listSeparator || DISPLAY_SETTINGS.listSeparator;
+  return settings.listSeparator || ' ';
 }
 
 /** The tags a tag property shows, or null for any other property. `file.tags` and `file tags` include tags written in the note body; `tags` and `note.tags` only the properties' own. */
@@ -1744,8 +1707,6 @@ export class SharedCardRenderer {
       hideMissing: settings.hideMissingProperties,
       hideEmptyMode: settings.hideEmptyProperties,
       listSeparator: resolveListSeparator(settings),
-      emptyValueMarker: resolveEmptyValueMarker(settings),
-      showTagHash: settings.showTagHash,
       canHoverInput: canHoverInput(el),
       canHover: canHover(el),
       canPrimaryHover: canPrimaryHover(el),
@@ -2377,15 +2338,12 @@ export class SharedCardRenderer {
           // tablet with a trackpad still zooms, and a finger on that same tablet
           // does not, because the press source never claims 'hover'.
           setInteractSource(cardEl, 'hover', true);
-          // Asked per hover rather than resolved into the render context: Enlarge and Lift re-render nothing when toggled, so a render-time answer would miss either being turned on
-          if (containerReadsHoverCard(cardEl)) markContainerHoverCard(cardEl);
           keyboardNav?.onHoverStart?.(cardEl);
         },
         () => {
           // Image viewer overlay triggers pointerleave — keep hover state
           if (cardEl.classList.contains('viewer-active')) return;
           setInteractSource(cardEl, 'hover', false);
-          if (containerReadsHoverCard(cardEl)) deferContainerHoverDrop(cardEl);
           keyboardNav?.onHoverEnd?.();
         },
         signal
@@ -2395,9 +2353,6 @@ export class SharedCardRenderer {
     setupTouchPress(
       cardEl,
       () => {
-        // No container raise on press: .has-hover-card exists only so an enlarged
-        // or lifted card can paint above its neighbours, and both effects are
-        // hover-only, so a press has nothing to raise the container for.
         setInteractSource(cardEl, 'press', true);
       },
       () => {
@@ -2795,13 +2750,6 @@ export class SharedCardRenderer {
           });
         }
       }
-
-      // Setup scroll gradients for title if scroll mode is enabled. Matches the
-      // CSS, which only scrolls single-line titles — a multi-line title wraps
-      // and has nothing to scroll.
-      if (settings.titleLines === 1 && settings.titleOverflowScroll) {
-        setupElementScrollGradient(titleEl, signal);
-      }
     };
 
     // Prepare image URLs if applicable
@@ -2936,8 +2884,7 @@ export class SharedCardRenderer {
     // Pinned button, parented to .card rather than to the title area. Created
     // outside createTitleArea() on purpose: a poster card with a URL but no title
     // or subtitle has nothing to put in one, and building an empty one just to
-    // hold the button would leave a flex gap and, with the divider on, a line
-    // under nothing.
+    // hold the button would leave a flex gap.
     if (pinnedUrlValue) {
       this.createUrlIcon(cardEl, pinnedUrlValue, card.path, signal);
     }
@@ -3053,7 +3000,7 @@ export class SharedCardRenderer {
             isScrubbable ? imageUrls.slice(0, MAX_MULTI_IMAGES) : null
           );
 
-          // Multi-image indicator for scrubbable thumbnails. Built whatever Hide icon says, like the cover's slideshow icon: both are gated in CSS only — see card/_previews.scss — since that setting re-renders nothing, so a JS gate would leave the cards already on screen iconless once it is turned off.
+          // Multi-image indicator for scrubbable thumbnails.
           if (isScrubbable) {
             const indicator = imageEl.createDiv('thumbnail-indicator');
             setIcon(indicator, 'lucide-copy');
@@ -3093,9 +3040,8 @@ export class SharedCardRenderer {
     }
 
     // Built here rather than inside createTitleArea, for two reasons that both
-    // point this way. It has to run after .card-body is populated: `Bottom`
-    // parents the row to .card-content and relies on being appended last, and
-    // `Left` and `Right` pick their host from whether that body holds anything.
+    // point this way. It has to run after .card-body is populated: `Left` picks
+    // its host from whether that body holds anything.
     // And routing it through ensureMarkerRow keeps createTitleArea from becoming a
     // second authority on placement — the helper raises only the ancestry its
     // position needs, so a glyph-only card never gains the empty title area and
@@ -3159,7 +3105,6 @@ export class SharedCardRenderer {
     if (!observer || win !== this.cardSizeObserverWin) {
       observer?.disconnect();
       // The owner window's own constructor — an observer built in another window never delivers for this window's elements
-      // Its compact toggles read the rendered settings, as Masonry's layout observer and every render-time pass do — never the live plugin settings, which run ahead of the cards until the re-render a breakpoint change triggers
       observer = new win.ResizeObserver((entries) =>
         this.handleCardResize(entries)
       );
@@ -3493,7 +3438,7 @@ export class SharedCardRenderer {
       { once: true }
     );
 
-    // Multi-image icon — built whatever Hide icon says, which gates it in CSS alone (card/_slideshow.scss)
+    // Multi-image icon
     const iconEl = slideshowEl.createDiv('slideshow-icon');
     setIcon(iconEl, 'lucide-copy');
 
@@ -4017,7 +3962,7 @@ export class SharedCardRenderer {
     updateTextPreviewDOM(cardEl, card.textPreview || '');
     this.updateUrlButton(cardEl, card);
     // After every call that can change what the card holds, not beside
-    // updateTitleText where it used to sit. A `Left` or `Right` row is homed on
+    // updateTitleText where it used to sit. A `Left` row is homed on
     // the element holding the card's first text, so the row has to be placed
     // against the body these calls just rewrote — an edit that empties the body
     // moves that host, and a row placed against the old one would be hidden with
@@ -4068,9 +4013,7 @@ export class SharedCardRenderer {
       ? entry.file.basename
       : card.title;
     const isTitleEmpty = !rawTitle && !!settings.titleProperty;
-    const displayTitle = isTitleEmpty
-      ? resolveEmptyValueMarker(settings)
-      : rawTitle;
+    const displayTitle = isTitleEmpty ? EMPTY_VALUE_MARKER : rawTitle;
     return { displayTitle, isTitleEmpty };
   }
 
@@ -4371,7 +4314,7 @@ export class SharedCardRenderer {
     );
   }
 
-  /** Fills a subtitle with its property's value and wires its scroll gradient — shared by the card render and the surgical re-render, so the two cannot drift. */
+  /** Fills a subtitle with its property's value — shared by the card render and the surgical re-render, so the two cannot drift. */
   private renderSubtitleContent(
     subtitleEl: HTMLElement,
     card: CardData,
@@ -4393,27 +4336,6 @@ export class SharedCardRenderer {
       isTimestampProperty(settings.subtitleProperty, settings) ||
         card.subtitleIsDate === true
     );
-
-    // The wrapper is the only subtitle element that scrolls, and only in scroll mode: the subtitle itself is exactly as wide as the wrapper, and in wrap mode the wrapper clips instead.
-    const subtitleWrapper = subtitleEl.querySelector<HTMLElement>(
-      '.property-content-wrapper'
-    );
-    if (!subtitleWrapper) return;
-    // Scroll mode is read off the view container's subtitle-scroll class, the one derivation applyLineAndModeVariables makes and the CSS keys on too. Both its inputs are render-hash members, so it never flips under a rendered card.
-    const wireInScrollMode = (): void => {
-      if (signal.aborted) return;
-      if (
-        !subtitleEl
-          .closest('.dynamic-views')
-          ?.classList.contains('subtitle-scroll')
-      ) {
-        return;
-      }
-      setupElementScrollGradient(subtitleWrapper, signal);
-    };
-    // A card Masonry replaces in place is built detached and inserted as soon as renderCard returns, so its view container is readable by the next frame.
-    if (subtitleEl.isConnected) wireInScrollMode();
-    else getOwnerWindow(subtitleEl).requestAnimationFrame(wireInScrollMode);
   }
 
   /**
@@ -4430,8 +4352,7 @@ export class SharedCardRenderer {
     if (!props || props.length === 0) return;
 
     const context = this.renderContextFor(settings, bodyEl);
-    const { invertPairingSet, hideMissing, hideEmptyMode, emptyValueMarker } =
-      context;
+    const { invertPairingSet, hideMissing, hideEmptyMode } = context;
     const excludeSet = context.renderedElsewhere;
 
     // Find text preview property position in the original property list (before filtering)
@@ -4579,7 +4500,7 @@ export class SharedCardRenderer {
           const placeholderContent = fieldEl.createDiv('property-content');
           const markerSpan =
             placeholderContent.createSpan('empty-value-marker');
-          markerSpan.textContent = emptyValueMarker;
+          markerSpan.textContent = EMPTY_VALUE_MARKER;
         }
       } else if (settings.propertyNamePosition === 'hide') {
         fieldEl.addClass('property-collapsed');
@@ -4723,7 +4644,7 @@ export class SharedCardRenderer {
   /**
    * Renders one property's value, into a property row or into the card subtitle.
    * @param settings - The settings the value renders with — a subtitle's are the render context's subtitleSettings
-   * @param context - The render's shared reads: the hide-missing and hide-empty modes, list separator, empty value marker and tag hash
+   * @param context - The render's shared reads: the hide-missing and hide-empty modes, list separator and tag hash
    * @param role - `'row'` flattens newlines to spaces and renders tags as `a.tag`. `'subtitle'` keeps newlines for the CSS to lay out, and renders tags as a plain list — the same DOM an array value gets in a subtitle — since they read as ordinary subtitle text and every tag style would restyle a `.tag`.
    * @param renderDateSegments - Splits a formatted date into segments so separators can be dimmed — set for both roles.
    */
@@ -4787,7 +4708,7 @@ export class SharedCardRenderer {
     // If no value, show placeholder
     if (!stringValue) {
       const markerSpan = propertyContent.createSpan('empty-value-marker');
-      markerSpan.textContent = context.emptyValueMarker;
+      markerSpan.textContent = EMPTY_VALUE_MARKER;
       return;
     }
 
@@ -4906,7 +4827,7 @@ export class SharedCardRenderer {
       }
     } else if (tagList && tagList.length > 0) {
       if (role === 'subtitle') {
-        // Same list DOM an array value gets here, so tags read as plain subtitle text: bare names with no #, click, drag or search. Show tag hash governs property-row tags alone.
+        // Same list DOM an array value gets here, so tags read as plain subtitle text: bare names with no click, drag or search.
         renderListItems(
           propertyContent,
           tagList,
@@ -4916,12 +4837,7 @@ export class SharedCardRenderer {
           }
         );
       } else {
-        this.renderTagAnchors(
-          propertyContent,
-          tagList,
-          context.showTagHash,
-          signal
-        );
+        this.renderTagAnchors(propertyContent, tagList, signal);
       }
     } else if (isPathProperty(propertyName) && card.path.length > 0) {
       const pathWrapper = propertyContent.createDiv('path-wrapper');
@@ -5106,16 +5022,14 @@ export class SharedCardRenderer {
   private renderTagAnchors(
     propertyContent: HTMLElement,
     tags: readonly string[],
-    showHashPrefix: boolean,
     signal: AbortSignal
   ): void {
     const tagsWrapper = propertyContent.createDiv('tags-wrapper');
     tags.forEach((tag) => {
       const tagEl = tagsWrapper.createEl('a', {
         cls: 'tag',
-        text: showHashPrefix ? '#' + tag : tag,
+        text: tag,
         href: '#',
-        // The tag the delegated listeners act on. textContent would not do: it carries the # while Show tag hash is on
         attr: { 'data-tag': tag },
       });
       tagEl.draggable = true;

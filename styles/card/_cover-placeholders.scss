@@ -8,12 +8,8 @@
   }
 }
 
-/* Show placeholder for top/bottom covers in Grid */
-body:is(
-    .dynamic-views-show-cover-placeholder-grid,
-    .dynamic-views-show-cover-placeholder-both
-  )
-  .dynamic-views
+/* Show placeholder for top/bottom covers in Grid. At (0,6,0) it clears the hide above but yields the height to the trim-state rules in _grid-view.scss and card/_cover-elements.scss — the same height, since the trimmed one uses this formula and equalizeRowRatios clears the row variable wherever the others apply. */
+.dynamic-views
   .dynamic-views-grid
   .card:is(.card-cover-top, .card-cover-bottom).image-format-cover
   .card-cover-placeholder {
@@ -29,27 +25,8 @@ body:is(
   );
 }
 
-/* Show placeholder for top/bottom covers in Masonry */
-body:is(
-    .dynamic-views-show-cover-placeholder-masonry,
-    .dynamic-views-show-cover-placeholder-both
-  )
-  .dynamic-views
-  .dynamic-views-masonry
-  .card:is(.card-cover-top, .card-cover-bottom).image-format-cover
-  .card-cover-placeholder {
-  display: block;
-  width: 100%;
-  height: 0;
-  padding-top: calc(var(--dynamic-views-image-aspect-ratio) * 100%);
-}
-
 /* Show placeholder for left/right covers in Grid */
-body:is(
-    .dynamic-views-show-cover-placeholder-grid,
-    .dynamic-views-show-cover-placeholder-both
-  )
-  .dynamic-views
+.dynamic-views
   .dynamic-views-grid
   .card:is(.card-cover-left, .card-cover-right).image-format-cover
   .card-cover-placeholder {
@@ -58,75 +35,9 @@ body:is(
   height: 100%;
 }
 
-/* Show placeholder for left/right covers in Masonry */
-body:is(
-    .dynamic-views-show-cover-placeholder-masonry,
-    .dynamic-views-show-cover-placeholder-both
-  )
-  .dynamic-views
-  .dynamic-views-masonry
-  .card:is(.card-cover-left, .card-cover-right).image-format-cover
-  .card-cover-placeholder {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-/* Hide placeholder-only wrappers when placeholder shouldn't show */
-
-/* Grid: hide when setting is "In Masonry" or "Don't show" */
-body:is(
-    .dynamic-views-show-cover-placeholder-masonry,
-    .dynamic-views-show-cover-placeholder-none
-  )
-  .dynamic-views
-  .dynamic-views-grid
-  .card-cover-wrapper.card-cover-wrapper-placeholder {
-  display: none;
-}
-
-/* Masonry: hide when setting is "In Grid" or "Don't show" */
-body:is(
-    .dynamic-views-show-cover-placeholder-grid,
-    .dynamic-views-show-cover-placeholder-none
-  )
-  .dynamic-views
+/* Masonry never shows cover placeholders. The wrapper goes as well: hiding the placeholder alone leaves the wrapper's margins in flow. */
+.dynamic-views
   .dynamic-views-masonry
   .card-cover-wrapper.card-cover-wrapper-placeholder {
   display: none;
-}
-
-/* Give the card its own bottom padding back when the wrapper above is hidden.
-   Grid cover-bottom cards trade padding-bottom for --cover-inset-computed (1px
-   by default) in card/_cover-elements.scss, on the assumption that a cover sits
-   flush at the card's bottom edge. An imageless card whose placeholder wrapper
-   is hidden has nothing there, so that trade leaves its content 1px from the
-   edge while the other three sides keep the full padding. Grid only — the
-   padding rule it corrects is itself scoped to .dynamic-views-grid. */
-body:is(
-    .dynamic-views-show-cover-placeholder-masonry,
-    .dynamic-views-show-cover-placeholder-none
-  )
-  .dynamic-views
-  .dynamic-views-grid
-  .card.card-cover-bottom.image-format-cover.has-cover-wrapper-placeholder {
-  padding-bottom: var(--dynamic-views-card-padding, 8px);
-}
-
-/* Masonry not trimming bars + placeholder enabled: show placeholder */
-body:is(
-    .dynamic-views-trim-cover-bars-grid,
-    .dynamic-views-trim-cover-bars-none
-  ):is(
-    .dynamic-views-show-cover-placeholder-masonry,
-    .dynamic-views-show-cover-placeholder-both
-  )
-  [data-view-type='dynamic-views-masonry']
-  .dynamic-views.image-fit-contain
-  .card.image-format-cover:not(.image-ready):is(
-    .card-cover-top,
-    .card-cover-bottom
-  )
-  .card-cover-wrapper.card-cover-wrapper-placeholder {
-  display: block;
 }

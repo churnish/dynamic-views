@@ -236,9 +236,6 @@ $view-line-gate: ':is(#{view-bg-gate-tintable()})';
   );
 }
 
-// The gate the three fade selectors share; they differ only in what precedes it.
-$fade-enabled: ':not(.dynamic-views-hide-embed-scroll-fade)';
-
 // Strip height and the negative margin that keeps it out of flow — one number
 // because the two must move together. Cross-referenced to the JS constant at its
 // `height` declaration below.
@@ -246,11 +243,9 @@ $embed-fade-distance: 28px;
 
 /* Embed scroll fade — soft top/bottom edges while there is more to scroll past
    them, so a height-capped embed reads as scrollable rather than cut off.
-   Inverted toggle: the default is ON, so the gate is the ABSENCE of the hide
-   class rather than a class for the enabled state.
    Every rule is scoped to this plugin's two view types — an unqualified
    .bases-embed .bases-view would hit embedded Table, Cards and List views too. */
-@include plugin-view('body#{$fade-enabled}') {
+@include plugin-view('') {
   /* Sticky top/bottom resolve against the PADDING edge, so core's padding would
      leave a strip of card content visible past the fade, and its hairline border
      (0.33px at iOS Retina scale) sits outside that edge again. Re-pointed at
@@ -261,7 +256,7 @@ $embed-fade-distance: 28px;
   --bases-embed-border-width: 0;
 }
 
-@include plugin-view('body.is-phone#{$fade-enabled}') {
+@include plugin-view('.is-phone') {
   --bases-embed-padding: 0 var(--size-4-2);
 }
 
@@ -277,7 +272,7 @@ $embed-fade-distance: 28px;
    of the two has to lose for the length of a drag; and a pseudo-element's
    opacity can only be driven from an inherited custom property on the scroller,
    which marks every mounted card for style recalc on every scroll event. */
-@include plugin-view('body#{$fade-enabled} .bases-embed') {
+@include plugin-view('.bases-embed') {
   & > .dynamic-views-embed-fade-top,
   & > .dynamic-views-embed-fade-bottom {
     display: block;
@@ -355,11 +350,7 @@ $embed-fade-distance: 28px;
   top: var(--dynamic-views-embed-chrome, 0px);
 }
 
-/* Offset parent for Grid's card position measurement: measureAllCardPositions()
-   subtracts the group container's offsetTop from each card's, which is only a
-   position within the group while BOTH resolve against this same element.
-   Dropping it would hand the cards .dynamic-views-group as their offsetParent
-   while the group keeps a higher one, and the subtraction would return garbage. */
+/* In ungrouped views this section is the cards' offsetParent, with the group at its top, which keeps Grid's bare offsetTop reads group-relative; without it they would include the section's own offset. */
 .dynamic-views-group-section {
   position: relative;
   /* Arrow navigation reveals a group's first row by aligning this section to the top. The scroll padding is the card gap, which suits a card row but not a heading: above a heading lies only the fixed line-to-heading spacing, and above that the previous group's divider and padding. Landing one card gap down showed both at any gap over 8, so cancel the difference and put the divider exactly on the pane edge at every gap. */
@@ -534,14 +525,14 @@ body:not(.dynamic-views-show-group-result-count)
        stacking context, which Masonry gives it via contain and Grid does not —
        there the pseudo escapes and disappears behind .view-content's background.
        Costs no new stacking context: `contain: content` below already makes every
-       card one. Stays below the hover elevation at 21. */
+       card one. */
     z-index: 1;
     box-sizing: border-box;
     border: none;
     /* No setting writes the radius or padding variable: both are hooks for a snippet or theme, and every reader carries the same 8px fallback. */
     border-radius: var(--dynamic-views-card-border-radius, 8px);
     overflow: hidden; /* Clip covers at rounded corners */
-    isolation: isolate; /* Contain internal z-indexes so hover effect z-index stacks above neighbors */
+    isolation: isolate; /* Contain internal z-indexes */
     padding: var(--dynamic-views-card-padding, 8px);
     margin: 0;
     background-color: var(--card-bg);
@@ -568,7 +559,7 @@ body:not(.dynamic-views-show-group-result-count)
       background-color var(--dynamic-views-anim-duration-fast) ease,
       transform var(--dynamic-views-anim-duration-fast) ease,
       translate var(--dynamic-views-anim-duration-fast) ease;
-    /* One thickness for every consumer — the frame, the insets and the dividers.
+    /* One thickness for every consumer — the frame and the insets.
        The per-view setting is written on the container by
        applyViewContainerStyles(), so the fallback only covers first paint. */
     --card-border-thickness-fixed: var(
@@ -578,7 +569,7 @@ body:not(.dynamic-views-show-group-result-count)
     --cover-inset-computed: calc(
       var(--dynamic-views-cover-inset, 0px) + var(--card-border-thickness-fixed)
     );
-    /* Resolved card border color — shared by ::after and cover-content divider */
+    /* Resolved card border color — read by the ::after border */
     --card-border-color: var(--dynamic-views-background-modifier-border);
     /* What every consumer actually reads. Split from --card-border-color because
        the hover step in card/_border-colors.scss derives from the resting colour,

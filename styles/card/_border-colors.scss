@@ -1,4 +1,4 @@
-/* Card border color presets — set shared variable, consumed by ::after and cover-content divider */
+/* Card border color presets — set shared variable, consumed by ::after */
 /* Gated on the view container, not body: the preset is a per-view setting written
    by applyColorSetting(), so two views in one window can differ. */
 /* Faint (default) — no rule needed, default --card-border-color is --background-modifier-border */
@@ -54,8 +54,7 @@
    named colour, so a red border hovers to a stronger red instead of to grey.
    Written to --card-border-color-rendered rather than back into
    --card-border-color: a custom property may not reference itself. Every
-   consumer reads the -rendered variable, which is what keeps the title divider
-   following the hover.
+   consumer reads the -rendered variable, so each follows the hover.
    The sign flips per theme exactly as the card background does: the anchor is
    the lightest surface in light themes and the darkest in dark ones.
    Magnitudes match Obsidian's own one-step border hover in the default theme —

@@ -1,8 +1,8 @@
 // Shared structural selectors — the two ancestor chains that scope rules to this
 // plugin's views.
 //
-// Consumed by _grid-masonry-shared.scss, _container.scss, _hover-and-touch.scss,
-// _masonry-view.scss and card/_core.scss. Every one of them scopes to the same two
+// Consumed by _grid-masonry-shared.scss, _container.scss, _masonry-view.scss and
+// card/_core.scss. Every one of them scopes to the same two
 // ancestors, so the chains live here rather than being spelled out per partial —
 // naming only one of the two view types silently applies a rule to half the plugin.
 //
@@ -26,7 +26,7 @@
 }
 
 // A standalone `.base` file's leaf, as opposed to an embed. Scopes the rules an
-// embed's `overflow: hidden` would clip — card shadows and hover transforms — and
+// embed's `overflow: hidden` would clip — card shadows — and
 // the phone spacings measured against the mobile navbar.
 $bases-leaf: ".workspace-leaf-content[data-type='bases']";
 

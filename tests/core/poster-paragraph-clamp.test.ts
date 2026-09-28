@@ -6,7 +6,7 @@ vi.mock('../../src/utils/owner-window', () => ({
 
 // Deliberately NOT mocking text-preview-dom — this suite exists to prove the
 // real per-paragraph clamp produces identical clip decisions through the poster
-// pipeline. Reachable only with keep-newlines ON and multi-paragraph bodies.
+// pipeline. Reachable only through a text preview property value with line breaks.
 import { clipPosterStaticOverflowBatch } from '../../src/core/poster';
 
 const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';

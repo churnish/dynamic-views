@@ -27,9 +27,7 @@ import {
 } from './slideshow';
 import {
   canHoverInput,
-  deferContainerHoverDrop,
   isHoverPointer,
-  markContainerHoverCard,
   setInteractSource,
 } from './hover-and-touch';
 import { getNextImageIndex } from './viewer-navigation';
@@ -232,7 +230,6 @@ function restoreViewerSource(
       cardEl.classList.add('interact-restore');
       // Hover source only. This is standing in for the pointerenter the overlay ate, so it may restore exactly what a real hover would — re-adding interact wholesale would resurrect a press or a poster reveal that ended while the image viewer was open.
       setInteractSource(cardEl, 'hover', true);
-      markContainerHoverCard(cardEl);
       void cardEl.offsetHeight;
       cardEl.classList.remove('interact-restore');
       // Removing the overlay makes Chromium fire a genuine mouseenter on the card under the stationary cursor, which the hover zoom would read as a fresh hover and animate in again. Covers only — nothing else arms that zoom. Consumed by the enter handler in core/slideshow.ts rather than timed out, because the enter waits on the user's next physical mouse move and may arrive long after any timeout would have lapsed.
@@ -241,7 +238,6 @@ function restoreViewerSource(
       // Cursor outside card — release the hover source that was preserved during image viewer open (pointerleave was suppressed by viewer-active). This close is the hover source's missing exit: the real pointerleave already fired under the overlay and will not fire again, so without it the image zoom stays on for good.
       setInteractSource(cardEl, 'hover', false);
       cardEl.classList.remove('poster-hover-active');
-      deferContainerHoverDrop(cardEl);
     }
   }
 

@@ -8,8 +8,6 @@ import {
 } from './constants';
 import { getOwnerWindow } from '../utils/owner-window';
 import { hasBodyClass } from '../utils/body-class';
-import { parseCssTimeMs } from '../utils/css-time';
-import { CARD_SLOT_CLASS } from './virtual-scroll';
 
 /** The Enlarge rule's scope in styles/_hover-and-touch.scss (`$bases-leaf` in styles/_selectors.scss). */
 const BASES_LEAF_SELECTOR = ".workspace-leaf-content[data-type='bases']";
@@ -197,57 +195,6 @@ export function setupHoverIntent(
       { signal }
     );
   }
-}
-
-/** The element that carries `.has-hover-card` — Masonry's positioning context, or a Grid card group. */
-const HOVER_CARD_CONTAINER_SELECTOR = '.masonry-container, .bases-cards-group';
-
-/** Whether the container raise in styles/_hover-and-touch.scss can ever read `.has-hover-card` for this card, so callers skip marking and dropping it where nothing will. Mirrors that rule's gate: the Enlarge or Lift body class, then cardReadsHoverScale's own. Never cache the answer across renders: both hover effects are CSS-only settings, so toggling one re-renders nothing and a cached answer would outlive the toggle. */
-export function containerReadsHoverCard(el: HTMLElement): boolean {
-  return (
-    (hasBodyClass('dynamic-views-card-hover-enlarge') ||
-      hasBodyClass('dynamic-views-card-hover-lift')) &&
-    cardReadsHoverScale(el)
-  );
-}
-
-/** Add .has-hover-card to a card's container, so the container can raise its stacking context while one of its cards is enlarged. Paired with deferContainerHoverDrop() for removal. */
-export function markContainerHoverCard(cardEl: HTMLElement): void {
-  cardEl
-    .closest<HTMLElement>(HOVER_CARD_CONTAINER_SELECTOR)
-    ?.classList.add('has-hover-card');
-}
-
-/** Out-transition length assumed when the card's own cannot be read — the default theme's --anim-duration-fast. */
-const FALLBACK_HOVER_TRANSITION_MS = 140;
-
-/** Slack past the out-transition, so the raise outlasts its final frame. */
-const HOVER_DROP_BUFFER_MS = 10;
-
-/** Remove .has-hover-card from a card's container after the card's scale/translate out-transition completes. Checks that no other card in the container is still hovered before removing — the hover class, since only hover raises the container. */
-export function deferContainerHoverDrop(cardEl: HTMLElement): void {
-  const container = cardEl.closest<HTMLElement>(HOVER_CARD_CONTAINER_SELECTOR);
-  if (!container) return;
-  // Read once per exit rather than hardcoded: the transition runs on --dynamic-views-anim-duration-fast, which follows the theme's --anim-duration-fast, so any fixed wait drops the raise mid-transition under a slower theme. From the card's own window, where its styles resolve.
-  const transitionMs =
-    parseCssTimeMs(
-      getOwnerWindow(cardEl)
-        .getComputedStyle(cardEl)
-        .getPropertyValue('--dynamic-views-anim-duration-fast')
-    ) ?? FALLBACK_HOVER_TRANSITION_MS;
-  window.setTimeout(() => {
-    // An earlier exit's drop already took it down
-    if (!container.classList.contains('has-hover-card')) return;
-    // Every card is its slot's first child, one level below the container in both views, so the scan reads the direct slots alone and never descends into a card
-    for (const slot of container.children) {
-      if (
-        slot.classList.contains(CARD_SLOT_CLASS) &&
-        slot.firstElementChild?.classList.contains('interact-hover')
-      )
-        return;
-    }
-    container.classList.remove('has-hover-card');
-  }, transitionMs + HOVER_DROP_BUFFER_MS);
 }
 
 /** Touch press feedback: activates on pointerdown (touch/pen contact), deactivates on pointerup/cancel after TOUCH_PRESS_MIN_VISIBLE_MS. */

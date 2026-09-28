@@ -163,6 +163,8 @@ body.dynamic-views-hide-group-divider-line
     gap: var(--dynamic-views-card-spacing-desktop, 8px);
     row-gap: var(--dynamic-views-line-to-heading);
     align-items: stretch;
+    /* Back/forward restore gives this feed a min-height from the saved scroll height before most rows exist; the default align-content stretches the built rows into that space, so every placeholder the restore anchors to reads far below its real position (measured: a mid-list return landing 800px off). */
+    align-content: start;
     width: 100%;
     max-width: 100%;
     box-sizing: border-box;
@@ -240,12 +242,7 @@ body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
   .card.card-cover-top.image-format-cover
-  .card-cover,
-body:not(#{$grid-covers-untrimmed})
-  .dynamic-views.image-fit-contain
-  .dynamic-views-grid
-  .card.card-cover-top.image-format-cover
-  .card-cover-placeholder {
+  .card-cover {
   height: 0;
   padding-top: calc(
     min(
@@ -259,19 +256,20 @@ body:not(#{$grid-covers-untrimmed})
   );
 }
 
-/* Shape not known yet: collapse rather than reserving space at the fallback
-   ratio, which would paint the cover at the slider height and resize it once the
-   image arrives. Only the dynamic-height path needs this — the crop and
-   fixed-height arms above take the height from the slider, which is correct
-   before anything loads. Scoped to .has-cover so imageless cards keep their
-   reserved space. Mirrors the cover-bottom rule in card/_cover-elements.scss and
-   the Masonry rule in card/_cover.scss. */
+/* A failed image's placeholder takes its row or the slider, never its failure ratio. */
 body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
-  .card.card-cover-top.image-format-cover.has-cover:not(.image-ratio-known)
-  .card-cover {
-  padding-top: 0;
+  .card.card-cover-top.image-format-cover
+  .card-cover-placeholder {
+  height: 0;
+  padding-top: calc(
+    min(
+        var(--row-cover-aspect-ratio, var(--dynamic-views-image-aspect-ratio)),
+        var(--dynamic-views-image-aspect-ratio)
+      ) *
+      100%
+  );
 }
 
 /* Measurement lane: offscreen container for iOS pre-mount height reads.

@@ -12,8 +12,11 @@ import {
   isEdgeJumpScroll,
   orderFillCandidates,
   hasCardHeightDrift,
+  measuredHeightsByPath,
+  medianMeasuredHeight,
 } from '../../src/core/virtual-scroll';
 import type { VirtualItem } from '../../src/core/virtual-scroll';
+import type { CardData } from '../../src/core/card-data';
 import type { MountEstimateProfile } from '../../src/types';
 import { UNMEASURED_CARD_HEIGHT } from '../../src/core/constants';
 
@@ -204,8 +207,8 @@ describe('estimateUnmountedHeight', () => {
       measuredAtWidth: 300,
       height: 300,
     };
-    // 200 * (150 / 300) + 100 * sqrt(300 / 150) = 100 + 141.42 ≈ 241.42
-    expect(estimateUnmountedHeight(item, 150)).toBeCloseTo(241.42, 1);
+    // 200 * (150 / 300) + 100 * sqrt(300 / 150) = 100 + 141.42 = 241.42 → 241
+    expect(estimateUnmountedHeight(item, 150)).toBe(241);
   });
 
   it('returns fixedHeight when scalableHeight is 0', () => {
@@ -215,8 +218,8 @@ describe('estimateUnmountedHeight', () => {
       measuredAtWidth: 300,
       height: 120,
     };
-    // 0 + 120 * sqrt(300 / 450) = 120 * 0.8165 ≈ 97.98
-    expect(estimateUnmountedHeight(item, 450)).toBeCloseTo(97.98, 1);
+    // 0 + 120 * sqrt(300 / 450) = 120 * 0.8165 = 97.98 → 98
+    expect(estimateUnmountedHeight(item, 450)).toBe(98);
   });
 
   it('falls back to item.height when measuredAtWidth is 0', () => {
@@ -236,8 +239,8 @@ describe('estimateUnmountedHeight', () => {
       measuredAtWidth: 200,
       height: 150,
     };
-    // 100 * (400 / 200) + 50 * sqrt(200 / 400) = 200 + 35.36 ≈ 235.36
-    expect(estimateUnmountedHeight(item, 400)).toBeCloseTo(235.36, 1);
+    // 100 * (400 / 200) + 50 * sqrt(200 / 400) = 200 + 35.36 = 235.36 → 235
+    expect(estimateUnmountedHeight(item, 400)).toBe(235);
   });
 
   it('scales proportionally when width halves', () => {
@@ -247,8 +250,8 @@ describe('estimateUnmountedHeight', () => {
       measuredAtWidth: 200,
       height: 150,
     };
-    // 100 * (100 / 200) + 50 * sqrt(200 / 100) = 50 + 70.71 ≈ 120.71
-    expect(estimateUnmountedHeight(item, 100)).toBeCloseTo(120.71, 1);
+    // 100 * (100 / 200) + 50 * sqrt(200 / 100) = 50 + 70.71 = 120.71 → 121
+    expect(estimateUnmountedHeight(item, 100)).toBe(121);
   });
 
   it('returns exact measuredHeight at original width', () => {
@@ -269,8 +272,8 @@ describe('estimateUnmountedHeight', () => {
       measuredAtWidth: 500,
       height: 150,
     };
-    // 0 + 150 * sqrt(500 / 200) = 150 * 1.5811 ≈ 237.17
-    expect(estimateUnmountedHeight(item, 200)).toBeCloseTo(237.17, 1);
+    // 0 + 150 * sqrt(500 / 200) = 150 * 1.5811 = 237.17 → 237
+    expect(estimateUnmountedHeight(item, 200)).toBe(237);
   });
 
   it('fixedHeight scales with sqrt when card widens (column decrease)', () => {
@@ -280,8 +283,8 @@ describe('estimateUnmountedHeight', () => {
       measuredAtWidth: 200,
       height: 150,
     };
-    // 0 + 150 * sqrt(200 / 500) = 150 * 0.6325 ≈ 94.87
-    expect(estimateUnmountedHeight(item, 500)).toBeCloseTo(94.87, 1);
+    // 0 + 150 * sqrt(200 / 500) = 150 * 0.6325 = 94.87 → 95
+    expect(estimateUnmountedHeight(item, 500)).toBe(95);
   });
 
   it('pure text card (scalableHeight=0) scales entirely with sqrt', () => {
@@ -291,8 +294,8 @@ describe('estimateUnmountedHeight', () => {
       measuredAtWidth: 300,
       height: 200,
     };
-    // 0 + 200 * sqrt(300 / 150) = 200 * 1.4142 ≈ 282.84
-    expect(estimateUnmountedHeight(item, 150)).toBeCloseTo(282.84, 1);
+    // 0 + 200 * sqrt(300 / 150) = 200 * 1.4142 = 282.84 → 283
+    expect(estimateUnmountedHeight(item, 150)).toBe(283);
   });
 
   it('pure image card (fixedHeight=0) is unaffected by sqrt scaling', () => {
@@ -324,6 +327,29 @@ describe('estimateUnmountedHeight', () => {
       height: 0,
     };
     expect(estimateUnmountedHeight(item, 300)).toBe(UNMEASURED_CARD_HEIGHT);
+  });
+
+  it('rounds a fractional recorded height it falls back to', () => {
+    const item = {
+      scalableHeight: 0,
+      fixedHeight: 0,
+      measuredAtWidth: 0,
+      height: 250.6,
+    };
+    expect(estimateUnmountedHeight(item, 300)).toBe(251);
+  });
+
+  // A fractional estimate becomes a fractional placeholder height or card top, which no scrollTop correction can land on
+  it('returns whole pixels from the scaled branch at any width', () => {
+    const item = {
+      scalableHeight: 173.3,
+      fixedHeight: 61.7,
+      measuredAtWidth: 287.5,
+      height: 235,
+    };
+    for (const width of [100, 187.5, 287.5, 333.3, 612]) {
+      expect(Number.isInteger(estimateUnmountedHeight(item, width))).toBe(true);
+    }
   });
 });
 
@@ -688,7 +714,7 @@ describe('estimateCardHeight', () => {
   };
 
   it('matches estimateUnmountedHeight for the imaged group', () => {
-    expect(estimateCardHeight(profile, true, 150, 0)).toBeCloseTo(
+    expect(estimateCardHeight(profile, true, 150, 0)).toBe(
       estimateUnmountedHeight(
         {
           scalableHeight: 200,
@@ -697,13 +723,12 @@ describe('estimateCardHeight', () => {
           height: 260,
         },
         150
-      ),
-      5
+      )
     );
   });
 
   it('matches estimateUnmountedHeight for the imageless group', () => {
-    expect(estimateCardHeight(profile, false, 450, 0)).toBeCloseTo(
+    expect(estimateCardHeight(profile, false, 450, 0)).toBe(
       estimateUnmountedHeight(
         {
           scalableHeight: 0,
@@ -712,8 +737,7 @@ describe('estimateCardHeight', () => {
           height: 100,
         },
         450
-      ),
-      5
+      )
     );
   });
 
@@ -722,15 +746,14 @@ describe('estimateCardHeight', () => {
   });
 
   it('replaces the median cover with the cached ratio in contain mode', () => {
-    // 0.5 * 280 * (150 / 300) + 60 * sqrt(2) = 70 + 84.85
-    expect(estimateCardHeight(profile, true, 150, 0.5)).toBeCloseTo(154.85, 1);
+    // 0.5 * 280 * (150 / 300) + 60 * sqrt(2) = 70 + 84.85 = 154.85 → 155
+    expect(estimateCardHeight(profile, true, 150, 0.5)).toBe(155);
   });
 
   it('ignores the cover ratio when coverWidth is unknown', () => {
     const noCover: MountEstimateProfile = { ...profile, coverWidth: 0 };
-    expect(estimateCardHeight(noCover, true, 150, 0.5)).toBeCloseTo(
-      estimateCardHeight(noCover, true, 150, 0),
-      5
+    expect(estimateCardHeight(noCover, true, 150, 0.5)).toBe(
+      estimateCardHeight(noCover, true, 150, 0)
     );
   });
 
@@ -764,6 +787,26 @@ describe('estimateCardHeight', () => {
       coverWidth: 0,
     };
     expect(estimateCardHeight(zeroed, true, 150, 0)).toBe(1);
+  });
+
+  it('returns whole pixels whichever group and cover source it scales', () => {
+    const odd: MountEstimateProfile = {
+      withImage: { scalable: 201, fixed: 59 },
+      withoutImage: { scalable: 0, fixed: 97 },
+      measuredAtWidth: 287,
+      coverWidth: 271,
+    };
+    for (const width of [100, 187.5, 333.3, 612]) {
+      for (const [hasImage, coverRatio] of [
+        [true, 0],
+        [false, 0],
+        [true, 0.7],
+      ] as const) {
+        expect(
+          Number.isInteger(estimateCardHeight(odd, hasImage, width, coverRatio))
+        ).toBe(true);
+      }
+    }
   });
 });
 
@@ -1052,5 +1095,63 @@ describe('hasCardHeightDrift', () => {
         1
       )
     ).toBe(true);
+  });
+});
+
+/** The two fields the per-path height map reads */
+function heightItem(
+  path: string,
+  height: number
+): Pick<VirtualItem, 'cardData' | 'height'> {
+  return { cardData: { path } as CardData, height };
+}
+
+describe('measuredHeightsByPath', () => {
+  it("maps each item's path to its recorded height", () => {
+    const heights = measuredHeightsByPath([
+      heightItem('a.md', 120),
+      heightItem('b.md', 240),
+    ]);
+    expect([...heights]).toEqual([
+      ['a.md', 120],
+      ['b.md', 240],
+    ]);
+  });
+
+  it('skips an item with no recorded height', () => {
+    const heights = measuredHeightsByPath([
+      heightItem('a.md', 0),
+      heightItem('b.md', 240),
+    ]);
+    expect(heights.has('a.md')).toBe(false);
+    expect(heights.get('b.md')).toBe(240);
+  });
+
+  it('is empty for no items', () => {
+    expect(measuredHeightsByPath([]).size).toBe(0);
+  });
+});
+
+describe('medianMeasuredHeight', () => {
+  it('takes the median of the recorded heights', () => {
+    const heights = new Map([
+      ['a.md', 300],
+      ['b.md', 100],
+      ['c.md', 200],
+    ]);
+    expect(medianMeasuredHeight(heights)).toBe(200);
+  });
+
+  it('averages the middle pair of an even count', () => {
+    const heights = new Map([
+      ['a.md', 100],
+      ['b.md', 200],
+    ]);
+    expect(medianMeasuredHeight(heights)).toBe(150);
+  });
+
+  // median() alone returns 0 here, a height mountDeferredCards skips as never measured
+  it('falls back to UNMEASURED_CARD_HEIGHT when nothing has a height', () => {
+    expect(medianMeasuredHeight(new Map())).toBe(UNMEASURED_CARD_HEIGHT);
   });
 });

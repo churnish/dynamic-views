@@ -7,7 +7,6 @@ import {
   type Setting,
   type SettingDefinitionItem,
   type SettingDefinitionRender,
-  type SettingSliderControl,
 } from 'obsidian';
 import type DynamicViews from '../main';
 import type {
@@ -15,19 +14,13 @@ import type {
   FileTypeIndicatorPreset,
   OmitFirstLineMode,
   HideEmptyMode,
-  PropertyAlignmentPreset,
   TagStylePreset,
   CropAlignmentPreset,
   ViewScopePreset,
-  CoverShadowPreset,
   CoverNavigationPreset,
   RevealInNotebookNavigatorPreset,
 } from './types';
-import {
-  PLUGIN_SETTINGS,
-  DISPLAY_SLIDER_RANGES,
-  type SliderKey,
-} from './constants';
+import { PLUGIN_SETTINGS } from './constants';
 import { getOwnerWindow } from './utils/owner-window';
 import { showNotice } from './utils/notice';
 
@@ -79,7 +72,6 @@ const DEBOUNCED_TEXT_KEYS = [
   'timeFormat',
   'datetimeFormat',
   'listSeparator',
-  'emptyValueMarker',
   'createdTimeProperty',
   'modifiedTimeProperty',
 ] as const satisfies readonly SettingKey[];
@@ -108,10 +100,6 @@ const HIDE_EMPTY_PROPERTIES_LABELS: Record<HideEmptyMode, string> = {
   'names-hidden': 'If property names hidden',
   show: 'Disable',
 };
-const PROPERTY_ALIGNMENT_LABELS: Record<PropertyAlignmentPreset, string> = {
-  left: 'Left',
-  right: 'Right',
-};
 const TAG_STYLE_LABELS: Record<TagStylePreset, string> = {
   outline: 'Outline',
   fill: 'Fill',
@@ -129,11 +117,6 @@ const VIEW_SCOPE_LABELS: Record<ViewScopePreset, string> = {
   both: 'In Grid & Masonry',
   none: 'Disable',
 };
-const COVER_SHADOW_LABELS: Record<CoverShadowPreset, string> = {
-  none: 'Disable',
-  cover: 'Under cover',
-  content: 'Under content',
-};
 const COVER_NAVIGATION_LABELS: Record<CoverNavigationPreset, string> = {
   scrub: 'Scrub',
   slide: 'Slide',
@@ -147,27 +130,6 @@ const REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS: Record<
   all: 'Files, folders & tags',
   disable: 'Disable',
 };
-
-/**
- * Slider control for a DisplaySettings key ranged in DISPLAY_SLIDER_RANGES —
- * the same table the load-time range cleanup reads, so a slider can never
- * disagree with what gets clamped. displayFormat only appends a unit for the
- * ranges that carry one; a unitless range keeps the framework's own numeric
- * display.
- */
-function sliderControl(key: SliderKey): SettingSliderControl<SettingKey> {
-  const range = DISPLAY_SLIDER_RANGES[key];
-  return {
-    type: 'slider',
-    key,
-    min: range.min,
-    max: range.max,
-    step: range.step,
-    defaultValue: PLUGIN_SETTINGS[key],
-    displayFormat:
-      range.unit === 'px' ? (value: number) => `${value}px` : undefined,
-  };
-}
 
 /**
  * desc fragment for a Moment-format text field: links "Moment" to the format
@@ -394,13 +356,8 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Text',
-        desc: 'Title, subtitle, text preview, properties.',
+        desc: 'Title, text preview, properties.',
         items: [
-          {
-            name: 'Disable scroll fade',
-            desc: 'Do not show an edge fade on scrollable card text elements.',
-            control: { type: 'toggle', key: 'hideScrollGradients' },
-          },
           {
             type: 'group',
             heading: 'Title',
@@ -418,45 +375,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   key: 'fileTypeIndicator',
                   options: FILE_TYPE_INDICATOR_LABELS,
                 },
-              },
-              {
-                name: 'Disable extension dimming',
-                desc: 'Make the file extension appear like the file name.',
-                // Flair already hides the extension suffix entirely, so the toggle has nothing to act on there.
-                visible: () =>
-                  this.liveSetting('fileTypeIndicator') !== 'flair',
-                control: { type: 'toggle', key: 'titleExtensionSolid' },
-              },
-              {
-                name: 'Divider line',
-                desc: 'Show a horizontal rule below the title.',
-                control: { type: 'toggle', key: 'titleDivider' },
-              },
-              {
-                name: 'Scroll one-line titles',
-                desc: 'Scroll long titles horizontally instead of truncating them. Applies when title lines is set to 1 in the view settings.',
-                control: { type: 'toggle', key: 'titleOverflowScroll' },
-              },
-              {
-                name: 'Hyphenate',
-                desc: 'Break title words at syllable boundaries when wrapping. Not supported on Windows or Linux.',
-                control: { type: 'toggle', key: 'titleHyphenate' },
-              },
-            ],
-          },
-          {
-            type: 'group',
-            heading: 'Subtitle',
-            items: [
-              {
-                name: 'Scroll one-line subtitles',
-                desc: 'Scroll long subtitles horizontally instead of truncating them. Applies when subtitle lines is set to 1 in the view settings.',
-                control: { type: 'toggle', key: 'subtitleOverflowScroll' },
-              },
-              {
-                name: 'Hyphenate',
-                desc: 'Break subtitle words at syllable boundaries when wrapping. Not supported on Windows or Linux.',
-                control: { type: 'toggle', key: 'subtitleHyphenate' },
               },
             ],
           },
@@ -481,19 +399,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   key: 'textPreviewPreserveHeadings',
                 },
               },
-              {
-                name: 'Preserve line breaks',
-                desc: 'Do not collapse newlines in the text preview when showing note content.',
-                control: {
-                  type: 'toggle',
-                  key: 'textPreviewPreserveLineBreaks',
-                },
-              },
-              {
-                name: 'Hyphenate',
-                desc: 'Break text preview words at syllable boundaries when wrapping. Not supported on Windows or Linux.',
-                control: { type: 'toggle', key: 'textPreviewHyphenate' },
-              },
             ],
           },
           {
@@ -503,15 +408,10 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               {
                 name: 'List item separator',
                 desc: 'What to show between items in list-type properties. Whitespace is preserved.',
-                control: { type: 'text', key: 'listSeparator' },
-              },
-              {
-                name: 'Empty value marker',
-                desc: 'What to show for empty property values. Whitespace is preserved.',
                 control: {
                   type: 'text',
-                  key: 'emptyValueMarker',
-                  placeholder: '—',
+                  key: 'listSeparator',
+                  placeholder: 'Empty',
                 },
               },
               {
@@ -529,18 +429,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 },
               },
               {
-                name: 'Inline alignment',
-                desc: 'How to align values with inline property names when not shown side-by-side.',
-                control: {
-                  type: 'dropdown',
-                  key: 'fullRowPropertyAlignment',
-                  options: PROPERTY_ALIGNMENT_LABELS,
-                },
-              },
-              {
-                name: 'Compact breakpoint',
-                desc: 'Card width in pixels at which side-by-side properties stack vertically. Set to 0 to disable.',
-                control: sliderControl('compactBreakpoint'),
+                name: 'Truncate long properties',
+                desc: "Cut off properties that don't fit instead of scrolling them.",
+                control: { type: 'toggle', key: 'truncatePropertyValues' },
               },
               {
                 name: 'Tag style',
@@ -550,11 +441,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   key: 'tagStyle',
                   options: TAG_STYLE_LABELS,
                 },
-              },
-              {
-                name: 'Show tag hash',
-                desc: 'Prefix tags with #.',
-                control: { type: 'toggle', key: 'showTagHash' },
               },
             ],
           },
@@ -568,18 +454,18 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         items: [
           {
             name: 'Dim images in dark mode',
-            desc: 'Fade card images and brighten on interaction when the app color scheme is dark.',
+            desc: 'Fade card images when the app color scheme is dark.',
             control: { type: 'toggle', key: 'dimImagesInDarkMode' },
-          },
-          {
-            name: 'Disable image viewer',
-            desc: 'Do not expand thumbnails and covers to fill the window.',
-            control: { type: 'toggle', key: 'imageViewerDisabled' },
           },
           {
             name: 'Disable HDR',
             desc: 'Show card images in standard dynamic range instead of at full brightness.',
             control: { type: 'toggle', key: 'disableImageHdr' },
+          },
+          {
+            name: 'Disable image viewer',
+            desc: 'Do not expand thumbnails and covers to fill the window.',
+            control: { type: 'toggle', key: 'imageViewerDisabled' },
           },
           {
             type: 'group',
@@ -595,28 +481,12 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 },
               },
               {
-                name: 'Corner roundness',
-                desc: 'How round thumbnails should be.',
-                control: sliderControl('thumbnailBorderRadius'),
-              },
-              {
-                name: 'Show placeholders',
-                desc: 'Show blank thumbnails on cards without images.',
-                control: { type: 'toggle', key: 'showThumbnailPlaceholder' },
-              },
-              {
                 name: 'Disable navigation',
                 desc: 'Do not cycle through thumbnail images.',
                 control: {
                   type: 'toggle',
                   key: 'thumbnailDisableNavigation',
                 },
-              },
-              {
-                name: 'Hide icon',
-                desc: 'Do not show the icon on thumbnails with multiple images.',
-                visible: () => !this.liveSetting('thumbnailDisableNavigation'),
-                control: { type: 'toggle', key: 'hideThumbnailIcon' },
               },
             ],
           },
@@ -649,50 +519,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 },
               },
               {
-                name: 'Show placeholders',
-                desc: 'Show blank covers on cards without images.',
-                control: {
-                  type: 'dropdown',
-                  key: 'showCoverPlaceholder',
-                  options: VIEW_SCOPE_LABELS,
-                },
-              },
-              {
-                name: 'Side cover height',
-                desc: 'Minimum height for cards with a left or right cover position. Set to 0 to let cards shrink to fit their content.',
-                control: sliderControl('leftRightCoverHeight'),
-              },
-              {
-                name: 'Round covers',
-                desc: 'Make cover corners perfectly rounded.',
-                control: { type: 'toggle', key: 'roundCovers' },
-              },
-              {
-                name: 'Corner roundness',
-                desc: 'How round covers should be.',
-                visible: () => !this.liveSetting('roundCovers'),
-                control: sliderControl('coverBorderRadius'),
-              },
-              {
-                name: 'Inset',
-                desc: 'Distance from the card edge to the cover.',
-                control: sliderControl('coverInset'),
-              },
-              {
-                name: 'Divider line',
-                desc: 'Show a border between the cover and the card content.',
-                control: { type: 'toggle', key: 'showCoverDivider' },
-              },
-              {
-                name: 'Shadow',
-                desc: 'Cast a shadow along the edge between the cover and the card content.',
-                control: {
-                  type: 'dropdown',
-                  key: 'coverShadow',
-                  options: COVER_SHADOW_LABELS,
-                },
-              },
-              {
                 name: 'Disable navigation',
                 desc: 'Do not cycle through cover images.',
                 control: { type: 'toggle', key: 'coverDisableNavigation' },
@@ -708,12 +534,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   key: 'coverNavigation',
                   options: COVER_NAVIGATION_LABELS,
                 },
-              },
-              {
-                name: 'Hide icon',
-                desc: 'Do not show the icon on covers with multiple images.',
-                visible: () => !this.liveSetting('coverDisableNavigation'),
-                control: { type: 'toggle', key: 'hideCoverIcon' },
               },
             ],
           },
@@ -751,19 +571,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 control: { type: 'toggle', key: 'posterDisableScroll' },
               },
               {
-                name: 'Light overlay strength',
-                desc: 'Opacity of the light poster overlay.',
-                control: sliderControl('posterOverlayLight'),
-              },
-              {
-                name: 'Dark overlay strength',
-                desc: 'Opacity of the dark poster overlay.',
-                control: sliderControl('posterOverlayDark'),
-              },
-              {
                 name: 'Overlay blur',
-                desc: 'Blur poster images when the overlay tint is applied.',
-                control: sliderControl('posterOverlayBlur'),
+                desc: 'Blur poster images in the Overlay display mode.',
+                control: { type: 'toggle', key: 'posterOverlayBlur' },
               },
             ],
           },
@@ -786,94 +596,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 visible: () => !Platform.isMobile,
                 control: { type: 'toggle', key: 'backdropHoverZoom' },
               },
-              {
-                name: 'Light overlay strength',
-                desc: 'Opacity of the light backdrop overlay.',
-                control: sliderControl('backdropOverlayLight'),
-              },
-              {
-                name: 'Dark overlay strength',
-                desc: 'Opacity of the dark backdrop overlay.',
-                control: sliderControl('backdropOverlayDark'),
-              },
-              {
-                name: 'Overlay blur',
-                desc: 'Blur backdrop images when the overlay tint is applied.',
-                control: sliderControl('backdropOverlayBlur'),
-              },
-            ],
-          },
-        ],
-      },
-
-      {
-        type: 'page',
-        name: 'Cards and view',
-        desc: 'Interaction effects, view details, mobile.',
-        items: [
-          {
-            type: 'group',
-            heading: 'Interaction effects',
-            items: [
-              {
-                name: 'Enlarge',
-                desc: 'Make cards slightly bigger on hover. Does not apply in embedded views.',
-                visible: () => !Platform.isMobile,
-                control: { type: 'toggle', key: 'cardHoverEnlarge' },
-              },
-              {
-                name: 'Lift',
-                desc: 'Raise cards slightly on hover. Does not apply in embedded views.',
-                visible: () => !Platform.isMobile,
-                control: { type: 'toggle', key: 'cardHoverLift' },
-              },
-              {
-                name: 'Disable background shift',
-                desc: 'Do not change the card background on interaction.',
-                control: {
-                  type: 'toggle',
-                  key: 'cardHoverNoBackgroundShift',
-                },
-              },
-            ],
-          },
-
-          {
-            type: 'group',
-            heading: 'View details',
-            items: [
-              {
-                name: 'Show group result count',
-                desc: 'Show the number of files in each group.',
-                control: { type: 'toggle', key: 'showGroupResultCount' },
-              },
-              {
-                name: 'Hide end of view line',
-                desc: 'Do not show a horizontal rule at the bottom of the view.',
-                control: { type: 'toggle', key: 'hideEndIndicator' },
-              },
-              {
-                name: 'Disable embed scroll fade',
-                desc: 'Do not fade the edges of embedded views when there is more to scroll.',
-                control: { type: 'toggle', key: 'hideEmbedScrollFade' },
-              },
-            ],
-          },
-
-          {
-            type: 'group',
-            heading: 'Mobile',
-            items: [
-              {
-                name: 'Full screen',
-                desc: 'Automatically hide interface elements when scrolling down on phones.',
-                control: { type: 'toggle', key: 'fullScreen' },
-              },
-              {
-                name: 'Disable sidebar swipe',
-                desc: 'Prevent sidebars from opening unintentionally when scrolling horizontally.',
-                control: { type: 'toggle', key: 'preventSidebarSwipe' },
-              },
             ],
           },
         ],
@@ -882,8 +604,74 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Date and time',
-        desc: 'Formats, separators, timestamps.',
+        desc: 'Timestamps, formats.',
         items: [
+          {
+            name: 'Created time property',
+            desc: 'Property with file creation timestamps.',
+            control: {
+              type: 'text',
+              key: 'createdTimeProperty',
+              placeholder: DEFAULT_CREATED_TIME_PROPERTY,
+            },
+          },
+          {
+            name: 'Modified time property',
+            desc: 'Property with file modification timestamps.',
+            control: {
+              type: 'text',
+              key: 'modifiedTimeProperty',
+              placeholder: DEFAULT_MODIFIED_TIME_PROPERTY,
+            },
+          },
+          {
+            name: 'Shorten recent timestamps',
+            desc: 'Show only the time for created and modified timestamps from today.',
+            control: { type: 'toggle', key: 'timestampRecentShort' },
+          },
+          {
+            name: 'Shorten past timestamps',
+            desc: 'Show only the date for created and modified timestamps older than today.',
+            control: { type: 'toggle', key: 'timestampPastShort' },
+          },
+          {
+            // `render` rather than `control`: the caveat is only true while
+            // the properties above are on screen, and update() skips a
+            // focused row when that row carries a `control` — which this
+            // row would, were the toggle one, and it holds focus right
+            // after the user clicks it. Toggling the sentence directly
+            // sidesteps that.
+            name: 'Smart timestamp',
+            render: (setting) => {
+              setting.setDesc(
+                createFragment((frag) => {
+                  frag.appendText(
+                    'Automatically switch between created time and modified time to match the sort order.'
+                  );
+                  frag
+                    .createSpan({
+                      cls: SMART_TIMESTAMP_CAVEAT_CLASS,
+                      text: ' One of the properties above must be displayed.',
+                    })
+                    .toggleClass(
+                      'dynamic-views-hidden',
+                      !this.liveSetting('smartTimestamp')
+                    );
+                })
+              );
+
+              setting.addToggle((toggle) =>
+                toggle
+                  .setValue(this.liveSetting('smartTimestamp'))
+                  .onChange(async (value) => {
+                    await this.setControlValue('smartTimestamp', value);
+                    setting.descEl
+                      .querySelector(`.${SMART_TIMESTAMP_CAVEAT_CLASS}`)
+                      ?.toggleClass('dynamic-views-hidden', !value);
+                  })
+              );
+            },
+          },
           {
             type: 'group',
             heading: 'Formats',
@@ -923,102 +711,36 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               },
             ],
           },
-          {
-            type: 'group',
-            heading: 'Separators',
-            items: [
-              {
-                name: 'Disable separator dimming',
-                desc: 'Make separators in dates and times solid.',
-                control: { type: 'toggle', key: 'dateSeparatorsSolid' },
-              },
-              {
-                name: 'Disable separator padding',
-                desc: 'Shrink the space around separators in dates and times.',
-                control: { type: 'toggle', key: 'dateSeparatorsUnpadded' },
-              },
-            ],
-          },
-          {
-            type: 'group',
-            heading: 'Timestamps',
-            items: [
-              {
-                name: 'Created time property',
-                desc: 'Property with creation timestamps.',
-                control: {
-                  type: 'text',
-                  key: 'createdTimeProperty',
-                  placeholder: DEFAULT_CREATED_TIME_PROPERTY,
-                },
-              },
-              {
-                name: 'Modified time property',
-                desc: 'Property with modification timestamps.',
-                control: {
-                  type: 'text',
-                  key: 'modifiedTimeProperty',
-                  placeholder: DEFAULT_MODIFIED_TIME_PROPERTY,
-                },
-              },
-              {
-                name: 'Shorten recent timestamps',
-                desc: 'Show only the time for created and modified timestamps from today.',
-                control: { type: 'toggle', key: 'timestampRecentShort' },
-              },
-              {
-                name: 'Shorten past timestamps',
-                desc: 'Show only the date for created and modified timestamps older than today.',
-                control: { type: 'toggle', key: 'timestampPastShort' },
-              },
-              {
-                // `render` rather than `control`: the caveat is only true while
-                // the properties above are on screen, and update() skips a
-                // focused row when that row carries a `control` — which this
-                // row would, were the toggle one, and it holds focus right
-                // after the user clicks it. Toggling the sentence directly
-                // sidesteps that.
-                name: 'Smart timestamp',
-                render: (setting) => {
-                  setting.setDesc(
-                    createFragment((frag) => {
-                      frag.appendText(
-                        'Automatically switch between created time and modified time to match the sort order.'
-                      );
-                      frag
-                        .createSpan({
-                          cls: SMART_TIMESTAMP_CAVEAT_CLASS,
-                          text: ' One of the properties above must be displayed.',
-                        })
-                        .toggleClass(
-                          'dynamic-views-hidden',
-                          !this.liveSetting('smartTimestamp')
-                        );
-                    })
-                  );
-
-                  setting.addToggle((toggle) =>
-                    toggle
-                      .setValue(this.liveSetting('smartTimestamp'))
-                      .onChange(async (value) => {
-                        await this.setControlValue('smartTimestamp', value);
-                        setting.descEl
-                          .querySelector(`.${SMART_TIMESTAMP_CAVEAT_CLASS}`)
-                          ?.toggleClass('dynamic-views-hidden', !value);
-                      })
-                  );
-                },
-              },
-            ],
-          },
         ],
       },
 
       {
         type: 'page',
         name: 'Other',
-        desc: 'Commands, integrations, configuration.',
+        desc: 'View, commands, integrations, configuration.',
         items: [
+          {
+            type: 'group',
+            heading: 'View',
+            items: [
+              {
+                name: 'Show group result count',
+                desc: 'Show the number of files in each group.',
+                control: { type: 'toggle', key: 'showGroupResultCount' },
+              },
+              {
+                name: 'Full screen',
+                desc: 'Automatically hide interface elements when scrolling down on a phone.',
+                control: { type: 'toggle', key: 'fullScreen' },
+              },
+              {
+                name: 'Disable sidebar swipe',
+                desc: 'Prevent sidebars from opening unintentionally when scrolling horizontally on mobile.',
+                control: { type: 'toggle', key: 'preventSidebarSwipe' },
+              },
+            ],
+          },
+
           {
             type: 'group',
             heading: 'Commands',
@@ -1072,7 +794,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 // render callback can mount.
                 name: 'Show card link images',
                 desc: createFragment((frag) => {
-                  frag.appendText('Fetch cover images from ');
+                  frag.appendText('Fetch image previews from ');
                   this.createPluginLink(
                     frag,
                     'auto-card-link',

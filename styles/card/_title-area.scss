@@ -6,21 +6,8 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--size-4-2);
-    /* Two features want block-end room here — the title divider's gap and the
-       URL button hover background's containment strip — and each is set by a rule
-       the other cannot out-specify, so the more specific one silently won. Both
-       now write a variable and this rule takes the larger.
-       max(), never a sum: the divider gap (--size-4-2, 8px) already contains the
-       hover background's one --size-2-2 (4px) of bleed, so summing would add 4px
-       of header height to every URL button card with the divider on, break the
-       parity the give-back rules below exist to hold, and — on Grid poster
-       cards, whose height is aspect-ratio-locked — spend that height out of
-       visible content capacity. max() still guarantees containment if a theme
-       shrinks --size-4-2 below 4px. */
-    padding-block-end: max(
-      var(--dynamic-views-title-area-divider-gap, 0px),
-      var(--dynamic-views-title-area-icon-strip, 0px)
-    );
+    /* Block-end room for the URL button hover background's containment strip, which the poster rule below writes. */
+    padding-block-end: var(--dynamic-views-title-area-icon-strip, 0px);
   }
 
   /* Keep clamped title/subtitle text from inflating card-content scroll height
@@ -42,10 +29,10 @@
   /* The icon's border box is taller than a single title line, so its hover
      background bleeds past the header on every side. The strips above contain
      the bleed at block-start and inline-end; this one contains it at block-end,
-     by feeding the base rule's max() rather than setting padding directly. It
-     must resolve to real height, not a negative block-end margin — that leaves
-     the border box overhanging the flow, which the scroll container counts as
-     scrollable overflow and poster's JS clipping then acts on. On a title-only
+     through the variable the base rule's padding reads. It must resolve to real
+     height, not a negative block-end margin — that leaves the border box
+     overhanging the flow, which the scroll container counts as scrollable
+     overflow and poster's JS clipping then acts on. On a title-only
      card the rule below hands the 4px straight back, so the card is no taller
      than one without an icon.
      :not(.has-pinned-url-button) because a poster card that pins the button to the
@@ -91,10 +78,7 @@
      are unearned on a pinned card — same reasoning as the cover rule further down.
      Zeroed additively rather than by re-scoping those arms with :not(.has-pinned-url-button),
      which at (0,7,0) would have started outranking rules it has no business
-     deciding. This rule is (0,7,0) and the divider's own zero rule, now gated on
-     .has-title, is (0,7,1), so on a titled divider card the divider rule wins
-     outright — harmless, because the two declare the same value. Everywhere else
-     — divider off, or a titleless card — this rule is the only one that fires. */
+     deciding. */
   .card.image-format-poster.has-pinned-url-button.has-url-icon.has-card-content
     .card-body {
     margin-block-start: 0;
@@ -109,8 +93,8 @@
 
   .card-title-markers {
     /* The promoted marker row, in every position. The flex and the glyph sizing
-       are shared; the padding below describes `Top` only, and the position arms
-       further down replace it for `Left`, `Right` and `Bottom`.
+       are shared; the padding below describes `Top` only, and the position arm
+       further down replaces it for `Left`.
        Row flex, so the markers lay out as the title
        line does. float is inert on a flex item, which is why
        .card-title-icon's float: inline-start needs no override here, and its
@@ -146,15 +130,13 @@
     padding-block-end: calc(var(--size-4-4) - var(--size-2-3));
   }
 
-  &:is(.dynamic-views-icon-position-left, .dynamic-views-icon-position-right)
-    .card.has-promoted-markers
-    .card-content {
-    /* `Left` and `Right`: the gutter the glyph is dropped into. Reserved on
-       .card-content so every text child clears it at once — title area, body,
-       and anything later added beside them — rather than on each child.
-       A variable, not a literal in each arm: a row hosted by .card-body reaches
-       back across exactly this distance, so a second statement of the width would
-       be free to drift from the padding's.
+  &.dynamic-views-icon-position-left .card.has-promoted-markers .card-content {
+    /* `Left`: the gutter the glyph is dropped into. Reserved on .card-content so
+       every text child clears it at once — title area, body, and anything later
+       added beside them — rather than on each child.
+       A variable, not a literal: a row hosted by .card-body reaches back across
+       exactly this distance, so a second statement of the width would be free to
+       drift from the padding's.
        --size-4-2 for the inline gap, not the glyph's own --size-2-2: 4px is what
        separates a text-sized icon from text on the same line, and at 32px in a
        column of its own it reads as a collision.
@@ -172,9 +154,7 @@
        font here, not the title's, and the two can diverge: in a base in a note,
        .card-content takes the note's text size and line height. Matching them
        would mean restyling the box every text child inherits from, to buy a few
-       pixels in a case the card's own padding already absorbs.
-       The gutter is one declaration for both sides — only the side the padding
-       lands on differs, so the two arms below say only that. */
+       pixels in a case the card's own padding already absorbs. */
     --dynamic-views-icon-gutter: calc(
       var(--dynamic-views-icon-xl) + var(--size-4-2)
     );
@@ -187,14 +167,7 @@
       var(--dynamic-views-icon-xl) + (1lh - 1cap) / 2 +
         var(--dynamic-views-cap-clamp-bias)
     );
-  }
-
-  &.dynamic-views-icon-position-left .card.has-promoted-markers .card-content {
     padding-inline-start: var(--dynamic-views-icon-gutter);
-  }
-
-  &.dynamic-views-icon-position-right .card.has-promoted-markers .card-content {
-    padding-inline-end: var(--dynamic-views-icon-gutter);
   }
 
   /* The row's host is the box whose padding box starts where the card's first
@@ -213,9 +186,7 @@
      against, and positioning it drops that button out of the card's corner; the
      block is inside the area, which poster clips, and a one-line poster title
      leaves the glyph's bottom 17px cut off. Both measured. */
-  &:is(.dynamic-views-icon-position-left, .dynamic-views-icon-position-right)
-    .card
-    .card-body.marker-host {
+  &.dynamic-views-icon-position-left .card .card-body.marker-host {
     position: relative;
     /* The body is .card-content's last child, so its floor is the card's: a body
        holding one property row is shorter than the glyph and would let it hang
@@ -249,14 +220,14 @@
      is appended rather than prepended, and a preview or a top-properties set would
      precede the row and take the position. It reads structure, not layout, which is
      why this needs no `:has()`. */
-  &:is(.dynamic-views-icon-position-left, .dynamic-views-icon-position-right)
+  &.dynamic-views-icon-position-left
     .card
     .card-body.marker-host
     > .card-properties-bottom:first-child {
     margin-block-start: 0;
   }
 
-  &:is(.dynamic-views-icon-position-left, .dynamic-views-icon-position-right)
+  &.dynamic-views-icon-position-left
     .card
     :is(.card-content, .card-body.marker-host)
     > .card-title-markers {
@@ -282,12 +253,13 @@
        The stacked position's block padding is its separation from the title
        under it. Nothing sits under this one, and any padding here would push the
        glyph off the text's top edge.
-       (0,5,0), which is what clears the stacked position's .card:not(.has-title)
+       (0,6,0), which is what clears the stacked position's .card:not(.has-title)
        arm at (0,4,0) — a tie there would be settled by source order alone. */
     position: absolute;
     inset-block-start: calc(
       (1lh - 1cap) / 2 + var(--dynamic-views-cap-clamp-bias)
     );
+    inset-inline-start: var(--dynamic-views-icon-gutter-reach);
     padding-block: 0;
   }
 
@@ -304,10 +276,7 @@
      Nothing else on the row reads them: the emoji sets its own
      --dynamic-views-icon-xl font-size and the SVG is sized by explicit
      width/height, both absolute. */
-  &:is(.dynamic-views-icon-position-left, .dynamic-views-icon-position-right)
-    .card
-    .card-content
-    > .card-title-markers {
+  &.dynamic-views-icon-position-left .card .card-content > .card-title-markers {
     font-size: var(--dynamic-views-font-ui-medium);
     line-height: var(--dynamic-views-line-height-tight);
   }
@@ -327,7 +296,7 @@
      Scoped to the .card-content host, which is the only one the area's padding
      displaces: a .card-body host sits below the whole header and starts where its
      own first text does, poster or not. */
-  &:is(.dynamic-views-icon-position-left, .dynamic-views-icon-position-right)
+  &.dynamic-views-icon-position-left
     .card.image-format-poster
     .card-content
     > .card-title-markers {
@@ -349,34 +318,6 @@
     .card.image-format-poster.has-poster
     .card-title-markers {
     padding-block-start: 0;
-  }
-
-  &.dynamic-views-icon-position-left
-    .card
-    :is(.card-content, .card-body.marker-host)
-    > .card-title-markers {
-    inset-inline-start: var(--dynamic-views-icon-gutter-reach);
-  }
-
-  &.dynamic-views-icon-position-right
-    .card
-    :is(.card-content, .card-body.marker-host)
-    > .card-title-markers {
-    inset-inline-end: var(--dynamic-views-icon-gutter-reach);
-  }
-
-  &.dynamic-views-icon-position-bottom
-    .card
-    .card-content
-    > .card-title-markers {
-    /* `Bottom`: in flow, last child of .card-content, so both neighbours differ
-       from the stacked position's and the same 16px of visible space needs the
-       two paddings swapped. Above is the previous .card-content child across
-       that box's --size-2-3 gap; below is the card's own padding, clamped for
-       the same reason the stacked arm clamps it — past 16px the card padding
-       already exceeds the target. */
-    padding-block: calc(var(--size-4-4) - var(--size-2-3))
-      max(0px, calc(var(--size-4-4) - var(--dynamic-views-card-padding, 8px)));
   }
 
   .card-title-markers .card-title-icon svg {
@@ -455,21 +396,6 @@
   }
 }
 
-/* Out-specifies the plain span's dim at (0,2,0) and the open-on-title link's tinted dim at (0,3,1) above, rather than editing them, so the toggle is a pure opt-out layered on top. The lighter weight is part of the dim, so the suffix takes the title's own weight too. */
-body.dynamic-views-title-extension-solid .dynamic-views .card-title-ext-suffix {
-  opacity: 1;
-  font-weight: inherit;
-}
-
-body.dynamic-views-title-extension-solid
-  .dynamic-views
-  .card-title
-  a
-  .card-title-ext-suffix {
-  color: inherit;
-  font-weight: inherit;
-}
-
 .dynamic-views {
   #{$url-button-over-cover} .card-content {
     position: absolute;
@@ -486,31 +412,16 @@ body.dynamic-views-title-extension-solid
 /* Out of flow the hover background bleeds into nothing, so the give-back above
    is unearned. */
 .dynamic-views #{$url-button-tr-image} .card-body,
-#{$ph-body-grid}
-  .dynamic-views
-  .dynamic-views-grid
-  #{$url-button-tr-ph}
-  .card-body,
-#{$ph-body-masonry}
-  .dynamic-views
-  .dynamic-views-masonry
-  #{$url-button-tr-ph}
-  .card-body {
+.dynamic-views .dynamic-views-grid #{$url-button-tr-ph} .card-body {
   margin-block-start: 0;
 }
 
 /* URL button gone from flow and no title block left: the header would still eat a
-   flex gap and, with the divider on, paint a line under nothing. display:
-   contents removes its box while leaving the icon to position against .card. */
+   flex gap. display: contents removes its box while leaving the icon to position
+   against .card. */
 .dynamic-views #{$url-button-tr-image}:not(.has-title-block) .card-title-area,
-#{$ph-body-grid}
-  .dynamic-views
+.dynamic-views
   .dynamic-views-grid
-  #{$url-button-tr-ph}:not(.has-title-block)
-  .card-title-area,
-#{$ph-body-masonry}
-  .dynamic-views
-  .dynamic-views-masonry
   #{$url-button-tr-ph}:not(.has-title-block)
   .card-title-area {
   display: contents;
@@ -732,19 +643,7 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
   }
 }
 
-/* Title hyphenation */
-body.dynamic-views-title-hyphenate .dynamic-views .card-title {
-  hyphens: auto;
-  -webkit-hyphens: auto;
-}
-
-/* Subtitle hyphenation */
-body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
-  hyphens: auto;
-  -webkit-hyphens: auto;
-}
-
-/* Subtitle wrap mode (default) - override property-content-wrapper's overflow */
+/* Subtitle clips where a property row scrolls - override property-content-wrapper's overflow */
 .dynamic-views {
   .card-subtitle .property-content-wrapper {
     overflow: hidden;
@@ -754,7 +653,7 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
 /* Line clamp sits on the wrapper rather than on .card-subtitle, which is a flex
    item and cannot host a -webkit-box — it would collapse to zero height. */
 /* The one-line case is excluded: it gets a plain block below instead of the clamp. */
-.dynamic-views:not(.subtitle-scroll):not(.subtitle-single-line)
+.dynamic-views:not(.subtitle-single-line)
   .card-subtitle
   .property-content-wrapper {
   display: -webkit-box;
@@ -766,20 +665,20 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
    box the path counts as a single box and escapes the clamp entirely, rendering
    at full height. Inline, its segments become line boxes the clamp can count,
    and they still flow horizontally. */
-.dynamic-views:not(.subtitle-scroll) .card-subtitle .path-wrapper {
+.dynamic-views .card-subtitle .path-wrapper {
   display: inline;
   height: auto;
   white-space: normal;
 }
 
 /* Allow path segments to word-break in subtitle */
-.dynamic-views:not(.subtitle-scroll) .card-subtitle .path-segment {
+.dynamic-views .card-subtitle .path-segment {
   white-space: normal;
   overflow-wrap: break-word;
 }
 
 /* A list, tags included, inherits the nowrap .property-content keeps for scrolling rows, so without this it ran on one line past the card edge, clipped with no ellipsis, instead of wrapping to the line limit (measured). */
-.dynamic-views:not(.subtitle-scroll) .card-subtitle .list-wrapper {
+.dynamic-views .card-subtitle .list-wrapper {
   white-space: normal;
 }
 
@@ -797,228 +696,46 @@ body.dynamic-views-subtitle-hyphenate .dynamic-views .card-subtitle {
   }
 }
 
-/* Subtitle wrap: pre-line over the row rule's white-space: pre in _properties.scss — (0,4,1) against its (0,2,1). */
-.dynamic-views:not(.subtitle-scroll) .card-subtitle .text-wrapper > span {
+/* Subtitle wrap: pre-line over the row rule's white-space: pre in _properties.scss — (0,3,1) against its (0,2,1). */
+.dynamic-views .card-subtitle .text-wrapper > span {
   white-space: pre-line;
 }
 
-/* A one-line subtitle truncates rather than wraps. With a one-line clamp any wrapped remainder is deleted outright — no ellipsis, and the visible remnant stops at the wrap point instead of the edge, which reads as truncating early. Wrapping is still correct at two lines or more, so this is gated on the one-line case, and that gate's .subtitle-single-line is what outranks the pre-line wrap rule above: (0,5,1) against its (0,4,1). Scroll mode is excluded — it already sets nowrap and scrolls the overflow instead. */
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
-  .card-subtitle
-  .text-wrapper
-  > span {
+/* A one-line subtitle truncates rather than wraps. With a one-line clamp any wrapped remainder is deleted outright — no ellipsis, and the visible remnant stops at the wrap point instead of the edge, which reads as truncating early. Wrapping is still correct at two lines or more, so this is gated on the one-line case, and that gate's .subtitle-single-line is what outranks the pre-line wrap rule above: (0,4,1) against its (0,3,1). */
+.dynamic-views.subtitle-single-line .card-subtitle .text-wrapper > span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll) .card-subtitle {
+.dynamic-views.subtitle-single-line .card-subtitle {
   white-space: nowrap;
 }
 
 /* Links, lists and paths are inline content of .property-content or .text-wrapper, and text-overflow acts only on a block's own line boxes — so the ellipsis is declared on those two blocks, which the plain-text span rule above cannot reach. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
-  .card-subtitle
-  .property-content,
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
-  .card-subtitle
-  .text-wrapper {
+.dynamic-views.subtitle-single-line .card-subtitle .property-content,
+.dynamic-views.subtitle-single-line .card-subtitle .text-wrapper {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 /* WebKit paints no text-overflow ellipsis for text inside a -webkit-box line-clamp container — the span above is clipped mid-letter instead, on every Apple device, while Chromium computes -webkit-box plus a clamp as flow-root and paints it. The one-line case needs no clamp, because nowrap already holds it to one line, so the wrapper is a plain block here. Block, not the wrapper's default flex, which would size the text to its full width and leave nothing to truncate. */
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
-  .card-subtitle
-  .property-content-wrapper {
+.dynamic-views.subtitle-single-line .card-subtitle .property-content-wrapper {
   display: block;
 }
 
 /* A path's segment groups are inline-blocks, and an atomic box at the ellipsis point is hidden whole — Chromium then left the hidden group's separator painted at the far edge (measured). On one line nothing needs the grouping, so they go inline and the ellipsis cuts a segment like text. */
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll)
-  .card-subtitle
-  .path-wrapper
-  > span {
+.dynamic-views.subtitle-single-line .card-subtitle .path-wrapper > span {
   display: inline;
 }
 
-/* The wrap-mode path and list rules above re-enable wrapping so the multi-line clamp can count them as lines. With no clamp in the one-line case, a path or a list would wrap freely, so both are held to one line here. */
-.dynamic-views.subtitle-single-line:not(.subtitle-scroll) .card-subtitle {
+/* The path and list rules above re-enable wrapping so the multi-line clamp can count them as lines. With no clamp in the one-line case, a path or a list would wrap freely, so both are held to one line here. */
+.dynamic-views.subtitle-single-line .card-subtitle {
   .path-wrapper,
   .path-segment,
   .list-wrapper {
     white-space: nowrap;
   }
-}
-
-/* Disable fade gradient in wrap mode */
-.dynamic-views:not(.subtitle-scroll)
-  .card-subtitle
-  .property-content-wrapper:is(
-    .scroll-gradient-left,
-    .scroll-gradient-right,
-    .scroll-gradient-both
-  ) {
-  mask-image: none !important;
-  -webkit-mask-image: none !important;
-}
-
-/* Subtitle scroll mode — scoped to single-line subtitles, so the view's subtitle
-   lines setting decides how many lines there are and this only decides what
-   happens to a line that overflows */
-/* Gated on one JS-derived class rather than a body class plus a container class,
-   unlike the title below. The subtitle's wrap rules are a :not() branch of this
-   same class, so both branches must flip on the identical condition — keying
-   them off different selectors leaves a state matching neither, where the
-   subtitle never wraps and gradients paint over static text. */
-/* The clamp lives on the wrapper and is already excluded in scroll mode, so
-   nothing needs unsetting here. */
-.dynamic-views.subtitle-scroll .card-subtitle {
-  white-space: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.dynamic-views.subtitle-scroll .card-subtitle .property-content-wrapper {
-  overflow-x: auto;
-  flex-wrap: nowrap;
-}
-
-/* The span arm has to outrank the row rule's white-space: pre in _properties.scss, which loads after this file: (0,4,1) against its (0,2,1). At a tie, load order hands the span pre and a line break in the value wraps the scrolling line. */
-.dynamic-views.subtitle-scroll .card-subtitle {
-  .property-content,
-  .text-wrapper,
-  .text-wrapper > span {
-    display: flex;
-    width: max-content;
-    white-space: nowrap;
-  }
-}
-
-/* Title divider line — only when card has content below title (excludes cover-bottom-only cards) */
-/* Thickness follows the card border so frame and divider read as one weight.
-   Floored at 1px because the divider owns its own toggle: a card border set to
-   0 must not silently delete a line the user switched on separately. */
-body.dynamic-views-title-divider
-  .dynamic-views
-  .card.has-title.has-card-content
-  .card-title-area {
-  --dynamic-views-divider-thickness: max(
-    1px,
-    var(--card-border-thickness-fixed, 1px)
-  );
-  --dynamic-views-title-area-divider-gap: var(--size-4-2);
-  border-bottom: var(--dynamic-views-divider-thickness) solid
-    var(--dynamic-views-background-modifier-border);
-}
-
-/* WHAT DECIDES THE DIVIDER COLOUR, and WHAT PAINTS IT, are separate concerns here. Every card publishes `--dynamic-views-divider-color`; two consumer rules below turn it into pixels, and which consumer a card gets depends only on whether its header carries the inline-end strip. Keeping the two apart is what lets an imageless poster take a border-derived colour through the background painter, which is a combination neither concern can express alone. */
-
-/* Colour, part 1 — cards WITH an image follow the tint, the way the URL button glyph does: the default token is theme-derived, so over a dark-tinted image it reads as a dark smudge rather than a divider. */
-/* The token, NOT currentColor. The card re-points --text-muted, but not `color` — an ancestor's computed colour is what currentColor inherits here, which measures rgb(34,34,34) under both tints. Reading the variable at the header re-evaluates it against the card's re-point, which is exactly how .text-icon-button gets the glyph its colour. */
-/* Split by tint on alpha alone, not colour: at full strength a 1px line spanning the card competes with the title it sits under. The glyph is a small mark and carries full weight fine; a rule does not. */
-/* Dark tint carries twice the alpha of light (30% against 15%). A dark line on a light surface reads heavier than a light line on a dark one at matching alpha — the same asymmetry that puts the URL button hover at 20% against 7%. Both were raised by half from the original 10/20 after comparing them injected side by side: the ratio was right, the absolute weight was not, and a divider that is present but unreadable is worse than none. */
-/* Poster and backdrop share one arm per tint gate through an inline `:is()` rather than being enumerated: `:is()` scores its heaviest argument and both arms carry two classes, so the specificity these rules had is unchanged. */
-body.dynamic-views-title-divider
-  .dynamic-views.tint-dark
-  .card:is(.image-format-poster.has-poster, .image-format-backdrop.has-backdrop)
-  .card-title-area,
-body.theme-dark.dynamic-views-title-divider
-  .dynamic-views.tint-adapt
-  .card:is(.image-format-poster.has-poster, .image-format-backdrop.has-backdrop)
-  .card-title-area {
-  --dynamic-views-divider-color: color-mix(
-    in srgb,
-    var(--dynamic-views-text-muted) 30%,
-    transparent
-  );
-}
-
-body.dynamic-views-title-divider
-  .dynamic-views.tint-light
-  .card:is(.image-format-poster.has-poster, .image-format-backdrop.has-backdrop)
-  .card-title-area,
-body.theme-light.dynamic-views-title-divider
-  .dynamic-views.tint-adapt
-  .card:is(.image-format-poster.has-poster, .image-format-backdrop.has-backdrop)
-  .card-title-area {
-  --dynamic-views-divider-color: color-mix(
-    in srgb,
-    var(--dynamic-views-text-muted) 15%,
-    transparent
-  );
-}
-
-/* Colour, part 2 — every card WITHOUT an over-image treatment matches the card border, so the divider and the frame read as one. An imageless poster or backdrop belongs here: the "a border-preset colour reads as arbitrary over a photograph" rationale has no photograph to apply to, and the tint rules above never publish a colour for it. */
-/* Thickness stays 1px — following the border's thickness would delete the line at thickness 0, which is exactly where the fallback is meant to keep it. */
-/* `min(1, thickness / 1px)` is a 0-or-1 step, so a hidden border contributes 0% of its colour and the fallback token shows through. */
-/* @supports-gated: length-by-length division in calc() is CSS Values 4 and unverified on older WebKit. Publishing a custom property rather than setting `border-bottom-color` directly means an unsupported engine simply leaves the variable unset, and both consumers below fall back to the default token — no invalid-at-computed-value-time resolution to currentColor to guard against. */
-@supports (
-  color: color-mix(in srgb, red calc(min(1, 1px / 1px) * 100%), blue)
-) {
-  body.dynamic-views-title-divider
-    .dynamic-views
-    .card.has-card-content:not(.image-format-poster.has-poster):not(
-      .image-format-backdrop.has-backdrop
-    )
-    .card-title-area {
-    --dynamic-views-divider-color: color-mix(
-      in srgb,
-      var(--card-border-color-rendered)
-        calc(min(1, var(--card-border-thickness-fixed, 1px) / 1px) * 100%),
-      var(--dynamic-views-background-modifier-border)
-    );
-  }
-}
-
-/* Painter 1 — EVERY poster card, with an image or without. Poster's header carries a 4px inline-end strip so the URL button's hover background has room inside `overflow: clip`; that strip is on `.image-format-poster`, NOT on `.has-poster`, so it widens the box a border paints across on every poster card alike and the line reaches 4px further right than left. A background can be sized to stop short of the strip; a border cannot be inset. Gating this on `.has-poster` left imageless poster cards painting a real border across the widened box — visibly longer on the right, and the reason this rule is scoped to the format rather than to the image. */
-/* The border stays in the box at `transparent` so it keeps contributing its width, leaving the header's height and the divider gap exactly as they were. `background-origin: border-box` puts the line on that same row rather than one pixel above it, which is why the background height must track the border width. */
-body.dynamic-views-title-divider
-  .dynamic-views
-  .card.has-title.image-format-poster.has-card-content
-  .card-title-area {
-  border-bottom-color: transparent;
-  background-image: linear-gradient(
-    var(
-      --dynamic-views-divider-color,
-      var(--dynamic-views-background-modifier-border)
-    ),
-    var(
-      --dynamic-views-divider-color,
-      var(--dynamic-views-background-modifier-border)
-    )
-  );
-  background-size: calc(100% - var(--size-2-2))
-    var(--dynamic-views-divider-thickness, 1px);
-  background-position: left bottom;
-  background-origin: border-box;
-  background-repeat: no-repeat;
-}
-
-/* Painter 2 — every other format. No inline-end strip, so the header sits flush and an ordinary border is already symmetric; measured at an equal 8px on both sides. */
-body.dynamic-views-title-divider
-  .dynamic-views
-  .card.has-title.has-card-content:not(.image-format-poster)
-  .card-title-area {
-  border-bottom-color: var(
-    --dynamic-views-divider-color,
-    var(--dynamic-views-background-modifier-border)
-  );
-}
-
-/* With a divider present the hover background's neighbour below is the divider
-   line, not content, and the divider's own gap already clears the bleed — so the
-   content give-back would only shrink the divider gap. Zero it, restoring exact
-   card height parity with a card that has no URL button.
-   Flat, not nested in the .dynamic-views block above: a body-class selector
-   nested there compiles to `.dynamic-views body.…`, which matches nothing.
-   Specificity (0,7,1) beats both give-back rules — (0,5,0) and (0,6,0) — so
-   source order does not matter. */
-body.dynamic-views-title-divider
-  .dynamic-views
-  .card.has-title.has-url-icon.has-card-content
-  .card-body {
-  margin-block-start: 0;
 }
 
 /* Subtitle above title — .card-title-block is already a column flex, so order is
@@ -1034,29 +751,4 @@ body.dynamic-views-title-divider
   .card-title-block
   .card-subtitle {
   order: 1;
-}
-
-/* Title scroll mode — scoped to single-line titles, so the view's title lines
-   setting decides how many lines there are and this only decides what happens
-   to a line that overflows */
-/* Two classes rather than one derived class, unlike the subtitle above: the
-   title's wrap behaviour is the CSS default, so there is no counterpart branch
-   that has to flip in lockstep. */
-body.dynamic-views-title-overflow-scroll
-  .dynamic-views.title-single-line
-  .card-title {
-  white-space: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  max-height: none;
-}
-
-body.dynamic-views-title-overflow-scroll
-  .dynamic-views.title-single-line
-  .card-title
-  .card-title-text {
-  display: inline;
-  -webkit-line-clamp: unset;
-  -webkit-box-orient: unset;
-  white-space: nowrap;
 }

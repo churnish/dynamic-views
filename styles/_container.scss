@@ -1,15 +1,5 @@
 @use 'selectors' as *;
 
-/* Match Obsidian's native --bases-embed-padding for card views.
-   Obsidian defines this per data-view-type; plugin views need their own. */
-@include plugin-view('') {
-  --bases-embed-padding: var(--size-2-2) 1px;
-}
-
-@include plugin-view('.is-phone') {
-  --bases-embed-padding: var(--size-4-2);
-}
-
 .dynamic-views {
   width: 100%;
   max-width: 100%;

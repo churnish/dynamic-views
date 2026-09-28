@@ -35,9 +35,9 @@ export function handleAllImagesFailed(cardEl: HTMLElement): void {
         parent.createDiv({ cls: 'card-thumbnail-placeholder' });
       }
       // Mirrors the render path's mark for CSS targeting (see shared-renderer.ts)
-      // — without it, a placeholder-only previews box stays in flow when the
-      // thumbnail Show placeholders setting is off and there's no text
-      // preview beside it, leaving an empty strip. Callers that have the card in
+      // — without it, a placeholder-only previews box stays in flow when
+      // there's no text preview beside it, leaving an empty strip where the
+      // never-shown placeholder sits. Callers that have the card in
       // hand still owe it a syncStructuralClasses() pass: has-body-content and
       // has-card-content key off this class too, through VISIBLE_BODY_SELECTOR.
       parent.classList.toggle(
@@ -392,10 +392,7 @@ export function invalidateCacheForFile(filePath: string): void {
 /**
  * Records the card's cover aspect ratio and marks it as known.
  *
- * The class is what lets CSS collapse a cover whose shape it cannot know yet —
- * reserving space at the fallback ratio would size the cover wrong and resize it
- * on load. Always set the two together: a card left without the class keeps its
- * cover collapsed forever.
+ * The class is what lets Masonry's CSS collapse a cover whose shape it cannot know yet — reserving space at the fallback ratio would size the cover wrong and resize it on load. Grid collapses nothing: a cover there holds the slider until an image in its row loads, and the row's tallest loaded image after. Always set the two together: a Masonry card left without the class keeps its cover collapsed forever.
  *
  * A string ratio is accepted so a caller with no image to measure can hand over
  * a `var()` reference instead of a literal, keeping the card live as the slider

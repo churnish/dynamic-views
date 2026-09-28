@@ -36,10 +36,8 @@ import { getOwnerWindow } from '../utils/owner-window';
 
 /**
  * Sets content on a text preview element.
- * When newline preservation is active, splits text by paragraph breaks (\n\n)
- * into <p> elements. Margins between <p>s provide visual paragraph separation
- * without blank lines that would cause -webkit-line-clamp to place ellipsis
- * on empty lines.
+ *
+ * Text holding a line break splits at paragraph breaks (\n\n) into <p> elements. Only a text preview property value can hold one, and its line breaks render by design (#397) — sanitizeForTextPreview collapses note content onto a single line. Margins between <p>s provide visual paragraph separation without blank lines that would cause -webkit-line-clamp to place ellipsis on empty lines.
  */
 export function setTextPreviewContent(el: HTMLElement, text: string): void {
   if (text.includes('\n')) {
@@ -130,7 +128,7 @@ export function updateTextPreviewDOM(
 // ---------------------------------------------------------------------------
 // Per-paragraph visual line clamp
 //
-// When keep-newlines is active, CSS -webkit-line-clamp is disabled (the
+// On a preview split into paragraphs, CSS -webkit-line-clamp is disabled (the
 // container uses `display: block`). This JS walks <p> children, counts
 // visual lines (text lines + 1lh margin gaps), clamps the overflowing <p>,
 // and hides the rest.

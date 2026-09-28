@@ -2,7 +2,7 @@
  * Tests for grid-view infinite scroll logic:
  *   - getBatchSize calculation (columns × ROWS_PER_COLUMN, capped at MAX_BATCH_SIZE)
  *   - checkAndLoadMore guard conditions (isLoading, virtualItemCount, distanceFromBottom)
- *   - remeasureMountedCards scroll-compensation read-back
+ *   - compensating-write echo (noteCompensatingWrite, takeCompensationEcho)
  *   - expandGroup data-derived start index
  *   - remeasureMountedCards collapsed-pane guard
  *
@@ -175,10 +175,10 @@ describe('SCROLL_IDLE_SYNC_MS', () => {
 });
 
 // ---------------------------------------------------------------------------
-// remeasureMountedCards scroll-compensation read-back
+// Compensating-write echo
 // ---------------------------------------------------------------------------
 
-describe('scroll compensation read-back', () => {
+describe('scroll compensation echo', () => {
   /** Scroll container that clamps and pixel-rounds writes, as browsers do. */
   function makeScrollEl(scrollTop: number, maxScrollTop: number) {
     let value = scrollTop;
@@ -192,41 +192,65 @@ describe('scroll compensation read-back', () => {
     };
   }
 
-  /** Replicates the compensation write + read-back from remeasureMountedCards */
-  function compensate(
-    scrollEl: { scrollTop: number },
-    scrollTop: number,
-    delta: number
-  ): number {
-    let compensatingScrollCount = 0;
-    scrollEl.scrollTop = scrollTop + delta;
-    if (scrollEl.scrollTop !== scrollTop) {
-      compensatingScrollCount++;
-    }
-    return compensatingScrollCount;
+  interface EchoStub {
+    scrollEl: { scrollTop: number };
+    compensatedScrollTop: number | null;
+    lastSyncScrollTop: number;
   }
 
-  it('counts a write that actually moved scrollTop', () => {
-    const el = makeScrollEl(500, 2000);
-    expect(compensate(el, 500, 40)).toBe(1);
-    expect(el.scrollTop).toBe(540);
+  const shared = DynamicViewsGridView.prototype as unknown as {
+    noteCompensatingWrite: (this: EchoStub, from: number) => void;
+    takeCompensationEcho: (this: EchoStub) => boolean;
+  };
+
+  /** The compensation write every caller makes: move, then record through noteCompensatingWrite. */
+  function compensate(stub: EchoStub, delta: number): void {
+    const from = stub.scrollEl.scrollTop;
+    stub.scrollEl.scrollTop = from + delta;
+    shared.noteCompensatingWrite.call(stub, from);
+  }
+
+  function makeStub(scrollTop: number, maxScrollTop: number): EchoStub {
+    return {
+      scrollEl: makeScrollEl(scrollTop, maxScrollTop),
+      compensatedScrollTop: null,
+      lastSyncScrollTop: -1,
+    };
+  }
+
+  it('records a write that actually moved scrollTop, and its echo is taken once', () => {
+    const stub = makeStub(500, 2000);
+    compensate(stub, 40);
+    expect(stub.compensatedScrollTop).toBe(540);
+    expect(stub.lastSyncScrollTop).toBe(540);
+    expect(shared.takeCompensationEcho.call(stub)).toBe(true);
+    expect(stub.compensatedScrollTop).toBeNull();
+    expect(shared.takeCompensationEcho.call(stub)).toBe(false);
   });
 
-  it('does not count a write clamped at the bottom boundary', () => {
-    // Already at max — the write cannot move scrollTop, so no scroll event fires
-    const el = makeScrollEl(2000, 2000);
-    expect(compensate(el, 2000, 40)).toBe(0);
-    expect(el.scrollTop).toBe(2000);
+  it('records nothing for a write clamped at a boundary, which fires no scroll event', () => {
+    const bottom = makeStub(2000, 2000);
+    compensate(bottom, 40);
+    expect(bottom.compensatedScrollTop).toBeNull();
+    const top = makeStub(0, 2000);
+    compensate(top, -40);
+    expect(top.compensatedScrollTop).toBeNull();
   });
 
-  it('does not count a write clamped at the top boundary', () => {
-    const el = makeScrollEl(0, 2000);
-    expect(compensate(el, 0, -40)).toBe(0);
+  it('records nothing for a sub-pixel write rounded back to the same value, but still rebases the sync baseline', () => {
+    const stub = makeStub(500, 2000);
+    compensate(stub, 0.2);
+    expect(stub.compensatedScrollTop).toBeNull();
+    expect(stub.lastSyncScrollTop).toBe(500);
   });
 
-  it('does not count a sub-pixel write rounded back to the same value', () => {
-    const el = makeScrollEl(500, 2000);
-    expect(compensate(el, 500, 0.2)).toBe(0);
+  it('lets a genuine scroll through when the pane has moved off the compensated position', () => {
+    // A stale record left behind must not swallow the next real event: only an event landing exactly on the compensated position is its echo
+    const stub = makeStub(500, 2000);
+    compensate(stub, 40);
+    stub.scrollEl.scrollTop = 5000;
+    expect(shared.takeCompensationEcho.call(stub)).toBe(false);
+    expect(stub.compensatedScrollTop).toBeNull();
   });
 });
 
@@ -380,7 +404,6 @@ describe('remeasureMountedCards collapsed-pane guard (real method)', () => {
     measureLane: HTMLElement | null;
     touchActive: boolean;
     lastTouchEndTime: number;
-    compensatingScrollCount: number;
     committedRow: number | null;
     recomputeYPositions: () => void;
     refreshGroupOffsets: () => void;
@@ -418,7 +441,6 @@ describe('remeasureMountedCards collapsed-pane guard (real method)', () => {
       measureLane: null,
       touchActive: false,
       lastTouchEndTime: 0,
-      compensatingScrollCount: 0,
       committedRow: null,
       recomputeYPositions: vi.fn(),
       refreshGroupOffsets: vi.fn(),

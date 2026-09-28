@@ -93,7 +93,7 @@ function getDefinitions(tab: DynamicViewsSettingTab): DefinitionLike[] {
 }
 
 /** Depth-first search by control key, which is unique across the whole tree
- *  — unlike `name`, which several rows (e.g. "Hide icon") repeat per group. */
+ *  — unlike `name`, which several rows (e.g. "Crop alignment") repeat per group. */
 function findRowByKey(
   definitions: DefinitionLike[],
   key: string
@@ -621,72 +621,95 @@ describe('Support group', () => {
 });
 
 describe('tab root structure', () => {
-  it('lists the five pages then Support, in order', () => {
+  it('lists the four pages then Support, in order', () => {
     const { tab } = createHarness();
     expect(getDefinitions(tab).map((def) => def.name ?? def.heading)).toEqual([
       'Text',
       'Images',
-      'Cards and view',
       'Date and time',
       'Other',
       'Support',
     ]);
   });
 
-  it('holds Cards and view in Interaction effects, View details and Mobile groups, in order', () => {
+  it('holds Text in Title, Text preview and Properties groups, with no plain rows', () => {
     const { tab } = createHarness();
-    const page = getDefinitions(tab).find(
-      (def) => def.name === 'Cards and view'
-    );
+    const page = getDefinitions(tab).find((def) => def.name === 'Text');
 
     expect(
-      page?.items?.map((group) => ({
-        type: group.type,
-        heading: group.heading,
-        rows: group.items?.map((row) => row.name),
+      page?.items?.map((item) => ({
+        type: item.type,
+        label: item.name ?? item.heading,
+        key: item.control?.key,
       }))
     ).toEqual([
-      {
-        type: 'group',
-        heading: 'Interaction effects',
-        rows: ['Enlarge', 'Lift', 'Disable background shift'],
-      },
-      {
-        type: 'group',
-        heading: 'View details',
-        rows: [
-          'Show group result count',
-          'Hide end of view line',
-          'Disable embed scroll fade',
-        ],
-      },
-      {
-        type: 'group',
-        heading: 'Mobile',
-        rows: ['Full screen', 'Disable sidebar swipe'],
-      },
+      { type: 'group', label: 'Title' },
+      { type: 'group', label: 'Text preview' },
+      { type: 'group', label: 'Properties' },
     ]);
   });
 
-  it('holds Date and time in Formats, Separators and Timestamps groups, in order', () => {
+  it('holds the Text page Properties rows in order, Truncate long properties right after Hide empty properties', () => {
+    const { tab } = createHarness();
+    const page = getDefinitions(tab).find((def) => def.name === 'Text');
+    const group = page?.items?.find((item) => item.heading === 'Properties');
+
+    expect(
+      group?.items?.map((row) => ({
+        name: row.name,
+        key: row.control?.key,
+      }))
+    ).toEqual([
+      { name: 'List item separator', key: 'listSeparator' },
+      { name: 'Hide missing properties', key: 'hideMissingProperties' },
+      { name: 'Hide empty properties', key: 'hideEmptyProperties' },
+      { name: 'Truncate long properties', key: 'truncatePropertyValues' },
+      { name: 'Tag style', key: 'tagStyle' },
+    ]);
+  });
+
+  it('holds Other in View, Commands, Integrations and Configuration groups, View rows in order', () => {
+    const { tab } = createHarness();
+    const page = getDefinitions(tab).find((def) => def.name === 'Other');
+
+    expect(
+      page?.items?.map((item) => ({ type: item.type, label: item.heading }))
+    ).toEqual([
+      { type: 'group', label: 'View' },
+      { type: 'group', label: 'Commands' },
+      { type: 'group', label: 'Integrations' },
+      { type: 'group', label: 'Configuration' },
+    ]);
+    expect(
+      page?.items?.[0]?.items?.map((row) => ({
+        name: row.name,
+        key: row.control?.key,
+      }))
+    ).toEqual([
+      { name: 'Show group result count', key: 'showGroupResultCount' },
+      { name: 'Full screen', key: 'fullScreen' },
+      { name: 'Disable sidebar swipe', key: 'preventSidebarSwipe' },
+    ]);
+  });
+
+  it('holds Date and time as plain timestamp rows, then a Formats group', () => {
     const { tab } = createHarness();
     const page = getDefinitions(tab).find(
       (def) => def.name === 'Date and time'
     );
 
-    expect(page?.items?.map((group) => group.heading)).toEqual([
+    expect(page?.items?.map((item) => item.heading ?? item.name)).toEqual([
+      'Created time property',
+      'Modified time property',
+      'Shorten recent timestamps',
+      'Shorten past timestamps',
+      'Smart timestamp',
       'Formats',
-      'Separators',
-      'Timestamps',
     ]);
-    expect(page?.items?.[0]?.items?.map((row) => row.name)).toEqual([
+    expect(page?.items?.[5]?.items?.map((row) => row.name)).toEqual([
       'Date format',
       'Time format',
       'Datetime format',
-    ]);
-    expect(page?.items?.[1]?.items?.map((row) => row.name)).toEqual([
-      'Disable separator dimming',
-      'Disable separator padding',
     ]);
   });
 
@@ -699,67 +722,17 @@ describe('tab root structure', () => {
 });
 
 describe('visibility predicates', () => {
-  it('hides extension dimming once the file type indicator is Flair', async () => {
-    const { tab } = createHarness();
-
-    expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'titleExtensionSolid'))
-    ).toBe(true);
-
-    await tab.setControlValue('fileTypeIndicator', 'flair');
-
-    expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'titleExtensionSolid'))
-    ).toBe(false);
-  });
-
-  it('hides corner roundness under Cover once covers are round', async () => {
-    const { tab } = createHarness();
-
-    expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'coverBorderRadius'))
-    ).toBe(true);
-
-    await tab.setControlValue('roundCovers', true);
-
-    // getDefinitions() calls getSettingDefinitions() fresh, so this re-reads
-    // the harness's now-updated store rather than the frozen tree above.
-    expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'coverBorderRadius'))
-    ).toBe(false);
-  });
-
-  it('hides navigation mode and hide icon together once cover navigation is disabled', async () => {
+  it('hides navigation mode once cover navigation is disabled', async () => {
     const { tab } = createHarness();
 
     expect(
       isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
     ).toBe(true);
-    expect(isVisible(findRowByKey(getDefinitions(tab), 'hideCoverIcon'))).toBe(
-      true
-    );
 
     await tab.setControlValue('coverDisableNavigation', true);
 
     expect(
       isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
-    ).toBe(false);
-    expect(isVisible(findRowByKey(getDefinitions(tab), 'hideCoverIcon'))).toBe(
-      false
-    );
-  });
-
-  it('hides hide-icon under Thumbnail once thumbnail navigation is disabled', async () => {
-    const { tab } = createHarness();
-
-    expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'hideThumbnailIcon'))
-    ).toBe(true);
-
-    await tab.setControlValue('thumbnailDisableNavigation', true);
-
-    expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'hideThumbnailIcon'))
     ).toBe(false);
   });
 });

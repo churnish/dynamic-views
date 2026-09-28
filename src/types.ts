@@ -16,12 +16,10 @@ import type {
   SHADOW_COLOR_PRESETS,
   CROP_ALIGNMENT_PRESETS,
   VIEW_SCOPE_PRESETS,
-  COVER_SHADOW_PRESETS,
   COVER_NAVIGATION_PRESETS,
   FILE_TYPE_INDICATOR_PRESETS,
   OMIT_FIRST_LINE_PRESETS,
   HIDE_EMPTY_PROPERTIES_PRESETS,
-  PROPERTY_ALIGNMENT_PRESETS,
   TAG_STYLE_PRESETS,
   REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS,
 } from './core/preset-values';
@@ -34,9 +32,6 @@ export type CropAlignmentPreset = (typeof CROP_ALIGNMENT_PRESETS)[number];
 
 /** Which card views a setting applies to */
 export type ViewScopePreset = (typeof VIEW_SCOPE_PRESETS)[number];
-
-/** Where a cover's shadow falls */
-export type CoverShadowPreset = (typeof COVER_SHADOW_PRESETS)[number];
 
 /** How multi-image covers move between images */
 export type CoverNavigationPreset = (typeof COVER_NAVIGATION_PRESETS)[number];
@@ -51,10 +46,6 @@ export type OmitFirstLineMode = (typeof OMIT_FIRST_LINE_PRESETS)[number];
 /** When properties with empty values are hidden */
 export type HideEmptyMode = (typeof HIDE_EMPTY_PROPERTIES_PRESETS)[number];
 
-/** Alignment of a property's value against its inline name, when not shown side-by-side */
-export type PropertyAlignmentPreset =
-  (typeof PROPERTY_ALIGNMENT_PRESETS)[number];
-
 /** Visual appearance of tags */
 export type TagStylePreset = (typeof TAG_STYLE_PRESETS)[number];
 
@@ -65,87 +56,49 @@ export type RevealInNotebookNavigatorPreset =
 /**
  * Settings previously configured through a third-party settings plugin — now
  * typed plugin settings. JS reads these values directly;
- * src/core/display-styles.ts writes the body classes and CSS variables the
- * stylesheet reads.
+ * src/core/display-styles.ts writes the body classes the stylesheet reads.
  */
 export interface DisplaySettings {
   // Title
   fileTypeIndicator: FileTypeIndicatorPreset;
-  titleExtensionSolid: boolean;
-  titleDivider: boolean;
-  titleOverflowScroll: boolean;
-  titleHyphenate: boolean;
-  // Subtitle
-  subtitleOverflowScroll: boolean;
-  subtitleHyphenate: boolean;
   // Text preview
   omitFirstLine: OmitFirstLineMode;
   textPreviewPreserveHeadings: boolean;
-  textPreviewPreserveLineBreaks: boolean;
-  textPreviewHyphenate: boolean;
   // Properties
   listSeparator: string;
-  emptyValueMarker: string;
   hideMissingProperties: boolean;
   hideEmptyProperties: HideEmptyMode;
-  fullRowPropertyAlignment: PropertyAlignmentPreset;
-  compactBreakpoint: number;
+  truncatePropertyValues: boolean;
   tagStyle: TagStylePreset;
-  showTagHash: boolean;
   // Dates
   dateFormat: string;
   timeFormat: string;
   datetimeFormat: string;
   timestampRecentShort: boolean;
   timestampPastShort: boolean;
-  dateSeparatorsSolid: boolean;
-  dateSeparatorsUnpadded: boolean;
   // Images
   imageViewerDisabled: boolean;
   disableImageHdr: boolean;
   dimImagesInDarkMode: boolean;
   // Backdrop
   backdropCrop: CropAlignmentPreset;
-  backdropOverlayLight: number;
-  backdropOverlayDark: number;
-  backdropOverlayBlur: number;
   backdropHoverZoom: boolean;
   // Poster
   posterCrop: CropAlignmentPreset;
   posterDisableRevealZoom: boolean;
   posterDisableScroll: boolean;
-  posterOverlayLight: number;
-  posterOverlayDark: number;
-  posterOverlayBlur: number;
+  posterOverlayBlur: boolean;
   trimPosterBars: ViewScopePreset;
   // Thumbnail
-  thumbnailBorderRadius: number;
   thumbnailCrop: CropAlignmentPreset;
-  showThumbnailPlaceholder: boolean;
   thumbnailDisableNavigation: boolean;
-  hideThumbnailIcon: boolean;
   // Cover
   coverCrop: CropAlignmentPreset;
   trimCoverBars: ViewScopePreset;
-  showCoverPlaceholder: ViewScopePreset;
-  leftRightCoverHeight: number;
-  roundCovers: boolean;
-  coverBorderRadius: number;
-  coverInset: number;
   coverDisableHoverZoom: boolean;
-  showCoverDivider: boolean;
-  coverShadow: CoverShadowPreset;
   coverDisableNavigation: boolean;
   coverNavigation: CoverNavigationPreset;
-  hideCoverIcon: boolean;
-  // Cards
-  cardHoverEnlarge: boolean;
-  cardHoverLift: boolean;
-  cardHoverNoBackgroundShift: boolean;
-  hideScrollGradients: boolean;
   // View
-  hideEmbedScrollFade: boolean;
-  hideEndIndicator: boolean;
   showGroupResultCount: boolean;
 }
 
@@ -190,7 +143,7 @@ export interface ViewDefaults {
   titleColorCustom: string;
   titleColorProperty: string;
   iconProperty: string;
-  iconPosition: 'left' | 'right' | 'top' | 'bottom' | 'title';
+  iconPosition: 'left' | 'top' | 'title';
   iconColor: TextColorPreset;
   iconColorCustom: string;
   iconColorProperty: string;
@@ -259,6 +212,8 @@ export type ResolvedSettings = PluginSettings &
   ViewDefaults & {
     /** syntaxName → displayName map from Bases config (set at normalization point, not persisted) */
     _displayNameMap?: Record<string, string>;
+    /** Always COMPACT_BREAKPOINT (core/constants.ts), not a setting — it rides on resolved settings so the renderers' existing plumbing reads it. */
+    compactBreakpoint: number;
   };
 
 /** Saved settings snapshot applied as defaults to new views of the same type */

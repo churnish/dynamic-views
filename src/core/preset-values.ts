@@ -156,9 +156,6 @@ export const CROP_ALIGNMENT_PRESETS = ['top', 'center', 'bottom'] as const;
 /** Which card views a setting applies to. */
 export const VIEW_SCOPE_PRESETS = ['grid', 'masonry', 'both', 'none'] as const;
 
-/** Where a cover's shadow falls. */
-export const COVER_SHADOW_PRESETS = ['none', 'cover', 'content'] as const;
-
 /** How multi-image covers move between images. */
 export const COVER_NAVIGATION_PRESETS = ['scrub', 'slide'] as const;
 
@@ -178,9 +175,6 @@ export const HIDE_EMPTY_PROPERTIES_PRESETS = [
   'names-hidden',
   'show',
 ] as const;
-
-/** Alignment of a property's value against its inline name, when not shown side-by-side. */
-export const PROPERTY_ALIGNMENT_PRESETS = ['left', 'right'] as const;
 
 /** Visual appearance of tags. */
 export const TAG_STYLE_PRESETS = [

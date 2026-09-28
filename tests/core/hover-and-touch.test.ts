@@ -7,8 +7,6 @@ import {
   canPointerSwipe,
   canPrimaryHover,
   cardReadsHoverScale,
-  containerReadsHoverCard,
-  deferContainerHoverDrop,
   isHoverPointer,
   isTouchPointer,
   isTouchSynthesizedMouseEvent,
@@ -16,7 +14,6 @@ import {
   setupHoverIntent,
   setupTouchPress,
 } from '../../src/core/hover-and-touch';
-import { CARD_SLOT_CLASS } from '../../src/core/virtual-scroll';
 import {
   SCRUB_DIRECTION_THRESHOLD,
   SWIPE_PRESS_DEFER_MS,
@@ -734,163 +731,6 @@ describe('setupTouchPress', () => {
   });
 });
 
-describe('deferContainerHoverDrop', () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
-  /** A card nested one slot below `container`, as both views render it. */
-  function addSlottedCard(
-    container: HTMLElement,
-    ...cardClasses: string[]
-  ): HTMLElement {
-    const slot = document.createElement('div');
-    slot.classList.add(CARD_SLOT_CLASS);
-    const card = document.createElement('div');
-    card.classList.add('card', ...cardClasses);
-    slot.appendChild(card);
-    container.appendChild(slot);
-    return card;
-  }
-
-  it('removes has-hover-card after 150ms when no card is interacting', () => {
-    const container = document.createElement('div');
-    container.classList.add('bases-cards-group');
-    const card = addSlottedCard(container);
-    container.classList.add('has-hover-card');
-
-    deferContainerHoverDrop(card);
-
-    expect(container.classList.contains('has-hover-card')).toBe(true);
-    vi.advanceTimersByTime(150);
-    expect(container.classList.contains('has-hover-card')).toBe(false);
-  });
-
-  it('does NOT remove has-hover-card when another card is hovered', () => {
-    const container = document.createElement('div');
-    container.classList.add('bases-cards-group');
-    const card1 = addSlottedCard(container);
-    addSlottedCard(container, 'interact-hover');
-    container.classList.add('has-hover-card');
-
-    deferContainerHoverDrop(card1);
-    vi.advanceTimersByTime(150);
-
-    expect(container.classList.contains('has-hover-card')).toBe(true);
-  });
-
-  it('DOES remove has-hover-card when the only other card is merely pressed', () => {
-    // The container raise exists so an enlarged or lifted card can paint above
-    // its neighbours, and both effects are hover-only — a press must not hold
-    // the container up.
-    const container = document.createElement('div');
-    container.classList.add('bases-cards-group');
-    const card1 = addSlottedCard(container);
-    addSlottedCard(container, 'interact', 'interact-press');
-    container.classList.add('has-hover-card');
-
-    deferContainerHoverDrop(card1);
-    vi.advanceTimersByTime(150);
-
-    expect(container.classList.contains('has-hover-card')).toBe(false);
-  });
-
-  it('is a no-op when card has no matching container ancestor', () => {
-    const card = document.createElement('div');
-    card.classList.add('card');
-    expect(() => deferContainerHoverDrop(card)).not.toThrow();
-  });
-
-  // Regression coverage for the slot-aware scan: a loop that tested the
-  // container's own children for `.card` saw only slots once a card sits one
-  // level deeper, so it fell through and dropped the raise while another card
-  // was still hovered.
-  it('keeps has-hover-card while a card inside a slot is still hovered', () => {
-    const container = document.createElement('div');
-    container.classList.add('bases-cards-group');
-    const card1 = addSlottedCard(container);
-    addSlottedCard(container);
-    addSlottedCard(container, 'interact-hover');
-    container.classList.add('has-hover-card');
-
-    deferContainerHoverDrop(card1);
-    vi.advanceTimersByTime(150);
-
-    expect(container.classList.contains('has-hover-card')).toBe(true);
-  });
-
-  it('drops has-hover-card when no slotted card is hovered', () => {
-    const container = document.createElement('div');
-    container.classList.add('bases-cards-group');
-    const card1 = addSlottedCard(container);
-    addSlottedCard(container);
-    container.classList.add('has-hover-card');
-
-    deferContainerHoverDrop(card1);
-    vi.advanceTimersByTime(150);
-
-    expect(container.classList.contains('has-hover-card')).toBe(false);
-  });
-
-  /** A raised container holding one card whose resolved --dynamic-views-anim-duration-fast is `duration`. */
-  function raisedCardWithDuration(duration: string): {
-    container: HTMLElement;
-    card: HTMLElement;
-  } {
-    const container = document.createElement('div');
-    container.classList.add('bases-cards-group', 'has-hover-card');
-    const card = addSlottedCard(container);
-    // jsdom does not cascade custom properties, so the card's computed value is stubbed
-    vi.spyOn(window, 'getComputedStyle').mockReturnValue({
-      getPropertyValue: (property: string) =>
-        property === '--dynamic-views-anim-duration-fast' ? duration : '',
-    } as unknown as CSSStyleDeclaration);
-    return { container, card };
-  }
-
-  // The card's out-transition runs on this variable, which follows the theme's
-  // --anim-duration-fast. The old fixed 150ms dropped the raise mid-transition
-  // under any slower theme, letting neighbours paint over the shrinking card.
-  it('holds the raise for the transition duration the card resolves', () => {
-    const { container, card } = raisedCardWithDuration('300ms');
-
-    deferContainerHoverDrop(card);
-    vi.advanceTimersByTime(150);
-    expect(container.classList.contains('has-hover-card')).toBe(true);
-
-    vi.advanceTimersByTime(160);
-    expect(container.classList.contains('has-hover-card')).toBe(false);
-    vi.restoreAllMocks();
-  });
-
-  it('reads a duration written in seconds', () => {
-    const { container, card } = raisedCardWithDuration('0.3s');
-
-    deferContainerHoverDrop(card);
-    vi.advanceTimersByTime(300);
-    expect(container.classList.contains('has-hover-card')).toBe(true);
-
-    vi.advanceTimersByTime(10);
-    expect(container.classList.contains('has-hover-card')).toBe(false);
-    vi.restoreAllMocks();
-  });
-
-  // Two exits in a row each arm a drop, and the first to fire leaves the second nothing to do
-  it('reads no slot once an earlier drop has taken the class down', () => {
-    const container = document.createElement('div');
-    container.classList.add('bases-cards-group', 'has-hover-card');
-    const card = addSlottedCard(container);
-    const readChildren = vi.spyOn(container, 'children', 'get');
-
-    deferContainerHoverDrop(card);
-    container.classList.remove('has-hover-card');
-    vi.advanceTimersByTime(150);
-
-    expect(readChildren).not.toHaveBeenCalled();
-    expect(container.classList.contains('has-hover-card')).toBe(false);
-    readChildren.mockRestore();
-  });
-});
-
 /** Nest a card inside the given ancestors, outermost first, each a class string plus optional data-type. */
 function cardInside(...ancestors: Array<{ cls: string; type?: string }>): {
   card: HTMLElement;
@@ -962,49 +802,6 @@ describe('cardReadsHoverScale', () => {
       { cls: 'bases-view' }
     );
     expect(cardReadsHoverScale(card)).toBe(false);
-  });
-});
-
-describe('containerReadsHoverCard', () => {
-  afterEach(() => {
-    document.body.className = '';
-    document.body.replaceChildren();
-  });
-
-  const BASES_LEAF = { cls: 'workspace-leaf-content', type: 'bases' };
-
-  // Both hover effects are off by default, and they are the raise's only reason to exist
-  it('is false for a card in a Bases leaf with neither Enlarge nor Lift on', () => {
-    const { card } = cardInside(BASES_LEAF);
-    expect(containerReadsHoverCard(card)).toBe(false);
-  });
-
-  it.each([
-    'dynamic-views-card-hover-enlarge',
-    'dynamic-views-card-hover-lift',
-  ])('is true under %s for a card in a Bases leaf on desktop', (effect) => {
-    document.body.classList.add(effect);
-    const { card } = cardInside(BASES_LEAF);
-    expect(containerReadsHoverCard(card)).toBe(true);
-  });
-
-  it('is false under a body carrying is-mobile, Enlarge on or not', () => {
-    document.body.classList.add(
-      'dynamic-views-card-hover-enlarge',
-      'is-mobile'
-    );
-    const { card } = cardInside(BASES_LEAF);
-    expect(containerReadsHoverCard(card)).toBe(false);
-  });
-
-  it('is false for a card in a note, Enlarge on or not', () => {
-    document.body.classList.add('dynamic-views-card-hover-enlarge');
-    const { card } = cardInside(
-      { cls: 'workspace-leaf-content', type: 'markdown' },
-      { cls: 'internal-embed bases-embed' },
-      { cls: 'bases-view' }
-    );
-    expect(containerReadsHoverCard(card)).toBe(false);
   });
 });
 

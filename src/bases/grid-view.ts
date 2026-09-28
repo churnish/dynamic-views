@@ -20,7 +20,7 @@ import {
 } from '../core/data-transform';
 import { getCardSpacing } from '../utils/card-spacing';
 import { applyHoverScale, cardReadsHoverScale } from '../core/hover-and-touch';
-import { GRID_VIEW_TYPE, PLUGIN_SETTINGS } from '../constants';
+import { GRID_VIEW_TYPE } from '../constants';
 import {
   computeRenderHashes,
   detectEntryChanges,
@@ -31,6 +31,13 @@ import {
 } from './change-detection';
 import { CardViewShared, findGroupFirstIndex } from './card-view-shared';
 import {
+  captureScrollPin,
+  scrollerAnchors,
+  scrollPinDrift,
+  type ScrollPin,
+} from './scroll-pin';
+import {
+  hasStaleScrollGradients,
   initializeScrollGradients,
   initializeScrollGradientsForCards,
 } from '../core/scroll-gradient';
@@ -105,6 +112,8 @@ import {
   VirtualItem,
   measureScalableHeight,
   estimateUnmountedHeight,
+  measuredHeightsByPath,
+  medianMeasuredHeight,
   getScrollAnchor,
   getAnchorTop,
   nextScrollDirection,
@@ -119,8 +128,14 @@ import {
   COVER_ROW_EQUALIZE,
   POSTER_ROW_EQUALIZE,
   equalizeRowRatios,
+  rememberedRatiosOf,
+  rowEqualizeApplies,
+  rowRatioFromModel,
+  seedRowRatio,
   type RowEqualizeContext,
+  type RowMemberRatioSource,
 } from './grid-equalize';
+import { getCachedAspectRatio } from '../core/image-loader';
 
 function setHoverScaleForCards(cards: HTMLElement[]): void {
   // Every card in a batch shares one view, so the first answers for all; skipping also skips the layout reads below.
@@ -233,14 +248,14 @@ export class DynamicViewsGridView extends CardViewShared {
   private cachedGroupOffsets = new Map<string | undefined, number>();
   private groupOffsetsDirty = true;
   private hasUserScrolled = false;
-  private compensatingScrollCount = 0;
+  /** How many withScrollPin passes are running — a pass nested in another neither captures nor corrects, since the outer pin measures the whole of it. */
+  private scrollPinDepth = 0;
   private committedRow: {
     groupKey: string | undefined;
     rowStart: number;
     reverse: boolean;
   } | null = null;
   // Scroll direction + velocity tracking (Phase 1 committed-row ordering)
-  private lastSyncScrollTop = 0;
   private lastSyncTime = 0;
   private hasCommittedAnyRow = false;
   private jumpPending = false;
@@ -261,6 +276,8 @@ export class DynamicViewsGridView extends CardViewShared {
   private isMountRemeasuring = false;
   private frameMountCount: number = 0;
   private newlyMountedEls: HTMLElement[] = [];
+  /** Set while a windowed re-render or a large group expansion mounts its window. mountVirtualItem fades every mount in from transparent, and those cards must paint at once, as a full render's do; back/forward restore keeps the fade. */
+  private suppressMountFadeIn = false;
   private lastMeasuredCardWidth = 0;
   private cardVerticalPadding: number | null = null;
   // WebKit momentum mitigation state (all gated on this.measureLane)
@@ -422,6 +439,12 @@ export class DynamicViewsGridView extends CardViewShared {
     // Clamp: a budget-truncated preceding group renders fewer cards than its data count
     const startIndex = Math.min(precedingEntries, this.virtualItems.length);
 
+    // A large group mounts only the window around the pane, as a large full render does
+    const windowedExpand = entries.length > DEFERRED_MOUNT_THRESHOLD;
+    const placeholderHeight = windowedExpand
+      ? medianMeasuredHeight(measuredHeightsByPath(this.virtualItems))
+      : 0;
+
     this.isLayoutBusy = true;
 
     try {
@@ -430,6 +453,19 @@ export class DynamicViewsGridView extends CardViewShared {
       const newItems: VirtualItem[] = [];
 
       for (let i = 0; i < cards.length; i++) {
+        if (windowedExpand) {
+          newItems.push(
+            this.createPlaceholderItem(
+              groupEl,
+              cards[i],
+              entries[i],
+              groupKey,
+              startIndex + i,
+              placeholderHeight
+            )
+          );
+          continue;
+        }
         const slot = this.createCardSlot(groupEl);
         const handle = this.renderCard(
           slot,
@@ -458,29 +494,37 @@ export class DynamicViewsGridView extends CardViewShared {
       this.virtualItemCount = this.virtualItems.length;
       this.previousVirtualItemCount = this.virtualItemCount;
 
-      // Post-render hooks scoped to this group
-      const groupCards = Array.from(
-        groupEl.querySelectorAll<HTMLElement>('.card')
-      );
-      syncResponsiveClasses(groupCards, settings.compactBreakpoint);
-      initializeScrollGradients(groupEl);
-      initializeTextPreviewClamp(groupEl);
-      setHoverScaleForCards(groupCards);
-      this.cardRenderer.clipPosterCards(groupCards);
+      if (windowedExpand) {
+        // The post-render hooks below have no cards to work on here: mountDeferredCards runs them on the window it mounts
+        this.measurePlaceholdersAndMarkUnmounted(newItems);
+        // A view whose every group was collapsed at render has never measured a card width, and onMountRemeasure bails without one, leaving the window's cards height-locked
+        if (this.lastMeasuredCardWidth <= 0) {
+          this.lastMeasuredCardWidth = newItems[0]?.width ?? 0;
+        }
+      } else {
+        // Post-render hooks scoped to this group
+        const groupCards = Array.from(
+          groupEl.querySelectorAll<HTMLElement>('.card')
+        );
+        syncResponsiveClasses(groupCards, settings.compactBreakpoint);
+        initializeScrollGradients(groupEl);
+        initializeTextPreviewClamp(groupEl);
+        setHoverScaleForCards(groupCards);
+        this.cardRenderer.clipPosterCards(groupCards);
 
-      // Measure new card positions
-      for (const item of newItems) {
-        if (item.el && item.height === 0) {
-          this.cacheCardVerticalPadding(item.el);
-          const groupContainer = this.groupContainers.get(item.groupKey);
-          item.y = item.el.offsetTop - (groupContainer?.offsetTop ?? 0);
-          item.x = item.el.offsetLeft - (groupContainer?.offsetLeft ?? 0);
-          item.height = item.el.offsetHeight;
-          item.width = item.el.offsetWidth;
-          item.measuredHeight = item.height;
-          item.measuredAtWidth = item.width;
-          item.scalableHeight = measureScalableHeight(item.el);
-          item.fixedHeight = item.measuredHeight - item.scalableHeight;
+        // Measure new card positions
+        for (const item of newItems) {
+          if (item.el && item.height === 0) {
+            this.cacheCardVerticalPadding(item.el);
+            item.y = item.el.offsetTop;
+            item.x = item.el.offsetLeft;
+            item.height = item.el.offsetHeight;
+            item.width = item.el.offsetWidth;
+            item.measuredHeight = item.height;
+            item.measuredAtWidth = item.width;
+            item.scalableHeight = measureScalableHeight(item.el);
+            item.fixedHeight = item.measuredHeight - item.scalableHeight;
+          }
         }
       }
       this.refreshGroupOffsets();
@@ -488,6 +532,16 @@ export class DynamicViewsGridView extends CardViewShared {
       // Clear in finally so a render throw cannot strand the flag — a stuck
       // isLayoutBusy blocks every future virtual-scroll sync
       this.isLayoutBusy = false;
+    }
+    // After the finally: inside the busy window onMountRemeasure would defer, leaving the window's cards height-locked
+    if (windowedExpand) {
+      this.hasUserScrolled = true;
+      this.suppressMountFadeIn = true;
+      try {
+        this.mountDeferredCards();
+      } finally {
+        this.suppressMountFadeIn = false;
+      }
     }
     // Immediate cull: expanding a large group can dump many cards into DOM
     if (this.hasUserScrolled) this.syncVirtualScroll();
@@ -579,6 +633,8 @@ export class DynamicViewsGridView extends CardViewShared {
       plugin,
       this.updateLayoutRef
     );
+    // The renderer calls this on every cover, poster and backdrop load and on the all-failed path: a taller image landing in an already-equalized row resizes no card, so the card observer alone would never re-equalize it
+    this.updateLayoutRef.current = () => this.scheduleRowEqualize();
 
     // Get plugin settings for feature flags
     const pluginSettings = plugin.persistenceManager.getPluginSettings();
@@ -658,6 +714,10 @@ export class DynamicViewsGridView extends CardViewShared {
       this.win.cancelAnimationFrame(this.cardResizeRafId);
       this.cardResizeRafId = null;
     }
+    if (this.rowEqualizeRafId !== null) {
+      this.win.cancelAnimationFrame(this.rowEqualizeRafId);
+      this.rowEqualizeRafId = null;
+    }
     if (this.resizeRafId !== null) {
       this.win.cancelAnimationFrame(this.resizeRafId);
       this.resizeRafId = null;
@@ -701,12 +761,7 @@ export class DynamicViewsGridView extends CardViewShared {
       IMAGE_ASPECT_RATIO_VAR
     );
     const textPreviewLinesBefore = this.readTextPreviewLines();
-    applyCssOnlySettings(
-      this.config,
-      this.containerEl,
-      this.plugin?.persistenceManager.getPluginSettings()
-        .subtitleOverflowScroll ?? PLUGIN_SETTINGS.subtitleOverflowScroll
-    );
+    applyCssOnlySettings(this.config, this.containerEl);
     // A RAISED image ratio changes no layout by itself, so nothing would schedule
     // the equalize pass that the new ratio needs. equalizeRowHeights writes
     // --row-cover-aspect-ratio / --row-poster-aspect-ratio as literals, and the
@@ -724,7 +779,7 @@ export class DynamicViewsGridView extends CardViewShared {
     ) {
       this.scheduleMountRemeasure();
     }
-    // Re-measure per-paragraph clamps after a CSS-only line count change (keep-newlines only) — the one write on this fast path they read, so any other update skips the walk over every text preview.
+    // Re-measure per-paragraph clamps after a CSS-only line count change (previews split into paragraphs only) — the one write on this fast path they read, so any other update skips the walk over every text preview.
     if (this.readTextPreviewLines() !== textPreviewLinesBefore) {
       initializeTextPreviewClamp(this.containerEl);
     }
@@ -785,6 +840,39 @@ export class DynamicViewsGridView extends CardViewShared {
       this.win.cancelAnimationFrame(this.cardResizeRafId);
       this.cardResizeRafId = null;
     }
+    if (this.rowEqualizeRafId !== null) {
+      this.win.cancelAnimationFrame(this.rowEqualizeRafId);
+      this.rowEqualizeRafId = null;
+    }
+  }
+
+  private rowEqualizeRafId: number | null = null;
+
+  /** Re-equalize the rows a frame after an image loads or fails. On a full render with cached images this runs one pass ahead of the card observer's first delivery, which repeats it, because that delivery is not yet scheduled when the load fires. */
+  private scheduleRowEqualize(): void {
+    // A pending card observer frame already runs remeasureMountedCards() then equalizeRowHeights()
+    if (this.rowEqualizeRafId !== null || this.cardResizeRafId !== null) return;
+    this.rowEqualizeRafId = this.win.requestAnimationFrame(() => {
+      this.rowEqualizeRafId = null;
+      // The pending onMountRemeasure ends in equalizeRowHeights()
+      if (this.mountRemeasureTimeout !== null) return;
+      // appendBatch holds the flag across its await, and its finally re-issues the queued remeasure; a dirty flag set here would wait on desktop until an unrelated mount
+      if (this.isLayoutBusy) {
+        this.scheduleMountRemeasure();
+        return;
+      }
+      // onMountRemeasure's trailing frame or releaseScrollMountLocks() runs the pass. The momentum test is the card observer's: an equalize mid-momentum reflows Grid rows during WebKit's inertial scroll, and images load throughout one.
+      if (
+        this.isMountRemeasuring ||
+        (this.measureLane &&
+          !this.touchActive &&
+          performance.now() - this.lastTouchEndTime < MOMENTUM_GUARD_MS)
+      ) {
+        this.cardResizeDirty = true;
+        return;
+      }
+      this.equalizeRowHeights();
+    });
   }
   // #endregion Lifecycle
   // #region Data processing
@@ -942,6 +1030,8 @@ export class DynamicViewsGridView extends CardViewShared {
         if (!this.restoreEphemeralScroll()) {
           this.scrollPreservation?.restoreAfterRender();
         }
+        // This restore is complete too — see the clear at the end of a full render
+        this.deferredMountState = null;
 
         // Viewport may be underfilled after CSS-only setting change or
         // duplicate onDataUpdated killing the batch chain mid-append
@@ -1171,11 +1261,18 @@ export class DynamicViewsGridView extends CardViewShared {
         }
       }
 
+      // Read while the previous render's items are still in place
+      const previousHeights = measuredHeightsByPath(this.virtualItems);
       // Use deferredMountState (persists across render cycles) instead of
       // scrollRestoreState (consumed by restoreEphemeralScroll mid-render)
       const useDeferredMount =
         !!this.deferredMountState &&
         this.virtualItemCount > DEFERRED_MOUNT_THRESHOLD;
+      // A large re-render mounts only the window too: rendering every card cost 466ms of long tasks at 985 cards, nearly all of it layout and measurement of the mounted cards
+      const windowedRender =
+        useDeferredMount ||
+        (previousHeights.size > 0 &&
+          this.virtualItemCount > DEFERRED_MOUNT_THRESHOLD);
 
       const cols = this.calculateColumnCount(settings);
 
@@ -1184,8 +1281,11 @@ export class DynamicViewsGridView extends CardViewShared {
         // Grid columns — each row contains `cols` entries, so divide total
         // scroll height by number of rows, not total entry count.
         const estimatedRows = Math.ceil(this.deferredMountState!.count / cols);
-        this.ephemeralEstimatedHeight =
-          this.deferredMountState!.height / estimatedRows;
+        // Whole pixels, like every other estimate: a fractional placeholder height shifts the rows below by an amount no scrollTop correction can match
+        this.ephemeralEstimatedHeight = Math.max(
+          1,
+          Math.round(this.deferredMountState!.height / estimatedRows)
+        );
       }
 
       // Set CSS variables for grid layout
@@ -1339,6 +1439,11 @@ export class DynamicViewsGridView extends CardViewShared {
         visibleProperties
       );
 
+      // Placeholder height for a card with no previous height: restore reads the saved scroll state, a re-render the previous render's median
+      const fallbackHeight = useDeferredMount
+        ? this.ephemeralEstimatedHeight!
+        : medianMeasuredHeight(previousHeights);
+
       // Render groups with headers
       let displayedSoFar = 0;
       for (const processedGroup of processedGroups) {
@@ -1355,7 +1460,7 @@ export class DynamicViewsGridView extends CardViewShared {
         // but always render collapsed group headers (they cost 0 cards)
         if (displayedSoFar >= this.virtualItemCount && !isCollapsed) break;
 
-        // Wrap header + group in a section: the section is the offset parent both the cards and their group container measure against
+        // Wrap header + group in a section — ungrouped, the section is the cards' offset parent (see measureAllCardPositions)
         const sectionEl = feedEl.createDiv('dynamic-views-group-section');
 
         // Render group header (always visible, with chevron)
@@ -1402,36 +1507,18 @@ export class DynamicViewsGridView extends CardViewShared {
           const card = cards[i];
           const entry = groupEntries[i];
 
-          if (useDeferredMount) {
-            // Styles go in the callback, which createEl runs before parenting —
-            // so the item's slot enters the DOM as its placeholder, already sized, in one mutation.
-            const placeholder = groupEl.createDiv(
-              { cls: [CARD_SLOT_CLASS, 'dynamic-views-grid-placeholder'] },
-              (el) => {
-                el.style.height = `${this.ephemeralEstimatedHeight}px`;
-                el.style.minHeight = `${this.ephemeralEstimatedHeight}px`;
-              }
+          if (windowedRender) {
+            // A Grid item's height is its row's, so the placeholders reproduce the rows exactly only while order and column count hold; mounts correct the rest
+            this.virtualItems.push(
+              this.createPlaceholderItem(
+                groupEl,
+                card,
+                entry,
+                groupKey,
+                displayedSoFar + i,
+                previousHeights.get(card.path) ?? fallbackHeight
+              )
             );
-            const item: VirtualItem = {
-              index: displayedSoFar + i,
-              x: 0,
-              y: 0,
-              width: 0,
-              height: 0,
-              measuredHeight: 0,
-              measuredAtWidth: 0,
-              scalableHeight: 0,
-              fixedHeight: 0,
-              col: 0,
-              cardData: card,
-              entry,
-              groupKey,
-              hasBeenMounted: false,
-              el: placeholder, // temporary — for position measurement
-              handle: null,
-            };
-            this.cardSlots.set(item, placeholder);
-            this.virtualItems.push(item);
           } else {
             const slot = this.createCardSlot(groupEl);
             const handle = this.renderCard(
@@ -1463,7 +1550,7 @@ export class DynamicViewsGridView extends CardViewShared {
       // Track state for batch append
       this.previousVirtualItemCount = displayedSoFar;
 
-      if (!useDeferredMount) {
+      if (!windowedRender) {
         const renderedCards = Array.from(
           feedEl.querySelectorAll<HTMLElement>('.card')
         );
@@ -1477,30 +1564,9 @@ export class DynamicViewsGridView extends CardViewShared {
 
       this.rebuildGroupIndex();
 
-      if (useDeferredMount) {
-        // Read positions from placeholder DOM — skip cacheCardVerticalPadding
-        // and measureScalableHeight which read card internals.
-        // Leave measuredAtWidth at 0 so estimateUnmountedHeight uses the
-        // fallback (item.height) instead of scalable/fixed math that yields 0.
-        for (const item of this.virtualItems) {
-          if (!item.el || item.handle) continue;
-          const groupContainer = this.groupContainers.get(item.groupKey);
-          item.y = item.el.offsetTop - (groupContainer?.offsetTop ?? 0);
-          item.x = item.el.offsetLeft - (groupContainer?.offsetLeft ?? 0);
-          item.height = item.el.offsetHeight;
-          item.width = item.el.offsetWidth;
-          item.measuredHeight = item.height;
-          // measuredAtWidth stays 0 — prevents estimateUnmountedHeight from
-          // computing 0 via scalableHeight(0) * ratio + fixedHeight(0)
-        }
+      if (windowedRender) {
+        this.measurePlaceholdersAndMarkUnmounted(this.virtualItems);
         this.lastMeasuredCardWidth = this.virtualItems[0]?.width ?? 0;
-
-        // Convert to unmounted state — matches unmountVirtualItem convention
-        for (const item of this.virtualItems) {
-          if (!item.el || item.handle) continue;
-          this.placeholderEls.set(item, item.el);
-          item.el = null;
-        }
       } else {
         this.measureAllCardPositions();
       }
@@ -1508,7 +1574,7 @@ export class DynamicViewsGridView extends CardViewShared {
       this.refreshGroupOffsets();
 
       this.setupCardResizeObserver();
-      if (!useDeferredMount) {
+      if (!windowedRender) {
         for (const item of this.virtualItems) {
           if (item.el) this.cardResizeObserver!.observe(item.el);
         }
@@ -1638,8 +1704,7 @@ export class DynamicViewsGridView extends CardViewShared {
                   this.lastMeasuredCardWidth = newCardWidth;
                   for (const item of this.virtualItems) {
                     if (item.el) {
-                      const groupEl = this.groupContainers.get(item.groupKey);
-                      item.x = item.el.offsetLeft - (groupEl?.offsetLeft ?? 0);
+                      item.x = item.el.offsetLeft;
                       item.height = item.el.offsetHeight;
                       item.width = item.el.offsetWidth;
                       item.measuredHeight = item.height;
@@ -1699,7 +1764,6 @@ export class DynamicViewsGridView extends CardViewShared {
                   const mountedCards = this.virtualItems
                     .filter((v) => v.el)
                     .map((v) => v.el!);
-                  setHoverScaleForCards(mountedCards);
                   syncResponsiveClasses(
                     mountedCards,
                     rvSettings.compactBreakpoint
@@ -1726,7 +1790,6 @@ export class DynamicViewsGridView extends CardViewShared {
                       feed.querySelectorAll<HTMLElement>('.card')
                     );
                     syncResponsiveClasses(cards, rvSettings.compactBreakpoint);
-                    setHoverScaleForCards(cards);
                     initializeScrollGradients(feed);
                   });
                 }
@@ -1753,8 +1816,8 @@ export class DynamicViewsGridView extends CardViewShared {
               updateColumns();
             }
             // Same width restored and nothing was deferred: the layout cannot have
-            // changed, so the repair pass (querySelectorAll + hover scale +
-            // responsive classes + gradients over every card, one forced layout)
+            // changed, so the repair pass (querySelectorAll + responsive classes +
+            // gradients over every card, one forced layout)
             // is pure waste on an ordinary tab return. Masonry skips the same way
             // via its width-equality return. Changes arriving while hidden come
             // back through pendingHiddenRender, not through this pass.
@@ -1827,14 +1890,20 @@ export class DynamicViewsGridView extends CardViewShared {
       // After the scroll restore above, so nothing overwrites it.
       if (searchGroupTarget) this.scrollToSearchGroupTarget(searchGroupTarget);
 
-      if (useDeferredMount) {
+      if (windowedRender) {
         this.hasUserScrolled = true;
         this.refreshGroupOffsets();
-        this.mountDeferredCards();
-        this.deferredMountState = null;
+        this.suppressMountFadeIn = !useDeferredMount;
+        try {
+          this.mountDeferredCards();
+        } finally {
+          this.suppressMountFadeIn = false;
+        }
         // Remove scaffolding min-height — real rows now drive container height
         this.feedContainerRef.current?.style.removeProperty('min-height');
       }
+      // Every completed full render retires the restore copy: a restore that stayed at or under DEFERRED_MOUNT_THRESHOLD left it set, and a later render above the threshold would size its placeholders and feed min-height from the stale count and height
+      this.deferredMountState = null;
 
       // Remove height preservation now that scroll is restored
       this.containerEl.removeClass('dynamic-views-height-preserved');
@@ -1952,6 +2021,8 @@ export class DynamicViewsGridView extends CardViewShared {
     if (!this.restoreEphemeralScroll()) {
       this.scrollPreservation?.restoreAfterRender();
     }
+    // This restore is complete too — see the clear at the end of a full render
+    this.deferredMountState = null;
   }
 
   /** Update only changed cards in-place without full re-render */
@@ -2030,6 +2101,11 @@ export class DynamicViewsGridView extends CardViewShared {
         const oldCard = vItem.cardData;
         vItem.cardData = newCard;
         vItem.entry = freshEntry;
+        // The shapes the old picture left for the row seed no longer describe this card
+        if (SharedCardRenderer.hasImageChanged(oldCard, newCard)) {
+          vItem.lastKnownImageRatio = undefined;
+          vItem.lastKnownRowRatio = undefined;
+        }
 
         // Unmounted: skip DOM update (next mount uses fresh cardData)
         if (!vItem.el) continue;
@@ -2065,7 +2141,6 @@ export class DynamicViewsGridView extends CardViewShared {
           handle.el.style.height = `${vItem.height}px`;
           handle.el.addClass('dynamic-views-height-locked');
           syncResponsiveClasses([handle.el], settings.compactBreakpoint);
-          setHoverScaleForCards([handle.el]);
           this.newlyMountedEls.push(handle.el);
           this.scheduleMountRemeasure();
         } else {
@@ -2091,12 +2166,8 @@ export class DynamicViewsGridView extends CardViewShared {
     if (clippableCards.length > 0)
       clipPosterStaticOverflowBatch(clippableCards);
 
-    // Re-initialize scroll gradients (property widths may have changed) on the rebuilt cards alone — no other card's rows changed. Replaced cards get theirs from the deferred mount pass. Content-hidden cards skipped, as the container-wide pass did: their rows have no layout to read.
-    initializeScrollGradientsForCards(
-      contentUpdatedCardEls.filter(
-        (c) => !c.classList.contains(CONTENT_HIDDEN_CLASS)
-      )
-    );
+    // Re-initialize scroll gradients (property widths may have changed) on the rebuilt cards alone — no other card's rows changed. Replaced cards get theirs from the deferred mount pass. A content-hidden card is skipped inside, its rows having no layout to read, and marked for its reveal to refresh.
+    initializeScrollGradientsForCards(contentUpdatedCardEls);
   }
   // #endregion Card rendering
   // #region Infinite scroll
@@ -2286,7 +2357,7 @@ export class DynamicViewsGridView extends CardViewShared {
           // Same group as last - append to existing container
           groupEl = this.lastGroup.container;
         } else {
-          // Wrap header + group in a section: the section is the offset parent both the cards and their group container measure against
+          // Wrap header + group in a section — ungrouped, the section is the cards' offset parent (see measureAllCardPositions)
           const sectionEl = this.feedContainerRef.current.createDiv(
             'dynamic-views-group-section'
           );
@@ -2371,7 +2442,6 @@ export class DynamicViewsGridView extends CardViewShared {
         // re-scanning old content-hidden cards in the container)
         initializeScrollGradientsForCards(newCardEls);
         initializeTextPreviewClampForCards(newCardEls);
-        setHoverScaleForCards(newCardEls);
         this.cardRenderer.clipPosterCards(newCardEls);
       }
 
@@ -2380,9 +2450,8 @@ export class DynamicViewsGridView extends CardViewShared {
       for (const item of this.virtualItems) {
         if (item.el && item.height === 0) {
           this.cacheCardVerticalPadding(item.el);
-          const groupContainer = this.groupContainers.get(item.groupKey);
-          item.y = item.el.offsetTop - (groupContainer?.offsetTop ?? 0);
-          item.x = item.el.offsetLeft - (groupContainer?.offsetLeft ?? 0);
+          item.y = item.el.offsetTop;
+          item.x = item.el.offsetLeft;
           item.height = item.el.offsetHeight;
           item.width = item.el.offsetWidth;
           item.measuredHeight = item.height;
@@ -2458,10 +2527,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Skip sync for programmatic scroll compensation — positions were
       // just recalculated, syncing would cascade into another remeasure
-      if (this.compensatingScrollCount > 0) {
-        this.compensatingScrollCount--;
-        return;
-      }
+      if (this.takeCompensationEcho()) return;
 
       if (!this.hasUserScrolled) {
         this.hasUserScrolled = true;
@@ -2595,6 +2661,45 @@ export class DynamicViewsGridView extends CardViewShared {
     return item;
   }
 
+  /** An item whose card is not rendered yet: its slot goes in as a placeholder of `height`, which the windowed render and the large group expansion then measure and leave unmounted. */
+  private createPlaceholderItem(
+    groupEl: HTMLElement,
+    card: CardData,
+    entry: BasesEntry,
+    groupKey: string | undefined,
+    index: number,
+    height: number
+  ): VirtualItem {
+    // Styles go in the callback, which createEl runs before parenting — so the item's slot enters the DOM as its placeholder, already sized, in one mutation.
+    const placeholder = groupEl.createDiv(
+      { cls: [CARD_SLOT_CLASS, 'dynamic-views-grid-placeholder'] },
+      (el) => {
+        el.style.height = `${height}px`;
+        el.style.minHeight = `${height}px`;
+      }
+    );
+    const item: VirtualItem = {
+      index,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      measuredHeight: 0,
+      measuredAtWidth: 0,
+      scalableHeight: 0,
+      fixedHeight: 0,
+      col: 0,
+      cardData: card,
+      entry,
+      groupKey,
+      hasBeenMounted: false,
+      el: placeholder, // temporary — for position measurement
+      handle: null,
+    };
+    this.cardSlots.set(item, placeholder);
+    return item;
+  }
+
   private rebuildGroupIndex(): void {
     this.virtualItemsByGroup.clear();
     for (let i = 0; i < this.virtualItems.length; i++) {
@@ -2647,15 +2752,12 @@ export class DynamicViewsGridView extends CardViewShared {
   }
 
   private measureAllCardPositions(): void {
-    // Both card and groupContainer share .dynamic-views-group-section as
-    // offsetParent (has position: relative). Subtraction gives position
-    // relative to the .dynamic-views-group (cards container).
+    // offsetTop is group-relative in both modes — grouped, the group is the offsetParent; ungrouped, the section is, and the group sits at its top — and it agrees with cachedGroupOffsets and recomputeYPositions only while the group has no top padding or border, and, ungrouped, no top margin.
     for (const item of this.virtualItems) {
       if (!item.el) continue;
       this.cacheCardVerticalPadding(item.el);
-      const groupContainer = this.groupContainers.get(item.groupKey);
-      item.y = item.el.offsetTop - (groupContainer?.offsetTop ?? 0);
-      item.x = item.el.offsetLeft - (groupContainer?.offsetLeft ?? 0);
+      item.y = item.el.offsetTop;
+      item.x = item.el.offsetLeft;
       item.height = item.el.offsetHeight;
       item.width = item.el.offsetWidth;
       item.measuredHeight = item.height;
@@ -2664,6 +2766,28 @@ export class DynamicViewsGridView extends CardViewShared {
       item.fixedHeight = item.measuredHeight - item.scalableHeight;
     }
     this.lastMeasuredCardWidth = this.virtualItems[0]?.width ?? 0;
+  }
+
+  /** Read each placeholder item's position and size off its slot (the same bare reads as measureAllCardPositions), then leave the item unmounted with the slot as its placeholder, as unmountVirtualItem does. Mounted items are skipped. */
+  private measurePlaceholdersAndMarkUnmounted(
+    items: readonly VirtualItem[]
+  ): void {
+    // Skips cacheCardVerticalPadding and measureScalableHeight, which read card internals, and leaves measuredAtWidth at 0 so estimateUnmountedHeight uses the fallback (item.height) instead of scalable/fixed math that yields 0
+    for (const item of items) {
+      if (!item.el || item.handle) continue;
+      item.y = item.el.offsetTop;
+      item.x = item.el.offsetLeft;
+      item.height = item.el.offsetHeight;
+      item.width = item.el.offsetWidth;
+      item.measuredHeight = item.height;
+    }
+
+    // Convert to unmounted state — matches unmountVirtualItem convention
+    for (const item of items) {
+      if (!item.el || item.handle) continue;
+      this.placeholderEls.set(item, item.el);
+      item.el = null;
+    }
   }
 
   private updateCachedGroupOffsets(force = false): void {
@@ -2708,6 +2832,15 @@ export class DynamicViewsGridView extends CardViewShared {
       this.focusState.hoveredEl = null;
     }
 
+    // What the card knew about its shape, kept for the remount's row seed. Inline reads only: no layout mid-scroll.
+    const remembered = rememberedRatiosOf(item.el);
+    if (remembered.imageRatio !== undefined) {
+      item.lastKnownImageRatio = remembered.imageRatio;
+    }
+    if (remembered.rowRatio !== undefined) {
+      item.lastKnownRowRatio = remembered.rowRatio;
+    }
+
     // The item's slot becomes its placeholder again, sized before it regains its box, and then the card (its only child) is removed; the old replaceWith swap was a mid-list removal and insertion.
     const slot = this.cardSlots.get(item)!;
     slot.style.height = `${item.height}px`;
@@ -2723,6 +2856,66 @@ export class DynamicViewsGridView extends CardViewShared {
     releaseCardImages(item.el);
     item.el = null;
     item.handle = null;
+  }
+
+  /** The slider ratio as the CSS sees it: the container's inline variable, which the CSS-only fast path writes ahead of any re-render, else the resolved setting. */
+  private sliderRatioOf(settings: ResolvedSettings): number {
+    const inline = parseFloat(
+      this.containerEl.style.getPropertyValue(IMAGE_ASPECT_RATIO_VAR)
+    );
+    return Number.isNaN(inline) ? settings.imageRatio : inline;
+  }
+
+  /** The image set a card shows, or will show at its next mount: its CardData once a mount has patched it, else the content cache that patch reads from. */
+  private imageUrlsOf(item: VirtualItem): readonly string[] {
+    const urls =
+      item.cardData.imageUrl ??
+      this.contentCache.images.get(item.entry.file)?.images;
+    if (!urls) return [];
+    return Array.isArray(urls) ? urls : [urls];
+  }
+
+  /** Seeds the mounting card's row ratio from every VirtualItem in its row, mounted or not, before its first height read. See rowRatioFromModel for the source order and the failure this prevents. */
+  private seedRowRatiosFromModel(
+    item: VirtualItem,
+    cardEl: HTMLElement,
+    settings: ResolvedSettings
+  ): void {
+    // The two configs' formats exclude each other, so at most one applies; resolving it first spares the row walk on every mount it would be discarded for (crop fit, thumbnails, side covers)
+    const config = [COVER_ROW_EQUALIZE, POSTER_ROW_EQUALIZE].find((candidate) =>
+      rowEqualizeApplies(candidate, settings)
+    );
+    if (!config || !config.matchCard(cardEl)) return;
+    const columns = this.lastColumnCount;
+    const groupItems = this.virtualItemsByGroup.get(item.groupKey);
+    if (columns <= 0 || !groupItems?.length) return;
+    // Group arrays are contiguous slices of virtualItems, so the group-relative index is a subtraction; the identity check guards that assumption and falls back to a scan
+    let groupIndex = item.index - groupItems[0].index;
+    if (groupItems[groupIndex] !== item) groupIndex = groupItems.indexOf(item);
+    if (groupIndex < 0) return;
+    const rowStart = groupIndex - (groupIndex % columns);
+    const rowEnd = Math.min(rowStart + columns, groupItems.length);
+    const members: RowMemberRatioSource[] = [];
+    for (let j = rowStart; j < rowEnd; j++) {
+      const member = groupItems[j];
+      members.push({
+        // The mounting card is not item.el yet; the element just rendered is what carries this mount's cache hit
+        el: member === item ? cardEl : member.el,
+        lastKnownImageRatio: member.lastKnownImageRatio,
+        lastKnownRowRatio: member.lastKnownRowRatio,
+        imageUrls: this.imageUrlsOf(member),
+      });
+    }
+    seedRowRatio(
+      cardEl,
+      config,
+      rowRatioFromModel(
+        config,
+        members,
+        getCachedAspectRatio,
+        this.sliderRatioOf(settings)
+      )
+    );
   }
 
   private mountVirtualItem(
@@ -2769,11 +2962,12 @@ export class DynamicViewsGridView extends CardViewShared {
 
     const isRemount = item.hasBeenMounted;
     item.hasBeenMounted = true;
+    // Before any height read: a cover whose ratio is not known yet otherwise takes the slider height, in the lane and on first layout alike. Sourced from the model, not mounted neighbors — mid-momentum every neighbor is a fresh remount without the row variable, and a card mounting first in its row has none at all.
+    this.seedRowRatiosFromModel(item, handle.el, settings);
 
     if (this.measureLane) {
       // WebKit: render into measurement lane, run ALL deferred passes, read height
       syncResponsiveClasses([handle.el], settings.compactBreakpoint);
-      setHoverScaleForCards([handle.el]);
       initializeScrollGradientsForCards([handle.el]);
       initializeTextPreviewClampForCards([handle.el]);
 
@@ -2785,7 +2979,7 @@ export class DynamicViewsGridView extends CardViewShared {
       handle.el.style.height = `${item.height}px`;
       handle.el.classList.add('dynamic-views-height-locked');
       this.scrollMountLockedEls.add(handle.el);
-      handle.el.classList.add('card-fade-in');
+      if (!this.suppressMountFadeIn) handle.el.classList.add('card-fade-in');
       if (isRemount) {
         // skip-image-fade already set inside renderCard before image handlers ran
         handle.el.classList.add('image-ready');
@@ -2811,7 +3005,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
       handle.el.style.height = `${item.height}px`;
       handle.el.classList.add('dynamic-views-height-locked');
-      handle.el.classList.add('card-fade-in');
+      if (!this.suppressMountFadeIn) handle.el.classList.add('card-fade-in');
       if (isRemount) {
         // skip-image-fade already set inside renderCard before image handlers ran
         handle.el.classList.add('image-ready');
@@ -2819,12 +3013,6 @@ export class DynamicViewsGridView extends CardViewShared {
 
       item.el = handle.el;
       item.handle = handle;
-
-      // Hover scale from cached dimensions (masonry parity) — avoids
-      // offsetWidth/Height reads that force CSS Grid layout recalculation
-      if (cardReadsHoverScale(handle.el)) {
-        applyHoverScale(handle.el, item.width, item.height);
-      }
 
       // Compact-mode from cached card width — avoids offsetWidth read
       const compactBreakpoint = settings.compactBreakpoint;
@@ -2865,6 +3053,12 @@ export class DynamicViewsGridView extends CardViewShared {
     // A collapsed pane makes every zone boundary 0..0, so the unmount branch below is true for EVERY mounted item — one sync straddling a tab hide (a pending scroll-idle timer, a queued frame, or a batch finishing hidden) tears down the whole grid, and nothing remounts it until the next scroll, leaving a blank view on return. Verified: 33 mounted -> 0, still blank after 5s idle. The return-side observers re-fire with real dimensions and rebuild from there.
     if (this.scrollEl.clientHeight === 0) return;
 
+    const settings = this.lastRenderedSettings;
+    this.withScrollPin(() => this.runVirtualScrollSync(settings));
+  }
+
+  /** syncVirtualScroll past its early returns, split out so the whole fill pass runs inside one scroll pin. Takes the settings its caller already checked. */
+  private runVirtualScrollSync(settings: ResolvedSettings): void {
     const isTopLevel = !this.isMountRemeasuring;
     if (isTopLevel) this.frameMountCount = 0;
     const frameBudget = (this.lastColumnCount || 1) * GRID_ROW_BUDGET;
@@ -2890,7 +3084,6 @@ export class DynamicViewsGridView extends CardViewShared {
       scrollTop + paneHeight * (HIDDEN_BUFFER_MULTIPLIER + 1);
 
     let mountedNew = false;
-    const settings = this.lastRenderedSettings;
     const len = this.virtualItems.length;
     const columns = this.lastColumnCount || 1;
     const paneCenter = scrollTop + paneHeight / 2;
@@ -2933,7 +3126,14 @@ export class DynamicViewsGridView extends CardViewShared {
     // pick the next row. Rows complete atomically before the next one starts.
     // Loop exits early if no items mounted in a pass (mount zone fully covered).
 
-    for (let rowPass = 0; rowPass < GRID_ROW_BUDGET; rowPass++) {
+    // TEMP DEBUG: __slowMount mounts one row per 150ms, so the row order can be followed by eye; a time gate rather than a frame count, because scroll, idle and recursive syncs bypass scheduleVirtualScrollSync's frame delay
+    let rowBudget = GRID_ROW_BUDGET;
+    if (CardViewShared.debugSlowMount) {
+      const slowNow = performance.now();
+      rowBudget = slowNow - this.debugSlowMountAt >= 150 ? 1 : 0;
+      if (rowBudget) this.debugSlowMountAt = slowNow;
+    }
+    for (let rowPass = 0; rowPass < rowBudget; rowPass++) {
       let rowMountedThisPass = false;
       if (this.frameMountCount >= frameBudget) break;
 
@@ -3140,6 +3340,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // Order-independent — forward scan.
     let budgetExhausted = false;
     const revealedUnmeasuredEls: HTMLElement[] = [];
+    const revealedStaleGradientEls: HTMLElement[] = [];
 
     for (let i = 0; i < len; i++) {
       const item = this.virtualItems[i];
@@ -3160,6 +3361,10 @@ export class DynamicViewsGridView extends CardViewShared {
           // Pairs rebuilt while the card was hidden were skipped by every measuring path, and a reveal changes no size, so no card size observer delivery would measure them. The selector match forces no layout, so a card with measured or no pairs adds no layout work.
           if (item.el.querySelector('.property-pair:not(.property-measured)')) {
             revealedUnmeasuredEls.push(item.el);
+          }
+          // Gradient passes that ran while the card was hidden skipped its rows, unpaired ones included, which the pair measurement never refreshes. A set lookup, so a card revealed unchanged reads no layout.
+          if (hasStaleScrollGradients(item.el)) {
+            revealedStaleGradientEls.push(item.el);
           }
         }
       } else if (
@@ -3185,6 +3390,10 @@ export class DynamicViewsGridView extends CardViewShared {
 
     if (revealedUnmeasuredEls.length > 0) {
       measureCardPairsBatch(revealedUnmeasuredEls);
+    }
+    // After the pair measurement: a paired field's fade is refreshed only once its pair is measured
+    if (revealedStaleGradientEls.length > 0) {
+      initializeScrollGradientsForCards(revealedStaleGradientEls);
     }
 
     // Run deferred passes inline (same RAF) so height changes + scroll
@@ -3218,6 +3427,60 @@ export class DynamicViewsGridView extends CardViewShared {
     if (budgetExhausted && (!highVelocity || isJump)) {
       this.scheduleVirtualScrollSync();
     }
+  }
+
+  /** Mounted cards whose recorded rows intersect the pane, top row first, for a scroll pin to sample. */
+  private pinCandidates(): HTMLElement[] {
+    const scrollTop = this.scrollEl.scrollTop;
+    const paneBottom = scrollTop + this.scrollEl.clientHeight;
+    const candidates: HTMLElement[] = [];
+    for (const item of this.virtualItems) {
+      if (!item.el) continue;
+      const offset = this.cachedGroupOffsets.get(item.groupKey);
+      if (offset === undefined) continue;
+      const top = offset + item.y;
+      if (top + item.height > scrollTop && top < paneBottom) {
+        candidates.push(item.el);
+      }
+    }
+    return candidates;
+  }
+
+  /** Run `work` (a fill pass, a lock release or a mount remeasure) holding the first on-screen card that keeps its height where it sat before, measured rather than predicted from the model. A nested call runs `work` bare, since the outer pin measures all of it. */
+  private withScrollPin<T>(work: () => T): T {
+    // A column change keeps its model correction: it re-anchors on the resize anchor it took before the reflow
+    if (this.scrollPinDepth > 0 || this.isUpdatingColumns) return work();
+    const pin = captureScrollPin(this.scrollEl, this.pinCandidates());
+    let result: T;
+    this.scrollPinDepth++;
+    try {
+      result = work();
+    } finally {
+      this.scrollPinDepth--;
+    }
+    if (pin) this.applyScrollPin(pin);
+    return result;
+  }
+
+  /** Move scrollTop by as far as the pinned card drifted during the pass, so it sits where it did. Guards that read no layout run ahead of the ones that do. */
+  private applyScrollPin(pin: ScrollPin): void {
+    if (this.isKeyScrollRunning()) return;
+    // The WebKit momentum guard: a scrollTop write mid-deceleration is overridden by it
+    if (
+      this.measureLane &&
+      !this.touchActive &&
+      performance.now() - this.lastTouchEndTime < MOMENTUM_GUARD_MS
+    )
+      return;
+    const from = this.scrollEl.scrollTop;
+    // At the top edge the top row stays the top: pinning the second row there would scroll the top row's changed height out above the pane
+    if (from <= 1) return;
+    const drift = scrollPinDrift(pin, this.scrollEl);
+    if (drift === null || Math.abs(drift) < 0.1) return;
+    this.scrollEl.scrollTop = from + drift;
+    this.noteCompensatingWrite(from);
+    // The next sync re-selects its row at the corrected position
+    this.committedRow = null;
   }
 
   private scheduleMountRemeasure(): void {
@@ -3265,13 +3528,12 @@ export class DynamicViewsGridView extends CardViewShared {
     return { mounted, mountedNew };
   }
 
-  // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
-  // Toggle: __slowMount() / __slowMount(false). Auditors: ignore.
-  debugSlowMount = false;
+  // TEMP DEBUG: when the last slow-mode row mounted — see CardViewShared.debugSlowMount
+  private debugSlowMountAt = -Infinity;
 
   private scheduleVirtualScrollSync(): void {
     if (this.virtualScrollRafId !== null) return;
-    const delay = this.debugSlowMount ? 15 : 1;
+    const delay = CardViewShared.debugSlowMount ? 15 : 1;
     let remaining = delay;
     const step = () => {
       if (--remaining > 0) {
@@ -3369,16 +3631,19 @@ export class DynamicViewsGridView extends CardViewShared {
       return;
     }
 
-    for (const el of this.scrollMountLockedEls) {
-      if (el.isConnected) {
-        el.style.removeProperty('height');
-        el.removeClass('dynamic-views-height-locked');
+    // Pinned: the release resizes every locked row on screen at once
+    this.withScrollPin(() => {
+      for (const el of this.scrollMountLockedEls) {
+        if (el.isConnected) {
+          el.style.removeProperty('height');
+          el.removeClass('dynamic-views-height-locked');
+        }
       }
-    }
-    this.scrollMountLockedEls.clear();
-    this.cardResizeDirty = false;
-    this.remeasureMountedCards();
-    this.equalizeRowHeights();
+      this.scrollMountLockedEls.clear();
+      this.cardResizeDirty = false;
+      this.remeasureMountedCards();
+      this.equalizeRowHeights();
+    });
   }
 
   private remeasureMountedCards(): void {
@@ -3446,8 +3711,13 @@ export class DynamicViewsGridView extends CardViewShared {
     // Update group offsets AFTER placeholders (depends on correct DOM heights)
     this.refreshGroupOffsets();
 
-    // Scroll compensation
-    if (anchorItem) {
+    // Scroll compensation. A pinned pass leaves it to the pin, which measures rather than predicts. Outside one, a scroller the browser anchors (Chromium, WebKit from Safari 27) has already moved scrollTop during layout, so a model correction would count the shift twice; one it doesn't (older WebKit, or the iOS full screen lift, which switches anchoring off) needs it, and the column-change path re-anchors from the model either way. A write would cancel a running key scroll.
+    if (
+      anchorItem &&
+      this.scrollPinDepth === 0 &&
+      (this.isUpdatingColumns || !scrollerAnchors(this.scrollEl)) &&
+      !this.isKeyScrollRunning()
+    ) {
       const newOffset = this.cachedGroupOffsets.get(anchorItem.groupKey) ?? 0;
       const newAbsY = newOffset + anchorItem.y;
       const delta = newAbsY - anchorOldY;
@@ -3462,12 +3732,7 @@ export class DynamicViewsGridView extends CardViewShared {
           // Skip — momentum active. Compensation deferred to lock release.
         } else {
           this.scrollEl.scrollTop = scrollTop + delta;
-          // A compensating write is not movement: the sync this method re-enters must not read it as a scroll delta
-          this.lastSyncScrollTop = this.scrollEl.scrollTop;
-          // Count only writes that actually moved scrollTop — no-op writes (clamp boundary, sub-pixel) fire no scroll event, and counting them would swallow a real user scroll
-          if (this.scrollEl.scrollTop !== scrollTop) {
-            this.compensatingScrollCount++;
-          }
+          this.noteCompensatingWrite(scrollTop);
         }
         // Clear committed row only when compensation shifted scrollTop —
         // syncVirtualScroll will re-select the topmost visible row at the new position.
@@ -3545,37 +3810,38 @@ export class DynamicViewsGridView extends CardViewShared {
       return;
     }
 
-    this.isMountRemeasuring = true;
+    const settings = this.lastRenderedSettings;
+    // Pinned: releasing the locks and the passes after it resize rows on screen
+    this.withScrollPin(() => {
+      this.isMountRemeasuring = true;
 
-    // Run deferred expensive passes on newly mounted cards only
-    const newEls = this.newlyMountedEls.filter((el) => el.isConnected);
-    this.newlyMountedEls = [];
+      // Run deferred expensive passes on newly mounted cards only
+      const newEls = this.newlyMountedEls.filter((el) => el.isConnected);
+      this.newlyMountedEls = [];
 
-    if (newEls.length) {
-      // Release height locks BEFORE deferred passes — passes must see natural
-      // card height (matching initial render order). Running passes while
-      // height-locked produces different text clamp/gradient results → drift.
-      for (const el of newEls) {
-        el.style.removeProperty('height');
-        el.removeClass('dynamic-views-height-locked');
+      if (newEls.length) {
+        // Release height locks BEFORE deferred passes — passes must see natural
+        // card height (matching initial render order). Running passes while
+        // height-locked produces different text clamp/gradient results → drift.
+        for (const el of newEls) {
+          el.style.removeProperty('height');
+          el.removeClass('dynamic-views-height-locked');
+        }
+
+        // Full responsive sync + hover scale after lock release — corrects
+        // cached approximations from mountVirtualItem. Batched: 1 forced
+        // layout for all newly mounted cards instead of per-card.
+        syncResponsiveClasses(newEls, settings.compactBreakpoint);
+        setHoverScaleForCards(newEls);
+
+        initializeScrollGradientsForCards(newEls);
+        initializeTextPreviewClampForCards(newEls);
+        this.cardRenderer.clipPosterCards(newEls);
       }
 
-      // Full responsive sync + hover scale after lock release — corrects
-      // cached approximations from mountVirtualItem. Batched: 1 forced
-      // layout for all newly mounted cards instead of per-card.
-      syncResponsiveClasses(
-        newEls,
-        this.lastRenderedSettings.compactBreakpoint
-      );
-      setHoverScaleForCards(newEls);
-
-      initializeScrollGradientsForCards(newEls);
-      initializeTextPreviewClampForCards(newEls);
-      this.cardRenderer.clipPosterCards(newEls);
-    }
-
-    this.remeasureMountedCards();
-    this.equalizeRowHeights();
+      this.remeasureMountedCards();
+      this.equalizeRowHeights();
+    });
 
     // Defer clearing — ResizeObserver callbacks from lock release fire
     // between RAF and paint (same frame). Previously-mounted cards in
@@ -3591,8 +3857,7 @@ export class DynamicViewsGridView extends CardViewShared {
       }
     });
   }
-  /** One-time unbounded mount for deferred-mount restore.
-   *  Mounts all items in pane ± 1 paneHeight, then runs post-mount processing. */
+  /** One-time unbounded mount for the deferred-mount path, which back/forward restore, a windowed re-render and a large group expansion all take. Mounts all items in pane ± 1 paneHeight, then runs post-mount processing. */
   private mountDeferredCards(): void {
     if (!this.virtualItems.length || !this.lastRenderedSettings) return;
     const scrollTop = this.scrollEl.scrollTop;

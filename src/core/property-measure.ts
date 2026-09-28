@@ -306,15 +306,27 @@ function applyCachedWidths(
   }
 }
 
+/** A measured box's untransformed layout width rounded up to a whole pixel, or 0 when there is no box. Not scrollWidth, which rounds: a field given exactly its value's width came up a fraction of a pixel short, which the scroller hid and Truncate long properties ellipsized. Not getBoundingClientRect() either, which any ancestor `transform: scale()` inflates. Where the computed width is not a number — `auto` on an inline box, '' in jsdom — scrollWidth stands in. */
+function readWidthRoundedUp(el: HTMLElement | null, win: Window): number {
+  if (!el) return 0;
+  const layoutWidth = parseFloat(win.getComputedStyle(el).width);
+  return Math.ceil(Number.isNaN(layoutWidth) ? el.scrollWidth : layoutWidth);
+}
+
 /** Phase 4 — read one pair in the measuring state and allocate its widths. Null when the pair has no room, which leaves it unmeasured. */
 function readPairAllocation(target: PairMeasureTarget): PairAllocation | null {
   const { set, setProps, field1, field2 } = target;
+  const win = getOwnerWindow(set);
 
   // The content, not its wrapper, which may be flex-grown. A field with no content element, or one of zero width, is empty.
-  const contentWidth1 =
-    field1.querySelector<HTMLElement>('.property-content')?.scrollWidth ?? 0;
-  const contentWidth2 =
-    field2.querySelector<HTMLElement>('.property-content')?.scrollWidth ?? 0;
+  const contentWidth1 = readWidthRoundedUp(
+    field1.querySelector<HTMLElement>('.property-content'),
+    win
+  );
+  const contentWidth2 = readWidthRoundedUp(
+    field2.querySelector<HTMLElement>('.property-content'),
+    win
+  );
   const field1Empty = contentWidth1 === 0;
   const field2Empty = contentWidth2 === 0;
 
@@ -343,11 +355,11 @@ function readPairAllocation(target: PairMeasureTarget): PairAllocation | null {
   // A label above the value widens its field to the wider of label and content
   let width1 = Math.max(
     contentWidth1,
-    field1.querySelector<HTMLElement>('.property-name')?.scrollWidth ?? 0
+    readWidthRoundedUp(field1.querySelector<HTMLElement>('.property-name'), win)
   );
   let width2 = Math.max(
     contentWidth2,
-    field2.querySelector<HTMLElement>('.property-name')?.scrollWidth ?? 0
+    readWidthRoundedUp(field2.querySelector<HTMLElement>('.property-name'), win)
   );
 
   // An inline label adds its own width plus the gap before the value
@@ -361,8 +373,12 @@ function readPairAllocation(target: PairMeasureTarget): PairAllocation | null {
   const inlineLabel2 = field2.querySelector<HTMLElement>(
     '.property-name-inline'
   );
-  if (inlineLabel1) width1 += inlineLabel1.scrollWidth + cachedLabelGap;
-  if (inlineLabel2) width2 += inlineLabel2.scrollWidth + cachedLabelGap;
+  if (inlineLabel1) {
+    width1 += readWidthRoundedUp(inlineLabel1, win) + cachedLabelGap;
+  }
+  if (inlineLabel2) {
+    width2 += readWidthRoundedUp(inlineLabel2, win) + cachedLabelGap;
+  }
 
   if (cachedFieldGap === undefined) {
     cachedFieldGap =

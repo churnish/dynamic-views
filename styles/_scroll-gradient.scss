@@ -1,8 +1,7 @@
 /* Gradient masks for scrollable content */
 .dynamic-views {
   /* Horizontal gradient masks (ON by default) */
-  .property-content-wrapper.scroll-gradient-left,
-  .card-title.scroll-gradient-left {
+  .property-content-wrapper.scroll-gradient-left {
     mask-image: linear-gradient(
       to right,
       rgba(0, 0, 0, 0) 0,
@@ -19,8 +18,7 @@
     );
   }
 
-  .property-content-wrapper.scroll-gradient-right,
-  .card-title.scroll-gradient-right {
+  .property-content-wrapper.scroll-gradient-right {
     mask-image: linear-gradient(
       to right,
       black 0,
@@ -37,8 +35,7 @@
     );
   }
 
-  .property-content-wrapper.scroll-gradient-both,
-  .card-title.scroll-gradient-both {
+  .property-content-wrapper.scroll-gradient-both {
     mask-image: linear-gradient(
       to right,
       rgba(0, 0, 0, 0) 0,
@@ -116,37 +113,11 @@
   }
 }
 
-/* Remove gradient masks when toggle ON */
-body.dynamic-views-hide-scroll-gradients
+/* Truncate long values: the edge fade marks a value that scrolls, and a truncated value no longer does, so property rows lose it. The subtitle and poster fades stay. (0,4,1) outranks the (0,3,0) gradient class rules above without naming each one. */
+body.dynamic-views-truncate-property-values
   .dynamic-views
-  .property-content-wrapper.scroll-gradient-left,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .property-content-wrapper.scroll-gradient-right,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .property-content-wrapper.scroll-gradient-both,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card-title.scroll-gradient-left,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card-title.scroll-gradient-right,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card-title.scroll-gradient-both,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card.image-format-poster
-  .card-content.scroll-gradient-top,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card.image-format-poster
-  .card-content.scroll-gradient-bottom,
-body.dynamic-views-hide-scroll-gradients
-  .dynamic-views
-  .card.image-format-poster
-  .card-content.scroll-gradient-vertical-both {
+  .card-properties
+  .property-content-wrapper {
   mask-image: none;
   -webkit-mask-image: none;
 }

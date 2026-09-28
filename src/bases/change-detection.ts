@@ -51,7 +51,7 @@ export const RENDER_INERT_PLUGIN_KEYS: ReadonlySet<string> = new Set<
 ]);
 
 /**
- * Plugin-level settings that change the text measured into property widths: whether timestamps print relative, which properties print as timestamps at all, how a date, list, tag or empty value prints or is styled, and whether an empty or missing property prints a row. Only these invalidate the persistent width cache — any other render-affecting key re-renders against widths that still hold.
+ * Plugin-level settings that change the text measured into property widths: whether timestamps print relative, which properties print as timestamps at all, how a date, list or tag prints or is styled, and whether an empty or missing property prints a row. Only these invalidate the persistent width cache — any other render-affecting key re-renders against widths that still hold.
  */
 export const WIDTH_AFFECTING_PLUGIN_KEYS: ReadonlySet<string> = new Set<
   keyof PluginSettings
@@ -60,17 +60,14 @@ export const WIDTH_AFFECTING_PLUGIN_KEYS: ReadonlySet<string> = new Set<
   'createdTimeProperty',
   'modifiedTimeProperty',
   'listSeparator',
-  'emptyValueMarker',
   'hideMissingProperties',
   'hideEmptyProperties',
-  'showTagHash',
   'dateFormat',
   'timeFormat',
   'datetimeFormat',
   'timestampRecentShort',
   'timestampPastShort',
   'tagStyle',
-  'dateSeparatorsUnpadded',
 ]);
 
 /** Every display key as a string — the settings hash filter walks ResolvedSettings' entries by string key. */
@@ -84,17 +81,11 @@ const DISPLAY_KEY_SET: ReadonlySet<string> = new Set<string>(
 export const RENDERED_DISPLAY_KEYS: ReadonlySet<string> = new Set<
   keyof DisplaySettings
 >([
-  'titleOverflowScroll',
-  'subtitleOverflowScroll',
   'omitFirstLine',
   'textPreviewPreserveHeadings',
-  'textPreviewPreserveLineBreaks',
   'listSeparator',
-  'emptyValueMarker',
   'hideMissingProperties',
   'hideEmptyProperties',
-  'compactBreakpoint',
-  'showTagHash',
   'dateFormat',
   'timeFormat',
   'datetimeFormat',
@@ -106,7 +97,6 @@ export const RENDERED_DISPLAY_KEYS: ReadonlySet<string> = new Set<
   'trimCoverBars',
   'coverDisableNavigation',
   'coverNavigation',
-  'hideEmbedScrollFade',
 ]);
 
 /** RENDERED_DISPLAY_KEYS as typed keys, in the same table order, for reading their values off ResolvedSettings. */

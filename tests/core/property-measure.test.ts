@@ -21,7 +21,7 @@ const LABEL_GAP = 4;
 
 type WidthSource = number | (() => number);
 
-/** jsdom lays nothing out, so every width the measurement reads is pinned. */
+/** jsdom lays nothing out, so every width the measurement reads is pinned. It also resolves a computed `width` to '' unless a test sets one inline, so the measurement falls back to these scrollWidth pins. */
 function pin(
   el: HTMLElement,
   prop: 'clientWidth' | 'scrollWidth',
@@ -218,6 +218,26 @@ describe('measureCardPairsBatch', () => {
     expect(widthsOf(pairs[1].set)).toEqual([
       `${AVAILABLE_WIDTH - 90}px`,
       '90px',
+    ]);
+  });
+
+  // scrollWidth rounds 57.4 down to 57, so a field given exactly that came up short and Truncate long properties ellipsized a value that fits
+  it('rounds a fractional layout width up instead of reading the rounded scrollWidth', () => {
+    const { card, pairs } = buildCard([
+      [{ content: 57, inlineLabel: 30 }, { content: 150 }],
+    ]);
+    const field = pairs[0].left;
+    field.querySelector<HTMLElement>('.property-content')!.style.width =
+      '57.4px';
+    field.querySelector<HTMLElement>('.property-name-inline')!.style.width =
+      '30.2px';
+
+    measureCardPairsBatch([card]);
+
+    const inlineField = 58 + 31 + LABEL_GAP;
+    expect(widthsOf(pairs[0].set)).toEqual([
+      `${inlineField}px`,
+      `${AVAILABLE_WIDTH - inlineField}px`,
     ]);
   });
 

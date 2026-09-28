@@ -1,52 +1,49 @@
-/* Spacing for side covers when a cover element OR a visible placeholder exists, per layout. The placeholder arms follow the Show placeholders setting, which names each layout it applies to. */
-@each $layout in (grid, masonry) {
-  /* Cover-left: content padding */
-  .dynamic-views
-    .dynamic-views-#{$layout}
-    .card.card-cover-left.image-format-cover.has-cover
-    > .card-content,
-  body:is(
-      .dynamic-views-show-cover-placeholder-#{$layout},
-      .dynamic-views-show-cover-placeholder-both
-    )
-    .dynamic-views
-    .dynamic-views-#{$layout}
-    .card.card-cover-left.image-format-cover.has-cover-placeholder
-    > .card-content {
-    max-width: calc(100% - var(--side-cover-offset));
-    margin-left: var(--side-cover-offset);
-  }
+/* Spacing for side covers when a cover element exists, or a placeholder in Grid — Masonry never shows cover placeholders. */
+/* Cover-left: content padding */
+.dynamic-views
+  .dynamic-views-grid
+  .card.card-cover-left.image-format-cover.has-cover
+  > .card-content,
+.dynamic-views
+  .dynamic-views-grid
+  .card.card-cover-left.image-format-cover.has-cover-placeholder
+  > .card-content,
+.dynamic-views
+  .dynamic-views-masonry
+  .card.card-cover-left.image-format-cover.has-cover
+  > .card-content {
+  max-width: calc(100% - var(--side-cover-offset));
+  margin-left: var(--side-cover-offset);
+}
 
-  /* Cover-right: content padding */
-  .dynamic-views
-    .dynamic-views-#{$layout}
-    .card.card-cover-right.image-format-cover.has-cover
-    > .card-content,
-  body:is(
-      .dynamic-views-show-cover-placeholder-#{$layout},
-      .dynamic-views-show-cover-placeholder-both
-    )
-    .dynamic-views
-    .dynamic-views-#{$layout}
-    .card.card-cover-right.image-format-cover.has-cover-placeholder
-    > .card-content {
-    max-width: calc(100% - var(--side-cover-offset));
-  }
+/* Cover-right: content padding */
+.dynamic-views
+  .dynamic-views-grid
+  .card.card-cover-right.image-format-cover.has-cover
+  > .card-content,
+.dynamic-views
+  .dynamic-views-grid
+  .card.card-cover-right.image-format-cover.has-cover-placeholder
+  > .card-content,
+.dynamic-views
+  .dynamic-views-masonry
+  .card.card-cover-right.image-format-cover.has-cover
+  > .card-content {
+  max-width: calc(100% - var(--side-cover-offset));
+}
 
-  /* Side cover: minimum card height */
-  .dynamic-views
-    .dynamic-views-#{$layout}
-    .card:is(.card-cover-left, .card-cover-right).image-format-cover.has-cover,
-  body:is(
-      .dynamic-views-show-cover-placeholder-#{$layout},
-      .dynamic-views-show-cover-placeholder-both
-    )
-    .dynamic-views
-    .dynamic-views-#{$layout}
-    .card:is(
-      .card-cover-left,
-      .card-cover-right
-    ).image-format-cover.has-cover-placeholder {
-    min-height: var(--dynamic-views-left-right-cover-height, 150px);
-  }
+/* Side cover: minimum card height */
+.dynamic-views
+  .dynamic-views-grid
+  .card:is(.card-cover-left, .card-cover-right).image-format-cover.has-cover,
+.dynamic-views
+  .dynamic-views-grid
+  .card:is(
+    .card-cover-left,
+    .card-cover-right
+  ).image-format-cover.has-cover-placeholder,
+.dynamic-views
+  .dynamic-views-masonry
+  .card:is(.card-cover-left, .card-cover-right).image-format-cover.has-cover {
+  min-height: var(--dynamic-views-left-right-cover-height, 150px);
 }

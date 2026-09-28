@@ -51,6 +51,10 @@ export interface VirtualItem {
   el: HTMLElement | null;
   /** Cleanup handle when mounted, null when unmounted */
   handle: CardHandle | null;
+  /** Grid only. The measured image ratio the card showed when it was last unmounted. A remount's row seed reads it for the card itself and for every unmounted neighbor, so a card mounting first in its row still learns the row's shape before the lane reads its height. A failed image's fallback ratio is never stored (see rememberedRatiosOf). */
+  lastKnownImageRatio?: number;
+  /** Grid only. The row ratio the card carried inline when it was last unmounted — the last equalize pass's row max. The weakest memory the seed consults: it may predate a column change, so every member's own ratio is tried first. */
+  lastKnownRowRatio?: number;
 }
 
 export interface ScrollAnchor {
@@ -288,6 +292,7 @@ export function estimateUnmountedHeight(
   >,
   cardWidth: number
 ): number {
+  // Whole pixels in both branches: a fractional estimate becomes a fractional placeholder height or card top, which a scrollTop correction (device pixels) can never land on exactly
   if (item.measuredAtWidth > 0 && cardWidth > 0) {
     // Rationale for the linear + sqrt split and k=0.5 lives in the JSDoc above
     const widthRatio = item.measuredAtWidth / cardWidth;
@@ -295,11 +300,36 @@ export function estimateUnmountedHeight(
     // bounded error, never to 0, which syncVirtualScroll treats as unmeasured-skip
     return Math.max(
       1,
-      item.scalableHeight * (cardWidth / item.measuredAtWidth) +
-        item.fixedHeight * Math.sqrt(widthRatio)
+      Math.round(
+        item.scalableHeight * (cardWidth / item.measuredAtWidth) +
+          item.fixedHeight * Math.sqrt(widthRatio)
+      )
     );
   }
-  return item.height > 0 ? item.height : UNMEASURED_CARD_HEIGHT;
+  // Floored at 1 for the same reason: a stored height under half a pixel would round to the unmeasured-skip 0
+  return item.height > 0
+    ? Math.max(1, Math.round(item.height))
+    : UNMEASURED_CARD_HEIGHT;
+}
+
+/** Each item's recorded height by file path, skipping items with none — read before a re-render discards the items, so its unmounted placeholders can keep their cards' heights. */
+export function measuredHeightsByPath(
+  items: readonly Pick<VirtualItem, 'cardData' | 'height'>[]
+): Map<string, number> {
+  const heightsByPath = new Map<string, number>();
+  for (const item of items) {
+    if (item.height > 0) heightsByPath.set(item.cardData.path, item.height);
+  }
+  return heightsByPath;
+}
+
+/** Median of the recorded heights, or UNMEASURED_CARD_HEIGHT when there are none — median() alone returns 0 there, which mountDeferredCards skips as never measured. */
+export function medianMeasuredHeight(
+  heightsByPath: ReadonlyMap<string, number>
+): number {
+  return heightsByPath.size > 0
+    ? median([...heightsByPath.values()])
+    : UNMEASURED_CARD_HEIGHT;
 }
 
 /** Below this the medians are noise, and a bad profile is worse than the flat
@@ -421,7 +451,8 @@ export function estimateCardHeight(
       ? coverRatio * profile.coverWidth * widthScale
       : group.scalable * widthScale;
   const fixed = group.fixed * Math.sqrt(profile.measuredAtWidth / cardWidth);
-  return Math.max(1, scalable + fixed);
+  // Whole pixels, as estimateUnmountedHeight: Masonry positions unmounted items from this, and a fractional top is one no correction can land on
+  return Math.max(1, Math.round(scalable + fixed));
 }
 
 function isEstimateGroup(value: unknown): boolean {

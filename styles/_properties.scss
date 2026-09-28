@@ -277,16 +277,6 @@
   color: var(--dynamic-views-link-external-color-hover);
 }
 
-/* Right alignment for full-row properties with inline names - value only */
-body.dynamic-views-full-row-align-right
-  .dynamic-views
-  .card-properties
-  > .property.has-name-inline
-  .property-content-wrapper {
-  flex: 0 1 auto;
-  margin-left: auto;
-}
-
 .dynamic-views {
   /* Properties container */
   .card-properties {
@@ -365,7 +355,7 @@ body.dynamic-views-full-row-align-right
     height: 1lh;
   }
 
-  /* Preserve whitespace in text spans within flex containers. No :not() arms: links and tags are always `a`, so they filtered nothing, and at (0,2,1) this stays below every subtitle white-space rule in card/_title-area.scss, which loads earlier and must win in all three subtitle modes. */
+  /* Preserve whitespace in text spans within flex containers. No :not() arms: links and tags are always `a`, so they filtered nothing, and at (0,2,1) this stays below every subtitle white-space rule in card/_title-area.scss, which loads earlier and must win whether the subtitle wraps or holds to one line. */
   .text-wrapper > span {
     white-space: pre;
   }
@@ -418,16 +408,6 @@ body.dynamic-views-full-row-align-right
   }
 }
 
-body.dynamic-views-date-separators-solid .dynamic-views .date-separator {
-  opacity: 1;
-}
-
-/* Scoped to date separators, not the shared spacing variable — path separators keep
-   their padding so the toggle cannot silently restyle file paths too. */
-body.dynamic-views-date-separators-unpadded .dynamic-views .date-separator {
-  padding: 0;
-}
-
 /* Over an image, all three separators fade through their own colour instead of through element opacity, at the same 70% that --dynamic-views-text-faint uses. Poster and backdrop composite card text over a photograph, and element opacity blends the glyph with whatever pixels sit behind it rather than with the text around it — so a separator read as a different weight from the faint text beside it depending on the image. A colour alpha fades the glyph against the text it belongs to, which is what makes the two match. */
 /* currentColor on the `color` property itself resolves to the INHERITED colour, so each separator lands at 70% of its own property's text — colour presets are honoured for free, and this stays 70% of that rather than a fixed faint token. Keep this in step with the faint alpha in overlay-text-colors(): the two are matched on purpose, and a separator a step lighter than the faint text beside it is the mismatch this rule exists to prevent. */
 /* opacity: 1 is load-bearing: without it the generic 0.5 rules that .path-separator, .date-separator and .list-separator each carry still apply and the two dims multiply. */
@@ -443,14 +423,6 @@ body.dynamic-views-date-separators-unpadded .dynamic-views .date-separator {
     color: color-mix(in srgb, currentColor 70%, transparent);
     opacity: 1;
   }
-}
-
-/* The 'Do not dim separators' toggle clears `opacity` only, which no longer carries the dim on these cards — without this it would silently stop working over an image. Scoped to date separators because that is all the toggle has ever governed. */
-body.dynamic-views-date-separators-solid
-  .dynamic-views
-  .card:is(.image-format-poster.has-poster, .image-format-backdrop.has-backdrop)
-  .date-separator {
-  color: inherit;
 }
 
 /* Segment underline hover: card (hover/touch intent) */
@@ -620,5 +592,52 @@ body.dynamic-views-date-separators-solid
 .dynamic-views {
   .property:empty {
     display: none;
+  }
+}
+
+/* Truncate long values: a value that does not fit stops at the field's edge instead of scrolling. Scoped to .card-properties: the subtitle reuses this structure and keeps its own one-line rules in card/_title-area.scss. Every arm is (0,4,1) or more, above the (0,4,0) right-side field rule, the (0,2,0) base rules and the (0,2,0) compact container query wrap; the measuring state's !important rules still win, so pair widths are read from the untruncated value. */
+body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
+  /* No longer a scroller, and no clip of its own: .property-content below clips the value and never outgrows the wrapper. Visible rather than hidden keeps each row at one scroll container instead of two. */
+  .property-content-wrapper {
+    overflow-x: visible;
+  }
+
+  /* The one box that clips and draws the ellipsis. A block, because text-overflow acts only on a block's own line boxes, so the value inside is laid out inline — one ellipsis at the true end of a value that mixes text and links. Clipping here rather than deeper keeps scrollWidth reporting the whole value, which the scroll gradient pass reads to set .is-scrollable for when the setting is turned off again — the icon timestamp below is the one exception. min-width: 0 replaces the right-side field's 100%, so the wrapper's own justify-content places a value that fits, and one that overflows fills the wrapper anyway. align-content centers a block-level checkbox as the flex centering did. */
+  .property-content {
+    display: block;
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    align-content: center;
+  }
+
+  /* Inline, not inline-flex or inline-block: an atomic box at the ellipsis point is hidden whole — the entire value for the two wrappers, a whole folder and its separator for a path segment group */
+  .text-wrapper,
+  .path-wrapper,
+  .path-wrapper > span {
+    display: inline;
+  }
+
+  /* Tag pills are atomic, so they are clipped at the field's edge with no ellipsis. The compact container query sets this row wrapping, and as a block-level box filling .property-content it would now wrap. */
+  .tags-wrapper {
+    flex-wrap: nowrap;
+  }
+
+  /* The icon lays out beside the date through flex, and the optical offset is measured against that layout, so the wrapper stays inline-flex. Capped at the line so it is never hidden whole, and top-aligned: its baseline is the icon's bottom edge, which would lift it out of the line. The date ellipsizes instead — the one value clipped below .property-content, so its scrollWidth reads the cut width and the gradient pass run while this is on marks it not scrollable; turned off, the date lacks its fade until the next pass. */
+  .property-content > span.has-timestamp-icon {
+    max-width: 100%;
+    vertical-align: top;
+  }
+
+  .has-timestamp-icon > .date-wrapper {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Block-level so align-content centers it: inline, its baseline would sit it on the text baseline and lift it off center */
+  .property-content > .metadata-input-checkbox {
+    display: block;
   }
 }

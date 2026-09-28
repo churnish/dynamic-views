@@ -1190,18 +1190,17 @@ title: Test
       expect(result).not.toContain('#');
     });
 
-    it('should thread preserveNewlines to sanitizeForTextPreview', async () => {
+    it('should collapse note content line breaks into a single-line preview', async () => {
       mockApp.vault.cachedRead = vi
         .fn()
-        .mockResolvedValue('Line one\nLine two');
+        .mockResolvedValue('Line one\nLine two\n\n\nLine three');
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
         showNoteContent: true,
         omitFirstLine: 'never',
-        preserveNewlines: true,
       });
 
-      expect(result).toBe('Line one\nLine two');
+      expect(result).toBe('Line one Line two Line three');
     });
   });
 
@@ -1239,151 +1238,7 @@ title: Test
     });
   });
 
-  describe('sanitizeForTextPreview with preserveNewlines', () => {
-    it('should preserve newlines between lines', () => {
-      const result = sanitizeForTextPreview(
-        'Line one\nLine two\nLine three',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).toBe('Line one\nLine two\nLine three');
-    });
-
-    it('should collapse spaces within lines', () => {
-      const result = sanitizeForTextPreview(
-        'Word   one    two\nNext   line',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).toBe('Word one two\nNext line');
-    });
-
-    it('should collapse 3+ newlines to paragraph break', () => {
-      const result = sanitizeForTextPreview(
-        'Para one\n\n\n\nPara two',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).toBe('Para one\n\nPara two');
-    });
-
-    it('should preserve double newlines as paragraph breaks', () => {
-      const result = sanitizeForTextPreview(
-        'Para one\n\nPara two',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).toBe('Para one\n\nPara two');
-    });
-
-    it('should handle CRLF line endings', () => {
-      const result = sanitizeForTextPreview(
-        'Line one\r\nLine two',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      // CRLF should be normalized — \r\n splits on \n, \r becomes whitespace
-      expect(result).toContain('Line one');
-      expect(result).toContain('Line two');
-    });
-
-    it('should collapse whitespace-only lines to paragraph break', () => {
-      const result = sanitizeForTextPreview(
-        'Line one\n   \n   \nLine two',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      // Whitespace-only lines become empty after trim, then 3+ newlines collapse to paragraph break
-      expect(result).toBe('Line one\n\nLine two');
-    });
-
-    it('should remove block IDs on their own line', () => {
-      const result = sanitizeForTextPreview(
-        'Paragraph text\n ^block-123\nNext line',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).not.toContain('^block-123');
-      expect(result).toContain('Paragraph text');
-      expect(result).toContain('Next line');
-    });
-
-    it('should remove inline block IDs while preserving newlines', () => {
-      const result = sanitizeForTextPreview(
-        'Some text ^abc-def\nAnother line',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).not.toContain('^abc-def');
-      expect(result).toContain('Some text');
-      expect(result).toContain('\n');
-    });
-
-    it('should omit first line and preserve remaining newlines', () => {
-      const result = sanitizeForTextPreview(
-        'My File\nSecond line\nThird line',
-        'ifMatchesTitle',
-        'My File',
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).toBe('Second line\nThird line');
-    });
-
-    it('should omit first line (always) and preserve remaining newlines', () => {
-      const result = sanitizeForTextPreview(
-        'First line\nSecond line\n\nThird line',
-        'always',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).toBe('Second line\n\nThird line');
-    });
-
-    it('should trim leading and trailing newlines', () => {
-      const result = sanitizeForTextPreview(
-        '\n\nContent here\nMore content\n\n',
-        'never',
-        undefined,
-        undefined,
-        { preserveNewlines: true }
-      );
-      expect(result).toBe('Content here\nMore content');
-    });
-  });
-
-  describe('sanitizeForTextPreview with both options', () => {
-    it('should preserve headings and newlines together', () => {
-      const result = sanitizeForTextPreview(
-        '# Heading\nContent line\n## Another heading\nMore content',
-        'never',
-        undefined,
-        undefined,
-        { preserveHeadings: true, preserveNewlines: true }
-      );
-      expect(result).toContain('Heading');
-      expect(result).toContain('Another heading');
-      expect(result).not.toMatch(/^#/m);
-      expect(result).toContain('\n');
-    });
-
+  describe('sanitizeForTextPreview with preserveHeadings', () => {
     it('should omit first line when heading with preserveHeadings', () => {
       const result = sanitizeForTextPreview(
         '# My Title\nContent here',

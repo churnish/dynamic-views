@@ -310,11 +310,6 @@
   opacity: 0;
 }
 
-/* Hide slideshow icon when toggle is on */
-body.dynamic-views-hide-cover-icon .dynamic-views .slideshow-icon {
-  display: none;
-}
-
 /* Hide slideshow controls when only one valid image remains (broken images discovered at runtime) */
 .dynamic-views .slideshow-single {
   .slideshow-icon,

@@ -74,11 +74,6 @@
   }
 }
 
-body.dynamic-views-text-preview-hyphenate .dynamic-views .card-text-preview {
-  hyphens: auto;
-  -webkit-hyphens: auto;
-}
-
 .dynamic-views .card-text-preview.has-paragraphs {
   /* Override -webkit-box line-clamp — JS handles per-paragraph truncation.
      Scoped to .has-paragraphs so cards without paragraph breaks keep native clamp. */
@@ -109,11 +104,8 @@ body.dynamic-views-text-preview-hyphenate .dynamic-views .card-text-preview {
   }
 }
 
-/* Thumbnail box, shared by the placeholder that stands in for a missing image — its arm keeps the Show placeholders gate, so it takes the box only once shown */
-.dynamic-views .card-thumbnail,
-body.dynamic-views-show-thumbnail-placeholder
-  .dynamic-views
-  .card-thumbnail-placeholder {
+/* Thumbnail box */
+.dynamic-views .card-thumbnail {
   flex-shrink: 0;
   width: var(--dynamic-views-thumbnail-size, 80px);
   height: calc(
@@ -132,7 +124,7 @@ body.dynamic-views-show-thumbnail-placeholder
     pointer-events: none;
   }
 
-  /* Hide thumbnail placeholder by default */
+  /* Thumbnail placeholders never show */
   .card-thumbnail-placeholder {
     display: none;
   }
@@ -169,26 +161,6 @@ body.dynamic-views-show-thumbnail-placeholder
     .thumbnail-indicator {
     opacity: 0;
   }
-}
-
-/* Hide thumbnail indicator when toggle is on.
-   CSS-only, unlike the cover icon, which is also gated in JS at creation.
-   Neither toggle is in RENDERED_DISPLAY_KEYS, so flipping either re-renders
-   nothing and this rule is what hides the indicator on cards already on
-   screen. The cover's JS gate is a render-time saving on top, not the
-   mechanism — see the indicator's creation in bases/shared-renderer.ts. */
-body.dynamic-views-hide-thumbnail-icon
-  .dynamic-views
-  .card-thumbnail
-  .thumbnail-indicator {
-  display: none;
-}
-
-/* Show thumbnail placeholder when enabled */
-body.dynamic-views-show-thumbnail-placeholder
-  .dynamic-views
-  .card-thumbnail-placeholder {
-  display: block;
 }
 
 /* Multi-image scrub surface: the embed is the clip box, the img carries the radius */
@@ -244,16 +216,14 @@ body.dynamic-views-show-thumbnail-placeholder
 
 /* Collapse card-previews when it only has a hidden thumbnail placeholder
    (see also: card-body collapse below; gap declared in card/_core.scss) */
-body:not(.dynamic-views-show-thumbnail-placeholder)
-  .dynamic-views
-  .card-previews.thumbnail-placeholder-only {
+/* .card .card-body is for specificity: (0,5,0) beats Masonry's display: flex on .card .card-previews in _masonry-view.scss at (0,4,0), which loads later. */
+.dynamic-views .card .card-body .card-previews.thumbnail-placeholder-only {
   display: none;
 }
 
 /* Collapse card-body when its only content is a hidden card-previews
    (prevents gap on title-only cards — sibling of rule above; gap declared in card/_core.scss) */
-body:not(.dynamic-views-show-thumbnail-placeholder)
-  .dynamic-views
-  .card-body:not(.has-body-content) {
+/* .card is for specificity: (0,4,0) beats display: flex on .dynamic-views .card .card-body in _grid-masonry-shared.scss at (0,3,0) outright, not by source order. */
+.dynamic-views .card .card-body:not(.has-body-content) {
   display: none;
 }

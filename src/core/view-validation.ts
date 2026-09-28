@@ -33,7 +33,7 @@ export const VALID_VIEW_VALUES = {
   imageFit: ['crop', 'contain'],
   propertyNamePosition: ['hide', 'inline', 'above'],
   rightSidePropertyPosition: ['left', 'column', 'right'],
-  iconPosition: ['left', 'right', 'top', 'bottom', 'title'],
+  iconPosition: ['left', 'top', 'title'],
   subtitlePosition: ['above', 'below'],
   titleColor: TEXT_COLOR_PRESETS,
   iconColor: TEXT_COLOR_PRESETS,

@@ -565,7 +565,7 @@ describe('onload — image delete and re-create', () => {
   });
 });
 
-// The stylesheet reads display settings only as body classes and variables, so every open document must carry them
+// The stylesheet reads display settings only as body classes, so every open document must carry them
 describe('onload — display styles', () => {
   type SettingsListener = (changedKeys: ReadonlySet<string>) => void;
 
@@ -608,18 +608,13 @@ describe('onload — display styles', () => {
     document.body.removeAttribute('style');
   });
 
-  it('writes the classes and variables onto the main document and a popout', async () => {
+  it('writes the classes onto the main document and a popout', async () => {
     const { docs } = await loadWithPopout();
 
     for (const doc of docs) {
       expect(
         doc.body.classList.contains('dynamic-views-tag-style-outline')
       ).toBe(true);
-      expect(
-        doc.body.style.getPropertyValue(
-          '--dynamic-views-thumbnail-border-radius'
-        )
-      ).toBe('4px');
     }
   });
 
@@ -627,10 +622,10 @@ describe('onload — display styles', () => {
     const { plugin, docs, fire } = await loadWithPopout();
     await plugin.persistenceManager.setPluginSettings({
       tagStyle: 'fill',
-      thumbnailBorderRadius: 12,
+      posterOverlayBlur: true,
     });
 
-    fire(new Set(['tagStyle', 'thumbnailBorderRadius']));
+    fire(new Set(['tagStyle', 'posterOverlayBlur']));
 
     for (const doc of docs) {
       expect(doc.body.classList.contains('dynamic-views-tag-style-fill')).toBe(
@@ -640,27 +635,23 @@ describe('onload — display styles', () => {
         doc.body.classList.contains('dynamic-views-tag-style-outline')
       ).toBe(false);
       expect(
-        doc.body.style.getPropertyValue(
-          '--dynamic-views-thumbnail-border-radius'
-        )
-      ).toBe('12px');
+        doc.body.classList.contains('dynamic-views-poster-overlay-blur')
+      ).toBe(true);
     }
   });
 
   it('leaves every document as it is when no display setting changed', async () => {
     const { plugin, docs, fire } = await loadWithPopout();
     await plugin.persistenceManager.setPluginSettings({
-      thumbnailBorderRadius: 12,
+      posterOverlayBlur: true,
     });
 
     fire(new Set(['folderCommands']));
 
     for (const doc of docs) {
       expect(
-        doc.body.style.getPropertyValue(
-          '--dynamic-views-thumbnail-border-radius'
-        )
-      ).not.toBe('12px');
+        doc.body.classList.contains('dynamic-views-poster-overlay-blur')
+      ).toBe(false);
     }
   });
 
@@ -673,11 +664,6 @@ describe('onload — display styles', () => {
       expect(
         doc.body.classList.contains('dynamic-views-tag-style-outline')
       ).toBe(false);
-      expect(
-        doc.body.style.getPropertyValue(
-          '--dynamic-views-thumbnail-border-radius'
-        )
-      ).toBe('');
     }
   });
 

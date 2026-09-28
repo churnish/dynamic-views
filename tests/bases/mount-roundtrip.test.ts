@@ -562,7 +562,23 @@ describe('Grid mountVirtualItem', () => {
     cardRenderer: { abortCardRerenderControllers: (el: HTMLElement) => void };
     cardResizeObserver: { unobserve: (el: HTMLElement) => void } | null;
     scrollMountLockedEls: Set<HTMLElement>;
+    virtualItemsByGroup: Map<string | undefined, VirtualItem[]>;
+    lastColumnCount: number;
+    containerEl: HTMLElement;
+    seedRowRatiosFromModel: (
+      item: VirtualItem,
+      cardEl: HTMLElement,
+      settings: ResolvedSettings
+    ) => void;
+    sliderRatioOf: (settings: ResolvedSettings) => number;
+    imageUrlsOf: (item: VirtualItem) => readonly string[];
   }
+
+  /** The row seed's helpers, shipped off the prototype so the seed under test is the real one. */
+  const gridSeedMethods = DynamicViewsGridView.prototype as unknown as Pick<
+    GridMountStub,
+    'seedRowRatiosFromModel' | 'sliderRatioOf' | 'imageUrlsOf'
+  >;
 
   const gridMount = (
     DynamicViewsGridView.prototype as unknown as {
@@ -599,8 +615,75 @@ describe('Grid mountVirtualItem', () => {
       cardRenderer: { abortCardRerenderControllers: vi.fn() },
       cardResizeObserver: { unobserve: vi.fn() },
       scrollMountLockedEls: new Set(),
+      virtualItemsByGroup: new Map(),
+      lastColumnCount: 0,
+      containerEl: document.createElement('div'),
+      seedRowRatiosFromModel: gridSeedMethods.seedRowRatiosFromModel,
+      sliderRatioOf: gridSeedMethods.sliderRatioOf,
+      imageUrlsOf: gridSeedMethods.imageUrlsOf,
     };
   }
+
+  /** Contain covers that Grid trims — the settings under which the row seed applies. */
+  const CONTAIN_COVER_SETTINGS = {
+    imageFormat: 'cover',
+    imageFit: 'contain',
+    trimCoverBars: 'grid',
+    trimPosterBars: 'grid',
+    imageRatio: 2.5,
+  } as ResolvedSettings;
+
+  it("seeds a mounting card with an unmounted row neighbor's remembered ratio, and nothing from another row", () => {
+    const stub = makeGridMountStub();
+    stub.lastColumnCount = 2;
+    // The classes the cover config's matchCard needs
+    stub.renderCard = (container) => {
+      const el = document.createElement('div');
+      el.className = 'card card-cover-top image-format-cover has-cover';
+      container.appendChild(el);
+      return { el, cleanup: vi.fn() };
+    };
+    const container = document.body.appendChild(document.createElement('div'));
+    const slot = container.appendChild(document.createElement('div'));
+    slot.className = `${CARD_SLOT_CLASS} dynamic-views-grid-placeholder`;
+    const item = makeItem({ index: 2 });
+    // Two columns: indices 0 and 1 are the row above, 2 and 3 the mounting card's row. The row above remembers a taller ratio, so any leak from it would win the max.
+    stub.virtualItemsByGroup.set(item.groupKey, [
+      makeItem({ index: 0, lastKnownImageRatio: 1.5 }),
+      makeItem({ index: 1 }),
+      item,
+      makeItem({ index: 3, lastKnownImageRatio: 0.5625 }),
+    ]);
+    stub.cardSlots.set(item, slot);
+    stub.placeholderEls.set(item, slot);
+
+    gridMount.call(stub, item, CONTAIN_COVER_SETTINGS);
+
+    expect(item.el!.style.getPropertyValue('--row-cover-aspect-ratio')).toBe(
+      '0.5625'
+    );
+    container.remove();
+  });
+
+  it('leaves both ratio memories on the item of an unmounting cover', () => {
+    const stub = makeGridMountStub();
+    const container = document.body.appendChild(document.createElement('div'));
+    const slot = container.appendChild(document.createElement('div'));
+    slot.className = CARD_SLOT_CLASS;
+    const el = slot.appendChild(document.createElement('div'));
+    el.className =
+      'card card-cover-top image-format-cover has-cover image-ratio-known';
+    el.style.setProperty('--actual-aspect-ratio', '0.5625');
+    el.style.setProperty('--row-cover-aspect-ratio', '0.75');
+    const item = makeItem({ el, handle: { el, cleanup: vi.fn() } });
+    stub.cardSlots.set(item, slot);
+
+    gridUnmount.call(stub, item);
+
+    expect(item.lastKnownImageRatio).toBe(0.5625);
+    expect(item.lastKnownRowRatio).toBe(0.75);
+    container.remove();
+  });
 
   it('mounts the card inside the same slot, drops the placeholder class and clears placeholderEls', () => {
     const stub = makeGridMountStub();

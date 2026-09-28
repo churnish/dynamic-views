@@ -39,6 +39,7 @@ import { stripNotePrefix, isSameProperty } from './property-display';
 import { isConfigEmbedded, lastRenderedKind } from '../bases/view-context';
 import { getConfigBaseFile, newViewOverridesFor } from '../bases/base-file';
 import { getFirstPropertyName } from './property-extraction';
+import { COMPACT_BREAKPOINT } from './constants';
 import { COLOR_PROPERTY_KEYS } from './preset-values';
 import type {
   ColorPropertySettingKey,
@@ -841,37 +842,29 @@ export function getBasesViewOptions(
           type: 'dropdown',
           displayName: 'Position',
           key: 'iconPosition',
-          // Ordered as `Image` > `Position` already is, with `Title` appended:
-          // two position dropdowns on one card should not disagree about how
-          // positions are listed. Nothing reads index position, so this is free.
-          // The four sides name positions on the card rather than relations to
-          // the title, and `Title` means "wherever the title is", so all five
-          // stay accurate once later work makes the title repositionable.
+          // Top, the default, leads (user-set order); nothing reads index position.
+          // `Left` names a position on the card rather than a relation to the
+          // title, and `Title` means "wherever the title is", so all three stay
+          // accurate once later work makes the title repositionable.
           // `Title` is dropped when the view renders no title — the property unset,
           // or naming one the view stopped displaying. It is the one option a
           // titleless card cannot honour, and offering a choice that silently
-          // resolves to `Top` is worse than not offering it. The other four are
+          // resolves to `Top` is worse than not offering it. The other two are
           // card-relative and work without a title, which is why the row itself
           // stays visible. Note this list is built once, when the options are
           // requested — unlike `shouldHide`, which Obsidian re-evaluates — so
           // clearing the title property while the settings pane is open leaves
           // `Title` listed until the pane is reopened.
           options: titleHidden()
-            ? { left: 'Left', right: 'Right', top: 'Top', bottom: 'Bottom' }
-            : {
-                left: 'Left',
-                right: 'Right',
-                top: 'Top',
-                bottom: 'Bottom',
-                title: 'Title',
-              },
+            ? { top: 'Top', left: 'Left' }
+            : { top: 'Top', left: 'Left', title: 'Title' },
           default: d.iconPosition,
           // Gated on the Icon property alone: the setting governs only the glyph
           // that property supplies, never the file-type icon, which stays beside
           // the title in every position.
           // Deliberately NOT also gated on `titleHidden()`, which it was while
           // only `Top` and `Title` existed and a titleless card therefore had one
-          // possible position. Four of the five now work without a title;
+          // possible position. Two of the three now work without a title;
           // `Title` is the only one that cannot, and it falls back to `Top`
           // rather than needing the whole row hidden — see resolveIconPosition.
           shouldHide: () => iconHidden(),
@@ -1480,6 +1473,7 @@ export function readBasesSettings(
   return {
     ...pluginSettings,
     ...viewSettings,
+    compactBreakpoint: COMPACT_BREAKPOINT,
   };
 }
 

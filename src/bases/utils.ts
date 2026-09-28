@@ -721,7 +721,6 @@ export async function loadContentForEntries(
         showNoteContent: settings.showNoteContent,
         omitFirstLine: settings.omitFirstLine,
         preserveHeadings: settings.textPreviewPreserveHeadings,
-        preserveNewlines: settings.textPreviewPreserveLineBreaks,
       },
       textPreviews
     );

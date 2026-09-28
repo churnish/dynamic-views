@@ -4,8 +4,8 @@
  * These drive the shipped equalizeRowRatios and the shipped cover and poster
  * configs. They replaced a hand-copied replica that had drifted: it computed
  * "fixed height active" as the absence of the grid and both values, the
- * opposite of production's presence of masonry or none, and asserted that the
- * default clears the row variable when production trims it.
+ * opposite of production's presence of masonry or none, and asserted that both,
+ * then the default, clears the row variable when production trims it.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -13,7 +13,12 @@ import {
   COVER_ROW_EQUALIZE,
   POSTER_ROW_EQUALIZE,
   equalizeRowRatios,
+  rememberedRatiosOf,
+  rowEqualizeApplies,
+  rowRatioFromModel,
+  seedRowRatio,
   type RowEqualizeContext,
+  type RowMemberRatioSource,
 } from '../../src/bases/grid-equalize';
 import type { ViewScopePreset } from '../../src/types';
 
@@ -161,7 +166,7 @@ describe('equalizeRowRatios', () => {
     }
   );
 
-  // Grid trims whenever the setting names it — the default, both, included. The replica had this backwards.
+  // Grid trims whenever the setting names it — both included. The replica had this backwards.
   it.each(['grid', 'both'] as const)(
     'trims — equalizes rather than clears — under %s',
     (trimPosterBars) => {
@@ -406,5 +411,271 @@ describe('equalizeRowRatios', () => {
     );
 
     expect(side._cssProps.has(COVER_VAR)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Mount-time row seed
+// ---------------------------------------------------------------------------
+
+const TOP_COVER_CLASSES = ['card-cover-top', 'image-format-cover'];
+/** The slider the stand-in cases resolve a var() reference to. */
+const SLIDER = 2.5;
+
+/** A top cover card with the given extra classes and inline style. */
+function topCover(
+  extraClasses: string[] = [],
+  inline: Record<string, string> = {}
+): MockElement {
+  const el = mockElement({ classes: [...TOP_COVER_CLASSES, ...extraClasses] });
+  for (const [key, value] of Object.entries(inline)) {
+    el.style.setProperty(key, value);
+  }
+  return el;
+}
+
+/** A row member with nothing known unless overridden. */
+function member(
+  overrides: Partial<RowMemberRatioSource> = {}
+): RowMemberRatioSource {
+  return {
+    el: null,
+    lastKnownImageRatio: undefined,
+    lastKnownRowRatio: undefined,
+    imageUrls: [],
+    ...overrides,
+  };
+}
+
+const noCachedRatio = () => undefined;
+
+describe('rowRatioFromModel', () => {
+  it("prefers a mounted member's inline row ratio over its own ratio", () => {
+    const el = topCover(['has-cover', 'image-ratio-known'], {
+      [COVER_VAR]: '0.5',
+      '--actual-aspect-ratio': '1.2',
+    });
+
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member({ el })],
+        noCachedRatio,
+        SLIDER
+      )
+    ).toBe(0.5);
+  });
+
+  it('counts a mounted member without a row ratio through its own ratio', () => {
+    const el = topCover(['has-cover', 'image-ratio-known'], {
+      '--actual-aspect-ratio': '0.8',
+    });
+
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member({ el })],
+        noCachedRatio,
+        SLIDER
+      )
+    ).toBe(0.8);
+  });
+
+  // The error path writes its fallback with image-ratio-known and drops has-cover, the same gate equalizeRowRatios applies
+  it('takes nothing from the element of a failed cover, whose own ratio is the fallback', () => {
+    const failed = topCover(['image-ratio-known'], {
+      '--actual-aspect-ratio': '0.75',
+    });
+
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member({ el: failed })],
+        noCachedRatio,
+        SLIDER
+      )
+    ).toBe(0);
+  });
+
+  it('counts an unmounted member through the ratio it showed at its last unmount', () => {
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member(), member({ lastKnownImageRatio: 0.5625 })],
+        noCachedRatio,
+        SLIDER
+      )
+    ).toBe(0.5625);
+  });
+
+  it('counts an unmounted member through the cache on a later picture when the first misses', () => {
+    const lookup = vi.fn((src: string) =>
+      src === 'second.png' ? 0.6 : undefined
+    );
+
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member({ imageUrls: ['first.png', 'second.png'] })],
+        lookup,
+        SLIDER
+      )
+    ).toBe(0.6);
+    expect(lookup).toHaveBeenCalledWith('first.png');
+  });
+
+  // A colour, icon or emoji stand-in declares var(--dynamic-views-image-aspect-ratio) so it tracks the slider, and computed style would resolve it to the slider
+  it("resolves a stand-in's var() reference to the slider", () => {
+    const standIn = topCover(['has-cover', 'image-ratio-known'], {
+      '--actual-aspect-ratio': 'var(--dynamic-views-image-aspect-ratio)',
+    });
+
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member({ el: standIn })],
+        noCachedRatio,
+        SLIDER
+      )
+    ).toBe(SLIDER);
+  });
+
+  it('returns 0 when nothing is known about any member', () => {
+    const pending = topCover(['has-cover']);
+
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member({ el: pending }), member({ imageUrls: ['a.png'] })],
+        noCachedRatio,
+        SLIDER
+      )
+    ).toBe(0);
+  });
+
+  it('falls back to the remembered row ratio only when nothing else is known', () => {
+    // The remembered row ratio sits above every member's own ratio, so it would win the max if it were consulted alongside them
+    const rows = [
+      member({ lastKnownImageRatio: 0.5, lastKnownRowRatio: 1.4 }),
+      member({ imageUrls: ['cached.png'], lastKnownRowRatio: 1.4 }),
+    ];
+
+    expect(rowRatioFromModel(COVER_ROW_EQUALIZE, rows, () => 0.6, SLIDER)).toBe(
+      0.6
+    );
+    expect(
+      rowRatioFromModel(
+        COVER_ROW_EQUALIZE,
+        [member({ lastKnownRowRatio: 1.4 })],
+        noCachedRatio,
+        SLIDER
+      )
+    ).toBe(1.4);
+  });
+});
+
+describe('seedRowRatio', () => {
+  it('writes the row ratio on a matching card', () => {
+    const card = topCover(['has-cover']);
+
+    seedRowRatio(card, COVER_ROW_EQUALIZE, 0.5625);
+
+    expect(card._cssProps.get(COVER_VAR)).toBe('0.5625');
+  });
+
+  it('keeps a row ratio the card already carries', () => {
+    const card = topCover(['has-cover'], { [COVER_VAR]: '0.75' });
+
+    seedRowRatio(card, COVER_ROW_EQUALIZE, 0.5625);
+
+    expect(card._cssProps.get(COVER_VAR)).toBe('0.75');
+  });
+
+  it('writes nothing on a cover for a row that knows nothing, leaving the slider fallback', () => {
+    const card = topCover(['has-cover']);
+
+    seedRowRatio(card, COVER_ROW_EQUALIZE, 0);
+
+    expect(card._cssProps.has(COVER_VAR)).toBe(false);
+  });
+
+  it('writes 0 on a poster for a row that knows nothing, as the equalize pass does, so it takes natural height', () => {
+    const poster = mockElement({ classes: ['image-format-poster'] });
+
+    seedRowRatio(poster, POSTER_ROW_EQUALIZE, 0);
+
+    expect(poster._cssProps.get('--row-poster-aspect-ratio')).toBe('0');
+  });
+
+  it('writes nothing on a side cover, which the equalize pass never writes either', () => {
+    const side = mockElement({
+      classes: ['card-cover-left', 'image-format-cover', 'has-cover'],
+    });
+
+    seedRowRatio(side, COVER_ROW_EQUALIZE, 0.5625);
+
+    expect(side._cssProps.has(COVER_VAR)).toBe(false);
+  });
+});
+
+describe('rememberedRatiosOf', () => {
+  it('remembers both the own and the row ratio of a loaded top cover', () => {
+    const card = topCover(['has-cover', 'image-ratio-known'], {
+      '--actual-aspect-ratio': '0.5625',
+      [COVER_VAR]: '0.75',
+    });
+
+    expect(rememberedRatiosOf(card)).toEqual({
+      imageRatio: 0.5625,
+      rowRatio: 0.75,
+    });
+  });
+
+  it('remembers only the row ratio of a failed cover, whose own ratio is the fallback', () => {
+    const failed = topCover(['image-ratio-known'], {
+      '--actual-aspect-ratio': '0.75',
+      [COVER_VAR]: '0.5625',
+    });
+
+    expect(rememberedRatiosOf(failed)).toEqual({
+      imageRatio: undefined,
+      rowRatio: 0.5625,
+    });
+  });
+});
+
+describe('rowEqualizeApplies', () => {
+  const settings = (
+    overrides: Partial<NonNullable<RowEqualizeContext['settings']>> = {}
+  ) =>
+    ({
+      imageFormat: 'cover',
+      imageFit: 'contain',
+      trimCoverBars: 'grid',
+      trimPosterBars: 'grid',
+      ...overrides,
+    }) as RowEqualizeContext['settings'];
+
+  it('applies to Contain covers that Grid trims', () => {
+    expect(rowEqualizeApplies(COVER_ROW_EQUALIZE, settings())).toBe(true);
+  });
+
+  it('does not apply to another format', () => {
+    expect(rowEqualizeApplies(POSTER_ROW_EQUALIZE, settings())).toBe(false);
+  });
+
+  it('does not apply when trimming names Masonry alone', () => {
+    expect(
+      rowEqualizeApplies(
+        COVER_ROW_EQUALIZE,
+        settings({ trimCoverBars: 'masonry' })
+      )
+    ).toBe(false);
+  });
+
+  it('does not apply to crop fit', () => {
+    expect(
+      rowEqualizeApplies(COVER_ROW_EQUALIZE, settings({ imageFit: 'crop' }))
+    ).toBe(false);
   });
 });

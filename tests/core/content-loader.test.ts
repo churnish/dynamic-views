@@ -970,7 +970,7 @@ describe('content-loader', () => {
       expect(textPreviewCache.get(file2)).toBe('preview2');
     });
 
-    it('should pass preserveHeadings and preserveNewlines to loadTextPreviewForEntry', async () => {
+    it('should pass preserveHeadings to loadTextPreviewForEntry', async () => {
       const textPreviewCache = new WeakMap<TFile, string>();
 
       const file1 = new TFile();
@@ -984,7 +984,6 @@ describe('content-loader', () => {
           showNoteContent: true,
           omitFirstLine: 'never',
           preserveHeadings: true,
-          preserveNewlines: true,
         },
         textPreviewCache
       );
@@ -997,7 +996,6 @@ describe('content-loader', () => {
           showNoteContent: true,
           omitFirstLine: 'never',
           preserveHeadings: true,
-          preserveNewlines: true,
         },
         undefined,
         undefined
@@ -1072,7 +1070,6 @@ describe('content-loader', () => {
           showNoteContent: true,
           omitFirstLine: 'never',
           preserveHeadings: true,
-          preserveNewlines: true,
         },
         cache2
       );

@@ -269,16 +269,7 @@ body.theme-light
    urlButtonRerenderController lifecycle, and updateUrlButton()'s header-empty
    cleanup unchanged. */
 .dynamic-views #{$url-button-tr-image} .card-title-url-icon,
-#{$ph-body-grid}
-  .dynamic-views
-  .dynamic-views-grid
-  #{$url-button-tr-ph}
-  .card-title-url-icon,
-#{$ph-body-masonry}
-  .dynamic-views
-  .dynamic-views-masonry
-  #{$url-button-tr-ph}
-  .card-title-url-icon {
+.dynamic-views .dynamic-views-grid #{$url-button-tr-ph} .card-title-url-icon {
   position: absolute;
   /* The anchor's border box carries --size-2-2 of .text-icon-button padding per
      side, so subtracting it lands the glyph at exactly card-padding from the

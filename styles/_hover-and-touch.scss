@@ -1,5 +1,3 @@
-@use 'selectors' as *;
-
 /* Direction of the hover step, keyed on the CARD'S OWN brightness rather than on
    the theme. `custom` and `property` accept any colour, so a card can contradict
    its theme — black under a light theme, white under a dark one — and a
@@ -26,8 +24,8 @@
 $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100000, 1)';
 
 /* Card background on hover — hardcoded, no longer a setting.
-   Lift and hover shadow are both off by default now, so background and border are
-   the ONLY hover feedback a stock card has.
+   Hover shadow is off by default, so background and border are the ONLY hover
+   feedback a stock card has.
    Scoped to open-on-card: in open-on-title the title link carries the affordance
    itself, and shifting the whole card as well would signal that the card is the
    click target when it is not. Exactly one of the two open-on classes is always
@@ -36,10 +34,7 @@ $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100
    fallback for the neither-set case.
    Container class, not a body class: a view with no title property renders no
    title link, so it takes this affordance even while the plugin setting says
-   open-on-title. The Disable toggle below stays on the body — it is a plugin
-   setting class-toggle.
-   The opt-out is phrased as a Disable toggle so its absence means "shift", which
-   is both the default and what the class's absence already means. */
+   open-on-title. */
 /* Strengthen shifts the resting --card-bg instead of replacing it, so it composes
    with whichever background preset is active. It sets background-color directly
    rather than --card-bg, because reading a variable while setting it would cycle. */
@@ -56,9 +51,7 @@ $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100
    other must follow. They keep their fixed sign on purpose: a resting depth is
    not a hover step, and re-pointing it belongs with the rest of the
    background-derived sweep, not here. */
-body:not(.dynamic-views-card-hover-no-background-shift)
-  .dynamic-views.dynamic-views-open-on-card
-  .card.interact {
+.dynamic-views.dynamic-views-open-on-card .card.interact {
   background-color: rgb(
     from var(--card-bg) calc(r + #{$hover-dir} * 8) calc(g + #{$hover-dir} * 8)
       calc(b + #{$hover-dir} * 8)
@@ -68,9 +61,7 @@ body:not(.dynamic-views-card-hover-no-background-shift)
       calc(g - 15 + #{$hover-dir} * 8) calc(b - 15 + #{$hover-dir} * 8)
   );
 }
-body.theme-dark:not(.dynamic-views-card-hover-no-background-shift)
-  .dynamic-views.dynamic-views-open-on-card
-  .card.interact {
+body.theme-dark .dynamic-views.dynamic-views-open-on-card .card.interact {
   background-color: rgb(
     from var(--card-bg) calc(r + #{$hover-dir} * 5) calc(g + #{$hover-dir} * 5)
       calc(b + #{$hover-dir} * 5)
@@ -81,51 +72,8 @@ body.theme-dark:not(.dynamic-views-card-hover-no-background-shift)
   );
 }
 
-/* Card hover effects — enlarge and lift still compose: `translate` is an individual
-   transform property, and those are applied before `transform`, so the two stack.
-   Desktop only, behind the same `body:not(.is-mobile)` gate as the image hover
-   zooms: a trackpad or pen on a tablet publishes .interact-hover too, and neither
-   effect is offered there. Their settings rows are hidden on mobile to match.
-   Keyed on .interact-hover, NOT .interact: .interact is set by a mouse press too,
-   and both effects are hover-only.
-   Both scoped to Bases files only — an embed's overflow: hidden clips a scaled or
-   raised card, so neither effect is offered there.
-   z-index 21: above resting cards (1) so a lifted or enlarged card paints over its neighbours.
-
-   `transform: scale()` rather than the `scale` property: on iPhone, scaling a card
-   through `scale` left WebKit unable to rasterise the card's text. The desktop gate
-   now keeps the iPhone from ever enlarging a card, but the two are equivalent in
-   Chromium, so the form that is safe on WebKit stays. */
-body.dynamic-views-card-hover-enlarge:not(.is-mobile)
-  #{$bases-leaf}
-  .dynamic-views
-  .card.interact-hover {
-  transform: scale(var(--hover-scale-x, 1.02), var(--hover-scale-y, 1.02));
-  z-index: 21;
-}
-
-body.dynamic-views-card-hover-lift:not(.is-mobile)
-  #{$bases-leaf}
-  .dynamic-views
-  .card.interact-hover {
-  translate: 0 -2px;
-  z-index: 21;
-}
-
-/* Lift the card container while a card is hovered.
-   Masonry: contain: layout on .masonry-container traps card z-index.
-   Grid: defensive — prevents overlap clipping with small card spacing. */
-body:is(.dynamic-views-card-hover-enlarge, .dynamic-views-card-hover-lift):not(
-    .is-mobile
-  )
-  #{$bases-leaf}
-  :is(.dynamic-views-masonry, .dynamic-views-grid)
-  :is(.masonry-container, .bases-cards-group).has-hover-card {
-  z-index: 21;
-}
-
 /* Suppress transitions when restoring hover state after image viewer close.
-   Prevents card re-animating elevation/shadow/background when cursor is still over it. */
+   Prevents card re-animating shadow/background when cursor is still over it. */
 .card.interact-restore {
   transition: none;
 

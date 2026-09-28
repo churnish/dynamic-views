@@ -1,9 +1,7 @@
 import { vi } from 'vitest';
 import { syncResponsiveClasses } from '../../src/bases/shared-renderer';
+import { COMPACT_BREAKPOINT } from '../../src/core/constants';
 import { measureCardPairsBatch } from '../../src/core/property-measure';
-
-/** The Compact breakpoint every case below runs at, unless it tests another. */
-const BREAKPOINT = 390;
 
 // Pair measurement has its own suite in property-measure.test.ts; here only which cards reach it, and when, matters.
 vi.mock('../../src/core/property-measure', () => ({
@@ -41,13 +39,13 @@ describe('syncResponsiveClasses', () => {
   describe('compact-mode', () => {
     it('adds compact-mode below breakpoint', () => {
       const card = createCard({ width: 300 });
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('compact-mode')).toBe(true);
     });
 
     it('does not add compact-mode above breakpoint', () => {
       const card = createCard({ width: 400 });
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('compact-mode')).toBe(false);
     });
   });
@@ -57,20 +55,20 @@ describe('syncResponsiveClasses', () => {
 
     it('adds thumbnail-stack when card narrower than 3× thumbnail', () => {
       const card = createCard({ width: 200, thumbnailWidth: 80 }); // 200 < 80*3=240
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(true);
     });
 
     it('does not add thumbnail-stack when card wider than 3× thumbnail', () => {
       const card = createCard({ width: 300, thumbnailWidth: 80 }); // 300 > 240
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
 
     it('applies thumbnail-stack regardless of text preview presence', () => {
       // Card with thumbnail only (no text preview child)
       const cardNoText = createCard({ width: 200, thumbnailWidth: 80 });
-      syncResponsiveClasses([cardNoText], BREAKPOINT);
+      syncResponsiveClasses([cardNoText], COMPACT_BREAKPOINT);
       expect(cardNoText.classList.contains('thumbnail-stack')).toBe(true);
 
       // Card with thumbnail and text preview
@@ -78,7 +76,7 @@ describe('syncResponsiveClasses', () => {
       const textPreview = document.createElement('div');
       textPreview.classList.add('card-text-preview-wrapper');
       cardWithText.appendChild(textPreview);
-      syncResponsiveClasses([cardWithText], BREAKPOINT);
+      syncResponsiveClasses([cardWithText], COMPACT_BREAKPOINT);
       expect(cardWithText.classList.contains('thumbnail-stack')).toBe(true);
     });
 
@@ -88,25 +86,25 @@ describe('syncResponsiveClasses', () => {
         thumbnailWidth: 80,
         placeholder: true,
       });
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(true);
     });
 
     it('does not add thumbnail-stack when no thumbnail element', () => {
       const card = createCard({ width: 200 }); // No thumbnail
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
 
     it('does not add thumbnail-stack when thumbnail has zero width', () => {
       const card = createCard({ width: 200, thumbnailWidth: 0 });
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
 
     it('removes thumbnail-stack when card widens', () => {
       const card = createCard({ width: 200, thumbnailWidth: 80 });
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(true);
 
       // Widen card
@@ -114,7 +112,7 @@ describe('syncResponsiveClasses', () => {
         configurable: true,
         value: 300,
       });
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
       expect(card.classList.contains('thumbnail-stack')).toBe(false);
     });
   });
@@ -130,7 +128,7 @@ describe('syncResponsiveClasses', () => {
         configurable: true,
         value: 400,
       });
-      syncResponsiveClasses([card], BREAKPOINT);
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
 
       expect(card.classList.contains('compact-mode')).toBe(false);
     });
@@ -139,17 +137,17 @@ describe('syncResponsiveClasses', () => {
   describe('return value', () => {
     it('returns true when classes changed', () => {
       const card = createCard({ width: 300 });
-      expect(syncResponsiveClasses([card], BREAKPOINT)).toBe(true);
+      expect(syncResponsiveClasses([card], COMPACT_BREAKPOINT)).toBe(true);
     });
 
     it('returns false when no changes needed', () => {
       const card = createCard({ width: 300 });
-      syncResponsiveClasses([card], BREAKPOINT); // First call applies compact-mode
-      expect(syncResponsiveClasses([card], BREAKPOINT)).toBe(false); // Second call: no change
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT); // First call applies compact-mode
+      expect(syncResponsiveClasses([card], COMPACT_BREAKPOINT)).toBe(false); // Second call: no change
     });
 
     it('returns false for empty array', () => {
-      expect(syncResponsiveClasses([], BREAKPOINT)).toBe(false);
+      expect(syncResponsiveClasses([], COMPACT_BREAKPOINT)).toBe(false);
     });
   });
 
@@ -175,7 +173,7 @@ describe('syncResponsiveClasses', () => {
         );
       });
 
-      syncResponsiveClasses([narrow, wide], BREAKPOINT);
+      syncResponsiveClasses([narrow, wide], COMPACT_BREAKPOINT);
 
       const cards = measuredCards();
       expect(cards).toHaveLength(2);

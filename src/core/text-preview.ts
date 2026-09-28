@@ -17,7 +17,6 @@ export interface TextPreviewOptions {
   showNoteContent: boolean;
   omitFirstLine: OmitFirstLineMode;
   preserveHeadings?: boolean;
-  preserveNewlines?: boolean;
 }
 
 /**
@@ -469,7 +468,7 @@ export function sanitizeForTextPreview(
   omitFirstLine: OmitFirstLineMode = 'ifMatchesTitle',
   filename?: string,
   titleValue?: string,
-  options?: { preserveHeadings?: boolean; preserveNewlines?: boolean }
+  options?: { preserveHeadings?: boolean }
 ): string {
   const cleaned = stripFrontmatter(content).trim();
   let stripped = stripMarkdownSyntax(truncateForPreview(cleaned), {
@@ -496,21 +495,11 @@ export function sanitizeForTextPreview(
 
   // Normalize whitespace and remove block IDs
   const withoutBlockIds = stripped.replace(BLOCK_ID_REGEX, '$1');
-  let normalized: string;
-  if (options?.preserveNewlines) {
-    normalized = withoutBlockIds
-      .split('\n')
-      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n') // Normalize 3+ consecutive newlines to paragraph break
-      .trim();
-  } else {
-    normalized = withoutBlockIds
-      .split(/\s+/)
-      .filter((word) => word)
-      .join(' ')
-      .trim();
-  }
+  const normalized = withoutBlockIds
+    .split(/\s+/)
+    .filter((word) => word)
+    .join(' ')
+    .trim();
 
   // Truncate to MAX_TEXT_PREVIEW_LENGTH code points. `normalized.length` counts UTF-16 code units, which is always >= the code point count, so a string short enough by that measure can never exceed the cap in code points either — the walk below never runs for it. When it might, walk with for...of (which yields whole surrogate pairs, unlike indexing) and stop as soon as the cap is reached, rather than materialising the whole string as an array first.
   if (normalized.length <= MAX_TEXT_PREVIEW_LENGTH) return normalized;
@@ -570,7 +559,6 @@ export async function loadNotePreview(
       titleValue,
       {
         preserveHeadings: settings.preserveHeadings,
-        preserveNewlines: settings.preserveNewlines,
       }
     );
   }

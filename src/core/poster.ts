@@ -116,7 +116,7 @@ interface PosterClipPrepared {
   clippable: HTMLElement[];
   textPreviewEl: HTMLElement | null;
   textPreviewWrapper: HTMLElement | null;
-  /** Empty unless keep-newlines split the preview into <p> children. */
+  /** Empty unless the preview was split into <p> children, which only a line break in a text preview property value does. */
   paragraphs: HTMLElement[];
 }
 
@@ -277,7 +277,7 @@ function measurePosterClipGeometry(
 
   if (contentEl.scrollHeight <= contentEl.clientHeight) return null;
 
-  // Rects are visual space and carry every ancestor transform (the Enlarge scale), while clientHeight and the computed line heights are layout space, so rects are re-expressed in layout px from contentEl's top. offsetHeight rather than the computed height, which is box-sizing-dependent; it rounds to a whole pixel, so a difference within that rounding means no transform and the scale stays exactly 1 rather than picking up rounding noise.
+  // Rects are visual space and carry every ancestor transform, while clientHeight and the computed line heights are layout space, so rects are re-expressed in layout px from contentEl's top. offsetHeight rather than the computed height, which is box-sizing-dependent; it rounds to a whole pixel, so a difference within that rounding means no transform and the scale stays exactly 1 rather than picking up rounding noise.
   const contentRect = contentEl.getBoundingClientRect();
   const layoutHeight = contentEl.offsetHeight;
   const scaleY =
