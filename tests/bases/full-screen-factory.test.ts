@@ -325,7 +325,6 @@ describe('createFullScreenController', () => {
 
   describe('lift layout', () => {
     const LIFT = 'dynamic-views-full-screen-lift';
-    const REST = 'dynamic-views-full-screen-rest';
     const HIDDEN = 'dynamic-views-full-screen-hidden';
     const INSTANT = 'dynamic-views-full-screen-instant';
     const MOUNTED = 'dynamic-views-full-screen-mounted';
@@ -337,11 +336,12 @@ describe('createFullScreenController', () => {
     /** FULL_SCREEN_SCROLL_IDLE_MS — the iOS idle settle delay */
     const IDLE_MS = 2000;
 
-    /** The private members these tests drive; the file has no scroll-driven precedent, and a scroll-driven case would need Date.now control for the sustain gate and the SHIFT guard. */
+    /** The private members these tests drive; toggles go through them rather than scroll events, which would need Date.now control for the sustain gate and the SHIFT guard. */
     interface LiftInternals {
       hideBarsUI(): void;
       showBarsUI(): void;
       pendingLayout: (() => void) | null;
+      barsHidden: boolean;
     }
 
     /** jsdom has no layout: give the toolbar the offsets a phone leaf measures (SHIFT = 99 + 52 = 151) and the leaf a height the test can change. */
@@ -371,9 +371,36 @@ describe('createFullScreenController', () => {
       };
     }
 
+    /** A closed search row under the toolbar, as a phone leaf has, with the offsets it measures once open: SHIFT = 151 + 52 = 203. Must precede the mount, which looks the row up in its constructor. */
+    function addSearchRow(dom: ReturnType<typeof makeDOM>) {
+      const searchRow = document.createElement('div');
+      searchRow.classList.add('bases-search-row');
+      dom.toolbar.after(searchRow);
+      let height = 0;
+      Object.defineProperty(searchRow, 'offsetTop', {
+        configurable: true,
+        value: 151,
+      });
+      Object.defineProperty(searchRow, 'offsetHeight', {
+        configurable: true,
+        get: () => height,
+      });
+      Object.defineProperty(searchRow, 'offsetParent', {
+        configurable: true,
+        value: dom.leafContent,
+      });
+      return {
+        searchRow,
+        setSearchRowHeight: (next: number): void => {
+          height = next;
+        },
+      };
+    }
+
     function mountLift(paneHeight = 600) {
       const dom = makeDOM();
       const setPaneHeight = stubLiftLayout(dom, paneHeight);
+      const search = addSearchRow(dom);
       const register = vi.fn();
       const controller = createFullScreenController(
         dom.scrollEl,
@@ -384,14 +411,54 @@ describe('createFullScreenController', () => {
       ) as unknown as LiftInternals;
       return {
         ...dom,
+        ...search,
         setPaneHeight,
         controller,
         unmount: register.mock.calls[0][0] as () => void,
       };
     }
 
+    /** Deliver the recorded ResizeObserver callback for `target`, as the browser does after it resizes. */
+    function deliverResize(target: Element): void {
+      const observer = ResizeObserverStub.instances.find((o) =>
+        o.targets.includes(target)
+      )!;
+      observer.callback([], observer);
+    }
+
+    /** Hide as onScroll does: the caller sets barsHidden, which hideBarsUI never touches. */
+    function hideBars(controller: LiftInternals): void {
+      controller.barsHidden = true;
+      controller.hideBarsUI();
+    }
+
+    /** Show as onScroll does: the caller clears barsHidden, which showBarsUI never touches. */
+    function showBars(controller: LiftInternals): void {
+      controller.barsHidden = false;
+      controller.showBarsUI();
+    }
+
+    /** Obsidian writes the soft keyboard's height on the document element at keyboardWillShow and keyboardWillHide. */
+    function setKeyboardHeight(height: number): void {
+      document.documentElement.style.setProperty(
+        '--keyboard-height',
+        `${height}px`
+      );
+    }
+
     const navbar = (): HTMLElement =>
       document.querySelector<HTMLElement>('.mobile-navbar')!;
+
+    /** A root split masked by a stylesheet rule, so the controller caches a gradient for the show to restore inline. Unprefixed only: jsdom drops -webkit-mask-image. Must precede the mount, which reads the mask in its constructor. */
+    function addMaskedRootSplit(): HTMLElement {
+      const maskRule = document.createElement('style');
+      maskRule.textContent =
+        '.workspace-split.mod-root { mask-image: linear-gradient(rgb(0,0,0) 80%, transparent); }';
+      const split = document.createElement('div');
+      split.classList.add('workspace-split', 'mod-root');
+      document.body.append(maskRule, split);
+      return split;
+    }
 
     beforeEach(() => {
       document.body.classList.add('is-phone', 'auto-full-screen');
@@ -403,6 +470,8 @@ describe('createFullScreenController', () => {
 
     afterEach(() => {
       vi.useRealTimers();
+      // The document element outlives the per-test DOM reset, which clears only the body
+      document.documentElement.style.removeProperty('--keyboard-height');
     });
 
     it('should stay inactive while the leaf has no layout, and activate once it is resized', () => {
@@ -417,17 +486,15 @@ describe('createFullScreenController', () => {
       observer.callback([], observer);
 
       expect(leafContent.classList.contains(LIFT)).toBe(true);
-      expect(leafContent.classList.contains(REST)).toBe(true);
       expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('600px');
       unmount();
     });
 
-    it('should mount at rest with one cover, one shield and both measurements', () => {
+    it('should mount lifted with one cover, one shield and both measurements', () => {
       const { leafContent, unmount } = mountLift();
 
       expect(leafContent.classList.contains(MOUNTED)).toBe(true);
       expect(leafContent.classList.contains(LIFT)).toBe(true);
-      expect(leafContent.classList.contains(REST)).toBe(true);
       expect(leafContent.querySelectorAll(COVER)).toHaveLength(1);
       expect(leafContent.querySelectorAll(SHIELD)).toHaveLength(1);
       expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('151px');
@@ -436,12 +503,11 @@ describe('createFullScreenController', () => {
       unmount();
     });
 
-    it('should swap rest for hidden and slide the navbar out on hide', () => {
+    it('should add hidden and slide the navbar out on hide', () => {
       const { leafContent, controller, unmount } = mountLift();
 
       controller.hideBarsUI();
 
-      expect(leafContent.classList.contains(REST)).toBe(false);
       expect(leafContent.classList.contains(HIDDEN)).toBe(true);
       // jsdom's navbar has no height, so the controller's 86px fallback applies
       expect(navbar().style.getPropertyValue('transform')).toBe(
@@ -453,35 +519,154 @@ describe('createFullScreenController', () => {
       unmount();
     });
 
-    it('should drop hidden and arm the idle settle on show, keeping the overhang until it runs', () => {
+    it('should keep focus on a focused card in the view when hiding', () => {
+      const { containerEl, controller, unmount } = mountLift();
+      // jsdom focuses a div only when it has a tabIndex
+      const card = document.createElement('div');
+      card.tabIndex = 0;
+      containerEl.appendChild(card);
+      card.focus();
+
+      controller.hideBarsUI();
+
+      expect(document.activeElement).toBe(card);
+      unmount();
+    });
+
+    it.each(['toolbar', 'searchRow'] as const)(
+      'should blur a focused input in the %s when hiding',
+      (bar) => {
+        const lift = mountLift();
+        const input = document.createElement('input');
+        lift[bar].appendChild(input);
+        input.focus();
+        expect(document.activeElement).toBe(input);
+
+        lift.controller.hideBarsUI();
+
+        expect(document.activeElement).not.toBe(input);
+        lift.unmount();
+      }
+    );
+
+    it('should drop hidden and arm the idle settle on show', () => {
       const { leafContent, controller, unmount } = mountLift();
 
       controller.hideBarsUI();
       controller.showBarsUI();
 
       expect(leafContent.classList.contains(HIDDEN)).toBe(false);
-      expect(leafContent.classList.contains(REST)).toBe(false);
       expect(typeof controller.pendingLayout).toBe('function');
       expect(navbar().style.getPropertyValue('transform')).toBe('');
       unmount();
     });
 
-    it('should restore rest when the idle settle runs, with no scroll after the reveal', () => {
+    it('should clear the inline mask and leave the classes as they were when the idle settle runs, with no scroll after the reveal', () => {
+      const split = addMaskedRootSplit();
       const { leafContent, controller, unmount } = mountLift();
 
       controller.hideBarsUI();
       controller.showBarsUI();
+      expect(split.style.getPropertyValue('mask-image')).not.toBe('');
+      const classesBeforeSettle = leafContent.className;
       vi.advanceTimersByTime(IDLE_MS);
 
-      expect(leafContent.classList.contains(REST)).toBe(true);
+      expect(split.style.getPropertyValue('mask-image')).toBe('');
+      expect(leafContent.className).toBe(classesBeforeSettle);
       expect(controller.pendingLayout).toBeNull();
-      // Two frames later the settle's transition suppression lifts
-      vi.advanceTimersByTime(100);
-      expect(leafContent.classList.contains(INSTANT)).toBe(false);
       unmount();
     });
 
-    it('should share one cover and shield across views in a leaf, and leave the survivor at rest', () => {
+    it('should write the new SHIFT at once and leave scrollTop alone when the search row opens while the bars show', () => {
+      const { leafContent, scrollEl, searchRow, setSearchRowHeight, unmount } =
+        mountLift();
+      scrollEl.scrollTop = 1000;
+
+      setSearchRowHeight(52);
+      deliverResize(searchRow);
+
+      expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('203px');
+      expect(scrollEl.scrollTop).toBe(1000);
+      unmount();
+    });
+
+    it('should write the new SHIFT at once with transitions off, and leave scrollTop alone through the next show and settle, when the search row closes while the bars are hidden', () => {
+      const {
+        leafContent,
+        scrollEl,
+        searchRow,
+        controller,
+        setSearchRowHeight,
+        unmount,
+      } = mountLift();
+      setSearchRowHeight(52);
+      deliverResize(searchRow);
+      scrollEl.scrollTop = 1000;
+      // The hide drops -instant, so the class below comes from the close's own SHIFT write
+      hideBars(controller);
+
+      setSearchRowHeight(0);
+      deliverResize(searchRow);
+
+      expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('151px');
+      expect(leafContent.classList.contains(INSTANT)).toBe(true);
+      expect(scrollEl.scrollTop).toBe(1000);
+
+      showBars(controller);
+      vi.advanceTimersByTime(IDLE_MS);
+      expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('151px');
+      expect(scrollEl.scrollTop).toBe(1000);
+      unmount();
+    });
+
+    it('should hold PANE through a resize that shrinks the leaf while the keyboard is up', () => {
+      const { leafContent, viewContent, setPaneHeight, unmount } =
+        mountLift(844);
+
+      setKeyboardHeight(328);
+      setPaneHeight(516);
+      deliverResize(viewContent);
+
+      expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('844px');
+      unmount();
+    });
+
+    it('should write PANE as usual once the keyboard is down and the leaf has grown back', () => {
+      const { leafContent, viewContent, setPaneHeight, unmount } =
+        mountLift(844);
+      setKeyboardHeight(328);
+      setPaneHeight(516);
+      deliverResize(viewContent);
+
+      setKeyboardHeight(0);
+      setPaneHeight(844);
+      deliverResize(viewContent);
+      expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('844px');
+
+      // The grown-back height equals the held one, so a later resize is what shows the hold released
+      setPaneHeight(390);
+      deliverResize(viewContent);
+      expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('390px');
+      unmount();
+    });
+
+    it('should stay inactive while the keyboard is up at mount, and activate once it closes', () => {
+      setKeyboardHeight(328);
+      const { leafContent, viewContent, setPaneHeight, unmount } =
+        mountLift(516);
+      expect(leafContent.classList.contains(LIFT)).toBe(false);
+      expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('');
+
+      setKeyboardHeight(0);
+      setPaneHeight(844);
+      deliverResize(viewContent);
+
+      expect(leafContent.classList.contains(LIFT)).toBe(true);
+      expect(leafContent.style.getPropertyValue(PANE_VAR)).toBe('844px');
+      unmount();
+    });
+
+    it('should share one cover and shield across views in a leaf, and leave the survivor lifted', () => {
       const first = mountLift();
       const nextContainerEl = document.createElement('div');
       first.scrollEl.appendChild(nextContainerEl);
@@ -502,7 +687,6 @@ describe('createFullScreenController', () => {
 
       const leafClasses = first.leafContent.classList;
       expect(leafClasses.contains(LIFT)).toBe(true);
-      expect(leafClasses.contains(REST)).toBe(true);
       expect(leafClasses.contains(HIDDEN)).toBe(false);
       expect(first.leafContent.querySelectorAll(COVER)).toHaveLength(1);
       expect(first.leafContent.querySelectorAll(SHIELD)).toHaveLength(1);
@@ -517,7 +701,6 @@ describe('createFullScreenController', () => {
       unmount();
 
       expect(leafContent.classList.contains(LIFT)).toBe(false);
-      expect(leafContent.classList.contains(REST)).toBe(false);
       expect(leafContent.classList.contains(MOUNTED)).toBe(false);
       expect(leafContent.querySelectorAll(COVER)).toHaveLength(0);
       expect(leafContent.querySelectorAll(SHIELD)).toHaveLength(0);
@@ -544,7 +727,6 @@ describe('createFullScreenController', () => {
       const { leafContent, unmount } = mountLift();
 
       expect(leafContent.classList.contains(LIFT)).toBe(false);
-      expect(leafContent.classList.contains(REST)).toBe(false);
       expect(leafContent.querySelectorAll(COVER)).toHaveLength(0);
       expect(leafContent.querySelectorAll(SHIELD)).toHaveLength(0);
       expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('');

@@ -145,7 +145,7 @@
   position: relative;
 }
 
-// iOS lift layout. The scroller is laid out under the bars (margin-top SHIFT) for the whole mount, so the scroll indicator starts below the toolbar while they show. Hiding translates the scroller up by SHIFT and its content down by SHIFT and grows its box at the bottom edge: nothing on screen moves but the bars, and the scroll range is the same in every state. JS adds the scope class only once SHIFT and PANE are written, since every var() below is invalid before that.
+// iOS lift layout. The scroller is laid out under the bars (margin-top SHIFT) at full pane height for the whole mount, so the scroll indicator starts below the toolbar while they show and the box never changes on a toggle. Hiding translates the scroller up by SHIFT and its content down by SHIFT: nothing on screen moves but the bars, and the scroll range is the same in every state. JS adds the scope class only once SHIFT and PANE are written, since every var() below is invalid before that.
 $ios-lift: ".is-phone:not(.is-android) [data-type='bases'].dynamic-views-full-screen-lift";
 // Durations match FULL_SCREEN_ANIM_MS and FULL_SCREEN_FADE_MS, which time the shield.
 $lift-bar-motion:
@@ -159,10 +159,11 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   overflow: clip;
 }
 
-// The box keeps its native geometry: margin-top: 0 dragged its children into the notch. translateY(0) on this and the other three bar elements pre-promotes their layers, keeping the first transform write — which kills momentum — out of the first mid-fling hide.
+// The box keeps its native geometry: margin-top: 0 dragged its children into the notch. will-change keeps a compositing layer on this and every other element the lift animates: WebKit keeps none for an identity translateY(0), so each slide created and dropped the layers and blanked the whole screen for a frame (iPhone A/B: 10 to 18 blinks in 20 toggles, none with will-change).
 #{$ios-lift} .view-header {
   z-index: 30;
   transform: translateY(0);
+  will-change: transform, opacity;
   transition: $lift-bar-motion;
 }
 
@@ -176,6 +177,7 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   z-index: 29;
   background-color: var(--dynamic-views-background-primary);
   transform: translateY(0);
+  will-change: transform, opacity;
   transition: $lift-bar-motion;
 }
 
@@ -190,6 +192,7 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   z-index: 29;
   background-color: var(--dynamic-views-background-primary);
   transform: translateY(0);
+  will-change: transform, opacity;
   transition: $lift-bar-motion;
 }
 
@@ -204,6 +207,7 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   z-index: 28;
   pointer-events: none;
   transform: translateY(0);
+  will-change: transform, opacity;
   transition: $lift-bar-motion;
 }
 
@@ -217,31 +221,28 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   z-index: 31;
 }
 
-// flex: none because native .bases-view is flex-grow: 1 and would be squeezed back. The box is PANE tall and its bottom padding grown by SHIFT, which keeps the scroll range equal to the rest state's below.
+// flex: none because native .bases-view is flex-grow: 1 and would be squeezed back. PANE tall in every state, so while the bars show the box runs SHIFT past the pane bottom, clipped by .view-content: growing the height from PANE − SHIFT on each hide pushed a coasting list forward by about 0.7 × SHIFT on iOS 26.0.1 and 18.5, which growing the padding alone did not. The bottom padding grown by SHIFT keeps the list's end above the screen bottom in both states.
 #{$ios-lift} .bases-view {
   flex: none;
   margin-top: var(--dynamic-views-full-screen-shift);
   height: var(--dynamic-views-full-screen-pane);
+  // The box keeps its keyboard-free height while the keyboard is up, and the padding carries the keyboard instead: growing the box's height mid-coast pushes the scroll position on iOS 27 as on 26 and 18, and the hide's blur closes the keyboard mid-coast.
   padding-bottom: calc(
-    var(--bases-view-padding) + var(--dynamic-views-full-screen-shift)
+    var(--bases-view-padding) + var(--dynamic-views-full-screen-shift) +
+      var(--dynamic-views-keyboard-height)
+  );
+  scroll-padding-bottom: calc(
+    var(--dynamic-views-scroll-padding) + var(--dynamic-views-keyboard-height)
   );
   transform: translateY(0);
+  will-change: transform;
   transition: $lift-scroller-motion;
 }
 
 #{$ios-lift} .bases-view > .dynamic-views-bases-container {
   transform: translateY(0);
+  will-change: transform;
   transition: $lift-scroller-motion;
-}
-
-// Shown, at rest: the box ends at the pane bottom, so the scroll indicator's track ends there too.
-#{$ios-lift}.dynamic-views-full-screen-rest .bases-view {
-  height: calc(
-    var(--dynamic-views-full-screen-pane) - var(
-        --dynamic-views-full-screen-shift
-      )
-  );
-  padding-bottom: var(--bases-view-padding);
 }
 
 // Hidden: the bars leave by SHIFT; the scroller rises by SHIFT and its content drops by SHIFT, so the cards stay put and the vacated band shows the content that sat under the bars.
@@ -269,13 +270,12 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   margin-top: var(--dynamic-views-full-screen-shift);
 }
 
-// Overhang — shown, until the idle settle: the box still runs SHIFT past the pane bottom, so an `end` reveal would otherwise land in the clipped band below the screen. The longhand overrides the view's scroll-padding-block.
-#{$ios-lift}:not(.dynamic-views-full-screen-rest):not(
-    .dynamic-views-full-screen-hidden
-  )
-  .bases-view {
+// Shown: the box runs SHIFT past the pane bottom, so an `end` reveal would otherwise land in the clipped band below the screen. The longhand overrides the view's scroll-padding-block.
+#{$ios-lift}:not(.dynamic-views-full-screen-hidden) .bases-view {
   scroll-padding-bottom: calc(
-    var(--dynamic-views-scroll-padding) + var(--dynamic-views-full-screen-shift)
+    var(--dynamic-views-scroll-padding) +
+      var(--dynamic-views-full-screen-shift) +
+      var(--dynamic-views-keyboard-height)
   );
 }
 
@@ -312,7 +312,7 @@ $lift-scroller-motion: transform 300ms ease-in-out;
   );
 }
 
-// A SHIFT write or an idle settle changes layout and transforms in one recalc; no transition may start on it.
+// A SHIFT write changes layout and transforms in one recalc; no transition may start on it.
 #{$ios-lift}.dynamic-views-full-screen-instant .bases-view,
 #{$ios-lift}.dynamic-views-full-screen-instant .dynamic-views-bases-container {
   transition: none !important;

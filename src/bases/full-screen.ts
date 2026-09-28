@@ -3,7 +3,7 @@
  *
  * Android uses an in-flow spacer with overflow-anchor for scroll-safe height changes + WAAPI animations.
  *
- * iOS uses the lift layout: the scroller is laid out under the bars for the whole mount, and a hide translates it up and its content down by the same SHIFT, so a toggle moves nothing on screen but the bars and never writes scrollTop mid-fling. The only layout change is an idle settle after a reveal.
+ * iOS uses the lift layout: the scroller is laid out under the bars at full pane height for the whole mount, and a hide translates it up and its content down by the same SHIFT, so a toggle moves nothing on screen but the bars, never resizes the scroller and never writes scrollTop mid-fling. A search row change moves the cards by the row's height, uncompensated, as native Bases moves them: iOS drops a scrollTop write that accompanies a frame change. The idle settle after a reveal only clears the inline mask.
  *
  * All bar animations (header, navbar slide/fade) match native Obsidian full screen behavior in Markdown views.
  *
@@ -74,7 +74,6 @@ const OPAQUE_MASK = 'linear-gradient(rgb(0,0,0),rgb(0,0,0))';
 
 // iOS lift layout state, all on the leaf — see the lift block in _full-screen.scss.
 const LIFT_CLASS = 'dynamic-views-full-screen-lift';
-const REST_CLASS = 'dynamic-views-full-screen-rest';
 const HIDDEN_CLASS = 'dynamic-views-full-screen-hidden';
 const SHIELDED_CLASS = 'dynamic-views-full-screen-shielded';
 const INSTANT_CLASS = 'dynamic-views-full-screen-instant';
@@ -231,10 +230,6 @@ export class FullScreenController {
   private shieldEl: HTMLElement | null = null;
   private shieldTimer: number | null = null;
   private topZoneTimer: number | null = null;
-  // A search row change that arrived mid-scroll or while hidden, applied by the next idle settle.
-  private pendingSearchShift = false;
-  // Date.now() of the last user scroll event — the clock onScroll stamps with.
-  private lastScrollAt = 0;
   // Last values written to the leaf, compared before each write: a write on the leaf restyles every card under it.
   private writtenShift = 0;
   private writtenPane = 0;
@@ -375,10 +370,7 @@ export class FullScreenController {
     this.pendingLayout = null;
     this.isActiveHider = false;
     this.safeAreaSettling = false;
-    this.pendingSearchShift = false;
     this.clearLiftTimers();
-    // 0, so the first search row change at rest applies at once
-    this.lastScrollAt = 0;
     this.writtenShift = 0;
     this.writtenPane = 0;
 
@@ -426,7 +418,7 @@ export class FullScreenController {
   }
 
   // ---------------------------------------------------------------------------
-  // iOS lift layout — the scroller is laid out under the bars (margin-top SHIFT) for the whole mount. Hiding translates it up by SHIFT and its content down by SHIFT and grows its box at the bottom edge, so nothing on screen moves but the bars, and the scroll range is the same in every state. See the lift block in _full-screen.scss.
+  // iOS lift layout — the scroller is laid out under the bars (margin-top SHIFT) at full pane height for the whole mount, and its box never changes on a toggle. Hiding translates it up by SHIFT and its content down by SHIFT, so nothing on screen moves but the bars, and the scroll range is the same in every state. See the lift block in _full-screen.scss.
   // ---------------------------------------------------------------------------
 
   /** iOS: set up the leaf's shared chrome, then activate the lift once the leaf has layout. */
@@ -449,7 +441,7 @@ export class FullScreenController {
 
     this.activateLift();
 
-    // Covers a mount without layout (a hidden tab, a stale-view rebuild), which activates once the leaf gets layout, and rotation: PANE is written in the frame the size changes, not 500ms later.
+    // Covers a mount without layout (a hidden tab, a stale-view rebuild) or with the keyboard up, which activates once the leaf gets layout or the keyboard closes, and rotation: PANE is written in the frame the size changes, not 500ms later.
     const win = this.scrollEl.ownerDocument.defaultView;
     if (win && !this.viewContentRO) {
       this.viewContentRO = new win.ResizeObserver(() => {
@@ -465,13 +457,13 @@ export class FullScreenController {
   private activateLift(): void {
     if (!this.syncLiftGeometry()) return;
     if (this.leafContent.classList.contains(LIFT_CLASS)) return;
-    this.leafContent.classList.add(LIFT_CLASS, REST_CLASS);
+    this.leafContent.classList.add(LIFT_CLASS);
   }
 
   /**
    * iOS: measure SHIFT (the layout bottom of the bars block within the leaf) and PANE (the leaf's height) and write them for the lift rules.
    *
-   * Offset-based, so it reads the same numbers under the hidden transforms and in the native layout. PANE is the leaf's own height because `.view-content` shrinks by its top margin in the native layout. Returns false without writing when the leaf has no layout, or Bases hid the toolbar for a query error.
+   * Offset-based, so it reads the same numbers under the hidden transforms and in the native layout. PANE is the leaf's own height because `.view-content` shrinks by its top margin in the native layout, and it keeps its last keyboard-free value while the keyboard is up. Returns false without writing when the leaf has no layout, Bases hid the toolbar for a query error, or the keyboard is up before any PANE was written.
    */
   private syncLiftGeometry(): boolean {
     const bars =
@@ -484,9 +476,13 @@ export class FullScreenController {
     );
     const pane = this.leafContent.clientHeight;
     if (shift <= 0 || pane <= 0) return false;
+    // PANE holds while the keyboard is up and the lift's padding carries the keyboard instead: growing the box's height mid-coast pushes the scroll position on iOS 27 as on 26 and 18, and the hide's blur closes the keyboard mid-coast. Read ahead of the writes, so it forces no second style pass.
+    const holdPane = pane !== this.writtenPane && this.isKeyboardUp();
+    // No keyboard-free PANE to hold yet, and a shortened one would count the keyboard twice with the padding: the leaf's resize when the keyboard closes runs this again.
+    if (holdPane && this.writtenPane === 0) return false;
 
     if (shift !== this.writtenShift) {
-      // Transitions off for the write: under -hidden the transforms would otherwise animate for 300ms while margin and height jump, uncovering up to the difference at the screen edge.
+      // Transitions off for the write: under -hidden the transforms would otherwise animate for 300ms while the margin and padding jump, uncovering up to the difference at the screen edge.
       this.leafContent.classList.add(INSTANT_CLASS);
       setStyle(this.leafContent, SHIFT_VAR, `${shift}px`);
       this.writtenShift = shift;
@@ -496,7 +492,7 @@ export class FullScreenController {
         { isStale: () => !this.mounted }
       );
     }
-    if (pane !== this.writtenPane) {
+    if (pane !== this.writtenPane && !holdPane) {
       setStyle(this.leafContent, PANE_VAR, `${pane}px`);
       this.writtenPane = pane;
     }
@@ -505,10 +501,21 @@ export class FullScreenController {
     return true;
   }
 
-  /** iOS hide — the bars slide and fade while the scroller lifts and its content drops by SHIFT in the same recalc; the box grows at its bottom edge only, so a fling keeps its momentum. */
+  /** iOS: whether the soft keyboard is up, from the height Obsidian writes on the document element at keyboardWillShow and keyboardWillHide. */
+  private isKeyboardUp(): boolean {
+    const keyboardHeight =
+      parseFloat(
+        getOwnerWindow(this.scrollEl)
+          .getComputedStyle(this.scrollEl.ownerDocument.documentElement)
+          .getPropertyValue('--keyboard-height')
+      ) || 0;
+    return keyboardHeight > 0;
+  }
+
+  /** iOS hide — the bars slide and fade while the scroller lifts and its content drops by SHIFT in the same recalc; the scroller's box does not change, so a coasting list keeps its momentum and its position. */
   private hideLift(navbarHeight: number): void {
-    // One tick: a toggle landing while -instant is still on (within two frames of a SHIFT write or a settle) would snap the scroller and container while the bars slide.
-    this.leafContent.classList.remove(REST_CLASS, INSTANT_CLASS);
+    // One tick: a toggle landing while -instant is still on (within two frames of a SHIFT write) would snap the scroller and container while the bars slide.
+    this.leafContent.classList.remove(INSTANT_CLASS);
     this.leafContent.classList.add(HIDDEN_CLASS);
 
     this.clearLiftTimers();
@@ -557,7 +564,7 @@ export class FullScreenController {
     this.armIdleSettle();
   }
 
-  /** iOS show — the bars, scroller and content slide back. The box keeps its bottom overhang until the idle settle, so the slide never uncovers the bottom band. */
+  /** iOS show — the bars, scroller and content slide back. The box is PANE tall in both states, so the slide never uncovers the bottom band. */
   private showLift(): void {
     this.clearLiftTimers();
     // One tick, for the same reason as in hideLift.
@@ -571,68 +578,20 @@ export class FullScreenController {
     this.clearNavbarInlines();
     this.restoreMaskImage();
     this.isActiveHider = false;
-    this.pendingLayout = (): void => this.settleLiftRest();
+    this.pendingLayout = (): void => this.settleAfterShow();
     this.armIdleSettle();
   }
 
-  /** iOS idle settle after a reveal: drop the bottom overhang, which otherwise leaves the scroll indicator's bottom end off-screen. Layout only, with transitions off; the scroll range does not change, so there is no scrollTop to compensate beyond a deferred search row change. */
-  private settleLiftRest(): void {
-    this.programmaticScroll = true;
-    this.leafContent.classList.add(INSTANT_CLASS, REST_CLASS);
-    if (this.pendingSearchShift) {
-      this.applySearchShift();
-      this.pendingSearchShift = false;
-    }
+  /** iOS idle settle after a reveal: clears the inline mask. It changes no geometry, so it needs no -instant. */
+  private settleAfterShow(): void {
     // The cached gradient restored on show is the rule's own, so removing it here changes nothing on screen; left inline, it would override any later change to Obsidian's mask, and outlive this view, since isActiveHider is already false.
     this.clearMaskImageInline();
-    this.releaseProgrammaticScroll(() =>
-      this.leafContent.classList.remove(INSTANT_CLASS)
-    );
   }
 
-  /** iOS: re-sync SHIFT after a search row change and scroll by the difference, so the cards keep their place on screen. */
-  private applySearchShift(): void {
-    const before = this.scrollEl.scrollTop;
-    const oldShift = this.totalShift;
-    if (!this.syncLiftGeometry()) return;
-    const delta = this.totalShift - oldShift;
-    if (delta !== 0) this.scrollEl.scrollTop = Math.max(0, before + delta);
-    // Synchronous, so the write's own scroll event reads a zero delta even once programmaticScroll is released.
-    this.prevScrollTop = this.scrollEl.scrollTop;
-  }
-
-  /** iOS search row ResizeObserver. Deferred to the idle settle unless the bars show and the list is idle, so a search collapse caused by the hide's blur never moves the scroller's top edge mid-fling. */
+  /** iOS search row ResizeObserver: re-syncs SHIFT at once, shown or hidden, and leaves scrollTop alone, so the cards move by the row's height as native Bases moves them; iOS drops a scrollTop write that accompanies a frame change. */
   private onSearchRowResizeLift(): void {
-    if (!this.leafContent.classList.contains(LIFT_CLASS)) return;
-    if (
-      !this.barsHidden &&
-      this.pendingLayout === null &&
-      Date.now() - this.lastScrollAt >= FULL_SCREEN_SCROLL_IDLE_MS
-    ) {
-      // Inside the settle's wrapper: a bare write reads as a user scroll at rest, which hides the bars and blurs the search input that just opened.
-      this.programmaticScroll = true;
-      this.applySearchShift();
-      this.releaseProgrammaticScroll();
-      return;
-    }
-    this.pendingSearchShift = true;
-    if (!this.barsHidden) {
-      this.pendingLayout = (): void => this.settleLiftRest();
-      this.armIdleSettle();
-    }
-  }
-
-  /** Release programmaticScroll two frames out, once the layout or scrollTop write it covered has produced its own scroll event. */
-  private releaseProgrammaticScroll(beforeRelease?: () => void): void {
-    afterTwoFrames(
-      getOwnerWindow(this.scrollEl),
-      () => {
-        beforeRelease?.();
-        this.programmaticScroll = false;
-        this.prevScrollTop = this.scrollEl.scrollTop;
-      },
-      { isStale: () => !this.mounted }
-    );
+    if (this.leafContent.classList.contains(LIFT_CLASS))
+      this.syncLiftGeometry();
   }
 
   private clearLiftTimers(): void {
@@ -654,15 +613,11 @@ export class FullScreenController {
     });
     this.viewContentRO?.disconnect();
     this.viewContentRO = null;
-    this.pendingSearchShift = false;
 
     const classes = this.leafContent.classList;
     classes.remove(HIDDEN_CLASS, SHIELDED_CLASS, INSTANT_CLASS);
-    if (this.leafContent.querySelector('.dynamic-views-full-screen-enabled')) {
-      // The surviving view lands in its rest geometry, not the overhang.
-      classes.add(REST_CLASS);
-    } else {
-      classes.remove(LIFT_CLASS, REST_CLASS);
+    if (!this.leafContent.querySelector('.dynamic-views-full-screen-enabled')) {
+      classes.remove(LIFT_CLASS);
       this.coverEl?.remove();
       this.shieldEl?.remove();
       this.leafContent.style.removeProperty(SHIFT_VAR);
@@ -1214,7 +1169,6 @@ export class FullScreenController {
     if (!this.container.isConnected || this.programmaticScroll) return;
 
     const now = Date.now();
-    this.lastScrollAt = now;
     const currentTop = this.scrollEl.scrollTop;
     const delta = currentTop - this.prevScrollTop;
     this.prevScrollTop = currentTop;
@@ -1394,9 +1348,15 @@ export class FullScreenController {
       this.spacerResolveTimer = null;
     }
 
-    // Dismiss soft keyboard — search input may be focused.
+    // Blur only inside the bars: it dismisses the soft keyboard of a search input the hide takes off screen, and a focused card in the view must keep its focus.
     const active = this.scrollEl.ownerDocument.activeElement;
-    if (active instanceof HTMLElement) active.blur();
+    if (
+      active instanceof HTMLElement &&
+      (this.viewHeaderEl?.contains(active) ||
+        this.toolbarEl?.contains(active) ||
+        this.searchRowEl?.contains(active))
+    )
+      active.blur();
 
     // Cancel pending show rAF (rapid show→hide before rAF fires)
     if (this.pendingRafId != null) {
@@ -1653,7 +1613,7 @@ export class FullScreenController {
     });
   }
 
-  /** SHOW — momentum-safe. Android shows over its spacer, resolved at the top; iOS slides the lift back and settles its layout at idle. */
+  /** SHOW — momentum-safe. Android shows over its spacer, resolved at the top; iOS slides the lift back without resizing the scroller. */
   private showBarsUI(): void {
     // Cancel pending hide animation
     if (this.pendingRafId != null) {

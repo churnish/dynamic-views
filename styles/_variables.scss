@@ -125,6 +125,7 @@ body {
     --safe-area-inset-left,
     env(safe-area-inset-left, 0px)
   );
+  --dynamic-views-keyboard-height: var(--keyboard-height, 0px);
   --dynamic-views-touch-size-m: var(--touch-size-m, 44px);
   --dynamic-views-layer-modal: var(--layer-modal, 50);
   --dynamic-views-cursor: var(--cursor, default);
