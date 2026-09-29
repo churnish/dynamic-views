@@ -368,9 +368,7 @@ describe('planViewConfigRepair', () => {
     expect(result).not.toHaveProperty('titleProperty');
   });
 
-  // The marker `newView` replaced, mapped the same way — gap-fill would
-  // already protect this view's settings, but not a title its user cleared by
-  // deleting the key — the mapping is what stops the seed putting it back.
+  // The absent imageFormat is this view's own default, dropped by sparse storage, not a gap: without the mapping, gap-fill would stamp the template's poster over it and the seed would put back the title its user cleared.
   it('maps the retired initialized marker to newView: false without seeding or stamping', () => {
     const result = repairedGrid(
       {

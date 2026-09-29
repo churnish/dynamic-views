@@ -204,7 +204,7 @@ export function planViewConfigRepair(
   if (typeof clone.id === 'string') {
     clone.newView = false;
   }
-  // The marker `newView` replaced, mapped the same way — gap-fill already protects such a view's settings, but not a title its user cleared by deleting the key.
+  // The marker `newView` replaced, recognized before the repair below strips it. Read as new, such a view would get back every title its user cleared, and gap-fill would stamp the template over each setting it holds at the default: sparse storage dropped those keys, so on an initialized view an absent key means the default, not a gap.
   if (clone['_dynamic-views-initialized'] === true) {
     clone.newView = false;
   }
