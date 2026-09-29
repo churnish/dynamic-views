@@ -1,8 +1,8 @@
 ---
 title: Settings resolution pipeline
-description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, and the new-view gate.
+description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, the template toggle's cooldown, and the new-view gate — including why it needs a marker and why replacing one is hazardous.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-29
 ---
 # Settings resolution pipeline
 
@@ -14,7 +14,7 @@ The settings resolution pipeline merges static defaults, template overrides, and
 
 | File                            | Role                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `src/constants.ts`              | Static defaults (`VIEW_DEFAULTS`, `PLUGIN_SETTINGS`) and `effectiveViewDefaults()`, which layers the kind's `minimumColumns` default on top |
+| `src/constants.ts`              | Static defaults (`VIEW_DEFAULTS`, `PLUGIN_SETTINGS`); `getMinimumColumnsDefault()`, the kind's `minimumColumns` default (Masonry `2`, Grid `1`) and its single source of truth; `effectiveViewDefaults()`, which layers that default on top; the other `minimumColumns` helpers (`carriedMinimumColumnsKind()`, `toMinimumColumnsYaml()`, `fromMinimumColumnsYaml()`) |
 | `src/types.ts`                  | `ViewDefaults`, `PluginSettings`, `ResolvedSettings`                                                          |
 | `src/persistence.ts`            | `PersistenceManager` — sparse storage, sanitization, template CRUD                                      |
 | `src/core/settings-schema.ts` | `readBasesSettings()`, `extractBasesTemplate()`, `getBasesViewOptions()` schema builder                            |
@@ -268,7 +268,7 @@ Group folds are absent from this table: they no longer live in `data.json` at al
 5. Resets stale enum values to `VIEW_DEFAULTS[key]`, the field's own default
 6. Deletes values matching `VIEW_DEFAULTS`
 
-Empty templates after cleanup are deleted entirely.
+An empty template — emptied by this cleanup, or saved empty from all-default settings — is dropped from memory at load, since it overrides nothing. It leaves `data.json` only on the next save: at once when the cleanup changed anything, since `load()` then saves, and otherwise with whatever save comes next, since an already-empty template marks nothing dirty.
 
 ## Order-set blanking
 
@@ -341,6 +341,12 @@ Bases YAML stores dropdown values as strings (`"one"`, `"two"`), but `ViewDefaul
 2. `extractBasesTemplate()` reads all config values with same coercion as `readBasesSettings()`, compares against `effectiveViewDefaults(viewType)` (`VIEW_DEFAULTS`, then the kind's `minimumColumns` default), returns only non-default pairs.
 3. `PersistenceManager.setSettingsTemplate()` stores the sparse template keyed by view type.
 
+`CardViewShared.handleTemplateToggle()`, run from every `onDataUpdated()`, carries out steps 2 and 3. The toggle is one-shot: it resets `isTemplate` (`config.set('isTemplate', null)`) in the same call that saves.
+
+- **A 3s cooldown follows each save** (`TEMPLATE_TOGGLE_COOLDOWN_MS`). Bases' debounced config write racing a file-watcher reload can fire the toggle again with the settings just saved, so a toggle inside the cooldown saves only when the extracted settings differ from the snapshot the cooldown began with — a real "Enable again to update". A save starts a fresh cooldown.
+- **The first call resets a stale toggle without saving.** A toggle left ON by an earlier run of the app, or carried in by a duplicated file, is cleared on the view's first visible update, and that reset's cooldown carries no snapshot, so it suppresses every toggle until it ends.
+- **No write from a hidden pane or a code block.** With the toggle ON, a hidden pane returns before any write, since an embed's hidden Live Preview instance holds its own copy of the query and a write would flush it. A ` ```base ` code block returns first of all — its settings panel hides the toggle, and it has no `.base` file for the write to land in.
+
 ### Applying a template to new views
 
 **Schema defaults** (GUI population): `getBasesViewOptions()` applies `newViewOverridesFor()`'s overrides — the title seed, then the template on top — via `Object.assign(d, overrides)` before building the schema. Only applies to an uninitialized view — `!config || isUninitializedViewConfig(config)`.
@@ -391,13 +397,30 @@ All three use the same new-view detection (`isUninitializedViewRecord()`, throug
 
 The predicate itself lives in `base-file.ts` and is shared by all three call sites. Its config-shaped form adds a guard the plain-record form does not need: a view whose config resolves to no `.base` file — a ```base code block — reads as NOT new. Before the guard was shared, the settings panel read a code block as new while the render path read it as existing, so the panel offered a seeded title and the template's values for settings the cards never received.
 
+#### Why a marker, not a default
+
+The title seed and the template stamp must run once per view, ever, so something durable has to record that a view has had them. No choice of defaults can:
+
+- **A property picker cannot store a cleared value.** Its clear button writes `config.set(key, undefined)`, and the YAML dumper drops an `undefined` value on save (see `odkb/obsidian-api-quirks.md`). `getString()` does return a stored `''` rather than its fallback, but only a `text` control can store one — never a picker.
+- **So on disk, cleared and never set are one state.** Until the file reloads, a cleared key is present with an `undefined` value (see title seeding under [What it does](#what-it-does-in-order)). From then on it is absent, and so is a key never set, since sparse storage writes no default: the two read the same. That holds for every property picker, `titleProperty`, `subtitleProperty`, `imageProperty`, `iconProperty`, `urlProperty` and `textPreviewProperty` among them.
+- **Changing a default does not help.** Moving a default so the cleared value no longer equals it leaves nothing to compare, since the picker writes no value at all.
+
+Hence a per-view marker in the `.base` file itself: `newView: false`, stamped by the repair that first initializes a view. Beyond keying fold state, the retired `id` field did the same job.
+
 ## Migration
 
 ### Retired marker mapping (`planViewConfigRepair()`)
 
 A view written before `newView` carries the retired `id` field, and that is the only evidence it was already initialized. `isUninitializedViewRecord()` reads it as initialized, and `planViewConfigRepair()` stamps `newView: false`, so no existing view is re-seeded or re-stamped on upgrade. The `id` itself stays: it is not on `RETIRED_VIEW_KEYS`, because another plugin's view could use the name for its own data, and a stale one is inert. Those two lines are the only transitional code, and both are deletable once views written before `newView` have been opened by a build that persists the stamp — the `id` is no longer deleted, so its presence cannot tell which views remain.
 
-`_dynamic-views-initialized: true`, the marker `newView` replaced, is mapped to `newView: false` the same way — and, unlike `id`, it is one of the keys `RETIRED_VIEW_KEYS` deletes outright in the same pass. It was removed without a mapping in `c0adf0ba`. Gap-fill protects such a view's settings on its own, but not a title its user cleared by deleting the key, which the seed would otherwise put back.
+`_dynamic-views-initialized: true`, the marker `newView` replaced, is mapped to `newView: false` the same way — and, unlike `id`, it is one of the keys `RETIRED_VIEW_KEYS` deletes outright in the same pass. It was removed without a mapping in `c0adf0ba`.
+
+**Replacing a per-view marker is a data-loss hazard, not a rename.** Every existing view carries the old marker and none carries the new one, so a bare `newView !== false` test reads the whole vault as new and re-runs everything the marker gates, silently and once per view:
+
+- **The title seed** puts back every title a user cleared.
+- **Gap-fill** stamps the saved template onto each view. It fills only absent keys, but the sparse pass drops a setting its view holds at the default, keeping it only when the template named it at the view's last repair — so a view set up before its template takes the template's values wherever they differ.
+
+A replacement must therefore recognize the old marker in the same pass that strips it, as the `_dynamic-views-initialized` mapping does — `id`, recognized the same way, is never stripped at all. An empty template hides half the hazard: gap-fill then has nothing to stamp, and only the re-seeded titles show it.
 
 There is no migration for the collapsed-group state the `id` used to key. It moved from synced `data.json` to per-device localStorage, and a stale `basesStates` key in `data.json` is simply never read again and drops on the next save.
 

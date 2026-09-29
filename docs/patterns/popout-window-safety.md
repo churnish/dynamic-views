@@ -2,7 +2,7 @@
 title: Popout window safety
 description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and the setDocumentProvider pattern for module-level code.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-29
 ---
 # Popout window safety
 
@@ -61,7 +61,16 @@ getOwnerWindow(wrapper).getComputedStyle(wrapper).fontSize;
 
 ### Call sites
 
-`getOwnerWindow` is used across most of `src/core/` and `src/bases/`: `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `keyboard-nav.ts`, `poster.ts`, `property-helpers.ts`, `property-measure.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `slideshow.ts`, `text-preview-dom.ts`, `multi-image-nav.ts`, `context-menu.ts`, `image-viewer.ts`, `shared-renderer.ts`, `masonry-view.ts`.
+`getOwnerWindow` is used across the codebase:
+
+| Directory | Files |
+|---|---|
+| `src/bases/` | `card-view-shared.ts`, `full-screen.ts`, `grid-view.ts`, `masonry-view.ts`, `scroll-pin.ts`, `shared-renderer.ts`, `utils.ts` |
+| `src/core/` | `color-scale-probe.ts`, `context-menu.ts`, `embed-scroll-fade.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `image-viewer-gestures.ts`, `image-viewer.ts`, `keyboard-nav.ts`, `multi-image-nav.ts`, `poster.ts`, `property-measure.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `text-preview-dom.ts`, `truncation-cut.ts` |
+| `src/utils/` | `card-spacing.ts` |
+| `src/` | `plugin-settings.ts` |
+
+`slideshow.ts` is not among them, though its preload workers need the card's window: `shared-renderer.ts` derives it with `getOwnerWindow(cardEl)` and passes it into `createPreloadState()`, which builds every worker `Image` on it.
 
 ## `el.ownerDocument`
 
@@ -101,19 +110,17 @@ export function setDocumentProvider(fn: () => Document[]): void {
 In `main.ts`:
 
 ```ts
-setDocumentProvider(() => [document, ...this.getAllPopoutDocuments()]);
+setDocumentProvider(() => this.getAllDocuments());
 ```
 
-`getAllPopoutDocuments()` walks Obsidian's undocumented `floatingSplit` to collect all popout documents:
+`getAllDocuments()` is a private wrapper, `[document, ...this.getAllPopoutDocuments()]`, which `main.ts` also hands to `applyDisplayStyles()`, `publishColorScales()` and their unload counterparts. `getAllPopoutDocuments()` walks Obsidian's undocumented `floatingSplit`, typed through the module augmentation in `src/obsidian-augments.d.ts`, to collect all popout documents:
 
 ```ts
 getAllPopoutDocuments(): Document[] {
-  const floating = (
-    this.app.workspace as unknown as {
-      floatingSplit?: { children: { doc: Document }[] };
-    }
-  ).floatingSplit?.children;
-  return floating ? floating.map((w) => w.doc) : [];
+  return (
+    this.app.workspace.floatingSplit?.children.map((popout) => popout.doc) ??
+    []
+  );
 }
 ```
 

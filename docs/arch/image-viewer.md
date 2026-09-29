@@ -1,8 +1,8 @@
 ---
 title: Image viewer
-description: Full screen image viewer architecture — the merged pointer-type-routed gesture backend, the safe-area media box, keyboard handler map (hotkeys first), focus and Tab, history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, cleanup lifecycle, and invariants.
+description: Full screen image viewer architecture — why the card view stays rendered underneath, the merged pointer-type-routed gesture backend, the safe-area media box, keyboard handler map (hotkeys first), focus and Tab, history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-28
+updated: 2026-09-29
 ---
 # Image viewer
 
@@ -28,7 +28,7 @@ See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/bl
 Two consequences worth stating outright:
 
 - **Verify native before claiming it.** Native's behaviour is frequently not where you expect: the drag cursor is a body class set from JS, not a rule in the native image viewer's CSS block; the titlebar name comes from `img.alt` for wikilink embeds rather than URL derivation; the close button's hover lightens via svg opacity while its colour stays fixed. Several claims in this session were wrong on first inspection because only one likely location was searched. Read the extracted renderer, and measure at runtime where possible.
-- **Reproduce native's asymmetries too.** The close button is touch-sized and gets a raised backing plate on `.is-phone` only, while the titlebar reserves `--touch-size-m` of height across all of `.is-mobile` — so on tablets the titlebar reserves space the button never fills. That is native's inconsistency and it is mirrored deliberately. An earlier change extended the touch target to `.is-mobile` on accessibility grounds and was reverted under this principle.
+- **Reproduce native's asymmetries too.** The close button is touch-sized and gets its background plate on `.is-phone` only, while its raised glass — blur, shadow and border — reaches tablets too under `.is-mobile.is-floating-nav`, and the titlebar reserves `--touch-size-m` of height across all of `.is-mobile` — so on tablets the titlebar reserves space the button never fills. That is native's inconsistency and it is mirrored deliberately. An earlier change extended the touch target to `.is-mobile` on accessibility grounds and was reverted under this principle.
 
 Genuine divergences are kept to a short, deliberate list, each noted where it appears below: the plugin's own settings toggles, which native has no equivalent for; the history-back entry pinning to the main window's stack rather than `activeWindow`, so this image viewer does not ignore back in a focused popout the way native's does; an animated close arriving mid-exit being ignored outright rather than fought; a hidden titlebar not being re-animated on close, where native pops every chrome element to full opacity first; and the chrome opening at once over a picture still downloading, where native shows nothing until the picture's `load`.
 
@@ -45,6 +45,19 @@ The backdrop paints on a **child element**, not on the clone — see [Overlay ch
 Modals need no special handling, matching native — nothing in the renderer couples the native image viewer to the modal system. Obsidian's `.modal-container` reads `z-index: var(--layer-modal)`, the same variable the image viewer reads, and is appended to `body` afterwards, so it stacks on top by DOM order and the image viewer stays open behind it. Keyboard precedence is handled separately, by the keymap scope — see [Keyboard handlers](#keyboard-handlers).
 
 The overlay also opts out of the browser's default touch behaviours wholesale (`touch-action: none`, matching native's `.lightbox-media`). See [Touch](#touch).
+
+### The card view stays rendered underneath
+
+**The image viewer never hides or suspends the card view behind it, as native leaves the note behind its own.** Considered and rejected, for four reasons:
+
+- **The show-through is native's.** Native paints its backdrop at 0.9 opacity (`bgOpacity = "0.9"`), so the page behind shows through at 10%, and this image viewer's backdrop is the same 90% mix. Hiding the view would remove a show-through native has.
+- **Two paths would have to undo it.** Drag-down dismiss fades the backdrop to reveal the view mid-gesture, and the close animation measures the card image to land on it (see [Geometry](#geometry)).
+- **The overlay already carries native's compositing hints.** `will-change: transform` on the image (native's `.lightbox .media-wrapper img`) and `touch-action: none` on the overlay (native's `.lightbox-media`).
+- **There was nothing measurable to gain.** On an iPhone 13 the two image viewers measured alike, both capped at 30fps — see [mobile-perf-roadmap.md](../dev/mobile-perf-roadmap.md#30fps-cap-shared-with-native).
+
+One cost has no native counterpart: opening claims the card's preload (see [The navigable set](#the-navigable-set)), where native loads every image in its set through plain `<img>` elements. The workers load natively too; `requestUrl`, which on iOS moves each body across the native bridge as base64 (see `odkb/ios-webkit-quirks.md`), runs only after a native failure.
+
+**Observed**: Obsidian 1.14.2 — `app.js` ~L97343 (`bgOpacity`), `app.css` ~L8847–8876 (the image's `will-change`, the media box's `touch-action`). Re-resolve by string literal.
 
 ## Opening on a picture still downloading
 
@@ -363,7 +376,7 @@ Three things the obvious implementation gets wrong:
 - **Arrow navigation would revert it.** `showIndex` re-reads the card's raw URLs, so upgrading only at open lets a single `→` `←` round trip drop the image back to the card's rung permanently. The upgrade runs on **every index change**, not just at open.
 - **The open path is synchronous and the probe is not.** By the time the probe answers, the image viewer may be closing, have closed, been torn down by `cleanupAllViewers`, or navigated elsewhere. The swap is guarded four ways: on `imgEl.isConnected`; on the clone not carrying `data-closing`, since a closing clone stays connected through its close animation, where a swap would change the picture mid-shrink and start a download for a clone about to go; on `currentIndex` not having moved since the probe started; and on `currentRawUrl` not having been superseded. None of the four subsumes the others.
 
-`currentRawUrl` is updated to the upgraded URL so a later probe can tell whether it has been superseded. The titlebar deliberately keeps the name it opened with — it is a label, not an address, and rewriting it mid-view to a different rung is visible noise.
+A stepped-to frame, and a frame the open waits on, is probed only once its own source is applied: probed earlier, a quick answer would swap in the full resolution only for the frame's source to overwrite it. `currentRawUrl` is updated to the upgraded URL so a later probe can tell whether it has been superseded. The titlebar deliberately keeps the name it opened with — it is a label, not an address, and rewriting it mid-view to a different rung is visible noise.
 
 ## Keyboard handlers
 
@@ -438,7 +451,7 @@ Two render sites in `shared-renderer.ts` populate it, both with a state built fr
 
 ### Index independence
 
-The image viewer tracks its own `currentIndex`, resolved at open by `locateCardFrame()` from the card image's frame record (`frameRaw`, `src/core/frame-state.ts`). The record names the set entry whatever the element's `src` reads — a blob after a native failure, a raw URL in its serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. It is read from the card's own element, never the clone, since the record is keyed by element.
+The image viewer tracks its own `currentIndex`, resolved at open by `locateCardFrame()` from the card image's frame record (`frameRaw`, `src/core/frame-state.ts` — see [Frame record](image-navigation.md#frame-record-frame-statets)). The record names the set entry whatever the element's `src` reads — a blob after a native failure, a raw URL in its serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. It is read from the card's own element, never the clone, since the record is keyed by element.
 
 Only an image whose record names no entry of the set — it has none, or the frame it names was spliced out as broken — falls back to matching its `src`, in four forms: the raw attribute, the resolved `src`, and each through `getCachedBlobUrl`. No match falls back to index 0.
 
@@ -448,11 +461,11 @@ Navigating in the image viewer never advances the card underneath. Closing the i
 
 ### Stepping rules
 
-`getNextImageIndex()` in `src/core/viewer-navigation.ts` is the pure stepper, extracted for testability. It mirrors `createSlideshowNavigator`'s rules:
+`getNextImageIndex()` in `src/core/viewer-navigation.ts` is the pure stepper, extracted for testability. It shares its skip loop with `createSlideshowNavigator`: both call `firstUnbrokenIndex()` in the same file, so the two cannot drift apart:
 
 - **Navigation always wraps** — past the last image returns to the first, and vice versa. There is no opt-out.
-- **Broken entries are skipped**, guarded by `skipped < urls.length`.
-- Returns `-1` when exhausted or when the step lands back on `current`.
+- **Broken entries are skipped**, each entry checked at most once, so a set that is all broken ends the scan.
+- Returns `-1` for a set of one or none, when every entry is broken, or when the step lands back on `current`.
 
 ### Navigation errors
 

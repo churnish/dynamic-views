@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-29
 ---
 # View configuration
 
@@ -155,6 +155,8 @@ Both the image property and `iconProperty` accept emoji, and both apply the same
 | `invertPropertyPosition` | `string` | `''` | Hardcoded (no UI) |
 | `urlProperty` | `string` | `''` | URL for card click target |
 
+**`Invert pairing for property` keeps its label, and `invertPropertyPairing` its key, by decision — do not reopen it.** The setting is an exception list that flips the side-by-side default per property: with `Show properties side-by-side` on, the named properties stay full-width, and with it off, they pair with their neighbor (see [property-layout.md](../arch/property-layout.md#two-modes)). "Invert" is the right verb in both states. The known costs are accepted: "pairing" is orphaned vocabulary now that the toggle reads `Show properties side-by-side`, and "for property" is a dangling singular over a comma-separated list. `Exceptions` and `Invert for these properties` were both proposed and declined.
+
 ### Card
 
 | Key | Type | Default | Values |
@@ -236,7 +238,7 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 
 ## Caveats
 
-- **Sparse storage**: A view key equal to its default is dropped from the `.base` file the next time the view is repaired — its first visible render after the file is opened — except `cardSize`, `imageFit`, `minimumColumns` and any key the active template names. Plugin settings and templates store only non-default values, and an empty template is deleted.
+- **Sparse storage**: A view key equal to its default is dropped from the `.base` file the next time the view is repaired — its first visible render after the file is opened — except `cardSize`, `imageFit`, `minimumColumns` and any key the active template names. Plugin settings and templates store only non-default values, and an empty template is dropped at load and leaves `data.json` on the next save — see [settings-resolution.md](../arch/settings-resolution.md#stored-template-cleanup).
 - **No `getGlobalSettings`/`setGlobalSettings`**: These methods do NOT exist on `persistenceManager`. Use `getPluginSettings`/`setPluginSettings` instead.
 - **Bases YAML re-parse**: Editing a `.base` file requires closing and reopening the leaf for changes to take effect. `openFile` on the same leaf does NOT re-parse.
 - **minimumColumns coercion**: Bases YAML stores `'one'`/`'two'` strings; internal types use `1`/`2` numbers. A hand-written `1`/`2` is read too, and rewritten to the string on the view's next repair, since the dropdown shows only its own strings.

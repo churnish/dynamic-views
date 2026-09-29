@@ -2,7 +2,7 @@
 title: Poster image format
 description: Poster image format architecture — static content clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, and the CSS-only vs full-render setting boundary.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-29
 ---
 # Poster image format
 
@@ -123,9 +123,9 @@ All three clampable text elements (title, subtitle, text preview) use CSS variab
 - `--dynamic-views-subtitle-lines`
 - `--dynamic-views-text-preview-lines`
 
-All three elements carry their own clamp in base CSS, so poster only overwrites the variable. Under `above` and `below` the subtitle's clamp lives on its `.property-content-wrapper` rather than on `.card-subtitle` itself — the subtitle is a flex item there and cannot host a `-webkit-box`; under `inline` it is an inline-level block container and carries the clamp directly. Either way the variable is written on `.card-subtitle` and inherits down.
+All three elements carry their own clamp in base CSS, so poster only overwrites the variable. The subtitle's clamp lives on its `.property-content-wrapper` rather than on `.card-subtitle` itself, since the subtitle is a flex item and cannot host a `-webkit-box`. The variable is written on `.card-subtitle` and inherits down.
 
-The **title** clamp variable goes on `.card-title`, but the rect it is fitted against comes from `.card-title-text`. Under `inline` placement `.card-title` also boxes the subtitle, so a subtitle that has moved to the line below would inflate the rect and make the title look taller than it is.
+The **title** clamp variable goes on `.card-title`, but the rect it is fitted against comes from `.card-title-text`.
 
 `clampToFit()` never raises a line count: it caps its result at the container's value for that variable, read once per container during the measure phase. Poster reduces to fit, it does not override the per-view setting.
 
@@ -219,9 +219,15 @@ Leaking it on dismissed cards causes stale hover effects, particularly visible o
 
 Poster card height in Grid always follows the image aspect ratio — imageless cards included. The three Grid `aspect-ratio` rules in `card/_poster.scss` (fixed height on, dynamic, dynamic + contain) all select `.card.image-format-poster` with no `.has-poster` qualifier, so every card in a row resolves to the same ratio-derived height with no JS stretching involved.
 
+On Chromium that height is rounded to a whole pixel (`height: calc-size(auto, round(nearest, size, 1px))`), so a poster row matches the whole-pixel height Grid records for it. See [Whole pixels](grid-layout.md#whole-pixels).
+
 `overflow: hidden` on `.card.image-format-poster` is load-bearing: it zeroes the Grid automatic minimum size, letting `aspect-ratio` win over content height. Overflowing content is hidden by the clipping pipeline above.
 
 **Masonry is excluded.** Its four `aspect-ratio` rules keep `.has-poster` — Masonry sizes each card individually and writes an explicit inline height, so applying the ratio to imageless cards would clip content with no row uniformity to gain.
+
+Masonry pins a remounted card at its stored whole-pixel height until the scroll-idle pass (`mountVirtualItem` in [masonry-view.ts](../../src/bases/masonry-view.ts)), except a ratio-sized poster (`isRatioSizedPoster` in [poster.ts](../../src/core/poster.ts)), whose fractional ratio height would move its bottom-aligned text when the pin is released. The same exception applies in `proportionalResizeLayout` and `eagerPreMeasure`.
+
+On Chromium, Masonry rounds its posters' ratio height to a whole pixel as Grid does. That makes each card's recorded `offsetHeight` match its real height, so the gap below every poster stays exact: gaps measured 7.5–8.5px against an 8px setting without the rounding, and exactly 8px with it. WebKit drops the declaration, which leaves the `isRatioSizedPoster` exception as the fix there.
 
 **Row equalization**: when Trim letterbox bars (`trimPosterBars`) names Grid and the fit is Contain, the Grid view's `equalizeRowHeights()` runs the shared pass `equalizeRowRatios()` ([grid-equalize.ts](../../src/bases/grid-equalize.ts)) with `POSTER_ROW_EQUALIZE`, writing `--row-poster-aspect-ratio` so every card in a row matches the tallest image. With trimming off in Grid or a Crop fit, the pass removes the variable instead, since a value left behind would cap the height once trimming or Contain came back. Its `matchCard` selects all poster cards, but the ratio *read* is gated on `has-poster` (`hasRatio` in the config). That gate is load-bearing, not an optimization: `scheduleAllImagesFailed()` in `image-loader.ts` writes the fallback `--actual-aspect-ratio: 0.75` in the same callback where `handleAllImagesFailed()` drops `has-poster`, so a failed-image card is imageless *and* carries a real ratio that would otherwise poison the row max. The write loop is ungated — an all-imageless row writes `0`, and `aspect-ratio: 1 / 0` degenerates to natural height. Skipping the write instead would leave a stale ratio from a previous row composition, since row membership shifts with column count and virtual-scroll re-indexing.
 

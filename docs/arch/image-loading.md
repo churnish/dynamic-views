@@ -1,8 +1,8 @@
 ---
 title: Image loading and caching pipeline
-description: Image URL resolution, two-tier dedup cache, broken URL tracking, aspect ratio caching, load handler wiring for both backends, and the release of a discarded card's downloads.
+description: Image URL resolution, two-tier dedup cache, broken URL tracking, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-29
 ---
 # Image loading and caching pipeline
 
@@ -16,7 +16,7 @@ The image loading pipeline resolves property values and in-note embeds into rend
 | ------------------------------ | -------------------------------------------------------------------------------------------- |
 | `src/core/content-loader.ts` | Async image/text loading through one cache path: caller cache, loads in flight, module results. |
 | `src/core/image-loader.ts`   | Image load/error handlers, aspect ratio caching, broken URL tracking, placeholder injection. |
-| `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`). |
+| `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`, `toSerializedUrl`). |
 | `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`).                                          |
 | `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, thumbnail probes and their memo.                   |
 | `src/core/opaque-scan.ts`     | Positions where Markdown syntax is literal — code and comments — plus cardlink block bodies. |
@@ -40,7 +40,7 @@ One `ContentChannel` per kind of load, `imageChannel` and `textPreviewChannel`, 
 
 - **Keyed by `TFile`, then by a composite key.** Obsidian mutates `TFile.path` in place on rename, so a path key would orphan its entry and later serve it to whatever file takes the vacated path.
 - **Image key**: `propertyKey|showFileImages|includeYoutube|includeCardLink|youtubeKey`. `propertyKey` is the image property values joined with NUL (`\x00`), which no frontmatter string can contain. `youtubeKey` is `youtubeRungKey(youtubeTargetWidth)` — the first rung of the ladder the width selects — and is empty while YouTube embeds are excluded. Keyed by the raw width, every card size change missed every file. Keyed while YouTube embeds are excluded, where the ladder changes nothing, a card size change across a rung boundary missed every file for nothing.
-- **Text key**: `showNoteContent|omitFirstLine[|fileName|titleString]|preserveHeadings|preserveNewlines`, the name pair only under `omitFirstLine: 'ifMatchesTitle'`.
+- **Text key**: `showNoteContent|omitFirstLine[|fileName|titleString]|preserveHeadings`, the name pair only under `omitFirstLine: 'ifMatchesTitle'`. Built only for a load that must read the note — see [Cache interaction](#cache-interaction) for the answers that need no key.
 - **Every parameter affecting output is in the key.** The same file under different settings is a different entry.
 
 The module entry of an image result (`CachedImageResult`) carries the outcome plus what later events are matched against, derived once as the load settles: the decoded paths of its resource URLs, the lowercased names its unresolved links point at, and whether a YouTube probe failed on the network (`transient`).
@@ -70,6 +70,8 @@ loadThroughCaches(channel, file, callerCache, plan)
   7. Release the load's own registration
 ```
 
+A text preview is answered at step 2 in three cases, checked in this order: a non-Markdown file, answered `''` whatever its property value; a text preview property value, answered trimmed; and `showNoteContent` off, answered `''`. None of them computes a key, joins or registers a load, or reaches the module cache — only the caller cache records the answer.
+
 Every image outcome is a whole `ImageOutcome` built on `EMPTY_IMAGE_OUTCOME`, so each field the outcome did not produce is at its empty value. Replacing the whole record is what keeps `mails → photo.png → red` from leaving a stale icon or image behind.
 
 An outcome with a transient YouTube miss (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)) answers its caller but is not promoted to the module cache (`canPromote` on the image channel).
@@ -92,9 +94,9 @@ The create listener registers once the layout is ready, since the vault fires `c
 
 | Step | Function                      | Sync/Async | What it does                                                                                     |
 | ---- | ----------------------------- | ---------- | ------------------------------------------------------------------------------------------------ |
-| 1    | `processImagePaths()`         | Sync       | Strips wikilink syntax, validates extensions, separates internal vs external, skips YouTube URLs |
+| 1    | `processImagePaths()`         | Sync       | Strips wikilink syntax, validates extensions, separates internal vs external, skips YouTube page URLs |
 | 2    | `resolveInternalImagePaths()` | Sync       | Resolves internal paths via `metadataCache.getFirstLinkpathDest()`, gets resource URLs           |
-| 3    | Browser native                | Async      | External URLs passed through directly (browser handles load/error at render time)                |
+| 3    | Browser native                | Async      | External URLs passed through without validation (browser handles load/error at render time), each serialized once by `toSerializedUrl()` into the form `img.src` reads back — spaces and non-ASCII percent-encoded, the host lowercased. Step 1 does it for property values, and `resolveEmbedCandidate()` in `image-extraction.ts` for in-note embeds, because every broken-URL comparison matches an `img`'s `src` against these strings |
 
 **Valid extensions**: avif, bmp, gif, jpeg, jpg, png, svg, webp.
 
@@ -173,6 +175,7 @@ Two details are load-bearing:
 ### YouTube thumbnail extraction
 
 - Triggered for YouTube URLs in embeds (not in properties -- YouTube URLs in properties are skipped as non-images)
+- **A YouTube page is never an image, and one naming no video takes no slot.** `isYouTubePageUrl()` (`youtube-preview.ts`) matches `youtu.be` and every `youtube.com` host except `img.youtube.com`, with or without a video ID. `processImagePaths()` skips every such property value, and `resolveEmbedCandidate()` turns such an embed into a thumbnail probe only when it names a video and YouTube embeds are included — any other page fills no slot. `img.youtube.com` serves thumbnails, so its URLs pass as ordinary external images
 - Served as WebP from `i.ytimg.com/vi_webp`, roughly half the bytes of the JPEG at identical pixels
 - Rungs, widest first: `maxresdefault` (1280x720) -> `sddefault` (640x480) -> `hqdefault` (480x360) -> `mqdefault` (320x180)
 - Each rung validated with 5s timeout, `naturalWidth >= 320px` check (placeholders are 120x90)
@@ -198,7 +201,7 @@ The `MIN_THUMBNAIL_WIDTH` check is load-bearing and applies on both hosts. A mis
 
 The resolved-thumbnail memo (`thumbnailCache` in `resolveYouTubeThumbnail()`) is keyed by **video ID plus the rung ladder the target width selects** — `youtubeRungKey()`, the ladder's first rung. A width picks one of only four ladders, and every width that picks the same one probes the same rungs to the same answer; keyed by the raw width, each card size change re-probed every video. Keyed by ID alone, the first caller's rung would win for the whole session and a thumbnail-sized view would inherit a poster-sized view's 1280px image. The *resolved* rung cannot be the key -- it is unknown until the probe finishes. An omitted target, which is how the image viewer asks for full resolution, keys the maxres-first ladder. A `transient` result leaves the memo as it settles, only while the memo still holds that probe: callers already waiting on it share it, and the next caller probes afresh.
 
-Probes are pre-started concurrently before the resolution loop, keyed by **video ID** so `youtu.be/X` and `watch?v=X` share one (upstream dedup is by path). At most `maxImages` pre-start: a 100KB link dump admits thousands of YouTube embeds, and sequential requests for each would compete with real card images on a phone when only `maxImages` can be shown. Embeds past that bound resolve lazily inside the loop, which is reachable because a YouTube embed resolving to no thumbnail fills no result slot.
+Probes are pre-started concurrently before the resolution loop, keyed by **video ID** so `youtu.be/X` and `watch?v=X` share one (upstream dedup is by path). `maxImages` is the slots left for embeds once the caller's own images are counted: `resolveImageOutcome()` in `content-loader.ts` passes `MAX_MULTI_IMAGES - validImages.length` under `'always'`, and the full `MAX_MULTI_IMAGES` under `'if-unavailable'`, which extracts only when the properties gave none. It bounds both the result and the probes: pre-starting stops once the slots earlier embeds fill for certain, plus the probes started, reach it. At most `maxImages` pre-start: a 100KB link dump admits thousands of YouTube embeds, and sequential requests for each would compete with real card images on a phone when only `maxImages` can be shown. Embeds past that bound resolve lazily inside the loop, which is reachable because a YouTube embed resolving to no thumbnail fills no result slot.
 
 Each embed the loop reaches whose result is `transient` reports its video ID in the returned `transientYouTubeIds` (`ExtractedImageEmbeds`); a pre-started probe the loop never reaches reports nothing. `resolveImageOutcome()` gathers them, and a non-empty list marks the module entry `transient`, which `canPromote` refuses.
 
@@ -409,3 +412,11 @@ Removing an element does not abort its image request: a detached `img` keeps dow
 - **Measured with the delay**: one request serves both cards across a view switch or a redraw, and the old download aborts about 2.5s after a tab close, a picture change or a group collapse.
 - **Unmounting keeps its immediate strip.** Only the discard paths above take the delay.
 - **Main-window timer.** The delay runs on the main window's `setTimeout`, which outlives a closing popout, over the images collected at discard time, so the strip still reaches elements already detached.
+
+## Downloads at open
+
+A view opens with one batch — its column count × `ROWS_PER_COLUMN` (10), capped at `MAX_BATCH_SIZE` — and `checkAndLoadMore()` then keeps appending batches while the content ends less than `PANE_MULTIPLIER` (3) pane heights below the pane, in Grid and Masonry alike (see [grid-layout.md](grid-layout.md) and [masonry-layout.md](masonry-layout.md)). Short cards therefore open with more than one batch.
+
+- **Every card in those batches loads its image at open.** Card images carry no `loading="lazy"`.
+- **Measured** on the Mac with the pane at iPhone width: a two-column Masonry view of 226px thumbnail cards opened with 40 cards and 40 image loads, since its first 20 cards ended only about two panes down; a Grid of 555px cover cards stopped at 20.
+- **No second download per card.** The render-time copy of each loaded image into the external blob cache is gone (see [image-navigation.md](image-navigation.md#external-blob-cache)), so opening no longer starts a second, `requestUrl` download of each card's picture.

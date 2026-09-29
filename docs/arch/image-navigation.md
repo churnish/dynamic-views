@@ -1,8 +1,8 @@
 ---
 title: Image navigation
-description: Card cover image slideshow — navigation, gesture detection, animation, native frame preloading with its blob fallback, failed image recovery, and visibility reset.
+description: Card cover image slideshow — navigation, gesture detection, animation, the per-element frame record, native frame preloading with its blob fallback and the reasons behind its scheduling, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-29
 ---
 # Image navigation
 
@@ -28,9 +28,10 @@ The two share the global `brokenImageUrls` skip set, the only record of failed f
 | `src/core/slideshow.ts`        | Navigator, gesture detection, animation, preload, external blob cache |
 | `src/core/multi-image-nav.ts`  | Touch swipe-to-advance, hover scrub helpers, visibility reset IO |
 | `src/core/multi-image-icon.ts` | Corner icon hidden state: exclusivity slot, restore, shared scroll listener |
+| `src/core/frame-state.ts`      | Which frame each multi-image `<img>` shows or awaits; the one write path for scrub and Slide `src` — see [Frame record](#frame-record-frame-statets) |
 | `src/core/hover-and-touch.ts`  | Hover and touch interaction utilities                                 |
-| `styles/card/_slideshow.scss`    | Animation keyframes, nav arrows, cover icon, hover zoom cancel        |
-| `styles/card/_previews.scss`     | Thumbnail indicator: default, positioning, hidden state, hover hide, setting-based hide |
+| `styles/card/_slideshow.scss`    | Animation keyframes, nav arrows, cover icon, the glyph both indicators draw, their hidden state after a swipe (`.dynamic-views-icon-hidden`), hover zoom cancel |
+| `styles/card/_previews.scss`     | Thumbnail indicator: hidden by default, shown and positioned on a `.multi-image` thumbnail, hidden during a hover scrub |
 | `src/bases/utils.ts`             | `setupIndicatorRestoreTriggers()` — tap-elsewhere and focus-loss restore wiring |
 
 ## Cover navigation modes
@@ -121,6 +122,34 @@ Dual stacked images with z-index layering:
 ```
 
 Next image is `visibility: hidden` when not animating (empty `src` would show broken icon).
+
+## Frame record (`frame-state.ts`)
+
+The Slide pair above, and a scrub surface's pair, reuse two `<img>` elements for every frame, so an element's `src` cannot say which entry of the image set it holds: a blob URL, a raw URL read back in its serialized form and a cleared `src` all differ from the entry itself. `src/core/frame-state.ts` keeps that answer in a module-scope `WeakMap` keyed by element, one `FrameEntry` per element:
+
+| Field | Holds |
+|---|---|
+| `raw` | The image set's own entry — the frame the element shows or waits on |
+| `src` | Exactly what the element was given for it, a blob URL or the raw URL — or `null` while the frame waits on its download |
+
+**The one write path for scrub and Slide `src`.** Every write to those elements' `src` goes through three writers, which keep the record in step with it:
+
+| Writer | Effect |
+|---|---|
+| `assignFrame(el, raw, src, { keepLoading })` | Sets `src` and records the frame, unhides the element, and ends `scrub-loading` unless `keepLoading` leaves it for the caller's own `load` listener |
+| `awaitingFrame(el, raw)` | Records the frame with `src: null` and adds `scrub-loading`, leaving `src` alone |
+| `clearFrame(el)` | Empties `src`, forgets the frame and ends `scrub-loading`. An element already empty is left alone, since rewriting an empty `src` fires another `error` |
+
+The one exception is `streamFrame`'s `removeAttribute('src')`, followed at once by `assignFrame` — see [Streaming into an emptied element](#streaming-into-an-emptied-element).
+
+**Reads go through accessors, never through `src`:**
+
+- **`frameRaw(el)`**: the entry the element holds or waits on.
+- **`awaitsFrame(el, raw)`**: whether the element waits on that entry's download.
+- **`heldFrame(el)`**: the record, but only while the element still carries the source recorded for it. It compares the `src` attribute, which reads back exactly what was assigned, never the getter's serialized form.
+- **`roleElements(surface)`**, **`slideshowElementsOf(embed)`**: the two elements by role, current and next, re-read on every use because a finished slide swaps them.
+
+The image viewer reads the record too, from the card's own element: `locateCardFrame()` resolves its opening index from `frameRaw`, and an open onto a frame the card still awaits checks `awaitsFrame` — see [Index independence](image-viewer.md#index-independence). The module stands alone because `slideshow.ts` and `multi-image-nav.ts` both write through it, and `multi-image-nav.ts` already imports `slideshow.ts`.
 
 ## Animation sequencing
 
@@ -223,8 +252,8 @@ Four triggers bring the icon back:
 |---|---|---|
 | Another card's swipe claims the indicator | `claimIndicator()`, `multi-image-icon.ts` | Ungated — reached only from the touch swipe path |
 | Vertical scroll of `.bases-view` | `addScrollIndicatorRestore()`, `multi-image-icon.ts` | Ungated, throttled to `SCROLL_THROTTLE_MS` |
-| Tap anywhere that is not a cover or thumbnail | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | `Platform.isMobile` |
-| The view's pane stops being the active leaf | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | `Platform.isMobile` |
+| Tap anywhere that is not a cover or thumbnail | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | Ungated — every platform |
+| The view's pane stops being the active leaf | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | Ungated — every platform |
 
 The visibility reset IntersectionObserver is **not** among them. `observeVisibilityReset` runs the reset closure `setupTouchSwipeNavigation` returns, which restores the image to frame 0 but never touches `activeIndicator` — a card that scrolls out and back gets its icon back through the scroll trigger it necessarily crossed, not through the observer.
 
@@ -232,11 +261,11 @@ The last two are called once per view from the Grid and Masonry constructors, al
 
 Two details are load-bearing. The tap listener uses **capture phase** — card handlers call `stopPropagation()`, so a bubble-phase listener on the container would never see a tap that landed on a card. And it listens for **`pointerdown`, not `click`**, so it also fires for a tap that turns into a scroll or a long press. Taps inside `.card-cover` or `.card-thumbnail` are skipped: the user may still be working that image.
 
-Only the wiring is platform-gated — a touch swipe is the only thing that hides the icon. `restoreActiveIndicator()` itself is platform-agnostic, so the existing paths can share it.
+None of the wiring is platform-gated. A touch swipe is the only thing that hides the icon, and `canPointerSwipe` admits one off mobile too — a desktop touchscreen, for instance — so a desktop build can hide the icon exactly as a phone or tablet can, and needs the same triggers to bring it back. `restoreActiveIndicator()` itself is platform-agnostic, so the existing paths can share it.
 
 `setupTouchSwipeNavigation`'s `claimIndicator()` call is the only place in `src/` that hides an icon now that Slide is desktop-only — its own claim in `setupSwipeGestures` was always gated on the `is-mobile` body class, so it never had one to lose. It also registers its restore through `addScrollIndicatorRestore()`.
 
-The gate lives at that one call site: scrub reaches the hide only through `isTouchPointer(e)`, and registers its scroll restore unconditionally. The shared module is deliberately platform-agnostic and imposes no gate of its own.
+The gate lives at that one call site: scrub reaches the hide only through `canPointerSwipe(e, isMobile)` — a finger alone on mobile, where a mouse, trackpad or pen hover-scrubs the same surface, and `isTouchPointer(e)` elsewhere — and registers its scroll restore unconditionally. The shared module is deliberately platform-agnostic and imposes no gate of its own.
 
 ## Undo window (First-to-Last-to-First)
 
@@ -261,6 +290,7 @@ The navigator keeps no failure record of its own. Every step reads the global br
 - **The skip loop.** `firstUnbrokenIndex()` (`viewer-navigation.ts`) walks from the landing index in the step's direction, wrapping, past every entry `brokenImageUrls` holds. It gives up after checking every entry, or on landing back on the frame on screen.
 - **Exhaustion.** `isExhausted()` holds once every entry of the set is in `brokenImageUrls`, and a failure or a recovery step then runs `onAllFailed()`. A user step that finds nothing else to show is not exhaustion.
 - **Marked, not spliced.** A frame the navigator showed that then fails — slid in (`moveOnFromIncoming`) or shown in place (`watchShownFrame`) — is marked broken and stays in the set. Only a background prefetch failure splices a frame out, see [Failures](#failures).
+- **A single frame still navigates.** `navigateFrame` returns early only for an empty set, never for a set of one, because recovery after a splice must be able to land on the one frame left. A step from the frame on screen lands back on it, which the skip loop reports as `-1`, so a user step there does nothing.
 
 ### Global tracking (`brokenImageUrls` in [image-loader.ts](../../src/core/image-loader.ts))
 
@@ -307,9 +337,20 @@ Only one card's state may pull new downloads at a time, tracked by the module-sc
 
 - **Preemption.** A card that loses the slot is not interrupted mid-load — a load in flight runs to its end, since its result is still used — but each worker checks `activePreload === state` between dequeues, so it stops pulling the *next* URL once preempted. Its demand, the frame on screen, is still taken.
 - **Resume.** Each claim snapshots the frames cold at that moment — skipping warm, broken, in-flight, held and shown ones — and loads each once, nearest first. A frame that fails without an HTTP status, or natively while an element holds it, or whose fallback blob is evicted, during a claim is loaded on the next claim.
-- **Concurrency cap.** `claimPreload` spawns at most `PRELOAD_CONCURRENCY - work.running` new workers, so a re-claim while a preempted worker is still finishing its current load never exceeds the cap.
+- **Concurrency cap.** A card runs at most `PRELOAD_CONCURRENCY` (2) workers: `claimPreload` spawns at most `PRELOAD_CONCURRENCY - work.running` new ones, so a re-claim while a preempted worker is still finishing its current load never exceeds the cap. Two rather than the whole set, because starting every frame at once was measurably worse on a phone, where the frame the user is about to reach competes with all the others for the same radio: on an iPhone with an 8-image card, the swipe landed before index 1 had arrived and showed the placeholder.
 - **Idempotent.** `claimPreload` returns whether it actually started new work. Claiming an already-saturated active card, or a state with nothing left to load, returns `false` — but the claim still takes the slot, so it still bumps the previous holder.
 - **Stall release.** A load that outlives `PRELOAD_STALL_MS` (30s) frees its slot and keeps running, and a late result is still used. A popout closing mid-load leaves its `Image` unsettled, with neither `load` nor `error`: the stall frees that slot, while the card's `signal` aborts with the leaf.
+
+### Why one card at a time
+
+Scheduling is **preemption**, chosen on purpose: only the card most recently interacted with starts new downloads, a card left behind finishes its loads in flight and stops pulling, and re-engaging a card resumes where it stopped.
+
+- **Motivation**: on a slow iPhone connection, a pair of workers per card split the bandwidth evenly, so the card on screen got half while the card the user had left kept fetching images they rarely return to.
+- **Rejected alternatives**: a three-tier priority queue (in flight, most recent, the rest) and a standalone global cap on loads in flight. The tiers collapse — a load in flight is never canceled, since its result is still used, so "started wins" holds on its own — and ordering a queue presupposes a cap to create one. Preemption bounds the fan-out without either.
+- **A snapshot, not a live scan**: each claim fetches the frames cold at that moment, once each. A frame the blob fallback cached can be evicted by the same card's later fallbacks, and picking until nothing is cold would download it again on every claim.
+- **Card-scoped, whole set**: `setupImagePreload()` takes the card element, so hovering anywhere on the card warms its set, and a claim warms the whole set rather than the next frame — two at a time, outward from the frame the user last navigated to (index 0 until then, and again after a reset), right then left at each distance (`outwardOrder()`), wrapping when that navigation wraps. Do not narrow it to the image, make it lazy, or drop hover intent's move requirement: entry alone is not intent, since a card scrolling under a stationary pointer fires `pointerenter` without the user aiming at anything (see [Hover intent integration](#hover-intent-integration)).
+
+Verified on desktop in a popout by counting requests per card, when workers still fetched through `requestUrl`: two cold cards claimed in the same tick sent exactly 2 requests for the first and every frame of the second; hovering the first again sent its remaining frames, none repeated; a bare pointer move inside an already armed card sent none; and opening the image viewer on a never-hovered card, in the same tick as another card's hover claim, cut that card off after its 2 requests in flight with 3 frames left, and fetched the viewed card's whole set.
 
 ### What triggers a claim
 
@@ -323,6 +364,12 @@ Every claim but the hover one goes through `focusFrame()`, which claims the slot
 | Committed scrub frame change (touch) | `commitSwipe()`, from `setupTouchSwipeNavigation()`'s `pointermove` handler in `multi-image-nav.ts` |
 | Opening the image viewer | `openImageViewer()` in `image-viewer.ts`, once setup has succeeded, just before the image viewer registers itself |
 | Each arrow step or swipe inside the image viewer | `showFrame()` in `image-viewer.ts`, once the next index is known |
+
+**Touch claims on a committed frame change, never on the finger landing.** Touch has no hover, so the hover claim never fires on a phone, and the touch paths claim for themselves. `setupSwipeGestures` takes no preload option: on a Slide cover the claim sits in the navigator's user-initiated steps, and on a scrub surface in `commitSwipe()`, past its early return for a step that lands back on the frame on screen. A locked direction alone claims nothing, since a finger landing on a surface starts a vertical scroll flick as often as a swipe.
+
+- **Measured** in a popout, under an earlier once-per-card guard with the same trigger points: 50 bare taps across 50 multi-image surfaces fired no preload, and a swipe that changed a frame on a cold card fired exactly one, with further swipes on it adding none.
+- **Every commit claims now**, and the claim is idempotent, so a card already warming starts nothing new.
+- **Accepted cost**: the first swipe of a never-touched card can land on a placeholder.
 
 Automatic recovery never claims. The Slide navigator's recovery — the first-image-fails auto-advance, the mid-animation failure retry, and every skip-animation step — goes through `navigateFrame(…, userInitiated = false)`, which shows its frame through `showFrameUnclaimed()` rather than `focusFrame()`. A reset shows its first frame the same way, and releases the focus (`releaseFocus()`). A card whose first image fails at render time must not take the slot from the card the user is actively swiping. The image viewer's own recovery path is the same: its navigation-error retry calls `showIndex()` with a raised attempt count, which shows the frame through `showFrameUnclaimed()`, so it never claims either.
 
@@ -429,7 +476,11 @@ Only the workers' fallback fills the cache, so it holds frames 1 onward whose na
 
 The same second download no longer arises for preloads either: a worker's load is an ordinary image request in the card's own document, which the element shown the frame shares, and `requestUrl` runs only after it fails.
 
-Eviction runs when the cache would pass `BLOB_CACHE_LIMIT` (150) entries or its byte ceiling (64MB mobile, 256MB desktop): it revokes the first blob URL not currently displayed by any `<img>` element. If every entry is in use, the cache overshoots rather than blank a card.
+Eviction runs when admitting a blob would take the cache past `BLOB_CACHE_LIMIT` (150) entries or its byte ceiling (64MB mobile, 256MB desktop), and frees it down to `BLOB_CACHE_LOW_WATER` (80%) of both — under 120 entries, with the incoming blob's bytes counted against 80% of the byte ceiling:
+
+- **Oldest first, displayed ones skipped.** One query per open document collects every `blob:` `src` an `<img>` carries, then a single walk of the cache, in insertion order, revokes each blob not among them until the incoming one fits.
+- **Why a low-water mark.** Freeing only what the incoming blob needed left the cache at its ceiling, so every fetch after the first eviction queried every open document again.
+- **Overshoot over blanking.** If what remains is all on screen, or the incoming blob alone exceeds the ceiling, the cache overshoots rather than revoke a URL a card is displaying.
 
 ## Cleanup
 
@@ -471,6 +522,9 @@ Abort behavior:
 | `WHEEL_RESUME_RATIO`     | 3     | Acceleration ratio for new gesture detection      |
 | `WHEEL_RESUME_DELTA`     | 15    | Absolute acceleration threshold                   |
 | `BLOB_CACHE_LIMIT`       | 150   | Max external blob URL cache entries               |
+| `BLOB_CACHE_LOW_WATER`   | 0.8   | Share of both ceilings eviction frees the cache down to |
+| `PRELOAD_CONCURRENCY`    | 2     | Preload workers per card                          |
+| `PRELOAD_STALL_MS`       | 30000 | Time a preload may hold its slot without a result (ms) |
 | `SCROLL_THROTTLE_MS`     | 100   | Scroll event throttle for icon restore (ms)       |
 
 ## Invariants

@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-09-28
+updated: 2026-09-29
 ---
 # Hover and touch interactions
 
@@ -207,7 +207,7 @@ A theme's own image dimming is suppressed separately and unconditionally — not
 | `shared-renderer.ts` | Scrubbing gate, covers + thumbnails (Bases) | No gate (multi-image + setting/mode)  |
 | `shared-renderer.ts` | Hover scrub handlers (Bases)            | `isHoverPointer(e)`                      |
 | `multi-image-nav.ts` | Touch scrub handlers (shared)           | `isTouchPointer(e)`                      |
-| `multi-image-nav.ts` | Scrub visibility reset IO (shared)      | Shared per-window IO via `getOwnerWindow`|
+| `multi-image-nav.ts` | Visibility reset IO (shared) — registered by `shared-renderer.ts` for a scrub surface's touch swipe `reset` and for the Slide navigator's `reset()` alike | Shared per-window IO via `getOwnerWindow`|
 | `slideshow.ts`       | Wheel gesture hover guard               | `requiresHoverIntent`, the render's `canHover()` passed in by the renderer; the wheel listener then lives only while the card's own hover intent holds |
 | `slideshow.ts`       | Image preload on hover                  | `hoverCapable`, the render's `canHoverInput()` passed in — `setupImagePreload()` wires nothing without it |
 

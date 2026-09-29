@@ -36,7 +36,7 @@ Elegant grid and masonry card views for [Bases](https://help.obsidian.md/bases).
 - Customize typography, images, cards, dates and more from the plugin's own settings tab
 - Apply [CSS snippets](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian:~:text=CSS%20classes) to individual views
 
-And numerous other quality‑of‑life improvements over the default Bases card view.
+And numerous other quality‑of‑life improvements over the default Bases Cards layout.
 
 ### Integrations
 

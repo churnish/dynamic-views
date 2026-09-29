@@ -1,12 +1,12 @@
 ---
 title: Grid layout system
-description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, and committed-row lock mount ordering.
+description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, and the scroll pin that holds the view still while rows resize.
 author: 🤖 Generated with Claude Code
 updated: 2026-09-27
 ---
 # Grid layout system
 
-See also: [`odkb/ios-webkit-quirks.md`](https://github.com/churnish/odkb/blob/main/ios-webkit-quirks.md)
+See also: [`odkb/ios-webkit-quirks.md`](https://github.com/churnish/odkb/blob/main/ios-webkit-quirks.md), [`odkb/electron-css-quirks.md`](https://github.com/churnish/odkb/blob/main/electron-css-quirks.md)
 
 The grid layout system renders cards in a CSS Grid-based equal-height column layout using imperative DOM manipulation with virtual scrolling — cards mount into per-item slots that become sized placeholders while unmounted.
 
@@ -37,6 +37,7 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | File                           | Role                                                                            |
 | ------------------------------ | ------------------------------------------------------------------------------- |
 | `src/bases/grid-view.ts`       | View class — orchestrates rendering, resize, infinite scroll, group collapse.   |
+| `src/bases/scroll-pin.ts`      | `captureScrollPin()`, `scrollPinDrift()` and the `NATIVE_SCROLL_ANCHORING` feature test behind the [scroll pin](#6b-scroll-pin). |
 | `src/bases/shared-renderer.ts` | `CardHandle` interface, `renderCard()` method, image-load callback integration. |
 | `src/bases/utils.ts`           | Sort, group processing, content loading, context menus. |
 
@@ -100,7 +101,8 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `cachedGroupOffsets`     | `Map<string \| undefined, number>`        | Group container `offsetTop` for absolute keyboard nav coordinates. Refreshed only when `groupOffsetsDirty` is set. |
 | `groupOffsetsDirty`      | `boolean`                                 | Dirty flag guarding `updateCachedGroupOffsets()` — scroll-only frames skip `getBoundingClientRect`.           |
 | `hasUserScrolled`        | `boolean`                                 | Mount-all-then-cull: virtual scrolling activates on first user scroll.                                        |
-| `compensatingScrollCount` | `number`                                 | Suppresses scroll listener during programmatic scroll adjustments. Counter (not boolean) — recursive `remeasureMountedCards` can set `scrollTop` multiple times per RAF, each triggering a scroll event. |
+| `compensatedScrollTop`   | `number \| null`                          | Where the last compensating `scrollTop` write landed, until the scroll listener takes its echo. On `CardViewShared`, shared with Masonry — see [Compensating writes](#compensating-writes). |
+| `scrollPinDepth`         | `number`                                  | How many `withScrollPin()` passes are running. A nested pass neither captures nor corrects, and `remeasureMountedCards()` skips its model correction while it is above 0. |
 | `isLayoutBusy`           | `boolean`                                 | Concurrency guard during batch append, resize reflow, group expand.                                           |
 | `virtualScrollRafId`     | `number \| null`                          | RAF ID for `syncVirtualScroll` debounce.                                                                      |
 | `cardResizeObserver`     | `ResizeObserver \| null`                  | Observes mounted cards for height changes (image load, text reflow).                                          |
@@ -123,7 +125,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `jumpPending`            | `boolean`                                 | Active during jump cold fill. Cleared when all visible rows mounted — transitions to directional.    |
 | `scrollingDown`          | `boolean`                                 | Current scroll direction (after 50px accumulator threshold). Controls Step 3 row selection.          |
 | `scrollDirectionAccum`   | `number`                                  | Signed delta accumulator with direction-change reset. Filters trackpad micro-reversals.              |
-| `lastSyncScrollTop`      | `number`                                  | ScrollTop at last sync — velocity + delta computation.                                              |
+| `lastSyncScrollTop`      | `number`                                  | ScrollTop at last sync — velocity + delta computation. On `CardViewShared`, shared with Masonry.    |
 | `lastSyncTime`           | `number`                                  | Timestamp at last sync — velocity computation.                                                      |
 | `frameMountCount`        | `number`                                  | Per-frame mount accumulator across recursive sync calls. Reset at top-level entry.                   |
 | `scrollIdleSyncId`       | `ReturnType<typeof setTimeout> \| null`   | Scroll-idle fallback sync timer — guarantees final sync after velocity gate blocks recovery.         |
@@ -286,21 +288,21 @@ Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped 
 
 - **Unmount** (`unmountVirtualItem`): The slot takes the placeholder class and the measured height, and the card, its only child, is removed. Cleanup card handle, abort in-flight renders, unobserve from ResizeObserver.
 - **Mount** (`mountVirtualItem`): `renderCard()` renders into the slot, or into the measure lane on WebKit and is then appended into the slot; dropping the placeholder class makes the slot box-less, so the card takes its grid cell. Card mounts with height-lock: explicit `style.height` + `.dynamic-views-height-locked` class to prevent row reflow during deferred passes. A slot's card insert or removal has no later sibling to invalidate, so scroll-time mount/unmount never schedules Chromium's container-wide sibling invalidation walk that a `div + div`-style rule (Style Settings ships one) would otherwise trigger.
-- **Height-lock release** (`onMountRemeasure`): After `MOUNT_REMEASURE_MS` delay, runs deferred passes (scroll gradients, text clamp) on newly mounted cards, then removes height lock. Updates stored heights if changed. Responsive classes and hover scale run immediately during mount (no height impact).
+- **Height-lock release** (`onMountRemeasure`): After `MOUNT_REMEASURE_MS` delay, removes the height lock from newly mounted cards first, so the deferred passes (responsive classes, hover scale, scroll gradients, text clamp, poster clip) see natural card height, then updates stored heights if changed — all inside one [scroll pin](#6b-scroll-pin). Responsive classes and hover scale also run immediately during mount (no height impact).
 
 **Scroll sync**:
 
 1. Scheduled via `requestAnimationFrame` (skip-if-pending debounce). Each sync calls `updateCachedGroupOffsets()` before the mount/unmount pass, but the method early-returns when `groupOffsetsDirty` is `false` — scroll-only frames reuse cached offsets without `getBoundingClientRect`. Layout-changing operations (resize, batch append, group collapse/expand, initial render) set `groupOffsetsDirty = true` before calling `updateCachedGroupOffsets()`, which clears the flag after reading geometry. A `force` parameter bypasses the dirty check (currently unused, exists as a safety valve).
 2. Calculates three-tier zone boundaries from `scrollTop` and `paneHeight` (see zone geometry diagram in content-hidden tier below).
 3. For each item: mount if in visible zone and unmounted, apply content-hidden if in hidden zone and mounted (non-WebKit only), unmount if beyond hidden zone.
-4. Uses `estimateUnmountedHeight()` for unmounted items — split proportional scaling (cover scales linearly with width, text content scales as √(width ratio) to approximate text-wrapping). `fixedHeight` is width-dependent (text wraps less at wider widths) — scaled by `sqrt(measuredAtWidth / cardWidth)` to approximate text-wrapping behavior.
+4. Uses `estimateUnmountedHeight()` for unmounted items — split proportional scaling (cover scales linearly with width, text content scales as √(width ratio) to approximate text-wrapping). `fixedHeight` is width-dependent (text wraps less at wider widths) — scaled by `sqrt(measuredAtWidth / cardWidth)` to approximate text-wrapping behavior. The result is rounded to a whole pixel — see [Whole pixels](#whole-pixels).
 
 **Card resize handling**:
 
 - `cardResizeObserver` watches mounted cards for height changes.
 - During mount window (`mountRemeasureTimeout` active), sets `cardResizeDirty` flag instead of processing immediately.
 - After mount window completes, processes dirty flag with guaranteed remeasure.
-- Outside mount window: RAF-debounced `remeasureMountedCards()` updates stored heights and placeholder heights, recomputes y positions.
+- Outside mount window: RAF-debounced `remeasureMountedCards()` updates stored heights and placeholder heights, recomputes y positions. Who corrects `scrollTop` for the resize depends on the engine and the path — see [Scroll pin](#6b-scroll-pin).
 
 **No content-visibility on WebKit**: WebKit skips the content-hidden tier entirely — IO-toggled `content-visibility: hidden` causes infinite reflow loops (see `ios-webkit-quirks.md`). WebKit relies on single-tier mount/unmount only, enforced by the `!Platform.isIosApp` guard in `syncVirtualScroll`. Non-WebKit platforms use `content-visibility: hidden` in the content-hidden tier (see below).
 
@@ -400,7 +402,7 @@ if |accumulator| > 50px: scrollingDown = its sign, clamp accumulator to ±50
 Filters trackpad micro-reversals (19-39px) during deceleration that would flip row selection order momentarily. Mice (discrete ticks) have no momentum — accumulator is irrelevant, direction flips correctly.
 
 - **Shared helper**: The accumulator is `nextScrollDirection()` (`src/core/virtual-scroll.ts`), which Masonry uses too.
-- **Programmatic writes are not movement**: Both views resync `lastSyncScrollTop` right after their own compensating `scrollTop` writes — Grid's `remeasureMountedCards()`, Masonry's `remeasureAndReposition()` and resize restore. Otherwise the sync that follows reads the write as a scroll delta: a -53px compensation right after a +12000px jump down flipped the rest of the landing fill to reverse.
+- **Programmatic writes are not movement**: Every compensating `scrollTop` write resyncs `lastSyncScrollTop` to where it landed — through `noteCompensatingWrite()` for Grid's scroll pin, Grid's `remeasureMountedCards()` and Masonry's `remeasureAndReposition()`, and directly for Masonry's resize restore. Otherwise the sync that follows reads the write as a scroll delta: a -53px compensation right after a +12000px jump down flipped the rest of the landing fill to reverse.
 
 #### Velocity gate
 
@@ -441,7 +443,7 @@ All visible rows mounted
 | `jumpPending` | `boolean` | Active during jump cold fill. Cleared when all visible rows mounted. |
 | `scrollingDown` | `boolean` | Current scroll direction (after accumulator threshold). Controls Step 3 row selection. |
 | `scrollDirectionAccum` | `number` | Signed accumulator filtering micro-reversals. Clamped to ±`DIRECTION_ACCUM_THRESHOLD`. |
-| `lastSyncScrollTop` | `number` | ScrollTop at last sync — computes velocity and delta. Resynced after a compensating `scrollTop` write. |
+| `lastSyncScrollTop` | `number` | ScrollTop at last sync — computes velocity and delta. Resynced after a compensating `scrollTop` write. On `CardViewShared`, shared with Masonry. |
 | `lastSyncTime` | `number` | Timestamp at last sync — computes velocity. |
 | `frameMountCount` | `number` | Per-frame mount accumulator across recursive sync calls. |
 | `scrollIdleSyncId` | `timeout \| null` | Scroll-idle fallback sync timer. |
@@ -493,6 +495,88 @@ Masonry later dropped the frozen anchor for directional fill (#384): filling out
 3. **Velocity gate has recovery.** Scroll-idle fallback (`SCROLL_IDLE_SYNC_MS`) guarantees mounting resumes after scroll stops, even when velocity gate blocked both Step 3 and `budgetExhausted` reschedule.
 4. **Frame mount cap prevents cascade.** Recursive sync calls share `frameMountCount` — total mounts per top-level sync bounded by `GRID_ROW_BUDGET × columns`.
 5. **Jump carve-out is safe.** `|scrollDelta| > paneHeight` is impossible for multi-event scrollbar drags — each event moves less than a full viewport. Only single-frame teleportation (click-to-position) qualifies.
+
+### 6b. Scroll pin
+
+Fill passes, lock releases and mount remeasures resize rows on screen, and every row below a resized one moves with it. The scroll pin holds the view still across such a pass by measuring where an on-screen card went, rather than predicting its move from the layout model. The helpers live in `src/bases/scroll-pin.ts`; `withScrollPin()`, `pinCandidates()` and `applyScrollPin()` in `grid-view.ts` wire them in.
+
+#### How a pass is pinned
+
+```
+withScrollPin(work)
+  │
+  ├─ nested (scrollPinDepth > 0) or column change (isUpdatingColumns) ──► work() bare
+  │
+  ├─ capture   captureScrollPin(scrollEl, pinCandidates())
+  │              every mounted card whose model row intersects the pane, top row first:
+  │              { el, top against the pane top, height }
+  │
+  ├─ work()    scrollPinDepth + 1 while it runs
+  │
+  └─ apply     applyScrollPin(pin)
+                 guards: key scroll running · WebKit momentum · pane at the top edge
+                 drift = scrollPinDrift(pin): first sample still connected and within
+                         0.5px of its sampled height, else the first connected one
+                 |drift| ≥ 0.1px → scrollTop += drift, noteCompensatingWrite(from),
+                                   committedRow = null
+```
+
+- **Which sample**: The first card that kept its height. Holding it still holds every row below it, and a resized row above it grows upward instead of pushing the screen down. When every connected sample resized — the deferred-mount path's `onMountRemeasure()` releases the height lock on every card on screen at once — the first connected one is used: its top still moved only by the rows above it, the same delta the model anchor measures, so the pass keeps its correction.
+- **No sample**: `scrollPinDrift()` returns null when the pane width changed, which leaves re-anchoring to the resize settle pass, or when no sample is still connected.
+- **One write per pass**: A pass nested inside another — `remeasureMountedCards()` re-entering `syncVirtualScroll()`, a fill pass running `onMountRemeasure()` — runs bare. The outer pin measures all of it and writes once.
+- **Outside the wrap**: `onMountRemeasure()`'s trailing frame, which re-runs `remeasureMountedCards()` when card observer deliveries arrived during the pass, is not pinned.
+
+#### Guards
+
+| Guard | Why no write |
+|---|---|
+| `isKeyScrollRunning()` | A `scrollTop` write cancels a running smooth scroll — see [Key-scroll guard](#key-scroll-guard). |
+| WebKit momentum (`measureLane`, `!touchActive`, within `MOMENTUM_GUARD_MS` of the last `touchend`) | The deceleration overrides a write made during it. |
+| `scrollTop <= 1` | At the top edge the top row stays the top. Pinning the second row there would scroll the top row's changed height out above the pane. |
+
+#### Which path corrects
+
+| Path | Correction |
+|---|---|
+| Fill passes (`syncVirtualScroll()`), the WebKit lock release (`releaseScrollMountLocks()`), mount remeasures (`onMountRemeasure()`) | The pin. |
+| Card observer remeasures on Chromium (`remeasureMountedCards()` outside a pin) | The browser's own scroll anchoring. |
+| Card observer remeasures on WebKit | The model correction in `remeasureMountedCards()`: the first visible mounted card's recorded top, before and after. |
+| Column-change resize (`updateColumns()`) | The model correction, unchanged. `withScrollPin()` runs its work bare while `isUpdatingColumns` holds. |
+
+`remeasureMountedCards()` applies its model correction only when `scrollPinDepth === 0 && (isUpdatingColumns || !NATIVE_SCROLL_ANCHORING) && !isKeyScrollRunning()`. `NATIVE_SCROLL_ANCHORING` is `CSS.supports('overflow-anchor', 'auto')`: true in Chromium, false in WebKit through Safari 27.2. Under Vitest it is false, since `tests/setup.ts` stubs `CSS.supports`, so the Grid tests run the WebKit branch.
+
+Measured failures of the model correction alone, which the pin replaced:
+
+- **Wrong anchor**: 17 of 24 rows filled on screen got no correction, and the rows below jumped 141px.
+- **Double correction**: Chromium's anchoring had already moved `scrollTop` before 46 of 78 view corrections, so rows jumped up 7px.
+- **Observer path**: 40px of growth above the pane got +39 from Chromium's anchoring, then +36 from the view, so rows jumped 36px. This is why the model correction stands down on Chromium outside the column-change path.
+
+#### Key-scroll guard
+
+`isKeyScrollRunning()` (`CardViewShared`, shared with Masonry) holds back every compensating `scrollTop` write while a keyboard smooth scroll may still be animating the pane.
+
+- **The failure**: A `scrollTop` write cancels a running smooth scroll. A smooth `scrollTo` from 6000 to 1000 stopped at 6003 after one +5 write, against a control that landed at 1000, and Home stopped at 3392 after compensating writes.
+- **Keys that animate**: Home, End, Page Up/Down, Space, and the arrow-key card reveals, which run through `keyboard-nav.ts`'s smooth `scrollIntoView` — Left and Right included.
+- **Stamp**: `onScrollKey` sets `keyScrollAt` for edge keys, `SCROLL_KEYS`, `ArrowLeft` and `ArrowRight`. Left and Right stamp nothing else: they start no scroll session and are no edge key. A key whose target sits in an `input`, `textarea`, `[contenteditable]` or `.cm-editor` does not stamp it, since typing in an editor would otherwise hold off every card view's corrections in the window.
+- **Close**: The pane's `scrollend` sets `scrollEndAt`. A key scroll counts as running while `keyScrollAt > scrollEndAt` and less than `KEY_SCROLL_MAX_MS` has passed since the key — a key that scrolls nothing fires no `scrollend`. Home, End and Page Up/Down take 140–200ms in Chromium.
+- **What it holds back**: The pin, Grid's model correction, and Masonry's `remeasureAndReposition()` write.
+
+#### Compensating writes
+
+- **Record the landing, not a count**: `noteCompensatingWrite(from)` (`CardViewShared`) records where a write landed in `compensatedScrollTop` — only when it moved `scrollTop`, since a clamped or rounded-back write fires no scroll event — and resyncs `lastSyncScrollTop`.
+- **Take the echo once**: Both views' scroll listeners call `takeCompensationEcho()`, which drops the event whose `scrollTop` still sits at that landing and clears the record either way. The counter it replaced got stuck at 1, swallowed a programmatic jump's only scroll event, and left 12 cards unmounted for 1.5s.
+
+#### Whole pixels
+
+`scrollTop` moves in device pixels. A row settling at a fractional height (316.24px) shifts the rows below it by an amount no correction can match, and their text re-snaps a device pixel — a visible jiggle. A correction target of 74348.64 landed at 74348.5.
+
+- **Rows**: `_grid-view.scss` gives Grid cards `min-height: calc-size(max-content, round(up, size, 1px))`, rounding each card's content height up to a whole pixel without undoing `height: 100%`. Card heights went 286.28 → 287 and 371.43 → 372, rows stayed equal-height, and each card's last child kept its offset.
+- **Exclusions**: Posters, whose `aspect-ratio` must win over content height. Height-locked cards, since a `min-height` beats the lock's inline `height`, so a lock below content would stop clamping.
+- **Posters**: `card/_poster.scss` rounds a Grid poster's ratio height instead, with `height: calc-size(auto, round(nearest, size, 1px))` placed after its plain `height: auto`. Grid records row heights through `offsetHeight`, so a fractional poster row (254.8px) sat half a pixel off its whole-pixel placeholder (255px). A returning row then shifted the rows below at the top edge, where the scroll pin never writes: 0.41px measured after landing at the top, 0 with the rounding. On a Contain poster whose image exactly fills its card, the edge pixels matched with and without it.
+- **Rejected forms**: `min-height: calc-size(auto, …)` had no effect. `height: calc-size(auto, …)` would drop the `height: 100%` row fill on a content-sized card.
+- **WebKit**: No `calc-size()` through Safari 27.2 — it drops the declaration, so rows round on Chromium only.
+- **Cost**: Style recalc rose from 35–37ms to 44–45ms per 15,000px/s fling, measured over three warm pairs with the stylesheet settled before each trace. Layout was unchanged.
+- **Estimates**: `estimateUnmountedHeight()` (both branches), `estimateCardHeight()` and Grid's `ephemeralEstimatedHeight` all round to whole pixels. Fractional estimates gave Grid placeholders fractional heights, and in a Masonry popout after a width change they produced −1.89px height corrections, card tops at .83–.99, and 8 correction writes that all landed 0.1–0.23px off target.
 
 ### 7. Group collapse
 
@@ -725,6 +809,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 | `DIRECTION_ACCUM_THRESHOLD` | 50 | Signed pixel threshold before scroll direction flips.       |
 | `HIGH_VELOCITY_THRESHOLD` | 4000 | Velocity (px/s) above which new row commits are suppressed. |
 | `SCROLL_IDLE_SYNC_MS` | 150  | Idle debounce (ms) for fallback sync after scroll stops.     |
+| `KEY_SCROLL_MAX_MS`  | 1000  | Longest a keyboard smooth scroll holds back compensating writes when no `scrollend` closes it. |
 
 ### Property measurement constants (`src/core/property-measure.ts`)
 
@@ -753,6 +838,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 15. **Committed-row lock guarantees row atomicity.** Phase 1 locks to a row until all items mount before advancing. Prevents blank cells in CSS Grid rows during virtual scroll.
 16. **Frame mount cap prevents recursive cascade.** `frameMountCount` shared across recursive `syncVirtualScroll` calls bounds total mounts per top-level sync to `GRID_ROW_BUDGET × columns`.
 17. **A focused card is never unmounted.** `unmountVirtualItem` returns immediately when `holdsFocus()` (`keyboard-nav.ts`) is true, before any other side effect — including the column-change remount-and-cull loop in `updateColumns()`. See [keyboard-nav.md](keyboard-nav.md#virtual-scroll-cull-guard).
+18. **One scroll correction per layout change.** A pinned pass writes `scrollTop` once, from measured drift. `remeasureMountedCards()`'s model correction stands down inside a pin, and on Chromium outside the column-change path, where the browser's own anchoring has already moved `scrollTop`. No compensating write runs while a key scroll may still be animating. See [Scroll pin](#6b-scroll-pin).
 
 ## Grid vs. masonry comparison
 

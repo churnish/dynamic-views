@@ -1,8 +1,8 @@
 ---
 title: Mobile performance roadmap
-description: iPhone 13 compositor and memory optimization options — empirical findings, prioritized approaches, and status tracking for low-end WKWebView devices.
+description: iPhone 13 compositor and memory optimization options — empirical findings, the 30fps cap shared with native, prioritized approaches, and status tracking for low-end WKWebView devices.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-01
+updated: 2026-09-29
 ---
 # Mobile performance roadmap
 
@@ -128,6 +128,23 @@ Post-fix Safari Timeline recording (approaches #1, #3, #7 all applied):
 
 Remaining 21% composites >4ms may be A15 hardware-bound. iPad M3 and Pixel 8a unaffected.
 
+## 30fps cap, shared with native
+
+**Observed**: 2026-09-23, iPhone 13 with Low Power Mode off — Safari Timelines recordings of this plugin's image viewer and of Obsidian's native one.
+
+**Both image viewers render at exactly 30fps, idle included.** Composite gaps inside touches had a median of 33.0ms in the plugin's image viewer and 32.8ms in native's.
+
+- **Not the plugin's cap.** It is Obsidian's or the device's: after a restart with every community plugin off, native's image viewer still looked capped.
+- **Not WebKit's Low Power Mode throttle** (WebKit bugs 168837 and 169138), with Low Power Mode off.
+- **Cause unknown**, and outside the plugin. Thermal mitigation is unconfirmed.
+
+With the cap equal, the two measured alike:
+
+- **Finger move to next frame**: a median of 14.2ms in the plugin's image viewer and 10.8ms in native's.
+- **Everything else stayed small** across the recordings: touch handlers under 0.1ms at p95, a few ms of main-thread time per gesture, composites of 1.2ms at p95, and no style recalc over 10ms.
+- **The image cannot trail the finger through a transition.** On the Mac, writing a new transform to an open image viewer's image started no CSS transition.
+- **Rejected on this data: suspending the card view under the image viewer.** Nothing measurable came from it — see "The card view stays rendered underneath" in [image-viewer.md](../arch/image-viewer.md#the-card-view-stays-rendered-underneath).
+
 ## Priority
 
 | # | Approach | Target | Impact | Effort | Risk |
@@ -143,6 +160,9 @@ Remaining 21% composites >4ms may be A15 hardware-bound. iPad M3 and Pixel 8a un
 ## Empirical context
 
 - **Safari Timeline profiling** works on WKWebView over USB — Layout & Rendering, Memory, and Frames instruments are available. No flame chart (open WebKit bug since 2012). Exported as JSON, parseable with Python for automated analysis.
+- **An export holds only the instruments switched on while recording.** Memory can be off where it is expected on: one scroll recording's `recording.instrumentTypes` held only layout and rendering-frame, with no memory snapshots at all.
+  - **Precondition** for any memory conclusion: `recording.instrumentTypes` includes memory.
+  - **Keep recordings short**: start just before the gesture under test. That recording ran 22 minutes because it started long before the scroll.
 - **Virtual scroll is working correctly**: 34/300 cards mounted, 266 unmounted. No blob URL leaks. Images only exist on mounted cards.
 - **659MB total memory**: page=343MB (DOM tree, layout tree, render tree for entire workspace), js=256MB (Obsidian core + all plugins + metadata cache), other=60MB. Not a plugin leak — it's the full app footprint on a 4GB device.
 - **`performance.now()` on iOS Safari has 1ms resolution** — limits profiling precision.

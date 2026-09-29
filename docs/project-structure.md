@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-09-29
 ---
 # Project structure
 
@@ -25,6 +25,7 @@ dynamic-views/
 │   │   ├── grid-view.ts              # Grid layout view
 │   │   ├── full-screen.ts              # Full screen mobile scrolling + createFullScreenController() factory
 │   │   ├── masonry-view.ts           # Masonry layout view
+│   │   ├── scroll-pin.ts             # Scroll pin: samples the on-screen cards before a layout pass and measures how far the first unresized one drifted, plus the native scroll anchoring feature test
 │   │   ├── shared-renderer.ts        # Shared card rendering (deduplicates grid/masonry)
 │   │   ├── stale-views.ts            # Rebuilds card views a previous module load created, on the first plugin reload after
 │   │   ├── utils.ts                  # Context menus, toolbar, property management
@@ -77,6 +78,7 @@ dynamic-views/
 │   │   ├── text-preview-dom.ts       # DOM updates for card text previews
 │   │   ├── text-preview.ts           # Markdown stripping for card previews
 │   │   ├── text-selection.ts         # Confines drag text selection to the card it started in
+│   │   ├── truncation-cut.ts         # Which link a truncated property value's ellipsis cuts, read from layout and written as the class the stylesheet colors the ellipsis by
 │   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
 │   │   ├── view-colors.ts            # Per-view colour settings: preset class swap + custom colour write
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
@@ -90,18 +92,21 @@ dynamic-views/
 │   │   ├── body-class.ts             # Main-window body class reads for app-wide state (`is-mobile`, `is-phone`)
 │   │   ├── card-spacing.ts           # Card gap reads for the layout math, cached per view container
 │   │   ├── class-swap.ts             # Swap one class out of a mutually exclusive group, comparing first so unchanged updates leave the tree clean
+│   │   ├── css-time.ts               # CSS time value parsing: `300ms` or `0.3s` to milliseconds, null for anything else
 │   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
 │   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards so their successors can join downloads in flight
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
+│   │   ├── median.ts                 # Median of a list of numbers, sorting a copy so live arrays keep their order
 │   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
 │   │   ├── notice.ts                 # Notice creation with the detached-container re-attach workaround
 │   │   ├── owner-window.ts           # Popout-safe window reference from DOM element
 │   │   ├── plain-record.ts           # Plain-object guard for untrusted stored data (data.json, localStorage)
 │   │   ├── point-in-rect.ts          # Edge-inclusive point-in-rect test for client coordinates (scrub dead zone, image viewer close restore)
-│   │   └── sanitize.ts               # Control character removal (localStorage safety)
+│   │   ├── sanitize.ts               # Control character removal (localStorage safety)
+│   │   └── view-scope.ts             # Whether a view scope setting (`both`, `none` or one view) applies to a given card view, as the trim-bars settings read it
 │   │
 │   ├── constants.ts                  # Default settings, view defaults, the Grid/Masonry card view table
 │   ├── obsidian-augments.d.ts        # Obsidian module augmentations for undocumented APIs
@@ -157,12 +162,16 @@ dynamic-views/
 │   │   ├── change-detection.test.ts
 │   │   ├── correction-guards.test.ts
 │   │   ├── full-screen-factory.test.ts
+│   │   ├── grid-cold-start.test.ts
 │   │   ├── grid-equalize.test.ts
+│   │   ├── grid-row-equalize-schedule.test.ts
+│   │   ├── grid-scroll-pin.test.ts
 │   │   ├── grid-scroll.test.ts
 │   │   ├── group-heading.test.ts
 │   │   ├── hidden-render-replay.test.ts
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── proportional-layout.test.ts
+│   │   ├── scroll-pin.test.ts
 │   │   ├── shared-renderer.test.ts
 │   │   ├── stale-views.test.ts
 │   │   ├── sync-responsive-classes.test.ts
@@ -180,6 +189,7 @@ dynamic-views/
 │   │   ├── drag.test.ts
 │   │   ├── embed-scroll-fade.test.ts
 │   │   ├── file.test.ts
+│   │   ├── frame-state.test.ts
 │   │   ├── group-fold-store.test.ts
 │   │   ├── history-back.test.ts
 │   │   ├── hover-and-touch.test.ts
@@ -222,6 +232,7 @@ dynamic-views/
 │   │   ├── text-preview-dom.test.ts
 │   │   ├── text-preview.test.ts
 │   │   ├── text-selection.test.ts
+│   │   ├── truncation-cut.test.ts
 │   │   ├── user-scroll-intent.test.ts
 │   │   ├── viewer-navigation.test.ts
 │   │   ├── view-colors.test.ts
@@ -239,14 +250,18 @@ dynamic-views/
 │   │   ├── after-two-frames.test.ts
 │   │   ├── card-spacing.test.ts
 │   │   ├── class-swap.test.ts
+│   │   ├── css-time.test.ts
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts
 │   │   ├── icon-name.test.ts
 │   │   ├── image-release.test.ts
 │   │   ├── link-parser.test.ts
 │   │   ├── masonry-layout.test.ts
+│   │   ├── median.test.ts
+│   │   ├── note-content.test.ts
 │   │   ├── point-in-rect.test.ts
-│   │   └── sanitize.test.ts
+│   │   ├── sanitize.test.ts
+│   │   └── view-scope.test.ts
 │   ├── constants.test.ts
 │   ├── main.test.ts
 │   ├── persistence.test.ts

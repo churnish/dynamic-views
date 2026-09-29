@@ -1,8 +1,8 @@
 ---
 title: View navigation
-description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened), and which interactions synthetic events cannot drive.
+description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, image fixtures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-28
+updated: 2026-09-29
 ---
 # View navigation
 
@@ -139,7 +139,6 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `image-has-pixels` | The card image has painted its first rows; lifts the fade and sets the known ratio before `image-ready` |
 | `image-ready` | Cover/thumbnail image loaded |
 | `multi-image` | On `.card-cover`/`.card-thumbnail` — scrubbable multi-image surface |
-| `subtitle-continued` | On `.card-subtitle` — inline subtitle measured onto the title's last line, indented by `--dynamic-views-subtitle-indent` on the same element |
 | `masonry-positioned` | Absolutely positioned in masonry layout |
 
 ### Container modifier classes
@@ -263,7 +262,7 @@ Useful properties on the view instance:
 |---|---|---|
 | `view.type` | `string` | `'dynamic-views-grid'` or `'dynamic-views-masonry'` |
 | `view.scrollEl` | `HTMLElement` | The `.bases-view` scroll container |
-| `view.virtualItems` | `VirtualItem[]` | Masonry only — all cards (mounted and unmounted) |
+| `view.virtualItems` | `VirtualItem[]` | Both views, declared on `CardViewShared` — every card in the loaded window, mounted or not. Not the whole query result: later batches add to it |
 | `view.isGrouped` | `boolean` | Whether groupBy is active |
 | `view.lastRenderedSettings` | `object` | Current resolved settings |
 | `view.cachedGroupOffsets` | `Map` | Masonry only — group Y offsets for absolute positioning |
@@ -276,6 +275,8 @@ const masonryLeaf = leaves.find(l =>
   l.view.controller?.view?.type === 'dynamic-views-masonry'
 );
 ```
+
+**An embed can build several views, and only one is live.** A base embedded in a note open in Reading view had three Grid instances in its `_children` tree: two hidden, never initialized and without `data`, and the visible one. Reach an embed's views by walking `_children` (see "Finding every controller" in `odkb/undocumented-obsidian-apis.md`), and check `view.data` before trusting what a probe reads from one.
 
 ## Platform-specific probing
 
@@ -342,6 +343,90 @@ Each of these reads as a broken feature, or as a passing check, when a probe mis
 - **A leaf count misses split leaves opened in a popout.** Diffing `app.workspace.iterateAllLeaves` before and after a click counted 5 leaves both times, while four leaves showing the clicked note existed in the popout. `getLeavesOfType('markdown')` filtered by the note's path found them.
   - **Precondition** for a probe that asserts a click opened, or did not open, a note: find the note's leaves by type and path. For which pane it opened in, wrap `app.workspace.getLeaf` in a pass-through recorder and read its argument, since a new tab's tab group can differ from the clicked view's.
 
+### Current build
+
+- **A view open across a plugin reload is rebuilt, not reused.** An in-place reload leaves open Bases views running the previous module's code (see `odkb/obsidian-api-quirks.md`), so the plugin rebuilds every card view it can reach on the first `changed` after it loads — see [config-reactivity.md](../arch/config-reactivity.md#plugin-reload-rebuilds-stale-views). A view still on old code is expected only where that walk may not reach, such as a hover popover, or after a load that fired no `changed`.
+  - **Precondition** for trusting a probe after a reload: every card view reachable from the leaves shares one parent class — `Object.getPrototypeOf(Object.getPrototypeOf(view)).constructor` is the same `CardViewShared` for all of them.
+  - **Not a test**: `view.plugin === app.plugins.plugins['dynamic-views']` always holds, since `CardViewShared.plugin` is a live getter over that same lookup.
+
+### Preload probes
+
+Multi-image preloading claims one card at a time — see [image-navigation.md](../arch/image-navigation.md#preload-scheduling).
+
+- **Where the requests show.** A worker loads each frame through an `Image` built on the card's own window, so its request appears on that window's page target — a popout's own target for a popout card. `requestUrl` runs only as the fallback after a native failure, and the desktop request log in `odkb/undocumented-obsidian-apis.md` ("`requestUrl` on desktop") sees those fallbacks alone, settle times included.
+- **A warm card reads as a dead trigger.** A probe that swipes a card the live cursor has drifted over sees no new preload and looks like a regression: 8 of 50 surfaces in one popout were already warm from the cursor alone. Synthetic `pointerType: 'touch'` events never warm anything through the hover path, since `isHoverPointer` rejects them, so any hover warming in such a run came from the real pointer.
+  - **Precondition** for concluding a touch trigger did not fire: no request for that card's frames since the page loaded.
+- **Re-claiming by synthetic hover.** Dispatch `pointerenter` on the `.card` element itself, then a `pointermove`. `pointerenter` does not bubble, and until one reaches the card its hover session stays armed, so a `pointermove` claims nothing.
+- **A hover scrub has no no-preload control.** Every committed frame change claims the card, so a scrub starts the preload even without a card `pointerenter`.
+- **A hover scrub cannot test a preempted card's demand.** A card that loses the slot still fetches the frame on screen it waits on, but moving the pointer to another card fires `pointerleave` on the first, which returns it to its first frame and releases its focus, so no demand survives to test. Use Slide arrows or a touch swipe, which keep their frame on leave.
+- **Time-to-show on the Mac is network noise.** The same frame took 0.6–3.2s across four runs, so bandwidth contention between the frame on screen and the preload cannot be separated there.
+
+### Image fixtures
+
+- **Cold frames.** Give each web image in a fixture note a unique query string (`…jpg?probe=<id>`). Extraction accepts it, since web URLs get no extension check, and a host that ignores the query serves the same file, so every frame starts cold in both the page's HTTP cache and `requestUrl`'s.
+  - **Precondition**: a host that serves the file whatever the query.
+- **Frames that must prove missing.** Only an HTTP error status, or bytes that fail to decode, lets the preload fallback mark a frame broken and splice it. A DNS failure, a refused connection or a timeout is transient and keeps the frame, so a `.invalid` host or a dead port never degrades a card through preloading. A nonexistent path under `raw.githubusercontent.com` answered 404 in 0.4–0.9s across five requests, and with such 404s a scrub surface's first touch swipe degraded a card to its one good image in 1.5–1.8s.
+  - **Precondition** for reusing those timings: the Mac's network. A phone's will differ.
+- **A local image server with switchable answers** reproduces what web fixtures cannot: an image that loaded on one card and later 404s for another card's preload, or a first frame that fails after a chosen delay. Give it a plain image route, a delayed-404 route and a route an admin endpoint flips between answers, and have it log every request.
+  - **Precondition**: every response carries `Cache-Control: no-store`, or repeat loads come from the HTTP cache and never reach its log.
+- **A 404 mid-slide.** Set `--anim-duration-moderate: 3000ms` on the popout's `body` before the render — the renderer reads it once per render — then step while a delayed-404 first frame is still loading.
+- **Web hosts stall.** One fixture host settled four requests of a run only after 27s, and a `curl` minutes later took 60s and returned nothing while a sibling request took 2.4s.
+  - **Precondition** for any timing conclusion from web fixtures: a `curl` of one frame returns within a few seconds just before the run, and a run whose requests all settle together, late, is repeated.
+
+## Probe recipes
+
+**Observed**: Obsidian 1.14.2 (the `app.js` line numbers below are read against it), desktop on macOS.
+
+### Phone emulation on desktop
+
+Exercises the plugin's own phone branches without a device.
+
+1. **Emulate mobile.** `app.emulateMobile(true)` reloads the app with `Platform.isMobile` and the `is-mobile` body class both set, so a `Platform.isMobile` gate and a body-class gate agree — they diverge only when a probe toggles the class by hand. See "Safe-area insets and mobile emulation" in `odkb/obsidian-ui-internals.md` for the other flags emulation sets.
+2. **Narrow the main page.** Override the main window's viewport to under 600px wide — a CDP device-metrics override at 390×844, without touch emulation. `Platform.isPhone` and `body.is-phone` follow the main window's `matchMedia` (`app.js` L227131–227140), so an override on a popout alone leaves `isPhone` false. A popout's body copies the main body's classes.
+3. **Open popouts afterwards.** They still open under emulation — `openPopout` checks `isDesktopApp`, which the desktop boot always sets — but the reload in step 1 restores none, so open the emulated popout after it.
+4. **Undo.** Clear the viewport override, then run `app.emulateMobile(false)`, which reloads and restores popouts from the saved layout. Leaf references taken before either reload are stale, so find a leftover popout again by the file it shows.
+
+- **Synthetic touches need real time between them.** `TouchEvent.timeStamp` is fixed when the event is constructed, and its init key is ignored, so build each `touchmove` after a real-time wait. A sequence built in one task has a `dt` of 0 and a velocity that stays 0, which reads as a broken flick.
+- **Precondition**: this exercises the plugin's phone branches only. Touch delivery, compositing and WKWebView behavior still need the device.
+
+### Creating a base in a probe
+
+The **Create new Grid base** and **Create new Masonry base** commands (`dynamic-views:create-grid-base`, `dynamic-views:create-masonry-base`) put the new file where Obsidian's new-file location puts one created from the active file (`fileManager.getNewFileParent()` — the active file's folder under "Same folder as current file"). They open it with `workspace.getLeaf(false)`, which replaces what the most recently active leaf shows.
+
+- **Precondition**: the probe's own leaf is the most recently active one. Focus it, and make its window `activeWindow`, before running the command.
+- **Afterwards**, check where the file landed. If it replaced a view it should not have, `leaf.history.back()` restores that leaf; then move the probe file to the trash.
+
+### Attributing vault reads to the plugin
+
+Wrap `app.vault.cachedRead` and `app.vault.read` in pass-through recorders and test `new Error().stack` for `dynamic-views`: a read whose stack names the plugin's bundle is the plugin's.
+
+- **Precondition**: desktop only. Safari prints plugin frames without a URL (see [Telling a stripped card from a re-rendered one](#telling-a-stripped-card-from-a-re-rendered-one)), so on iOS the stack never names the plugin.
+
+### Driving a card drop into an editor
+
+A card drag carries its note as an `obsidian://` URL, which the plugin's own `editor-drop` handler in `main.ts` turns into a link at the cursor. To replay one faithfully:
+
+1. Build a `dragstart` `DragEvent` carrying a fresh `DataTransfer`, and pass it to `app.dragManager.dragLink(event, path, '')`, as the card's own drag handler does (`createCardDragHandler()` in `drag.ts`). That fills the `DataTransfer` with the card's `obsidian://` URL. See `odkb/undocumented-obsidian-apis.md` for `dragLink`.
+2. Hand a `drop` event carrying the same `DataTransfer` to the handler: `app.workspace.trigger('editor-drop', dropEvent, editor, view)`.
+3. Clear `app.dragManager.draggable` afterwards.
+
+### Telling a stripped card from a re-rendered one
+
+A multi-image card whose frames prove broken down to one is stripped in place, not redrawn: `markSingle` (`shared-renderer.ts`) keeps the two-`img` scrub pair, removes `multi-image` and, on a cover, adds `slideshow-single`. A card drawn single from scratch has one `img` and no `slideshow-single`.
+
+- **Timing the change on a device**: a `MutationObserver` over `.dynamic-views` with `attributeOldValue` on `class`, plus a temporary `DOMTokenList.prototype.add`/`remove` wrapper that captures `new Error().stack`, timed a degrade to the same millisecond as the `scrub-hover` that began the swipe.
+- **Safari stacks**: plugin frames print as a bare `@` with no URL, so a captured stack identifies the path only through Obsidian's own `enhance.js` frames around them.
+
+### Memory on desktop
+
+- **Per-process working sets**: `require('@electron/remote').app.getAppMetrics()`. Popouts share the main renderer process — the same OS pid — so the renderer figure is the whole app, and only its change over a run means anything.
+  - **Precondition**: pin the measured window on top first (`require('@electron/remote').getCurrentWindow().setAlwaysOnTop(true, 'screen-saver')`, unpinned after). An occluded window skips raster and under-reports GPU memory.
+- **Forcing a full GC**: `require('v8').setFlagsFromString('--expose_gc')`, then `require('vm').runInNewContext('gc')` returns a working `gc()`, and `require('v8').getHeapStatistics().used_heap_size` reads the heap precisely. Desktop renderer only, since it needs Node integration.
+  - **Not a test**: `performance.memory`. Chromium caches it, and it did not move across a forced collection that freed 37MB.
+- **Leak check**: force a GC, read the heap, run a scroll round trip, force a GC, read again. Compare the second and third trips — the first legitimately loads new batches.
+- **Measured**: a 67-card Grid of covers, scrolled top to bottom and back with no pointer over the cards and no prefetch requests. The renderer read 724MB at open, 682–738MB throughout and 682MB back at the top; the JS heap stayed near 160MB; GPU memory rose from 100MB to 210MB while scrolling and fell to 98MB at rest. Nothing accumulated.
+- **iOS is different.** WebKit manages image memory differently, so desktop numbers do not transfer to the phone: record Safari's Timelines with the memory instrument on, which breaks out an Images category (see [mobile-perf-roadmap.md](../dev/mobile-perf-roadmap.md#empirical-context) for its precondition). `console.takeHeapSnapshot()` is unusable at Obsidian's size — it closed the Web Inspector window outright, twice, while Obsidian kept running and logged no `JetsamEvent`, so the inspector failed rather than the app. Settle leak questions on the Mac when the code path is shared.
+
 ## Synthetic event limits
 
 Several interactions cannot be driven from `eval`, and each fails by doing nothing rather than by erroring — which reads as a broken feature.
@@ -363,6 +448,8 @@ Several interactions cannot be driven from `eval`, and each fails by doing nothi
 **Double-tap-to-zoom needs a trusted *touch*, specifically.** An in-page synthetic `dblclick`, or a synthetic pair of `pointerdown` events inside the double-tap window, dispatched via `eval` does **not** zoom the image viewer — the gesture backend's touch-synthesis test (`isTouchSynthesizedMouseEvent`) exists precisely to tell a real double-tap from a `MouseEvent` a touch already handled, and a fully synthetic event carries none of the state that test reads. A double-tap dispatched via CDP's `Input.dispatchTouchEvent` does zoom it.
 
 **A popout's keymap needs a focus event first.** A keyboard probe against a popout window needs `window.dispatchEvent(new Event('focus'))` run from the popout's own page context before a dispatched key reaches its scope — check `window.opener.activeWindow === window` reads true first, or the popout's own keymap scope may not be the one a dispatched key event reaches.
+
+**The image viewer's scope lands on whichever window is `activeWindow` when it opens.** Obsidian keeps one keymap scope stack per window: `app.keymap.pushScope` pushes onto `activeWindow`'s stack, and a key is dispatched through the stack of the window that is `activeWindow` at key time. An image viewer opened by a scripted `embed.click()` in a popout pushes its scope onto the main window's stack, since nothing made the popout active. Later synthetic touches in the popout make it `activeWindow`, and arrow keys then reach a stack without the viewer's scope and look dead. **Precondition** for a keyboard probe of an image viewer in a popout: make the popout `activeWindow` before opening the viewer, as a real tap there does.
 
 Two rules follow. **Put each key in its own tick** — two synthetic key events dispatched in the same tick do not both take effect, so a modal-then-viewer Escape sequence must be split across calls. And **run a control before believing a negative result**: reproduce the same probe against a known-good state, since a null result is equally consistent with a broken probe and a broken feature.
 

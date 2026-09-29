@@ -14,7 +14,7 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 
 | File | Role |
 |---|---|
-| [keyboard-nav.ts](../../src/core/keyboard-nav.ts) | Core module: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `initializeContainerFocus()` (focusout handler), `isArrowKey()`, `isImageViewerBlockingNav()`, `holdsFocus()` (virtual-scroll cull guard), `holdKeyboardNavAcrossDelete()`/`releaseKeyboardNavHold()` (delete hold), `resolveSuccessorIndex()`/`findNearestIndex()` (delete successor resolvers). |
+| [keyboard-nav.ts](../../src/core/keyboard-nav.ts) | Core module: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `initializeContainerFocus()` (focusout handler), `isArrowKey()`, `isImageViewerBlockingNav()`, `holdsFocus()` (virtual-scroll cull guard), `holdKeyboardNavAcrossDelete()`/`lapseKeyboardNavHold()`/`releaseKeyboardNavHold()` (delete hold), `setCardRingHeld()` (ring without focus), `resolveSuccessorIndex()`/`findNearestIndex()` (delete successor resolvers). |
 | [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS` removed from focus targets before `.focus()`. |
 | [styles/_focus.scss](../../styles/_focus.scss) | Card focus ring via `:focus-visible::after` box-shadow. |
 | [styles/_image-viewer.scss](../../styles/_image-viewer.scss) | Suppresses the focus ring on the card the open image viewer came from. |
@@ -24,8 +24,8 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 | File | Role |
 |---|---|
 | [shared-renderer.ts](../../src/bases/shared-renderer.ts) | Card keydown handler (Enter/Space/Arrow/Escape), roving tabindex, focus/blur state, delete key binding and its `onCardDeleteRequested`/`onCardDeleteSettled` reports. |
-| [grid-view.ts](../../src/bases/grid-view.ts) | Wires `setupHoverKeyboardNavigation`, `initializeContainerFocus`, provides `getVirtualRects()`, `reattach()` on popout, owns the pending-delete record. |
-| [masonry-view.ts](../../src/bases/masonry-view.ts) | Same wiring pattern as grid-view: `setupHoverKeyboardNavigation`, `initializeContainerFocus`, inline `getVirtualRects`, `reattach()` on popout, owns the pending-delete record. |
+| [grid-view.ts](../../src/bases/grid-view.ts) | Wires `setupHoverKeyboardNavigation`, `initializeContainerFocus`, provides `getVirtualRects()`, calls `reattach()` once its container exists, owns the pending-delete record. |
+| [masonry-view.ts](../../src/bases/masonry-view.ts) | Same wiring pattern as grid-view: `setupHoverKeyboardNavigation`, `initializeContainerFocus`, inline `getVirtualRects`, calls `reattach()` once its container exists, owns the pending-delete record. |
 
 ## Focus terminology
 
@@ -44,7 +44,8 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 | `_intentionalFocus` | `boolean` | Guards against focus event handlers rejecting programmatic `.focus()`. Set true before focus, cleared synchronously after. |
 | `_focusCleanup` | `() => void` | Prevents duplicate focusout handler registration via `initializeContainerFocus()`. |
 | `_ringFadeTimer` | `number` | Closes the window in which the ring may fade in. The ring and the card border share one `box-shadow`, so CSS cannot time them separately — `dynamic-views-keyboard-nav-fading` lifts the suppression for the fade in, and this timer removes it once the fade is over. |
-| `_navDeleteHold` | `number` | Timer id while a delete is in flight. Its presence — not a separate boolean — is what makes `handleFocusout` return early, so the confirmation modal taking focus cannot deactivate nav. Set by `holdKeyboardNavAcrossDelete()`, cleared by `releaseKeyboardNavHold()` and by `_focusCleanup`. Self-releases after 2s in case neither runs. |
+| `_navDeleteHold` | `boolean` | True while a delete is in flight, which makes `handleFocusout` return early, so neither of the delete's prompts taking focus can deactivate nav. Set by `holdKeyboardNavAcrossDelete()` at the keypress and held for as long as the prompt is open. Cleared by `releaseKeyboardNavHold()` on cancel and by `_focusCleanup`. |
+| `_navDeleteHoldTimer` | `number` | Ceiling on a completed delete's hold, armed by `lapseKeyboardNavHold()` once the prompt settles `true`. The delete's own render normally replaces the container first. The ceiling used to run from the keypress, so it expired while the user read the confirmation, and the unlinked-attachment prompt's focusout then switched nav off. |
 
 ### `FocusState`
 
@@ -121,25 +122,35 @@ card keydown (Mod+Backspace / Delete)
   ├─ onCardDeleteRequested(path) ─────► view stores index, groupKey,
   │                                     neighboring group keys,
   │                                     group-local x/y, scrollTop
-  ├─ holdKeyboardNavAcrossDelete() ───► focusout reset suppressed
+  ├─ holdKeyboardNavAcrossDelete() ───► focusout reset suppressed until the prompt settles
+  ├─ setCardRingHeld(card, true) ─────► ring drawn without :focus while a prompt holds focus
   │
   ▼
 promptForDeletion()
   │
   ├─ false / reject ──► onCardDeleteRequested(null) + releaseKeyboardNavHold()
-  │                     Obsidian's Modal refocuses the card; the ring returns instantly
+  │                     Obsidian's Modal refocuses the card, then the held ring is dropped
   │
-  └─ true ───────────► onCardDeleteSettled(path) — hold kept, record armed with a 2s expiry
+  └─ true ───────────► held ring dropped (the closing modal already refocused the card),
+                       lapseKeyboardNavHold() starts the hold's 2s ceiling,
+                       onCardDeleteSettled(path) marks the record settled, arms its 2s expiry,
+                       and focuses a successor the render held back
                           │
                           ▼
                        the delete's own render consumes the record at its tail
 ```
 
+**The ring is held, not refocused.** The ring's selector is `.card:is(:focus, .dynamic-views-ring-held)` under the keyboard-nav container class. Obsidian's confirmation takes DOM focus the moment it opens, so a ring keyed on `:focus` alone left the card being decided about ringless under the dialog. `setCardRingHeld` marks the card at the keypress and unmarks it when the prompt settles. By then the closing modal has handed focus back, so `:focus` carries the ring on with no frame between. Measured with trusted input: no frame without a ring and none with two, on cancel, on confirm, and through the attachment prompt. Unmarking at settle rather than at removal keeps a second ring off the deleted card if an arrow press lands before the render.
+
+**An unsettled prompt defers the successor's focus.** With the vault's unlinked-attachment prompt set to ask, Obsidian's default, `promptForDeletion` trashes the note and then opens a **second** modal, about 10ms after the confirm and well before the delete's render. It resolves only once that modal closes, so the render finds the record's `settled` flag still false. `restoreFocusAfterDelete` then holds the ring on the successor with `setCardRingHeld` instead of focusing it, and keeps the element in `deferredDeleteFocus`. Focusing it there used to route the modal's keys to the card: Escape ran the card's own Escape, dropping the ring and leaving the modal open, and Enter opened the successor's note. The settle callback, `expirePendingDeleteFocus`, focuses the held successor and drops the mark, and an abandoned delete's `recordPendingDeleteFocus(null)` does the same. Measured with trusted input: the modal keeps focus, Escape closes it and keeps the attachment, and the successor then takes focus with no frame lacking a ring. A plain delete settles before its render, so its successor is focused at once, unchanged.
+
 **The record and its driver live in `CardViewShared`.** `pendingDeleteFocus`/`pendingDeleteExpiry` and all four methods below are shared, along with `virtualItems` and `virtualItemsByGroup` — both hoisted to protected fields there, since Grid and Masonry declared them identically. Only what genuinely differs per view reaches the subclasses, through abstract hooks: `resolveInGroupSuccessor()` (the in-group rule), `getKeyboardNavContainer()` (the element `setKeyboardNavActive` targets), and `mountVirtualItemByIndex()` (mounting itself, which the two views do differently).
 
 **The path identifies the card, never an index.** An index captured in a card closure goes stale, and a render renumbers items from scratch. A path is unique across the view's items because a file cannot occupy two groups, even under a list-valued `groupBy`.
 
-**The gate decides, once, from the full result.** `processDataUpdate` computes `deleteRenderPending` immediately after `detectEntryChanges`, testing the deleted path against `this.data.data` — `virtualItems` holds only the rendered window (40 of 3808 entries, measured) and would report the card as still present. Both scroll resets are gated on it: the `!pathsUnchanged || !orderUnchanged` block, and the inner `settingsChanged` + `virtualItemCount > initialCount` block, which a delete can trip because the settings hash serialises the display-name map built from `allProperties`.
+**The gate decides, once, from the full result.** `processDataUpdate` computes `deleteRenderPending` immediately after `detectEntryChanges`, testing the deleted path against `this.data.data` — `virtualItems` holds only the rendered window (40 of 3808 entries, measured) and would report the card as still present. Both scroll resets are gated on it: the `!pathsUnchanged || orderingChanged` block, and the inner `settingsChanged` + `virtualItemCount > initialCount` block, which a delete can still trip when a view setting names a property by its display name, since normalization resolves that through the properties present in the view's notes.
+
+**Any other delete keeps the pane too, without moving focus.** On desktop the card menu's Delete is Obsidian's own file-menu item, and the file explorer and sync delete without the plugin at all, so none of them leaves a record. `bindDeletedPathTracking` collects every path the vault reports deleted, and `takeDeletionOnlyChange` recognises a render whose only entry change is losing some of them; both resets are gated on that as well. A narrowed search drops entries in the same order a delete does, so the vault's `delete` event is the only thing that tells the two apart, and a search still returns to the top. The paths are kept until a render drops them, never on a timer, so a hidden view's late replay still counts. A path the view never showed is forgotten at the next render.
 
 **Expiry is a timer, never a render decision.** `promptForDeletion` resolves `true` roughly 50ms before the view's `data` loses the path, so a render landing in that window sees "settled, path present" and would discard the record the delete's own render needs. The 250ms trailing update puts a render in that window on every chained delete.
 
@@ -166,16 +177,16 @@ It must be called **before** `el.focus({ preventScroll: true })`. A script `focu
 
 ### Accepted rough edges
 
-- With the vault's unlinked-attachment prompt set to ask, `promptForDeletion` opens a **second** modal after the file is gone — after the render has already focused the successor. That modal is outside the hold, so nav deactivates and the ring returns with a fade when it closes.
 - A group's-last successor sits one row up, so with the pane deliberately held in place it can be clipped when the deleted card was at the top edge.
-- A delete from Obsidian's own card context menu does not pass through the card's delete binding, so it keeps the old behavior: scroll to top, focus lost.
+- A delete from the card's context menu does not pass through the card's delete binding, so no card takes focus afterwards. The pane stays put, like any other delete.
 
 ## Popout window support
 
-The capture-phase keydown listener binds to `ownerDocument` (not global `document`). When a view moves to/from a popout:
+The capture-phase keydown listener binds to the container's `ownerDocument` (not global `document`), and only once the container exists.
 
-- `reattach()` re-binds to the new document
-- Called from `handleDocumentChange()` in grid-view.ts and masonry-view.ts
+- The view calls `reattach()` right after creating its container, on every full render — idempotent, so a re-render that reuses the same document is a no-op
+- `handleDocumentChange()` in `card-view-shared.ts` calls `reattach()` again when a view moves to or from a popout
+- Never polls for the container: a view Bases feeds no data (e.g. the hidden editor copy of an embedded base) never creates one, and the zero-delay poll that used to wait for it ran ~210 wake-ups a second for as long as such a view stayed loaded
 - See `electron-popout-quirks.md` for why binding to the correct window matters
 - See [popout-window-safety.md](../patterns/popout-window-safety.md) for the full popout-safe derivation pattern and common pitfalls
 
@@ -183,7 +194,7 @@ The capture-phase keydown listener binds to `ownerDocument` (not global `documen
 
 `isImageViewerBlockingNav()` checks for `.dynamic-views-image-embed.is-zoomed:not([data-closing])`:
 
-- An open viewer blocks navigation in **every** view in its document — it covers the whole window, so no card behind it is reachable whichever view owns it
+- An open image viewer blocks navigation in **every** view in its document — it covers the whole window, so no card behind it is reachable whichever view owns it
 - A closing clone does not block: it keeps `.is-zoomed` for the length of its close animation, but its keys are already gone
 - Prevents arrow keys from navigating cards while panning/zooming an image
 

@@ -2,7 +2,7 @@
 title: Property layout system
 description: Property pairing, width measurement, scroll gradients, and vertical positioning inside cards for both backends.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-27
 ---
 # Property layout system
 
@@ -348,3 +348,4 @@ Plugin setting `compactBreakpoint`, default `390`. Set to 0 to disable. Read dir
 10. **`property-measuring` is always removed.** The `finally` block in `measureCardPairsBatch()` guarantees every measuring pair's `.property-measuring` class is removed even if a read throws mid-batch.
 11. **Compact-exit triggers property re-measurement.** `syncResponsiveClasses()` calls `measureCardPairsBatch()` on every card it is given, right after `syncCompactAndStackClasses()` toggles `.compact-mode` — so a card that just exited compact mode is measured in the same pass, since `collectPairedCards()` reads the class after the toggle already applied.
 12. **In-place updates invalidate persistent cache.** When `selectCardsToMeasure()` finds a `cardWidthCache` hit (same element, unchanged width) whose pairs are not all `.property-measured` — a fresh, unmeasured DOM rebuild reusing the same element — it deletes that file's persistent-cache entry for the card's own pair key before the card proceeds to measurement. This prevents stale cached widths from being applied after property value changes.
+13. **A card's row fades survive content-hiding.** Masonry fades a card's rows before anything can hide it: every sync runs the post-mount passes on the cards it mounted, before any of them can be content-hidden, and an appended batch runs the gradient and clamp passes before the sync that culls it. A gradient pass that later skips a content-hidden card — `initializeScrollGradients()`, `initializeScrollGradientsForCards()`, `updateScrollGradients()` or `updateScrollGradient()` — records it in a `WeakSet` that `hasStaleScrollGradients()` reads, and `initializeScrollGradientsForCards()` clears every card it reads. Both views' `syncVirtualScroll()` reveal re-runs pair measurement, then refreshes the recorded cards it revealed — in that order, since a paired field's fade is refreshed only once its pair is measured — and keyboard navigation refreshes a recorded card it reveals itself. A card revealed with no record costs a set lookup and no layout read. The text preview clamp, the poster clip and the title and subtitle fades keep no record, so a pass of theirs that a hidden card skipped is still never re-run on reveal.

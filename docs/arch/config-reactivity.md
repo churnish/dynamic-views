@@ -1,8 +1,8 @@
 ---
 title: Config reactivity
-description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, and plugin settings reactivity.
+description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, plugin settings reactivity, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-09-29
 ---
 # Config reactivity
 
@@ -188,8 +188,8 @@ The pane returns to the top only when the card set changed or the view's own sor
 
 Surgically updates only the changed cards:
 1. Invalidate cache entries for changed files only
-2. Async-load fresh text/image content for changed files
-3. Rebuild `CardData` for each changed file
+2. Async-load fresh text/image content for the changed files that have a card in the loaded window (`virtualItems`, mounted or not). A changed file past the window has nothing cached in the view any more, so it loads fresh when a batch reaches it
+3. Rebuild `CardData` for each changed file in the window; an unmounted card keeps it for its next mount
 4. If image changed → full card re-render (image layout affects card height)
 5. If only text/properties changed → update title/subtitle/properties inline
 
@@ -215,6 +215,21 @@ Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `t
    - `onDataUpdated()` runs unconditionally afterward — even for a CSS-only change, since that is what runs Masonry's underfill check (its scroll resize observer ignores height decreases).
 
 `bindFontChangeRemeasure()` is unrelated to `PLUGIN_SETTINGS_CHANGE` — it listens for the workspace's own `css-change` event (font and theme changes) unfiltered, and re-clips posters on every firing. Another plugin's or a theme's own option change is still capable of firing `css-change`, which this listener still reacts to.
+
+## Plugin reload rebuilds stale views
+
+An in-place reload of the plugin — an update, its settings toggle, the CLI's `plugin:reload`, Restricted mode, a hot-reload plugin — re-evaluates `main.js` but leaves every open Bases view running the previous module's code, since nothing in Obsidian rebuilds a Bases view. See `odkb/obsidian-api-quirks.md` ("A plugin reload leaves its open Bases views running") for why, and for every trigger.
+
+`rebuildStaleCardViews()` in `src/bases/stale-views.ts` replaces those views with ones the current module builds:
+
+- **When**: on the first `app.plugins` `changed` after the module loads, subscribed from `onload` only when the workspace layout is already ready. At a normal app start community plugins load before the layout exists, so no card view can predate the module, and the walk is skipped. Not inside `onload` itself: Obsidian inserts the plugin's stylesheet only after `onload` resolves, and a view rebuilt before that renders unstyled — see the stylesheet timeline in `odkb/obsidian-api-quirks.md`.
+- **Which views**: a walk down `_children` from every leaf's view, plus each canvas node's `child`, which a canvas's embeds hang off instead — see "Finding every controller" in `odkb/undocumented-obsidian-apis.md`. It collects every controller before changing any. A controller is stale when its view points back at it through `queryController`, has a Grid or Masonry type, and is not an instance of the current module's `CardViewShared`. Hidden controllers count: one behind Reading view is just as stale.
+- **The swap**: `removeChild(view)`, `view = null`, `viewContainerEl.empty()`, `update()` — the order Obsidian's own `selectView` uses, since `update()` builds a view only when the live one's type differs. Each step is guarded on its own, because `removeChild` runs the unloaded module's code, and one controller's failure must not strand the rest.
+- **Unknown view type**: the same walk heals a controller stuck on Bases' "Unknown view type" error for a Grid or Masonry config (`error === 'view'` with no view), left by a base opened while the plugin was not registered. `clearError()`, then `update()`.
+
+**Rebuilt views start at the top, by decision.** The swap carries no scroll position over. The stale view's scroll drifts while the stylesheet is gone — measured 1400px, then 3669px unstyled, then 1836px once restored — and Obsidian detaches the stylesheet before any of a plugin's own unload code runs, so a position read at unload or at the rebuild would restore the drift. Keeping the user's place was judged not worth a snapshot taken before the disable. Measured: a Masonry view at 1380px and a Grid at 1400px both came back at 0.
+
+**A hidden view is rebuilt empty.** Bases feeds a view behind Reading view no data at all, so its rebuilt instance has `data` unset and renders nothing — Bases withholding data, not the plugin's `pendingHiddenRender` deferral, which stays false. Switching the note to Live Preview renders it.
 
 ## Invariants
 

@@ -2,7 +2,7 @@
 title: Grid optimization roadmap
 description: Grid performance optimization tracking — virtual scroll committed-row lock, CSS Grid style recalc bottleneck, forced reflow reduction, and status.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-12
+updated: 2026-09-26
 ---
 # Grid optimization roadmap
 
@@ -23,7 +23,7 @@ Ordered by expected impact × confidence from perf trace analysis.
 
 | # | Task | Expected impact | Evidence | Status |
 |---|---|---|---|---|
-| P0 | Virtual scroll: committed-row lock | Directional fill + row atomicity | Mount ordering matches scroll direction. Cold start/jump: topmost-first. 2 rows/frame budget. | Done |
+| P0 | Virtual scroll: committed-row lock | Directional fill + row atomicity | Mount ordering matches scroll direction. Cold start: topmost-first for first opens, downward jumps and edge jumps; bottommost-first, right to left for an upward non-edge jump. 2 rows/frame budget. | Done |
 | P1 | Style recalc reduction | 70% of scroll frame cost | `UpdateLayoutTree` on 3,000–6,000 elements per recalc. CSS Grid architectural — invalidation cascades to all grid items. 840 children in single group. | Evaluate (display:none approach reverted — see §5) |
 | P2 | Stretch no-op bail-out | 62% redundant calls eliminated | Composite key (items × columns × image-ready × compact-stacked) + polynomial hash. 16→9 calls, ~100ms→~23ms per scroll round-trip. | Done |
 | P2 | `clipPosterStaticOverflow` batch | O(K)→O(1) reflows | Split into clear/measure/apply phases. Batch variant runs all clears → all reads (1 reflow) → all writes. | Done |
@@ -33,13 +33,13 @@ Ordered by expected impact × confidence from perf trace analysis.
 
 ## 1. Virtual scroll (committed-row lock)
 
-All done. Grid's virtual scroll uses a committed-row lock — fundamentally different from Masonry's center-outward anchor.
+All done. Grid's virtual scroll uses a committed-row lock — fundamentally different from Masonry's per-card directional fill.
 
 | Optimization | Status | Notes |
 |---|---|---|
 | Committed-row lock | Done | Phase 1 of `syncVirtualScroll()`. Locks to a row, mounts all items atomically, then advances. Prevents partial rows (blank cards within a row). |
 | Directional mounting | Done | Scroll down: left-to-right, top-to-bottom. Scroll up: right-to-left, bottom-to-top. Direction from accumulated delta (`DIRECTION_ACCUM_THRESHOLD` = 50px filters trackpad micro-reversals). |
-| Cold start / jump detection | Done | First open or scrollbar jump: topmost-first, left-to-right. Jump = `\|scrollDelta\| > paneHeight` at high velocity. `jumpPending` stays active until all visible rows mounted, then transitions to directional. |
+| Cold start / jump detection | Done | First open, downward scrollbar jump or edge jump (Home/End, ⌘↑/⌘↓, or an input-less landing on an edge on WebKit): topmost-first, left-to-right. Upward scrollbar jump: bottommost-first, right-to-left. Jump = `\|scrollDelta\| > paneHeight` at high velocity. `jumpPending` stays active until all visible rows mounted, then transitions to directional. |
 | ROW_BUDGET=2 loop | Done | `GRID_ROW_BUDGET` (2) complete rows per frame. Masonry derives equivalent: `GRID_ROW_BUDGET × columns`. |
 | High velocity suppression | Done | Row commits suppressed above `HIGH_VELOCITY_THRESHOLD` (4000 px/s). Jumps exempt (single discrete event). |
 | Content-visibility gating | Done | `CONTENT_HIDDEN_CLASS` toggled by scroll position. Cards in hidden buffer zone get `content-visibility: hidden` with `contain-intrinsic-height`. |
@@ -82,7 +82,7 @@ Approaches tried and rejected across sessions `39ae9fd1`, `2fc701c0`, `92794ff4`
 - **Viewport-center-outward two-pointer scan** — alternates between rows above/below center, not directional
 - **Mounted-center anchor without freezing** — anchor drifts as cards mount
 - **Cold start by scanning for mounted cards per-frame** — false triggers on partial mounts
-- **Direction-aware cold start** — breaks jump-up behavior
+- **Direction-aware cold start** — rejected while jumps were meant to fill topmost-first, which it broke for jumps up. #384's fill-order rule now wants exactly that for an upward non-edge jump: it fills bottom to top, right to left, like any upward scroll.
 - **Dynamic pixel-height budget** — ROW_BUDGET=2 is sufficient for both short and tall cards; pixel budgeting adds complexity for zero-height edge cases with no visible benefit
 - **MutationObserver cumulative row-split tests** — unreliable due to unmount/remount cycles
 

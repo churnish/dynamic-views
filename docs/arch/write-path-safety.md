@@ -2,7 +2,7 @@
 title: Write path safety
 description: Inventories all file write operations, documents allowed APIs, and lists invariants that prevent data corruption.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-09-29
 ---
 # Write path safety
 
@@ -78,9 +78,10 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 
 ### 5. Bases config — `config.set()`
 
-- **Location**: [src/bases/utils.ts](../../src/bases/utils.ts), `handleTemplateToggle()`
+- **Location**: [src/bases/card-view-shared.ts](../../src/bases/card-view-shared.ts), `CardViewShared.handleTemplateToggle()`
 - **Trigger**: Template toggle reset on render, user toggle
 - **Scope**: Sets `isTemplate` key in `.base` YAML — one of two `config.set()` writers left in the plugin, alongside the view repair patch in path 1
+- **Guards**: writes only from a visible pane — with the toggle ON, `isPaneHidden()` returns before any write, since an embed's hidden Live Preview instance holds its own copy of the query and a write would flush it, the same reason the repair in path 1 runs only from a visible render. A ` ```base ` code block, which has no `.base` file, returns before that. A 3s cooldown after each transition keeps a phantom re-fire from saving the template twice — see "Saving a template" in [settings-resolution.md](settings-resolution.md#saving-a-template)
 - **Save model**: A standalone `.base` tab debounces its save 2000ms from the first pending change and, at flush, serializes whatever its query currently holds — a `set()` reaches disk only if it is still live in that query when the debounce fires. An embedded view (`![[file.base]]`) debounces 1000ms and writes the query object its last change belonged to — even after a write from elsewhere has reloaded it into a newer one — and reloads on every change to the file, its own writes included. See `odkb/obsidian-api-quirks.md` for the full save/reload model of each open form
 - **Concurrency**: measured residual — two visible instances of the same file, both initializing at once, each flush on their own schedule; an edit in one can be reloaded away by the other's earlier flush before its own debounce fires. See path 1 for the measured numbers
 
@@ -95,6 +96,11 @@ Two stores, neither of which touches a file. Both are vault-scoped by Obsidian a
 
 - **Guards**: both stores validate the loaded shape and fall back to empty rather than throwing — `loadLocalStorage()` is typed `any` and the data is user-editable. `saveGroupFolds()` is a no-op without a base path, so a ` ```base ` code block persists nothing.
 - **Native key isolation**: native Bases keeps its own folds under `bases-group-fold-<path>`. The plugin's prefix differs, so the two stores never read or overwrite each other.
+- **Orphan sweep**: fold keys are path-scoped, so a deleted or renamed `.base` would leave its record behind forever. `pruneGroupFolds()` (`group-fold-store.ts`) runs once, from `main.ts`'s `onLayoutReady` callback, and removes every key starting with `<appId>-dynamic-views-group-fold-` whose remaining path fails `vault.getFileByPath()` — matching native, which sweeps its own `bases-group-fold-` keys at `onLayoutReady` the same way.
+  - **Layout-ready, not `onload`**: asking whether a stored path resolves needs the file index populated.
+  - **A startup sweep, not a `delete` listener**: a sync client delivers a rename as delete-then-create, so a delete event cannot be trusted to mean the file is gone, while asking whether the path resolves right now needs no such trust.
+  - **Through `window.localStorage`**: `app.loadLocalStorage()`/`saveLocalStorage()` address one key at a time and cannot enumerate, and the lint config restricts the bare `localStorage` global. The sweep builds its prefix from `app.appId` as that pair does, so it stays vault-scoped.
+  - **Verified across a restart**: a planted orphan was removed; a live record and an unrelated key of the plugin's own were kept; native's own orphan was cleared by native's sweep, not this one.
 
 ### 7. Editor insertion — `editor.replaceRange()` / `replaceSelection()`
 
