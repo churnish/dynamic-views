@@ -33,5 +33,5 @@ See [docs/patterns/popout-window-safety.md](docs/patterns/popout-window-safety.m
 | **@docs/project-structure.md**, **@docs/README.md** | Reading or editing any file in the codebase. ALWAYS update both when adding, removing, or renaming source, test, or doc files. |
 | **[view-navigation.md](docs/patterns/view-navigation.md)** | Probing, querying, or targeting Dynamic Views elements via CDP, WebKit Inspector, or DOM queries — correct selectors, DOM hierarchy, and platform-specific probing patterns. |
 | **[view-configuration.md](docs/patterns/view-configuration.md)** | Configuring per-view settings for Bases — setting keys, defaults, ranges, templates, and workflows. |
-| **@obsidian-guidelines/main.md**, **@obsidian-guidelines/additional.md** | Working on plugin code, submissions, or review compliance. |
+| **@docs/obsidian-guidelines/additional.md** | Working on plugin code, submissions, or review compliance. |
 
