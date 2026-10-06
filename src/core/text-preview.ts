@@ -98,9 +98,9 @@ const markdownPatterns: MarkdownPattern[] = [
     // is required and must open with a solid character, because `====` and
     // `== x==` are not highlights at all and have to survive as literal text.
     // Only one arm ever participates, so `$1$2` yields whichever matched. The
-    // `u` flag is load-bearing: without it the marker alternation can match a
-    // lone surrogate, because the markers share high surrogates with unrelated
-    // emoji, and half a character survives into the preview.
+    // `u` flag keeps each marker a single code point; it would only become
+    // load-bearing if the markers were rewritten as a character class, which
+    // without it splits surrogate pairs and leaves half an emoji in the preview.
     pattern: new RegExp(
       String.raw`==${HIGHLIGHT_COLOR_MARKERS}((?:${HIGHLIGHT_CONTENT_ANY_CHAR}*${HIGHLIGHT_CONTENT_SOLID_CHAR})?)==` +
         String.raw`|==(${HIGHLIGHT_CONTENT_SOLID_CHAR}(?:${HIGHLIGHT_CONTENT_ANY_CHAR}*${HIGHLIGHT_CONTENT_SOLID_CHAR})?)==`,
