@@ -37,7 +37,7 @@ dynamic-views/
 │   │   ├── color-scale-probe.ts      # Captures both --color-base-* scales from hidden probes; publishes the rungs the over-image text colours read
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
 │   │   ├── content-loader.ts         # Async image/text loading with dedup
-│   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away
+│   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away, and the record of cards whose responsive classes a writer skipped while hidden
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
 │   │   ├── css-color.ts              # CSS colour detection for property values that may hold a colour (memoised CSS.supports)
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation
@@ -68,7 +68,6 @@ dynamic-views/
 │   │   ├── property-extraction.ts    # Bases entry value extraction (first/all property values)
 │   │   ├── property-helpers.ts       # Type-checking for tags, timestamps, checkboxes; compact wrapping detection
 │   │   ├── property-mapping.ts       # Display name ↔ syntax name bidirectional maps
-│   │   ├── property-measure.ts       # Measures property field widths + scroll gradients
 │   │   ├── randomize.ts              # Randomization, shuffle, active/visible Bases view lookup
 │   │   ├── render-utils.ts           # Date/timestamp/property rendering functions
 │   │   ├── scroll-gradient.ts        # Horizontal scroll gradients for properties
@@ -169,6 +168,7 @@ dynamic-views/
 │   │   ├── grid-scroll.test.ts
 │   │   ├── group-heading.test.ts
 │   │   ├── hidden-render-replay.test.ts
+│   │   ├── masonry-reveal.test.ts
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── proportional-layout.test.ts
 │   │   ├── scroll-pin.test.ts
@@ -220,7 +220,6 @@ dynamic-views/
 │   │   ├── property-extraction.test.ts
 │   │   ├── property-helpers.test.ts
 │   │   ├── property-mapping.test.ts
-│   │   ├── property-measure.test.ts
 │   │   ├── randomize.test.ts
 │   │   ├── render-utils.test.ts
 │   │   ├── scroll-gradient.test.ts
