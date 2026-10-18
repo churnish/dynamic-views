@@ -1,16 +1,6 @@
 name: Tests
 
 on:
-  push:
-    branches: ['**']
-    paths-ignore:
-      - '**.md'
-      - '.github/**'
-      - '.gitignore'
-      - 'LICENSE'
-      - 'archive/**'
-      - 'docs/**'
-      - 'version-bump.mjs'
   pull_request:
     branches: ['**']
     paths-ignore:
@@ -37,6 +27,9 @@ jobs:
           node-version: '20'
 
       - run: npm install
+
+      # ESLint lints styles.css, and a plugin that compiles it from SCSS leaves it untracked, so build it before the lint; elsewhere this script is a no-op.
+      - run: npm run css
 
       - run: npm run lint
 

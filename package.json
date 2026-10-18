@@ -43,6 +43,7 @@
   "license": "GPL-3.0-or-later",
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "^4.7.1",
+    "@eslint/css": "^2.0.1",
     "@types/node": "^24.10.1",
     "@vitest/coverage-v8": "^4.0.0",
     "esbuild": "^0.27.3",
