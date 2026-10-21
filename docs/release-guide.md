@@ -2,11 +2,11 @@
 title: Release guide
 description: "End-to-end release workflow: npm version commands, preversion/version/postversion lifecycle, GitHub Action build, wiki publishing, and rollback procedures."
 author: 🤖 Generated with Claude Code
-updated: 2026-10-18
+updated: 2026-10-21
 ---
 # Release guide
 
-> [!warning] Source of truth: `plugins/local/release-guide.md`. Copied to each plugin's `docs/` during `npm version` via `version-bump.mjs`. Edit the source, not the copy.
+> [!warning] Source of truth: `plugins/local/release-guide.md`. Written to each plugin's `docs/` by `plugins/local/sync-shared.mjs`, not by `npm version`. Edit the source, then run the script. A hook blocks edits to the copies.
 
 ## Commands
 
@@ -38,7 +38,15 @@ npm version major
 "preversion": "node version-bump.mjs --preflight"
 ```
 
-Runs eslint (including `no-console` check for ungated `console.debug`) and auto-updates `eslint-plugin-obsidianmd` if outdated. If anything fails, npm aborts **before touching `package.json`** — no dirty state to clean up.
+Runs these in order, stopping at the first failure:
+
+1. **Branch check**: the release must be cut from `main`.
+2. **Shared-files check**: runs `local/sync-shared.mjs --check` for this plugin and stops when any synced copy differs from its source in `local/`. To fix, run `node local/sync-shared.mjs` from `plugins/`, commit the changed copies, then release again. Skipped where `local/` is absent, which is every machine but the maintainer's.
+3. **Merges `origin/main`**, taking `README` and `CONTRIBUTING` files from origin whole, so the release ships the GitHub-edited versions. Skipped with a warning when the working tree is dirty or origin cannot be fetched.
+4. **Refreshes dependencies**: `npm update`, then `eslint-plugin-obsidianmd` to its latest release when outdated.
+5. **Gates**: ESLint (with `no-console` raised to an error for ungated `console.log`), typecheck (TS plugins), tests (plugins with a `test` script) and build.
+
+If anything fails, npm aborts **before touching `package.json`**. A merge commit from step 3 and the dependency updates from step 4 stay in place.
 
 ### Step 2: npm bumps `package.json`
 
@@ -50,12 +58,12 @@ npm updates the `version` field in `package.json` (only runs if preversion succe
 "version": "node version-bump.mjs"
 ```
 
-`version-bump.mjs` (without `--preflight`) re-validates, then:
-- **Pulls latest README** from `origin/main` (so the release ships the GitHub-edited version).
+`version-bump.mjs` (without `--preflight`):
+- **Persists the `eslint-plugin-obsidianmd` range** in `package.json` when preflight installed a newer version.
 - **Syncs version to `manifest.json`** to match `package.json`.
 - **Updates `versions.json`** when `manifest.json`'s `minAppVersion` no longer matches the last recorded entry — writes a `new plugin version → manifest minAppVersion` row, overwriting any entry already present for that version. `versions.json` is what lets Obsidian offer a user on an older app version the newest plugin release their installed Obsidian still supports. Raise the minimum supported Obsidian version by editing `manifest.json`'s `minAppVersion` directly — never by hand-editing `versions.json`, which this step will overwrite anyway.
 
-Then `manifest.json` — and `versions.json`, when it changed — are staged alongside `package.json`. The `git checkout` also auto-stages `README.md`, so the version commit includes every file this step touched.
+Then `manifest.json` — and `versions.json`, when it changed — are staged alongside `package.json`, so the version commit includes every file this step touched.
 
 ### Step 4: npm auto-commits and tags
 
@@ -79,7 +87,7 @@ The tag push triggers `.github/workflows/release.yml`:
 4. **Commits anything the build changed** back to `main`, rebased onto the latest `origin/main`. Usually there is nothing to commit: build outputs are gitignored.
 5. **Generates release notes** from merged PRs and closed issues since the previous tag.
 6. **Attests build provenance** for `main.js`, `manifest.json` and, when the plugin has one, `styles.css`.
-7. **Creates a GitHub Release** with `main.js`, `manifest.json` and `styles.css` attached.
+7. **Creates a GitHub Release** with `main.js`, `manifest.json` and, when the plugin has one, `styles.css` attached.
 
 ## Updating wiki pages
 
@@ -102,7 +110,7 @@ git reset --soft HEAD~1
 git restore --staged --worktree -- $(git diff --cached --name-only)
 ```
 
-`--soft` leaves the version bump commit's changes staged, and nothing else, since `npm version` refuses to run on a dirty working tree. The `restore` command reverts exactly those files, whichever the bump touched (`package.json`, `manifest.json`, `README.md`, `docs/release-guide.md`, and `versions.json` when it changed), and removes a `versions.json` the bump created. Uncommitted edits to other files survive. Name no files by hand: a listed file a plugin does not track makes `git restore` fail and restore nothing.
+`--soft` leaves the version bump commit's changes staged, and nothing else, since `npm version` refuses to run on a dirty working tree. The `restore` command reverts exactly those files, whichever the bump touched (`package.json`, `manifest.json`, `README.md`, and `versions.json` when it changed), and removes a `versions.json` the bump created. Uncommitted edits to other files survive. Name no files by hand: a listed file a plugin does not track makes `git restore` fail and restore nothing.
 
 If already pushed, also revert the remote changes:
 
