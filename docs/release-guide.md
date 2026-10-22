@@ -2,7 +2,7 @@
 title: Release guide
 description: "End-to-end release workflow: npm version commands, preversion/version/postversion lifecycle, GitHub Action build, wiki publishing, and rollback procedures."
 author: 🤖 Generated with Claude Code
-updated: 2026-10-21
+updated: 2026-10-22
 ---
 # Release guide
 
@@ -81,10 +81,10 @@ Pushes the commit and tag to GitHub in one go.
 
 ### Step 6: GitHub Action builds the release
 
-The tag push triggers `.github/workflows/release.yml`:
+The tag push triggers `.github/workflows/release.yml`, one workflow identical in every plugin, running on Node 24:
 
 1. **Checkout** (full history) → **install** (`npm install`: `npm ci` requires a lockfile, and lockfiles are gitignored).
-2. **Gates**, in TS plugins only: **compile CSS** (`npm run css`, so the lint reads the compiled `styles.css`) → **lint** (`npm run lint`) → **typecheck** (`npx tsc --noEmit`) → **test** (`npm test`, in plugins that have tests). A failure stops the release before anything is built. Plugins with a Tests workflow (`test.yml`) run the same checks there, but only on pull requests, so a tag push never triggers it.
+2. **Gates**, each run only where it applies: **compile CSS** (`npm run css`, so the lint reads the compiled `styles.css`) → **lint** (`npm run lint`) → **typecheck** (`npx tsc --noEmit`) in TS plugins (those with a `tsconfig.json`), then **test** (`npm test`) in plugins with a `test` script. The workflow detects both from the plugin's files at run time, using the same signals as the preflight gates. A failure stops the release before anything is built. Plugins with a Tests workflow (`test.yml`) run the same checks there, but only on pull requests, so a tag push never triggers it.
 3. **Build** (`npm run build`).
 4. **Commits anything the build changed** back to `main`, rebased onto the latest `origin/main`. Usually there is nothing to commit: build outputs are gitignored.
 5. **Generates release notes** from merged PRs and closed issues since the previous tag.

@@ -315,7 +315,7 @@ function runPreflight() {
     'no-console: ["error", {"allow": ["warn","error","debug"]}]';
 
   // release.yml re-runs these, but only once postversion has pushed the tag — and a failure there strands a tag with no release attached. Gating here fails the bump while there is still nothing to roll back.
-  // The gate signals (`tsconfig.json`, `scripts.test`) must match `pluginKind` in local/sync-shared.mjs, which picks the synced workflows from the same two.
+  // The gate signals (`tsconfig.json`, `scripts.test`) must match `pluginKind` in local/sync-shared.mjs, which picks the files synced only to ts-tests plugins, and the `kind` step in release.yml, which gates its CI steps on the same two.
   const gates = [
     {
       label: 'ESLint',

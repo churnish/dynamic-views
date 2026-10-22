@@ -1,4 +1,4 @@
-# Synced from plugins/local/shared/release-ts-tests.yml. Edit the source, then run plugins/local/sync-shared.mjs; do not edit this copy.
+# Synced from plugins/local/shared/release.yml. Edit the source, then run plugins/local/sync-shared.mjs; do not edit this copy.
 name: Release
 
 on:
@@ -19,33 +19,47 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
+          # Lockfiles are gitignored, and setup-node v5+ turns npm caching on by itself once package.json names npm in `packageManager` or `devEngines.packageManager`, then fails the step on the missing lockfile.
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm install
 
+      # Typecheck and Test use the same signals as the version-bump.mjs preflight gates and `pluginKind` in local/sync-shared.mjs; Compile CSS and Lint also ride on `ts` because the JS plugins define no `lint` script or stylesheet build.
+      # A quoted heredoc, so bash expands nothing in the JS: double-quoted JS lets bash expand `${…}` and fails the step after the tag is public, and single-quoted JS trips actionlint's SC2016.
+      - name: Detect plugin kind
+        id: kind
+        run: |
+          node - <<'JS'
+          const { appendFileSync, existsSync, readFileSync } = require('fs');
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          appendFileSync(process.env.GITHUB_OUTPUT, `ts=${existsSync('tsconfig.json')}\ntests=${Boolean(pkg.scripts?.test)}\n`);
+          JS
+
       # ESLint lints styles.css, and a plugin that compiles it from SCSS leaves it untracked, so build it before the lint; elsewhere this script is a no-op.
       - name: Compile CSS
+        if: steps.kind.outputs.ts == 'true'
         run: npm run css
 
-      # Gated here rather than via `needs:` on the Tests workflow: that one is
-      # triggered only by pull requests, so a tag push never runs it and there would
-      # be nothing to depend on. Without these steps a tag ships whatever it is
-      # given — esbuild strips types without checking them.
+      # Gated here rather than via `needs:` on the Tests workflow: that one is triggered only by pull requests, so a tag push never runs it and there would be nothing to depend on. Without these steps a tag ships whatever it is given — esbuild strips types without checking them.
       - name: Lint
+        if: steps.kind.outputs.ts == 'true'
         run: npm run lint
 
       - name: Typecheck
+        if: steps.kind.outputs.ts == 'true'
         run: npx tsc --noEmit
 
       - name: Test
+        if: steps.kind.outputs.tests == 'true'
         run: npm test
 
       - name: Build
@@ -118,10 +132,9 @@ jobs:
         id: subjects
         run: |
           SUBJECTS=$'main.js\nmanifest.json'
-          # Not every plugin ships a stylesheet, and attest-build-provenance hard-fails on a
-          # missing subject path rather than warning — so styles.css is only listed if built.
+          # Not every plugin ships a stylesheet, and attest-build-provenance hard-fails on a missing subject path rather than warning — so styles.css is only listed if built.
           if [ -f styles.css ]; then
-            SUBJECTS=$'main.js\nmanifest.json\nstyles.css'
+            SUBJECTS+=$'\nstyles.css'
           fi
           {
             echo 'PATHS<<EOF'
@@ -134,8 +147,9 @@ jobs:
         with:
           subject-path: ${{ steps.subjects.outputs.PATHS }}
 
+      # styles.css may be absent: `fail_on_unmatched_files` defaults to false, so an unmatched entry is skipped with a warning rather than failing the release.
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             main.js
