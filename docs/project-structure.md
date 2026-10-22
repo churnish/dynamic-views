@@ -266,7 +266,7 @@ dynamic-views/
 │   ├── persistence.test.ts
 │   ├── plugin-settings.test.ts
 │   ├── setup.ts
-│   └── version-bump.test.ts
+│   └── version-bump.test.ts          # Synced from plugins/local/shared/; edit the source there
 │
 ├── AGENTS.md                         # AI agent instructions
 ├── CLAUDE.md                         # AI agent instructions (pointer)
@@ -277,6 +277,6 @@ dynamic-views/
 ├── package.json                      # Dependencies, scripts, metadata
 ├── styles.css                        # Compiled CSS (build artifact, gitignored)
 ├── tsconfig.json                     # TypeScript compiler options
-├── version-bump.mjs                  # Version bump + lint pre-check
+├── version-bump.mjs                  # Release preflight gates + version bump (synced from plugins/local/shared/)
 └── vitest.config.ts                  # Test config (vitest, jsdom)
 ```

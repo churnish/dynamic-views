@@ -1,9 +1,20 @@
+// Synced from plugins/local/shared/version-bump.test.ts. Edit the source, then run plugins/local/sync-shared.mjs; do not edit this copy.
 import { execFileSync } from 'child_process';
-import { join } from 'path';
-import { describe, it, expect } from 'vitest';
-import { classifyMergePaths, readOutdated } from '../version-bump.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
+import {
+  classifyMergePaths,
+  detectIndent,
+  installedVersion,
+  nextDeclaredRange,
+  nextVersionsJson,
+  parseGitHubRemote,
+  readOutdated,
+} from '../version-bump.mjs';
 
-// Representative prefixes matching WEB_EDITED_DOCS in version-bump.mjs. These tests exercise the matching mechanism, not the real list, so they do not need to track it.
+// Representative prefixes matching WEB_EDITED_DOC_PREFIXES in version-bump.mjs. These tests exercise the matching mechanism, not the real list, so they do not need to track it.
 const PREFIXES = ['README', 'CONTRIBUTING'];
 
 describe('classifyMergePaths', () => {
@@ -128,6 +139,171 @@ describe('readOutdated', () => {
     expect(readOutdated('npm ERR! network timeout', PACKAGE).status).toBe(
       'unknown'
     );
+  });
+});
+
+describe('detectIndent', () => {
+  it('reads a tab indent', () => {
+    expect(detectIndent('{\n\t"id": "x"\n}\n')).toBe('\t');
+  });
+
+  it('reads a two-space indent', () => {
+    expect(detectIndent('{\n  "id": "x"\n}\n')).toBe('  ');
+  });
+
+  it('reads the first indented line, not a deeper one', () => {
+    expect(detectIndent('{\n    "a": {\n        "b": 1\n    }\n}\n')).toBe(
+      '    '
+    );
+  });
+
+  it('falls back to two spaces for a single-line object', () => {
+    expect(detectIndent('{}\n')).toBe('  ');
+  });
+
+  it('falls back to two spaces for empty text', () => {
+    expect(detectIndent('')).toBe('  ');
+  });
+});
+
+describe('nextVersionsJson', () => {
+  it('adds the first row when versions.json is new', () => {
+    expect(nextVersionsJson({}, '1.0.0', '1.5.0')).toEqual({
+      '1.0.0': '1.5.0',
+    });
+  });
+
+  it('returns null when the last row already records the minAppVersion', () => {
+    expect(nextVersionsJson({ '1.0.0': '1.5.0' }, '1.1.0', '1.5.0')).toBeNull();
+  });
+
+  it('appends a row when the minAppVersion changed, without mutating the input', () => {
+    const versions = { '1.0.0': '1.5.0' };
+    expect(nextVersionsJson(versions, '1.1.0', '1.6.0')).toEqual({
+      '1.0.0': '1.5.0',
+      '1.1.0': '1.6.0',
+    });
+    expect(versions).toEqual({ '1.0.0': '1.5.0' });
+  });
+
+  // The re-release after a rollback that kept versions.json: the version already has the last row.
+  it('overwrites the row a re-released version already has', () => {
+    expect(
+      nextVersionsJson({ '1.0.0': '1.5.0', '1.1.0': '1.6.0' }, '1.1.0', '1.7.0')
+    ).toEqual({ '1.0.0': '1.5.0', '1.1.0': '1.7.0' });
+  });
+
+  it('keeps an overwritten row in its position rather than moving it last', () => {
+    const next = nextVersionsJson(
+      { '1.0.0': '1.5.0', '1.1.0': '1.6.0' },
+      '1.0.0',
+      '1.7.0'
+    );
+    expect(next).toEqual({ '1.0.0': '1.7.0', '1.1.0': '1.6.0' });
+    expect(Object.keys(next ?? {})).toEqual(['1.0.0', '1.1.0']);
+  });
+});
+
+describe('nextDeclaredRange', () => {
+  it('pins the installed version when the range lags it', () => {
+    expect(nextDeclaredRange('^0.4.0', '0.4.1')).toBe('^0.4.1');
+  });
+
+  it('returns null when the range already pins the installed version', () => {
+    expect(nextDeclaredRange('^0.4.1', '0.4.1')).toBeNull();
+  });
+
+  it('returns null when the package is not declared', () => {
+    expect(nextDeclaredRange(undefined, '0.4.1')).toBeNull();
+  });
+
+  it('returns null when the package is not installed', () => {
+    expect(nextDeclaredRange('^0.4.0', null)).toBeNull();
+  });
+});
+
+describe('installedVersion', () => {
+  const PROBE = 'zz-version-bump-probe';
+  let root = '';
+
+  const writePackage = (dir: string, version: string) => {
+    const file = join(dir, 'node_modules', PROBE, 'package.json');
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ name: PROBE, version }));
+  };
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'version-bump-'));
+    mkdirSync(join(root, 'plugin'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('finds a copy hoisted to the workspace root', () => {
+    writePackage(root, '1.0.0');
+    expect(installedVersion(PROBE, join(root, 'plugin'))).toBe('1.0.0');
+  });
+
+  it('prefers a copy nested in the plugin over the hoisted one', () => {
+    writePackage(root, '1.0.0');
+    writePackage(join(root, 'plugin'), '2.0.0');
+    expect(installedVersion(PROBE, join(root, 'plugin'))).toBe('2.0.0');
+  });
+
+  // Walks all the way up to the filesystem root, so the name must exist nowhere on the machine.
+  it('returns null when no directory up to the root has the package', () => {
+    expect(
+      installedVersion('zz-absent-probe', join(root, 'plugin'))
+    ).toBeNull();
+  });
+});
+
+describe('parseGitHubRemote', () => {
+  const EXPECTED = { owner: 'churnish', repo: 'dynamic-views' };
+
+  it('parses an HTTPS remote without .git', () => {
+    expect(
+      parseGitHubRemote('https://github.com/churnish/dynamic-views')
+    ).toEqual(EXPECTED);
+  });
+
+  it('parses an HTTPS remote with .git', () => {
+    expect(
+      parseGitHubRemote('https://github.com/churnish/dynamic-views.git')
+    ).toEqual(EXPECTED);
+  });
+
+  it('parses an SSH remote', () => {
+    expect(
+      parseGitHubRemote('git@github.com:churnish/dynamic-views.git')
+    ).toEqual(EXPECTED);
+  });
+
+  it('keeps a dot that is part of the repo name', () => {
+    expect(parseGitHubRemote('https://github.com/churnish/my.repo')).toEqual({
+      owner: 'churnish',
+      repo: 'my.repo',
+    });
+  });
+
+  it('rejects another host', () => {
+    expect(
+      parseGitHubRemote('https://gitlab.com/churnish/dynamic-views.git')
+    ).toBeNull();
+  });
+
+  it('rejects a host that only starts with github.com', () => {
+    expect(
+      parseGitHubRemote('https://github.com.example.org/churnish/dynamic-views')
+    ).toBeNull();
+  });
+
+  it('rejects a path deeper than owner/repo', () => {
+    expect(
+      parseGitHubRemote('https://github.com/churnish/dynamic-views/tree/main')
+    ).toBeNull();
   });
 });
 

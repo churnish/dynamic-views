@@ -41,9 +41,9 @@ npm version major
 Runs these in order, stopping at the first failure:
 
 1. **Branch check**: the release must be cut from `main`.
-2. **Shared-files check**: runs `local/sync-shared.mjs --check` for this plugin and stops when any synced copy differs from its source in `local/`. To fix, run `node local/sync-shared.mjs` from `plugins/`, commit the changed copies, then release again. Skipped where `local/` is absent, which is every machine but the maintainer's.
-3. **Merges `origin/main`**, taking `README` and `CONTRIBUTING` files from origin whole, so the release ships the GitHub-edited versions. Skipped with a warning when the working tree is dirty or origin cannot be fetched.
-4. **Refreshes dependencies**: `npm update`, then `eslint-plugin-obsidianmd` to its latest release when outdated.
+2. **Shared-files check**: runs `local/sync-shared.mjs --check` for this plugin and stops when any synced copy is missing or differs from its source in `local/`, or when a synced file is orphaned — still on disk, but owned by a kind the plugin is not, such as `test.yml` in a plugin with no `test` script. To fix a missing or differing copy, run `node local/sync-shared.mjs` from `plugins/`, commit the changed copies, then release again. To fix an orphan, delete the file, or give the plugin the kind that owns it: `tsconfig.json` makes a plugin TS, and a `test` script makes it TS with tests. Skipped where `local/` is absent, which is every machine but the maintainer's.
+3. **Merges `origin/main`**, taking `README` and `CONTRIBUTING` files from origin whole, so the release ships the GitHub-edited versions. Skipped with a warning when the working tree is dirty or origin cannot be fetched. When the merge changes `package.json`, the release stops right after committing the merge: npm writes back the `package.json` it read before this step, which would silently undo the merged change. Run `npm version` again.
+4. **Refreshes dependencies**: `npm update`, then `eslint-plugin-obsidianmd` to its latest release when outdated. A failed update or install stops the release.
 5. **Gates**: ESLint (with `no-console` raised to an error for ungated `console.log`), typecheck (TS plugins), tests (plugins with a `test` script) and build.
 
 If anything fails, npm aborts **before touching `package.json`**. A merge commit from step 3 and the dependency updates from step 4 stay in place.
@@ -62,6 +62,8 @@ npm updates the `version` field in `package.json` (only runs if preversion succe
 - **Persists the `eslint-plugin-obsidianmd` range** in `package.json` when preflight installed a newer version.
 - **Syncs version to `manifest.json`** to match `package.json`.
 - **Updates `versions.json`** when `manifest.json`'s `minAppVersion` no longer matches the last recorded entry — writes a `new plugin version → manifest minAppVersion` row, overwriting any entry already present for that version. `versions.json` is what lets Obsidian offer a user on an older app version the newest plugin release their installed Obsidian still supports. Raise the minimum supported Obsidian version by editing `manifest.json`'s `minAppVersion` directly — never by hand-editing `versions.json`, which this step will overwrite anyway.
+- **Keeps each file's indentation**: `manifest.json` and `versions.json` are written back with the indent they already use (tabs or spaces), so the version commit changes only values. A new `versions.json` gets two spaces.
+- **Reminds you to refresh DeepWiki** in plugins whose `package.json` sets `"deepwiki": true`, with the link built from the `origin` GitHub remote. No reminder without the field, or when `origin` is missing or not on GitHub.
 
 Then `manifest.json` — and `versions.json`, when it changed — are staged alongside `package.json`, so the version commit includes every file this step touched.
 
