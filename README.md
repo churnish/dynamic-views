@@ -77,9 +77,9 @@ Scope a snippet to a single view by adding a class through its CSS classes setti
 
 ## Support
 
-- Have a question? [Start a discussion](https://github.com/churnish/dynamic-views/discussions).
-- Have a feature request or found a bug? [Open an issue](https://github.com/churnish/dynamic-views/issues).
-- [Contributors welcome](https://github.com/churnish/dynamic-views#contributing-ov-file).
+- If you have a question, [start a discussion](https://github.com/churnish/dynamic-views/discussions).
+- To request a feature or report a bug, [open an issue](https://github.com/churnish/dynamic-views/issues).
+- [Contributors are welcome](https://github.com/churnish/dynamic-views#contributing-ov-file).
 
 ## Credits
 
