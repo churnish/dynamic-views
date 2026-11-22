@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-21
 ---
 # View configuration
 
@@ -81,8 +81,8 @@ pm.clearPluginSettings();  // Resets every plugin setting to its default in one 
 | `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `titleProperty` and `subtitleProperty` are set |
 | `subtitleColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `subtitleColorCustom` | `string` | `''` | Shown only when `subtitleColor` is `custom` |
-| `iconProperty` | `string` | `''` | Property naming a Lucide icon, or holding an emoji, rendered in place of the file-type icon. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
-| `iconPosition` | `string` | `'top'` | `left` (Left), `right` (Right), `top` (Top), `bottom` (Bottom), `title` (Title). Every position but `Title` moves the glyph out of the title line and enlarges it to `--icon-xl`. `top` and `bottom` are rows above and below the card's text; `left` and `right` are a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. The extension badge and the file-type icon never move — the setting governs the Icon property's glyph only. Row hidden unless `iconProperty` is set. A titleless card cannot honour `Title` and falls back to `top` |
+| `iconProperty` | `string` | `''` | Property naming a Lucide icon, holding an emoji, or naming an image, rendered in place of the file-type icon. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing. An image is any Obsidian image format plus `.ico`, as a vault path, a wikilink or embed (`[[x.png]]`, `![[x.png\|cap]]`) or an `http(s)` URL; a YouTube page URL and an extension-less link render nothing. The image is resolved at each draw of the card, so a file created, renamed or modified later shows on its next draw. A failed image shows no icon — a non-Markdown file shows its file-type icon instead — and is tried again on the card's next draw. A Lucide icon, an emoji and an image all draw in one box of the same size. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
+| `iconPosition` | `string` | `'top'` | `top` (Top), `left` (Left), `title` (Title). `Top` and `Left` move the glyph out of the title line and enlarge it to `--icon-xl`: `top` is a row above the card's text, `left` a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. Under `left` an emoji run draws only its first emoji, since the gutter is one icon wide. The extension badge and the file-type icon never move — the setting governs the Icon property's glyph only. Row hidden unless `iconProperty` is set. `Title` is not offered while the view renders no title, and a titleless card cannot honour it and falls back to `top`. A stored `right` or `bottom`, both retired, reads as `top` |
 | `iconColor` | `string` | `'normal'` | Same options as `titleColor`. Hidden unless `iconProperty` holds a value |
 | `iconColorCustom` | `string` | `''` | Shown only when `iconColor` is `custom` |
 | `iconColorProperty` | `string` | `''` | Shown only when `iconColor` is `property` |
@@ -136,8 +136,8 @@ Both the image property and `iconProperty` accept emoji, and both apply the same
 
 - **The whole value must be emoji.** Runs are fine, run together or separated by spaces; anything mixing text with an emoji renders nothing, and so does a bare number — `1` is a digit, `1️⃣` is a keycap.
 - **A text-presentation glyph is upgraded, not rejected.** `❤`, `⚠` and `✂` render as the emoji forms `❤️`, `⚠️` and `✂️`. The same upgrade is what makes bare `❤‍🔥` and bare `🏳‍🌈` work.
-- **Emoji never take a colour.** The upgrade above puts the glyph in emoji presentation, where CSS `color` has no effect, and neither arm declares one. The Icon section's `Color` setting leaves a title emoji unchanged.
-- **A title emoji is styled as text.** It inherits the title's font, size and line height, so it reads exactly like a character typed at the front of the title — including wrapping with it, which a Lucide icon escapes by floating.
+- **Emoji never take a colour.** The upgrade above puts the glyph in emoji presentation, which the emoji font paints in its own colours. The Icon section's `Color` setting leaves a title emoji unchanged, and an Icon property image ignores it too.
+- **A title emoji is a calibrated glyph.** Each emoji draws as its own svg in the Lucide icon's box, sized by a measurement taken once per session, so its square fills the box edge to edge on every platform — Android's emoji font would otherwise draw it 10% larger. A run is one glyph per emoji, so it wraps like text instead of overflowing the card. Under the `Left` position a run draws only its first emoji, since that gutter is one icon wide.
 
 ### Properties
 

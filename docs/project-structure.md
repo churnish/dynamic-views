@@ -44,6 +44,7 @@ dynamic-views/
 │   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes and CSS variables the stylesheet already reads, per-document (main + popouts)
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
+│   │   ├── emoji-glyph.ts            # Emoji drawn as calibrated svg glyphs in the title icon slot: per-session canvas measurement of the reference square, one svg per glyph
 │   │   ├── file.ts                   # File timestamps + path resolution
 │   │   ├── frame-state.ts            # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
 │   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
@@ -92,7 +93,7 @@ dynamic-views/
 │   │   ├── card-spacing.ts           # Card gap reads for the layout math, cached per view container
 │   │   ├── class-swap.ts             # Swap one class out of a mutually exclusive group, comparing first so unchanged updates leave the tree clean
 │   │   ├── css-time.ts               # CSS time value parsing: `300ms` or `0.3s` to milliseconds, null for anything else
-│   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once)
+│   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once), and a run's per-glyph advances
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
 │   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards so their successors can join downloads in flight
@@ -188,6 +189,7 @@ dynamic-views/
 │   │   ├── display-styles.test.ts
 │   │   ├── drag.test.ts
 │   │   ├── embed-scroll-fade.test.ts
+│   │   ├── emoji-glyph.test.ts
 │   │   ├── file.test.ts
 │   │   ├── frame-state.test.ts
 │   │   ├── group-fold-store.test.ts

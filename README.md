@@ -44,6 +44,10 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 - Show YouTube thumbnails
 - Show [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) or [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) images
 
+### Network use
+
+Dynamic Views requests images from the web only when a note's image or icon property names an `http(s)` URL or the note embeds one, plus YouTube thumbnails for videos a note embeds. Nothing else leaves the device.
+
 ## Styling
 
 A [CSS snippet](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian:~:text=CSS%20classes) can target these classes to restyle card text and properties:
@@ -73,11 +77,8 @@ Scope a snippet to a single view by adding a class through its CSS classes setti
 
 > **NOTE:** The plugin is in beta — things can break, or change drastically between releases. Please ensure your vault is regularly [backed up](https://help.obsidian.md/backup).
 
-Until **Dynamic Views** appears in the plugin directory, to install it:
-
-1. Download and enable the [BRAT](https://churnish.github.io/http-protocol-redirector?r=obsidian://show-plugin?id=obsidian42-brat) plugin.
-2. [Install via BRAT](https://churnish.github.io/http-protocol-redirector?r=obsidian://brat?plugin=churnish/dynamic-views).
-3. Select “Add plugin”.
+1. [Open **Dynamic Views** in Obsidian](https://churnish.github.io/http-protocol-redirector?r=obsidian://show-plugin?id=dynamic-views), or go to Settings → Community plugins → Browse and search for **Dynamic Views**.
+2. Select “Install”, then “Enable”.
 
 <details><summary>Install manually</summary>
 

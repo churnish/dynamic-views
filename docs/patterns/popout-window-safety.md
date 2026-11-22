@@ -2,7 +2,7 @@
 title: Popout window safety
 description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and the setDocumentProvider pattern for module-level code.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-21
 ---
 # Popout window safety
 
@@ -66,7 +66,7 @@ getOwnerWindow(wrapper).getComputedStyle(wrapper).fontSize;
 | Directory | Files |
 |---|---|
 | `src/bases/` | `card-view-shared.ts`, `full-screen.ts`, `grid-view.ts`, `masonry-view.ts`, `scroll-pin.ts`, `shared-renderer.ts`, `utils.ts` |
-| `src/core/` | `color-scale-probe.ts`, `context-menu.ts`, `embed-scroll-fade.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `image-viewer-gestures.ts`, `image-viewer.ts`, `keyboard-nav.ts`, `multi-image-nav.ts`, `poster.ts`, `property-measure.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `text-preview-dom.ts`, `truncation-cut.ts` |
+| `src/core/` | `color-scale-probe.ts`, `context-menu.ts`, `embed-scroll-fade.ts`, `emoji-glyph.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `image-viewer-gestures.ts`, `image-viewer.ts`, `keyboard-nav.ts`, `multi-image-nav.ts`, `poster.ts`, `property-measure.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `text-preview-dom.ts`, `truncation-cut.ts` |
 | `src/utils/` | `card-spacing.ts` |
 | `src/` | `plugin-settings.ts` |
 

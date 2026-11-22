@@ -2,7 +2,7 @@
 title: Card DOM structure
 description: Card DOM hierarchy, class names, and property rows for Grid and Masonry views.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-11-21
 ---
 # Card DOM structure
 
@@ -37,7 +37,7 @@ div.card                                    ← data-path="{path}"
 │   ├─ div.card-cover.image-icon → svg       ← image property named a Lucide icon
 │   ├─ div.card-cover.image-emoji            ← image property held an emoji
 │   │   └─ span.dynamic-views-image-emoji    ← query container (abspos, inset: 0)
-│   │       └─ span                          ← the emoji; font-size: 55cqmin
+│   │       └─ span                          ← the emoji; font-size: 55cqmin × --dynamic-views-emoji-scale
 │   ├─ div.card-cover.multi-image           ← Scrub mode, ≥2 images (default; see `image-navigation.md`)
 │   │   ├─ div.dynamic-views-image-embed
 │   │   │   ├─ img.slideshow-img.slideshow-img-current
@@ -63,19 +63,19 @@ div.card                                    ← data-path="{path}"
 │   ├─ div.card-title-area                      ← present when title, subtitle, promoted markers, or URL button exist
 │   │   ├─ div.card-title-block
 │   │   │   ├─ div.card-title-markers       ← promoted glyph row, `iconPosition: top` only; first child of the block
-│   │   │   │                                  (Left/Right hang it off .card-content, or off .card-body on a
-│   │   │   │                                   titleless card; Bottom off .card-content, last child)
+│   │   │   │                                  (Left hangs it off .card-content, or off .card-body on a
+│   │   │   │                                   titleless card)
 │   │   │   ├─ div.card-title               ← tabIndex=-1
 │   │   │   │   ├─ [openOnTitle on]:
 │   │   │   │   │   └─ a.internal-link.card-title-text ← clickable link; tabIndex=-1
-│   │   │   │   │       ├─ span.card-title-icon     ← file-type icon (Icon mode), or [.is-custom] the Icon property's icon
-│   │   │   │   │       ├─ span.card-title-emoji    ← the Icon property's emoji; replaces .card-title-icon
+│   │   │   │   │       ├─ span.card-title-icon     ← data-glyph="{kind}:{value}"; file-type icon (Icon mode), or [.is-custom] the Icon property's glyph
+│   │   │   │   │       │   └─ svg (Lucide) | svg.dynamic-views-emoji-glyph (×N, one per emoji) | img
 │   │   │   │   │       ├─ span.card-title-ext      ← format badge (Flair mode); data-ext="{ext}"
 │   │   │   │   │       ├─ (text: title)
 │   │   │   │   │       └─ span.card-title-ext-suffix   ← ".ext" (Extension mode)
 │   │   │   │   └─ [openOnTitle off]:
 │   │   │   │       └─ span.card-title-text
-│   │   │   │           ├─ span.card-title-icon | span.card-title-emoji
+│   │   │   │           ├─ span.card-title-icon
 │   │   │   │           ├─ span.card-title-ext
 │   │   │   │           ├─ (text: title)
 │   │   │   │           └─ span.card-title-ext-suffix
@@ -98,25 +98,40 @@ div.card                                    ← data-path="{path}"
 └─ div.card-cover-wrapper                   ← cover format, position=bottom|right (after .card-content)
 ```
 
-**Title icon note**: `.card-title-icon` hosts two different icons. Without an `iconProperty` it carries the file-type icon, shown only when the File type indicator setting is `Icon`. With one, the resolved Lucide icon **replaces** it — never sits beside it — and the span gains `.is-custom`, which shows it regardless of that setting. The id is resolved by `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) and carried on `CardData.icon`; a value naming no registered icon leaves no span at all, since an empty one still carries its margin.
+**Title icon note**: `.card-title-icon` is the one slot every title glyph draws into. Without an Icon property glyph it carries the file-type icon, shown only when the File type indicator setting is `Icon`. With one, that glyph **replaces** it — never sits beside it — and the span gains `.is-custom`, which shows it regardless of that setting. All three kinds share the span and its box, 1em × 1lh in the title and `--icon-xl` square in the marker row:
 
-**Title emoji note**: An `iconProperty` holding an emoji builds `.card-title-emoji` **instead of** `.card-title-icon`, and suppresses the file-type icon along with it — the whole icon chain is gated on `CardData.emoji` being absent, so a non-Markdown file with an emoji shows one marker, not two. A distinct class rather than a modifier: `.card-title-icon` carries `float: inline-start`, `margin-right` and svg sizing, none of which apply to text, and unsetting four properties would be a specificity fight. `.card-title-emoji` has no rules at all — it inherits the title's font, size and line height, which is the entire requirement. The span holds the emoji plus one trailing space; the space lives **inside** it because `updateTitleText` overwrites the first direct text-node child of `.card-title-text`. Two consequences follow from not floating, both accepted as what a typed emoji does: a long unbreakable title token still strands the emoji on its own line (the #418 mechanism the Lucide arm escapes by floating), and under Flair the floated extension badge renders to the left of the emoji whatever the DOM order.
+| Kind | `CardData` field | Child | Resolved by |
+| --- | --- | --- | --- |
+| Lucide icon | `icon` | `setIcon()` svg | `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) |
+| Emoji | `emoji` | One `svg.dynamic-views-emoji-glyph` per glyph | `resolveEmojiValue()` ([emoji-value.ts](../../src/utils/emoji-value.ts)) |
+| Image | `iconImage` | `img`, `alt=""`, `object-fit: contain` | `toIconImageReference()`, then `resolveIconImageSrc()` at each draw ([image.ts](../../src/core/image.ts)) |
+
+- **One resolver, one writer**: `resolveTitleGlyph()` picks the glyph a draw shows, falling back to the file-type icon, and `fillTitleGlyph()` writes it. The writer keys the slot by `data-glyph` (`lucide:<id>`, `emoji:<value>`, `image:<src>`), so an unchanged glyph keeps its elements — the same `img` included — and any change empties the slot first, since Obsidian's `setIcon()` removes only the first child. An outgoing `img` is released (`releaseCardImages()`) before it leaves.
+- **An image resolves at each draw**: `CardData` keeps the reference (URL or link path), and every render, remount and in-place update resolves it through the vault again. A file created after its note, renamed or modified (a new `?mtime` src) shows on the card's next draw. A reference naming no file falls through to the file-type icon, or to no span.
+- **A failed image leaves nothing behind**: its `error` redraws the slot from a copy of the card without `iconImage` (`dropFailedIconImage()`), so no empty box or empty row remains and a non-Markdown file gets its file-type icon back. See [image-loading.md](image-loading.md#icon-property-images).
+- **No span for nothing**: a value naming no icon, emoji or file leaves no span at all, since an empty one still carries its margin.
+
+**Title emoji note**: An emoji draws as svg glyphs, not as text, so it fills exactly the box a Lucide icon does on every platform. Emoji fonts disagree on how much of the em they ink: Apple Color Emoji draws 🟥 (U+1F7E5, the font's full design square) at exactly 1.00em, Noto Color Emoji at 1.10em, so a text emoji on Android drew larger than its box.
+
+- **Calibrated once per session**: `getEmojiGlyphGeometry()` ([emoji-glyph.ts](../../src/core/emoji-glyph.ts)) draws 🟥 on a canvas at 100px in the body's `--font-interface` stack and turns its ink box into the font size and origin that land the square exactly on a 100-unit cell. Fonts are process-wide, so the result is cached at module scope. With no 2D context or no ink, desktop Chromium's measured geometry stands in.
+- **One svg per glyph**: `appendEmojiGlyphs()` lays a run out with `layoutEmojiRun()`, so a run wraps like text instead of overflowing the card. Each svg is one 100-unit cell; a glyph followed by whitespace gets a 125-unit viewBox and `--dynamic-views-emoji-advance: 1.25`, the quarter-cell gap `emojiAdvanceUnits()` also counts. Under `Left` only the run's first emoji draws (`glyphForPosition()`), since that gutter is one icon wide.
+- **Font pinned per svg**: each svg carries the calibrated `font-family`, so the emoji font that draws is the measured one whatever font the title inherits. `fill: currentColor` gives a glyph the colour font lacks the slot's colour.
+- **Floats with the slot**: the emoji sits inside the floated `.card-title-icon`, so it shortens the first line rather than being stranded by a long unbreakable title token (#418), and it orders against the Flair badge exactly as the Lucide icon does.
 
 **Promoted marker note**: A card can move its leading glyph out of the title line and into a `div.card-title-markers`. Two ways in, both answered by `resolvePromotedMarkers()`: a card that renders no title has only one place the glyph can go, and any `iconPosition` other than `title` moves it there even when a title is present. `.card-title-markers` is itself a row flex, which makes the markers' `float: inline-start` inert without an override.
 
-Where the row hangs is `ensureMarkerRow()`'s decision, and the four promoting positions differ:
+Where the row hangs is `ensureMarkerRow()`'s decision, and the two promoting positions differ:
 
 | `iconPosition` | Parent | In flow? |
 | --- | --- | --- |
 | `top` | `.card-title-block`, first child | Yes — the block's column flex stacks row, title, subtitle, and the three **coexist** |
-| `bottom` | `.card-content`, last child | Yes |
-| `left`, `right` | `.card-content`, or `.card-body` on a titleless card whose body has visible content | No — absolutely positioned into the gutter |
+| `left` | `.card-content`, or `.card-body` on a titleless card whose body has visible content | No — absolutely positioned into the gutter |
 
-The `left`/`right` parent is chosen by `resolveMarkerHost()` and is the box whose padding box starts where the card's **first text** does, because the row is pinned one cap clamp below that top and nothing else. `.card-content` answers for a card with a title, whose title area is its first child and shares its top. `.card-body` answers when there is none: a title area holding only the URL button is 20px of header the content box's top no longer describes, and a row left on `.card-content` floats that far above the first text. Neither the title area nor the title block can host — the area is the containing block a cover card's absolutely positioned URL button resolves against, and the block sits inside the area, which poster clips. `syncStructuralClasses()` marks the chosen parent `marker-host`, which is what carries the glyph's height reservation.
+The `left` parent is chosen by `resolveMarkerHost()` and is the box whose padding box starts where the card's **first text** does, because the row is pinned one cap clamp below that top and nothing else. `.card-content` answers for a card with a title, whose title area is its first child and shares its top. `.card-body` answers when there is none: a title area holding only the URL button is 20px of header the content box's top no longer describes, and a row left on `.card-content` floats that far above the first text. Neither the title area nor the title block can host — the area is the containing block a cover card's absolutely positioned URL button resolves against, and the block sits inside the area, which poster clips. `syncStructuralClasses()` marks the chosen parent `marker-host`, which is what carries the glyph's height reservation.
 
-Only the **glyph** promotes. `appendTitleMarkers()` takes an `includeGlyph` flag, so the row gets `.card-title-emoji` or `.card-title-icon[.is-custom]` and no badge, while the title keeps its `.card-title-ext` badge and no glyph — exactly one container holds the glyph at a time, in the render path and in `updateTitleIcon()` alike. A text badge annotating a filename reads as debris on a row of its own, and a titleless card has no filename for it to annotate.
+Only the **glyph** promotes. `renderCard()` resolves the glyph once and hands `appendTitleMarkers()` either that glyph or `null`, so the row gets `.card-title-icon[.is-custom]` and no badge, while the title keeps its `.card-title-ext` badge and no glyph — exactly one container holds the glyph at a time, in the render path and in `updateTitleIcon()` alike. A text badge annotating a filename reads as debris on a row of its own, and a titleless card has no filename for it to annotate.
 
-The elements are the **same ones** the title carries, so the three File type indicator modes gate them through the rules they already have, and only the Lucide glyph and the emoji are enlarged to `--icon-xl`. The row is built only when a marker will actually show: `resolvePromotedMarkers()` reads the File type indicator mode, because a file-type glyph shows only in `Icon`, and an all-hidden header would be a phantom gap that also suppresses the cover-only padding reset. An Icon property value shows in every mode and is never gated. A marker-only card sets `has-title-block` but not `has-title`; a card whose glyph sits above a real title sets both.
+The elements are the **same ones** the title carries, so the three File type indicator modes gate them through the rules they already have, and only the glyph, of any kind, is enlarged to `--icon-xl`. The row is built only when a marker will actually show: `resolvePromotedMarkers()` takes the resolved glyph and promotes only an Icon property glyph, because a file-type glyph shows only in `Icon` mode, and an all-hidden header would be a phantom gap that also suppresses the cover-only padding reset. An Icon property value shows in every mode and is never gated, and an image reference naming no file resolves to the file-type icon or to nothing, so it never builds an empty row. A marker-only card sets `has-title-block` but not `has-title`; a card whose glyph sits above a real title sets both.
 
 **Subtitle placement note**: `.card-subtitle` has one parent — it is a sibling of `.card-title` inside `.card-title-block`. `above` and `below` differ only by flex `order`. The class stays `.card-subtitle` in both positions and `renderSubtitleContent()` emits the same subtree, so every colour, font and tag rule keyed on it still applies; only the order changes.
 
@@ -124,7 +139,7 @@ The elements are the **same ones** the title carries, so the three File type ind
 
 **Image marker note**: When the image property resolves to something other than a path, the surface element — `.card-cover`, `.card-thumbnail`, `.card-poster` or `.card-backdrop` — carries one extra class instead of an embed. `.image-color` paints `--dynamic-views-image-color` as a flat fill; `.image-icon` holds a `setIcon()` SVG sized and centred against the same box; `.image-emoji` holds the two-span emoji structure below. None of them builds a `div.dynamic-views-image-embed`, an `img`, a multi-image corner icon or an image viewer trigger, so every img-scoped affordance is inert by construction rather than by suppression. The card also gains `has-image-icon` or `has-image-emoji`: the forced-tint text overrides in [_poster.scss](../../styles/card/_poster.scss) and [_backdrop.scss](../../styles/card/_backdrop.scss) key on the card class alone, and neither surface is a tinted image, so they need a card-level class to exclude — `:has()` is barred on card-quantity selectors. See [_image-color.scss](../../styles/card/_image-color.scss).
 
-**Image emoji note**: The emoji surface holds **two** elements, and that is measured rather than stylistic. `container-type: size` on the surface itself resolves `cqmin` to `0px`, because `.card-cover` is padding-driven (`height: 0` plus `padding-top`) and its content box has no height. An absolutely positioned `inset: 0` child does get the full box — 68px on a cover measured at 67.67px padding-top — so that child is the query container and its own child carries `font-size: 55cqmin`. The icon arm needs only one element because an SVG sizes on `width`/`height` percentages instead. The emoji arm declares no `color`: the detector normalises to emoji presentation, where CSS `color` is inert, and the `--dynamic-views-image-icon-color` rule selects `.image-icon svg`, which this arm has neither of.
+**Image emoji note**: The emoji surface holds **two** elements, and that is measured rather than stylistic. `container-type: size` on the surface itself resolves `cqmin` to `0px`, because `.card-cover` is padding-driven (`height: 0` plus `padding-top`) and its content box has no height. An absolutely positioned `inset: 0` child does get the full box — 68px on a cover measured at 67.67px padding-top — so that child is the query container and its own child carries `font-size: 55cqmin`. The icon arm needs only one element because an SVG sizes on `width`/`height` percentages instead. The font size is also multiplied by `--dynamic-views-emoji-scale`, the calibrated font size over the reference size (see the title emoji note above), so Noto's 1.10em square comes down to the 55% the Lucide glyph takes. The emoji arm declares no `color`: the detector normalises to emoji presentation, where CSS `color` is inert, and the `--dynamic-views-image-icon-color` rule selects `.image-icon svg`, which this arm has neither of.
 
 **Poster format note**: In poster format, `.card-content` is the scroll container (not `.card-body`). Both `.card-title-area` and `.card-body` are direct children of `.card-content` and scroll together when content overflows.
 
