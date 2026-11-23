@@ -2,7 +2,7 @@
 title: Doc index
 description: Index of all project docs — when and why to read each one.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-23
 ---
 # Doc index
 
@@ -34,7 +34,7 @@ Stable reference docs for system internals — data structures, render pipelines
 | [keyboard-nav.md](arch/keyboard-nav.md) | Working on keyboard focus management, arrow-key navigation, hover-to-start or tab-to-start activation, roving tabindex, or focus state flags — documents the spatial navigation algorithm, activation flows, container state interfaces, popout rebinding, and invariants. |
 | [masonry-layout.md](arch/masonry-layout.md) | **Frozen** — not kept up to date due to extensive masonry work. Verify against source code. |
 | [poster.md](arch/poster.md) | Working on poster static clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, or the `posterInteractToShowDetails` setting boundary — documents the clipping pipeline, reset lifecycle, interaction handlers, and invariants. |
-| [property-layout.md](arch/property-layout.md) | Working on property pairing, width measurement, scroll gradients, compact mode, or property position settings — documents the pairing algorithm, JS measurement pipeline, CSS state machine, alignment modes, and invariants. |
+| [property-layout.md](arch/property-layout.md) | Working on property pairing, paired widths, placement above and below the text preview, compact mode, truncated property values, or property scroll gradients — documents the pairing algorithm, the CSS-only paired layout, the gradient and truncation passes, CSS state classes, and invariants. |
 | [scss-organization.md](arch/scss-organization.md) | Working on SCSS partials, import order, adding new partials, or understanding stylesheet dependencies — documents the file categories, loading order rationale, and dependency relationships. |
 | [settings-resolution.md](arch/settings-resolution.md) | Working on settings defaults, persistence, templates, sparse storage, the resolution chain, or any per-view marker in `.base` files — documents the three-layer merge pipeline, stale config guards, type coercion, the template toggle, the new-view marker and title seed (why a marker, and why replacing one is hazardous), and invariants. |
 | [image-navigation.md](arch/image-navigation.md) | Working on slideshow navigation, gesture detection, animation sequencing, the per-element frame record (`frame-state.ts`), image preloading, failed image recovery, the external blob cache, or the multi-image corner icon's hidden state (`multi-image-icon.ts`) — documents the navigator state machine, gesture boundary algorithm, undo window, why preloading preempts one card at a time, indicator exclusivity and its restore triggers, cleanup lifecycle, and invariants. |

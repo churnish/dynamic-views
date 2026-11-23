@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, and the scroll pin that holds the view still while rows resize.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-11-23
 ---
 # Grid layout system
 
@@ -21,7 +21,6 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | `src/core/constants.ts`        | Tuning constants (`MAX_BATCH_SIZE`, `PANE_MULTIPLIER`, `ROWS_PER_COLUMN`, throttle intervals).               |
 | `src/core/keyboard-nav.ts`     | DOM-based arrow navigation and hover-to-keyboard focus transfer.                                             |
 | `src/core/scroll-gradient.ts`  | Horizontal scroll gradients for property rows.                                                               |
-| `src/core/property-measure.ts` | Side-by-side property field width measurement + synchronous processing.                                     |
 | `src/core/virtual-scroll.ts`   | `VirtualItem` interface, `measureScalableHeight()`, `estimateUnmountedHeight()`, and the direction and fill-order helpers shared with Masonry (`nextScrollDirection()`, `isEdgeJumpScroll()`, `orderFillCandidates()`). |
 | `src/core/data-transform.ts` | Normalizes Bases entries → `CardData` (`basesEntryToCardData`, `transformBasesEntries`).                      |
 | `src/core/settings-schema.ts`| Reads and resolves Bases view settings (`readBasesSettings`, `getBasesViewOptions`).                         |
@@ -628,7 +627,7 @@ Title truncation is CSS-only (`-webkit-line-clamp` for both multi-line and singl
 | Group expand (`expandGroup`)             | All 4          | Container — scoped to group. Create VirtualItems, cull if scrolled.                                             |
 | Resize (`updateColumns`)                 | 1, 2, 4       | Container (synchronously after the column CSS variable update). Full remount-and-cull on column change. Deferred 2, 3 via `scheduleMountRemeasure` for newly mounted cards. |
 | Property reorder (`updatePropertyOrder`) | 2 only         | Container — properties updated only; title and subtitle are left untouched. |
-| Content update (`updateCardsInPlace`)    | 2 + 3          | 3: `*ForCards`, batched once after the loop, before `measureCardPairsBatch()`. 2: `*ForCards`, last. Image-change replacement: immediate 1, 4 + deferred 2, 3 via `scheduleMountRemeasure`. |
+| Content update (`updateCardsInPlace`)    | 2 + 3          | 3: `*ForCards`, batched once after the loop, before the poster clip. 2: `*ForCards`, last. Image-change replacement: immediate 1, 4 + deferred 2, 3 via `scheduleMountRemeasure`. |
 | `onDataUpdated` CSS fast-path            | 3 only         | Container — re-measures clamps after CSS variable change.                                                        |
 
 The per-card sequence in `updateCardContent` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)):
@@ -637,7 +636,7 @@ The per-card sequence in `updateCardContent` ([shared-renderer.ts](../../src/bas
 
 Step 7 runs last because every class it derives depends on the DOM the six steps before it rewrite — `rerenderProperties` in particular tears down and rebuilds `.card-properties-*`.
 
-**Truncation ordering invariant**: In `updateCardsInPlace`, `initializeTextPreviewClampForCards()` always runs before `measureCardPairsBatch()`, which always runs before the conditional poster clip (`clipPosterStaticOverflowBatch()`) — the clip re-clamps a poster's preview at its own reduced budget, so the general clamp must already be applied, and it reads property row widths at their final state, so the pair measurement must already be applied. Scroll gradients (pass 2) run last, after the clip, so this path runs pass 3 before pass 2: the Ordered sequence numbering follows initial-render order.
+**Truncation ordering invariant**: In `updateCardsInPlace`, `initializeTextPreviewClampForCards()` always runs before the conditional poster clip (`clipPosterStaticOverflowBatch()`) — the clip re-clamps a poster's preview at its own reduced budget, so the general clamp must already be applied. Scroll gradients (pass 2) run last, after the clip, so this path runs pass 3 before pass 2: the Ordered sequence numbering follows initial-render order.
 
 ## Render guard system
 
@@ -810,14 +809,6 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 | `HIGH_VELOCITY_THRESHOLD` | 4000 | Velocity (px/s) above which new row commits are suppressed. |
 | `SCROLL_IDLE_SYNC_MS` | 150  | Idle debounce (ms) for fallback sync after scroll stops.     |
 | `KEY_SCROLL_MAX_MS`  | 1000  | Longest a keyboard smooth scroll holds back compensating writes when no `scrollend` closes it. |
-
-### Property measurement constants (`src/core/property-measure.ts`)
-
-> For the full measurement pipeline, pairing logic, and alignment modes, see [property-layout.md](property-layout.md).
-
-| Constant         | Value | Purpose                                        |
-| ---------------- | ----- | ---------------------------------------------- |
-| `WIDTH_TOLERANCE` | 0.5   | Minimum width delta (px) to trigger re-layout. |
 
 ## Key invariants
 

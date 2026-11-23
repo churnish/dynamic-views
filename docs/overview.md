@@ -2,7 +2,7 @@
 title: Plugin overview
 description: High-level overview of the Dynamic Views plugin — what it does, architecture, data flow, and major systems.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-11-23
 ---
 # Plugin overview
 
@@ -77,7 +77,7 @@ updated: 2026-09-27
 | Content visibility | [content-visibility.ts](../src/core/content-visibility.ts) | The `content-hidden` class (`CONTENT_HIDDEN_CLASS`) each view's scroll sync gives a card scrolling away, before it unmounts. |
 | Image viewer | [image-viewer.ts](../src/core/image-viewer.ts)<br>[image-viewer-gestures.ts](../src/core/image-viewer-gestures.ts) | Full screen zoom/pan image viewer, with one gesture backend routed by pointer type. |
 | Slideshow | [slideshow.ts](../src/core/slideshow.ts) | Multi-image card navigation, gesture detection, external blob cache. |
-| Property layout | [property-measure.ts](../src/core/property-measure.ts)<br>[scroll-gradient.ts](../src/core/scroll-gradient.ts) | Property field width measurement, paired layout, horizontal scroll gradients. |
+| Property layout | [property-helpers.ts](../src/core/property-helpers.ts)<br>[scroll-gradient.ts](../src/core/scroll-gradient.ts)<br>[truncation-cut.ts](../src/core/truncation-cut.ts) | Property pairing, the CSS-only paired layout, horizontal scroll gradients, truncated value ellipsis color. |
 | Context menus | [context-menu.ts](../src/core/context-menu.ts) | Right-click menus for cards and links. |
 | Settings resolution | [persistence.ts](../src/persistence.ts)<br>[settings-schema.ts](../src/core/settings-schema.ts) | Three-layer merge: defaults, template, per-view runtime config. |
 | Text previews | [text-preview-dom.ts](../src/core/text-preview-dom.ts)<br>[text-preview.ts](../src/core/text-preview.ts) | Markdown stripping and DOM mutation for card text. |

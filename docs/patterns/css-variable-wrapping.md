@@ -2,7 +2,7 @@
 title: CSS variable wrapping
 description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, resolution semantics, and default-class selector techniques.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-11-23
 ---
 # CSS variable wrapping
 
@@ -52,7 +52,7 @@ These define string tokens consumed via CSS `content:` or `counter-style` patter
 
 Plugin-internal variables are NOT wrapped — they're defined by the plugin itself:
 
-- Layout: `--card-bg`, `--field1-width`, `--field2-width`, `--cover-inner-radius`, `--cover-non-edge-radius`, `--side-cover-*`, `--masonry-height`, `--masonry-reposition-duration`
+- Layout: `--card-bg`, `--cover-inner-radius`, `--cover-non-edge-radius`, `--side-cover-*`, `--masonry-height`, `--masonry-reposition-duration`
 - Interaction: `--hover-scale-*`, `--cover-inset-*`
 - Structure: `--card-border-*`, `--poster-inset`, `--backdrop-inset`, `--tag-text-color`
 
@@ -95,7 +95,6 @@ The compact breakpoint, the date/time/datetime formats, the list separator and t
 A few variables are set on individual elements rather than the container:
 
 - `--hover-scale-x`, `--hover-scale-y` — set per-card in `grid-view.ts` and `masonry-view.ts` for hover enlarge transforms. Written only where the enlarge rule can read them — skipped when the body carries `is-mobile` and for a base in a note (embedded or code block), both of which the rule is scoped out of (`cardReadsHoverScale` in `src/core/hover-and-touch.ts`).
-- `--field1-width`, `--field2-width` — set per property-set in `property-measure.ts` for paired property column widths.
 
 These are exempt from the wrapping convention because they are scoped to individual DOM elements, not inherited from `body`.
 
@@ -107,7 +106,7 @@ These are exempt from the wrapping convention because they are scoped to individ
 | **Using `--size-*` spacing tokens** | Use directly — exempt from wrapping per AGENTS.md. |
 | **Need a computed value from existing variables** | Add a derived variable in `_variables.scss` using `calc()`, `clamp()`, or `hsl()`. |
 | **Adding a display setting** | Add the field to `DisplaySettings` (`types.ts`), its default in `DISPLAY_SETTINGS` (`constants.ts`), and — if the stylesheet needs it — an entry in `DISPLAY_STYLE_OUTPUTS` (`display-styles.ts`), which writes it as a body class or CSS variable. JS reads the typed field directly; it never reads the class or variable back. |
-| **Adding a per-element layout value from JS** | Use a short, unprefixed name (e.g., `--field1-width`) set via `el.style.setProperty()`. No wrapper needed. |
+| **Adding a per-element layout value from JS** | Use a short, unprefixed name (e.g., `--hover-scale-x`) set via `el.style.setProperty()`. No wrapper needed. |
 | **Adding a string token consumed by CSS** | Define in `_variables.scss` as a plugin-owned variable. No current example — the list separator and empty-value marker are now typed settings read directly by JS instead. |
 
 ## Resolution gotcha: local overrides don't propagate

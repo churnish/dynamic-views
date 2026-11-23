@@ -149,7 +149,6 @@ Both the image property and `iconProperty` accept emoji, and both apply the same
 | `propertyValueColor` | `string` | `'muted'` | Same options as `titleColor`. Applies whether or not names are shown |
 | `propertyValueColorCustom` | `string` | `''` | Shown only when `propertyValueColor` is `custom` |
 | `showPropertiesSideBySide` | `boolean` | `false` | — |
-| `rightSidePropertyPosition` | `string` | `'column'` | `'left'`, `'column'`, `'right'` |
 | `invertPropertyPairing` | `string` | `''` | Comma-separated property names |
 | `showPropertiesAbove` | `boolean` | `false` | Hardcoded (no UI) |
 | `invertPropertyPosition` | `string` | `''` | Hardcoded (no UI) |

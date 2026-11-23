@@ -146,7 +146,6 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | Class | Meaning |
 |---|---|
 | `dynamic-views-bases-container` | Bases backend container |
-| `dynamic-views-paired-property-column` | Paired property column layout active |
 | `poster-mode-fade` | Poster fade display mode |
 | `poster-static` | Interact-to-reveal OFF — content is clipped to fit rather than scrollable |
 | `image-fit-crop` | Image fit mode: crop |
