@@ -739,7 +739,7 @@ function openImageViewer(
   /**
    * Swap a card's YouTube thumbnail for its full-resolution rung.
    *
-   * Cards deliberately fetch the smallest rung that covers their own display size, so opening one would otherwise fill the screen with a 480px image. The image viewer has no video ID to work from — the card only ever holds the thumbnail URL — hence the reverse parse. Omitting a target width asks for the maxres-first ladder.
+   * Cards deliberately fetch the smallest rung that covers their own display size, so opening one would otherwise fill the screen with an image as narrow as 320px. The image viewer has no video ID to work from — the card only ever holds the thumbnail URL — hence the reverse parse. Omitting a target width asks for the maxres-first ladder.
    *
    * Necessarily late: the open path is synchronous and the probe is a network round trip, so by the time it answers the image viewer may be closing, closed, torn down in bulk, or navigated away from this image. Each of those is a separate guard, and none of them subsumes the others.
    */

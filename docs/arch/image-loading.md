@@ -142,7 +142,7 @@ Parses file content to find image references not declared in properties.
 1. Read file content via `vault.cachedRead()`, truncate at 100KB on line boundary
 2. Strip frontmatter (handles Unix `\n` and Windows `\r\n` line endings)
 3. Build an opaque scan of the content via `scanOpaque()` (see [Opaque regions](#opaque-regions))
-4. Extract three embed types sequentially (wikilink, markdown, cardlink), collect with document positions
+4. Extract three embed types sequentially (cardlink, wikilink, markdown), collect with document positions, then sort by position, so extraction order never decides image order
 5. Sort by document position, deduplicate by path
 6. Resolve internal paths, validate YouTube thumbnails, limit to `maxImages`
 
@@ -246,6 +246,8 @@ A Bases `image()` value in a property row, a list item or the subtitle draws as 
 - **Differs from native**: native sets the value as the src, resolving a bare name from the vault root, and draws `file:///`, `data:` and `app://` values too. Here a bare name resolves from the card's note, as links in that note do, and only vault image files and http(s) URLs draw.
 - **A failure falls back to its text**: the img's `error` replaces it with the value's text — a `div.text-wrapper` in `.property-content`, the list item's own text in a list — then queues the card for the follow-up below. It ignores an `error` on an img no longer connected, or whose `src` was cleared (`isClearedImageSrc()`). The next draw tries the image again.
 - **Release**: the img is stripped on virtual-scroll unmount with the rest of the card, and when `rerenderProperties()` or `rerenderSubtitle()` rebuilds the row or subtitle in place (see [Releasing downloads](#releasing-downloads-image-releasets)).
+- **Markdown image embeds share the rules**: an external `![](url)` in a value draws from `renderLink()` as `img.external-embed.property-image`, its URL set as the src unresolved. It queues the same follow-up below when it loads late, takes the same two error guards and is released the same way.
+- **An embed fails to a link**: the error replaces the img with the external link `renderExternalLink()` builds for a plain URL, captioned with the embed's caption or, when that is empty, the URL, so its click, drag and menu match. A URL `isDangerousUrl()` flags falls back to plain text instead: the link parser never screens an embed's URL, since an img cannot run its src, but an anchor carrying it would.
 
 #### Batched follow-up (`queueImageChange()`)
 
@@ -261,7 +263,7 @@ A row image that is not `complete` at render is 0 wide until it loads, so the mo
 - **No listener for a complete img**: one already `complete` after `appendImage()` has its full width at once (measured), so the mount's own pass is correct.
 - **Held while the tab is hidden**: a card that reads `clientWidth` 0 at the flush is in a hidden tab, whose fields the gradient pass skips, and neither view re-runs its passes when the tab returns at the same width. It moves to a held set that `refreshImageChangesWhileHidden()` flushes: Grid calls it in its container observer's return-from-zero branch, Masonry on every non-zero container resize. A content-hidden card is not zero wide, so it stays in the batch and the gradient pass records it for its reveal.
 - **Dropped with the cards**: `cleanup()`, which every full render runs, cancels a pending frame on the window that issued it and empties every set.
-- **Accepted gap**: a subtitle image that settles while its clippable poster card is content-hidden is not re-clipped on reveal, since the clip batch skips content-hidden cards and nothing re-clips on reveal. The Icon property image's failure path (`dropFailedIconImage()`) shares it.
+- **Content-hidden poster cards**: a subtitle image that settles while its clippable poster card is content-hidden reaches the clip batch, which records the card rather than clipping it, and the card's reveal re-clips it (see [poster.md](poster.md#content-hidden-filter)). The Icon property image's failure path (`dropFailedIconImage()`) relies on the same record.
 
 ### Native comparison
 
