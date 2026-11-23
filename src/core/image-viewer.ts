@@ -335,7 +335,7 @@ function computeViewerFlipPose(
       : Math.max(src.width / shownWidth, src.height / shownHeight);
   if (!Number.isFinite(scale) || scale <= 0) return null;
 
-  // The card image as rendered: its size at `scale`, and where object-position puts it in the card's box — Crop alignment Top and Bottom move it off centre
+  // The card image as rendered: its size at `scale`, and where object-position puts it in the card's box — a snippet setting an image type's object-position variable can move it off center
   const renderedWidth = shownWidth * scale;
   const renderedHeight = shownHeight * scale;
   const [positionX, positionY] = cardStyle.objectPosition.split(' ');

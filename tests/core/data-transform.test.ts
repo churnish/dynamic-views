@@ -8,10 +8,11 @@ import {
   applySmartTimestamp,
 } from '../../src/core/data-transform';
 
-import { App, TFile, getLinkpath } from 'obsidian';
+import { App, IconValue, ImageValue, TFile, getLinkpath } from 'obsidian';
 import type { ImageOutcome } from '../../src/types';
 import {
   getAllPropertyValueStrings,
+  getBasesPropertyValue,
   getFirstBasesPropertyValue,
 } from '../../src/core/property-extraction';
 import { toDisplayName } from '../../src/core/property-display';
@@ -79,8 +80,8 @@ beforeEach(async () => {
 function makeSettings(overrides: Record<string, unknown> = {}) {
   return {
     smartTimestamp: true,
-    createdTimeProperty: 'created time',
-    modifiedTimeProperty: 'modified time',
+    createdTimeProperty: '',
+    modifiedTimeProperty: '',
     ...overrides,
   } as any;
 }
@@ -114,8 +115,8 @@ describe('data-transform', () => {
       textPreviewProperty: 'description',
       imageProperty: 'cover',
       smartTimestamp: false,
-      createdTimeProperty: 'created time',
-      modifiedTimeProperty: 'modified time',
+      createdTimeProperty: '',
+      modifiedTimeProperty: '',
       showNoteContent: true,
       showFileImages: 'always',
       showPropertiesSideBySide: true,
@@ -451,10 +452,7 @@ describe('data-transform', () => {
       expect(context.titleProperties).toEqual(['note.title', 'file.name']);
       expect(context.rowProperties).toEqual(['note.tags', 'note.author']);
       // The rows name neither timestamp, so the subtitle's created time swaps to the sorted one
-      expect(context.subtitleProperties).toEqual([
-        'modified time',
-        'note.author',
-      ]);
+      expect(context.subtitleProperties).toEqual(['file.mtime', 'note.author']);
       expect(context.urlProperties).toEqual(['note.url', 'note.link']);
       expect(context.needsTags).toBe(true);
     });
@@ -474,8 +472,35 @@ describe('data-transform', () => {
       expect(toDisplayName).toHaveBeenCalledTimes(callsToBuildContext);
       // Each card still shows the swapped row
       for (const card of cards) {
-        expect(card.properties.map((p) => p.name)).toEqual(['modified time']);
+        expect(card.properties.map((p) => p.name)).toEqual(['file.mtime']);
       }
+    });
+
+    // Empty fields swap in the file's own property ids, which read the file's timestamps rather than a note property of that name
+    it('prints the file timestamps under a swapped row and subtitle when both fields are empty', () => {
+      const byModified = basesEntryToCardData(
+        mockApp,
+        entryFor('a.md'),
+        createCardDataContext(
+          makeSettings({ titleProperty: '', subtitleProperty: '' }),
+          'modified time-desc',
+          ['file.ctime']
+        )
+      );
+      expect(byModified.properties).toEqual([
+        { name: 'file.mtime', value: 'formatted-2', isDate: false },
+      ]);
+
+      const byCreated = basesEntryToCardData(
+        mockApp,
+        entryFor('a.md'),
+        createCardDataContext(
+          makeSettings({ titleProperty: '', subtitleProperty: 'file.mtime' }),
+          'created time-asc',
+          []
+        )
+      );
+      expect(byCreated.subtitle).toBe('formatted-1');
     });
   });
 
@@ -1199,6 +1224,12 @@ describe('data-transform', () => {
   });
 
   describe('applySmartTimestamp', () => {
+    /** Both fields holding the English display names, as a user may type them. */
+    const DISPLAY_NAME_FIELDS = {
+      createdTimeProperty: 'created time',
+      modifiedTimeProperty: 'modified time',
+    };
+
     it('should return props unchanged when smartTimestamp is false', () => {
       const props = ['created time'];
       const result = applySmartTimestamp(
@@ -1209,24 +1240,41 @@ describe('data-transform', () => {
       expect(result).toEqual(['created time']);
     });
 
-    it('should return props unchanged when createdTimeProperty is empty', () => {
-      const props = ['modified time'];
-      const result = applySmartTimestamp(
-        props,
-        'modified time-desc',
-        makeSettings({ createdTimeProperty: '' })
-      );
-      expect(result).toEqual(['modified time']);
-    });
+    // An empty field names the file's own timestamp. getSortMethod spells the sort with the display name; the id spelling matches too.
+    it.each(['modified time-desc', 'file.mtime-desc'])(
+      'should swap a shown file.ctime to file.mtime under %s when both fields are empty',
+      (sortMethod) => {
+        const result = applySmartTimestamp(
+          ['file.ctime'],
+          sortMethod,
+          makeSettings({ createdTimeProperty: '', modifiedTimeProperty: '' })
+        );
+        expect(result).toEqual(['file.mtime']);
+      }
+    );
 
-    it('should return props unchanged when modifiedTimeProperty is empty', () => {
-      const props = ['created time'];
+    it.each(['created time-asc', 'file.ctime-asc'])(
+      'should swap a shown file.mtime to file.ctime under %s when both fields are empty',
+      (sortMethod) => {
+        const result = applySmartTimestamp(
+          ['file.mtime'],
+          sortMethod,
+          makeSettings({ createdTimeProperty: '', modifiedTimeProperty: '' })
+        );
+        expect(result).toEqual(['file.ctime']);
+      }
+    );
+
+    it('should resolve each field on its own, an empty one to the file timestamp and a filled one to its property', () => {
       const result = applySmartTimestamp(
-        props,
-        'created time-asc',
-        makeSettings({ modifiedTimeProperty: '' })
+        ['file.ctime'],
+        'touched-desc',
+        makeSettings({
+          createdTimeProperty: '',
+          modifiedTimeProperty: 'touched',
+        })
       );
-      expect(result).toEqual(['created time']);
+      expect(result).toEqual(['touched']);
     });
 
     it("should return props unchanged when sortMethod is 'none'", () => {
@@ -1241,24 +1289,24 @@ describe('data-transform', () => {
       expect(result).toEqual(['created time']);
     });
 
-    it("should replace 'created time' with 'modified time' when sorting by modified time", () => {
+    it("should replace 'created time' with file.mtime when sorting by modified time", () => {
       const props = ['created time'];
       const result = applySmartTimestamp(
         props,
         'modified time-desc',
         makeSettings()
       );
-      expect(result).toEqual(['modified time']);
+      expect(result).toEqual(['file.mtime']);
     });
 
-    it("should replace 'modified time' with 'created time' when sorting by created time", () => {
+    it("should replace 'modified time' with file.ctime when sorting by created time", () => {
       const props = ['modified time'];
       const result = applySmartTimestamp(
         props,
         'created time-asc',
         makeSettings()
       );
-      expect(result).toEqual(['created time']);
+      expect(result).toEqual(['file.ctime']);
     });
 
     it('should not replace when both timestamps are in props', () => {
@@ -1330,7 +1378,7 @@ describe('data-transform', () => {
       const result = applySmartTimestamp(
         props,
         'file.mtime-desc',
-        makeSettings()
+        makeSettings(DISPLAY_NAME_FIELDS)
       );
       expect(result).toEqual(['modified time']);
     });
@@ -1356,7 +1404,7 @@ describe('data-transform', () => {
       const result = applySmartTimestamp(
         props,
         'created time-asc',
-        makeSettings()
+        makeSettings(DISPLAY_NAME_FIELDS)
       );
       expect(result).toEqual(['created time']);
     });
@@ -1367,7 +1415,7 @@ describe('data-transform', () => {
       const result = applySmartTimestamp(
         props,
         'created time-asc',
-        makeSettings()
+        makeSettings(DISPLAY_NAME_FIELDS)
       );
       expect(result).toEqual(['file.ctime', 'file.mtime']);
     });
@@ -1624,13 +1672,73 @@ describe('basesEntryToCardData — icon property', () => {
       expect(card.icon).toBeUndefined();
     });
   });
+
+  describe('image', () => {
+    /** The three Icon property fields, so each case states all of them at once. */
+    const glyphFields = (card: {
+      icon?: string;
+      emoji?: string;
+      iconImage?: string;
+    }) => ({
+      icon: card.icon,
+      emoji: card.emoji,
+      iconImage: card.iconImage,
+    });
+
+    it('carries a png link as the image reference alone', () => {
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue([
+        '[[icons/x.png]]',
+      ]);
+      expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
+        icon: undefined,
+        emoji: undefined,
+        iconImage: 'icons/x.png',
+      });
+    });
+
+    it('still resolves a Lucide name to the icon', () => {
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
+      expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
+        icon: 'lucide-mails',
+        emoji: undefined,
+        iconImage: undefined,
+      });
+    });
+
+    it('still resolves an emoji to the emoji', () => {
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['🎉']);
+      expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
+        icon: undefined,
+        emoji: '🎉',
+        iconImage: undefined,
+      });
+    });
+
+    it('carries an https URL as the image reference', () => {
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue([
+        'https://example.com/favicon.ico',
+      ]);
+      expect(read({ iconProperty: 'note.icon' }).iconImage).toBe(
+        'https://example.com/favicon.ico'
+      );
+    });
+
+    it('carries none of the three for prose', () => {
+      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['prose']);
+      expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
+        icon: undefined,
+        emoji: undefined,
+        iconImage: undefined,
+      });
+    });
+  });
 });
 
 describe('smartTimestampForTitlePair', () => {
   const settings = {
     smartTimestamp: true,
-    createdTimeProperty: 'created time',
-    modifiedTimeProperty: 'modified time',
+    createdTimeProperty: '',
+    modifiedTimeProperty: '',
   } as never;
 
   it('substitutes the title when only one timestamp is named', () => {
@@ -1640,8 +1748,34 @@ describe('smartTimestampForTitlePair', () => {
       'modified time-desc',
       settings
     );
-    expect(r.titleProperty).toBe('modified time');
+    expect(r.titleProperty).toBe('file.mtime');
     expect(r.subtitleProperty).toBe('note.author');
+  });
+
+  it('substitutes a file.mtime title with file.ctime when both fields are empty', () => {
+    const r = smartTimestampForTitlePair(
+      'file.mtime',
+      'note.author',
+      'created time-asc',
+      settings
+    );
+    expect(r.titleProperty).toBe('file.ctime');
+    expect(r.subtitleProperty).toBe('note.author');
+  });
+
+  it('substitutes onto the custom properties when both fields name them', () => {
+    const r = smartTimestampForTitlePair(
+      'note.made',
+      'file.name',
+      'touched-desc',
+      {
+        smartTimestamp: true,
+        createdTimeProperty: 'made',
+        modifiedTimeProperty: 'touched',
+      } as never
+    );
+    expect(r.titleProperty).toBe('touched');
+    expect(r.subtitleProperty).toBe('file.name');
   });
 
   it('leaves BOTH alone when the pair already names both timestamps', () => {
@@ -1674,7 +1808,7 @@ describe('smartTimestampForTitlePair', () => {
       settings
     );
     expect(r.titleProperty).toBe('file.name');
-    expect(r.subtitleProperty).toBe('modified time');
+    expect(r.subtitleProperty).toBe('file.mtime');
   });
 
   it('never returns the same property for both', () => {
@@ -1912,5 +2046,73 @@ describe('basesEntryToCardData — tags', () => {
 
     expect(card.yamlTags).toEqual([]);
     expect(entry.getValue).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveBasesProperty — image and icon values', () => {
+  const entry = { file: { path: 'Note.md' } } as any;
+  const cardData = {
+    path: 'Note.md',
+    folderPath: '',
+    tags: [],
+    yamlTags: [],
+    ctime: 0,
+    mtime: 0,
+  } as any;
+
+  /** The string `value` resolves to as the frontmatter property `favicon`. */
+  const resolve = (value: unknown) => {
+    vi.mocked(getBasesPropertyValue).mockReturnValueOnce(value);
+    return resolveBasesProperty(
+      new App(),
+      'favicon',
+      entry,
+      cardData,
+      makeSettings()
+    );
+  };
+
+  const imageMarker = (reference: string, text = reference) =>
+    JSON.stringify({ type: 'image', reference, text });
+
+  it('resolves an image path to an image marker', () => {
+    expect(resolve(new ImageValue('Fixtures/x/tall.png'))).toBe(
+      imageMarker('Fixtures/x/tall.png')
+    );
+  });
+
+  // The string branch would otherwise return it as a bare URL
+  it('resolves an image URL to an image marker, not a bare URL', () => {
+    const url = 'https://obsidian.md/favicon.ico';
+
+    expect(resolve(new ImageValue(url))).toBe(imageMarker(url));
+  });
+
+  it('resolves an icon to an icon marker', () => {
+    expect(resolve(new IconValue('mails'))).toBe(
+      JSON.stringify({ type: 'icon', name: 'lucide-mails', text: 'mails' })
+    );
+  });
+
+  it('resolves a list of images to an array marker of image markers', () => {
+    expect(
+      resolve({ data: [new ImageValue('a.png'), new ImageValue('b.png')] })
+    ).toBe(
+      JSON.stringify({
+        type: 'array',
+        items: [imageMarker('a.png'), imageMarker('b.png')],
+      })
+    );
+  });
+
+  // The marker reads an item only once it is an image or icon value, so a null item reaches the existing guard
+  it('resolves a list holding an image, a null and text without throwing', () => {
+    expect(resolve({ data: [new ImageValue('a.png'), null, 'text'] })).toBe(
+      JSON.stringify({ type: 'array', items: [imageMarker('a.png'), 'text'] })
+    );
+  });
+
+  it('resolves an image value naming a non-image file to its text, as before', () => {
+    expect(resolve(new ImageValue('note.md'))).toBe('note.md');
   });
 });

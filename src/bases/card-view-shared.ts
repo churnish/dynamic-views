@@ -30,10 +30,8 @@ import {
 } from './utils';
 import {
   allChangesRenderInert,
-  anyChangeAffectsWidths,
   anyChangeIsCssOnly,
   anyChangeIsRenderedDisplay,
-  anyCssOnlyChangeAffectsWidths,
 } from './change-detection';
 import { getConfigBaseFile, newViewOverridesFor } from './base-file';
 import {
@@ -54,6 +52,7 @@ import {
 } from '../constants';
 import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
+import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import { showNotice } from '../utils/notice';
 import { sanitizeString } from '../utils/sanitize';
 import { SCROLL_KEYS, watchUserScrollIntent } from '../core/user-scroll-intent';
@@ -68,11 +67,8 @@ import {
   isMountEstimateProfile,
   type VirtualItem,
 } from '../core/virtual-scroll';
-import {
-  remeasureCardPairs,
-  resetPersistentWidthCache,
-} from '../core/property-measure';
 import { clipPosterStaticOverflowBatch } from '../core/poster';
+import { initializeScrollGradients } from '../core/scroll-gradient';
 import { initializeTextPreviewClamp } from '../core/text-preview-dom';
 import {
   readBasesSettings,
@@ -138,6 +134,9 @@ const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
 
 /** Cooldown after each isTemplate transition (ms) — see handleTemplateToggle's own doc comment for why it exists. */
 const TEMPLATE_TOGGLE_COOLDOWN_MS = 3000;
+
+/** The class a Canvas node's own `.bases-embed` wrapper carries. The node sizes its view itself, so the stylesheet's embedded height cap leaves it out, and so does the edge fade. */
+const CANVAS_NODE_EMBED_CLASS = 'canvas-node-content';
 
 /** Key targets that edit text rather than scroll a card view — a key typed in one never stamps the key-scroll guard. */
 const EDITABLE_KEY_TARGET = 'input, textarea, [contenteditable], .cm-editor';
@@ -248,6 +247,10 @@ export abstract class CardViewShared extends BasesView {
     null;
   protected selectionScoping: SelectionScoping | null = null;
   protected embedScrollFade: EmbedScrollFadeController | null = null;
+  /** Watches an embedded view's scroller for a height change — see syncEmbedPaneObserver. */
+  private embedPaneObserver: ResizeObserver | null = null;
+  /** The last non-zero scroller height the pane watch delivered, or null before its first. */
+  private embedPaneHeight: number | null = null;
 
   /** Cancel pending RAFs and timeouts, disconnect observers, and clear the
    *  window reference. Per-view — the observer and RAF sets differ. */
@@ -1421,14 +1424,11 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
-  /** Attach or release the embedded-view edge fade. Idempotent — the scroll
-   *  setup it is called from runs on every render. Standalone views never get
-   *  one, and neither does an uncapped embed: `embeddedHeight` 0 means "no
-   *  cap", so the scroller grows to its content and can never overflow,
-   *  leaving the controller with two edges that are always 0. */
+  /** Attach or release the embedded-view edge fade. Idempotent — the scroll setup it is called from runs on every render. Every embed gets one, capped or not: a snippet or a class from the CSS classes option can set or lift the cap over the view's Embedded height option, in CSS the view cannot read, and the fade's own ResizeObserver shows nothing while the scroller has no overflow. A standalone view never gets one, and a Canvas node is left out as the stylesheet's cap rule leaves it out, since the node sizes its view itself. */
   protected syncEmbedScrollFade(): void {
+    const embedEl = getBasesEmbedWrapper(this.scrollEl);
     const wanted =
-      this.isEmbedded && (this.lastRenderedSettings?.embeddedHeight ?? 0) > 0;
+      !!embedEl && !embedEl.classList.contains(CANVAS_NODE_EMBED_CLASS);
     if (wanted === !!this.embedScrollFade) return;
     if (wanted) {
       this.embedScrollFade = createEmbedScrollFade(
@@ -1444,6 +1444,45 @@ export abstract class CardViewShared extends BasesView {
   protected teardownEmbedScrollFade(): void {
     this.embedScrollFade?.destroy();
     this.embedScrollFade = null;
+  }
+
+  /** Re-run the view's own scroll work after an embedded pane changed height, without counting it as a user scroll: the virtual scroll sync that mounts the cards the pane now shows, and the fill check that loads more. */
+  protected abstract onEmbedPaneResize(): void;
+
+  /**
+   * Attach or release the embedded pane watch. Idempotent like the fade, and called beside it from the scroll setup every render runs; Canvas nodes get one too, since resizing a node changes the pane the same way.
+   *
+   * Failure it prevents: a cap raised by CSS with no re-render (a snippet, or a class from the CSS classes option) left the unmounted slots now inside the pane blank, and loaded nothing more until the next scroll.
+   *
+   * Expected to fire often: in an uncapped embed `.bases-view` follows its content, so every content-height change there is a delivery, which the views' gated handlers keep cheap.
+   */
+  protected syncEmbedPaneObserver(): void {
+    if (!this.isEmbedded) {
+      this.teardownEmbedPaneObserver();
+      return;
+    }
+    if (this.embedPaneObserver) return;
+    // A fresh observer's first delivery is its baseline, whatever an earlier one saw
+    this.embedPaneHeight = null;
+    // From the pane's own window: an observer constructed in another window never delivers for a popout's elements.
+    const RO = getOwnerWindow(this.scrollEl).ResizeObserver;
+    const observer = new RO((entries) => {
+      const height = entries[0]?.contentRect.height;
+      // Skipped: a hidden pane (a background tab, a collapsed callout) measures 0 and shows nothing to fill, and Masonry's sync frame, unlike Grid's, has no hidden-pane guard before it caches group offsets; the return is compared against the height last seen while shown
+      if (!height) return;
+      const previous = this.embedPaneHeight;
+      this.embedPaneHeight = height;
+      if (previous !== null && height !== previous) this.onEmbedPaneResize();
+    });
+    observer.observe(this.scrollEl);
+    this.embedPaneObserver = observer;
+  }
+
+  /** Release the embedded pane watch. Called wherever the fade is released: at teardown and on a document change. */
+  protected teardownEmbedPaneObserver(): void {
+    this.embedPaneObserver?.disconnect();
+    this.embedPaneObserver = null;
+    this.embedPaneHeight = null;
   }
 
   /**
@@ -1489,21 +1528,17 @@ export abstract class CardViewShared extends BasesView {
         // Every changed key is render-inert — the swipe and full-screen sync
         // above already applied them, and nothing else needs redoing.
         if (allChangesRenderInert(changedKeys)) return;
-        // Widths are measured from the property text, which only these keys change — any other re-render reuses them
-        if (anyChangeAffectsWidths(changedKeys)) {
-          resetPersistentWidthCache();
-        }
-        // Cached previews carry formatted timestamps and the omit and preserve rules, and a rendered display key moves renderHash alone — never settingsHash, whose change is what otherwise drops them
+        // Cached previews carry formatted timestamps and the omit rule, and a rendered display key moves renderHash alone — never settingsHash, whose change is what otherwise drops them
         if (anyChangeIsRenderedDisplay(changedKeys)) {
           this.contentCache.textPreviews = new WeakMap();
         }
         // The plugin's own listener has already written the new styles — it registered before any view
         if (anyChangeIsCssOnly(changedKeys)) this.remeasureTextMetrics();
-        // A tag or date separator style resizes property text in place: no render follows and no card resizes, so nothing else re-measures the pairs
-        if (anyCssOnlyChangeAffectsWidths(changedKeys))
-          this.remeasurePropertyPairs();
         // A CSS-only change takes the no-op pass, which is what runs the underfill check: Masonry's scroll resize observer ignores height decreases
         this.onDataUpdated();
+        // Truncation changes no card width, so no other pass re-reads which rows overflow or which link each ellipsis cuts
+        if (changedKeys.has('truncatePropertyValues'))
+          initializeScrollGradients(this.containerEl);
       })
     );
   }
@@ -1560,12 +1595,6 @@ export abstract class CardViewShared extends BasesView {
   protected remeasureTextMetrics(): void {
     initializeTextPreviewClamp(this.containerEl);
     this.runPosterReclipPass();
-  }
-
-  /** Re-measure the mounted cards' side-by-side property widths after a CSS-only change that resizes property text in place. */
-  protected remeasurePropertyPairs(): void {
-    if (!this.containerEl?.isConnected) return;
-    remeasureCardPairs(this.containerEl.querySelectorAll<HTMLElement>('.card'));
   }
 
   /** Size a content-hidden card to keep its layout height: contain-intrinsic-height sizes the content box, so the card's own vertical padding comes off. The one writer of that height, for the hidden-zone pass and a CSS padding change alike. */
@@ -1654,8 +1683,10 @@ export abstract class CardViewShared extends BasesView {
     this.teardownObservers();
 
     // A ResizeObserver constructed in the previous window stops delivering
-    // silently, so the fade is rebuilt from the new document on the next render.
+    // silently, so the fade and the pane watch are rebuilt from the new document
+    // on the next render.
     this.teardownEmbedScrollFade();
+    this.teardownEmbedPaneObserver();
     // Same for the reveal watch: the update that follows every document change re-arms it from the new window if the pane is still hidden.
     this.teardownHiddenRenderReveal();
 

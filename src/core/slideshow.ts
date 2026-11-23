@@ -14,6 +14,7 @@ import {
   clearFrame,
   frameRaw,
   heldFrame,
+  slideshowElementsOf,
   type SlideshowElements,
 } from './frame-state';
 import { firstUnbrokenIndex } from './viewer-navigation';
@@ -256,8 +257,8 @@ const WHEEL_RESUME_DELTA = 15;
 export interface SlideshowNavigatorOptions {
   /** Mutable array — spliced by the preload state's onBroken when a background prefetch finds a frame broken. A frame this navigator showed raw that then fails is marked broken by its own listeners instead, never spliced. */
   imageUrls: string[];
-  /** The embed and its two frame elements, re-read on every call: a finished slide swaps the roles. */
-  getElements: () => SlideshowElements | null;
+  /** The image embed holding the two frame elements, which the navigator re-reads by role on every use: a finished slide swaps the roles. */
+  imageEmbed: HTMLElement;
   /** Listener and timer cleanup signal. */
   signal: AbortSignal;
   /** This card's preload state. Every navigation made through `navigate` shows its frame through `focusFrame`, which claims the slot with that frame as focus; recovery and resets never claim. */
@@ -382,7 +383,7 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
 } {
   const {
     imageUrls,
-    getElements,
+    imageEmbed,
     signal,
     preloadState,
     onSlideChange,
@@ -390,6 +391,9 @@ export function createSlideshowNavigator(opts: SlideshowNavigatorOptions): {
     onAllFailed,
   } = opts;
   const animationDuration = opts.animationDuration ?? SLIDESHOW_ANIMATION_MS;
+  // Never cached: a finished slide swaps the two frame elements' roles
+  const getElements = (): SlideshowElements | null =>
+    slideshowElementsOf(imageEmbed);
 
   // The frame on screen's index as of the last step — only the fallback a step starts from once the set no longer holds that frame, nor either of its neighbors
   let currentIndex = 0;

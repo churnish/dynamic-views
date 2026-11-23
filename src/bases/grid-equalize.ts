@@ -3,8 +3,9 @@
  * takes the tallest image ratio in that row.
  *
  * Pure apart from the element writes — the view hands in its settings,
- * per-group items, column count and a computed-style reader — so tests drive
- * the shipped function rather than a copy of it.
+ * per-group items, column count, a computed-style reader and the image-set and
+ * ratio-cache lookups — so tests drive the shipped function rather than a copy
+ * of it.
  */
 
 import type { ResolvedSettings } from '../types';
@@ -17,25 +18,32 @@ export interface RowEqualizeConfig {
   /** Cards failing this contribute ratio 0 instead of their own value.
    *  Omitted = every matched card contributes. */
   hasRatio?: (el: HTMLElement) => boolean;
-  /** The format's Trim letterbox bars setting. Grid keeps the full slider height instead of trimming when it names Masonry alone or neither view. */
-  trimKey: 'trimCoverBars' | 'trimPosterBars';
   /** Remove the variable instead of writing 0 when no card in the row has a ratio. */
   clearWhenRowHasNoRatio?: boolean;
   cssVariable: string;
 }
 
-/** The view state one equalization pass reads. */
-export interface RowEqualizeContext {
+/** A row member as the pass reads it: the mounted element, else the image ratio it showed at its last unmount. */
+type RowEqualizeItem = Pick<VirtualItem, 'el' | 'lastKnownImageRatio'>;
+
+/** The view state one equalization pass reads. Generic over the view's item type, so memberImageUrls receives the items the view handed in. */
+export interface RowEqualizeContext<
+  Item extends RowEqualizeItem = RowEqualizeItem,
+> {
   settings: Pick<
     ResolvedSettings,
-    'imageFormat' | 'imageFit' | 'trimCoverBars' | 'trimPosterBars'
+    'imageFormat' | 'imageFit' | 'trimLetterboxBars'
   > | null;
   /** Consulted only after the format matches — see equalizeRowRatios. */
   isPaneCollapsed: () => boolean;
-  groups: ReadonlyMap<string | undefined, readonly Pick<VirtualItem, 'el'>[]>;
+  groups: ReadonlyMap<string | undefined, readonly Item[]>;
   columns: number;
   /** The card's computed --actual-aspect-ratio. */
   readAspectRatio: (el: HTMLElement) => string;
+  /** An unmounted member's image set, for the ratio cache. */
+  memberImageUrls: (item: Item) => readonly string[];
+  /** The ratio cached for a picture, if any. */
+  lookupCachedRatio: (src: string) => number | undefined;
 }
 
 /** Whether `config`'s equalization is in force for these settings — the same three tests equalizeRowRatios opens with, so the mount-time seed and the release-time pass agree on when a row ratio means anything. */
@@ -46,10 +54,22 @@ export function rowEqualizeApplies(
   if (!settings) return false;
   if (settings.imageFormat !== config.expectedFormat) return false;
   // Grid trims unless the setting names Masonry alone or neither view — the CSS takes the same gate from the setting's :not(-masonry, -none) body classes.
-  const trimBars = settings[config.trimKey];
+  const trimBars = settings.trimLetterboxBars;
   if (trimBars === 'masonry' || trimBars === 'none') return false;
   // A cropped image fills its box via object-fit, so it has no letterbox bars to trim and the CSS trim rules are gated to .image-fit-contain. Matches that gate — crop has no reader for the row variable.
   return settings.imageFit === 'contain';
+}
+
+/** The ratio cached for the first picture in `imageUrls` the cache knows, or 0 when it knows none. */
+function firstCachedRatio(
+  imageUrls: readonly string[],
+  lookupCachedRatio: (src: string) => number | undefined
+): number {
+  for (const url of imageUrls) {
+    const cached = lookupCachedRatio(url);
+    if (cached !== undefined) return cached;
+  }
+  return 0;
 }
 
 /**
@@ -58,9 +78,9 @@ export function rowEqualizeApplies(
  * then writes to avoid interleaved reflows. Used by both cover and poster
  * equalization.
  */
-export function equalizeRowRatios(
+export function equalizeRowRatios<Item extends RowEqualizeItem>(
   config: RowEqualizeConfig,
-  ctx: RowEqualizeContext
+  ctx: RowEqualizeContext<Item>
 ): void {
   // Format check first: it costs nothing, and one of the two equalize calls in every remeasure trio always mismatches. Reading clientHeight above it would make those calls force a layout flush — on a cover grid the poster pass's read lands right after the cover pass's --row-cover-aspect-ratio writes.
   if (ctx.settings?.imageFormat !== config.expectedFormat) return;
@@ -114,12 +134,33 @@ export function equalizeRowRatios(
       if (ratio > current) rowMaxes.set(row, ratio);
     }
 
+    // An anchor card can outlive its row mates' unmount, and a max over the mounted cards alone shrank its cover to its own ratio (measured on a jump away and back)
+    const mountedRows = new Set(
+      ratios.map(({ index }) => Math.floor(index / columns))
+    );
+    for (const row of mountedRows) {
+      const rowEnd = Math.min((row + 1) * columns, groupItems.length);
+      for (let i = row * columns; i < rowEnd; i++) {
+        const item = groupItems[i];
+        if (item.el) continue;
+        // Not lastKnownRowRatio, which the mount-time seed reads: it is the value this pass wrote, and feeding it back would hold a row at a height its images no longer have
+        let ratio = item.lastKnownImageRatio ?? 0;
+        if (ratio === 0) {
+          ratio = firstCachedRatio(
+            ctx.memberImageUrls(item),
+            ctx.lookupCachedRatio
+          );
+        }
+        if (ratio > (rowMaxes.get(row) ?? 0)) rowMaxes.set(row, ratio);
+      }
+    }
+
     // Write phase: all cards in a row get the row max — imageless cards
     // (ratio 0) match the tallest image.
     for (const { index, el } of ratios) {
       const row = Math.floor(index / columns);
       const maxRatio = rowMaxes.get(row) ?? 0;
-      // A row where nothing has a ratio yet. Covers must not be pinned at 0: padding-top: calc(0 * 100%) would paint the row collapsed until an image load's own scheduled pass repaired it, where the row should hold the slider until then. Removing hands the card back to the var() fallback chain, which ends at the slider.
+      // A row where nothing has a ratio yet. Covers remove the variable rather than pin 0, handing each card back to its own ratio, so a card whose shape arrives while this pass is held off (WebKit momentum) opens on its own; with no own ratio the var() chain ends at 0, and the row stays collapsed.
       // Posters keep the 0 — aspect-ratio: 1 / 0 degenerates to natural
       // height, which is what an all-imageless poster row is meant to get.
       if (maxRatio === 0 && config.clearWhenRowHasNoRatio) {
@@ -143,7 +184,6 @@ export const COVER_ROW_EQUALIZE: RowEqualizeConfig = {
     el.classList.contains('image-ratio-known') &&
     el.classList.contains('has-cover'),
   clearWhenRowHasNoRatio: true,
-  trimKey: 'trimCoverBars',
   cssVariable: '--row-cover-aspect-ratio',
 };
 
@@ -154,7 +194,6 @@ export const POSTER_ROW_EQUALIZE: RowEqualizeConfig = {
   // every card in the row resolves to the same height.
   matchCard: (el) => el.classList.contains('image-format-poster'),
   hasRatio: (el) => el.classList.contains('has-poster'),
-  trimKey: 'trimPosterBars',
   cssVariable: '--row-poster-aspect-ratio',
 };
 
@@ -191,7 +230,7 @@ function mountedMemberRatio(
   );
 }
 
-/** The tallest image ratio the model knows for one row, without a layout read. Per member, in order: a mounted element's inline row or own ratio, the ratio it showed at its last unmount, a ratio cached for any picture in its set, the row ratio it carried at its last unmount. 0 when nothing is known — the caller then leaves the slider fallback in place, which is what a Contain row with no loaded image holds. Failure it prevents (measured, iPad, Contain with Trim letterbox bars, slider 2.5): a remounting card whose first picture 404s measured 721px in the lane against its row's 232px, and an imageless card mounting first in its row measured 666px; either locked the whole row tall until the scroll-lock release, up to 3s later. */
+/** The tallest image ratio the model knows for one row, without a layout read. Per member, in order: a mounted element's inline row or own ratio, the ratio it showed at its last unmount, a ratio cached for any picture in its set, the row ratio it carried at its last unmount. 0 when nothing is known — the caller then writes nothing, and the row's covers stay collapsed until a shape is known. Failure it prevents (measured, iPad, Contain with Trim letterbox bars, slider 2.5): a remounting card whose first picture 404s measured 721px in the lane against its row's 232px, and an imageless card mounting first in its row measured 666px; either locked the whole row tall until the scroll-lock release, up to 3s later. */
 export function rowRatioFromModel(
   config: RowEqualizeConfig,
   members: readonly RowMemberRatioSource[],
@@ -207,13 +246,7 @@ export function rowRatioFromModel(
       ratio = member.lastKnownImageRatio;
     }
     if (ratio === 0) {
-      for (const url of member.imageUrls) {
-        const cached = lookupCachedRatio(url);
-        if (cached !== undefined) {
-          ratio = cached;
-          break;
-        }
-      }
+      ratio = firstCachedRatio(member.imageUrls, lookupCachedRatio);
     }
     if (ratio === 0 && member.lastKnownRowRatio !== undefined) {
       ratio = member.lastKnownRowRatio;
@@ -223,7 +256,7 @@ export function rowRatioFromModel(
   return rowMax;
 }
 
-/** Writes `rowRatio` as the card's row variable ahead of its first height read — in the WebKit lane, or in the grid on desktop — unless the card already carries one. A row the model knows nothing about gets what equalizeRowRatios would write for it: nothing for covers, leaving the slider fallback per the Contain rule, and 0 for posters, whose imageless and pending rows take natural height rather than the slider. Matched cards only: the same set equalizeRowRatios writes. */
+/** Writes `rowRatio` as the card's row variable ahead of its first height read — in the WebKit lane, or in the grid on desktop — unless the card already carries one. A row the model knows nothing about gets what equalizeRowRatios would write for it: nothing for covers, which stay collapsed until a shape is known, and 0 for posters, whose imageless and pending rows take natural height rather than the slider. Matched cards only: the same set equalizeRowRatios writes. */
 export function seedRowRatio(
   cardEl: HTMLElement,
   config: RowEqualizeConfig,

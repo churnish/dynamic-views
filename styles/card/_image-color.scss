@@ -170,8 +170,8 @@ body.theme-light
 
 .theme-dark .dynamic-views .card {
   --dynamic-views-image-icon-color: rgb(
-    from var(--dynamic-views-image-background-dimmed) calc(r + 60)
-      calc(g + 60) calc(b + 60)
+    from var(--dynamic-views-image-background-dimmed) calc(r + 60) calc(g + 60)
+      calc(b + 60)
   );
 }
 
@@ -249,10 +249,13 @@ body.theme-light
        cqmin because a row grows along the width. The advance counts a space as
        a quarter of a glyph — sizing a spaced pair as two left it 4px from the
        edges. The min() leaves a single glyph untouched: the divided term only
-       ever wins once there is more than one glyph. */
-    font-size: min(
-      55cqmin,
-      calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))
+       ever wins once there is more than one glyph.
+       The scale is the emoji glyph calibration, measured once per session:
+       Noto Color Emoji draws its square at 1.10em, so on Android it comes down
+       to match the 55% Lucide glyph, and it is 1 where the square fills the em. */
+    font-size: calc(
+      min(55cqmin, calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))) *
+        var(--dynamic-views-emoji-scale, 1)
     );
     line-height: 1;
     /* nowrap so the division is the only thing deciding the size, never a

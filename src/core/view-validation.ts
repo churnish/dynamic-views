@@ -25,16 +25,16 @@ export const VALID_VIEW_VALUES = {
   // Deliberately default-first rather than in the type union's order
   // ('dark' | 'light' | 'adapt'). Position carries NO meaning: repairEnumValue
   // resets an invalid value to VIEW_DEFAULTS[key], and nothing reads index 0 —
-  // imagePosition, iconPosition, subtitlePosition and rightSidePropertyPosition all
-  // lead with something other than their default. Leading with 'adapt' is a
+  // imagePosition, iconPosition, subtitlePosition and rightSidePropertyPosition
+  // all lead with something other than their default. Leading with 'adapt' is a
   // readability choice only, so a reorder here is safe if a reader prefers one.
   tint: ['adapt', 'dark', 'light'],
   imagePosition: ['left', 'right', 'top', 'bottom'],
   imageFit: ['crop', 'contain'],
   propertyNamePosition: ['hide', 'inline', 'above'],
-  rightSidePropertyPosition: ['left', 'column', 'right'],
   iconPosition: ['left', 'top', 'title'],
   subtitlePosition: ['above', 'below'],
+  rightSidePropertyPosition: ['left', 'column', 'right'],
   titleColor: TEXT_COLOR_PRESETS,
   iconColor: TEXT_COLOR_PRESETS,
   subtitleColor: TEXT_COLOR_PRESETS,
@@ -86,7 +86,7 @@ export type ViewSettingStore = 'yaml' | 'template';
  * Whether `value` carries the type `key` expects in the given store. A key with
  * no entry in VIEW_DEFAULTS_TYPES is not ours to judge and always passes.
  *
- * embeddedHeight is exempt on the YAML side only, because deleting a valid value is the worst outcome here: it rides a text control, so Bases YAML holds "300" where the default is a number, while a template stores the cap already parsed. minimumColumns needs no exemption — repairViewSettingsRecord settles it against its store's own rule before this check.
+ * A string embeddedHeight is exempt on the YAML side only, because deleting a valid value is the worst outcome here: it rides a text control, so Bases YAML holds "300" where the default is a number, while a template stores the cap already parsed. Any other type is still deleted, so a hand-edited `null` or list falls back to the default cap exactly as the reader resolves it (getEmbeddedHeight). minimumColumns needs no exemption although the two stores hold it as different types — repairViewSettingsRecord settles it against its store's own rule before this check.
  */
 export function hasExpectedValueType(
   key: string,
@@ -95,7 +95,8 @@ export function hasExpectedValueType(
 ): boolean {
   const expectedType = VIEW_DEFAULTS_TYPES[key];
   if (!expectedType) return true;
-  if (key === 'embeddedHeight' && store === 'yaml') return true;
+  if (key === 'embeddedHeight' && store === 'yaml' && typeof value === 'string')
+    return true;
   return typeof value === expectedType;
 }
 
@@ -137,15 +138,9 @@ export const VIEW_DEFAULTS_RANGES: Record<string, [number, number]> = {
 export const FRACTIONAL_VIEW_DEFAULTS = new Set<string>(['imageRatio']);
 
 /**
- * Resolve the embed height cap from a raw config value, in pixels, where 0 means
- * "no cap" — the sentinel both consumers already read.
+ * Resolve the embed height cap from a raw config value, in whole pixels, where 0 means "no cap".
  *
- * Deliberately outside VIEW_DEFAULTS_RANGES and its getNumber clamp: the setting
- * rides a text field, so Bases hands back a string that getNumber would reject,
- * and the field carries no ceiling because a tall pane can legitimately exceed
- * any number one would pick. Every value that is not a whole pixel count of 1 or
- * more — empty, 0, negative, fractional below 1, free text — lifts the cap
- * silently, so typing "0" shows the cap lift rather than an error state.
+ * Deliberately outside VIEW_DEFAULTS_RANGES and its getNumber clamp: the setting rides a text field, so Bases hands back a string that getNumber would reject, and the field carries no ceiling because a tall pane can legitimately exceed any number one would pick. Every value that is not a whole pixel count of 1 or more — empty, 0, negative, fractional below 1, free text — lifts the cap silently, so typing "0" shows the cap lift rather than an error state.
  */
 export function parseEmbeddedHeight(value: unknown): number {
   const numeric =
@@ -165,6 +160,16 @@ export function parseEmbeddedHeight(value: unknown): number {
 // and -5 into a 5px cap, inventing a value the user never typed.
 function normalizeNumericText(raw: string): string {
   return raw.trim().replace(/[\s,]/g, '').replace(/px$/i, '');
+}
+
+/**
+ * The Embedded height text field's form of a cap: the whole pixel count, or an empty field for no cap.
+ *
+ * No cap is written as an empty field, never `0` and never deleted: the 800 default means an absent key caps the embed, so only a stored value can keep it uncapped, and an empty field shows the placeholder that names it.
+ */
+export function formatEmbeddedHeight(value: unknown): string {
+  const px = parseEmbeddedHeight(value);
+  return px > 0 ? String(px) : '';
 }
 
 /** A stored template's repair (cleanupTemplateSettings, persistence.ts). */
@@ -293,31 +298,26 @@ export function repairViewSettingsRecord(
   for (const key of Object.keys(VIEW_DEFAULTS) as (keyof ViewDefaults)[]) {
     // minimumColumns was settled in the loop above, by its store's own rule
     if (key === 'minimumColumns') continue;
-    const value = record[key];
+    let value = record[key];
     if (value === undefined) continue;
 
-    const isDefault =
-      normalizeEmbeddedHeight && key === 'embeddedHeight'
-        ? parseEmbeddedHeight(value) === VIEW_DEFAULTS[key]
-        : value === VIEW_DEFAULTS[key];
+    if (normalizeEmbeddedHeight && key === 'embeddedHeight') {
+      // Bases' text control assigns its value only when it is a string, so a number here — hand-edited, or injected from a template — leaves the field blank while the cap is live. Normalized before the default check, so a value a template preserves still shows the cap the view is using.
+      const normalized = formatEmbeddedHeight(value);
+      if (value !== normalized) {
+        record[key] = normalized;
+        changed = true;
+      }
+      value = parseEmbeddedHeight(normalized);
+    }
 
-    if (isDefault) {
+    if (value === VIEW_DEFAULTS[key]) {
       // Preserve if the active template would change the effective default.
       if (template && key in template) continue;
       if (options.store === 'yaml' && options.keepDefaultEqualKeys?.has(key))
         continue;
       delete record[key];
       changed = true;
-    } else if (normalizeEmbeddedHeight && key === 'embeddedHeight') {
-      // Bases' text control assigns its value only when it is a string, so a
-      // number here — hand-edited, or injected from a template — leaves the
-      // field blank while the cap is live. Store the parsed string form so the
-      // field always shows the cap the view is actually using.
-      const normalized = String(parseEmbeddedHeight(value));
-      if (record[key] !== normalized) {
-        record[key] = normalized;
-        changed = true;
-      }
     }
   }
 

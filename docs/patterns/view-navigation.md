@@ -2,7 +2,7 @@
 title: View navigation
 description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, image fixtures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-23
 ---
 # View navigation
 
@@ -152,7 +152,6 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `image-fit-contain` | Image fit mode: contain |
 | `is-grouped` | View has groupBy enabled |
 | `title-single-line` | `titleLines` is 1 |
-| `subtitle-scroll` | `subtitleLines` is 1 AND the Scroll one-line subtitles plugin setting (`subtitleOverflowScroll`) is on — gates both the scroll rules and their wrap counterparts |
 | `dynamic-views-subtitle-position-{above\|below}` | Subtitle placement |
 
 ## Toolbar structure

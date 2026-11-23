@@ -27,16 +27,15 @@ import { createBasesConfigStub } from '../helpers/bases-config';
 // from a copied table makes a row disappear from the schema under test.
 vi.mock('../../src/constants', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/constants')>();
-  // Two deliberate fixture deviations from the shipped defaults, so a row's
+  // One deliberate fixture deviation from the shipped defaults, so a row's
   // default is read from this table rather than matching it by coincidence.
   const deviations = {
-    rightSidePropertyPosition: 'right',
     urlProperty: 'url',
   } as const;
   return {
     ...actual,
     VIEW_DEFAULTS: { ...actual.VIEW_DEFAULTS, ...deviations },
-    // The schema reads its defaults through effectiveViewDefaults, whose own VIEW_DEFAULTS binding the override above cannot reach — neither key is minimumColumns, so layering them last matches layering them first.
+    // The schema reads its defaults through effectiveViewDefaults, whose own VIEW_DEFAULTS binding the override above cannot reach — urlProperty is not minimumColumns, so layering it last matches layering it first.
     effectiveViewDefaults: (viewKind?: ViewKind) => ({
       ...actual.effectiveViewDefaults(viewKind),
       ...deviations,
@@ -438,6 +437,28 @@ describe('readBasesSettings — subtitlePosition', () => {
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').subtitlePosition
     ).toBe('below');
+  });
+});
+
+describe('readBasesSettings — rightSidePropertyPosition', () => {
+  it.each(['left', 'column', 'right'])(
+    'reads the right-side property position %s from config',
+    (rightSidePropertyPosition) => {
+      const config = createMockConfig({ rightSidePropertyPosition }, []);
+      expect(
+        readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid')
+          .rightSidePropertyPosition
+      ).toBe(rightSidePropertyPosition);
+    }
+  );
+
+  // The value becomes a container class name, so an out-of-list one must not pass through
+  it('resolves an out-of-list position to column', () => {
+    const config = createMockConfig({ rightSidePropertyPosition: 'center' }, []);
+    expect(
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid')
+        .rightSidePropertyPosition
+    ).toBe('column');
   });
 });
 
@@ -1120,6 +1141,7 @@ describe('readBasesSettings — embeddedHeight', () => {
     expect(read(420.6)).toBe(421);
   });
 
+  // A cleared field is stored as text, so it lifts the cap rather than falling back to the 800 default
   it.each([
     ['empty', ''],
     ['whitespace', '   '],
@@ -1130,6 +1152,19 @@ describe('readBasesSettings — embeddedHeight', () => {
     ['free text', 'abc'],
   ])('lifts the cap for %s', (_label, value) => {
     expect(read(value)).toBe(0);
+  });
+
+  it('caps at the 800 default when the key is absent', () => {
+    expect(read(undefined)).toBe(800);
+  });
+
+  // Neither the text control nor a template can hold one, so it reads as absent, matching the repair that deletes it
+  it.each([
+    ['a null', null],
+    ['a list', ['300']],
+    ['a boolean', true],
+  ])('caps at the default for %s', (_label, value) => {
+    expect(read(value)).toBe(800);
   });
 
   it('falls back to the template default when the key is absent', () => {
@@ -1399,6 +1434,42 @@ describe('getBasesViewOptions — icon rows', () => {
     );
     expect('title' in findItem(opts, 'iconPosition').options).toBe(offered);
   });
+
+  // A titleless view draws a stored `Title` at `Top`, and the dropdown, which has no `Title` there, would open blank. Building the menu resets the stored value so both show Top.
+  it('resets a stored Title position when the view shows no title', () => {
+    const config = createBasesConfigStub(
+      { titleProperty: '', iconProperty: 'note.icon', iconPosition: 'title' },
+      { order: ['note.icon'], live: true }
+    );
+    getBasesViewOptions('grid', config as any);
+    expect(config.set).toHaveBeenCalledWith('iconPosition', null);
+    expect(config.get('iconPosition')).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'the view shows a title',
+      { titleProperty: 'note.title', iconPosition: 'title' },
+      {},
+    ],
+    [
+      'the position is not Title',
+      { titleProperty: '', iconPosition: 'left' },
+      {},
+    ],
+    [
+      'the view lives in a code block',
+      { titleProperty: '', iconPosition: 'title' },
+      { file: false as const },
+    ],
+  ])('keeps the stored position when %s', (_label, values, extra) => {
+    const config = createBasesConfigStub(
+      { iconProperty: 'note.icon', ...values },
+      { order: ['note.title', 'note.icon'], live: true, ...extra }
+    );
+    getBasesViewOptions('grid', config as any);
+    expect(config.set).not.toHaveBeenCalled();
+  });
 });
 
 describe('getBasesViewOptions — property order and role-claim gates', () => {
@@ -1559,6 +1630,169 @@ describe('getBasesViewOptions — getDisplayablePropertyCount staleness', () => 
   });
 });
 
+// A card narrower than the compact breakpoint stacks every pair, and no pane width widens a card to cardSize + (cardSize + gap) / minColumns, so at or below the breakpoint neither row can change anything.
+describe('getBasesViewOptions — side-by-side rows when no card can leave compact mode', () => {
+  afterEach(() => {
+    Platform.isPhone = false;
+  });
+
+  /** Both side-by-side rows' shouldHide(), for a view showing two property rows unless `order` says otherwise. */
+  const sideBySideRowsHidden = (
+    values: Record<string, unknown>,
+    kind: ViewKind = 'grid',
+    order = ['note.a', 'note.b']
+  ): boolean[] => {
+    const options = getBasesViewOptions(
+      kind,
+      createMockConfig(values, order) as any
+    );
+    return ['showPropertiesSideBySide', 'invertPropertyPairing'].map((key) =>
+      findItem(options, key).shouldHide()
+    );
+  };
+
+  it.each([
+    ['one', 190, true],
+    ['one', 200, false],
+    ['two', 250, true],
+    ['two', 260, false],
+  ] as const)(
+    'with minimum columns %s at the default gap, card size %d hides them: %s',
+    (minimumColumns, cardSize, hidden) => {
+      expect(sideBySideRowsHidden({ minimumColumns, cardSize })).toEqual([
+        hidden,
+        hidden,
+      ]);
+    }
+  );
+
+  // A bound of exactly 390 is reachable only through pixel snapping; one step of gap above it leaves a pane width with a 390px card.
+  it.each([
+    ['one', 190, 10, true],
+    ['one', 190, 12, false],
+    ['two', 250, 30, true],
+    ['two', 250, 32, false],
+  ] as const)(
+    'with minimum columns %s, card size %d and gap %d at the 390 boundary hides them: %s',
+    (minimumColumns, cardSize, cardGap, hidden) => {
+      expect(
+        sideBySideRowsHidden({ minimumColumns, cardSize, cardGap })
+      ).toEqual([hidden, hidden]);
+    }
+  );
+
+  it.each([
+    ['grid', 190, 200],
+    ['masonry', 250, 260],
+  ] as const)(
+    "reads %s's own minimum columns default while nothing is stored",
+    (kind, hiddenAt, shownAt) => {
+      expect(sideBySideRowsHidden({ cardSize: hiddenAt }, kind)).toEqual([
+        true,
+        true,
+      ]);
+      expect(sideBySideRowsHidden({ cardSize: shownAt }, kind)).toEqual([
+        false,
+        false,
+      ]);
+    }
+  );
+
+  // Grid's own default of one column would put a 250 card's widest at 508 and show the rows.
+  it('reads the minimum columns a switch from Masonry carries over', () => {
+    const config = createMockConfig({ cardSize: 250 }, ['note.a', 'note.b']);
+    recordConfigKind(config, 'masonry');
+    const item = findItem(
+      getBasesViewOptions('grid', config as any),
+      'showPropertiesSideBySide'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('uses the fixed phone gap on phone, not the stored card gap', () => {
+    const values = { minimumColumns: 'one', cardSize: 190, cardGap: 64 };
+    expect(sideBySideRowsHidden(values)).toEqual([false, false]);
+    Platform.isPhone = true;
+    expect(sideBySideRowsHidden(values)).toEqual([true, true]);
+  });
+
+  it.each([
+    ['one', 20, 180, 190],
+    ['two', 40, 240, 250],
+  ] as const)(
+    'with minimum columns %s, a %dpx gap lowers the threshold to card size %d',
+    (minimumColumns, cardGap, hiddenAt, shownAt) => {
+      expect(
+        sideBySideRowsHidden({ minimumColumns, cardGap, cardSize: hiddenAt })
+      ).toEqual([true, true]);
+      expect(
+        sideBySideRowsHidden({ minimumColumns, cardGap, cardSize: shownAt })
+      ).toEqual([false, false]);
+    }
+  );
+
+  it('still hides them for a single property row at a card size that fits pairs', () => {
+    expect(sideBySideRowsHidden({ cardSize: 800 }, 'grid', ['note.a'])).toEqual(
+      [true, true]
+    );
+  });
+});
+
+// The row places the right-hand field of a pair, so it shows only where a pair can form
+describe('getBasesViewOptions — right-side property position row', () => {
+  const positionRowHidden = (
+    values: Record<string, unknown>,
+    order = ['note.a', 'note.b']
+  ): boolean =>
+    findItem(
+      getBasesViewOptions('grid', createMockConfig(values, order) as any),
+      'rightSidePropertyPosition'
+    ).shouldHide();
+
+  it('shows with side by side on', () => {
+    expect(positionRowHidden({ showPropertiesSideBySide: true })).toBe(false);
+  });
+
+  it('hides for at most one displayable property', () => {
+    expect(
+      positionRowHidden({ showPropertiesSideBySide: true }, ['note.a'])
+    ).toBe(true);
+  });
+
+  it('hides when every card stays stacked', () => {
+    expect(
+      positionRowHidden({
+        showPropertiesSideBySide: true,
+        minimumColumns: 'one',
+        cardSize: 190,
+      })
+    ).toBe(true);
+  });
+
+  it('hides with side by side off and no property listed to pair', () => {
+    expect(positionRowHidden({ showPropertiesSideBySide: false })).toBe(true);
+  });
+
+  it('shows with side by side off and a property listed to pair', () => {
+    expect(
+      positionRowHidden({
+        showPropertiesSideBySide: false,
+        invertPropertyPairing: 'a',
+      })
+    ).toBe(false);
+  });
+
+  // Parsed as the renderer parses it: separators alone name no property
+  it('hides with side by side off and a list of only separators', () => {
+    expect(
+      positionRowHidden({
+        showPropertiesSideBySide: false,
+        invertPropertyPairing: ' , ',
+      })
+    ).toBe(true);
+  });
+});
+
 describe('getBasesViewOptions — slider bounds match VIEW_DEFAULTS_RANGES', () => {
   it.each(Object.keys(VIEW_DEFAULTS_RANGES))(
     '%s slider bounds equal its range entry',
@@ -1584,20 +1818,6 @@ describe('getBasesViewOptions — typed boolean gate reads', () => {
       'textPreviewLines'
     );
     expect(item.shouldHide()).toBe(false);
-  });
-
-  it('hides the right-side property position row when showPropertiesSideBySide is a non-boolean string', () => {
-    const config = createMockConfig({ showPropertiesSideBySide: 'true' }, [
-      'note.a',
-      'note.b',
-    ]) as any;
-    // The string "true" fails the type check and falls back to the false
-    // default, so the row stays hidden even with two displayable properties.
-    const item = findItem(
-      getBasesViewOptions('grid', config),
-      'rightSidePropertyPosition'
-    );
-    expect(item.shouldHide()).toBe(true);
   });
 });
 
@@ -1785,13 +2005,25 @@ describe('getBasesViewOptions — Embedded height row', () => {
     expect(item.shouldHide).toBeUndefined();
   });
 
-  it('renders as an empty text field showing the 600 placeholder', () => {
+  // A cleared field means no cap, so the placeholder has to say so
+  it('renders as a text field showing the 800 default and a placeholder naming the cleared state', () => {
     const item = findItem(getBasesViewOptions('grid'), 'embeddedHeight');
     expect(item.type).toBe('text');
-    expect(item.default).toBe('');
-    expect(item.placeholder).toBe('600');
+    expect(item.default).toBe('800');
+    expect(item.placeholder).toBe('No limit');
     // No max: a tall pane can legitimately exceed any ceiling worth picking
     expect(item.max).toBeUndefined();
+  });
+
+  it("shows a template's no cap as an empty field", () => {
+    const persistenceManager = {
+      getSettingsTemplate: vi.fn(() => ({ embeddedHeight: 0 })),
+    };
+    const item = findItem(
+      getBasesViewOptions('grid', undefined, persistenceManager),
+      'embeddedHeight'
+    );
+    expect(item.default).toBe('');
   });
 });
 
@@ -1831,8 +2063,18 @@ describe('extractBasesTemplate — embedded height', () => {
     expect(result.embeddedHeight).toBe(5000);
   });
 
+  // No cap differs from the 800 default, so a new view seeded from the template stays uncapped
   it.each(['', '0', '-5', 'abc'])(
-    'omits an embedded height of %j, which means no cap',
+    'stores an embedded height of %j as the no-cap 0',
+    (raw) => {
+      const config = createMockConfig({ embeddedHeight: raw }, []);
+      const result = extractBasesTemplate(config, 'grid');
+      expect(result.embeddedHeight).toBe(0);
+    }
+  );
+
+  it.each(['800', '800px'])(
+    'omits an embedded height of %j, the default',
     (raw) => {
       const config = createMockConfig({ embeddedHeight: raw }, []);
       const result = extractBasesTemplate(config, 'grid');
@@ -2067,5 +2309,43 @@ describe('getBasesViewOptions — settings template merge', () => {
       ).default
     ).toBe(VIEW_DEFAULTS.cardSize);
     expect(persistenceManager.getSettingsTemplate).not.toHaveBeenCalled();
+  });
+});
+
+// A bare stored name is read the way Obsidian's own getAsPropertyId reads it: the note property of that name, or the file itself for a bare `file`. Both the read path and the settings panel gate agree on it.
+describe('readBasesSettings — bare property ids read as Obsidian reads them', () => {
+  it('blanks a bare title whose only displayed namesake is a file property', () => {
+    const config = createMockConfig({ titleProperty: 'name' }, ['file.name']);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.titleProperty).toBe('');
+  });
+
+  it('blanks a bare icon property whose only displayed namesake is a formula', () => {
+    const config = createMockConfig({ iconProperty: 'glyph' }, [
+      'formula.glyph',
+    ]);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.iconProperty).toBe('');
+  });
+
+  it('keeps a bare `file` title when the file itself is displayed', () => {
+    const config = createMockConfig({ titleProperty: 'file' }, ['file.file']);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.titleProperty).toBe('file');
+  });
+
+  it('hides the title rows exactly when the read path blanks the title', () => {
+    const blanked = createMockConfig({ titleProperty: 'name' }, [
+      'file.name',
+    ]) as any;
+    const kept = createMockConfig({ titleProperty: 'name' }, [
+      'note.name',
+    ]) as any;
+    expect(
+      findItem(getBasesViewOptions('grid', blanked), 'titleLines').shouldHide()
+    ).toBe(true);
+    expect(
+      findItem(getBasesViewOptions('grid', kept), 'titleLines').shouldHide()
+    ).toBe(false);
   });
 });

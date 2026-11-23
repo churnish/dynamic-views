@@ -88,7 +88,7 @@ updated: 2026-11-23
 - SCSS source lives in [styles/](../styles/), compiled via `npm run css` (Dart Sass, no autoprefixer) to `styles.css`.
 - Entry point: [main.scss](../styles/main.scss).
 - Card-specific partials: [styles/card/](../styles/card/).
-- Display settings — card typography, image, and layout options — are typed plugin settings (`DisplaySettings` in [types.ts](../src/types.ts)). [display-styles.ts](../src/core/display-styles.ts) writes them onto every open document (main window and popouts) as body classes and CSS variables the stylesheet reads.
+- Display settings — card typography, image, and layout options — are typed plugin settings (`DisplaySettings` in [types.ts](../src/types.ts)). [display-styles.ts](../src/core/display-styles.ts) writes them onto every open document (main window and popouts) as body classes the stylesheet reads.
 - Derived CSS custom properties are defined in [_variables.scss](../styles/_variables.scss).
 - See [patterns/css-variable-wrapping.md](patterns/css-variable-wrapping.md) for conventions.
 

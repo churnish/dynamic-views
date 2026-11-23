@@ -123,7 +123,7 @@ $hue-presets: ();
 // Routed through a variable rather than a bare `color`, exactly like the title:
 // the icon's hover arm lightens the resting colour in place, and only a single
 // variable every arm writes gives it one thing to read. `color` on the span
-// reaches the glyph because `.card-title-icon svg` declares `color: inherit`
+// reaches the glyph because `.card-title-icon :is(svg, img)` declares `color: inherit`
 // and Lucide paints with currentColor.
 // `title-icon`, not `icon`: --dynamic-views-icon-color is already taken, by the
 // body-level wrapper for Obsidian's --icon-color that the image viewer's close

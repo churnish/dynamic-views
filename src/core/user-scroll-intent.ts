@@ -41,6 +41,8 @@ export function watchUserScrollIntent(
 ): () => void {
   const onWheel = () => fire();
   const onTouchStart = () => fire();
+  // A finger already down when the watch starts raises no touchstart, so its drag is caught on the first move instead.
+  const onTouchMove = () => fire();
   // Covers scrollbar drag and middle-click autoscroll, neither of which raises wheel, touchstart or keydown.
   const onPointerDown = () => fire();
   const onKeydown = (e: KeyboardEvent) => {
@@ -61,12 +63,14 @@ export function watchUserScrollIntent(
   function dispose(): void {
     scrollEl.removeEventListener('wheel', onWheel, CAPTURE);
     scrollEl.removeEventListener('touchstart', onTouchStart, CAPTURE);
+    scrollEl.removeEventListener('touchmove', onTouchMove, CAPTURE);
     scrollEl.removeEventListener('pointerdown', onPointerDown, CAPTURE);
     scrollEl.removeEventListener('keydown', onKeydown);
   }
 
   scrollEl.addEventListener('wheel', onWheel, CAPTURE_PASSIVE);
   scrollEl.addEventListener('touchstart', onTouchStart, CAPTURE_PASSIVE);
+  scrollEl.addEventListener('touchmove', onTouchMove, CAPTURE_PASSIVE);
   scrollEl.addEventListener('pointerdown', onPointerDown, CAPTURE);
   scrollEl.addEventListener('keydown', onKeydown);
 

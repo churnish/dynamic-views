@@ -33,7 +33,7 @@ export interface PropertyNameMaps {
 }
 
 /**
- * Build both lookup maps from the documented Bases API: BasesViewConfig.getDisplayName() and BasesView.allProperties (both since 1.10.0).
+ * Build both lookup maps from the documented Bases API: BasesViewConfig.getDisplayName() over BasesView.allProperties and the view's shown properties from BasesViewConfig.getOrder() (all since 1.10.0).
  *
  * One pass for both because the settings read that calls this runs on every data update, and a pass per map asked getDisplayName twice for every property.
  */
@@ -43,7 +43,8 @@ export function buildPropertyNameMaps(
 ): PropertyNameMaps {
   const displayToSyntax: Record<string, string> = {};
   const syntaxToDisplay: Record<string, string> = {};
-  for (const propertyId of allProperties) {
+  // allProperties lists only properties present in the view's notes, so a shown property no note carries yet would print its raw name.
+  for (const propertyId of new Set([...allProperties, ...config.getOrder()])) {
     const displayName = config.getDisplayName(propertyId);
     if (!displayName) continue;
     displayToSyntax[displayName] = propertyId;

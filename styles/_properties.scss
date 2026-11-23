@@ -1,3 +1,5 @@
+@use 'card/poster';
+
 .dynamic-views {
   .property-pair {
     display: flex;
@@ -7,24 +9,6 @@
     min-width: 0;
   }
 
-  /* Hide pairs pending first measurement — fallback for async paths
-     (ResizeObserver, content-visibility toggle). Sync measurement
-     applies .property-measured before first paint in normal flow. */
-  .property-pair:not(.property-measured) {
-    visibility: hidden;
-  }
-
-  /* Column mode: measurement skipped — visible immediately */
-  &.dynamic-views-paired-property-column
-    .property-pair:not(.property-measured) {
-    visibility: visible;
-  }
-
-  /* Compact mode: measurement skipped — visible immediately */
-  .card.compact-mode .property-pair:not(.property-measured) {
-    visibility: visible;
-  }
-
   /* Compact mode: pairs always stack. gap matches the .card-properties container gap. */
   .card.compact-mode .property-pair {
     flex-direction: column;
@@ -32,70 +16,9 @@
     gap: var(--size-4-2);
   }
 
-  .card.compact-mode .property-pair .property,
-  .card.compact-mode .property-pair.property-measured .property {
+  .card.compact-mode .property-pair .property {
     width: auto !important;
     max-width: 100% !important;
-  }
-
-  /* Inert on a stacked pair's height axis — kept only to defeat the measured state's fixed flex basis. */
-  .card.compact-mode .property-pair .pair-left,
-  .card.compact-mode .property-pair.property-measured .pair-left {
-    flex: 1 1 auto !important;
-  }
-
-  /* Defeats the fixed width .property-pair.property-measured .pair-right sets — compact mode needs content-sized right column */
-  .card.compact-mode .property-pair .pair-right,
-  .card.compact-mode .property-pair.property-measured .pair-right {
-    flex: 0 1 auto !important;
-    margin-left: 0 !important;
-  }
-
-  /* Left mode compact: no flex-grow on pair-left — extra space flows to end of row,
-     keeping both properties clustered left instead of pushing pair-right to card edge. */
-  &.dynamic-views-paired-property-left
-    .card.compact-mode
-    .property-pair
-    .pair-left,
-  &.dynamic-views-paired-property-left
-    .card.compact-mode
-    .property-pair.property-measured
-    .pair-left {
-    flex: 0 1 auto !important;
-  }
-
-  /* Column mode compact: matches the left side's flex so both sides agree. Inert on a stacked pair's height axis, kept to defeat the measured state's fixed flex basis. */
-  &.dynamic-views-paired-property-column
-    .card.compact-mode
-    .property-pair
-    .pair-right,
-  &.dynamic-views-paired-property-column
-    .card.compact-mode
-    .property-pair.property-measured
-    .pair-right {
-    flex: 1 1 auto !important;
-  }
-
-  /* Stacked: reset right-mode order reversal — in vertical stack, name-then-value
-     is the natural reading order (order reversal only makes sense side-by-side). */
-  .card.compact-mode .property-pair .pair-right .property-name-inline {
-    order: 0;
-  }
-
-  .card.compact-mode .property-pair .pair-right .property-content {
-    order: 0;
-  }
-
-  /* Stacked: reset right-mode alignment — full-width stacked properties should all
-     left-align for consistent reading flow (right-alignment only for side-by-side). */
-  .card.compact-mode .property-pair .pair-right .property-content,
-  .card.compact-mode .property-pair .pair-right .property-content-wrapper {
-    justify-content: flex-start;
-  }
-
-  .card.compact-mode .property-pair .pair-right .property-name,
-  .card.compact-mode .property-pair .pair-right .property-name-inline {
-    text-align: left;
   }
 
   /* Meta-field: scrollable container */
@@ -159,47 +82,10 @@
     width: 100%;
   }
 
-  /* During measurement: wrapper shouldn't constrain content */
-  .property-pair.property-measuring .property-content-wrapper {
-    width: auto !important;
-    max-width: none !important;
-    overflow-x: visible !important;
-    flex: 0 1 auto !important; /* Override flex: 1 1 0 from inline name mode to allow natural sizing */
-  }
-
-  /* During measurement: fields shouldn't constrain content */
-  .property-pair.property-measuring .property-content {
-    width: max-content !important;
-    max-width: none !important;
-  }
-
-  .property-pair.property-measuring .property {
-    width: auto !important;
-    max-width: none !important;
-    flex: 0 0 auto !important; /* Override flex: 1 1 0 to prevent equal distribution */
-  }
-
-  /* During measurement: remove min-width to allow natural sizing */
-  .property-pair.property-measuring .property-content {
-    min-width: 0 !important;
-  }
-
-  /* Default unmeasured state: natural content width to avoid snap when measurement applies */
+  /* Two equal halves */
   .property-pair .property {
-    flex: 0 1 auto;
+    flex: 1 1 0;
     max-width: 50%;
-  }
-
-  /* Right-side property: push to card edge in right-position mode (default).
-     Measured: field widths fill the row, auto margin resolves to 0.
-     Unmeasured: absorbs leftover space so right content sits flush at card edge.
-     Left/column modes: pair-right sits adjacent to pair-left, no push. */
-  &:not(.dynamic-views-paired-property-left):not(
-      .dynamic-views-paired-property-column
-    )
-    .property-pair
-    .pair-right {
-    margin-left: auto;
   }
 
   /* Collapsed pair partner: expand visible property to full width.
@@ -210,38 +96,9 @@
     flex: 1 1 auto;
   }
 
-  /* Column mode: 50-50 split (measurement is skipped, so this is the final state) */
-  &.dynamic-views-paired-property-column .property-pair .property {
-    flex: 1 1 0;
-  }
-
-  /* Column mode: orphan (unpaired) property stays at half-width to preserve grid structure.
-     .has-pairs ensures this only applies when pairing is active — without it,
-     all properties get constrained to 50% when pairing is off (no .property-pair wrappers). */
-  &.dynamic-views-paired-property-column
-    .card-properties.has-pairs
-    > .property {
+  /* An unpaired row lines up with the left half; stacked compact cards have no halves to line up with. .has-pairs limits this to containers holding a pair — without it, every row would be held to half width when pairing is off. */
+  .card:not(.compact-mode) .card-properties.has-pairs > .property {
     max-width: 50%;
-  }
-
-  /* Odd fields (left side) use --field1-width */
-  .property-pair.property-measured .pair-left {
-    width: var(--field1-width);
-    flex: 0 0 auto;
-    max-width: none;
-  }
-
-  /* Even fields (right side) use --field2-width */
-  .property-pair.property-measured .pair-right {
-    width: var(--field2-width);
-    flex: 0 0 auto;
-    max-width: none;
-  }
-
-  /* Measured state: wrapper fills calculated field width */
-  .property-pair.property-measured .property-content-wrapper {
-    flex: 1 1 auto;
-    min-width: 0;
   }
 
   /* Property name (above mode) */
@@ -295,7 +152,7 @@
     }
   }
 
-  /* Scoped to the property rows: a property-driven subtitle also renders .property-content and takes the subtitle's weight instead. Outline, Fill and Plain text tags inherit this weight through their `all: unset` reset. */
+  /* Scoped to the property rows: a property-driven subtitle also renders .property-content and takes the subtitle's weight instead. Tags inherit this weight through their `all: unset` reset. */
   .card-properties .property-content {
     font-weight: var(--dynamic-views-font-weight);
   }
@@ -388,37 +245,18 @@
     color: var(--dynamic-views-text-faint);
     opacity: 1;
   }
-
-  /* Inline wrapper keeps the date one flex item: a whitespace-only separator would collapse to zero width as a child of the inline-flex timestamp wrapper */
-  .date-wrapper {
-    display: inline;
-  }
-
-  /* No user-select: none — unlike path separators, copied dates must keep their punctuation */
-  .date-separator {
-    opacity: 0.5;
-    /* Approximates the air native gets from Chromium reserving a fixed-width box per
-       date field. Padding is the only way to reproduce it — the separator pseudo in a
-       real date input is layout-inert. */
-    padding: 0 var(--dynamic-views-separator-spacing);
-  }
-
-  .date-separator-spaced {
-    padding: 0;
-  }
 }
 
-/* Over an image, all three separators fade through their own colour instead of through element opacity, at the same 70% that --dynamic-views-text-faint uses. Poster and backdrop composite card text over a photograph, and element opacity blends the glyph with whatever pixels sit behind it rather than with the text around it — so a separator read as a different weight from the faint text beside it depending on the image. A colour alpha fades the glyph against the text it belongs to, which is what makes the two match. */
+/* Over an image, the path and list separators fade through their own colour instead of through element opacity, at the same 70% that --dynamic-views-text-faint uses. Poster and backdrop composite card text over a photograph, and element opacity blends the glyph with whatever pixels sit behind it rather than with the text around it — so a separator read as a different weight from the faint text beside it depending on the image. A colour alpha fades the glyph against the text it belongs to, which is what makes the two match. */
 /* currentColor on the `color` property itself resolves to the INHERITED colour, so each separator lands at 70% of its own property's text — colour presets are honoured for free, and this stays 70% of that rather than a fixed faint token. Keep this in step with the faint alpha in overlay-text-colors(): the two are matched on purpose, and a separator a step lighter than the faint text beside it is the mismatch this rule exists to prevent. */
-/* opacity: 1 is load-bearing: without it the generic 0.5 rules that .path-separator, .date-separator and .list-separator each carry still apply and the two dims multiply. */
-/* The three classes are nested as children rather than written as a trailing :is() list. Blink buckets a rule by its rightmost compound and only descends into :is() when the list is a single complex selector, so a bare multi-argument :is() with no class beside it lands the rule in the universal bucket, where it is tested against every element of every style recalc in every document. Specificity is unchanged: :is() scores its heaviest argument, and each arm is one class. The :is() on .card is fine — a non-rightmost :is() does not affect bucketing. */
+/* opacity: 1 is load-bearing: without it the generic 0.5 rules that .path-separator and .list-separator each carry still apply and the two dims multiply. */
+/* The two classes are nested as children rather than written as a trailing :is() list. Blink buckets a rule by its rightmost compound and only descends into :is() when the list is a single complex selector, so a bare multi-argument :is() with no class beside it lands the rule in the universal bucket, where it is tested against every element of every style recalc in every document. Specificity is unchanged: :is() scores its heaviest argument, and each arm is one class. The :is() on .card is fine — a non-rightmost :is() does not affect bucketing. */
 .dynamic-views
   .card:is(
     .image-format-poster.has-poster,
     .image-format-backdrop.has-backdrop
   ) {
   .path-separator,
-  .date-separator,
   .list-separator {
     color: color-mix(in srgb, currentColor 70%, transparent);
     opacity: 1;
@@ -455,24 +293,9 @@
 
 /* Paired property layout */
 .dynamic-views {
-  /* Even fields (right side) - name after content */
-  .property-pair .pair-right .property-name-inline {
-    order: 2;
-  }
-
-  /* Even fields (right side) - content before name */
-  .property-pair .pair-right .property-content {
-    order: 1;
-  }
-
   /* Odd fields (left side) - left-aligned names */
   .property-pair .pair-left .property-name {
     text-align: left;
-  }
-
-  /* Even fields (right side) - right-aligned names */
-  .property-pair .pair-right .property-name {
-    text-align: right;
   }
 
   /* Universal property-content wrapper */
@@ -501,80 +324,58 @@
     padding: 0;
   }
 
-  /* Even fields (right side) - content should fill wrapper width for proper alignment */
-  .property-pair .pair-right .property-content {
-    min-width: 100%;
-    width: max-content;
-    justify-content: flex-end;
-  }
-
   /* Neutralizes Obsidian's own app.css .list-item — display: flex, vertical margins and a gap — whose class name these items share. Inline, the vertical margins no longer move the line and the gap has no flex box to act on. The wrapper, its spans and the separators need no rule: they are spans, inline already. */
   .property-content .list-item {
     display: inline;
   }
 
-  /* Same 0.5 as the path and date separators — all three are punctuation between values, and there is no reason for one of them to sit at a different weight. */
+  /* Same 0.5 as the path separator — both are punctuation between values, and there is no reason for one of them to sit at a different weight. */
   .list-separator {
     color: inherit;
     opacity: 0.5;
   }
 
+  .property-image {
+    /* image() property values, in rows, list items and the subtitle */
+    /* The row's own box, so a value never grows the row */
+    height: var(--dynamic-views-property-content-height, 1lh);
+    width: auto;
+    /* Cap the width wherever the content box has a definite width (a truncating row, the subtitle); a scrolling row sizes to its content, so there the row scrolls instead */
+    max-width: 100%;
+    object-fit: contain;
+    /* Always left-aligned, as the rows justify to the start */
+    object-position: left center;
+    /* Without it a line holding only a picture grows past one row in standards-mode documents, the main window's and mobile's, in lists, the subtitle and truncating rows alike (measured 20.8px against 16.9px) */
+    vertical-align: top;
+    /* The press reaches the row and opens the note */
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .property-icon {
+    /* icon() property values: the timestamp icon's box, in the current text color */
+    display: inline-flex;
+    align-items: center;
+    height: var(--dynamic-views-property-content-height, 1lh);
+    /* Without it a line holding only an icon grows past one row in standards-mode documents, as an image does (measured 18.8px against 16.9px) */
+    vertical-align: top;
+
+    svg {
+      width: calc(1lh / var(--dynamic-views-line-height-tight));
+      height: calc(1lh / var(--dynamic-views-line-height-tight));
+      display: block;
+    }
+  }
+
+  .list-wrapper > .list-entry-picture-gap {
+    /* A picture carries no separator on either side, so this gap alone spaces it from its neighbor. Trailing, so wrapped subtitle lines stay flush left, at the cost of a line breaking up to 4px early; logical, so right-to-left subtitles get it between their pictures. */
+    margin-inline-end: var(--size-2-2);
+  }
+
   /* Odd fields (left side) */
   .property-pair .pair-left .property-content {
     justify-content: flex-start;
-  }
-
-  /* Even fields (right side) - align content right when not scrollable */
-  .property-pair .pair-right:not(.is-scrollable) .property-content-wrapper {
-    justify-content: flex-end;
-  }
-
-  /* Even fields (right side) - align content left when scrollable */
-  .property-pair .pair-right.is-scrollable .property-content-wrapper {
-    justify-content: flex-start;
-  }
-
-  /* Left alignment for right-side properties */
-  &:is(
-      .dynamic-views-paired-property-left,
-      .dynamic-views-paired-property-column
-    )
-    .property-pair
-    .pair-right
-    .property-content-wrapper {
-    justify-content: flex-start;
-  }
-
-  &:is(
-      .dynamic-views-paired-property-left,
-      .dynamic-views-paired-property-column
-    )
-    .property-pair
-    .pair-right
-    .property-content {
-    justify-content: flex-start;
-    order: 0;
-  }
-
-  &:is(
-      .dynamic-views-paired-property-left,
-      .dynamic-views-paired-property-column
-    )
-    .property-pair
-    .pair-right
-    .property-name {
-    text-align: left;
-  }
-
-  /* Reset inline property name order to place name before content */
-  &:is(
-      .dynamic-views-paired-property-left,
-      .dynamic-views-paired-property-column
-    )
-    .property-pair
-    .pair-right
-    .property-name-inline {
-    order: 0;
   }
 
   /* Stacked layout (unpaired properties are direct children of card-properties) */
@@ -595,21 +396,51 @@
   }
 }
 
-/* Truncate long values: a value that does not fit stops at the field's edge instead of scrolling. Scoped to .card-properties: the subtitle reuses this structure and keeps its own one-line rules in card/_title-area.scss. Every arm is (0,4,1) or more, above the (0,4,0) right-side field rule, the (0,2,0) base rules and the (0,2,0) compact container query wrap; the measuring state's !important rules still win, so pair widths are read from the untruncated value. */
+/* Truncate long values: a value that does not fit stops at the field's edge instead of scrolling. Scoped to .card-properties: the subtitle reuses this structure and keeps its own one-line rules in card/_title-area.scss. Every arm is (0,4,1) or more, above the (0,2,0) standard rules and the (0,2,0) compact container query wrap. */
 body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
   /* No longer a scroller, and no clip of its own: .property-content below clips the value and never outgrows the wrapper. Visible rather than hidden keeps each row at one scroll container instead of two. */
   .property-content-wrapper {
     overflow-x: visible;
   }
 
-  /* The one box that clips and draws the ellipsis. A block, because text-overflow acts only on a block's own line boxes, so the value inside is laid out inline — one ellipsis at the true end of a value that mixes text and links. Clipping here rather than deeper keeps scrollWidth reporting the whole value, which the scroll gradient pass reads to set .is-scrollable for when the setting is turned off again — the icon timestamp below is the one exception. min-width: 0 replaces the right-side field's 100%, so the wrapper's own justify-content places a value that fits, and one that overflows fills the wrapper anyway. align-content centers a block-level checkbox as the flex centering did. */
+  /* The one box that clips and draws the ellipsis. A block, because text-overflow acts only on a block's own line boxes, so the value inside is laid out inline — one ellipsis at the true end of a value that mixes text and links. Clipping here rather than deeper keeps scrollWidth reporting the whole value, which the scroll gradient pass reads to set each row's fade for when the setting is turned off again — the icon timestamp below is the one exception. The standard .property-content rule's min-width: 0 lets the block shrink to the wrapper, so the wrapper's own justify-content places a value that fits, and one that overflows fills the wrapper anyway. align-content centers a block-level checkbox as the flex centering did. */
   .property-content {
     display: block;
     flex-shrink: 1;
-    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     align-content: center;
+  }
+
+  /* The ellipsis paints with the block's text fill, so the block takes the color of the link the cut lands in and the value's wrappers reset theirs. color stays untouched, so every Property value color option holds. */
+  /* The ellipsis keeps the resting link color while the link is hovered, deliberately: nothing hover-driven reaches the block. */
+  .property-content.cut-in-internal-link {
+    -webkit-text-fill-color: var(--dynamic-views-link-color);
+  }
+
+  .property-content.cut-in-external-link {
+    -webkit-text-fill-color: var(--dynamic-views-link-external-color);
+  }
+
+  /* An unresolved link dims through its own opacity, which never reaches the block's ellipsis, so the fill carries that alpha instead */
+  .property-content.cut-in-unresolved-link {
+    -webkit-text-fill-color: color-mix(
+      in srgb,
+      var(--dynamic-views-link-unresolved-color)
+        calc(var(--dynamic-views-link-unresolved-opacity) * 100%),
+      transparent
+    );
+  }
+
+  .property-content:is(
+    .cut-in-internal-link,
+    .cut-in-external-link,
+    .cut-in-unresolved-link
+  ) {
+    > .text-wrapper,
+    > .list-wrapper {
+      -webkit-text-fill-color: currentColor;
+    }
   }
 
   /* Inline, not inline-flex or inline-block: an atomic box at the ellipsis point is hidden whole — the entire value for the two wrappers, a whole folder and its separator for a path segment group */
@@ -624,7 +455,7 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
     flex-wrap: nowrap;
   }
 
-  /* The icon lays out beside the date through flex, and the optical offset is measured against that layout, so the wrapper stays inline-flex. Capped at the line so it is never hidden whole, and top-aligned: its baseline is the icon's bottom edge, which would lift it out of the line. The date ellipsizes instead — the one value clipped below .property-content, so its scrollWidth reads the cut width and the gradient pass run while this is on marks it not scrollable; turned off, the date lacks its fade until the next pass. */
+  /* The icon lays out beside the date through flex, and the optical offset is measured against that layout, so the wrapper stays inline-flex. Capped at the line so it is never hidden whole, and top-aligned: its baseline is the icon's bottom edge, which would lift it out of the line. The date ellipsizes instead — the one value clipped below .property-content, so its scrollWidth reads the cut width and the gradient pass run while this is on marks it not scrollable; the pass the settings listener runs when this is turned off restores its fade. */
   .property-content > span.has-timestamp-icon {
     max-width: 100%;
     vertical-align: top;
@@ -639,5 +470,23 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
   /* Block-level so align-content centers it: inline, its baseline would sit it on the text baseline and lift it off center */
   .property-content > .metadata-input-checkbox {
     display: block;
+  }
+}
+
+/* Links over an image inherit the card's text color (card/_poster.scss), so the ellipsis that cuts one does too. Outside the block above: the card compound sits between .dynamic-views and .card-properties. */
+body.dynamic-views-truncate-property-values
+  .dynamic-views
+  #{poster.$over-image-card}
+  .card-properties {
+  .property-content:is(.cut-in-internal-link, .cut-in-external-link) {
+    -webkit-text-fill-color: currentColor;
+  }
+
+  .property-content.cut-in-unresolved-link {
+    -webkit-text-fill-color: color-mix(
+      in srgb,
+      currentColor calc(var(--dynamic-views-link-unresolved-opacity) * 100%),
+      transparent
+    );
   }
 }

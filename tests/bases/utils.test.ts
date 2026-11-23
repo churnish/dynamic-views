@@ -224,12 +224,14 @@ describe('getSortMethod', () => {
     expect(getSortMethod(config)).toBe('none');
   });
 
-  it('should use display name from config.getDisplayName()', () => {
+  // A display name follows the app language, so a translated label must not leak into the sort string
+  it('uses the property id, not its display name', () => {
     const config = {
       getSort: () => [{ property: 'file.mtime', direction: 'DESC' }],
-      getDisplayName: (p: string) => (p === 'file.mtime' ? 'modified time' : p),
+      getDisplayName: (p: string) =>
+        p === 'file.mtime' ? 'дата изменения' : p,
     };
-    expect(getSortMethod(config)).toBe('modified time-desc');
+    expect(getSortMethod(config)).toBe('file.mtime-desc');
   });
 });
 

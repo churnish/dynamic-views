@@ -5,7 +5,6 @@ import {
   TFolder,
   PaneType,
   stringifyYaml,
-  type BasesView,
   type BasesViewConfig,
   type BasesViewFactory,
   type MenuItem,
@@ -27,6 +26,7 @@ import {
   applyViewConfigPatch,
   planViewConfigRepair,
 } from './src/bases/view-config-repair';
+import { CardViewShared } from './src/bases/card-view-shared';
 import { DynamicViewsGridView } from './src/bases/grid-view';
 import { DynamicViewsMasonryView } from './src/bases/masonry-view';
 import { rebuildStaleCardViews } from './src/bases/stale-views';
@@ -52,7 +52,6 @@ import {
   invalidateImageResultsForFile,
   invalidateImageResultsReferencing,
 } from './src/core/content-loader';
-import { evictWidthCacheForFile } from './src/core/property-measure';
 import { installDropTextPatch } from './src/core/drag';
 import {
   invalidateCacheForFile,
@@ -62,13 +61,6 @@ import {
 import { getNotebookNavigatorAPI } from './src/core/notebook-navigator';
 import { closeAllViewers } from './src/core/image-viewer';
 import { pruneGroupFolds } from './src/core/group-fold-store';
-
-/** Card view fields only the __slowMount debug utility touches — protected or absent on the view classes, so reached structurally */
-interface SlowMountFields {
-  /** Undefined on core Bases views, which is what the utility skips them by */
-  virtualItems: unknown[] | undefined;
-  debugSlowMount?: boolean;
-}
 
 /** The class behind each card view, keyed like CARD_VIEWS — kept here because src/constants.ts sits below the views that import it. */
 const CARD_VIEW_FACTORIES: Record<ViewKind, BasesViewFactory> = {
@@ -186,19 +178,13 @@ export default class DynamicViews extends Plugin {
 
     // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
     // Console: __slowMount() / __slowMount(false). Auditors: ignore.
+    // Kept in vault-scoped localStorage rather than data.json: it survives restarts on this device without syncing to others
+    CardViewShared.debugSlowMount =
+      this.app.loadLocalStorage('dynamic-views-slow-mount') === true;
     this.app.__slowMount = (on = true) => {
-      let count = 0;
-      for (const leaf of this.app.workspace.getLeavesOfType('bases')) {
-        const view = leaf.view.controller?.view as
-          (BasesView & SlowMountFields) | null | undefined;
-        if (view && view.virtualItems && view.virtualItems.length > 0) {
-          view.debugSlowMount = on;
-          count++;
-        }
-      }
-      return count
-        ? `${on ? 'ON' : 'OFF'} for ${count} view(s)`
-        : 'No views found';
+      CardViewShared.debugSlowMount = on;
+      this.app.saveLocalStorage('dynamic-views-slow-mount', on ? true : null);
+      return on ? 'ON for every card view, kept across restarts' : 'OFF';
     };
 
     // Add ribbon icons
@@ -284,13 +270,11 @@ export default class DynamicViews extends Plugin {
       });
     }
 
-    // Every modified file drops its content and width caches, both read from its old contents; an image also drops its metadata and the results of notes embedding it (#17)
+    // Every modified file drops its content caches, read from its old contents; an image also drops its metadata and the results of notes embedding it (#17)
     this.registerEvent(
       this.app.vault.on('modify', (file) => {
         if (file instanceof TFile) {
           invalidateContentCacheForFile(file);
-          // Property values moved, so the widths measured from them are stale
-          evictWidthCacheForFile(file);
           if (isImageFile(file)) {
             invalidateCacheForFile(file.path);
             // Notes embedding this image cache its resource URL under THEIR files — the line above cannot reach those entries
@@ -300,12 +284,11 @@ export default class DynamicViews extends Plugin {
       })
     );
 
-    // The content and width caches are keyed by TFile and held in strong Maps, so a deleted file stays resident — and its entries stay servable — until something drops them by hand.
+    // The content caches are keyed by TFile and held in strong Maps, so a deleted file stays resident — and its entries stay servable — until something drops them by hand.
     this.registerEvent(
       this.app.vault.on('delete', (file) => {
         if (file instanceof TFile) {
           invalidateContentCacheForFile(file);
-          evictWidthCacheForFile(file);
           // Notes embedding the image cache its URL, and a load of that URL while the image is gone marks it broken for good — so a sync client's delete-then-create would leave those notes showing nothing
           if (isImageFile(file)) invalidateImageResultsReferencing(file.path);
         }

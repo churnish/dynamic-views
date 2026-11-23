@@ -21,6 +21,7 @@ import { setInteractSource } from '../../src/core/hover-and-touch';
 import {
   handlePosterTapReveal,
   clipPosterStaticOverflowBatch,
+  isRatioSizedPoster,
   resetPosterClipping,
   resetPosterScroll,
 } from '../../src/core/poster';
@@ -180,6 +181,52 @@ afterEach(() => {
   }
   vi.clearAllMocks();
   vi.restoreAllMocks();
+});
+
+// ---------------------------------------------------------------------------
+// isRatioSizedPoster
+// ---------------------------------------------------------------------------
+
+describe('isRatioSizedPoster', () => {
+  function makeCardWithClasses(...classes: string[]): HTMLElement {
+    const card = document.createElement('div');
+    card.classList.add('card', ...classes);
+    return card;
+  }
+
+  it('is true for a poster with an image whose ratio is known', () => {
+    const card = makeCardWithClasses(
+      'image-format-poster',
+      'has-poster',
+      'image-ratio-known'
+    );
+    expect(isRatioSizedPoster(card)).toBe(true);
+  });
+
+  // A poster whose images all failed carries a known ratio but loses has-poster, and the Masonry aspect-ratio rules skip it
+  it('is false for a poster without has-poster', () => {
+    const card = makeCardWithClasses(
+      'image-format-poster',
+      'image-ratio-known'
+    );
+    expect(isRatioSizedPoster(card)).toBe(false);
+  });
+
+  // A Contain poster's ratio can still change when its image loads
+  it('is false for a poster whose ratio is not known yet', () => {
+    const card = makeCardWithClasses('image-format-poster', 'has-poster');
+    expect(isRatioSizedPoster(card)).toBe(false);
+  });
+
+  // Carries the other two classes, so the format alone decides
+  it('is false for a card in another image format', () => {
+    const card = makeCardWithClasses(
+      'image-format-cover',
+      'has-poster',
+      'image-ratio-known'
+    );
+    expect(isRatioSizedPoster(card)).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

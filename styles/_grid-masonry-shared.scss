@@ -236,6 +236,18 @@ $view-line-gate: ':is(#{view-bg-gate-tintable()})';
   );
 }
 
+/* Embedded height cap. Embeds have no intrinsic height, so a long card list grows the note unbounded (#435). The plugin writes only the -setting variable, inline on this .bases-view from the view's Embedded height option (applyViewContainerStyles), and nothing writes --dynamic-views-embedded-height. */
+/* The user hook wins over the option: a snippet sets --dynamic-views-embedded-height for every view, or a class from the view's CSS classes option (set on this same element) for one, and `none` lifts the cap. */
+/* A Canvas node is also a .bases-embed host but sizes its view to the node, so it is excluded. */
+/* So is a hover popover's wrapper, a direct child of .hover-popover: app.css caps the view there with `.hover-popover > .bases-embed .bases-view`, whose specificity this rule would tie, and this stylesheet loads after app.css, so the tie would lift the popover's cap. */
+.dynamic-views-embed:not(.canvas-node-content, .hover-popover > *)
+  > .bases-view {
+  max-height: var(
+    --dynamic-views-embedded-height,
+    var(--dynamic-views-embedded-height-setting, none)
+  );
+}
+
 // Strip height and the negative margin that keeps it out of flow — one number
 // because the two must move together. Cross-referenced to the JS constant at its
 // `height` declaration below.
@@ -320,8 +332,8 @@ $embed-fade-distance: 28px;
    `position: absolute; inset: 0` and makes the view `position: relative` to
    host it. Inside a scroll container that containing block scrolls with the
    content, so the tint pins to the top of the content and slides out of view.
-   Harmless until Embedded height started capping embeds — an uncapped
-   `.bases-view` never scrolls, so the tint always happened to cover the port.
+   Harmless in an uncapped embed — its `.bases-view` never scrolls, so the tint
+   always covers the port — but the embedded height cap above makes one scroll.
    Measured on a capped embed: at scrollTop 0 it matched the port, at 1200 it
    sat 840px above it, at the bottom nearly 3000px above.
 
@@ -397,13 +409,6 @@ $embed-fade-distance: 28px;
   margin-top: calc(
     var(--dynamic-views-chrome-inset) - var(--dynamic-views-bases-view-padding)
   );
-}
-
-// Group result count is opt-in through the Show group result count setting
-body:not(.dynamic-views-show-group-result-count)
-  .dynamic-views
-  .bases-group-count {
-  display: none;
 }
 
 /* Last group section has no divider */
@@ -485,14 +490,6 @@ body:not(.dynamic-views-show-group-result-count)
   /* Group header property name */
   .bases-group-property {
     font-weight: var(--dynamic-views-font-weight);
-    color: var(--dynamic-views-text-muted);
-    font-size: var(--dynamic-views-font-ui-smaller);
-  }
-
-  /* Group header result count - match property name style */
-  .bases-group-count {
-    font-weight: var(--dynamic-views-font-weight);
-    text-transform: lowercase;
     color: var(--dynamic-views-text-muted);
     font-size: var(--dynamic-views-font-ui-smaller);
   }

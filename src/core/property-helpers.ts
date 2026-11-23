@@ -61,6 +61,24 @@ export function isModifiedTimeProperty(
   );
 }
 
+/**
+ * The property the Created time property setting names: the setting when set, else the file's own created time as its Bases property id, `file.ctime` — never the display name, which changes with the app language.
+ *
+ * Trimmed because the settings tab saves a typed value untrimmed and trims it only when it closes, so a field holding nothing but spaces already reads as empty.
+ */
+export function resolveCreatedTimeProperty(
+  createdTimeProperty: string
+): string {
+  return createdTimeProperty.trim() || 'file.ctime';
+}
+
+/** `resolveCreatedTimeProperty`'s counterpart for the Modified time property setting and `file.mtime`. */
+export function resolveModifiedTimeProperty(
+  modifiedTimeProperty: string
+): string {
+  return modifiedTimeProperty.trim() || 'file.mtime';
+}
+
 /** Check if a property is the file's outgoing links (`file.links`, or its display name). */
 export function isFileLinksProperty(propertyName: string): boolean {
   return propertyName === 'file.links' || propertyName === 'file links';

@@ -34,12 +34,17 @@ import {
   FRACTIONAL_VIEW_DEFAULTS,
   keepNonDefaultValues,
   parseEmbeddedHeight,
+  formatEmbeddedHeight,
 } from './view-validation';
-import { stripNotePrefix, isSameProperty } from './property-display';
+import {
+  stripNotePrefix,
+  isSameProperty,
+  parsePropertyList,
+} from './property-display';
 import { isConfigEmbedded, lastRenderedKind } from '../bases/view-context';
 import { getConfigBaseFile, newViewOverridesFor } from '../bases/base-file';
 import { getFirstPropertyName } from './property-extraction';
-import { COMPACT_BREAKPOINT } from './constants';
+import { COMPACT_BREAKPOINT, PHONE_CARD_GAP } from './constants';
 import { COLOR_PROPERTY_KEYS } from './preset-values';
 import type {
   ColorPropertySettingKey,
@@ -282,6 +287,15 @@ export function getBasesViewOptions(
   const subtitleHidden = (): boolean =>
     titleHidden() || !getString('subtitleProperty', d.subtitleProperty).trim();
 
+  // A titleless view stores `Title` for Icon position but draws the icon at `Top` (resolveIconPosition), and the dropdown, which drops `Title` there, would show a blank value. Building the menu is the one moment Obsidian reads the stored value into the dropdown, so the stored value is reset to the default first and the dropdown and the cards agree. The user chose this over keeping `Title` stored and labelling it `Top`: adding a title later leaves the icon at `Top` until `Title` is picked again. A ```base code block is never written: its save rewrites the host note.
+  if (
+    config?.get('iconPosition') === 'title' &&
+    titleHidden() &&
+    getConfigBaseFile(config)
+  ) {
+    config.set('iconPosition', null);
+  }
+
   /** Gate shared by the three border colour rows — a zero-thickness border draws nothing, so there is no colour to choose. */
   const borderHidden = (): boolean =>
     getNumber('cardBorderThickness', d.cardBorderThickness) === 0;
@@ -447,6 +461,32 @@ export function getBasesViewOptions(
       if (!inViewOrder(prop)) return false;
       return !isPropertyInSet(String(prop), getTextRoleProps(self));
     };
+
+  /** Whether every card stays in compact mode, which stacks each pair, at every pane width — read from the card size, minimum columns and gap the menu shows, with the gap resolved as the renderer resolves it: fixed on phone, where the Card gap row is hidden. */
+  const pairsAlwaysStack = (): boolean => {
+    const minimumColumns =
+      fromMinimumColumnsYaml(config?.get('minimumColumns')) ?? d.minimumColumns;
+    const gap = Platform.isPhone
+      ? PHONE_CARD_GAP
+      : getNumber('cardGap', d.cardGap);
+    const cardSize = getNumber('cardSize', d.cardSize);
+    // Whole-pixel card size and gap put any bound above 390 at least 1/minimumColumns above it, which leaves a whole-pixel pane width giving a card exactly 390px wide; at or below 390 a card could only leave compact mode through offsetWidth's pixel snapping, so the rows stay hidden
+    return (
+      cardWidthUpperBound(cardSize, minimumColumns, gap) <= COMPACT_BREAKPOINT
+    );
+  };
+
+  /** Gate shared by the two side-by-side rows — pairing needs two property rows to pair, and a card wide enough to leave compact mode at some pane width. */
+  const sideBySideHidden = (): boolean =>
+    getDisplayablePropertyCount() <= 1 || pairsAlwaysStack();
+
+  /** Gate for the right-side position row — no pair can form with side by side off and no property listed to pair, so there is no right-hand field to place. The list is parsed as the renderer parses it, so a list of only separators counts as empty. */
+  const pairPositionHidden = (): boolean =>
+    sideBySideHidden() ||
+    (!getBool('showPropertiesSideBySide', d.showPropertiesSideBySide) &&
+      parsePropertyList(
+        getString('invertPropertyPairing', d.invertPropertyPairing)
+      ).size === 0);
 
   const schema = [
     {
@@ -741,12 +781,12 @@ export function getBasesViewOptions(
       items: [
         {
           type: 'dropdown',
-          displayName: 'Property name position',
+          displayName: 'Property names',
           key: 'propertyNamePosition',
           options: {
             above: 'Above',
             inline: 'Inline',
-            hide: 'Hide',
+            hide: 'Hidden',
           },
           default: d.propertyNamePosition,
         },
@@ -800,8 +840,17 @@ export function getBasesViewOptions(
           displayName: 'Show properties side-by-side',
           key: 'showPropertiesSideBySide',
           default: d.showPropertiesSideBySide,
-          shouldHide: () => getDisplayablePropertyCount() <= 1,
+          shouldHide: sideBySideHidden,
         },
+        {
+          type: 'text',
+          displayName: 'Invert pairing for property',
+          key: 'invertPropertyPairing',
+          placeholder: 'Separate with commas',
+          default: d.invertPropertyPairing,
+          shouldHide: sideBySideHidden,
+        },
+        // Below the invert field, not above it: Obsidian re-runs shouldHide on every keystroke there, so a row it reveals above the field would push the field down mid-typing.
         {
           type: 'dropdown',
           displayName: 'Right-side property position',
@@ -812,17 +861,7 @@ export function getBasesViewOptions(
             right: 'Right',
           },
           default: d.rightSidePropertyPosition,
-          shouldHide: () =>
-            getDisplayablePropertyCount() <= 1 ||
-            !getBool('showPropertiesSideBySide', d.showPropertiesSideBySide),
-        },
-        {
-          type: 'text',
-          displayName: 'Invert pairing for property',
-          key: 'invertPropertyPairing',
-          placeholder: 'Separate with commas',
-          default: d.invertPropertyPairing,
-          shouldHide: () => getDisplayablePropertyCount() <= 1,
+          shouldHide: pairPositionHidden,
         },
       ],
     },
@@ -854,7 +893,9 @@ export function getBasesViewOptions(
           // stays visible. Note this list is built once, when the options are
           // requested — unlike `shouldHide`, which Obsidian re-evaluates — so
           // clearing the title property while the settings pane is open leaves
-          // `Title` listed until the pane is reopened.
+          // `Title` listed until the pane is reopened. A stored `Title` is reset
+          // to the default before this list is built — see the reset above the
+          // border gates — so the dropdown never opens on a blank value.
           options: titleHidden()
             ? { top: 'Top', left: 'Left' }
             : { top: 'Top', left: 'Left', title: 'Title' },
@@ -997,21 +1038,14 @@ export function getBasesViewOptions(
           shouldHide: () => Platform.isPhone,
         },
         {
-          // Always visible: getBasesViewOptions is handed no element, leaf or
-          // container, so whether this view is embedded cannot be determined
-          // when the schema is built. Outside an embed it simply has no effect.
-          // Text rather than a slider: a slider at 0 reads as "zero height" with
-          // nothing on screen to convey the "no cap" sentinel, and any ceiling a
-          // slider needs is one a tall pane can legitimately exceed.
+          // Always visible: the embed record (isConfigEmbedded) is per config object, so gating on it would hide the row in a standalone base, whose config never renders in an embed, while the embeds of the same file still read the value. Outside an embed it simply has no effect.
+          // Text rather than a slider: a slider at 0 reads as "zero height" with nothing on screen to convey the "no cap" sentinel, and any ceiling a slider needs is one a tall pane can legitimately exceed.
           type: 'text',
           displayName: 'Embedded height',
           key: 'embeddedHeight',
-          placeholder: '600',
-          // Only the defaults table and stored templates hold a number; the
-          // YAML and this control both carry the string form, so the default
-          // has to be converted here. The 0 default becomes an empty field so
-          // the placeholder shows through.
-          default: d.embeddedHeight > 0 ? String(d.embeddedHeight) : '',
+          placeholder: 'No limit',
+          // Only the defaults table and stored templates hold a number; the YAML and this control both carry the string form, so the default is converted here. A template's no-cap 0 becomes an empty field, so the placeholder shows through.
+          default: formatEmbeddedHeight(d.embeddedHeight),
         },
         {
           type: 'dropdown',
@@ -1105,12 +1139,10 @@ export function createConfigGetters(config: BasesConfig | undefined) {
     return FRACTIONAL_VIEW_DEFAULTS.has(key) ? clamped : Math.round(clamped);
   }
 
-  // Cannot go through getNumber: the Embedded height text control writes a
-  // string, which getNumber rejects outright. An absent key still falls
-  // through to the caller's defaults so a template seats a new view.
+  // Cannot go through getNumber: the Embedded height text control writes a string, which getNumber rejects outright. Any value the text control and a template cannot hold — absent, a hand-edited null or list — falls through to the caller's defaults, matching the repair that deletes it (hasExpectedValueType), so a template seats a new view.
   function getEmbeddedHeight(fallback: number): number {
     const value = config?.get('embeddedHeight');
-    if (value === undefined || value === null) return fallback;
+    if (typeof value !== 'string' && typeof value !== 'number') return fallback;
     return parseEmbeddedHeight(value);
   }
 
@@ -1166,6 +1198,15 @@ function isPropertyInSet(prop: string, held: ReadonlySet<string>): boolean {
     if (isSameProperty(prop, value)) return true;
   }
   return false;
+}
+
+/** The width a card approaches but never reaches as the pane widens: Grid's calculateColumnCount and Masonry's calculateMasonryDimensions both fit n = max(minColumns, floor((W + gap) / (cardSize + gap))) columns of (W − (n − 1)·gap) / n on a pane W, which is widest at n = minColumns just before one more column fits. */
+function cardWidthUpperBound(
+  cardSize: number,
+  minColumns: number,
+  gap: number
+): number {
+  return cardSize + (cardSize + gap) / minColumns;
 }
 
 /**
@@ -1301,8 +1342,6 @@ function readViewDefaultsFromConfig(
       'invertPropertyPairing',
       defaults.invertPropertyPairing
     ),
-    showPropertiesAbove: defaults.showPropertiesAbove,
-    invertPropertyPosition: defaults.invertPropertyPosition,
     urlProperty: getString('urlProperty', defaults.urlProperty),
     cardBackgroundColor: getValidEnum(
       config,

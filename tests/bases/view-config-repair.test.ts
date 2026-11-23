@@ -8,6 +8,74 @@ import { VIEW_DEFAULTS } from '../../src/constants';
 import { createBasesConfigStub } from '../helpers/bases-config';
 import type { SettingsTemplate } from '../../src/types';
 
+// Every key VIEW_DEFAULTS has shipped with, frozen by hand: removing one from VIEW_DEFAULTS fails the guard below until RETIRED_VIEW_KEYS lists it, and a new VIEW_DEFAULTS key fails it until it is added here
+const SHIPPED_VIEW_KEYS: readonly string[] = [
+  'cardBackgroundColor',
+  'cardBackgroundColorCustom',
+  'cardBackgroundColorProperty',
+  'cardBorderColor',
+  'cardBorderColorCustom',
+  'cardBorderColorProperty',
+  'cardBorderThickness',
+  'cardGap',
+  'cardShadowColor',
+  'cardShadowColorCustom',
+  'cardShadowColorProperty',
+  'cardShadowDepth',
+  'cardShadowDepthHover',
+  'cardSize',
+  'cssclasses',
+  'embeddedHeight',
+  'iconColor',
+  'iconColorCustom',
+  'iconColorProperty',
+  'iconPosition',
+  'iconProperty',
+  'imageFit',
+  'imageFormat',
+  'imagePosition',
+  'imageProperty',
+  'imageRatio',
+  'invertPropertyPairing',
+  'invertPropertyPosition',
+  'minimumColumns',
+  'posterDisplayMode',
+  'posterInteractToShowDetails',
+  'propertyNameColor',
+  'propertyNameColorCustom',
+  'propertyNameColorProperty',
+  'propertyNamePosition',
+  'propertyValueColor',
+  'propertyValueColorCustom',
+  'propertyValueColorProperty',
+  'rightSidePropertyPosition',
+  'showFileImages',
+  'showNoteContent',
+  'showPropertiesAbove',
+  'showPropertiesSideBySide',
+  'subtitleColor',
+  'subtitleColorCustom',
+  'subtitleColorProperty',
+  'subtitleLines',
+  'subtitlePosition',
+  'subtitleProperty',
+  'textPreviewColor',
+  'textPreviewColorCustom',
+  'textPreviewColorProperty',
+  'textPreviewLines',
+  'textPreviewProperty',
+  'thumbnailSize',
+  'tint',
+  'titleColor',
+  'titleColorCustom',
+  'titleColorProperty',
+  'titleLines',
+  'titleProperty',
+  'urlProperty',
+  'viewBackgroundColor',
+  'viewBackgroundColorCustom',
+];
+
 /**
  * Apply a planViewConfigRepair() patch to a copy of `record`, via the same
  * applyViewConfigPatch() createBaseFile uses on a live view object.
@@ -75,6 +143,22 @@ describe('planViewConfigRepair', () => {
   // A retired name back in VIEW_DEFAULTS would delete the live setting on every
   // repair; a native key or a live marker in the list would reset a core view's
   // setting, or re-initialize the view, on every layout switch.
+  // RETIRED_VIEW_KEYS is a denylist, so a key dropped from VIEW_DEFAULTS without an entry there lingers in every .base file that stored it
+  it('retires every shipped view key VIEW_DEFAULTS no longer holds', () => {
+    const live = new Set(Object.keys(VIEW_DEFAULTS));
+    const unretired = SHIPPED_VIEW_KEYS.filter(
+      (key) => !live.has(key) && !RETIRED_VIEW_KEYS.has(key)
+    );
+    expect(unretired).toEqual([]);
+  });
+
+  it('records every VIEW_DEFAULTS key as shipped', () => {
+    const shipped = new Set(SHIPPED_VIEW_KEYS);
+    expect(
+      Object.keys(VIEW_DEFAULTS).filter((key) => !shipped.has(key))
+    ).toEqual([]);
+  });
+
   it('lists no key the plugin, a live marker or a core view still uses', () => {
     const inUse = [
       ...Object.keys(VIEW_DEFAULTS),
@@ -118,6 +202,18 @@ describe('planViewConfigRepair', () => {
 
     expect(result).not.toHaveProperty('displayFirstAsTitle');
     expect(result).not.toHaveProperty('displaySecondAsSubtitle');
+  });
+
+  // Neither key ever had a reader: the properties-above toggle and its per-property invert list always resolved to their defaults
+  it('strips the retired property layout keys', () => {
+    const result = repairedGrid({
+      ...baseView,
+      showPropertiesAbove: true,
+      invertPropertyPosition: 'status',
+    });
+
+    expect(result).not.toHaveProperty('showPropertiesAbove');
+    expect(result).not.toHaveProperty('invertPropertyPosition');
   });
 
   it('deletes values with the wrong type', () => {
@@ -176,6 +272,25 @@ describe('planViewConfigRepair', () => {
 
     expect(result.imagePosition).toBe('top');
   });
+
+  // The invalid value resets to column, the default, which the sparse pass then strips
+  it('drops an invalid rightSidePropertyPosition', () => {
+    const result = repairedGrid({
+      ...baseView,
+      rightSidePropertyPosition: 'center',
+    });
+
+    expect(result).not.toHaveProperty('rightSidePropertyPosition');
+  });
+
+  it.each(['left', 'right'])(
+    'keeps a stored rightSidePropertyPosition of %s',
+    (rightSidePropertyPosition) => {
+      const result = repairedGrid({ ...baseView, rightSidePropertyPosition });
+
+      expect(result.rightSidePropertyPosition).toBe(rightSidePropertyPosition);
+    }
+  );
 
   it('removes keys matching VIEW_DEFAULTS (sparse cleanup)', () => {
     const result = repairedGrid({
@@ -641,18 +756,38 @@ describe('planViewConfigRepair — embedded height', () => {
   it.each([
     ['leading zeroes', '00044', '44'],
     ['surrounding whitespace', '  250  ', '250'],
+    ['a px unit', '600px', '600'],
   ])('canonicalises %s', (_label, raw, expected) => {
     const view = repairedGrid({ ...baseView, embeddedHeight: raw });
     expect(view.embeddedHeight).toBe(expected);
   });
 
   it.each([
+    ['the default as text', '800'],
+    ['the default as a number', 800],
+    ['the default with a unit', '800px'],
+  ])('strips %s', (_label, raw) => {
+    const view = repairedGrid({ ...baseView, embeddedHeight: raw });
+    expect('embeddedHeight' in view).toBe(false);
+  });
+
+  // A deleted key reads as the 800 default, so a cleared field must persist as the stored no-cap value rather than snap back to a cap
+  it.each([
     ['an empty field', ''],
     ['a typed zero', '0'],
     ['a numeric zero', 0],
     ['a negative', '-5'],
     ['free text', 'abc'],
-  ])('strips %s', (_label, raw) => {
+  ])('keeps %s as an uncapped empty field', (_label, raw) => {
+    const view = repairedGrid({ ...baseView, embeddedHeight: raw });
+    expect(view.embeddedHeight).toBe('');
+  });
+
+  // Neither the text control nor a template can hold one, and the reader resolves it to the default cap
+  it.each([
+    ['a null', null],
+    ['a list', ['300']],
+  ])('deletes %s', (_label, raw) => {
     const view = repairedGrid({ ...baseView, embeddedHeight: raw });
     expect('embeddedHeight' in view).toBe(false);
   });
@@ -668,9 +803,23 @@ describe('planViewConfigRepair — embedded height', () => {
     expect(view.embeddedHeight).toBe('400');
   });
 
+  it("writes an injected template's no cap as an empty field", () => {
+    const view = repairedGrid(newView, { embeddedHeight: 0 });
+    expect(view.embeddedHeight).toBe('');
+  });
+
   it('leaves an existing view untouched by the template cap', () => {
     const view = repairedGrid(baseView, { embeddedHeight: 400 });
     expect('embeddedHeight' in view).toBe(false);
+  });
+
+  // The template shadows the default, so a default-equal value is a deliberate choice that must survive, in the form the field renders
+  it('keeps and canonicalises a default-equal cap the template shadows', () => {
+    const view = repairedGrid(
+      { ...baseView, embeddedHeight: '800px' },
+      { embeddedHeight: 0 }
+    );
+    expect(view.embeddedHeight).toBe('800');
   });
 });
 

@@ -10,12 +10,21 @@
 // the cascade order main.scss establishes. A partial that `@use`d a rule-emitting
 // module would pull that module's output to the earlier position.
 
+/* Cards whose cover box has painted. Under contain fit, in a view the Trim
+   letterbox bars setting names, a top or bottom cover stays collapsed until its
+   image's shape is known (card/_cover.scss, _grid-view.scss,
+   card/_cover-elements.scss). An over-image button drawn before then sits on the
+   card's text — offline it stayed there until the image failed. A known shape, a
+   side cover, crop fit, or trim off for the view all mean the box is already
+   there. :where() so the selectors built from this keep their specificity. */
+$cover-box-painted: ":where(.image-ratio-known, .card-cover-left, .card-cover-right, .image-fit-crop .card, body:is(.dynamic-views-trim-letterbox-bars-grid, .dynamic-views-trim-letterbox-bars-none) [data-view-type='dynamic-views-masonry'] .card, body:is(.dynamic-views-trim-letterbox-bars-masonry, .dynamic-views-trim-letterbox-bars-none) .dynamic-views-grid .card)";
+
 /* Cover card whose content area holds nothing but the URL button: the content area
    leaves flow so the cover fills the card, and the icon is painted over the
    cover's top-right corner. Absolute rather than a DOM move — the icon keeps its
    listeners, its urlButtonRerenderController lifecycle, and updateUrlButton()'s
    header-empty cleanup all unchanged. */
-$url-button-over-cover: '.card.image-format-cover:is(.card-cover-top, .card-cover-bottom).has-cover.has-url-icon:not(.has-card-content, .has-title-block)';
+$url-button-over-cover: '.card.image-format-cover:is(.card-cover-top, .card-cover-bottom).has-cover#{$cover-box-painted}.has-url-icon:not(.has-card-content, .has-title-block)';
 
 /* Body states in which a cover placeholder actually renders. Mirrors the
    enumeration in card/_cover-side.scss: Grid is the default, Masonry requires
@@ -27,5 +36,5 @@ $ph-body-masonry: 'body:is(.dynamic-views-show-cover-placeholder-masonry, .dynam
    Cover-top excludes the cover-only card: $url-button-over-cover already pins its
    whole content area there. Cover-right needs no exclusion — the collapse is
    top/bottom only. */
-$url-button-tr-image: '.card.image-format-cover.has-cover.has-url-icon:is(.card-cover-right, .card-cover-top:is(.has-card-content, .has-title-block))';
+$url-button-tr-image: '.card.image-format-cover.has-cover#{$cover-box-painted}.has-url-icon:is(.card-cover-right, .card-cover-top:is(.has-card-content, .has-title-block))';
 $url-button-tr-ph: '.card.image-format-cover.has-cover-placeholder.has-url-icon:is(.card-cover-right, .card-cover-top)';

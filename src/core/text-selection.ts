@@ -82,11 +82,8 @@ export function setupSelectionScoping(
     container.classList.add(SELECTING_CLASS);
   };
 
-  // Deferred attach — the container ref is null at init. Polls until mounted,
-  // then binds to the owning document so popout windows get their own
-  // listeners (see docs/patterns/popout-window-safety.md).
+  // Binds to the container's own document so popouts get their own listeners (see docs/patterns/popout-window-safety.md); when the container is missing, nothing binds until the caller runs reattach() — never poll, since a container may never come.
   let listenerDoc: Document | null = null;
-  let timeoutId: number | null = null;
 
   const detach = (): void => {
     if (!listenerDoc) return;
@@ -98,8 +95,8 @@ export function setupSelectionScoping(
   };
 
   const attach = (): void => {
-    const doc = getContainerRef()?.ownerDocument ?? document;
-    if (listenerDoc === doc) return;
+    const doc = getContainerRef()?.ownerDocument;
+    if (!doc || listenerDoc === doc) return;
     detach();
     doc.addEventListener('pointerdown', handlePointerDown);
     doc.addEventListener('pointerup', handlePointerUp);
@@ -107,19 +104,10 @@ export function setupSelectionScoping(
     doc.addEventListener('selectionchange', handleSelectionChange);
     listenerDoc = doc;
   };
-
-  const waitForContainer = (): void => {
-    if (getContainerRef()) {
-      attach();
-    } else {
-      timeoutId = window.setTimeout(waitForContainer, 0);
-    }
-  };
-  waitForContainer();
+  attach();
 
   return {
     cleanup: () => {
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
       detach();
       clearMarks();
     },

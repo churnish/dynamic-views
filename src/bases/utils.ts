@@ -510,7 +510,6 @@ export function renderGroupHeader(
   group: { hasKey(): boolean; key?: unknown },
   config: BasesConfigWithSort,
   app: App,
-  entryCount: number,
   collapsed: boolean,
   onToggleCollapse: () => void
 ): HTMLElement | null {
@@ -552,14 +551,6 @@ export function renderGroupHeader(
     renderGroupValue(valueEl, group.key, app, config.groupBy.property);
   }
 
-  // Render result count
-  const countEl = headerEl.createDiv('bases-group-count');
-  const formattedCount = entryCount
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  const countText = entryCount === 1 ? '1 result' : `${formattedCount} results`;
-  countEl.setText(countText);
-
   // Chevron last, matching native — app.css positions it by source order, not by an explicit order property.
   const chevron = headerEl.createDiv('collapse-indicator collapse-icon');
   setIcon(chevron, 'lucide-chevron-right');
@@ -592,7 +583,8 @@ export function getSortMethod(config: BasesConfigWithSort): string {
 
   if (sortConfigs && sortConfigs.length > 0) {
     const firstSort = sortConfigs[0];
-    const property = config.getDisplayName(firstSort.property);
+    // The property id, never its display name: a display name follows the app language and any rename in the base, so Smart timestamp could not match a timestamp sort against it
+    const property = firstSort.property;
     const direction = firstSort.direction.toLowerCase();
     return `${property}-${direction}`;
   }
@@ -720,7 +712,6 @@ export async function loadContentForEntries(
       {
         showNoteContent: settings.showNoteContent,
         omitFirstLine: settings.omitFirstLine,
-        preserveHeadings: settings.textPreviewPreserveHeadings,
       },
       textPreviews
     );

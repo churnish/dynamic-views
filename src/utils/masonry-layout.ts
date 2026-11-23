@@ -536,7 +536,7 @@ export function computeSyntheticGroupOffsets(
  *
  * Crop has no trim gate — it renders at the slider ratio in every trim state, so it is always fixed. Contain needs the image unless trimming is off for Masonry, which is when the Trim letterbox bars setting names Grid alone or neither view; with trimming on, contain's height is min(actual aspect ratio, slider) and only the image reveals the actual ratio.
  *
- * @param trimBars - The format's Trim letterbox bars setting: `trimCoverBars` for covers, `trimPosterBars` for posters.
+ * @param trimBars - The Trim letterbox bars setting (`trimLetterboxBars`), which covers and posters share.
  */
 export function isFixedHeightForMasonry(
   trimBars: ViewScopePreset,

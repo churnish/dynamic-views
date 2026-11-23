@@ -67,7 +67,7 @@ export function showFileContextMenu(
     // Mobile: Match vanilla Obsidian mobile menu, except that "Open link" is
     // offered on every platform rather than phone only as native does. Cards
     // here are frequently image-only, or an image covers most of the card, and
-    // with the image viewer enabled a press on the image opens the viewer
+    // with the image viewer enabled a press on the image opens the image viewer
     // instead of the note. This entry is then the only dependable way to open
     // the note, so it must be present everywhere — not a platform nicety.
     menu.addItem((item) =>

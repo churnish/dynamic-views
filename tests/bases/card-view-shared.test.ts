@@ -16,6 +16,8 @@ import {
   CardViewShared,
   findGroupFirstIndex,
 } from '../../src/bases/card-view-shared';
+import { DynamicViewsGridView } from '../../src/bases/grid-view';
+import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { getCardSpacing } from '../../src/utils/card-spacing';
 import { sanitizeString } from '../../src/utils/sanitize';
 import type {
@@ -70,12 +72,11 @@ vi.mock('../../src/core/poster', async (importOriginal) => ({
   clipPosterStaticOverflowBatch,
 }));
 
-// The settings listener's contract is when it drops the width cache, not the
-// cache itself, which tests/core/property-measure.test.ts covers.
-const resetPersistentWidthCache = vi.hoisted(() => vi.fn());
-vi.mock('../../src/core/property-measure', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/core/property-measure')>()),
-  resetPersistentWidthCache,
+// The settings listener's contract is when it re-runs the gradient pass, not the pass itself, which tests/core/scroll-gradient.test.ts covers.
+const initializeScrollGradients = vi.hoisted(() => vi.fn());
+vi.mock('../../src/core/scroll-gradient', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/core/scroll-gradient')>()),
+  initializeScrollGradients,
 }));
 
 // ---------------------------------------------------------------------------
@@ -263,25 +264,34 @@ const syncEmbedScrollFade = (
   }
 ).syncEmbedScrollFade;
 
-/** Built on the real prototype so teardownEmbedScrollFade runs rather than being stubbed out. */
-function fadeStub(isEmbedded: boolean, embeddedHeight: number) {
+/** Built on the real prototype so teardownEmbedScrollFade runs rather than being stubbed out. `wrapperClass`, when given, wraps the scroller the way Obsidian wraps a view it embeds. */
+function fadeStub(wrapperClass?: string) {
+  const scrollEl = document.createElement('div');
+  if (wrapperClass) {
+    const wrapperEl = document.createElement('div');
+    wrapperEl.className = wrapperClass;
+    wrapperEl.appendChild(scrollEl);
+  }
   return Object.assign(Object.create(CardViewShared.prototype), {
-    isEmbedded,
-    scrollEl: document.createElement('div'),
+    isEmbedded: !!wrapperClass,
+    scrollEl,
     containerEl: document.createElement('div'),
-    lastRenderedSettings: {
-      embeddedHeight,
-    } as unknown as ResolvedSettings,
     embedScrollFade: null,
   });
 }
 
 describe('syncEmbedScrollFade', () => {
-  // A standalone view's scroller is the pane itself, which native Bases leaves
-  // unfaded — the fade is an affordance for a capped excerpt only
-  it('builds nothing for a standalone view, cap or no cap', () => {
+  beforeEach(() => {
     createEmbedScrollFade.mockClear();
-    const view = fadeStub(false, 400);
+    createEmbedScrollFade.mockReturnValue({
+      update: vi.fn(),
+      destroy: vi.fn(),
+    });
+  });
+
+  // A standalone view's scroller is the pane itself, which native Bases leaves unfaded
+  it('builds nothing outside an embed', () => {
+    const view = fadeStub();
 
     syncEmbedScrollFade.call(view);
 
@@ -289,14 +299,12 @@ describe('syncEmbedScrollFade', () => {
     expect(view.embedScrollFade).toBeNull();
   });
 
-  // Called from scroll setup, which runs on every render
-  it('builds one controller for a capped embed and reuses it', () => {
-    createEmbedScrollFade.mockClear();
-    createEmbedScrollFade.mockReturnValue({
-      update: vi.fn(),
-      destroy: vi.fn(),
-    });
-    const view = fadeStub(true, 400);
+  // Capped or not: the cap can come from CSS the view cannot read, and the fade shows nothing while the scroller has no overflow. Called from scroll setup, which runs on every render.
+  it.each([
+    ['a note embed', 'internal-embed bases-embed'],
+    ['a code block base', 'block-language-base bases-embed'],
+  ])('builds one controller in %s and reuses it', (_label, wrapperClass) => {
+    const view = fadeStub(wrapperClass);
 
     syncEmbedScrollFade.call(view);
     syncEmbedScrollFade.call(view);
@@ -305,19 +313,13 @@ describe('syncEmbedScrollFade', () => {
     expect(view.embedScrollFade).not.toBeNull();
   });
 
-  // Cap 0 means "no cap", so the scroller grows to its content and can never
-  // overflow — both edges would pin to 0 forever
-  it('releases the controller when the cap is lifted', () => {
-    createEmbedScrollFade.mockClear();
-    const destroy = vi.fn();
-    createEmbedScrollFade.mockReturnValue({ update: vi.fn(), destroy });
-    const view = fadeStub(true, 400);
+  // A Canvas node sizes its view to the node, which is why the stylesheet's cap rule leaves it out too
+  it('builds nothing in a Canvas node', () => {
+    const view = fadeStub('canvas-node-content bases-embed');
 
     syncEmbedScrollFade.call(view);
-    view.lastRenderedSettings = { embeddedHeight: 0 };
-    syncEmbedScrollFade.call(view);
 
-    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(createEmbedScrollFade).not.toHaveBeenCalled();
     expect(view.embedScrollFade).toBeNull();
   });
 });
@@ -2234,6 +2236,156 @@ describe('armHiddenRenderReveal', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Embedded pane watch — a cap raised by CSS reaches the view with no render
+// ---------------------------------------------------------------------------
+
+interface PaneWatchView {
+  scrollEl: HTMLElement;
+  embedScrollFade: { destroy: () => void } | null;
+  onEmbedPaneResize: Mock;
+  syncEmbedPaneObserver(): void;
+  handleDocumentChange(): void;
+}
+
+/** Built on the real prototype so the watch, its teardown and the document change run as shipped; the per-view steps a document change also takes are stubbed. */
+function paneWatchView(isEmbedded = true): PaneWatchView {
+  return Object.assign(Object.create(CardViewShared.prototype), {
+    isEmbedded,
+    scrollEl: document.createElement('div'),
+    containerEl: document.createElement('div'),
+    embedScrollFade: null,
+    hiddenRenderRevealObserver: null,
+    renderState: { lastRenderHash: 'stale' },
+    teardownObservers: vi.fn(),
+    attachScrollKeyWatch: vi.fn(),
+    onEmbedPaneResize: vi.fn(),
+  }) as PaneWatchView;
+}
+
+describe('syncEmbedPaneObserver', () => {
+  beforeEach(() => {
+    StubResizeObserver.instances = [];
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
+      StubResizeObserver;
+  });
+
+  // The first delivery is the height the render just filled
+  it('calls the view back once per height change, not on the first delivery or an unchanged height', () => {
+    const view = paneWatchView();
+    view.syncEmbedPaneObserver();
+    const observer = StubResizeObserver.instances[0];
+    expect(observer.observed).toEqual([view.scrollEl]);
+
+    observer.deliver(800, 600);
+    observer.deliver(800, 600);
+    expect(view.onEmbedPaneResize).not.toHaveBeenCalled();
+
+    observer.deliver(800, 900);
+    observer.deliver(800, 900);
+    expect(view.onEmbedPaneResize).toHaveBeenCalledTimes(1);
+
+    observer.deliver(800, 400);
+    expect(view.onEmbedPaneResize).toHaveBeenCalledTimes(2);
+  });
+
+  // Called from scroll setup, which runs on every render
+  it('builds one observer however many renders sync it', () => {
+    const view = paneWatchView();
+
+    view.syncEmbedPaneObserver();
+    view.syncEmbedPaneObserver();
+
+    expect(StubResizeObserver.instances).toHaveLength(1);
+  });
+
+  it('builds nothing for a standalone view', () => {
+    paneWatchView(false).syncEmbedPaneObserver();
+
+    expect(StubResizeObserver.instances).toHaveLength(0);
+  });
+
+  // A hidden pane shows nothing to fill, so only a return at a new height calls back
+  it('ignores a hidden pane, measuring the return against the height last shown', () => {
+    const view = paneWatchView();
+    view.syncEmbedPaneObserver();
+    const observer = StubResizeObserver.instances[0];
+
+    observer.deliver(800, 600);
+    observer.deliver(0, 0);
+    observer.deliver(800, 600);
+    expect(view.onEmbedPaneResize).not.toHaveBeenCalled();
+
+    observer.deliver(0, 0);
+    observer.deliver(800, 700);
+    expect(view.onEmbedPaneResize).toHaveBeenCalledTimes(1);
+  });
+
+  // An observer built in the previous window stops delivering silently, so a popout move releases both and the next render rebuilds them
+  it('is torn down with the fade on a document change', () => {
+    const view = paneWatchView();
+    const destroy = vi.fn();
+    view.embedScrollFade = { destroy };
+    view.syncEmbedPaneObserver();
+    StubResizeObserver.instances[0].deliver(800, 600);
+
+    view.handleDocumentChange();
+
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(view.embedScrollFade).toBeNull();
+    expect(StubResizeObserver.instances[0].disconnected).toBe(true);
+
+    // The rebuilt watch's first delivery is a fresh baseline, whatever the old one saw
+    view.syncEmbedPaneObserver();
+    expect(StubResizeObserver.instances).toHaveLength(2);
+    StubResizeObserver.instances[1].deliver(800, 300);
+    expect(view.onEmbedPaneResize).not.toHaveBeenCalled();
+  });
+});
+
+describe('onEmbedPaneResize', () => {
+  /** Only what the handler reads, with both scroll steps as spies. */
+  function handlerView(proto: object, hasUserScrolled: boolean) {
+    return Object.assign(Object.create(proto), {
+      hasUserScrolled,
+      lastRenderedSettings: {} as ResolvedSettings,
+      scheduleVirtualScrollSync: vi.fn(),
+      checkAndLoadMore: vi.fn(),
+    });
+  }
+
+  const views = [
+    ['Grid', DynamicViewsGridView.prototype],
+    ['Masonry', DynamicViewsMasonryView.prototype],
+  ] as const;
+
+  // Every loaded card has DOM until then, so the sync would only pay for a group offset read before bailing. A pane change is no user scroll, so the flag stays down.
+  it.each(views)(
+    '%s runs the fill check alone before the first user scroll',
+    (_label, proto) => {
+      const view = handlerView(proto, false);
+
+      view.onEmbedPaneResize();
+
+      expect(view.scheduleVirtualScrollSync).not.toHaveBeenCalled();
+      expect(view.checkAndLoadMore).toHaveBeenCalledTimes(1);
+      expect(view.hasUserScrolled).toBe(false);
+    }
+  );
+
+  it.each(views)(
+    '%s also syncs the virtual scroll once the user has scrolled',
+    (_label, proto) => {
+      const view = handlerView(proto, true);
+
+      view.onEmbedPaneResize();
+
+      expect(view.scheduleVirtualScrollSync).toHaveBeenCalledTimes(1);
+      expect(view.checkAndLoadMore).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
 // runPosterReclipPass — which cards a css-change hands the clipper
 // ---------------------------------------------------------------------------
 
@@ -2484,18 +2636,18 @@ describe('bindPluginSettingsListener', () => {
   /** Real prototype, so the listener resolves the plugin through the registry as a view does. */
   function listenerStub(): {
     fire: SettingsListener;
+    containerEl: HTMLElement;
     onDataUpdated: Mock;
     remeasureTextMetrics: Mock;
-    remeasurePropertyPairs: Mock;
     contentCache: {
       textPreviews: WeakMap<object, string>;
       images: WeakMap<object, unknown>;
     };
   } {
     let listener: SettingsListener | null = null;
+    const containerEl = document.createElement('div');
     const onDataUpdated = vi.fn();
     const remeasureTextMetrics = vi.fn();
-    const remeasurePropertyPairs = vi.fn();
     const contentCache = {
       textPreviews: new WeakMap<object, string>(),
       images: new WeakMap<object, unknown>(),
@@ -2522,52 +2674,50 @@ describe('bindPluginSettingsListener', () => {
           },
         },
       },
-      containerEl: document.createElement('div'),
+      containerEl,
       fullScreen: null,
       contentCache,
       onDataUpdated,
       remeasureTextMetrics,
-      remeasurePropertyPairs,
     }) as { bindPluginSettingsListener: () => void };
     view.bindPluginSettingsListener();
     return {
       fire: (changedKeys) => listener?.(changedKeys),
+      containerEl,
       onDataUpdated,
       remeasureTextMetrics,
-      remeasurePropertyPairs,
       contentCache,
     };
   }
 
-  beforeEach(() => resetPersistentWidthCache.mockClear());
+  beforeEach(() => {
+    initializeScrollGradients.mockClear();
+  });
 
   it.each(['smartTimestamp', 'createdTimeProperty', 'modifiedTimeProperty'])(
-    'drops the width cache and re-renders when %s changes',
+    're-renders when %s changes',
     (key) => {
       const { fire, onDataUpdated } = listenerStub();
 
       fire(new Set([key]));
 
-      expect(resetPersistentWidthCache).toHaveBeenCalledTimes(1);
       expect(onDataUpdated).toHaveBeenCalledTimes(1);
     }
   );
 
-  it('re-renders against the cached widths for a key that prints no property text', () => {
+  it('re-renders for a key that prints no property text', () => {
     const { fire, onDataUpdated } = listenerStub();
 
     fire(new Set(['openOnTitle']));
 
-    expect(resetPersistentWidthCache).not.toHaveBeenCalled();
     expect(onDataUpdated).toHaveBeenCalledTimes(1);
   });
 
-  it('does neither for a render-inert key', () => {
+  it('does not re-render for a render-inert key', () => {
     const { fire, onDataUpdated } = listenerStub();
 
     fire(new Set(['folderCommands']));
 
-    expect(resetPersistentWidthCache).not.toHaveBeenCalled();
     expect(onDataUpdated).not.toHaveBeenCalled();
   });
 
@@ -2577,7 +2727,7 @@ describe('bindPluginSettingsListener', () => {
       listenerStub();
     const { textPreviews, images } = contentCache;
 
-    fire(new Set(['textPreviewPreserveHeadings']));
+    fire(new Set(['omitFirstLine']));
 
     expect(contentCache.textPreviews).not.toBe(textPreviews);
     expect(contentCache.images).toBe(images);
@@ -2595,53 +2745,28 @@ describe('bindPluginSettingsListener', () => {
 
     expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
     expect(contentCache.textPreviews).toBe(textPreviews);
-    expect(resetPersistentWidthCache).not.toHaveBeenCalled();
     expect(onDataUpdated).toHaveBeenCalledTimes(1);
   });
 
-  it('drops the width cache for a display key that changes property text', () => {
-    const { fire } = listenerStub();
-
-    fire(new Set(['listSeparator']));
-
-    expect(resetPersistentWidthCache).toHaveBeenCalledTimes(1);
-  });
-
-  // Each step reads what the one before it wrote: the pairs measure against the fresh width cache and the new text metrics, and the no-op pass runs last
-  it.each(['tagStyle'])(
-    'drops the width cache, then re-measures text metrics, then the pairs, then re-renders, when %s changes',
-    (key) => {
-      const {
-        fire,
-        remeasureTextMetrics,
-        remeasurePropertyPairs,
-        onDataUpdated,
-      } = listenerStub();
-
-      fire(new Set([key]));
-
-      const order = [
-        resetPersistentWidthCache,
-        remeasureTextMetrics,
-        remeasurePropertyPairs,
-        onDataUpdated,
-      ].map((mock) => {
-        expect(mock).toHaveBeenCalledTimes(1);
-        return mock.mock.invocationCallOrder[0];
-      });
-      expect(order).toEqual([...order].sort((a, b) => a - b));
-    }
-  );
-
-  // Truncation clips property text inside widths it does not change, so the pairs keep them
-  it('re-measures text metrics but not the pairs for a CSS-only key outside the width keys', () => {
-    const { fire, remeasureTextMetrics, remeasurePropertyPairs } =
-      listenerStub();
+  // Truncation changes no card width, so nothing else re-reads which rows overflow or which link each ellipsis cuts
+  it('runs the gradient pass over the container, after the re-render, when truncation changes', () => {
+    const { fire, containerEl, onDataUpdated } = listenerStub();
 
     fire(new Set(['truncatePropertyValues']));
 
-    expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
-    expect(remeasurePropertyPairs).not.toHaveBeenCalled();
+    expect(initializeScrollGradients).toHaveBeenCalledTimes(1);
+    expect(initializeScrollGradients).toHaveBeenCalledWith(containerEl);
+    expect(
+      initializeScrollGradients.mock.invocationCallOrder[0]
+    ).toBeGreaterThan(onDataUpdated.mock.invocationCallOrder[0]);
+  });
+
+  it('runs no gradient pass for a change that leaves truncation alone', () => {
+    const { fire } = listenerStub();
+
+    fire(new Set(['fileTypeIndicator']));
+
+    expect(initializeScrollGradients).not.toHaveBeenCalled();
   });
 });
 

@@ -1,6 +1,5 @@
 import { vi } from 'vitest';
 import {
-  stripMarkdownSyntax,
   sanitizeForTextPreview,
   loadNotePreview,
 } from '../../src/core/text-preview';
@@ -1175,21 +1174,6 @@ title: Test
       expect(result).toBe('0');
     });
 
-    it('should thread preserveHeadings to sanitizeForTextPreview', async () => {
-      mockApp.vault.cachedRead = vi
-        .fn()
-        .mockResolvedValue('# Heading\nContent');
-
-      const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContent: true,
-        omitFirstLine: 'never',
-        preserveHeadings: true,
-      });
-
-      expect(result).toContain('Heading');
-      expect(result).not.toContain('#');
-    });
-
     it('should collapse note content line breaks into a single-line preview', async () => {
       mockApp.vault.cachedRead = vi
         .fn()
@@ -1201,54 +1185,6 @@ title: Test
       });
 
       expect(result).toBe('Line one Line two Line three');
-    });
-  });
-
-  describe('stripMarkdownSyntax with preserveHeadings', () => {
-    it('should keep heading text but strip # markers', () => {
-      const input = '# Heading 1\nContent\n## Heading 2';
-      const result = stripMarkdownSyntax(input, { preserveHeadings: true });
-      expect(result).toContain('Heading 1');
-      expect(result).toContain('Heading 2');
-      expect(result).not.toMatch(/^#/m);
-    });
-
-    it('should not corrupt #hashtag at line start', () => {
-      const input = '#hashtag some text';
-      const result = stripMarkdownSyntax(input, { preserveHeadings: true });
-      // #hashtag has no space after #, so it's a tag, not a heading
-      // Tags are stripped by the tag pattern, but the word "some text" survives
-      expect(result).toContain('some text');
-    });
-
-    it('should remove empty headings (## alone)', () => {
-      const input = '##\nContent here';
-      const result = stripMarkdownSyntax(input, { preserveHeadings: true });
-      // Bare ## survives as literal text: preserveHeadings skips headingPattern, and the marker-strip regex requires a space after the hashes.
-      expect(result).toContain('Content here');
-    });
-
-    it('should handle ATX closing markers (## Heading ##)', () => {
-      const input = '## Heading ##\nContent';
-      const result = stripMarkdownSyntax(input, { preserveHeadings: true });
-      // Marker strip removes leading ##, leaving "Heading ##"
-      // The trailing ## is left as-is (not a heading marker)
-      expect(result).toContain('Heading');
-      expect(result).toContain('Content');
-    });
-  });
-
-  describe('sanitizeForTextPreview with preserveHeadings', () => {
-    it('should omit first line when heading with preserveHeadings', () => {
-      const result = sanitizeForTextPreview(
-        '# My Title\nContent here',
-        'ifMatchesTitle',
-        undefined,
-        'My Title',
-        { preserveHeadings: true }
-      );
-      // First line after stripping is "My Title", matches titleValue
-      expect(result).toBe('Content here');
     });
   });
 });

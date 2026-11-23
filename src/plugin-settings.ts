@@ -1,12 +1,12 @@
 import {
   App,
-  ConfirmationModal,
   Platform,
   PluginSettingTab,
   type ButtonComponent,
   type Setting,
   type SettingDefinitionItem,
   type SettingDefinitionRender,
+  type SettingGroupItem,
 } from 'obsidian';
 import type DynamicViews from '../main';
 import type {
@@ -14,13 +14,10 @@ import type {
   FileTypeIndicatorPreset,
   OmitFirstLineMode,
   HideEmptyMode,
-  TagStylePreset,
-  CropAlignmentPreset,
   ViewScopePreset,
   CoverNavigationPreset,
   RevealInNotebookNavigatorPreset,
 } from './types';
-import { PLUGIN_SETTINGS } from './constants';
 import { getOwnerWindow } from './utils/owner-window';
 import { showNotice } from './utils/notice';
 
@@ -28,25 +25,15 @@ import { showNotice } from './utils/notice';
 type SettingKey = Extract<keyof PluginSettings, string>;
 
 // Plugin names (proper nouns, not subject to sentence case)
-const PLUGIN_DYNAMIC_VIEWS = 'Dynamic Views';
 const PLUGIN_NOTEBOOK_NAVIGATOR = 'Notebook Navigator';
 const PLUGIN_AUTO_CARD_LINK = 'Auto Card Link';
 const PLUGIN_LINK_EMBED = 'Link Embed';
 
-// Default property names (lowercase by Obsidian convention, not subject to sentence case).
-// Read from PLUGIN_SETTINGS rather than spelled again — these are the values a fresh
-// vault starts with, and the placeholder exists to name them.
-const DEFAULT_CREATED_TIME_PROPERTY = PLUGIN_SETTINGS.createdTimeProperty;
-const DEFAULT_MODIFIED_TIME_PROPERTY = PLUGIN_SETTINGS.modifiedTimeProperty;
-
 const FEEDBACK_URL = 'https://github.com/churnish/dynamic-views/issues';
-const HELP_URL = 'https://github.com/churnish/dynamic-views/discussions';
+const DISCUSSIONS_URL = 'https://github.com/churnish/dynamic-views/discussions';
 
 /** Moment's own format-token reference, linked from every format field's desc. */
 const MOMENT_FORMAT_URL = 'https://momentjs.com/docs/#/displaying/format/';
-
-/** Marks the sentence in the smart timestamp description that is shown only while it is on */
-const SMART_TIMESTAMP_CAVEAT_CLASS = 'dynamic-views-smart-timestamp-caveat';
 
 /** Community plugin directory, appended with a plugin ID */
 const PLUGIN_DIRECTORY_URL = 'https://community.obsidian.md/plugins/';
@@ -96,26 +83,15 @@ const OMIT_FIRST_LINE_LABELS: Record<OmitFirstLineMode, string> = {
   never: 'Never',
 };
 const HIDE_EMPTY_PROPERTIES_LABELS: Record<HideEmptyMode, string> = {
-  all: 'Enable',
+  all: 'Always',
   'names-hidden': 'If property names hidden',
-  show: 'Disable',
-};
-const TAG_STYLE_LABELS: Record<TagStylePreset, string> = {
-  outline: 'Outline',
-  fill: 'Fill',
-  plaintext: 'Plain text',
-  theme: 'Theme default',
-};
-const CROP_ALIGNMENT_LABELS: Record<CropAlignmentPreset, string> = {
-  top: 'Top',
-  center: 'Center',
-  bottom: 'Bottom',
+  show: 'Never',
 };
 const VIEW_SCOPE_LABELS: Record<ViewScopePreset, string> = {
   grid: 'In Grid',
   masonry: 'In Masonry',
   both: 'In Grid & Masonry',
-  none: 'Disable',
+  none: 'Never',
 };
 const COVER_NAVIGATION_LABELS: Record<CoverNavigationPreset, string> = {
   scrub: 'Scrub',
@@ -128,7 +104,7 @@ const REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS: Record<
   'files-folders': 'Files & folders',
   tags: 'Tags',
   all: 'Files, folders & tags',
-  disable: 'Disable',
+  disable: 'None',
 };
 
 /**
@@ -143,6 +119,13 @@ function momentFormatDesc(remainder: string): DocumentFragment {
     frag.createEl('a', { text: 'Moment', href: MOMENT_FORMAT_URL });
     frag.appendText(remainder);
   });
+}
+
+/** A row that exists on desktop only, spread into a page's or group's items. Left out on mobile rather than hidden by a `visible` predicate: a hidden row stays in the DOM, so a hidden first row keeps the group's :first-child, and app.css (1.14.2) then draws the next row's top divider along the group's top edge. */
+function desktopOnly(
+  item: SettingGroupItem<SettingKey>
+): SettingGroupItem<SettingKey>[] {
+  return Platform.isMobile ? [] : [item];
 }
 
 /** Configures one button of a buttonRow. The row's Setting comes along for a button that needs the row's own element. */
@@ -356,8 +339,17 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Text',
-        desc: 'Title, text preview, properties.',
+        desc: 'Text preview, title, properties.',
         items: [
+          {
+            name: 'Omit first line in text preview',
+            desc: 'When the first line should not be shown in the text preview.',
+            control: {
+              type: 'dropdown',
+              key: 'omitFirstLine',
+              options: OMIT_FIRST_LINE_LABELS,
+            },
+          },
           {
             type: 'group',
             heading: 'Title',
@@ -380,43 +372,20 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
           },
           {
             type: 'group',
-            heading: 'Text preview',
-            items: [
-              {
-                name: 'Omit first line',
-                desc: 'When the first line should not be shown in the text preview.',
-                control: {
-                  type: 'dropdown',
-                  key: 'omitFirstLine',
-                  options: OMIT_FIRST_LINE_LABELS,
-                },
-              },
-              {
-                name: 'Preserve headings',
-                desc: 'Show heading text in the text preview rather than omit it.',
-                control: {
-                  type: 'toggle',
-                  key: 'textPreviewPreserveHeadings',
-                },
-              },
-            ],
-          },
-          {
-            type: 'group',
             heading: 'Properties',
             items: [
               {
-                name: 'List item separator',
+                name: 'List separator',
                 desc: 'What to show between items in list-type properties. Whitespace is preserved.',
                 control: {
                   type: 'text',
                   key: 'listSeparator',
-                  placeholder: 'Empty',
+                  placeholder: 'No separator',
                 },
               },
               {
                 name: 'Hide missing properties',
-                desc: 'Hide properties that the file does not have.',
+                desc: 'Hide properties that a file does not have.',
                 control: { type: 'toggle', key: 'hideMissingProperties' },
               },
               {
@@ -433,15 +402,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 desc: "Cut off properties that don't fit instead of scrolling them.",
                 control: { type: 'toggle', key: 'truncatePropertyValues' },
               },
-              {
-                name: 'Tag style',
-                desc: 'How tags look in card properties.',
-                control: {
-                  type: 'dropdown',
-                  key: 'tagStyle',
-                  options: TAG_STYLE_LABELS,
-                },
-              },
             ],
           },
         ],
@@ -450,154 +410,48 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Images',
-        desc: 'Thumbnail, cover, poster, backdrop.',
+        desc: 'Letterbox bars, dimming, viewer, zoom, navigation.',
         items: [
+          {
+            name: 'Trim letterbox bars',
+            desc: 'Shrink the empty space above and below contained cover and poster images.',
+            control: {
+              type: 'dropdown',
+              key: 'trimLetterboxBars',
+              options: VIEW_SCOPE_LABELS,
+            },
+          },
           {
             name: 'Dim images in dark mode',
             desc: 'Fade card images when the app color scheme is dark.',
             control: { type: 'toggle', key: 'dimImagesInDarkMode' },
           },
           {
-            name: 'Disable HDR',
-            desc: 'Show card images in standard dynamic range instead of at full brightness.',
-            control: { type: 'toggle', key: 'disableImageHdr' },
-          },
-          {
             name: 'Disable image viewer',
             desc: 'Do not expand thumbnails and covers to fill the window.',
             control: { type: 'toggle', key: 'imageViewerDisabled' },
           },
+          ...desktopOnly({
+            name: 'Disable image zoom',
+            desc: 'Do not zoom cover and poster images on hover.',
+            control: { type: 'toggle', key: 'disableImageZoom' },
+          }),
           {
-            type: 'group',
-            heading: 'Thumbnail',
-            items: [
-              {
-                name: 'Crop alignment',
-                desc: 'How to crop thumbnail images to fit.',
-                control: {
-                  type: 'dropdown',
-                  key: 'thumbnailCrop',
-                  options: CROP_ALIGNMENT_LABELS,
-                },
-              },
-              {
-                name: 'Disable navigation',
-                desc: 'Do not cycle through thumbnail images.',
-                control: {
-                  type: 'toggle',
-                  key: 'thumbnailDisableNavigation',
-                },
-              },
-            ],
+            name: 'Disable image navigation',
+            desc: 'Do not cycle through thumbnail and cover images.',
+            control: { type: 'toggle', key: 'disableImageNavigation' },
           },
-          {
-            type: 'group',
-            heading: 'Cover',
-            items: [
-              {
-                name: 'Crop alignment',
-                desc: 'How to crop cover images to fit.',
-                control: {
-                  type: 'dropdown',
-                  key: 'coverCrop',
-                  options: CROP_ALIGNMENT_LABELS,
-                },
-              },
-              {
-                name: 'Disable image zoom',
-                desc: 'Do not zoom cover images on hover.',
-                visible: () => !Platform.isMobile,
-                control: { type: 'toggle', key: 'coverDisableHoverZoom' },
-              },
-              {
-                name: 'Trim letterbox bars',
-                desc: 'Shrink the empty space above and below contained cover images.',
-                control: {
-                  type: 'dropdown',
-                  key: 'trimCoverBars',
-                  options: VIEW_SCOPE_LABELS,
-                },
-              },
-              {
-                name: 'Disable navigation',
-                desc: 'Do not cycle through cover images.',
-                control: { type: 'toggle', key: 'coverDisableNavigation' },
-              },
-              {
-                name: 'Navigation mode',
-                desc: 'How multi-image covers move between images. Desktop only.',
-                visible: () =>
-                  !this.liveSetting('coverDisableNavigation') &&
-                  !Platform.isMobile,
-                control: {
-                  type: 'dropdown',
-                  key: 'coverNavigation',
-                  options: COVER_NAVIGATION_LABELS,
-                },
-              },
-            ],
-          },
-          {
-            type: 'group',
-            heading: 'Poster',
-            items: [
-              {
-                name: 'Crop alignment',
-                desc: 'How to crop poster images to fit.',
-                control: {
-                  type: 'dropdown',
-                  key: 'posterCrop',
-                  options: CROP_ALIGNMENT_LABELS,
-                },
-              },
-              {
-                name: 'Disable image zoom',
-                desc: 'Do not zoom poster images on hover.',
-                visible: () => !Platform.isMobile,
-                control: { type: 'toggle', key: 'posterDisableRevealZoom' },
-              },
-              {
-                name: 'Trim letterbox bars',
-                desc: 'Shrink the empty space above and below contained poster images.',
-                control: {
-                  type: 'dropdown',
-                  key: 'trimPosterBars',
-                  options: VIEW_SCOPE_LABELS,
-                },
-              },
-              {
-                name: 'Disable scroll',
-                desc: 'Do not vertically scroll poster card content when it does not fit.',
-                control: { type: 'toggle', key: 'posterDisableScroll' },
-              },
-              {
-                name: 'Overlay blur',
-                desc: 'Blur poster images in the Overlay display mode.',
-                control: { type: 'toggle', key: 'posterOverlayBlur' },
-              },
-            ],
-          },
-          {
-            type: 'group',
-            heading: 'Backdrop',
-            items: [
-              {
-                name: 'Crop alignment',
-                desc: 'How to crop backdrop images to fit.',
-                control: {
-                  type: 'dropdown',
-                  key: 'backdropCrop',
-                  options: CROP_ALIGNMENT_LABELS,
-                },
-              },
-              {
-                name: 'Image zoom',
-                desc: 'Zoom backdrop images on hover.',
-                visible: () => !Platform.isMobile,
-                control: { type: 'toggle', key: 'backdropHoverZoom' },
-              },
-            ],
-          },
+          // Last on the page, so hiding it with the toggle above moves no other row
+          ...desktopOnly({
+            name: 'Cover navigation mode',
+            desc: 'How multi-image covers move between images. Desktop only.',
+            visible: () => !this.liveSetting('disableImageNavigation'),
+            control: {
+              type: 'dropdown',
+              key: 'coverNavigation',
+              options: COVER_NAVIGATION_LABELS,
+            },
+          }),
         ],
       },
 
@@ -606,23 +460,29 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         name: 'Date and time',
         desc: 'Timestamps, formats.',
         items: [
+          // Each placeholder is an example property name, lowercase as property names are written — not what an empty field reads, which is the file's own timestamp
           {
             name: 'Created time property',
-            desc: 'Property with file creation timestamps.',
+            desc: 'Property with note creation time. Leave empty to use the file creation time.',
             control: {
               type: 'text',
               key: 'createdTimeProperty',
-              placeholder: DEFAULT_CREATED_TIME_PROPERTY,
+              placeholder: 'created',
             },
           },
           {
             name: 'Modified time property',
-            desc: 'Property with file modification timestamps.',
+            desc: 'Property with note modification time. Leave empty to use the file modification time.',
             control: {
               type: 'text',
               key: 'modifiedTimeProperty',
-              placeholder: DEFAULT_MODIFIED_TIME_PROPERTY,
+              placeholder: 'modified',
             },
+          },
+          {
+            name: 'Smart timestamp',
+            desc: 'Automatically switch between created time and modified time properties to match the view sort order.',
+            control: { type: 'toggle', key: 'smartTimestamp' },
           },
           {
             name: 'Shorten recent timestamps',
@@ -635,47 +495,20 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             control: { type: 'toggle', key: 'timestampPastShort' },
           },
           {
-            // `render` rather than `control`: the caveat is only true while
-            // the properties above are on screen, and update() skips a
-            // focused row when that row carries a `control` — which this
-            // row would, were the toggle one, and it holds focus right
-            // after the user clicks it. Toggling the sentence directly
-            // sidesteps that.
-            name: 'Smart timestamp',
-            render: (setting) => {
-              setting.setDesc(
-                createFragment((frag) => {
-                  frag.appendText(
-                    'Automatically switch between created time and modified time to match the sort order.'
-                  );
-                  frag
-                    .createSpan({
-                      cls: SMART_TIMESTAMP_CAVEAT_CLASS,
-                      text: ' One of the properties above must be displayed.',
-                    })
-                    .toggleClass(
-                      'dynamic-views-hidden',
-                      !this.liveSetting('smartTimestamp')
-                    );
-                })
-              );
-
-              setting.addToggle((toggle) =>
-                toggle
-                  .setValue(this.liveSetting('smartTimestamp'))
-                  .onChange(async (value) => {
-                    await this.setControlValue('smartTimestamp', value);
-                    setting.descEl
-                      .querySelector(`.${SMART_TIMESTAMP_CAVEAT_CLASS}`)
-                      ?.toggleClass('dynamic-views-hidden', !value);
-                  })
-              );
-            },
-          },
-          {
             type: 'group',
             heading: 'Formats',
             items: [
+              {
+                name: 'Datetime format',
+                desc: momentFormatDesc(
+                  " format for date & time properties. Leave empty to use your locale's format."
+                ),
+                control: {
+                  type: 'text',
+                  key: 'datetimeFormat',
+                  placeholder: 'YYYY-MM-DD HH:mm',
+                },
+              },
               {
                 name: 'Date format',
                 desc: momentFormatDesc(
@@ -692,21 +525,12 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 desc: momentFormatDesc(
                   " format for time-only display. Leave empty to use your locale's format."
                 ),
+                // Only today's timestamps under Shorten recent timestamps print with it, so it would do nothing while that is off
+                visible: () => this.liveSetting('timestampRecentShort'),
                 control: {
                   type: 'text',
                   key: 'timeFormat',
                   placeholder: 'HH:mm',
-                },
-              },
-              {
-                name: 'Datetime format',
-                desc: momentFormatDesc(
-                  " format for date & time properties. Leave empty to use your locale's format."
-                ),
-                control: {
-                  type: 'text',
-                  key: 'datetimeFormat',
-                  placeholder: 'YYYY-MM-DD HH:mm',
                 },
               },
             ],
@@ -717,17 +541,31 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Other',
-        desc: 'View, commands, integrations, configuration.',
+        desc: 'Default settings, mobile, commands, integrations.',
         items: [
+          buttonRow(
+            'Reset default settings',
+            'Clear the saved defaults for new plugin views.',
+            [
+              (button) =>
+                button.setButtonText('Reset').onClick(async () => {
+                  // Single save — clearSettingsTemplates() deletes both keys at
+                  // once, so a failure partway through cannot leave one view type
+                  // reset and the other holding its stale template.
+                  await this.plugin.persistenceManager.clearSettingsTemplates();
+                  // The action leaves nothing on screen to confirm it, and it is
+                  // user-initiated, so a notice is the only feedback available.
+                  showNotice(
+                    'Cleared the saved defaults for new plugin views.'
+                  );
+                }),
+            ]
+          ),
+
           {
             type: 'group',
-            heading: 'View',
+            heading: 'Mobile',
             items: [
-              {
-                name: 'Show group result count',
-                desc: 'Show the number of files in each group.',
-                control: { type: 'toggle', key: 'showGroupResultCount' },
-              },
               {
                 name: 'Full screen',
                 desc: 'Automatically hide interface elements when scrolling down on a phone.',
@@ -735,7 +573,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               },
               {
                 name: 'Disable sidebar swipe',
-                desc: 'Prevent sidebars from opening unintentionally when scrolling horizontally on mobile.',
+                desc: 'Prevent sidebars from opening when swiping across cards.',
                 control: { type: 'toggle', key: 'preventSidebarSwipe' },
               },
             ],
@@ -794,17 +632,17 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 // render callback can mount.
                 name: 'Show card link images',
                 desc: createFragment((frag) => {
-                  frag.appendText('Fetch image previews from ');
-                  this.createPluginLink(
-                    frag,
-                    'auto-card-link',
-                    PLUGIN_AUTO_CARD_LINK
-                  );
-                  frag.appendText(' or ');
+                  frag.appendText('Fetch preview images from ');
                   this.createPluginLink(
                     frag,
                     'obsidian-link-embed',
                     PLUGIN_LINK_EMBED
+                  );
+                  frag.appendText(' or ');
+                  this.createPluginLink(
+                    frag,
+                    'auto-card-link',
+                    PLUGIN_AUTO_CARD_LINK
                   );
                   frag.appendText(' blocks in notes.');
                 }),
@@ -849,66 +687,29 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               },
             ],
           },
-
-          {
-            type: 'group',
-            heading: 'Configuration',
-            items: [
-              // Import and Export are placeholders until settings transfer lands.
-              buttonRow(
-                'Back up and restore',
-                'Export plugin settings, or import from a backup.',
-                [
-                  (button) => button.setButtonText('Import'),
-                  (button) => button.setButtonText('Export'),
-                ]
-              ),
-              buttonRow(
-                'Reset default view settings',
-                'Clear the saved defaults for new plugin views.',
-                [
-                  (button) =>
-                    button.setButtonText('Reset').onClick(async () => {
-                      // Single save — clearSettingsTemplates() deletes both keys at
-                      // once, so a failure partway through cannot leave one view type
-                      // reset and the other holding its stale template.
-                      await this.plugin.persistenceManager.clearSettingsTemplates();
-                      // The action leaves nothing on screen to confirm it, and it is
-                      // user-initiated, so a notice is the only feedback available.
-                      showNotice(
-                        'Cleared the saved defaults for new plugin views.'
-                      );
-                    }),
-                ]
-              ),
-              buttonRow(
-                'Clear settings',
-                'Reset all plugin settings to default.',
-                [
-                  (button) =>
-                    button
-                      .setButtonText('Clear')
-                      .setDestructive()
-                      .onClick(() => this.confirmClearSettings()),
-                ]
-              ),
-            ],
-          },
         ],
       },
 
       {
-        // Both rows address the plugin itself rather than any setting, so they
-        // close out the tab in their own box. Help leads because it is the
-        // self-serve option — a user who finds an existing answer never needs
-        // the row below it.
+        // These rows address the plugin itself rather than any setting, so they
+        // close out the tab in their own box. Ordered from most to least
+        // self-serve: Help answers without asking anyone, Discuss finds or asks
+        // in existing threads, and Send feedback is the escalation path.
         type: 'group',
         heading: 'Support',
         items: [
-          buttonRow('Help', 'View discussions or ask a question.', [
+          // Placeholder until Dynamic Views Help is published: the button is
+          // disabled so the row can ship before its link exists.
+          buttonRow('Help', 'Read guides and tips on using Dynamic Views.', [
+            (button) => button.setButtonText('Open').setDisabled(true),
+          ]),
+          buttonRow('Discuss', 'Browse discussions or ask a question.', [
             (button, setting) =>
               button.setButtonText('Open').onClick(() => {
-                getOwnerWindow(setting.settingEl).open(HELP_URL, '_blank');
+                getOwnerWindow(setting.settingEl).open(
+                  DISCUSSIONS_URL,
+                  '_blank'
+                );
               }),
           ]),
           buttonRow('Send feedback', 'Request improvements or report bugs.', [
@@ -920,47 +721,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         ],
       },
     ];
-  }
-
-  /**
-   * Opens the confirmation modal for the Clear settings button. A
-   * ConfirmationButton closes its modal automatically once the onClick
-   * handler resolves, so no explicit close call is needed here.
-   */
-  private confirmClearSettings(): void {
-    new ConfirmationModal(this.app)
-      .setTitle('Clear settings')
-      .setContent(
-        createFragment((frag) => {
-          frag.createEl('p', {
-            cls: 'mod-warning',
-            text: `This will reset all ${PLUGIN_DYNAMIC_VIEWS} settings to default. This cannot be undone.`,
-          });
-        })
-      )
-      .addButton((button) =>
-        button
-          .setButtonText('Clear')
-          .setDestructive()
-          .setCta()
-          .onClick(async () => {
-            try {
-              await this.plugin.persistenceManager.clearPluginSettings();
-              showNotice('Settings have been cleared.');
-              this.update();
-            } catch (error) {
-              console.error(
-                'Dynamic Views: failed to clear plugin settings',
-                error
-              );
-              showNotice('Failed to save settings.').containerEl.addClass(
-                'mod-warning'
-              );
-            }
-          })
-      )
-      .addCancelButton()
-      .open();
   }
 
   hide(): void {

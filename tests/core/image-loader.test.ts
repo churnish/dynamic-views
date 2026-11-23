@@ -878,6 +878,9 @@ describe('image-loader', () => {
   });
 
   describe('handleImageLoad', () => {
+    // Driven by hand: the fade's image-ready is two frames out
+    const { runFrame } = useFrameQueue();
+
     it('defers image-ready via rAF when imgEl.complete is true (fade for cached first-mount)', () => {
       const cardEl = document.createElement('div');
       document.body.appendChild(cardEl);
@@ -950,6 +953,30 @@ describe('image-loader', () => {
       const onLayout = vi.fn();
 
       handleImageLoad(imgEl, cardEl, onLayout);
+      expect(onLayout).toHaveBeenCalledOnce();
+      cardEl.remove();
+    });
+
+    // Deferred with the fade, the layout update landed Grid's row variable a frame after the cover opened on its own ratio, splitting the row for that frame
+    it('calls onLayoutUpdate in the load task, after the ratio write, while the fade adds image-ready two frames later', () => {
+      const cardEl = document.createElement('div');
+      document.body.appendChild(cardEl);
+      const imgEl = document.createElement('img');
+      imgEl.src = 'test.jpg';
+      Object.defineProperty(imgEl, 'naturalWidth', { value: 100 });
+      Object.defineProperty(imgEl, 'naturalHeight', { value: 50 });
+      const onLayout = vi.fn(() => {
+        expect(cardEl.classList.contains('image-ratio-known')).toBe(true);
+      });
+
+      handleImageLoad(imgEl, cardEl, onLayout);
+      expect(onLayout).toHaveBeenCalledOnce();
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+
+      runFrame();
+      expect(cardEl.classList.contains('image-ready')).toBe(false);
+      runFrame();
+      expect(cardEl.classList.contains('image-ready')).toBe(true);
       expect(onLayout).toHaveBeenCalledOnce();
       cardEl.remove();
     });

@@ -30,6 +30,7 @@ import {
 import {
   clipPosterStaticOverflowBatch,
   isClippablePosterCard,
+  isRatioSizedPoster,
 } from '../core/poster';
 import {
   calculateMasonryLayout,
@@ -99,10 +100,6 @@ import {
 } from '../core/keyboard-nav';
 import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
-import {
-  evictWidthCacheForFile,
-  measureCardPairsBatch,
-} from '../core/property-measure';
 import type {
   ResolvedSettings,
   LayoutSource,
@@ -114,7 +111,10 @@ import type {
   MountEstimateProfile,
   PendingDeleteFocus,
 } from '../types';
-import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
+import {
+  CONTENT_HIDDEN_CLASS,
+  hasStaleResponsiveClasses,
+} from '../core/content-visibility';
 import {
   initializeTextPreviewClamp,
   initializeTextPreviewClampForCards,
@@ -783,7 +783,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         if (ownerDoc !== this.currentDoc) {
           this.currentDoc = ownerDoc;
           this.handleDocumentChange();
-          // No resetPersistentWidthCache: its entries are keyed by file and property pairing and checked against the card's current width on every read, and a window move changes neither — clearing it would only throw away every open view's widths.
           // Re-render to recalculate positions with new window context
           this.onDataUpdated();
         }
@@ -1473,7 +1472,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
             processedGroup.group,
             this.config,
             this.app,
-            processedGroup.entries.length,
             isCollapsed,
             () => {
               if (headerEl) this.toggleGroupCollapse(collapseKey, headerEl);
@@ -2018,7 +2016,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         // widths), then writes compact-mode classes. Phase 2 below absorbs
         // any layout invalidation from class writes.
         // Eliminates a separate post-layout compact-mode relayout pass.
-        syncResponsiveClasses(allCards, settings.compactBreakpoint);
+        // Content-hidden cards included: Phase 1 turned measuring on and wrote every width, so their reads force nothing Phase 3's height reads do not, and those heights then belong to the right classes.
+        syncResponsiveClasses(allCards, settings.compactBreakpoint, true);
 
         // Phase 2: Single forced reflow
         void allCards[0]?.offsetHeight;
@@ -2160,6 +2159,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.replayHiddenRender();
         return;
       }
+      // Also ahead of it: property images that loaded or failed while the tab was hidden left their rows unmeasured, and a same-width return runs no pass. A no-op with nothing recorded.
+      if (newWidth > 0) this.cardRenderer.refreshImageChangesWhileHidden();
       if (newWidth === this.lastLayoutWidth) return;
 
       // Cache width for the layout function — avoids getBoundingClientRect reflow
@@ -2505,6 +2506,21 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // false-positive drift detection.
     this.setMeasuring(true);
 
+    // A recorded card is one the card size observer could not decide while it was hidden (a thumbnail it never read): synced here, under measuring and ahead of every height read below, so no correction measures, positions or baselines a height from stale classes. Set lookups, so a pass with no record reads nothing extra.
+    const staleResponsiveClassEls: HTMLElement[] = [];
+    for (const item of this.virtualItems) {
+      if (item.el && hasStaleResponsiveClasses(item.el)) {
+        staleResponsiveClassEls.push(item.el);
+      }
+    }
+    if (staleResponsiveClassEls.length > 0) {
+      syncResponsiveClasses(
+        staleResponsiveClassEls,
+        settings.compactBreakpoint,
+        true
+      );
+    }
+
     const firstMounted = this.virtualItems.find((v) => v.el);
     if (firstMounted) void firstMounted.el!.offsetHeight;
 
@@ -2838,7 +2854,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     const containOverride =
       settings.imageFormat === 'cover' &&
       settings.imageFit === 'contain' &&
-      !isFixedHeightForMasonry(settings.trimCoverBars, settings.imageFit);
+      !isFixedHeightForMasonry(settings.trimLetterboxBars, settings.imageFit);
     if (!containOverride || !hasCardImage(card)) return 0;
     if (card.imageColor || card.imageIcon || card.imageEmoji) {
       // A colour block, an icon block and an emoji block all have no shape of their own, so contain mode cannot shrink any of them below the slider ratio
@@ -3089,8 +3105,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
         item.el.style.width = `${cardWidth}px`;
         item.el.style.left = `${left}px`;
         item.el.style.top = `${top}px`;
-        item.el.style.height = `${height}px`;
-        wroteExplicitHeight = true;
+        // Unpinned for the reason at mountVirtualItem; the removal clears a pin written at mount before the poster's ratio was known
+        if (isRatioSizedPoster(item.el)) {
+          item.el.style.removeProperty('height');
+        } else {
+          item.el.style.height = `${height}px`;
+          wroteExplicitHeight = true;
+        }
       }
     }
 
@@ -3259,10 +3280,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // scroll — small per-card differences cascade through columns, causing
     // visible jumping. Cleared by armScrollIdleRemeasure's remeasureAndReposition()
     // pass once scrolling and mounting settle.
-    handle.el.style.height = `${item.height}px`;
-    this.hasExplicitScrollHeights = true;
-    // A mount can land after the last scroll event, and only the idle pass clears this lock, so arm it here too, or a remount whose picture changed its height keeps the stale height until the next scroll.
-    this.armScrollIdleRemeasure();
+    // A ratio-sized poster gets no pin: its ratio height cannot drift with content, and a whole-pixel pin released at scroll idle would move its bottom-aligned text by the fractional difference.
+    if (!isRatioSizedPoster(handle.el)) {
+      handle.el.style.height = `${item.height}px`;
+      this.hasExplicitScrollHeights = true;
+      // A mount can land after the last scroll event, and only the idle pass clears this lock, so arm it here too, or a remount whose picture changed its height keeps the stale height until the next scroll.
+      this.armScrollIdleRemeasure();
+    }
     item.el = handle.el;
     item.handle = handle;
     this.cacheCardVerticalPadding(handle.el);
@@ -3423,8 +3447,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
     let budgetExhausted = false;
     let hiddenMountCount = 0;
     let mountZoneFilled = true;
-    const revealedUnmeasuredEls: HTMLElement[] = [];
     const revealedStaleGradientEls: HTMLElement[] = [];
+    const revealedStaleResponsiveClassEls: HTMLElement[] = [];
     const hiddenZoneCandidates: Array<{
       item: VirtualItem;
       top: number;
@@ -3449,13 +3473,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
         } else if (item.el.classList.contains(CONTENT_HIDDEN_CLASS)) {
           item.el.classList.remove(CONTENT_HIDDEN_CLASS);
           item.el.style.removeProperty('contain-intrinsic-height');
-          // Pairs rebuilt while the card was hidden were skipped by every measuring path, and a reveal changes no size, so no card size observer delivery would measure them. The selector match forces no layout, so a card with measured or no pairs adds no layout work.
-          if (item.el.querySelector('.property-pair:not(.property-measured)')) {
-            revealedUnmeasuredEls.push(item.el);
-          }
-          // Gradient passes that ran while the card was hidden skipped its rows, unpaired ones included, which the pair measurement never refreshes. A set lookup, so a card revealed unchanged reads no layout.
+          // Gradient passes that ran while the card was hidden skipped its rows. A set lookup, so a card revealed unchanged reads no layout.
           if (hasStaleScrollGradients(item.el)) {
             revealedStaleGradientEls.push(item.el);
+          }
+          // The card size observer could not decide its classes while it was hidden (a thumbnail it never read), and a reveal need not resize it for that observer to deliver again. A set lookup too.
+          if (hasStaleResponsiveClasses(item.el)) {
+            revealedStaleResponsiveClassEls.push(item.el);
           }
         }
       } else if (itemBottom > hiddenTop && itemTop < hiddenBottom) {
@@ -3518,13 +3542,22 @@ export class DynamicViewsMasonryView extends CardViewShared {
       }
     }
 
+    // The fallback for a card the card size observer could not decide while it was hidden (a thumbnail it never read) and no correction has synced since. Ahead of the gradient pass, which every card whose classes change joins: a compact toggle stacks or unstacks its pairs, so its fields change width. Ahead of the remeasures below too, so one this sync runs reads the new height. Ahead of the post-mount pass, whose width reads then reuse the layout this read forces rather than forcing another after its own writes. No relayout of its own: the card is visible now, so a height the toggle changes reaches the card resize observer's drift check like any other resize, or, inside the post-resize window where that check stands down, the next throttled scroll-concurrent correction below. Never a reason to skip that throttle: a skip made each such reveal a correction of its own, measured as 8–13 one-column jumps of up to 89px within 600ms of a scroll-up.
+    if (revealedStaleResponsiveClassEls.length > 0) {
+      const changedEls = syncResponsiveClasses(
+        revealedStaleResponsiveClassEls,
+        settings.compactBreakpoint
+      );
+      for (const el of changedEls) {
+        if (!revealedStaleGradientEls.includes(el)) {
+          revealedStaleGradientEls.push(el);
+        }
+      }
+    }
+
     // Every mount needs the deferred passes, not only a never-measured one: a remount or a culled batch card otherwise shows no row gradients and an unclamped preview, and its element stays queued after it unmounts (#373). Ahead of every height read below — the pre-measure baselines and the remeasure read heights these passes change — and while no card this sync mounted is content-hidden yet.
     this.processNewlyMountedCards(settings);
 
-    if (revealedUnmeasuredEls.length > 0) {
-      measureCardPairsBatch(revealedUnmeasuredEls);
-    }
-    // After the pair measurement: a paired field's fade is refreshed only once its pair is measured
     if (revealedStaleGradientEls.length > 0) {
       initializeScrollGradientsForCards(revealedStaleGradientEls);
     }
@@ -3572,8 +3605,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Scroll motion masks position shifts from height corrections.
     // Cards that never get scrolled past keep estimated heights — acceptable
     // because they correct on first scroll-through.
-    // Safety net: if the user stops scrolling mid-correction, the idle
-    // timeout below fires one final sync to clear postResizeScrollActive.
+    // Safety net: if the user stops scrolling, the idle timeout armed above clears postResizeScrollActive without correcting.
     if (!this.correctionBlocked('require')) {
       const now = Date.now();
       if (
@@ -3651,7 +3683,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const m = measurements[i];
       // Restore explicit height to ESTIMATED value — item.height unchanged
       // so remeasureAndReposition still detects drift and repositions
-      item.el!.style.height = `${item.height}px`;
+      // A ratio-sized poster stays unpinned, for the reason at mountVirtualItem
+      if (!isRatioSizedPoster(item.el!)) {
+        item.el!.style.height = `${item.height}px`;
+      }
       // Update measurement baselines for estimateUnmountedHeight
       item.measuredHeight = m.h;
       item.measuredAtWidth = this.lastLayoutCardWidth;
@@ -3797,19 +3832,11 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       // Mounted cards: surgical DOM update (title/subtitle unchanged — guarded by caller)
       if (item.el) {
-        this.cardRenderer.rerenderProperties(
-          item.el,
-          item.cardData,
-          item.entry,
-          settings
-        );
+        this.cardRenderer.rerenderProperties(item.el, item.cardData, settings);
         rebuiltPropertyCardEls.push(item.el);
       }
       // Unmounted cards: cardData updated; next mount uses new order
     }
-
-    // The rebuilt rows keep the card's size, so no card size observer delivery would measure their pairs. Before the clip, which reads the rows at their final widths.
-    measureCardPairsBatch(rebuiltPropertyCardEls);
 
     // Property DOM was rebuilt in place, so the dimension-gated card size observer does not re-clip — the card's outer box never changed.
     const clippableCards = rebuiltPropertyCardEls.filter(isClippablePosterCard);
@@ -3863,10 +3890,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     for (const entry of changedEntries) {
       this.contentCache.textPreviews.delete(entry.file);
       this.contentCache.images.delete(entry.file);
-      // The replaced-card branch below builds a fresh element whose width cache
-      // is empty, which skips the stale-delete inside the measurement path and
-      // would serve widths measured from the pre-edit property values.
-      evictWidthCacheForFile(entry.file);
     }
 
     // Only a file with a card in the loaded window needs its content now — one past it has nothing cached here any more, so it loads fresh when a batch reaches it
@@ -3994,9 +4017,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     if (anyHeightChanged && !this.correctionBlocked('ignore')) {
       this.remeasureAndReposition();
     }
-
-    // The rebuilt rows keep the card's size, so no card size observer delivery would measure their pairs. Before the clip, which reads the rows at their final widths. Replaced cards are excluded: their syncResponsiveClasses call above already measured them.
-    measureCardPairsBatch(contentUpdatedCardEls);
 
     // Property DOM was rebuilt in place, so the dimension-gated card size observer does not re-clip — the card's outer box never changed. Replaced cards are excluded: the card size observer clips them on its first delivery.
     const clippableCards = contentUpdatedCardEls.filter(isClippablePosterCard);
@@ -4158,7 +4178,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
             processedGroup.group,
             this.config,
             this.app,
-            processedGroup.entries.length,
             false, // not collapsed (we skipped collapsed groups above)
             () => {
               if (headerEl) this.toggleGroupCollapse(collapseKey, headerEl);
@@ -4416,12 +4435,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         };
 
         // Schedule via image load + double RAF (same pattern as before)
-        const isFixedCoverHeight = isFixedHeightForMasonry(
-          settings.trimCoverBars,
-          settings.imageFit
-        );
-        const isFixedPosterHeight = isFixedHeightForMasonry(
-          settings.trimPosterBars,
+        const isFixedImageHeight = isFixedHeightForMasonry(
+          settings.trimLetterboxBars,
           settings.imageFit
         );
 
@@ -4432,11 +4447,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
             onStale: () => this.abandonBatch(),
           });
 
-        // Deliberately conservative: requires BOTH cover and poster fixed even
-        // though only one format may be active — a false negative here only
-        // costs an extra image-wait, never a wrong layout. Do not narrow this
-        // to the active format alone without deciding that tradeoff.
-        if (isFixedCoverHeight && isFixedPosterHeight) {
+        // Covers and posters share the one Trim letterbox bars setting, so one test answers for both formats
+        if (isFixedImageHeight) {
           runAfterLayout(runPerGroupLayout);
         } else {
           // The batch rendered into connected slots, so the image loaders already marked every card whose ratio was cached or measured synchronously during renderCard; only the rest need a load wait. A thumbnail's img sits inside an image embed, so the embed query covers it.
@@ -4529,6 +4541,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     this.clearScrollIdleRemeasureTimer();
 
     this.syncEmbedScrollFade();
+    this.syncEmbedPaneObserver();
 
     // Create scroll handler with throttling (scroll tracking is in constructor)
     // Uses leading+trailing pattern: runs immediately on first event, then again when throttle expires
@@ -4660,6 +4673,14 @@ export class DynamicViewsMasonryView extends CardViewShared {
     });
   }
 
+  protected onEmbedPaneResize(): void {
+    const settings = this.lastRenderedSettings;
+    if (!settings) return;
+    // Gated: before the first user scroll every loaded card has DOM, so the fill check alone covers the pane, and the sync's frame would force the group-offset layout the layout pass's finally block deliberately defers (~200–445ms on a large view) before bailing on hasUserScrolled
+    if (this.hasUserScrolled) this.scheduleVirtualScrollSync();
+    this.checkAndLoadMore(settings);
+  }
+
   // #endregion Infinite scroll
   // #region Cleanup
   onunload(): void {
@@ -4696,6 +4717,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }
     clearViewContainerStyles(this.containerEl);
     this.teardownEmbedScrollFade();
+    this.teardownEmbedPaneObserver();
     this.clearPendingDeleteFocus();
     this.focusCleanup?.();
     // The cards are discarded with the view, and a discarded img keeps downloading; deferred so a view switched to can join downloads still in flight

@@ -41,7 +41,6 @@ import {
   type FrameRequest,
   type FrameResult,
 } from '../../src/core/slideshow';
-import { slideshowElementsOf } from '../../src/core/frame-state';
 import type { OwnerWindow } from '../../src/utils/owner-window';
 import {
   DeferredImage,
@@ -1284,8 +1283,7 @@ describe('slide-mode preload trigger', () => {
 
     const { navigate } = createSlideshowNavigator({
       imageUrls: SLIDE,
-      // Re-queried per call: finishAnimation swaps the two role classes.
-      getElements: () => slideshowElementsOf(embed),
+      imageEmbed: embed,
       signal: controller.signal,
       preloadState: mainWindowPreloadState(SLIDE, controller.signal),
     });

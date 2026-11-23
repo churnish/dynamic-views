@@ -7,6 +7,8 @@ import {
   isFileLinksProperty,
   isFileEmbedsProperty,
   isFileBacklinksProperty,
+  resolveCreatedTimeProperty,
+  resolveModifiedTimeProperty,
   shouldCollapseField,
 } from '../../src/core/property-helpers';
 
@@ -96,6 +98,33 @@ describe('property-helpers', () => {
     it('lets an unset setting match nothing', () => {
       expect(matches('', '')).toBe(false);
       expect(matches('note.', '')).toBe(false);
+    });
+  });
+
+  describe.each([
+    {
+      name: 'resolveCreatedTimeProperty',
+      resolve: resolveCreatedTimeProperty,
+      fileProperty: 'file.ctime',
+    },
+    {
+      name: 'resolveModifiedTimeProperty',
+      resolve: resolveModifiedTimeProperty,
+      fileProperty: 'file.mtime',
+    },
+  ])('$name', ({ resolve, fileProperty }) => {
+    it("resolves an empty setting to the file's own timestamp id", () => {
+      expect(resolve('')).toBe(fileProperty);
+    });
+
+    // The settings tab trims only on close, so spaces typed into the field reach the views first
+    it('reads a setting holding only spaces as empty', () => {
+      expect(resolve('   ')).toBe(fileProperty);
+    });
+
+    it('resolves a filled setting to the property it names, trimmed', () => {
+      expect(resolve('stamp')).toBe('stamp');
+      expect(resolve(' note.stamp ')).toBe('note.stamp');
     });
   });
 

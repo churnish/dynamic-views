@@ -1,13 +1,11 @@
 import { vi } from 'vitest';
 import { syncResponsiveClasses } from '../../src/bases/shared-renderer';
 import { COMPACT_BREAKPOINT } from '../../src/core/constants';
-import { measureCardPairsBatch } from '../../src/core/property-measure';
-
-// Pair measurement has its own suite in property-measure.test.ts; here only which cards reach it, and when, matters.
-vi.mock('../../src/core/property-measure', () => ({
-  measureCardPairsBatch: vi.fn(),
-  registerCardMeasurementIdentity: vi.fn(),
-}));
+import {
+  CONTENT_HIDDEN_CLASS,
+  hasStaleResponsiveClasses,
+  markStaleResponsiveClasses,
+} from '../../src/core/content-visibility';
 
 function createCard(opts: {
   width: number;
@@ -135,62 +133,94 @@ describe('syncResponsiveClasses', () => {
   });
 
   describe('return value', () => {
-    it('returns true when classes changed', () => {
-      const card = createCard({ width: 300 });
-      expect(syncResponsiveClasses([card], COMPACT_BREAKPOINT)).toBe(true);
+    it('returns the cards whose classes changed, and only those', () => {
+      const narrow = createCard({ width: 300 });
+      const wide = createCard({ width: 400 });
+
+      const changed = syncResponsiveClasses([narrow, wide], COMPACT_BREAKPOINT);
+
+      expect(changed).toHaveLength(1);
+      expect(changed[0]).toBe(narrow);
     });
 
-    it('returns false when no changes needed', () => {
+    it('returns no card when no changes needed', () => {
       const card = createCard({ width: 300 });
       syncResponsiveClasses([card], COMPACT_BREAKPOINT); // First call applies compact-mode
-      expect(syncResponsiveClasses([card], COMPACT_BREAKPOINT)).toBe(false); // Second call: no change
+      expect(syncResponsiveClasses([card], COMPACT_BREAKPOINT)).toEqual([]); // Second call: no change
     });
 
-    it('returns false for empty array', () => {
-      expect(syncResponsiveClasses([], COMPACT_BREAKPOINT)).toBe(false);
+    it('returns no card for empty array', () => {
+      expect(syncResponsiveClasses([], COMPACT_BREAKPOINT)).toEqual([]);
     });
   });
 
-  describe('property pair measurement', () => {
-    beforeEach(() => {
-      vi.mocked(measureCardPairsBatch).mockReset();
+  // A content-hidden card is skipped, keeping whatever classes it had, unless the caller made it readable; only the card size observer records a card, and this pass clears the record of every card it sizes
+  describe('stale responsive class record', () => {
+    it('leaves the record of a content-hidden card it skips as it was, reading no size and touching no class', () => {
+      const unrecorded = createCard({ width: 400 });
+      const recorded = createCard({ width: 400 });
+      const widthRead = vi.fn(() => 400);
+      for (const card of [unrecorded, recorded]) {
+        card.classList.add(CONTENT_HIDDEN_CLASS, 'compact-mode');
+        Object.defineProperty(card, 'offsetWidth', {
+          configurable: true,
+          get: widthRead,
+        });
+      }
+      markStaleResponsiveClasses(recorded);
+
+      expect(
+        syncResponsiveClasses([unrecorded, recorded], COMPACT_BREAKPOINT)
+      ).toEqual([]);
+
+      // A pass that changes no width must not cost the reveal a forced layout
+      expect(hasStaleResponsiveClasses(unrecorded)).toBe(false);
+      expect(hasStaleResponsiveClasses(recorded)).toBe(true);
+      expect(widthRead).not.toHaveBeenCalled();
+      expect(unrecorded.classList.contains('compact-mode')).toBe(true);
+      expect(recorded.classList.contains('compact-mode')).toBe(true);
     });
 
-    /** The cards the one measurement call received, by identity — toEqual compares DOM nodes with isEqualNode. */
-    function measuredCards(): unknown[] {
-      expect(measureCardPairsBatch).toHaveBeenCalledTimes(1);
-      return [...vi.mocked(measureCardPairsBatch).mock.calls[0][0]];
-    }
+    // A Masonry pass that has just turned measuring on lays out hidden cards' contents for its own height reads, so their reads force nothing more
+    it('sizes and writes a content-hidden card when the caller made it readable, clearing its record', () => {
+      const card = createCard({ width: 400, thumbnailWidth: 80 });
+      card.classList.add(
+        CONTENT_HIDDEN_CLASS,
+        'compact-mode',
+        'thumbnail-stack'
+      );
+      markStaleResponsiveClasses(card);
 
-    it('measures every card passed, after the compact toggles', () => {
-      const narrow = createCard({ width: 300 });
-      const wide = createCard({ width: 400 });
-      // A card leaving compact mode must already have lost the class, or the measurement skips it
-      let compactWhenMeasured: boolean[] = [];
-      vi.mocked(measureCardPairsBatch).mockImplementation((cards) => {
-        compactWhenMeasured = [...cards].map((card) =>
-          card.classList.contains('compact-mode')
-        );
-      });
+      const changed = syncResponsiveClasses([card], COMPACT_BREAKPOINT, true);
 
-      syncResponsiveClasses([narrow, wide], COMPACT_BREAKPOINT);
-
-      const cards = measuredCards();
-      expect(cards).toHaveLength(2);
-      expect(cards[0]).toBe(narrow);
-      expect(cards[1]).toBe(wide);
-      expect(compactWhenMeasured).toEqual([true, false]);
-    });
-
-    it('still measures at a zero breakpoint, where the class sync is skipped', () => {
-      const card = createCard({ width: 300 });
-
-      expect(syncResponsiveClasses([card], 0)).toBe(false);
-
+      expect(changed).toHaveLength(1);
+      expect(changed[0]).toBe(card);
       expect(card.classList.contains('compact-mode')).toBe(false);
-      const cards = measuredCards();
-      expect(cards).toHaveLength(1);
-      expect(cards[0]).toBe(card);
+      expect(card.classList.contains('thumbnail-stack')).toBe(false);
+      expect(hasStaleResponsiveClasses(card)).toBe(false);
+    });
+
+    it('clears the record of a card it sizes and writes, whether or not its classes change', () => {
+      const changes = createCard({ width: 400 });
+      changes.classList.add('compact-mode');
+      const unchanged = createCard({ width: 400 });
+      markStaleResponsiveClasses(changes);
+      markStaleResponsiveClasses(unchanged);
+
+      syncResponsiveClasses([changes, unchanged], COMPACT_BREAKPOINT);
+
+      expect(changes.classList.contains('compact-mode')).toBe(false);
+      expect(hasStaleResponsiveClasses(changes)).toBe(false);
+      expect(hasStaleResponsiveClasses(unchanged)).toBe(false);
+    });
+
+    it('keeps the record of a card it cannot size, whose classes it leaves as they were', () => {
+      const card = createCard({ width: 0 });
+      markStaleResponsiveClasses(card);
+
+      syncResponsiveClasses([card], COMPACT_BREAKPOINT);
+
+      expect(hasStaleResponsiveClasses(card)).toBe(true);
     });
   });
 });

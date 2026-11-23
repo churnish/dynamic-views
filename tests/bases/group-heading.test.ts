@@ -27,7 +27,6 @@ const APP = {} as App;
 function render(
   options: {
     key?: unknown;
-    entryCount?: number;
     collapsed?: boolean;
     property?: string | undefined;
     onToggleCollapse?: () => void;
@@ -39,7 +38,6 @@ function render(
     { hasKey: () => options.key !== undefined, key: options.key ?? 'Active' },
     makeConfig('property' in options ? options.property : 'status'),
     APP,
-    options.entryCount ?? 3,
     options.collapsed ?? false,
     options.onToggleCollapse ?? (() => {})
   );
@@ -71,13 +69,12 @@ describe('renderGroupHeader', () => {
     expect(chevron.classList.contains('is-collapsed')).toBe(false);
   });
 
-  it('orders children property, value, count, chevron', () => {
+  it('orders children property, value, chevron', () => {
     const { headerEl } = render();
     const classes = Array.from(headerEl!.children).map((el) => el.className);
     expect(classes).toEqual([
       'bases-group-property',
       'bases-group-value',
-      'bases-group-count',
       'collapse-indicator collapse-icon',
     ]);
   });
@@ -102,20 +99,6 @@ describe('renderGroupHeader', () => {
     );
   });
 
-  it('singularizes a count of one', () => {
-    const { headerEl } = render({ entryCount: 1 });
-    expect(headerEl!.querySelector('.bases-group-count')!.textContent).toBe(
-      '1 result'
-    );
-  });
-
-  it('thousands-separates large counts', () => {
-    const { headerEl } = render({ entryCount: 1234 });
-    expect(headerEl!.querySelector('.bases-group-count')!.textContent).toBe(
-      '1,234 results'
-    );
-  });
-
   it('toggles when the heading is clicked', () => {
     const onToggleCollapse = vi.fn();
     const { headerEl } = render({ onToggleCollapse });
@@ -123,10 +106,10 @@ describe('renderGroupHeader', () => {
     expect(onToggleCollapse).toHaveBeenCalledOnce();
   });
 
-  it('toggles when the result count is clicked', () => {
+  it('toggles when the group value is clicked', () => {
     const onToggleCollapse = vi.fn();
     const { headerEl } = render({ onToggleCollapse });
-    headerEl!.querySelector<HTMLElement>('.bases-group-count')!.click();
+    headerEl!.querySelector<HTMLElement>('.bases-group-value')!.click();
     expect(onToggleCollapse).toHaveBeenCalledOnce();
   });
 

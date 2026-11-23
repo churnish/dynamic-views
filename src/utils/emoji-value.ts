@@ -134,11 +134,22 @@ export function resolveEmojiValue(value: unknown): string | null {
  * flag, where nothing resolves as emoji anyway.
  */
 export function emojiAdvanceUnits(value: string): number {
+  return layoutEmojiRun(value).reduce((sum, glyph) => sum + glyph.advance, 0);
+}
+
+/** Each glyph of an emoji run with its advance in glyph widths: 1, or 1.25 when whitespace separates it from the next glyph. */
+export function layoutEmojiRun(
+  value: string
+): { text: string; advance: number }[] {
   const active = patterns;
-  if (!active) return 0;
+  if (!active) return [];
   active.tally.lastIndex = 0;
-  const glyphs = [...value.matchAll(active.tally)].length;
-  if (!glyphs) return 0;
-  const gaps = value.trim().match(/\s+/g)?.length ?? 0;
-  return glyphs + gaps * 0.25;
+  const matches = [...value.matchAll(active.tally)];
+  return matches.map((match, i) => {
+    const next = matches[i + 1];
+    const end = match.index + match[0].length;
+    // Only the text up to the NEXT glyph counts, so whitespace before the first glyph or after the last adds nothing.
+    const separated = !!next && /\s/.test(value.slice(end, next.index));
+    return { text: match[0], advance: separated ? 1.25 : 1 };
+  });
 }

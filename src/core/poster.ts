@@ -61,6 +61,15 @@ export function isClippablePosterCard(el: HTMLElement): boolean {
   );
 }
 
+/** Whether a Masonry poster's height comes from its image ratio (or the ratio slider) rather than its content: the Masonry aspect-ratio rules apply only with `has-poster`, and `image-ratio-known` means a Contain poster's ratio will not change when its image loads. */
+export function isRatioSizedPoster(el: HTMLElement): boolean {
+  return (
+    el.classList.contains('image-format-poster') &&
+    el.classList.contains('has-poster') &&
+    el.classList.contains('image-ratio-known')
+  );
+}
+
 /** Hide a revealed poster card's details again: drop the reveal and its interact source, and scroll the content back once it has faded out. */
 function dismissPosterReveal(cardEl: HTMLElement): void {
   cardEl.classList.remove('poster-revealed');

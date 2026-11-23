@@ -970,38 +970,6 @@ describe('content-loader', () => {
       expect(textPreviewCache.get(file2)).toBe('preview2');
     });
 
-    it('should pass preserveHeadings to loadTextPreviewForEntry', async () => {
-      const textPreviewCache = new WeakMap<TFile, string>();
-
-      const file1 = new TFile();
-      file1.path = 'file1.md';
-      file1.extension = 'md';
-
-      await loadTextPreviewsForEntries(
-        [{ file: file1, textPreviewData: null }],
-        mockApp,
-        {
-          showNoteContent: true,
-          omitFirstLine: 'never',
-          preserveHeadings: true,
-        },
-        textPreviewCache
-      );
-
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledWith(
-        file1,
-        mockApp,
-        null,
-        {
-          showNoteContent: true,
-          omitFirstLine: 'never',
-          preserveHeadings: true,
-        },
-        undefined,
-        undefined
-      );
-    });
-
     // A pool, not fixed batches: one slow load holds up only its own worker, so
     // the 33rd entry starts the moment any of the first 32 settles.
     it('keeps 32 loads in flight and starts the next as soon as any one settles', async () => {
@@ -1040,43 +1008,6 @@ describe('content-loader', () => {
       for (const { file } of entries) {
         expect(textPreviewCache.get(file)).toBe('settled');
       }
-    });
-
-    it('should produce independent cache results for different preserve settings', async () => {
-      const file1 = new TFile();
-      file1.path = 'file1.md';
-      file1.extension = 'md';
-
-      mockPreviewUtils.loadNotePreview
-        .mockResolvedValueOnce('plain preview')
-        .mockResolvedValueOnce('preserved preview');
-
-      // Load without preserve params
-      const cache1 = new WeakMap<TFile, string>();
-      await loadTextPreviewsForEntries(
-        [{ file: file1, textPreviewData: null }],
-        mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
-        cache1
-      );
-
-      // Load with preserve params (fresh cache, cleared in-flight)
-      clearContentCaches();
-      const cache2 = new WeakMap<TFile, string>();
-      await loadTextPreviewsForEntries(
-        [{ file: file1, textPreviewData: null }],
-        mockApp,
-        {
-          showNoteContent: true,
-          omitFirstLine: 'never',
-          preserveHeadings: true,
-        },
-        cache2
-      );
-
-      expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
-      expect(cache1.get(file1)).toBe('plain preview');
-      expect(cache2.get(file1)).toBe('preserved preview');
     });
   });
 

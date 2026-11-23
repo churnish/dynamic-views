@@ -8,6 +8,8 @@ import type { PluginSettings, ResolvedSettings } from '../types';
 import {
   isCreatedTimeProperty,
   isModifiedTimeProperty,
+  resolveCreatedTimeProperty,
+  resolveModifiedTimeProperty,
 } from './property-helpers';
 
 /** The settings a formatted timestamp reads. */
@@ -20,10 +22,10 @@ export type TimestampFormatSettings = Pick<
   | 'timestampPastShort'
 >;
 
-// What an empty format setting reads as: the locale's own date, time, and date + time patterns.
+// What an empty format setting reads as: the locale's own date, time, and date + time patterns — the date and date + time ones are what Obsidian's own Bases views print (as of 1.14.3)
 const LOCALE_DATE_FORMAT = 'L';
 const LOCALE_TIME_FORMAT = 'LT';
-const LOCALE_DATETIME_FORMAT = 'L, LT';
+const LOCALE_DATETIME_FORMAT = 'L LT';
 
 /**
  * The one shape of moment used here.
@@ -111,45 +113,16 @@ export function formatTimestamp(
 }
 
 /**
- * Split a formatted date into value runs and separator runs
- * Value runs are letter/number sequences; every other run is a separator.
- */
-export function splitDateSegments(
-  formatted: string
-): Array<{ text: string; isSeparator: boolean }> {
-  const segments: Array<{ text: string; isSeparator: boolean }> = [];
-  // Native dims by field structure instead, so two cases diverge: a moment literal word (`[at]`)
-  // stays undimmed here, and CJK date units (年 月 日) are letters, so they stay undimmed too
-  const valueRun = /[\p{L}\p{N}]+/gu;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = valueRun.exec(formatted)) !== null) {
-    if (match.index > lastIndex) {
-      segments.push({
-        text: formatted.slice(lastIndex, match.index),
-        isSeparator: true,
-      });
-    }
-    segments.push({ text: match[0], isSeparator: false });
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < formatted.length) {
-    segments.push({ text: formatted.slice(lastIndex), isSeparator: true });
-  }
-
-  return segments;
-}
-
-/**
  * Get timestamp icon name based on property being displayed
  */
 export function getTimestampIcon(
   propertyName: string,
   settings: ResolvedSettings
 ): 'calendar' | 'clock' {
-  return isCreatedTimeProperty(propertyName, settings.createdTimeProperty)
+  return isCreatedTimeProperty(
+    propertyName,
+    resolveCreatedTimeProperty(settings.createdTimeProperty)
+  )
     ? 'calendar'
     : 'clock';
 }
@@ -164,8 +137,14 @@ export function isTimestampProperty(
   settings: ResolvedSettings
 ): boolean {
   return (
-    isCreatedTimeProperty(propertyName, settings.createdTimeProperty) ||
-    isModifiedTimeProperty(propertyName, settings.modifiedTimeProperty)
+    isCreatedTimeProperty(
+      propertyName,
+      resolveCreatedTimeProperty(settings.createdTimeProperty)
+    ) ||
+    isModifiedTimeProperty(
+      propertyName,
+      resolveModifiedTimeProperty(settings.modifiedTimeProperty)
+    )
   );
 }
 

@@ -42,7 +42,6 @@ import {
   frameRaw,
   heldFrame,
   roleElements,
-  slideshowElementsOf,
 } from '../../src/core/frame-state';
 import {
   DeferredImage,
@@ -64,7 +63,7 @@ function mountNavigator(
   urls: string[],
   options: Omit<
     SlideshowNavigatorOptions,
-    'imageUrls' | 'getElements' | 'preloadState'
+    'imageUrls' | 'imageEmbed' | 'preloadState'
   > & { preloadState?: PreloadState }
 ) {
   const cover = document.createElement('div');
@@ -72,11 +71,10 @@ function mountNavigator(
   document.body.appendChild(cover);
   const { embed, currImg, nextImg } = mountDualImageEmbed(cover, urls[0]);
 
-  // Re-queried per call, as the renderer does: a finished slide swaps the roles
   const { navigate, reset } = createSlideshowNavigator({
     ...options,
     imageUrls: urls,
-    getElements: () => slideshowElementsOf(embed),
+    imageEmbed: embed,
     preloadState:
       options.preloadState ?? drainedPreloadState(urls, options.signal),
   });
@@ -463,7 +461,7 @@ describe('createSlideshowNavigator', () => {
       });
       const { navigate } = createSlideshowNavigator({
         imageUrls: urls,
-        getElements: () => slideshowElementsOf(embed),
+        imageEmbed: embed,
         signal: controller.signal,
         preloadState: drainedPreloadState(urls, controller.signal),
         onAllFailed,
@@ -571,7 +569,7 @@ describe('createSlideshowNavigator', () => {
       expect(roleElements(embed)!.currImg).toBe(currImg);
 
       vi.advanceTimersByTime(1);
-      expect(embed.querySelector('.slideshow-img-current')).toBe(nextImg);
+      expect(roleElements(embed)!.currImg).toBe(nextImg);
       expect(nextImg.className).not.toContain('slideshow-enter');
       expect(currImg.getAttribute('src')).toBe('');
     });
@@ -592,7 +590,7 @@ describe('createSlideshowNavigator', () => {
       expect(roleElements(embed)!.currImg).toBe(currImg);
 
       vi.advanceTimersByTime(1);
-      expect(embed.querySelector('.slideshow-img-current')).toBe(nextImg);
+      expect(roleElements(embed)!.currImg).toBe(nextImg);
     });
   });
 

@@ -36,6 +36,19 @@ describe('watchUserScrollIntent', () => {
     expect(onIntent).toHaveBeenCalledTimes(1);
   });
 
+  // A finger already down when the watch starts raises no touchstart, so its drag is caught on the first move instead.
+  it('fires on a touchmove event', () => {
+    const el = mountScrollEl();
+    const onIntent = vi.fn();
+    watchUserScrollIntent(el, onIntent);
+
+    el.dispatchEvent(
+      new Event('touchmove', { bubbles: true, cancelable: true })
+    );
+
+    expect(onIntent).toHaveBeenCalledTimes(1);
+  });
+
   // Covers scrollbar drag and middle-click autoscroll, neither of which raises wheel, touchstart or keydown.
   it('fires on a pointerdown event', () => {
     const el = mountScrollEl();
@@ -124,6 +137,9 @@ describe('watchUserScrollIntent', () => {
     el.dispatchEvent(new Event('wheel', { bubbles: true, cancelable: true }));
     el.dispatchEvent(
       new Event('touchstart', { bubbles: true, cancelable: true })
+    );
+    el.dispatchEvent(
+      new Event('touchmove', { bubbles: true, cancelable: true })
     );
     el.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, cancelable: true })

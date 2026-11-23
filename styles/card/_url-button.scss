@@ -30,6 +30,8 @@
 // Shared with card/_title-area.scss, which styles the header and body layout the
 // same cards need. See card/_url-button-selectors.scss for what each enumerates.
 @use 'url-button-selectors' as *;
+// For $grid-covers-untrimmed, which the top-right placeholder rule's trimmed Contain exclusion gates on.
+@use '../selectors' as *;
 
 /* Direction for the glyph colour below, away from the card's own surface.
    Interpolated twice per declaration and must stay identical in both, hence the
@@ -267,9 +269,19 @@ body.theme-light
    cover, cover-right squeezes it against the cover's inner edge. Absolute rather
    than a DOM move — the icon keeps its listeners, its
    urlButtonRerenderController lifecycle, and updateUrlButton()'s header-empty
-   cleanup unchanged. */
+   cleanup unchanged.
+   A top-cover placeholder card under trimmed Contain keeps the button in its header, collapsed or not: while its row knows no shape the placeholder is 0 tall and the corner button sat over the title (measured 4px from the card top, the title at 9px), and no class marks which state the row is in. :where() keeps the exclusion at zero specificity. The two placeholder arms in card/_title-area.scss carry the same exclusion. */
 .dynamic-views #{$url-button-tr-image} .card-title-url-icon,
-.dynamic-views .dynamic-views-grid #{$url-button-tr-ph} .card-title-url-icon {
+.dynamic-views
+  .dynamic-views-grid
+  #{$url-button-tr-ph}:not(
+    :where(
+      body:not(#{$grid-covers-untrimmed})
+        .dynamic-views.image-fit-contain
+        .card.card-cover-top
+    )
+  )
+  .card-title-url-icon {
   position: absolute;
   /* The anchor's border box carries --size-2-2 of .text-icon-button padding per
      side, so subtracting it lands the glyph at exactly card-padding from the

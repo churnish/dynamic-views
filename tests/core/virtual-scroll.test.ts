@@ -20,11 +20,11 @@ import type { CardData } from '../../src/core/card-data';
 import type { MountEstimateProfile } from '../../src/types';
 import { UNMEASURED_CARD_HEIGHT } from '../../src/core/constants';
 
-// The Trim letterbox bars body classes display-styles.ts writes for covers. The stylesheet reads them; measureScalableHeight must not.
-const TRIM_COVER_BARS_GRID = 'dynamic-views-trim-cover-bars-grid';
-const TRIM_COVER_BARS_MASONRY = 'dynamic-views-trim-cover-bars-masonry';
-const TRIM_COVER_BARS_BOTH = 'dynamic-views-trim-cover-bars-both';
-const TRIM_COVER_BARS_NONE = 'dynamic-views-trim-cover-bars-none';
+// The Trim letterbox bars body classes display-styles.ts writes for covers and posters. The stylesheet reads them; measureScalableHeight must not.
+const TRIM_LETTERBOX_BARS_GRID = 'dynamic-views-trim-letterbox-bars-grid';
+const TRIM_LETTERBOX_BARS_MASONRY = 'dynamic-views-trim-letterbox-bars-masonry';
+const TRIM_LETTERBOX_BARS_BOTH = 'dynamic-views-trim-letterbox-bars-both';
+const TRIM_LETTERBOX_BARS_NONE = 'dynamic-views-trim-letterbox-bars-none';
 
 function createCard(
   classes: string[],
@@ -96,26 +96,26 @@ describe('measureScalableHeight', () => {
   // An untrimmed view keeps the full slider height, but that height is still a
   // padding-top percentage of the card's width — it scales exactly like a
   // trimmed cover, so it must be measured rather than treated as fixed.
-  it('returns wrapper height for masonry card with trim-cover-bars-grid (untrimmed)', () => {
-    document.body.classList.add(TRIM_COVER_BARS_GRID);
+  it('returns wrapper height for masonry card with trim-letterbox-bars-grid (untrimmed)', () => {
+    document.body.classList.add(TRIM_LETTERBOX_BARS_GRID);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for masonry card with trim-cover-bars-none (untrimmed)', () => {
-    document.body.classList.add(TRIM_COVER_BARS_NONE);
+  it('returns wrapper height for masonry card with trim-letterbox-bars-none (untrimmed)', () => {
+    document.body.classList.add(TRIM_LETTERBOX_BARS_NONE);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for grid card with trim-cover-bars-masonry (untrimmed)', () => {
-    document.body.classList.add(TRIM_COVER_BARS_MASONRY);
+  it('returns wrapper height for grid card with trim-letterbox-bars-masonry (untrimmed)', () => {
+    document.body.classList.add(TRIM_LETTERBOX_BARS_MASONRY);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for grid card with trim-cover-bars-none (untrimmed)', () => {
-    document.body.classList.add(TRIM_COVER_BARS_NONE);
+  it('returns wrapper height for grid card with trim-letterbox-bars-none (untrimmed)', () => {
+    document.body.classList.add(TRIM_LETTERBOX_BARS_NONE);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(200);
   });
@@ -125,20 +125,20 @@ describe('measureScalableHeight', () => {
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for grid card with trim-cover-bars-both', () => {
-    document.body.classList.add(TRIM_COVER_BARS_BOTH);
+  it('returns wrapper height for grid card with trim-letterbox-bars-both', () => {
+    document.body.classList.add(TRIM_LETTERBOX_BARS_BOTH);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for grid card with trim-cover-bars-grid', () => {
-    document.body.classList.add(TRIM_COVER_BARS_GRID);
+  it('returns wrapper height for grid card with trim-letterbox-bars-grid', () => {
+    document.body.classList.add(TRIM_LETTERBOX_BARS_GRID);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-grid');
     expect(measureScalableHeight(card)).toBe(200);
   });
 
-  it('returns wrapper height for masonry card with trim-cover-bars-masonry', () => {
-    document.body.classList.add(TRIM_COVER_BARS_MASONRY);
+  it('returns wrapper height for masonry card with trim-letterbox-bars-masonry', () => {
+    document.body.classList.add(TRIM_LETTERBOX_BARS_MASONRY);
     const card = createCard(['card-cover-top'], 200, 'dynamic-views-masonry');
     expect(measureScalableHeight(card)).toBe(200);
   });

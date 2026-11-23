@@ -1,4 +1,6 @@
 @use 'url-button-selectors' as *;
+// For $grid-covers-untrimmed, which the top-right placeholder rules' trimmed Contain exclusion gates on.
+@use '../selectors' as *;
 
 .dynamic-views {
   .card .card-title-area {
@@ -273,9 +275,8 @@
      The .card-content host only. A .card-body host is clamping to a text preview
      or a property row, whose metrics are the body's own, and pointing the row at
      the title's there would push the glyph below the text it aligns to.
-     Nothing else on the row reads them: the emoji sets its own
-     --dynamic-views-icon-xl font-size and the SVG is sized by explicit
-     width/height, both absolute. */
+     Nothing else on the row reads them: every glyph kind is an svg or img sized
+     by explicit width/height, all absolute. */
   &.dynamic-views-icon-position-left .card .card-content > .card-title-markers {
     font-size: var(--dynamic-views-font-ui-medium);
     line-height: var(--dynamic-views-line-height-tight);
@@ -320,29 +321,26 @@
     padding-block-start: 0;
   }
 
-  .card-title-markers .card-title-icon svg {
-    /* Only the glyph and the emoji take the largest rung; the Flair badge keeps
-       its own type scale, since a 32px text badge is not what that asks for.
+  .card-title-markers .card-title-icon :is(svg, img) {
+    /* Only the glyph takes the largest rung, whatever its kind; the Flair badge
+       keeps its own type scale, since a 32px text badge is not what that asks
+       for.
        Known cost, accepted: xl is the one size Obsidian ships with no
        `calc(Npx * var(--preferred-text-scale))` arm, so this glyph alone does
        not follow the mobile text-scale slider.
-       (0,3,1) beats .dynamic-views .card-title-icon svg at (0,2,1). Declares no
-       colour on purpose — the glyph keeps `color: inherit` from that rule, so
-       the Icon section's Color setting still reaches it. */
-    width: var(--dynamic-views-icon-xl);
+       (0,3,1) beats .dynamic-views .card-title-icon :is(svg, img) at (0,2,1).
+       Declares no colour on purpose — the glyph keeps `color: inherit` from that
+       rule, so the Icon section's Color setting still reaches a Lucide glyph.
+       The width multiplier widens an emoji cell a gap follows, exactly as in the
+       title. */
+    width: calc(
+      var(--dynamic-views-icon-xl) * var(--dynamic-views-emoji-advance, 1)
+    );
     height: var(--dynamic-views-icon-xl);
     /* The xs stroke, not xl's: Obsidian thins the stroke as the rung grows, and
        at this size xl's 1.25px reads as spindly. 2px matches the title icon
        exactly, so the promoted glyph is the same pen at a larger size. */
     stroke-width: var(--dynamic-views-icon-xs-stroke-width);
-  }
-
-  .card-title-markers .card-title-emoji {
-    /* (0,3,0) beats .dynamic-views .card-title-emoji at (0,2,0). Colourless for
-       the same reason the base arm is: the value is normalised to emoji
-       presentation, where CSS `color` has no effect. */
-    font-size: var(--dynamic-views-icon-xl);
-    line-height: 1;
   }
 
   .card-title {
@@ -410,19 +408,36 @@
 }
 
 /* Out of flow the hover background bleeds into nothing, so the give-back above
-   is unearned. */
+   is unearned.
+   The placeholder arm leaves out a top cover under trimmed Contain, whose button stays in the header — see the top-right rule in card/_url-button.scss. */
 .dynamic-views #{$url-button-tr-image} .card-body,
-.dynamic-views .dynamic-views-grid #{$url-button-tr-ph} .card-body {
+.dynamic-views
+  .dynamic-views-grid
+  #{$url-button-tr-ph}:not(
+    :where(
+      body:not(#{$grid-covers-untrimmed})
+        .dynamic-views.image-fit-contain
+        .card.card-cover-top
+    )
+  )
+  .card-body {
   margin-block-start: 0;
 }
 
 /* URL button gone from flow and no title block left: the header would still eat a
    flex gap. display: contents removes its box while leaving the icon to position
-   against .card. */
+   against .card.
+   The placeholder arm leaves out a top cover under trimmed Contain, whose button stays in the header — see the top-right rule in card/_url-button.scss. */
 .dynamic-views #{$url-button-tr-image}:not(.has-title-block) .card-title-area,
 .dynamic-views
   .dynamic-views-grid
-  #{$url-button-tr-ph}:not(.has-title-block)
+  #{$url-button-tr-ph}:not(
+    :where(
+      body:not(#{$grid-covers-untrimmed})
+        .dynamic-views.image-fit-contain
+        .card.card-cover-top
+    )
+  ):not(.has-title-block)
   .card-title-area {
   display: contents;
 }
@@ -448,25 +463,32 @@
     float: inline-start;
   }
 
-  /* Same two properties as the icon, and nothing else — type comes from
-     .card-title, so the glyph reads as a character typed at the front of the
-     title. Floating is not cosmetic: left inline, a long unbreakable title token
-     strands the emoji on its own line, the same #418 mechanism the rule above
-     fixes, and an inline emoji beside the floated extension badge renders in the
-     opposite order to the icon case. The margin replaces a trailing space, which
-     a float collapses away regardless. */
-  .card-title-emoji {
-    margin-inline-end: var(--size-2-2);
-    float: inline-start;
-  }
-
-  .card-title-icon svg {
+  /* A Lucide svg, an emoji svg per glyph, or an img: every kind fills the same
+     1em by 1lh box. The width multiplier is 1 except on an emoji cell a gap
+     follows, which carries its own advance. */
+  .card-title-icon :is(svg, img) {
     /* calc derives boosted font-size on Android (1lh is boosted, ratio is constant) */
-    width: calc(1lh / var(--dynamic-views-line-height-tight));
+    width: calc(
+      1lh / var(--dynamic-views-line-height-tight) *
+        var(--dynamic-views-emoji-advance, 1)
+    );
     height: 1lh; /* Intentionally 1lh (not calc) — matches line box for vertical-align */
     vertical-align: bottom;
     color: inherit;
     stroke-width: var(--dynamic-views-icon-xs-stroke-width);
+  }
+
+  /* An image keeps its own proportions and centres in the box, as a Lucide
+     glyph's square viewBox does under the svg default. */
+  .card-title-icon img {
+    object-fit: contain;
+  }
+
+  /* An emoji font paints its glyph in its own colours and ignores this; a glyph
+     the colour font lacks falls back to a text font, and takes the slot's
+     colour — the Icon colour — rather than the svg default of black. */
+  .dynamic-views-emoji-glyph {
+    fill: currentColor;
   }
 }
 
@@ -557,8 +579,9 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
   display: none;
 }
 
-/* A custom icon comes from a view setting, so it shows whatever the File type
-   indicator setting says — that setting gates the file-type icon, and its
+/* `.is-custom` marks the Icon property glyph of every kind — Lucide icon, emoji
+   or image — and it comes from a view setting, so it shows whatever the File
+   type indicator setting says — that setting gates the file-type icon, and its
    default (None) would otherwise leave Icon property looking broken.
    Four classes (0,4,0) beats the -none arm's (0,3,1) — `body` is a type
    selector, so a rule that merely added `body` would tie and win on source order
@@ -567,8 +590,8 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
    card's promoted marker slot has no title text above it and needs its own arm.
    Without that arm the Icon property glyph is invisible in the slot under None —
    the default — and under Flair, leaving exactly the phantom header the slot is
-   built to avoid. Sizing needs nothing here: `.card-title-icon svg` carries the
-   default, and the slot's own rule enlarges it. */
+   built to avoid. Sizing needs nothing here: `.card-title-icon :is(svg, img)`
+   carries the default, and the slot's own rule enlarges it. */
 .dynamic-views .card-title-text .card-title-icon.is-custom,
 .dynamic-views .card-title-markers .card-title-icon.is-custom {
   display: inline-block;

@@ -48,6 +48,7 @@ describe('setupSelectionScoping', () => {
     scoping?.cleanup();
     scoping = null;
     vi.restoreAllMocks();
+    vi.useRealTimers();
     document.body.innerHTML = '';
   });
 
@@ -176,5 +177,30 @@ describe('setupSelectionScoping', () => {
     fireSelectionChange();
 
     expect(container.classList.contains('is-selecting-text')).toBe(false);
+  });
+
+  it('scopes nothing before the container exists, and reattach() arms it once it does', () => {
+    vi.useFakeTimers();
+    let containerRef: HTMLElement | null = null;
+    scoping = setupSelectionScoping(() => containerRef);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+
+    const { container, cards } = buildContainer();
+    pointerDownOn(cards[0].firstElementChild!);
+    stubSelection(false);
+    fireSelectionChange();
+    expect(container.classList.contains('is-selecting-text')).toBe(false);
+    expect(cards[0].classList.contains('is-selection-origin')).toBe(false);
+
+    containerRef = container;
+    scoping.reattach();
+
+    pointerDownOn(cards[0].firstElementChild!);
+    stubSelection(false);
+    fireSelectionChange();
+
+    expect(container.classList.contains('is-selecting-text')).toBe(true);
+    expect(cards[0].classList.contains('is-selection-origin')).toBe(true);
   });
 });

@@ -43,9 +43,10 @@
 // (DocumentFragment gets them too, and HTMLElement inherits).
 //
 // Deliberately partial: cls, text, href, attr, type, prepend, addClass,
-// removeClass, toggleClass, hasClass, setText, appendText and empty only.
+// removeClass, toggleClass, hasClass, setText, appendText and empty only, plus
+// createSvg with cls, attr, parent and prepend.
 //
-// Split to match obsidian.d.ts, which declares the five class and text helpers below (addClass, removeClass, toggleClass, hasClass, setText) on `interface Element`, and the create* trio, appendText and empty on `interface Node`. Declaring an Element helper on Node fails `tsc --noEmit` with TS2339, and tsconfig includes this file.
+// Split to match obsidian.d.ts, which declares the five class and text helpers below (addClass, removeClass, toggleClass, hasClass, setText) on `interface Element`, and the create* helpers, appendText and empty on `interface Node`. Declaring an Element helper on Node fails `tsc --noEmit` with TS2339, and tsconfig includes this file.
 
 // addClass/removeClass mirror Obsidian's Element extensions (variadic, class-list based)
 Element.prototype.addClass = function (
@@ -186,6 +187,57 @@ Node.prototype.createSpan = function (
 ): HTMLSpanElement {
   return createChild(this, 'span', info, callback);
 };
+
+// Mirrors enhance.js's createSvg the way buildEl mirrors createEl: an SVG-namespace element in the parent's document (the global document for the detached form), with cls, attr, parent and prepend applied.
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+function buildSvg<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  info?: SvgElementInfo | string,
+  callback?: (el: SVGElementTagNameMap[K]) => void
+): SVGElementTagNameMap[K] {
+  const opts: SvgElementInfo =
+    typeof info === 'string' ? { cls: info } : (info ?? {});
+  const doc = opts.parent?.ownerDocument ?? document;
+  const el = doc.createElementNS(SVG_NAMESPACE, tag);
+  if (opts.cls) {
+    el.setAttribute(
+      'class',
+      Array.isArray(opts.cls) ? opts.cls.join(' ') : opts.cls
+    );
+  }
+  for (const [name, value] of Object.entries(opts.attr ?? {})) {
+    if (value === null) continue;
+    el.setAttribute(name, String(value));
+  }
+  callback?.(el);
+  if (opts.parent) {
+    if (opts.prepend) {
+      opts.parent.insertBefore(el, opts.parent.firstChild);
+    } else {
+      opts.parent.appendChild(el);
+    }
+  }
+  return el;
+}
+
+globalThis.createSvg = buildSvg;
+
+Node.prototype.createSvg = function <K extends keyof SVGElementTagNameMap>(
+  this: Node,
+  tag: K,
+  info?: SvgElementInfo | string,
+  callback?: (el: SVGElementTagNameMap[K]) => void
+): SVGElementTagNameMap[K] {
+  const opts: SvgElementInfo =
+    typeof info === 'string' ? { cls: info } : { ...(info ?? {}) };
+  opts.parent = this;
+  return buildSvg(tag, opts, callback);
+};
+
+// jsdom 25 ships no canvas package and logs "Not implemented" from getContext otherwise (measured); null is the no-context branch production already handles.
+HTMLCanvasElement.prototype.getContext = (() =>
+  null) as typeof HTMLCanvasElement.prototype.getContext;
 
 Node.prototype.appendText = function (this: Node, val: string): void {
   this.appendChild((this.ownerDocument ?? document).createTextNode(val));

@@ -8,6 +8,7 @@
 import { vi } from 'vitest';
 import {
   emojiAdvanceUnits,
+  layoutEmojiRun,
   resolveEmojiValue,
 } from '../../src/utils/emoji-value';
 
@@ -168,5 +169,38 @@ describe('emojiAdvanceUnits', () => {
   it('is not left stateful by a previous call', () => {
     expect(emojiAdvanceUnits('🎉🔥✨')).toBe(3);
     expect(emojiAdvanceUnits('🎉🔥✨')).toBe(3);
+  });
+});
+
+describe('layoutEmojiRun', () => {
+  const advancesOf = (value: string) =>
+    layoutEmojiRun(value).map((glyph) => glyph.advance);
+
+  it('lays out a single emoji as one glyph of one width', () => {
+    expect(layoutEmojiRun('🎉')).toEqual([{ text: '🎉', advance: 1 }]);
+  });
+
+  it('gives glyphs run together one width each', () => {
+    expect(layoutEmojiRun('❤️🎉')).toEqual([
+      { text: '❤️', advance: 1 },
+      { text: '🎉', advance: 1 },
+    ]);
+  });
+
+  // The quarter-glyph gap belongs to the glyph before the space
+  it('widens a glyph that whitespace separates from the next', () => {
+    expect(advancesOf('❤️ 🎉')).toEqual([1.25, 1]);
+  });
+
+  it('charges nothing for leading or trailing whitespace', () => {
+    expect(advancesOf('  🎉🔥  ')).toEqual([1, 1]);
+  });
+
+  it('lays out a ZWJ family as one glyph', () => {
+    expect(layoutEmojiRun('👨‍👩‍👧‍👦')).toEqual([{ text: '👨‍👩‍👧‍👦', advance: 1 }]);
+  });
+
+  it('returns no glyphs for a value holding no emoji', () => {
+    expect(layoutEmojiRun('mails')).toEqual([]);
   });
 });

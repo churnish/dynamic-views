@@ -15,6 +15,7 @@ import {
 import type { BasesViewConfig } from 'obsidian';
 import { CardData, type CardHandle } from '../core/card-data';
 import {
+  initializeTextPreviewClampForCards,
   setTextPreviewContent,
   updateTextPreviewDOM,
 } from '../core/text-preview-dom';
@@ -29,15 +30,13 @@ import {
 } from '../core/image-loader';
 import { showFileContextMenu } from '../core/context-menu';
 import {
+  initializeScrollGradientsForCards,
   updateScrollGradient,
   setupScrollGradients,
   setupVerticalScrollGradient,
+  updateVerticalScrollGradient,
 } from '../core/scroll-gradient';
-import {
-  getTimestampIcon,
-  isTimestampProperty,
-  splitDateSegments,
-} from '../core/render-utils';
+import { getTimestampIcon, isTimestampProperty } from '../core/render-utils';
 import {
   createCardDragHandler,
   createExternalLinkDragHandler,
@@ -80,6 +79,7 @@ import {
 } from '../core/view-colors';
 import {
   VALID_VIEW_VALUES,
+  parseEmbeddedHeight,
   repairEnumValue,
   type ValidatedViewKey,
 } from '../core/view-validation';
@@ -89,7 +89,14 @@ import { hasCardImage } from '../core/virtual-scroll';
 import { releaseCustomClasses } from './change-detection';
 import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
-import { emojiAdvanceUnits } from '../utils/emoji-value';
+import { emojiAdvanceUnits, layoutEmojiRun } from '../utils/emoji-value';
+import { appendEmojiGlyphs, getEmojiGlyphGeometry } from '../core/emoji-glyph';
+import { isClearedImageSrc, resolveInlineImageSrc } from '../core/image';
+import {
+  parseInlineValueMarker,
+  type InlineValue,
+} from '../core/inline-value-marker';
+import { releaseCardImages } from '../utils/image-release';
 import type DynamicViews from '../../main';
 import type {
   HideEmptyMode,
@@ -126,12 +133,7 @@ import {
   applyScrubImage,
   type TouchSwipeHandle,
 } from '../core/multi-image-nav';
-import {
-  assignFrame,
-  frameRaw,
-  roleElements,
-  slideshowElementsOf,
-} from '../core/frame-state';
+import { assignFrame, frameRaw, roleElements } from '../core/frame-state';
 import {
   handleArrowNavigation,
   holdKeyboardNavAcrossDelete,
@@ -162,10 +164,10 @@ import {
   openTagSearch,
 } from '../core/notebook-navigator';
 import {
-  measureCardPairsBatch,
-  registerCardMeasurementIdentity,
-} from '../core/property-measure';
-import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
+  CONTENT_HIDDEN_CLASS,
+  markStaleResponsiveClasses,
+  unmarkStaleResponsiveClasses,
+} from '../core/content-visibility';
 import {
   isTagProperty,
   isFileProperty,
@@ -174,7 +176,7 @@ import {
   shouldCollapseField,
   computeInvertPairs,
 } from '../core/property-helpers';
-import { getOwnerWindow } from '../utils/owner-window';
+import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { pointInRect } from '../utils/point-in-rect';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import {
@@ -251,12 +253,6 @@ export type CardKeyboardNavHooks = Omit<
   'index' | 'focusableCardIndex'
 >;
 
-const PAIRED_PROPERTY_CLASSES = [
-  'dynamic-views-paired-property-left',
-  'dynamic-views-paired-property-right',
-  'dynamic-views-paired-property-column',
-] as const;
-
 /**
  * Every class a mode setting can carry, derived from its allowed-value list.
  *
@@ -283,6 +279,10 @@ const ICON_POSITION_CLASSES = modeClassGroup(
   'iconPosition',
   'dynamic-views-icon-position-'
 );
+const PAIRED_PROPERTY_POSITION_CLASSES = modeClassGroup(
+  'rightSidePropertyPosition',
+  'dynamic-views-paired-property-'
+);
 
 /** Obsidian's own inset variable — the plugin's SCSS seeds it, per-view gap overrides it */
 const VIEW_PADDING_VAR = '--bases-view-padding';
@@ -308,6 +308,9 @@ const EMBED_CHROME_VAR = '--dynamic-views-embed-chrome';
 
 /** Marks a `.bases-embed` wrapper as hosting one of this plugin's views. */
 const EMBED_HOST_CLASS = 'dynamic-views-embed';
+
+/** The view's Embedded height cap, read by the cap rule in _grid-masonry-shared.scss. The -setting suffix leaves --dynamic-views-embedded-height to snippets and CSS classes, which the rule reads first and which an inline write of that name would outrank. */
+const EMBEDDED_HEIGHT_VAR = '--dynamic-views-embedded-height-setting';
 
 /**
  * The image ratio, written on the view container and read by every cover, poster
@@ -337,6 +340,7 @@ interface LineAndModeValues {
   tint?: 'dark' | 'light' | 'adapt';
   imageFit?: 'crop' | 'contain';
   subtitlePosition?: 'above' | 'below';
+  rightSidePropertyPosition?: ViewDefaults['rightSidePropertyPosition'];
   /* Full-render path only: each position parents the marker row differently, so
      a class written ahead of the rebuild would describe DOM that does not exist
      yet. */
@@ -425,6 +429,14 @@ function applyLineAndModeVariables(
     );
   }
 
+  if (values.rightSidePropertyPosition !== undefined) {
+    swapExclusiveClass(
+      el,
+      PAIRED_PROPERTY_POSITION_CLASSES,
+      `dynamic-views-paired-property-${values.rightSidePropertyPosition}`
+    );
+  }
+
   if (values.iconPosition !== undefined) {
     swapExclusiveClass(
       el,
@@ -434,21 +446,9 @@ function applyLineAndModeVariables(
   }
 }
 
-/** Append a formatted date with its separator runs wrapped for dimming */
-function appendDateSegments(parent: HTMLElement, formatted: string): void {
-  const wrapper = parent.createSpan('date-wrapper');
-  for (const segment of splitDateSegments(formatted)) {
-    if (segment.isSeparator) {
-      // Runs carrying their own whitespace (`, `, or the space before AM/PM) are
-      // already spaced — padding them too would double the gap.
-      const cls = /\s/.test(segment.text)
-        ? 'date-separator date-separator-spaced'
-        : 'date-separator';
-      wrapper.createSpan({ cls, text: segment.text });
-    } else {
-      wrapper.appendText(segment.text);
-    }
-  }
+/** Append a formatted date as plain text inside a `span.date-wrapper`. The wrapper is load-bearing: under Truncate long properties, `.has-timestamp-icon > .date-wrapper` is what ellipsizes a date beside its timestamp icon, and a bare text node in that inline-flex span cannot ellipsize. */
+function appendDate(parent: HTMLElement, formatted: string): void {
+  parent.createSpan({ cls: 'date-wrapper', text: formatted });
 }
 
 /**
@@ -471,6 +471,11 @@ function buildImageEmoji(surfaceEl: HTMLElement, emoji: string): void {
   box.style.setProperty(
     '--dynamic-views-image-emoji-advance',
     String(Math.max(1, emojiAdvanceUnits(emoji)))
+  );
+  // The calibrated font size over the reference size: below 1 where the emoji font draws its square larger than the em, as Noto does at 1.10em, so the square matches the Lucide glyph beside it.
+  box.style.setProperty(
+    '--dynamic-views-emoji-scale',
+    String(getEmojiGlyphGeometry(surfaceEl).fontSize / 100)
   );
   box.createSpan({ text: emoji });
 }
@@ -528,6 +533,16 @@ function readPosterDisplayMode(el: HTMLElement): 'fade' | 'overlay' | null {
   return null;
 }
 
+/** The right-side property position `el` carries as a class, or `''` before any is written. A classList read, so it forces no layout; read from the class group the swap writes, so the class names have one spelling. Exported because both views diff it across `applyCssOnlySettings` to decide whether the row fades need a pass. */
+export function readPairedPropertyPosition(el: HTMLElement): string {
+  const index = PAIRED_PROPERTY_POSITION_CLASSES.findIndex((cls) =>
+    el.classList.contains(cls)
+  );
+  return index === -1
+    ? ''
+    : VALID_VIEW_VALUES.rightSidePropertyPosition[index];
+}
+
 /**
  * Apply per-view CSS classes and variables from settings to the view container
  * Replaces another plugin's body-level classes with view-scoped equivalents
@@ -536,15 +551,6 @@ export function applyViewContainerStyles(
   container: HTMLElement,
   settings: ResolvedSettings
 ): void {
-  // Paired property layout. Compared before writing like every other swap here:
-  // the embed chrome measurement below reads getBoundingClientRect(), so a tree
-  // dirtied for nothing turns that read into a synchronous style+layout flush.
-  swapExclusiveClass(
-    container,
-    PAIRED_PROPERTY_CLASSES,
-    `dynamic-views-paired-property-${settings.rightSidePropertyPosition}`
-  );
-
   // Line counts, image sizing, and display-mode classes — shared with the CSS
   // fast-path so both entry points leave the container in the same state.
   applyLineAndModeVariables(container, {
@@ -580,7 +586,7 @@ export function applyViewContainerStyles(
     settings.openOnTitle && !!settings.titleProperty
   );
 
-  // Declared here rather than in the edge-inset block below: the colour, height
+  // Declared here rather than in the edge-inset block below: the colour, chrome
   // and inset writes all need them, and the first two run before that block.
   const scrollEl = container.closest<HTMLElement>('.bases-view');
   const embedEl = getBasesEmbedWrapper(container);
@@ -604,16 +610,18 @@ export function applyViewContainerStyles(
       settings.viewBackgroundColorCustom
     );
 
-    // Embeds have no intrinsic height: core leaves .bases-view at `auto` with
-    // `flex: 1 1 auto`, so a long card list grows the note unbounded (#435).
-    // The else arm is load-bearing — the same .bases-view can be reused after
-    // the embed context changes, and a stale cap would shorten a full-tab view.
-    // 0 means "no cap", not a zero-height embed — it must clear the cap rather
-    // than write `max-height: 0`.
-    if (embedEl && settings.embeddedHeight > 0) {
-      scrollEl.style.maxHeight = `${settings.embeddedHeight}px`;
-    } else {
-      scrollEl.style.removeProperty('max-height');
+    // Written outside embeds too: the cap rule matches only under EMBED_HOST_CLASS, so the value is inert there and needs no embed check of its own. Parsed again because an absent key resolves to the template's raw number, which data.json lets a hand edit make fractional or negative.
+    const embeddedHeight = parseEmbeddedHeight(settings.embeddedHeight);
+    const embeddedHeightValue = embeddedHeight > 0 ? `${embeddedHeight}px` : '';
+    if (
+      scrollEl.style.getPropertyValue(EMBEDDED_HEIGHT_VAR) !==
+      embeddedHeightValue
+    ) {
+      if (embeddedHeightValue) {
+        scrollEl.style.setProperty(EMBEDDED_HEIGHT_VAR, embeddedHeightValue);
+      } else {
+        scrollEl.style.removeProperty(EMBEDDED_HEIGHT_VAR);
+      }
     }
 
     // Height of the embed chrome above the scroller — toolbar, search row, error
@@ -637,6 +645,7 @@ export function applyViewContainerStyles(
       // Marks the wrapper as hosting one of this plugin's views. The wrapper
       // carries nothing identifying the view type, and the alternative — :has()
       // on the child — re-evaluates on every drag state change.
+      // The embedded height cap is a stylesheet rule keyed on it (_grid-masonry-shared.scss), fed by EMBEDDED_HEIGHT_VAR above.
       embedEl.addClass(EMBED_HOST_CLASS);
     }
   }
@@ -719,9 +728,11 @@ export function applyViewContainerStyles(
  * marker would make the next view skip the write and inherit whatever padding
  * happened to be left behind.
  *
- * Releasing max-height is what keeps the embedded height scoped to one view —
- * the next view type starts from a bare element and writes its own. The
- * per-view cssclasses go the same way, and for the same reason.
+ * The embedded height cap follows EMBED_HOST_CLASS, which this removes from the
+ * wrapper below: the stylesheet caps only a wrapper carrying it, so the next
+ * view type starts uncapped. The cap value goes too: inert once the class is
+ * gone, but nothing else ever removes it from the reused element. The per-view
+ * cssclasses go as well, so they cannot restyle whatever renders next.
  */
 export function clearViewContainerStyles(container: HTMLElement): void {
   const scrollEl = container.closest<HTMLElement>('.bases-view');
@@ -730,7 +741,7 @@ export function clearViewContainerStyles(container: HTMLElement): void {
   scrollEl.style.removeProperty(SCROLL_PADDING_VAR);
   delete scrollEl.dataset.dynamicViewsGap;
   clearColorSetting(scrollEl, VIEW_BACKGROUND_SETTING);
-  scrollEl.style.removeProperty('max-height');
+  scrollEl.style.removeProperty(EMBEDDED_HEIGHT_VAR);
   releaseCustomClasses(scrollEl);
   // The wrapper is Obsidian-owned and outlives this view, so neither the marker
   // nor the chrome offset may be left behind for whatever renders next.
@@ -904,26 +915,22 @@ export function applyCssOnlySettings(
 }
 
 /**
- * Batch-sync responsive classes (compact-mode, thumbnail-stack) for cards, then
- * measure their property pairs.
+ * Batch-sync responsive classes (compact-mode, thumbnail-stack) for cards.
  * - Phases 1–2: see syncCompactAndStackClasses — skipped at a zero breakpoint
- * - Phase 3: measure property pairs on every card, whatever the breakpoint
+ * - Content-hidden cards are skipped unless `hiddenReadable`, and never recorded as stale: the card size observer writes a hidden card's width change itself and records only one it cannot decide, as callers here also run on passes that change no width. A card this sizes and writes has its record cleared.
  *
  * @param cards - Array of card elements to sync
  * @param compactBreakpoint - Cards narrower than this enter compact mode; 0 turns compact mode off
- * @returns true if any classes were changed (layout may need recalc)
+ * @param hiddenReadable - Set only by a Masonry pass that has just turned measuring on, which lays out content-hidden cards' contents for the height reads that follow: a hidden card's reads then force nothing those reads do not, so it is sized and written like any other
+ * @returns the cards whose classes changed (their layout may need recalc), empty when none did
  */
 export function syncResponsiveClasses(
   cards: HTMLElement[],
-  compactBreakpoint: number
-): boolean {
-  if (cards.length === 0) return false;
-  const anyChanged = syncCompactAndStackClasses(cards, compactBreakpoint);
-
-  // Phase 3: the post-insert measure for fresh cards, whose `.card-body` was still `display: none` when renderProperties ran. After the class toggles, so a card leaving compact mode is measured in this same pass.
-  measureCardPairsBatch(cards);
-
-  return anyChanged;
+  compactBreakpoint: number,
+  hiddenReadable = false
+): HTMLElement[] {
+  if (cards.length === 0) return [];
+  return syncCompactAndStackClasses(cards, compactBreakpoint, hiddenReadable);
 }
 
 /**
@@ -934,9 +941,10 @@ export function syncResponsiveClasses(
  */
 function syncCompactAndStackClasses(
   cards: HTMLElement[],
-  compactBreakpoint: number
-): boolean {
-  if (compactBreakpoint === 0) return false;
+  compactBreakpoint: number,
+  hiddenReadable: boolean
+): HTMLElement[] {
+  if (compactBreakpoint === 0) return [];
 
   // Phase 1: Read all dimensions and current classes (forces 1 layout recalc)
   const measurements: Array<{
@@ -949,8 +957,10 @@ function syncCompactAndStackClasses(
   }> = [];
 
   for (const card of cards) {
-    // Skip content-hidden cards (dimension reads trigger Chromium warnings)
-    if (card.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
+    // Skip content-hidden cards unless the caller made them readable (dimension reads trigger Chromium warnings), unrecorded: every pass here that can stale their classes resizes the card, and the card size observer, which watches every mounted card while hidden, writes that width change itself. Recording every skip here marked cards on passes that change no width, each costing its reveal a forced layout.
+    if (!hiddenReadable && card.classList.contains(CONTENT_HIDDEN_CLASS)) {
+      continue;
+    }
     const cardWidth = card.offsetWidth;
     if (cardWidth <= 0) continue;
 
@@ -972,7 +982,7 @@ function syncCompactAndStackClasses(
   }
 
   // Phase 2: Apply all class changes (no layout reads)
-  let anyChanged = false;
+  const changed: HTMLElement[] = [];
   for (const {
     card,
     cardWidth,
@@ -981,23 +991,27 @@ function syncCompactAndStackClasses(
     wasCompact,
     wasStacked,
   } of measurements) {
+    // Sized and written here, so a skip recorded while it was hidden leaves its reveal nothing to re-sync
+    unmarkStaleResponsiveClasses(card);
     const shouldBeCompact = cardWidth < compactBreakpoint;
     const shouldBeStacked =
       thumb !== null &&
       thumbWidth > 0 &&
       cardWidth < thumbWidth * THUMBNAIL_STACK_MULTIPLIER;
 
+    let cardChanged = false;
     if (shouldBeCompact !== wasCompact) {
       card.classList.toggle('compact-mode', shouldBeCompact);
-      anyChanged = true;
+      cardChanged = true;
     }
     if (thumb && shouldBeStacked !== wasStacked) {
       card.classList.toggle('thumbnail-stack', shouldBeStacked);
-      anyChanged = true;
+      cardChanged = true;
     }
+    if (cardChanged) changed.push(card);
   }
 
-  return anyChanged;
+  return changed;
 }
 
 /**
@@ -1157,45 +1171,131 @@ function prependTitleArea(cardEl: HTMLElement): HTMLElement | null {
   return titleAreaEl;
 }
 
+/** What a card's title icon slot draws. Every kind shares the one `.card-title-icon` span and box. */
+type TitleGlyph =
+  | { kind: 'lucide'; id: string; custom: boolean }
+  | { kind: 'emoji'; value: string }
+  | { kind: 'image'; src: string };
+
+/** The glyph a card's icon slot draws now: the Icon property's image (its reference resolved through the vault at this draw), emoji or Lucide id, else the file-type icon. CardData holds at most one of the three; an image reference naming no file falls through to the file-type icon. */
+function resolveTitleGlyph(card: CardData, app: App): TitleGlyph | null {
+  if (card.iconImage) {
+    const src = resolveInlineImageSrc(card.iconImage, card.path, app);
+    if (src) return { kind: 'image', src };
+  }
+  if (card.emoji) return { kind: 'emoji', value: card.emoji };
+  if (card.icon) return { kind: 'lucide', id: card.icon, custom: true };
+  const fileTypeIcon = getFileTypeIcon(card.path);
+  return fileTypeIcon
+    ? { kind: 'lucide', id: fileTypeIcon, custom: false }
+    : null;
+}
+
+/** The glyph as `position` draws it: `Left` hangs it in a gutter one icon wide, so an emoji run keeps only its first emoji, the rest would run into the card's text. */
+function glyphForPosition(
+  glyph: TitleGlyph | null,
+  position: ResolvedSettings['iconPosition']
+): TitleGlyph | null {
+  if (position !== 'left' || glyph?.kind !== 'emoji') return glyph;
+  const firstEmoji = layoutEmojiRun(glyph.value)[0]?.text;
+  return firstEmoji ? { kind: 'emoji', value: firstEmoji } : glyph;
+}
+
+/** The `data-glyph` key naming what a slot holds, so a redraw of the same glyph is skipped. */
+function titleGlyphKey(glyph: TitleGlyph): string {
+  switch (glyph.kind) {
+    case 'lucide':
+      return `lucide:${glyph.id}`;
+    case 'emoji':
+      return `emoji:${glyph.value}`;
+    case 'image':
+      return `image:${glyph.src}`;
+  }
+}
+
+/** Remove `el`, stripping every img under it first: a detached img keeps downloading to completion. */
+function removeReleasingImages(el: Element): void {
+  releaseCardImages(el);
+  el.remove();
+}
+
+/** Write `glyph` into `iconEl` unless its `data-glyph` key already names it. Replaces the content on any change, so no kind ever inherits another's children. */
+function fillTitleGlyph(
+  iconEl: HTMLElement,
+  glyph: TitleGlyph,
+  onImageError: () => void,
+  signal?: AbortSignal
+): void {
+  // Before the key test: a file-type icon and an Icon property icon can share an id and differ only here.
+  iconEl.classList.toggle('is-custom', glyph.kind !== 'lucide' || glyph.custom);
+  const key = titleGlyphKey(glyph);
+  if (iconEl.dataset.glyph === key) return;
+  // A detached img keeps downloading to completion, so the outgoing one is released before it leaves.
+  releaseCardImages(iconEl);
+  // Real setIcon removes only the first child, which would leave the rest of an emoji run beside the new glyph.
+  iconEl.empty();
+  iconEl.dataset.glyph = key;
+  switch (glyph.kind) {
+    case 'lucide':
+      setIcon(iconEl, glyph.id);
+      break;
+    case 'emoji':
+      appendEmojiGlyphs(iconEl, glyph.value);
+      break;
+    case 'image': {
+      const img = appendImage(iconEl, glyph.src, {
+        attr: { alt: '', draggable: 'false' },
+      });
+      img.addEventListener(
+        'error',
+        () => {
+          // Clearing a src fires error too, and a card already torn down has no slot to redraw.
+          if (!img.isConnected || isClearedImageSrc(img)) return;
+          onImageError();
+        },
+        { once: true, signal }
+      );
+      break;
+    }
+  }
+}
+
 /**
- * Append the title's leading markers to `parent`: the emoji, else the icon, then
- * the extension badge.
+ * Append the title's leading markers to `parent`: the glyph, then the extension
+ * badge.
  *
- * The custom icon REPLACES the file-type icon rather than sitting beside it, so a
- * collision is impossible by construction — a file property or a formula resolves
- * for non-Markdown files too, which "only Markdown files carry properties" would
- * not survive. An emoji replaces the whole icon chain, not just the custom icon:
- * without that gate a non-Markdown file carrying an emoji would render its
- * file-type icon AND the emoji.
+ * The caller resolves the glyph through `resolveTitleGlyph`, where an Icon
+ * property glyph REPLACES the file-type icon rather than sitting beside it, so a
+ * collision is impossible by construction — a file property or a formula
+ * resolves for non-Markdown files too, which "only Markdown files carry
+ * properties" would not survive. Every kind — Lucide icon, emoji or image — draws
+ * into the one `.card-title-icon` span, so the emoji is no longer an element of
+ * its own and there is never a second marker to gate.
  *
  * Shared by the title's two build sites and by the promoted marker slot, so all
  * three carry the same elements in the same order and the File type indicator's
  * three modes gate them through the rules they already have. Mode-agnostic on
  * purpose: it builds what the title builds, and CSS decides what shows.
  *
- * `includeGlyph` is what splits the two markers apart when the glyph is promoted:
- * the row takes the emoji or icon and no badge, and the title keeps its Flair
- * badge and no glyph. The badge never promotes — a text badge annotating a
- * filename reads as debris on a row of its own.
+ * A `null` glyph is what splits the two markers apart when the glyph is promoted:
+ * the row takes the glyph and no badge, and the title keeps its Flair badge and
+ * no glyph. The badge never promotes — a text badge annotating a filename reads
+ * as debris on a row of its own.
  */
 function appendTitleMarkers(
   parent: HTMLElement,
-  card: CardData,
+  glyph: TitleGlyph | null,
   extInfo: { ext: string } | null,
-  includeGlyph: boolean
+  onImageError: () => void,
+  signal: AbortSignal
 ): void {
-  if (includeGlyph) {
-    if (card.emoji) {
-      parent.createSpan({ cls: 'card-title-emoji', text: card.emoji });
-    } else {
-      const icon = card.icon ?? getFileTypeIcon(card.path);
-      if (icon) {
-        const iconEl = parent.createSpan({
-          cls: card.icon ? 'card-title-icon is-custom' : 'card-title-icon',
-        });
-        setIcon(iconEl, icon);
-      }
-    }
+  if (glyph) {
+    fillTitleGlyph(
+      parent.createSpan({ cls: 'card-title-icon' }),
+      glyph,
+      onImageError,
+      signal
+    );
   }
   if (extInfo) {
     parent.createSpan({
@@ -1244,16 +1344,23 @@ function resolveIconPosition(
  * glyph a user chose, not the one the file extension implies. That also keeps a
  * card whose only marker is a file-type glyph out of the promoted path entirely,
  * so it can never hold a row that the File type indicator mode then hides.
+ *
+ * Reads the glyph the caller resolved, not the card: an image reference naming no
+ * file resolves to the file-type icon or to nothing, so it never builds an empty
+ * row.
  */
 function resolvePromotedMarkers(
-  card: CardData,
+  glyph: TitleGlyph | null,
   hasTitle: boolean,
   settings: Pick<ResolvedSettings, 'iconPosition'>
 ): { show: boolean; position: ResolvedSettings['iconPosition'] } {
   const position = resolveIconPosition(settings.iconPosition, hasTitle);
   return {
     position,
-    show: position !== 'title' && !!(card.emoji || card.icon),
+    show:
+      position !== 'title' &&
+      !!glyph &&
+      (glyph.kind !== 'lucide' || glyph.custom),
   };
 }
 
@@ -1418,6 +1525,10 @@ interface CardSizeState {
   /** The card size the last poster clip ran at, so a delivery at an unchanged size skips the clip. */
   lastClipWidth: number;
   lastClipHeight: number;
+  /** The border-box inline size the last delivery for this card reported, hidden or not, null before the first — compared only with the next delivery's, as offsetWidth is rounded. */
+  lastObservedInlineSize: number | null;
+  /** The thumbnail's width at the card's last visible delivery, null before one. The width is the view's thumbnail size, not a function of card width, so it holds while the card is content-hidden, where reading it would force layout of a subtree the browser skipped. Except across a thumbnail size change, which applies without a re-render: a card that sits one out hidden keeps the old width until its next visible delivery. */
+  lastThumbnailWidth: number | null;
 }
 
 /** What every card in one render reads identically, derived once per render rather than once per card — a settings copy per subtitle, list parses and body-class reads per card, and media queries per card add up across a large view. */
@@ -1489,7 +1600,7 @@ function invertPairsFor(
 /** Where `renderPropertyContent` puts a value: a property row, or the card subtitle. */
 type PropertyContentRole = 'row' | 'subtitle';
 
-/** The List item separator a render prints. An empty field separates items with a single space, so list items never run together. */
+/** The List separator a render prints. An empty field separates items with a single space, so list items never run together. */
 function resolveListSeparator(
   settings: Pick<ResolvedSettings, 'listSeparator'>
 ): string {
@@ -1509,22 +1620,63 @@ function resolveTagList(propertyName: string, card: CardData): string[] | null {
  * filled (links for an array value, plain text for a tag), which is why
  * `fillItem` is a callback rather than the loop being duplicated.
  * @param separator - The render context's list separator
+ * @param fillItem - Fills one item, returning true when it drew a picture (an `image()` or `icon()` value) rather than text
  */
 function renderListItems(
   parent: HTMLElement,
   items: readonly string[],
   separator: string,
-  fillItem: (itemEl: HTMLElement, item: string) => void
+  fillItem: (itemEl: HTMLElement, item: string) => boolean
 ): void {
   const listWrapper = parent.createSpan('list-wrapper');
-  items.forEach((item, idx) => {
-    const span = listWrapper.createSpan();
-    const listItem = span.createSpan({ cls: 'list-item' });
-    fillItem(listItem, item);
-    if (idx < items.length - 1) {
-      span.createSpan({ cls: 'list-separator', text: separator });
+  // Every item is filled before any separator is placed: whether one follows an item depends on what the next item drew
+  const entries = items.map((item) => {
+    const entryEl = listWrapper.createSpan();
+    const drewPicture = fillItem(
+      entryEl.createSpan({ cls: 'list-item' }),
+      item
+    );
+    return { entryEl, drewPicture };
+  });
+  entries.forEach(({ entryEl, drewPicture }, idx) => {
+    const next = entries[idx + 1];
+    if (!next) return;
+    if (drewPicture || next.drewPicture) {
+      // No separator character on either side of a picture, where punctuation reads oddly; a formula that wants one puts it in the list as a text item. The stylesheet spaces the pair by this class, and a picture that later fails and becomes text keeps the gap.
+      entryEl.addClass('list-entry-picture-gap');
+    } else {
+      entryEl.createSpan({ cls: 'list-separator', text: separator });
     }
   });
+}
+
+/** Drains `queue` into the cards a pass can measure now: detached cards drop, and cards in a hidden tab move to `whileHidden`. A hidden tab's pane measures zero and the gradient pass records nothing for zero-width fields. A content-hidden card is not zero wide (measured), so it stays in the batch, and the gradient pass records it for its reveal. */
+function takeMeasurableCards(
+  queue: Set<HTMLElement>,
+  whileHidden: Set<HTMLElement>
+): HTMLElement[] {
+  const batch: HTMLElement[] = [];
+  for (const cardEl of queue) {
+    if (!cardEl.isConnected) continue;
+    if (cardEl.clientWidth === 0) {
+      whileHidden.add(cardEl);
+    } else {
+      batch.push(cardEl);
+    }
+  }
+  queue.clear();
+  return batch;
+}
+
+/** Moves the connected cards of `from` into `to`, and empties `from`. */
+function moveConnectedCards(
+  from: Set<HTMLElement>,
+  to: Set<HTMLElement>
+): void {
+  for (const cardEl of from) {
+    if (cardEl.isConnected) to.add(cardEl);
+  }
+  from.clear();
 }
 
 export class SharedCardRenderer {
@@ -1546,6 +1698,18 @@ export class SharedCardRenderer {
   private renderContext: CardRenderContext | null = null;
   // Shared across all cards so Obsidian auto-dismisses the previous popover (including edit mode) when a new hover-link fires on the same parent, matching native Bases behavior.
   private hoverParent: HoverParent = { hoverPopover: null };
+
+  /** Cards whose property rows changed width after render — a property image loaded, or failed and became text — awaiting one batched gradient pass. */
+  private imageRowCards = new Set<HTMLElement>();
+  /** Cards whose subtitle changed size after render, awaiting one batched poster clip or fade update. */
+  private imageSubtitleCards = new Set<HTMLElement>();
+  /** Row cards a flush found in a hidden tab, held for `refreshImageChangesWhileHidden()`. */
+  private rowCardsWhileHidden = new Set<HTMLElement>();
+  /** Subtitle cards a flush found in a hidden tab, held for `refreshImageChangesWhileHidden()`. */
+  private subtitleCardsWhileHidden = new Set<HTMLElement>();
+  private imageChangeFrameId: number | null = null;
+  /** The window that issued `imageChangeFrameId`: a frame id cancels only on its own window. */
+  private imageChangeFrameWin: OwnerWindow | null = null;
 
   /** Set while a Mod+Arrow run is in progress. Mod+Arrow opens a file on every
    *  press, so the pointer is left parked over a card the ring has long since
@@ -1749,10 +1913,92 @@ export class SharedCardRenderer {
       map.clear();
     }
 
+    // On every call: every full render runs this and discards every card the sets can hold. A view that moves windows gets a full render too, so a frame left on a closed popout, whose callback never runs, cannot block later flushes.
+    this.cancelImageChangeFrame();
+    this.imageRowCards.clear();
+    this.imageSubtitleCards.clear();
+    this.rowCardsWhileHidden.clear();
+    this.subtitleCardsWhileHidden.clear();
+
     // Cleanup image viewers only on view destruction (image viewer persists across re-renders)
     if (forceViewerCleanup) {
       cleanupAllViewers(this.viewerCleanupFns, this.viewerClones);
     }
+  }
+
+  /** Queues the card holding `el` for one batched follow-up next frame. Property content that changed width or height after render, an image that loaded or failed and became text, leaves the mount's gradient pass or poster clip stale. */
+  private queueImageChange(el: HTMLElement): void {
+    // rerenderProperties can detach a row before its load dispatches
+    const cardEl = el.closest<HTMLElement>('.card');
+    if (!cardEl) return;
+    if (el.closest('.property')) {
+      this.imageRowCards.add(cardEl);
+    } else if (el.closest('.card-subtitle')) {
+      // A subtitle has no fade, but a picture list or fallback text can add a line, and a poster card's box does not follow its content
+      this.imageSubtitleCards.add(cardEl);
+    } else {
+      return;
+    }
+    if (this.imageChangeFrameId !== null) return;
+    const win = getOwnerWindow(el);
+    this.imageChangeFrameWin = win;
+    this.imageChangeFrameId = win.requestAnimationFrame(() =>
+      this.flushImageChanges()
+    );
+  }
+
+  private cancelImageChangeFrame(): void {
+    if (this.imageChangeFrameId !== null) {
+      this.imageChangeFrameWin?.cancelAnimationFrame(this.imageChangeFrameId);
+    }
+    this.imageChangeFrameId = null;
+    this.imageChangeFrameWin = null;
+  }
+
+  /** Runs the queued follow-ups: one gradient pass over the row cards, and for subtitle cards the poster clip or the poster's vertical fade. */
+  private flushImageChanges(): void {
+    // Also reached directly from refreshImageChangesWhileHidden, where a frame may still be pending
+    this.cancelImageChangeFrame();
+    const rowBatch = takeMeasurableCards(
+      this.imageRowCards,
+      this.rowCardsWhileHidden
+    );
+    const subtitleBatch = takeMeasurableCards(
+      this.imageSubtitleCards,
+      this.subtitleCardsWhileHidden
+    );
+    if (rowBatch.length > 0) initializeScrollGradientsForCards(rowBatch);
+    if (subtitleBatch.length === 0) return;
+    // Decided at the flush, so a card whose view changed while it waited gets the current treatment
+    const clipBatch: HTMLElement[] = [];
+    for (const cardEl of subtitleBatch) {
+      // The clip batch expects pre-filtered cards: it would cut rows from an interact-to-reveal poster, which overflows by design
+      if (isClippablePosterCard(cardEl)) {
+        clipBatch.push(cardEl);
+      } else if (
+        cardEl.classList.contains('image-format-poster') &&
+        cardEl.classList.contains('has-poster')
+      ) {
+        // Its content scrolls, and its vertical fade otherwise updates only on scroll
+        const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
+        if (contentEl) updateVerticalScrollGradient(contentEl);
+      }
+      // Any other card's height follows its content, and both views re-lay it out
+    }
+    if (clipBatch.length > 0) clipPosterStaticOverflowBatch(clipBatch);
+  }
+
+  /** Re-queues the cards a flush held while their tab was hidden, and flushes them at once. Both views call it when their pane returns from zero width, since neither re-runs its passes when the tab returns at the same width. */
+  public refreshImageChangesWhileHidden(): void {
+    if (
+      this.rowCardsWhileHidden.size === 0 &&
+      this.subtitleCardsWhileHidden.size === 0
+    ) {
+      return;
+    }
+    moveConnectedCards(this.rowCardsWhileHidden, this.imageRowCards);
+    moveConnectedCards(this.subtitleCardsWhileHidden, this.imageSubtitleCards);
+    this.flushImageChanges();
   }
 
   /** Abort all rerender controllers for a card (property, subtitle, URL button) */
@@ -2458,11 +2704,16 @@ export class SharedCardRenderer {
     const handleDrag = createCardDragHandler(this.app, card.path);
 
     const hasTitle = !!displayTitle;
+    // Resolved once per draw, so every slot this render builds shows the same glyph — an icon image reference resolves through the vault here, at each draw.
+    const resolvedGlyph = resolveTitleGlyph(card, this.app);
+    const onIconImageError = () =>
+      this.dropFailedIconImage(cardEl, card, settings);
     // Whether the glyph moves out of the title line and into a row of its own.
     // Resolved above renderTitleContent, not beside createTitleArea, because the
     // title's two build sites read it to decide whether to emit a glyph at all —
     // exactly one container may hold it.
-    const promoted = resolvePromotedMarkers(card, hasTitle, settings);
+    const promoted = resolvePromotedMarkers(resolvedGlyph, hasTitle, settings);
+    const titleGlyph = glyphForPosition(resolvedGlyph, promoted.position);
 
     // Helper to render title content into a container
     const renderTitleContent = (titleEl: HTMLElement) => {
@@ -2490,7 +2741,13 @@ export class SharedCardRenderer {
         });
 
         // Icon and badge inside link (before text)
-        appendTitleMarkers(link, card, extInfo, !promoted.show);
+        appendTitleMarkers(
+          link,
+          promoted.show ? null : titleGlyph,
+          extInfo,
+          onIconImageError,
+          signal
+        );
         link.append(displayTitle);
         if (isTitleEmpty) link.classList.add('empty-value-marker');
 
@@ -2740,7 +2997,13 @@ export class SharedCardRenderer {
           cls: 'card-title-text',
           attr: { 'data-ext': extNoDot },
         });
-        appendTitleMarkers(titleSpan, card, extInfo, !promoted.show);
+        appendTitleMarkers(
+          titleSpan,
+          promoted.show ? null : titleGlyph,
+          extInfo,
+          onIconImageError,
+          signal
+        );
         titleSpan.append(displayTitle);
         if (isTitleEmpty) titleSpan.classList.add('empty-value-marker');
         if (extSuffix) {
@@ -2954,7 +3217,7 @@ export class SharedCardRenderer {
     }
 
     // Properties - 4-field rendering with 2-set layout (creates top/bottom containers)
-    this.renderProperties(bodyEl, card, entry, settings, signal);
+    this.renderProperties(bodyEl, card, settings, signal);
 
     // Determine if card-previews will have children
     const hasTextPreview = card.textPreview;
@@ -2988,7 +3251,7 @@ export class SharedCardRenderer {
           const imageEl = previewsEl.createDiv('card-thumbnail');
           // One gate for both the scrub wiring and its indicator
           const isScrubbable =
-            imageUrls.length > 1 && !settings.thumbnailDisableNavigation;
+            imageUrls.length > 1 && !settings.disableImageNavigation;
           this.renderImage(
             imageEl,
             imageUrls,
@@ -3049,7 +3312,14 @@ export class SharedCardRenderer {
     // Before syncStructuralClasses, which derives the row's classes from it.
     if (promoted.show) {
       const markerRowEl = ensureMarkerRow(cardEl, promoted.position);
-      if (markerRowEl) appendTitleMarkers(markerRowEl, card, null, true);
+      if (markerRowEl)
+        appendTitleMarkers(
+          markerRowEl,
+          titleGlyph,
+          null,
+          onIconImageError,
+          signal
+        );
     }
 
     syncStructuralClasses(cardEl, bodyEl);
@@ -3078,6 +3348,8 @@ export class SharedCardRenderer {
       isStacked: canMoveThumbnail && thumbnailEl?.parentElement === bodyEl,
       lastClipWidth: 0,
       lastClipHeight: 0,
+      lastObservedInlineSize: null,
+      lastThumbnailWidth: null,
     });
 
     // Per-card cleanup for individual teardown (virtual scrolling)
@@ -3115,7 +3387,7 @@ export class SharedCardRenderer {
     observer.observe(cardEl);
   }
 
-  /** One delivery for every card that resized: all size reads first, then the compact and thumbnail writes, then pair measurement and poster clipping each batched across the resized cards. */
+  /** One delivery for every card that resized: all size reads first, then the compact and thumbnail writes, then poster clipping batched across the resized cards. A content-hidden card is written with no size read, from the delivery's own border-box width, the box offsetWidth rounds. */
   private handleCardResize(entries: ResizeObserverEntry[]): void {
     // Read at delivery rather than captured at construction: the observer outlives the render that built it, while every card render or in-place update refreshes the context. The context exists whenever the observer does — cleanup() drops both, and the next card drawn rebuilds both.
     const breakpoint = this.renderContext?.settings.compactBreakpoint ?? 0;
@@ -3128,6 +3400,12 @@ export class SharedCardRenderer {
       /** Null when the card is not a clippable poster card. */
       clipHeight: number | null;
     }> = [];
+    /** Content-hidden cards whose delivery changed their width, decided from the entry alone. */
+    const hiddenResized: Array<{
+      cardEl: HTMLElement;
+      state: CardSizeState;
+      cardWidth: number;
+    }> = [];
 
     // Read phase
     for (const entry of entries) {
@@ -3135,8 +3413,20 @@ export class SharedCardRenderer {
       const state = this.cardSizeStates.get(cardEl);
       // Guard against race with cleanup or element removal
       if (!state || state.signal.aborted || !cardEl.isConnected) continue;
-      // Skip content-hidden cards (dimension reads trigger Chromium warnings).
-      if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
+      const observedInlineSize = entry.borderBoxSize[0].inlineSize;
+      const widthChanged = observedInlineSize !== state.lastObservedInlineSize;
+      state.lastObservedInlineSize = observedInlineSize;
+      // No size read on a content-hidden card (dimension reads trigger Chromium warnings): a width change is written from the entry below, as this delivery is spent and a reveal need not bring another. Rounded like offsetWidth, so this write and the card's next visible one agree at a boundary width. A height-only delivery writes nothing — compact mode and thumbnail stacking follow width alone.
+      if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) {
+        if (widthChanged) {
+          hiddenResized.push({
+            cardEl,
+            state,
+            cardWidth: Math.round(observedInlineSize),
+          });
+        }
+        continue;
+      }
 
       // Use offsetWidth (border-box, rounded) to match syncResponsiveClasses.
       // contentRect.width is content-box subpixel — at boundary widths (e.g.
@@ -3146,53 +3436,50 @@ export class SharedCardRenderer {
       // Skip if card hasn't been sized yet (masonry sets width)
       if (cardWidth <= 0) continue;
 
+      const thumbnailWidth = state.thumbnailEl?.isConnected
+        ? state.thumbnailEl.offsetWidth
+        : null;
+      // Remembered for the card's hidden deliveries, zero included: a thumbnail the stylesheet shows is the view's thumbnail size wide, so a zero read is a placeholder, which never shows, and zero decides no stacking in a hidden write as it does in this one. Default settings give every imageless card a placeholder.
+      if (thumbnailWidth !== null) state.lastThumbnailWidth = thumbnailWidth;
       resized.push({
         cardEl,
         state,
         cardWidth,
-        thumbnailWidth: state.thumbnailEl?.isConnected
-          ? state.thumbnailEl.offsetWidth
-          : null,
+        thumbnailWidth,
         clipHeight: isClippablePosterCard(cardEl) ? cardEl.offsetHeight : null,
       });
     }
-    if (resized.length === 0) return;
+    if (resized.length === 0 && hiddenResized.length === 0) return;
 
     // Write phase
     for (const { cardEl, state, cardWidth, thumbnailWidth } of resized) {
-      // Compact mode
-      if (breakpoint > 0) {
-        cardEl.classList.toggle('compact-mode', cardWidth < breakpoint);
-      }
-
-      // Thumbnail stacking: class toggle + optional DOM move
-      const { thumbnailEl, previewsEl } = state;
-      if (thumbnailEl && thumbnailWidth !== null) {
-        const shouldStack =
-          thumbnailWidth > 0 &&
-          cardWidth < thumbnailWidth * THUMBNAIL_STACK_MULTIPLIER;
-
-        if (state.canMoveThumbnail && previewsEl) {
-          // Cards with text preview: move thumbnail between card-previews and card-body
-          if (shouldStack && !state.isStacked) {
-            if (cardEl.classList.contains('card-thumbnail-left')) {
-              state.bodyEl.insertBefore(thumbnailEl, previewsEl);
-            } else {
-              previewsEl.after(thumbnailEl);
-            }
-            state.isStacked = true;
-          } else if (!shouldStack && state.isStacked) {
-            previewsEl.appendChild(thumbnailEl);
-            state.isStacked = false;
-          }
-        }
-
-        cardEl.classList.toggle('thumbnail-stack', shouldStack);
-      }
+      this.writeResponsiveClasses(
+        cardEl,
+        state,
+        cardWidth,
+        thumbnailWidth,
+        breakpoint
+      );
     }
-
-    // After the compact toggles, so a card leaving compact mode is measured in this same delivery
-    measureCardPairsBatch(resized.map(({ cardEl }) => cardEl));
+    for (const { cardEl, state, cardWidth } of hiddenResized) {
+      if (cardWidth <= 0) continue;
+      const hasThumbnail = state.thumbnailEl?.isConnected === true;
+      // No visible delivery has read its thumbnail (it was never shown), so the width stacking needs is unknown: compact mode follows the card width alone and is written now, while stacking waits, recorded, for a pass that can read the thumbnail — the next Masonry correction, under measuring, or the view's reveal re-sync
+      if (hasThumbnail && state.lastThumbnailWidth === null) {
+        if (breakpoint > 0) {
+          cardEl.classList.toggle('compact-mode', cardWidth < breakpoint);
+        }
+        markStaleResponsiveClasses(cardEl);
+        continue;
+      }
+      this.writeResponsiveClasses(
+        cardEl,
+        state,
+        cardWidth,
+        hasThumbnail ? state.lastThumbnailWidth : null,
+        breakpoint
+      );
+    }
 
     // Re-clip poster content whose card size changed. isClippablePosterCard limits imageless cards to Grid, where aspect-ratio constrains their height — a Masonry one's height is free, and there the clipper hid the URL button for the 4px its border box legitimately overhangs the header.
     const clipCards: HTMLElement[] = [];
@@ -3208,6 +3495,48 @@ export class SharedCardRenderer {
       clipCards.push(cardEl);
     }
     if (clipCards.length > 0) clipPosterStaticOverflowBatch(clipCards);
+  }
+
+  /** The compact and thumbnail writes for one card at `cardWidth`, content-hidden or not — no reads, so moving a hidden card's thumbnail forces nothing. `thumbnailWidth` null means nothing to stack. */
+  private writeResponsiveClasses(
+    cardEl: HTMLElement,
+    state: CardSizeState,
+    cardWidth: number,
+    thumbnailWidth: number | null,
+    breakpoint: number
+  ): void {
+    // Sized and written here, so a skip recorded while it was hidden leaves its reveal nothing to re-sync
+    unmarkStaleResponsiveClasses(cardEl);
+
+    // Compact mode
+    if (breakpoint > 0) {
+      cardEl.classList.toggle('compact-mode', cardWidth < breakpoint);
+    }
+
+    // Thumbnail stacking: class toggle + optional DOM move
+    const { thumbnailEl, previewsEl } = state;
+    if (thumbnailEl && thumbnailWidth !== null) {
+      const shouldStack =
+        thumbnailWidth > 0 &&
+        cardWidth < thumbnailWidth * THUMBNAIL_STACK_MULTIPLIER;
+
+      if (state.canMoveThumbnail && previewsEl) {
+        // Cards with text preview: move thumbnail between card-previews and card-body
+        if (shouldStack && !state.isStacked) {
+          if (cardEl.classList.contains('card-thumbnail-left')) {
+            state.bodyEl.insertBefore(thumbnailEl, previewsEl);
+          } else {
+            previewsEl.after(thumbnailEl);
+          }
+          state.isStacked = true;
+        } else if (!shouldStack && state.isStacked) {
+          previewsEl.appendChild(thumbnailEl);
+          state.isStacked = false;
+        }
+      }
+
+      cardEl.classList.toggle('thumbnail-stack', shouldStack);
+    }
   }
 
   /**
@@ -3263,7 +3592,7 @@ export class SharedCardRenderer {
       cardEl.classList.add('has-cover');
       const slideshowUrls = imageUrls.slice(0, MAX_MULTI_IMAGES);
       const isMulti =
-        !settings.coverDisableNavigation && slideshowUrls.length >= 2;
+        !settings.disableImageNavigation && slideshowUrls.length >= 2;
       // Slide is desktop-only — mobile has no hover arrows or wheel gestures, so a scrub surface (swipe + pen hover) is what mobile uses regardless of the setting.
       const shouldScrub =
         isMulti && (this.app.isMobile || settings.coverNavigation === 'scrub');
@@ -3406,7 +3735,7 @@ export class SharedCardRenderer {
     // Create navigator with shared logic. It also watches the first frame, shown above, and steps past it in place if it fails.
     const { navigate, reset } = createSlideshowNavigator({
       imageUrls,
-      getElements: () => slideshowElementsOf(imageEmbedContainer),
+      imageEmbed: imageEmbedContainer,
       signal,
       // The navigator claims for the user's navigations only. Recovery skips the animation, which never claims, or a card whose first image fails while rendering would take the slot from the card the user is swiping.
       preloadState,
@@ -3570,15 +3899,7 @@ export class SharedCardRenderer {
     // Scrubbing for covers and thumbnails (hover + touch), capped at MAX_MULTI_IMAGES
     if (scrubbableUrls) {
       imageEl.classList.add('multi-image');
-      // A scrubbable surface owns horizontal touch, so the sidebar must not also
-      // read it as a drawer swipe. Obsidian's detector is a bubble-phase
-      // `touchstart` listener on an ancestor container that walks up from the
-      // target and bails on the first `data-ignore-swipe`. This path registers
-      // only passive `pointer*` listeners and has no `touchstart` to stop, so the
-      // attribute is its only way out. Unconditional,
-      // NOT gated on the `preventSidebarSwipe` setting: that setting is about
-      // horizontal SCROLLING elsewhere in the view, while here a sidebar opening
-      // mid-scrub makes the gesture unusable either way.
+      // A scrubbable surface owns horizontal touch, so the sidebar must not also read it as a drawer swipe. Obsidian's detector is a bubble-phase `touchstart` listener on an ancestor container that walks up from the target and bails on the first `data-ignore-swipe`. This path registers only passive `pointer*` listeners and has no `touchstart` to stop, so the attribute is its only way out. Unconditional, NOT gated on the `preventSidebarSwipe` setting: that setting guards the rest of the view against accidental swipes, while here a sidebar opening mid-scrub makes the gesture unusable either way.
       imageEl.dataset.ignoreSwipe = 'true';
       imgEl.classList.add('slideshow-img', 'slideshow-img-current');
 
@@ -3835,8 +4156,8 @@ export class SharedCardRenderer {
   }
 
   /**
-   * Refresh the leading icon or emoji in place, whether it sits in the title or
-   * in the promoted marker row above it.
+   * Refresh the leading glyph in place, whether it sits in the title or in the
+   * promoted marker row above it.
    *
    * updateTitleText rewrites only the title's first text node, so without this
    * an edit to a note's icon property would leave the old marker on screen
@@ -3846,9 +4167,6 @@ export class SharedCardRenderer {
    * Resolved against the full chain rather than card.icon alone: clearing the
    * icon property of a non-Markdown file has to fall back to its file-type
    * icon, not to no icon at all.
-   *
-   * The two markers are different elements, not one element with a modifier, so
-   * switching between them is a replace rather than a class toggle.
    */
   private updateTitleIcon(
     cardEl: HTMLElement,
@@ -3857,8 +4175,10 @@ export class SharedCardRenderer {
   ): void {
     // hasTitle from the DOM rather than from settings: the title element is
     // exactly what the render path promoted against.
+    const resolvedGlyph = resolveTitleGlyph(card, this.app);
     const hasTitle = !!cardEl.querySelector('.card-title');
-    const promoted = resolvePromotedMarkers(card, hasTitle, settings);
+    const promoted = resolvePromotedMarkers(resolvedGlyph, hasTitle, settings);
+    const glyph = glyphForPosition(resolvedGlyph, promoted.position);
     const titleTextEl = cardEl.querySelector<HTMLElement>('.card-title-text');
     let markerRowEl = cardEl.querySelector<HTMLElement>('.card-title-markers');
 
@@ -3871,7 +4191,7 @@ export class SharedCardRenderer {
       // neither ancestor, so both lookups answer null and both guards skip.
       const titleAreaEl = markerRowEl.closest<HTMLElement>('.card-title-area');
       const blockEl = markerRowEl.closest<HTMLElement>('.card-title-block');
-      markerRowEl.remove();
+      removeReleasingImages(markerRowEl);
       markerRowEl = null;
       if (blockEl && blockEl.childElementCount === 0) blockEl.remove();
       if (titleAreaEl && titleAreaEl.childElementCount === 0)
@@ -3895,35 +4215,14 @@ export class SharedCardRenderer {
     // Exactly one container may hold the glyph. A title built while the glyph
     // was still beside it keeps a hidden file-type span, which `icon` mode would
     // then show twice once the row takes over.
-    if (markerRowEl && titleTextEl) {
-      titleTextEl.querySelector('.card-title-emoji')?.remove();
-      titleTextEl.querySelector('.card-title-icon')?.remove();
-    }
+    const staleTitleIconEl =
+      markerRowEl && titleTextEl?.querySelector('.card-title-icon');
+    if (staleTitleIconEl) removeReleasingImages(staleTitleIconEl);
 
-    let emojiEl = containerEl.querySelector<HTMLElement>('.card-title-emoji');
-
-    if (card.emoji) {
-      containerEl.querySelector('.card-title-icon')?.remove();
-      // Prepended for the same reason the icon is — see below.
-      emojiEl ??= containerEl.createSpan({
-        cls: 'card-title-emoji',
-        prepend: true,
-      });
-      // Kept inside the span, never a bare text node: updateTitleText overwrites
-      // the first direct text node of .card-title-text, so a loose node before
-      // the title would be replaced by the title and duplicate it. The gap comes
-      // from the span's own margin, not from a space.
-      emojiEl.textContent = card.emoji;
-      return;
-    }
-
-    emojiEl?.remove();
-
-    const icon = card.icon ?? getFileTypeIcon(card.path);
     let iconEl = containerEl.querySelector<HTMLElement>('.card-title-icon');
 
-    if (!icon) {
-      iconEl?.remove();
+    if (!glyph) {
+      if (iconEl) removeReleasingImages(iconEl);
       return;
     }
 
@@ -3934,10 +4233,23 @@ export class SharedCardRenderer {
       cls: 'card-title-icon',
       prepend: true,
     });
-    iconEl.classList.toggle('is-custom', !!card.icon);
-    // Unconditional: setIcon leaves the span alone when it already holds this
-    // id, so it is its own diff.
-    setIcon(iconEl, icon);
+    fillTitleGlyph(iconEl, glyph, () =>
+      this.dropFailedIconImage(cardEl, card, settings)
+    );
+  }
+
+  /** A failed Icon property image leaves no empty box or row: redraw the slot as if the property named nothing, then rerun the passes every in-place content change needs, since the card's outer box may not change. CardData is not touched, so the next draw tries the image again, as covers do. */
+  private dropFailedIconImage(
+    cardEl: HTMLElement,
+    card: CardData,
+    settings: ResolvedSettings
+  ): void {
+    this.updateTitleIcon(cardEl, { ...card, iconImage: undefined }, settings);
+    // Same order as both views' updateCardsInPlace: structural classes first, then the preview clamp the poster clip reads, then the gradients.
+    resyncCardStructure(cardEl);
+    initializeTextPreviewClampForCards([cardEl]);
+    if (isClippablePosterCard(cardEl)) clipPosterStaticOverflowBatch([cardEl]);
+    initializeScrollGradientsForCards([cardEl]);
   }
 
   /**
@@ -3958,7 +4270,7 @@ export class SharedCardRenderer {
     applyCardColorOverrides(cardEl, card.colorOverrides);
     this.updateTitleText(cardEl, card, entry, settings);
     this.rerenderSubtitle(cardEl, card, settings);
-    this.rerenderProperties(cardEl, card, entry, settings);
+    this.rerenderProperties(cardEl, card, settings);
     updateTextPreviewDOM(cardEl, card.textPreview || '');
     this.updateUrlButton(cardEl, card);
     // After every call that can change what the card holds, not beside
@@ -4233,17 +4545,16 @@ export class SharedCardRenderer {
   public rerenderProperties(
     cardEl: HTMLElement,
     card: CardData,
-    entry: BasesEntry,
     settings: ResolvedSettings
   ): void {
     const bodyEl = cardEl.querySelector<HTMLElement>('.card-body');
     if (!bodyEl) return;
 
-    // Remove old property containers
+    // Remove old property containers, releasing their property images
     for (const el of bodyEl.querySelectorAll(
       '.card-properties-top, .card-properties-bottom'
     )) {
-      el.remove();
+      removeReleasingImages(el);
     }
 
     // Abort previous property controller, create fresh signal
@@ -4251,10 +4562,8 @@ export class SharedCardRenderer {
     const propAbort = new AbortController();
     this.propertyRerenderController.set(cardEl, propAbort);
 
-    // Re-render properties (appends new containers at end of bodyEl;
-    // internally registers the measurement identity + setupScrollGradients).
-    // The rebuilt pairs are left unmeasured — the calling view measures them in one batch once every card is rebuilt.
-    this.renderProperties(bodyEl, card, entry, settings, propAbort.signal);
+    // Re-render properties (appends new containers at end of bodyEl; internally calls setupScrollGradients).
+    this.renderProperties(bodyEl, card, settings, propAbort.signal);
 
     // Fix DOM order: card-properties-top must be BEFORE card-previews
     // (renderProperties appends both containers at end of bodyEl)
@@ -4281,7 +4590,7 @@ export class SharedCardRenderer {
     if (subtitleEl && !hasSubtitle) {
       this.subtitleRerenderController.get(cardEl)?.abort();
       this.subtitleRerenderController.delete(cardEl);
-      subtitleEl.remove();
+      removeReleasingImages(subtitleEl);
       return;
     }
 
@@ -4296,7 +4605,8 @@ export class SharedCardRenderer {
       targetEl = parentEl.createDiv('card-subtitle');
       targetEl.tabIndex = -1;
     } else {
-      // Subtitle changed: clear old content
+      // Subtitle changed: clear old content, releasing its property images first, since a detached img keeps downloading
+      releaseCardImages(targetEl);
       targetEl.empty();
     }
 
@@ -4344,7 +4654,6 @@ export class SharedCardRenderer {
   private renderProperties(
     bodyEl: HTMLElement,
     card: CardData,
-    entry: BasesEntry,
     settings: ResolvedSettings,
     signal: AbortSignal
   ): void {
@@ -4619,23 +4928,11 @@ export class SharedCardRenderer {
       bottomPropertiesEl.remove();
     }
 
-    // If any properties remain, register their measurement identity and setup gradients
+    // If any properties remain, set up gradients
     if (
       (topPropertiesEl && topPropertiesEl.children.length > 0) ||
       (bottomPropertiesEl && bottomPropertiesEl.children.length > 0)
     ) {
-      // Registered on the `.card`, not the body: the measurement path's compact-mode and content-hidden guards, its width cache and its identity registry all key off the card element. Pairs are measured by syncResponsiveClasses, the card size observer and the views' in-place update passes — never here, because on a fresh card `.card-body` is still `display: none` at this point and every read comes back 0.
-      const cardEl = bodyEl.closest<HTMLElement>('.card');
-      if (cardEl) {
-        // Pair key: the paired property names in render order, which is exactly
-        // what the measured widths depend on. DOM order is top sets then bottom
-        // sets, matching the `.property-pair` order the measurement reads.
-        const pairKey = [...topSets, ...bottomSets]
-          .filter((set) => set.paired)
-          .map((set) => set.items.map((item) => item.name).join('\x00'))
-          .join('\x01');
-        registerCardMeasurementIdentity(cardEl, entry.file, pairKey);
-      }
       // Setup scroll gradients for tags and paths
       setupScrollGradients(bodyEl, updateScrollGradient, signal);
     }
@@ -4645,8 +4942,8 @@ export class SharedCardRenderer {
    * Renders one property's value, into a property row or into the card subtitle.
    * @param settings - The settings the value renders with — a subtitle's are the render context's subtitleSettings
    * @param context - The render's shared reads: the hide-missing and hide-empty modes, list separator and tag hash
-   * @param role - `'row'` flattens newlines to spaces and renders tags as `a.tag`. `'subtitle'` keeps newlines for the CSS to lay out, and renders tags as a plain list — the same DOM an array value gets in a subtitle — since they read as ordinary subtitle text and every tag style would restyle a `.tag`.
-   * @param renderDateSegments - Splits a formatted date into segments so separators can be dimmed — set for both roles.
+   * @param role - `'row'` flattens newlines to spaces and renders tags as `a.tag`. `'subtitle'` keeps newlines for the CSS to lay out, and renders tags as a plain list — the same DOM an array value gets in a subtitle — since they read as ordinary subtitle text and tag styling would restyle a `.tag`.
+   * @param isDate - Marks the value as a formatted date, which prints as plain text in a `span.date-wrapper` and skips link parsing — set for both roles.
    */
   private renderPropertyContent(
     container: HTMLElement,
@@ -4657,7 +4954,7 @@ export class SharedCardRenderer {
     context: CardRenderContext,
     signal: AbortSignal,
     role: PropertyContentRole,
-    renderDateSegments = false
+    isDate = false
   ): void {
     if (propertyName === '') {
       return;
@@ -4729,8 +5026,22 @@ export class SharedCardRenderer {
             propertyContent,
             nonEmptyItems,
             context.listSeparator,
-            (itemEl, item) =>
-              this.renderTextWithLinks(itemEl, item, card.path, signal)
+            (itemEl, item) => {
+              const itemValue = parseInlineValueMarker(item);
+              if (
+                itemValue &&
+                this.appendInlineValue(itemEl, itemValue, card, signal, role)
+              ) {
+                return true;
+              }
+              this.renderTextWithLinks(
+                itemEl,
+                itemValue?.text ?? item,
+                card.path,
+                signal
+              );
+              return false;
+            }
           );
           return;
         }
@@ -4793,6 +5104,17 @@ export class SharedCardRenderer {
       }
     }
 
+    // An image() or icon() value draws in place of its text. The early return also keeps a picture-only row clear of the empty-text removal at the end.
+    const inlineValue = parseInlineValueMarker(stringValue);
+    if (
+      inlineValue &&
+      this.appendInlineValue(propertyContent, inlineValue, card, signal, role)
+    ) {
+      return;
+    }
+    // One that drew nothing shows its text through the branches below, exactly as before values were drawn
+    const displayValue = inlineValue?.text ?? stringValue;
+
     const tagList = resolveTagList(propertyName, card);
 
     if (isTimestampProperty(propertyName, settings)) {
@@ -4804,10 +5126,10 @@ export class SharedCardRenderer {
         setIcon(iconEl, iconName);
         timestampWrapper.classList.add('has-timestamp-icon');
       }
-      if (renderDateSegments) {
-        appendDateSegments(timestampWrapper, stringValue);
+      if (isDate) {
+        appendDate(timestampWrapper, displayValue);
       } else {
-        timestampWrapper.appendText(stringValue);
+        timestampWrapper.appendText(displayValue);
       }
 
       // One-shot: measure icon alignment from first real timestamp
@@ -4834,6 +5156,7 @@ export class SharedCardRenderer {
           context.listSeparator,
           (itemEl, tag) => {
             itemEl.appendText(tag);
+            return false;
           }
         );
       } else {
@@ -5002,10 +5325,10 @@ export class SharedCardRenderer {
       const textWrapper = propertyContent.createDiv('text-wrapper');
       // Strip newlines from regular property values (subtitles preserve them — CSS handles display)
       const renderedValue =
-        role === 'subtitle' ? stringValue : stringValue.replace(/\n/g, ' ');
-      if (renderDateSegments) {
+        role === 'subtitle' ? displayValue : displayValue.replace(/\n/g, ' ');
+      if (isDate) {
         // A formatted date carries no links, so link parsing is skipped
-        appendDateSegments(textWrapper, renderedValue);
+        appendDate(textWrapper, renderedValue);
       } else {
         this.renderTextWithLinks(textWrapper, renderedValue, card.path, signal);
       }
@@ -5016,6 +5339,59 @@ export class SharedCardRenderer {
     if (!renderedText || renderedText.trim().length === 0) {
       propertyContent.remove();
     }
+  }
+
+  /**
+   * Draws an `image()` or `icon()` value into `parent`: a row's or subtitle's `.property-content`, or a list item.
+   * @param role - Decides whether the text an image falls back to keeps its newlines, as the generic branch of `renderPropertyContent` does
+   * @returns False when nothing was drawn, so the caller renders `value.text`
+   */
+  private appendInlineValue(
+    parent: HTMLElement,
+    value: InlineValue,
+    card: CardData,
+    signal: AbortSignal,
+    role: PropertyContentRole
+  ): boolean {
+    if (value.type === 'icon') {
+      setIcon(parent.createSpan('property-icon'), value.name);
+      return true;
+    }
+    const src = resolveInlineImageSrc(value.reference, card.path, this.app);
+    if (!src) return false;
+    // draggable false, like every plugin img, so a long press lifts the card rather than a bare image. Built outside any image embed, so no image viewer trigger is wired.
+    const img = appendImage(parent, src, {
+      cls: 'property-image',
+      attr: { alt: '', draggable: 'false' },
+    });
+    // A still-loading img is 0 wide until it loads, so the mount's gradient pass read a scrolling row as not scrollable. A complete one already has its full width (measured), and that pass is right.
+    if (!img.complete) {
+      img.addEventListener('load', () => this.queueImageChange(img), {
+        once: true,
+        signal,
+      });
+    }
+    img.addEventListener(
+      'error',
+      () => {
+        // Clearing a src fires error too, and a row already torn down has nothing to replace
+        if (!img.isConnected || isClearedImageSrc(img)) return;
+        img.remove();
+        if (parent.classList.contains('list-item')) {
+          this.renderTextWithLinks(parent, value.text, card.path, signal);
+          this.queueImageChange(parent);
+          return;
+        }
+        // The same wrapper the render-time fallback builds: the truncation fill rules key on .text-wrapper
+        const textWrapper = parent.createDiv('text-wrapper');
+        const text =
+          role === 'subtitle' ? value.text : value.text.replace(/\n/g, ' ');
+        this.renderTextWithLinks(textWrapper, text, card.path, signal);
+        this.queueImageChange(textWrapper);
+      },
+      { once: true, signal }
+    );
+    return true;
   }
 
   /** One anchor per tag, opening the tag on click and dragging as it. Row-only — a subtitle tag list renders as plain text instead, see renderPropertyContent. */

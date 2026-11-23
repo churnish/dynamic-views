@@ -1,8 +1,11 @@
 /**
  * Writes DisplaySettings onto the page as the body classes the consuming SCSS
  * reads — the job a third-party settings plugin used to do, now sourced from
- * the plugin's own typed settings. The output is for the stylesheet alone: JS
- * reads the typed settings directly, never these classes.
+ * the plugin's own typed settings. The output is for the stylesheet: JS reads
+ * the typed settings directly, with one exception — the property gradient pass
+ * (`initializeGradientFields`) reads the Truncate long properties class off the
+ * document it measures, since it has no settings in reach and what it measures
+ * is the layout that class produces.
  *
  * DisplaySettings keys with no entry in DISPLAY_STYLE_OUTPUTS are read by JS
  * alone: nothing on the page ever consumed a class or variable for them.
@@ -10,10 +13,8 @@
 
 import type { DisplaySettings } from '../types';
 import {
-  CROP_ALIGNMENT_PRESETS,
   VIEW_SCOPE_PRESETS,
   FILE_TYPE_INDICATOR_PRESETS,
-  TAG_STYLE_PRESETS,
 } from './preset-values';
 
 /** One key's page output: a class toggled by a boolean, or one class per
@@ -41,84 +42,27 @@ export const DISPLAY_STYLE_OUTPUTS: Partial<
     kind: 'toggle',
     className: 'dynamic-views-truncate-property-values',
   },
-  tagStyle: {
-    kind: 'select',
-    stem: 'dynamic-views-tag-style',
-    values: TAG_STYLE_PRESETS,
-  },
   // Dates
   // Images
   imageViewerDisabled: {
     kind: 'toggle',
     className: 'dynamic-views-image-viewer-disabled',
   },
-  disableImageHdr: {
-    kind: 'toggle',
-    className: 'dynamic-views-disable-image-hdr',
-  },
   dimImagesInDarkMode: {
     kind: 'toggle',
     className: 'dynamic-views-dim-images-in-dark-mode',
   },
-  // Backdrop
-  backdropCrop: {
-    kind: 'select',
-    stem: 'dynamic-views-backdrop-crop',
-    values: CROP_ALIGNMENT_PRESETS,
-  },
-  backdropHoverZoom: {
-    kind: 'toggle',
-    className: 'dynamic-views-backdrop-hover-zoom',
-  },
   // Poster
-  posterCrop: {
+  disableImageZoom: {
+    kind: 'toggle',
+    className: 'dynamic-views-disable-image-zoom',
+  },
+  trimLetterboxBars: {
     kind: 'select',
-    stem: 'dynamic-views-poster-crop',
-    values: CROP_ALIGNMENT_PRESETS,
-  },
-  posterDisableRevealZoom: {
-    kind: 'toggle',
-    className: 'dynamic-views-poster-disable-reveal-zoom',
-  },
-  posterDisableScroll: {
-    kind: 'toggle',
-    className: 'dynamic-views-poster-disable-scroll',
-  },
-  posterOverlayBlur: {
-    kind: 'toggle',
-    className: 'dynamic-views-poster-overlay-blur',
-  },
-  trimPosterBars: {
-    kind: 'select',
-    stem: 'dynamic-views-trim-poster-bars',
+    stem: 'dynamic-views-trim-letterbox-bars',
     values: VIEW_SCOPE_PRESETS,
-  },
-  // Thumbnail
-  thumbnailCrop: {
-    kind: 'select',
-    stem: 'dynamic-views-thumbnail-crop',
-    values: CROP_ALIGNMENT_PRESETS,
   },
   // Cover
-  coverCrop: {
-    kind: 'select',
-    stem: 'dynamic-views-cover-crop',
-    values: CROP_ALIGNMENT_PRESETS,
-  },
-  trimCoverBars: {
-    kind: 'select',
-    stem: 'dynamic-views-trim-cover-bars',
-    values: VIEW_SCOPE_PRESETS,
-  },
-  coverDisableHoverZoom: {
-    kind: 'toggle',
-    className: 'dynamic-views-cover-disable-hover-zoom',
-  },
-  // View
-  showGroupResultCount: {
-    kind: 'toggle',
-    className: 'dynamic-views-show-group-result-count',
-  },
 };
 
 /** Computed once — every call below walks the same fixed key list. */

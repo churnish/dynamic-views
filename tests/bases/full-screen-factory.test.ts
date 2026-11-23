@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createFullScreenController } from '../../src/bases/full-screen';
+import {
+  installAnimateRecorder,
+  type AnimateRecorder,
+} from '../helpers/viewer-fixtures';
 
 // full-screen.ts captures the Capacitor StatusBar plugin at module load; vi.hoisted runs this ahead of the import above, so the capture finds the stub.
 const statusBar = vi.hoisted(() => {
@@ -728,6 +732,106 @@ describe('createFullScreenController', () => {
       expect(leafContent.querySelectorAll(SHIELD)).toHaveLength(0);
       expect(leafContent.style.getPropertyValue(SHIFT_VAR)).toBe('');
       unmount();
+    });
+
+    describe('Android view header and idle settle', () => {
+      const OPAQUE = 'dynamic-views-header-opaque';
+      /** FULL_SCREEN_SCROLL_IDLE_ANDROID_MS — the Android idle settle delay */
+      const ANDROID_IDLE_MS = 500;
+      let animateRecorder: AnimateRecorder;
+
+      const viewHeader = (): HTMLElement =>
+        document.querySelector<HTMLElement>('.view-header')!;
+
+      /** Android: mount, hide the bars, then bring them back, running the frame each toggle does its work in. */
+      function mountAndroidShownAgain() {
+        document.body.classList.add('is-android');
+        const android = mountLift();
+        hideBars(android.controller);
+        vi.advanceTimersToNextFrame();
+        showBars(android.controller);
+        vi.advanceTimersToNextFrame();
+        return android;
+      }
+
+      beforeEach(() => {
+        // jsdom has no Web Animations API, and the Android toggles slide the bars through Element.animate
+        animateRecorder = installAnimateRecorder();
+      });
+
+      afterEach(() => {
+        animateRecorder.restore();
+      });
+
+      it('should leave the view header opaque once the bars come back after a hide on Android', () => {
+        const { unmount } = mountAndroidShownAgain();
+
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(true);
+        unmount();
+      });
+
+      it('should drop the opaque view header when the next hide settles on Android', () => {
+        const { controller, scrollEl, unmount } = mountAndroidShownAgain();
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(true);
+        // Mid-view, where a scroll-driven hide happens
+        scrollEl.scrollTop = 1000;
+
+        hideBars(controller);
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersByTime(ANDROID_IDLE_MS);
+
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(false);
+        unmount();
+      });
+
+      // onScroll arms the settle before the hide runs in the same event, so the hide must arm its own
+      it('should settle an Android hide that no scroll event follows', () => {
+        document.body.classList.add('is-android');
+        const { scrollEl, unmount } = mountLift();
+
+        // One scroll far enough down hides the bars, and nothing scrolls after it
+        scrollEl.scrollTop = 1000;
+        scrollEl.dispatchEvent(new Event('scroll'));
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersByTime(ANDROID_IDLE_MS);
+
+        expect(
+          viewHeader().classList.contains('dynamic-views-tap-shield')
+        ).toBe(true);
+        unmount();
+      });
+
+      it('should settle an Android reveal that no scroll event follows', () => {
+        const { unmount } = mountAndroidShownAgain();
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(true);
+
+        // A tap reveal at the top: its own settle resolves the spacer, which clears the header
+        vi.advanceTimersByTime(ANDROID_IDLE_MS);
+
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(false);
+        unmount();
+      });
+
+      it('should drop the opaque view header on unmount on Android', () => {
+        const { unmount } = mountAndroidShownAgain();
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(true);
+
+        unmount();
+
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(false);
+      });
+
+      it('should never make the view header opaque on iOS', () => {
+        const { controller, unmount } = mountLift();
+
+        hideBars(controller);
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(false);
+
+        showBars(controller);
+        vi.advanceTimersByTime(IDLE_MS);
+        expect(viewHeader().classList.contains(OPAQUE)).toBe(false);
+        unmount();
+      });
     });
   });
 });

@@ -14,21 +14,16 @@ import type {
   CARD_BACKGROUND_PRESETS,
   SHADOW_DEPTH_PRESETS,
   SHADOW_COLOR_PRESETS,
-  CROP_ALIGNMENT_PRESETS,
   VIEW_SCOPE_PRESETS,
   COVER_NAVIGATION_PRESETS,
   FILE_TYPE_INDICATOR_PRESETS,
   OMIT_FIRST_LINE_PRESETS,
   HIDE_EMPTY_PROPERTIES_PRESETS,
-  TAG_STYLE_PRESETS,
   REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS,
 } from './core/preset-values';
 
 /** The two Bases view types Dynamic Views registers. */
 export type ViewKind = 'grid' | 'masonry';
-
-/** Crop alignment for images that fit rather than fill their box */
-export type CropAlignmentPreset = (typeof CROP_ALIGNMENT_PRESETS)[number];
 
 /** Which card views a setting applies to */
 export type ViewScopePreset = (typeof VIEW_SCOPE_PRESETS)[number];
@@ -46,9 +41,6 @@ export type OmitFirstLineMode = (typeof OMIT_FIRST_LINE_PRESETS)[number];
 /** When properties with empty values are hidden */
 export type HideEmptyMode = (typeof HIDE_EMPTY_PROPERTIES_PRESETS)[number];
 
-/** Visual appearance of tags */
-export type TagStylePreset = (typeof TAG_STYLE_PRESETS)[number];
-
 /** Which presses reveal in Notebook Navigator instead of the default file explorer */
 export type RevealInNotebookNavigatorPreset =
   (typeof REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS)[number];
@@ -56,20 +48,19 @@ export type RevealInNotebookNavigatorPreset =
 /**
  * Settings previously configured through a third-party settings plugin — now
  * typed plugin settings. JS reads these values directly;
- * src/core/display-styles.ts writes the body classes the stylesheet reads.
+ * src/core/display-styles.ts writes the body classes and CSS variables the
+ * stylesheet reads.
  */
 export interface DisplaySettings {
   // Title
   fileTypeIndicator: FileTypeIndicatorPreset;
   // Text preview
   omitFirstLine: OmitFirstLineMode;
-  textPreviewPreserveHeadings: boolean;
   // Properties
   listSeparator: string;
   hideMissingProperties: boolean;
   hideEmptyProperties: HideEmptyMode;
   truncatePropertyValues: boolean;
-  tagStyle: TagStylePreset;
   // Dates
   dateFormat: string;
   timeFormat: string;
@@ -78,28 +69,13 @@ export interface DisplaySettings {
   timestampPastShort: boolean;
   // Images
   imageViewerDisabled: boolean;
-  disableImageHdr: boolean;
   dimImagesInDarkMode: boolean;
-  // Backdrop
-  backdropCrop: CropAlignmentPreset;
-  backdropHoverZoom: boolean;
+  disableImageNavigation: boolean;
   // Poster
-  posterCrop: CropAlignmentPreset;
-  posterDisableRevealZoom: boolean;
-  posterDisableScroll: boolean;
-  posterOverlayBlur: boolean;
-  trimPosterBars: ViewScopePreset;
-  // Thumbnail
-  thumbnailCrop: CropAlignmentPreset;
-  thumbnailDisableNavigation: boolean;
+  disableImageZoom: boolean;
+  trimLetterboxBars: ViewScopePreset;
   // Cover
-  coverCrop: CropAlignmentPreset;
-  trimCoverBars: ViewScopePreset;
-  coverDisableHoverZoom: boolean;
-  coverDisableNavigation: boolean;
   coverNavigation: CoverNavigationPreset;
-  // View
-  showGroupResultCount: boolean;
 }
 
 /** Plugin-level settings (settings tab only, not per-view) */
@@ -182,8 +158,6 @@ export interface ViewDefaults {
   showPropertiesSideBySide: boolean;
   rightSidePropertyPosition: 'left' | 'column' | 'right';
   invertPropertyPairing: string;
-  showPropertiesAbove: boolean;
-  invertPropertyPosition: string;
   urlProperty: string;
   // Card
   cardBackgroundColor: CardBackgroundPreset;

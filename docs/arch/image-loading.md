@@ -1,8 +1,8 @@
 ---
 title: Image loading and caching pipeline
-description: Image URL resolution, two-tier dedup cache, broken URL tracking, the Icon property image's failure policy, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
+description: Image URL resolution, two-tier dedup cache, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-21
+updated: 2026-11-23
 ---
 # Image loading and caching pipeline
 
@@ -16,7 +16,7 @@ The image loading pipeline resolves property values and in-note embeds into rend
 | ------------------------------ | -------------------------------------------------------------------------------------------- |
 | `src/core/content-loader.ts` | Async image/text loading through one cache path: caller cache, loads in flight, module results. |
 | `src/core/image-loader.ts`   | Image load/error handlers, aspect ratio caching, broken URL tracking, placeholder injection. |
-| `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`, `toSerializedUrl`), and the Icon property's image reference and its per-draw resolution (`toIconImageReference`, `resolveIconImageSrc`). |
+| `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`, `toSerializedUrl`), and the inline image reference and its per-draw resolution (`toInlineImageReference`, `resolveInlineImageSrc`), shared by the Icon property's image and `image()` property values. |
 | `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`).                                          |
 | `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, thumbnail probes and their memo.                   |
 | `src/core/opaque-scan.ts`     | Positions where Markdown syntax is literal — code and comments — plus cardlink block bodies. |
@@ -233,10 +233,35 @@ Two failure memories live outside this set:
 
 The title icon's `img` ([card-dom-structure.md](card-dom-structure.md)) runs outside this pipeline: no cache, no `brokenImageUrls` entry, no placeholder. It follows the same retry policy by construction.
 
-- **Resolved at each draw**: `CardData.iconImage` keeps the reference — a serialized URL or a vault link path, from `toIconImageReference()` — and every render, remount and in-place update resolves it with `resolveIconImageSrc()`. A file created after its note, renamed or modified (a new `?mtime` src) shows on the card's next draw, and a deleted one leaves no src and so no failed load. A card that stays mounted keeps what it drew.
+- **Resolved at each draw**: `CardData.iconImage` keeps the reference — a serialized URL or a vault link path, from `toInlineImageReference()` — and every render, remount and in-place update resolves it with `resolveInlineImageSrc()`. A file created after its note, renamed or modified (a new `?mtime` src) shows on the card's next draw, and a deleted one leaves no src and so no failed load. A card that stays mounted keeps what it drew.
 - **A failure redraws without it**: the img's `error` calls `dropFailedIconImage()`, which redraws the slot from a copy of the card with `iconImage` cleared, then reruns the passes an in-place content change needs — structural classes, the text preview clamp, the poster clip, scroll gradients — since the card's outer box may not change. No empty box or empty marker row remains, and a non-Markdown file gets its file-type icon back.
 - **Retried on the next draw**: `CardData` is not mutated, so the next draw tries the image again, as covers do.
 - **Ignored errors**: an `error` on an img that is no longer connected, or whose `src` was cleared (`isClearedImageSrc()`), changes nothing.
+
+### Property images
+
+A Bases `image()` value in a property row, a list item or the subtitle draws as `img.property-image` ([card-dom-structure.md](card-dom-structure.md)). Like the Icon property's image it runs outside this pipeline: no cache, no `brokenImageUrls` entry, no placeholder, no aspect ratio.
+
+- **The inline image reference**: `toInlineValueMarker()` ([inline-value-marker.ts](../../src/core/inline-value-marker.ts)) stores the value's `toInlineImageReference()` in its marker, and every draw of the row resolves it with `resolveInlineImageSrc()` against the card's note. The formats are the Icon property's, `.ico` included. A reference naming no file renders the value's text instead.
+- **Differs from native**: native sets the value as the src, resolving a bare name from the vault root, and draws `file:///`, `data:` and `app://` values too. Here a bare name resolves from the card's note, as links in that note do, and only vault image files and http(s) URLs draw.
+- **A failure falls back to its text**: the img's `error` replaces it with the value's text — a `div.text-wrapper` in `.property-content`, the list item's own text in a list — then queues the card for the follow-up below. It ignores an `error` on an img no longer connected, or whose `src` was cleared (`isClearedImageSrc()`). The next draw tries the image again.
+- **Release**: the img is stripped on virtual-scroll unmount with the rest of the card, and when `rerenderProperties()` or `rerenderSubtitle()` rebuilds the row or subtitle in place (see [Releasing downloads](#releasing-downloads-image-releasets)).
+
+#### Batched follow-up (`queueImageChange()`)
+
+A row image that is not `complete` at render is 0 wide until it loads, so the mount's gradient pass read a scrolling row as not scrollable; a fallback can change a row's width or a subtitle's line count the same way. Both queue the card on `SharedCardRenderer` for one pass per frame, `flushImageChanges()`:
+
+| Queued from | Follow-up |
+| --- | --- |
+| A `.property` row | One `initializeScrollGradientsForCards()` over every queued card |
+| The subtitle, clippable poster card (`isClippablePosterCard()`) | One `clipPosterStaticOverflowBatch()` |
+| The subtitle, other poster card with a poster image | `updateVerticalScrollGradient()` on its `.card-content`, whose fade otherwise updates only on scroll |
+| The subtitle, any other card | None: its height follows its content, and both views re-lay it out |
+
+- **No listener for a complete img**: one already `complete` after `appendImage()` has its full width at once (measured), so the mount's own pass is correct.
+- **Held while the tab is hidden**: a card that reads `clientWidth` 0 at the flush is in a hidden tab, whose fields the gradient pass skips, and neither view re-runs its passes when the tab returns at the same width. It moves to a held set that `refreshImageChangesWhileHidden()` flushes: Grid calls it in its container observer's return-from-zero branch, Masonry on every non-zero container resize. A content-hidden card is not zero wide, so it stays in the batch and the gradient pass records it for its reveal.
+- **Dropped with the cards**: `cleanup()`, which every full render runs, cancels a pending frame on the window that issued it and empties every set.
+- **Accepted gap**: a subtitle image that settles while its clippable poster card is content-hidden is not re-clipped on reveal, since the clip batch skips content-hidden cards and nothing re-clips on reveal. The Icon property image's failure path (`dropFailedIconImage()`) shares it.
 
 ### Native comparison
 
@@ -373,10 +398,10 @@ Called through `scheduleAllImagesFailed()` once every card image has failed at r
 | Per-caller cache hit      | Re-loading a file the view already resolved          | `loadThroughCaches()`                                 |
 | In-flight dedup           | Concurrent same-config loads across views            | `loadThroughCaches()`                                 |
 | Generation and epoch      | A result read before an invalidation landing in a cache after it | `loadThroughCaches()` (`generations`, `promotionEpoch`) |
-| `isConnected` check       | DOM access on unmounted cards during rAF, or redrawing the icon slot of a card already torn down | `handleImageLoad()`, `scheduleAllImagesFailed()`, `setupSequentialFallback()`, the Icon property image's error listener (`fillTitleGlyph()`) |
+| `isConnected` check       | DOM access on unmounted cards during rAF, or redrawing the icon slot or a property row of a card already torn down | `handleImageLoad()`, `scheduleAllImagesFailed()`, `setupSequentialFallback()`, the Icon property image's error listener (`fillTitleGlyph()`), the property image's error listener (`appendInlineValue()`), the follow-up flush (`flushImageChanges()`) |
 | `image-ready` class guard | Double-processing prevention. The load handler bails on `image-ready` together with `image-ratio-known` (`handleKnownRatioRemountLoad()`), and the error handler on a measured load (`aspectRatioSet`), since a remount adds `image-ready` before any outcome. On a multi-frame surface (`framesSettleOwnFailure`), the error handler only marks, and the surface's own recovery settles the placeholder | `setupImageLoadHandler()`, `setupBackdropImageLoader()` |
 | `AbortSignal` check       | Orphaned operations after teardown: every listener, the first-rows watch, a pending failure settle | All three loaders, `scheduleAllImagesFailed()` |
-| Cleared `src`             | Taking the `error` a cleared `src` fires for a failure | `isClearedImageSrc()` in `setupImageLoadHandler()`, `setupSequentialFallback()` and the Icon property image's error listener (`fillTitleGlyph()`) |
+| Cleared `src`             | Taking the `error` a cleared `src` fires for a failure | `isClearedImageSrc()` in `setupImageLoadHandler()`, `setupSequentialFallback()`, the Icon property image's error listener (`fillTitleGlyph()`) and the property image's (`appendInlineValue()`) |
 | URL match on error        | Settling a card whose img another handler has already advanced | `scheduleAllImagesFailed()` (`failedSrc`), passed by `setupImageLoadHandler()`'s error handler |
 | Dimension validation      | Bad aspect ratios from corrupt/broken images (< 1px) | `handleImageLoad()`                                   |
 
@@ -414,7 +439,7 @@ Removing an element does not abort its image request: a detached `img` keeps dow
 
 | Helper | Used by | When |
 | --- | --- | --- |
-| `releaseCardImages(root)` | Virtual-scroll unmount (`unmountVirtualItem`, both views); an Icon property glyph replaced in its slot (`fillTitleGlyph()`) | At once |
+| `releaseCardImages(root)` | Virtual-scroll unmount (`unmountVirtualItem`, both views); an Icon property glyph replaced in its slot (`fillTitleGlyph()`); property rows and a subtitle rebuilt in place (`rerenderProperties()`, `rerenderSubtitle()`) | At once |
 | `releaseDiscardedCardImages(root)` | A full redraw, just before the container is emptied; an in-place picture change (`updateCardsInPlace`, both views); a group collapse; view unload (`onunload`) | `DISCARDED_IMAGE_RELEASE_DELAY_MS` (2s) after the discard |
 
 - **Discarded cards wait for their successors.** The cards that replace them ask for the same pictures 17–70ms after the discard, in a later task (measured on desktop), and a large base's content load takes longer. Released at discard time instead, a picture still downloading restarted from zero on Chromium, on a view switch and on a card-size redraw alike, and an uncacheable one downloaded twice on WebKit, where removal never aborts.

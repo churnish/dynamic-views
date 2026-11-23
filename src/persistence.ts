@@ -19,13 +19,11 @@ import {
   valueTypesOf,
 } from './core/view-validation';
 import {
-  CROP_ALIGNMENT_PRESETS,
   VIEW_SCOPE_PRESETS,
   COVER_NAVIGATION_PRESETS,
   FILE_TYPE_INDICATOR_PRESETS,
   OMIT_FIRST_LINE_PRESETS,
   HIDE_EMPTY_PROPERTIES_PRESETS,
-  TAG_STYLE_PRESETS,
 } from './core/preset-values';
 
 const VIEW_DEFAULTS_KEYS = new Set(Object.keys(VIEW_DEFAULTS));
@@ -71,13 +69,7 @@ const VALID_PLUGIN_SETTINGS_VALUES: {
   fileTypeIndicator: FILE_TYPE_INDICATOR_PRESETS,
   omitFirstLine: OMIT_FIRST_LINE_PRESETS,
   hideEmptyProperties: HIDE_EMPTY_PROPERTIES_PRESETS,
-  tagStyle: TAG_STYLE_PRESETS,
-  backdropCrop: CROP_ALIGNMENT_PRESETS,
-  posterCrop: CROP_ALIGNMENT_PRESETS,
-  trimPosterBars: VIEW_SCOPE_PRESETS,
-  thumbnailCrop: CROP_ALIGNMENT_PRESETS,
-  coverCrop: CROP_ALIGNMENT_PRESETS,
-  trimCoverBars: VIEW_SCOPE_PRESETS,
+  trimLetterboxBars: VIEW_SCOPE_PRESETS,
   coverNavigation: COVER_NAVIGATION_PRESETS,
 };
 
@@ -227,7 +219,7 @@ export class PersistenceManager {
         continue;
       }
       if (cleanupTemplateSettings(template, viewType)) templatesDirty = true;
-      // Empty whether cleanup emptied it or it was saved from all-default settings as {} — it overrides nothing either way. The {} case marks nothing dirty: it is inert, so the next save persists its removal rather than a write of its own.
+      // Empty whether cleanup emptied it or an older build saved all-default settings as {} — it overrides nothing either way. The {} case marks nothing dirty: it is inert, so the next save persists its removal rather than a write of its own.
       if (Object.keys(template).length === 0) {
         delete this.data.templates[viewType];
       }
@@ -283,12 +275,12 @@ export class PersistenceManager {
     return this.data.templates[viewType];
   }
 
-  /** Save one kind's template, or clear it with `null` — an arm no UI path reaches any more, kept for programmatic use beside `clearSettingsTemplates()`, which clears both kinds in one save. */
+  /** Save one kind's template, or clear its slot with an empty template or `null`. Saving from all-default settings extracts to `{}`, which overrides nothing, so it clears rather than writing `{}` to data.json. The `null` arm no UI path reaches any more, kept for programmatic use beside `clearSettingsTemplates()`, which clears both kinds in one save. */
   async setSettingsTemplate(
     viewType: ViewKind,
     template: SettingsTemplate | null
   ): Promise<void> {
-    if (template) {
+    if (template && Object.keys(template).length > 0) {
       this.data.templates[viewType] = template;
     } else {
       delete this.data.templates[viewType];
@@ -303,21 +295,5 @@ export class PersistenceManager {
   async clearSettingsTemplates(): Promise<void> {
     for (const kind of VIEW_KINDS) delete this.data.templates[kind];
     await this.save();
-  }
-
-  /** Resets every plugin setting to its default in one save. */
-  async clearPluginSettings(): Promise<void> {
-    const previous = this.data.pluginSettings;
-    const changedKeys = diffSparseSettingsKeys(previous, {});
-    if (changedKeys.size === 0) return;
-
-    this.data.pluginSettings = {};
-    try {
-      await this.save();
-    } catch (error) {
-      this.data.pluginSettings = previous;
-      throw error;
-    }
-    this.plugin.app.workspace.trigger(PLUGIN_SETTINGS_CHANGE, changedKeys);
   }
 }

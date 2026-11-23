@@ -50,26 +50,6 @@ export const RENDER_INERT_PLUGIN_KEYS: ReadonlySet<string> = new Set<
   'folderCommands',
 ]);
 
-/**
- * Plugin-level settings that change the text measured into property widths: whether timestamps print relative, which properties print as timestamps at all, how a date, list or tag prints or is styled, and whether an empty or missing property prints a row. Only these invalidate the persistent width cache — any other render-affecting key re-renders against widths that still hold.
- */
-export const WIDTH_AFFECTING_PLUGIN_KEYS: ReadonlySet<string> = new Set<
-  keyof PluginSettings
->([
-  'smartTimestamp',
-  'createdTimeProperty',
-  'modifiedTimeProperty',
-  'listSeparator',
-  'hideMissingProperties',
-  'hideEmptyProperties',
-  'dateFormat',
-  'timeFormat',
-  'datetimeFormat',
-  'timestampRecentShort',
-  'timestampPastShort',
-  'tagStyle',
-]);
-
 /** Every display key as a string — the settings hash filter walks ResolvedSettings' entries by string key. */
 const DISPLAY_KEY_SET: ReadonlySet<string> = new Set<string>(
   DISPLAY_SETTING_KEYS
@@ -82,7 +62,6 @@ export const RENDERED_DISPLAY_KEYS: ReadonlySet<string> = new Set<
   keyof DisplaySettings
 >([
   'omitFirstLine',
-  'textPreviewPreserveHeadings',
   'listSeparator',
   'hideMissingProperties',
   'hideEmptyProperties',
@@ -92,10 +71,8 @@ export const RENDERED_DISPLAY_KEYS: ReadonlySet<string> = new Set<
   'timestampRecentShort',
   'timestampPastShort',
   'imageViewerDisabled',
-  'trimPosterBars',
-  'thumbnailDisableNavigation',
-  'trimCoverBars',
-  'coverDisableNavigation',
+  'disableImageNavigation',
+  'trimLetterboxBars',
   'coverNavigation',
 ]);
 
@@ -107,13 +84,6 @@ const RENDERED_DISPLAY_KEY_LIST = DISPLAY_SETTING_KEYS.filter((key) =>
 /** Display settings only the stylesheet reads — display-styles.ts writes them onto the page, and no card DOM changes with them, so they reach no hash at all. */
 export const CSS_ONLY_PLUGIN_KEYS: ReadonlySet<string> = new Set(
   DISPLAY_SETTING_KEYS.filter((key) => !RENDERED_DISPLAY_KEYS.has(key))
-);
-
-/** The CSS-only display settings that also resize property text, intersected once rather than per change. */
-const CSS_ONLY_WIDTH_AFFECTING_KEYS: ReadonlySet<string> = new Set(
-  [...WIDTH_AFFECTING_PLUGIN_KEYS].filter((key) =>
-    CSS_ONLY_PLUGIN_KEYS.has(key)
-  )
 );
 
 /** Whether any key in `changedKeys` belongs to `keys` — every any-change test below is this against one set. */
@@ -128,7 +98,7 @@ function anyKeyIn(
 }
 
 /** Whether every key in `changedKeys` is render-inert — the plugin-settings
- *  change handler skips its width-cache reset and re-render when this is true,
+ *  change handler skips its re-render when this is true,
  *  since RENDER_INERT_PLUGIN_KEYS never alters card DOM. */
 export function allChangesRenderInert(
   changedKeys: ReadonlySet<keyof PluginSettings>
@@ -140,25 +110,11 @@ export function allChangesRenderInert(
   return true;
 }
 
-/** Whether any key in `changedKeys` changes measured property text — the plugin-settings change handler resets the persistent width cache only then. */
-export function anyChangeAffectsWidths(
-  changedKeys: ReadonlySet<keyof PluginSettings>
-): boolean {
-  return anyKeyIn(changedKeys, WIDTH_AFFECTING_PLUGIN_KEYS);
-}
-
 /** Whether any key in `changedKeys` is a CSS-only display setting — the plugin-settings change handler then re-measures the text metrics the new styles moved, since no render follows. */
 export function anyChangeIsCssOnly(
   changedKeys: ReadonlySet<keyof PluginSettings>
 ): boolean {
   return anyKeyIn(changedKeys, CSS_ONLY_PLUGIN_KEYS);
-}
-
-/** Whether any key in `changedKeys` is a CSS-only display setting that resizes property text — the plugin-settings change handler then re-measures the mounted pairs, since no render follows and no card resizes. */
-export function anyCssOnlyChangeAffectsWidths(
-  changedKeys: ReadonlySet<keyof PluginSettings>
-): boolean {
-  return anyKeyIn(changedKeys, CSS_ONLY_WIDTH_AFFECTING_KEYS);
 }
 
 /** Whether any key in `changedKeys` is a display setting a render reads — the plugin-settings change handler then drops the cached text previews, which the settings hash cannot do for it. */

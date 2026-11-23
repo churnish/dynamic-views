@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { BasesEntry, TFile } from 'obsidian';
-import type { PluginSettings, ResolvedSettings } from '../../src/types';
+import type { ResolvedSettings } from '../../src/types';
 import {
   computeRenderHashes,
   detectEntryChanges,
@@ -13,11 +13,8 @@ import {
   CSS_ONLY_PLUGIN_KEYS,
   RENDERED_DISPLAY_KEYS,
   RENDER_INERT_PLUGIN_KEYS,
-  WIDTH_AFFECTING_PLUGIN_KEYS,
-  anyChangeAffectsWidths,
   anyChangeIsCssOnly,
   anyChangeIsRenderedDisplay,
-  anyCssOnlyChangeAffectsWidths,
 } from '../../src/bases/change-detection';
 import { DISPLAY_SETTINGS, DISPLAY_SETTING_KEYS } from '../../src/constants';
 import {
@@ -706,6 +703,38 @@ describe('CSS_ONLY_SETTINGS_KEYS — colour table coverage', () => {
   });
 });
 
+describe('rightSidePropertyPosition — CSS fast path', () => {
+  // The container class alone re-lays out every pair, so a full render would rebuild cards for nothing
+  it('is CSS-only and leaves the settings hash alone', () => {
+    expect(CSS_ONLY_SETTINGS_KEYS.has('rightSidePropertyPosition')).toBe(true);
+    const before = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({ rightSidePropertyPosition: 'column' }),
+      })
+    );
+    const after = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({ rightSidePropertyPosition: 'right' }),
+      })
+    );
+    expect(after.settingsHash).toBe(before.settingsHash);
+  });
+});
+
+describe('embeddedHeight — render path', () => {
+  // Its cap is only a CSS variable, but it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read
+  it('stays off the CSS-only fast path and moves the settings hash', () => {
+    expect(CSS_ONLY_SETTINGS_KEYS.has('embeddedHeight')).toBe(false);
+    const before = computeRenderHashes(
+      makeParams({ settings: makeSettings({ embeddedHeight: 800 }) })
+    );
+    const after = computeRenderHashes(
+      makeParams({ settings: makeSettings({ embeddedHeight: 400 }) })
+    );
+    expect(after.settingsHash).not.toBe(before.settingsHash);
+  });
+});
+
 describe('RENDER_INERT_PLUGIN_KEYS', () => {
   it.each([
     'fullScreen',
@@ -732,74 +761,13 @@ describe('RENDER_INERT_PLUGIN_KEYS', () => {
   });
 });
 
-// The persistent width cache holds widths measured from property text, so only a
-// key that changes that text may reset it — any other re-render reuses them
-describe('WIDTH_AFFECTING_PLUGIN_KEYS', () => {
-  it.each<keyof PluginSettings>([
-    'smartTimestamp',
-    'createdTimeProperty',
-    'modifiedTimeProperty',
-  ])('counts %s as changing measured property text', (key) => {
-    expect(WIDTH_AFFECTING_PLUGIN_KEYS.has(key)).toBe(true);
-    expect(anyChangeAffectsWidths(new Set([key]))).toBe(true);
-  });
-
-  it('leaves a render-affecting key that prints no property text out', () => {
-    expect(anyChangeAffectsWidths(new Set(['openOnTitle'] as const))).toBe(
-      false
-    );
-  });
-
-  it('answers for a change set that mixes the two', () => {
-    expect(
-      anyChangeAffectsWidths(
-        new Set(['openOnTitle', 'smartTimestamp'] as const)
-      )
-    ).toBe(true);
-  });
-
-  // Every one of these changes the text a property row prints, or whether a row prints at all
-  it.each<keyof PluginSettings>([
-    'listSeparator',
-    'hideMissingProperties',
-    'hideEmptyProperties',
-    'dateFormat',
-    'timeFormat',
-    'datetimeFormat',
-    'timestampRecentShort',
-    'timestampPastShort',
-    'tagStyle',
-  ])('counts the display key %s as changing measured property text', (key) => {
-    expect(WIDTH_AFFECTING_PLUGIN_KEYS.has(key)).toBe(true);
-    expect(anyChangeAffectsWidths(new Set([key]))).toBe(true);
-  });
-});
-
-describe('anyCssOnlyChangeAffectsWidths', () => {
-  it.each<keyof PluginSettings>(['tagStyle'])(
-    'is true for the CSS-only width-affecting key %s',
-    (key) => {
-      expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(true);
-    }
-  );
-
-  // listSeparator is width-affecting but rendered, not CSS-only; posterOverlayBlur is CSS-only but does not affect widths; openOnTitle is neither.
-  it.each<keyof PluginSettings>([
-    'listSeparator',
-    'posterOverlayBlur',
-    'openOnTitle',
-  ])('is false for %s', (key) => {
-    expect(anyCssOnlyChangeAffectsWidths(new Set([key]))).toBe(false);
-  });
-});
-
 describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
   it('tells a CSS-only display key from a rendered one', () => {
-    expect(anyChangeIsCssOnly(new Set(['posterOverlayBlur'] as const))).toBe(
+    expect(anyChangeIsCssOnly(new Set(['dimImagesInDarkMode'] as const))).toBe(
       true
     );
     expect(
-      anyChangeIsRenderedDisplay(new Set(['posterOverlayBlur'] as const))
+      anyChangeIsRenderedDisplay(new Set(['dimImagesInDarkMode'] as const))
     ).toBe(false);
     expect(anyChangeIsCssOnly(new Set(['omitFirstLine'] as const))).toBe(false);
     expect(
@@ -813,17 +781,15 @@ describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
     expect(anyChangeIsRenderedDisplay(keys)).toBe(false);
   });
 
-  // Truncation clips a value without changing its natural width, which is what pairs are measured from — so a toggle redraws no card and re-measures no pair
-  it('keeps Truncate long properties CSS-only and out of the width keys', () => {
+  // Truncation clips a value without changing its natural width, so a toggle redraws no card
+  it('keeps Truncate long properties CSS-only', () => {
     const keys = new Set(['truncatePropertyValues'] as const);
     expect(anyChangeIsCssOnly(keys)).toBe(true);
     expect(anyChangeIsRenderedDisplay(keys)).toBe(false);
-    expect(anyChangeAffectsWidths(keys)).toBe(false);
-    expect(anyCssOnlyChangeAffectsWidths(keys)).toBe(false);
   });
 
   it('answers for a change set that mixes the two', () => {
-    const keys = new Set(['posterOverlayBlur', 'omitFirstLine'] as const);
+    const keys = new Set(['dimImagesInDarkMode', 'omitFirstLine'] as const);
     expect(anyChangeIsCssOnly(keys)).toBe(true);
     expect(anyChangeIsRenderedDisplay(keys)).toBe(true);
   });

@@ -135,9 +135,9 @@ Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS`, `RENDER_INERT_PLUGIN_KE
 
 `JSON.stringify(Array.from(RENDERED_DISPLAY_KEYS, (key) => settings[key]))` — a JSON array of the current value of every key in `RENDERED_DISPLAY_KEYS` (`change-detection.ts`), in that set's iteration order. These are the `DisplaySettings` keys a render actually reads — title/subtitle overflow scroll, text preview extraction (omit-first-line mode, preserve headings, preserve line breaks), timestamp formatting, property display (list separator, empty marker, hide-missing/hide-empty modes, tag hash prefix), compact breakpoint, image viewer disabled, poster/cover bar trimming, thumbnail/cover navigation disabling, cover navigation mode, and the embed scroll fade toggle. A change to any of them moves `displayHash`, and therefore `renderHash`, forcing a full re-render — but never `settingsHash`, so it skips the settings-changed branch that would otherwise drop every image outcome and, in a view scrolled past its first batch, reset `virtualItemCount` and `scrollTop` to 0.
 
-The remaining `DisplaySettings` keys (`CSS_ONLY_PLUGIN_KEYS` — every key not in `RENDERED_DISPLAY_KEYS`) reach no hash at all: `display-styles.ts` writes them straight onto the page as body classes and CSS variables, and no card DOM depends on them.
+The remaining `DisplaySettings` keys (`CSS_ONLY_PLUGIN_KEYS` — every key not in `RENDERED_DISPLAY_KEYS`) reach no hash at all: `display-styles.ts` writes them straight onto the page as body classes, and no card DOM depends on them.
 
-**Adding a new display setting that affects rendering**: add its key to `RENDERED_DISPLAY_KEYS` (`change-detection.ts`). A key left off it, when it changes JS-relevant rendering behavior rather than pure CSS, will change the page's classes and variables but never move `renderHash` — the change is silently swallowed until something else forces a re-render.
+**Adding a new display setting that affects rendering**: add its key to `RENDERED_DISPLAY_KEYS` (`change-detection.ts`). A key left off it, when it changes JS-relevant rendering behavior rather than pure CSS, will change the page's classes but never move `renderHash` — the change is silently swallowed until something else forces a re-render.
 
 ## Dirty-checking: early-return guard
 

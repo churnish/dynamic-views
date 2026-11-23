@@ -51,7 +51,7 @@ export function applyIconOpticalOffset(container: HTMLElement): boolean {
   const iconRect = icon.getBoundingClientRect();
   const iconCenterY = iconRect.top + iconRect.height / 2;
 
-  // Get text bounding rect — a bare text node normally, or the `.date-wrapper` element when date separators are dimmed
+  // Get text bounding rect — the `.date-wrapper` element the renderer puts every date in, or a bare text node measured through a range
   let textRect: DOMRect;
   if (textNode.nodeType === 3) {
     const range = wrapper.ownerDocument.createRange();

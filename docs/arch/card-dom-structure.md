@@ -2,7 +2,7 @@
 title: Card DOM structure
 description: Card DOM hierarchy, class names, and property rows for Grid and Masonry views.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-21
+updated: 2026-11-23
 ---
 # Card DOM structure
 
@@ -104,7 +104,7 @@ div.card                                    ← data-path="{path}"
 | --- | --- | --- | --- |
 | Lucide icon | `icon` | `setIcon()` svg | `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) |
 | Emoji | `emoji` | One `svg.dynamic-views-emoji-glyph` per glyph | `resolveEmojiValue()` ([emoji-value.ts](../../src/utils/emoji-value.ts)) |
-| Image | `iconImage` | `img`, `alt=""`, `object-fit: contain` | `toIconImageReference()`, then `resolveIconImageSrc()` at each draw ([image.ts](../../src/core/image.ts)) |
+| Image | `iconImage` | `img`, `alt=""`, `object-fit: contain` | `toInlineImageReference()`, then `resolveInlineImageSrc()` at each draw ([image.ts](../../src/core/image.ts)) |
 
 - **One resolver, one writer**: `resolveTitleGlyph()` picks the glyph a draw shows, falling back to the file-type icon, and `fillTitleGlyph()` writes it. The writer keys the slot by `data-glyph` (`lucide:<id>`, `emoji:<value>`, `image:<src>`), so an unchanged glyph keeps its elements — the same `img` included — and any change empties the slot first, since Obsidian's `setIcon()` removes only the first child. An outgoing `img` is released (`releaseCardImages()`) before it leaves.
 - **An image resolves at each draw**: `CardData` keeps the reference (URL or link path), and every render, remount and in-place update resolves it through the vault again. A file created after its note, renamed or modified (a new `?mtime` src) shows on the card's next draw. A reference naming no file falls through to the file-type icon, or to no span.
@@ -166,15 +166,28 @@ div.property.property-{N}
           │       ├─ span.path-segment.{folder|filename}-segment
           │       └─ span.path-separator
           ├─ span.list-wrapper              ← array properties
-          │   └─ span → span.list-item + span.list-separator (×N)
+          │   └─ span[.list-entry-picture-gap] (×N)  ← one per item
+          │       ├─ span.list-item         ← text + links, or one img.property-image / span.property-icon
+          │       └─ span.list-separator    ← only between two text items: omitted on either side of a picture
           ├─ input.metadata-input-checkbox  ← checkbox properties
-          └─ span (text + links)            ← generic properties
+          ├─ img.property-image             ← image() value
+          ├─ span.property-icon → svg       ← icon() value
+          └─ div.text-wrapper → span (text + links)  ← generic properties
 
 [Paired]:
 div.property-pair.property-pair-{N}
   ├─ div.property.property-{N}.pair-left
   └─ div.property.property-{N+1}.pair-right
 ```
+
+**Property image note**: A Bases `image()` value draws as `img.property-image`, and an `icon()` value as `span.property-icon` holding a `setIcon()` svg, directly in `.property-content` or in a list item, in rows and the subtitle alike.
+
+- **Carried as markers**: `resolveBasesProperty()` turns each value, and each list item holding one, into a JSON marker (`toInlineValueMarker()` in [inline-value-marker.ts](../../src/core/inline-value-marker.ts)), and `renderPropertyContent()` parses it back (`parseInlineValueMarker()`). Only `ImageValue` and `IconValue` count: a plain link or URL to an image stays a link.
+- **What draws**: an image whose reference resolves to a vault image file or an http(s) URL, and an icon whose name `resolveLucideIconName()` accepts. Anything else renders its text exactly as it did before values were drawn, in the generic branch's `div.text-wrapper` or as the list item's text.
+- **Inert img**: the img carries `alt=""`, `draggable="false"` and `pointer-events: none`, so a press lands on the row and opens the note, and a long press lifts the card. It is built outside any `.dynamic-views-image-embed`, so no image viewer trigger is wired.
+- **A picture-only row keeps its content**: the inline branch returns before the closing check that removes a `.property-content` whose `textContent` is empty.
+- **Picture gap**: an item that drew a picture carries no `span.list-separator` on either side, whether its neighbor is a picture or text; the earlier item's wrapper span of each such pair gets `list-entry-picture-gap`, a trailing `var(--size-2-2)` margin. A separator stays only between two text items, so a formula that wants punctuation beside a picture puts it in the list as a text item. An image that later fails and becomes text keeps the gap.
+- **Sized to the row**: both are exactly the property box tall (`--dynamic-views-property-content-height`), never growing the row. See [image-loading.md](image-loading.md#property-images) for loading, failure and release.
 
 **Subtitles use the same renderer**: `.card-subtitle` is filled by `renderPropertyContent` with property names forced to `hide`, so it hosts the same subtree as an unpaired property row — including `span.list-wrapper` for list values and `span.date-wrapper` for date values. Tag properties are the one difference: a subtitle tag list renders through that same `span.list-wrapper` structure — `span.list-item` per tag, `span.list-separator` between them, from `getListSeparator()` — rather than through `.tags-wrapper`/`a.tag`. The items are plain text, not anchors, so a subtitle tag carries no click-to-search, drag, link cursor or hover styling, and it takes the subtitle's own color, font and weight. In multi-line mode a list subtitle wraps to the line limit — `.list-wrapper` is set back to `white-space: normal`, since `.property-content` keeps the rows' `nowrap` — and is held to one line in one-line mode. `renderPropertyContent`'s `role` argument selects this branch for `'subtitle'`; property-row tags keep the interactive `a.tag` anchors, and Show tag hash applies to them only — see [styles/_tags.scss](../../styles/_tags.scss). The title and text preview show a tag property as plain `#alpha, #beta` text: both turn a list value into `.map(String).join(', ')`, with no tag-specific formatting, so neither strips the hash nor renders anchors.
 

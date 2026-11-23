@@ -1,10 +1,7 @@
 // Shared structural selectors — the two ancestor chains that scope rules to this
 // plugin's views.
 //
-// Consumed by _grid-masonry-shared.scss, _container.scss, _masonry-view.scss and
-// card/_core.scss. Every one of them scopes to the same two
-// ancestors, so the chains live here rather than being spelled out per partial —
-// naming only one of the two view types silently applies a rule to half the plugin.
+// Consumed by the partials that scope rules to these views. Every one of them scopes to the same two ancestors, so the chains live here rather than being spelled out per partial — naming only one of the two view types silently applies a rule to half the plugin.
 //
 // This module emits NO CSS, so `@use`-ing it from any partial cannot disturb the
 // cascade order main.scss establishes. A partial that `@use`d a rule-emitting
@@ -30,5 +27,5 @@
 // the phone spacings measured against the mobile navbar.
 $bases-leaf: ".workspace-leaf-content[data-type='bases']";
 
-// Body classes under which the Trim letterbox bars cover setting leaves Grid untrimmed: `body:is()` on it gates Grid's fixed-height cover rules, `body:not()` its trimmed ones.
-$grid-covers-untrimmed: '.dynamic-views-trim-cover-bars-masonry, .dynamic-views-trim-cover-bars-none';
+// Body classes under which the Trim letterbox bars setting leaves Grid untrimmed: `body:is()` on it gates Grid's fixed-height cover rules, `body:not()` its trimmed ones.
+$grid-covers-untrimmed: '.dynamic-views-trim-letterbox-bars-masonry, .dynamic-views-trim-letterbox-bars-none';

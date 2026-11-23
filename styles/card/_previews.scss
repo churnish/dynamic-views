@@ -104,12 +104,12 @@
   }
 }
 
-/* Thumbnail box */
+/* Thumbnail box: Size is its width and Ratio its height as a multiple of that width, the same direction covers and posters read Ratio in */
 .dynamic-views .card-thumbnail {
   flex-shrink: 0;
   width: var(--dynamic-views-thumbnail-size, 80px);
   height: calc(
-    var(--dynamic-views-thumbnail-size, 80px) /
+    var(--dynamic-views-thumbnail-size, 80px) *
       var(--dynamic-views-image-aspect-ratio)
   );
   border-radius: var(--dynamic-views-thumbnail-border-radius, 4px);
@@ -195,7 +195,8 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    object-position: center center;
+    /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
+    object-position: var(--dynamic-views-thumbnail-object-position, center);
     pointer-events: auto;
     border-radius: 0; /* Override theme styles; container handles border-radius */
     opacity: 0;

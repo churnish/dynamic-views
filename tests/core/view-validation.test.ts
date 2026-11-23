@@ -5,6 +5,7 @@ import {
   VALID_VIEW_VALUES,
   VIEW_DEFAULTS_RANGES,
   parseEmbeddedHeight,
+  formatEmbeddedHeight,
 } from '../../src/core/view-validation';
 import {
   VIEW_BACKGROUND_SETTING,
@@ -43,6 +44,14 @@ describe('hasExpectedValueType — per-store exemptions', () => {
   it('requires embeddedHeight as a number in a template', () => {
     expect(hasExpectedValueType('embeddedHeight', 300, 'template')).toBe(true);
   });
+
+  // The text control holds strings and a template numbers, so any other type is a hand edit the reader resolves to the default cap
+  it.each([null, true, ['300'], {}])(
+    'rejects a YAML embeddedHeight of %j',
+    (value) => {
+      expect(hasExpectedValueType('embeddedHeight', value, 'yaml')).toBe(false);
+    }
+  );
 
   it('passes through fields with no VIEW_DEFAULTS_TYPES entry', () => {
     expect(hasExpectedValueType('notARealKey', 'anything', 'yaml')).toBe(true);
@@ -149,4 +158,22 @@ describe('parseEmbeddedHeight — forgiving input', () => {
   ])('does not invent a value from %s', (_label, raw, expected) => {
     expect(parseEmbeddedHeight(raw)).toBe(expected);
   });
+});
+
+describe('formatEmbeddedHeight', () => {
+  it.each([
+    [600, '600'],
+    ['1,200px', '1200'],
+    ['12.7', '13'],
+  ])('writes the cap %j as %j', (value, expected) => {
+    expect(formatEmbeddedHeight(value)).toBe(expected);
+  });
+
+  // An empty field, never 0: the 800 default makes a deleted key cap the embed again
+  it.each([0, '', '0', '-5', 'abc'])(
+    'writes no cap for %j as an empty field',
+    (value) => {
+      expect(formatEmbeddedHeight(value)).toBe('');
+    }
+  );
 });

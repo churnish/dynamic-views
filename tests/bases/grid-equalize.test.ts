@@ -36,13 +36,14 @@ function mockElement(
   opts: {
     classes?: string[];
     computedProps?: Record<string, string>;
+    connected?: boolean;
   } = {}
 ): MockElement {
   const classes = new Set(opts.classes ?? []);
   const cssProps = new Map<string, string>();
   const computedProps = new Map(Object.entries(opts.computedProps ?? {}));
   return {
-    isConnected: true,
+    isConnected: opts.connected ?? true,
     classList: {
       contains: (c: string) => classes.has(c),
       add: (c: string) => classes.add(c),
@@ -66,13 +67,18 @@ function mockElement(
 interface CtxOptions {
   imageFormat?: string;
   imageFit?: string;
-  /** Trim letterbox bars for covers; defaults to a value that leaves Grid trimming. */
-  trimCoverBars?: ViewScopePreset;
-  /** Trim letterbox bars for posters; defaults to a value that leaves Grid trimming. */
-  trimPosterBars?: ViewScopePreset;
-  groups?: Map<string | undefined, { el: MockElement | null }[]>;
+  /** Trim letterbox bars, which covers and posters share; defaults to a value that leaves Grid trimming. */
+  trimLetterboxBars?: ViewScopePreset;
+  groups?: Map<
+    string | undefined,
+    { el: MockElement | null; lastKnownImageRatio?: number }[]
+  >;
   columns?: number;
   isPaneCollapsed?: () => boolean;
+  /** Defaults to an empty image set for every member. */
+  memberImageUrls?: RowEqualizeContext['memberImageUrls'];
+  /** Defaults to a cache that knows nothing. */
+  lookupCachedRatio?: RowEqualizeContext['lookupCachedRatio'];
 }
 
 function makeCtx(opts: CtxOptions = {}): RowEqualizeContext {
@@ -80,14 +86,15 @@ function makeCtx(opts: CtxOptions = {}): RowEqualizeContext {
     settings: {
       imageFormat: opts.imageFormat ?? 'poster',
       imageFit: opts.imageFit ?? 'contain',
-      trimCoverBars: opts.trimCoverBars ?? 'grid',
-      trimPosterBars: opts.trimPosterBars ?? 'grid',
+      trimLetterboxBars: opts.trimLetterboxBars ?? 'grid',
     } as RowEqualizeContext['settings'],
     isPaneCollapsed: opts.isPaneCollapsed ?? (() => false),
     groups: opts.groups ?? new Map(),
     columns: opts.columns ?? 3,
     readAspectRatio: (el) =>
       (el as MockElement)._computedProps.get('--actual-aspect-ratio') ?? '',
+    memberImageUrls: opts.memberImageUrls ?? (() => []),
+    lookupCachedRatio: opts.lookupCachedRatio ?? (() => undefined),
   };
 }
 
@@ -100,6 +107,19 @@ const posterCard = (ratio?: string, hasPoster = true) =>
     classes: ['image-format-poster', ...(hasPoster ? ['has-poster'] : [])],
     computedProps:
       ratio === undefined ? {} : { '--actual-aspect-ratio': ratio },
+  });
+
+/** A top cover whose image loaded at `ratio`, mounted unless `connected` is false. */
+const loadedTopCover = (ratio: string, connected = true) =>
+  mockElement({
+    classes: [
+      'card-cover-top',
+      'image-format-cover',
+      'has-cover',
+      'image-ratio-known',
+    ],
+    computedProps: { '--actual-aspect-ratio': ratio },
+    connected,
   });
 
 const POSTER_VAR = POSTER_ROW_EQUALIZE.cssVariable;
@@ -150,7 +170,7 @@ describe('equalizeRowRatios', () => {
 
   it.each(['masonry', 'none'] as const)(
     'fixed height active under %s: clears the variable on every matching card',
-    (trimPosterBars) => {
+    (trimLetterboxBars) => {
       const card1 = posterCard('0.8');
       card1.style.setProperty(POSTER_VAR, '1.2');
       const card2 = posterCard('1.4');
@@ -158,7 +178,7 @@ describe('equalizeRowRatios', () => {
 
       equalizeRowRatios(
         POSTER_ROW_EQUALIZE,
-        makeCtx({ trimPosterBars, groups: oneGroup([card1, card2]) })
+        makeCtx({ trimLetterboxBars, groups: oneGroup([card1, card2]) })
       );
 
       expect(card1._cssProps.has(POSTER_VAR)).toBe(false);
@@ -169,12 +189,12 @@ describe('equalizeRowRatios', () => {
   // Grid trims whenever the setting names it — both included. The replica had this backwards.
   it.each(['grid', 'both'] as const)(
     'trims — equalizes rather than clears — under %s',
-    (trimPosterBars) => {
+    (trimLetterboxBars) => {
       const cards = [posterCard('0.8'), posterCard('1.2')];
 
       equalizeRowRatios(
         POSTER_ROW_EQUALIZE,
-        makeCtx({ trimPosterBars, groups: oneGroup(cards) })
+        makeCtx({ trimLetterboxBars, groups: oneGroup(cards) })
       );
 
       for (const card of cards) {
@@ -376,7 +396,7 @@ describe('equalizeRowRatios', () => {
 
   it.each(['masonry', 'none'] as const)(
     'cover config keeps the full slider height under %s',
-    (trimCoverBars) => {
+    (trimLetterboxBars) => {
       const card = mockElement({
         classes: ['card-cover-top', 'image-format-cover', 'image-ratio-known'],
         computedProps: { '--actual-aspect-ratio': '0.6' },
@@ -387,7 +407,7 @@ describe('equalizeRowRatios', () => {
         COVER_ROW_EQUALIZE,
         makeCtx({
           imageFormat: 'cover',
-          trimCoverBars,
+          trimLetterboxBars,
           groups: oneGroup([card]),
         })
       );
@@ -411,6 +431,82 @@ describe('equalizeRowRatios', () => {
     );
 
     expect(side._cssProps.has(COVER_VAR)).toBe(false);
+  });
+
+  // Measured on a jump away and back: the scroll anchor kept one card mounted while its row mates unmounted, and a max over it alone shrank its cover from 172px to 135.79px
+  it('counts the ratio an unmounted row mate showed at its last unmount', () => {
+    const anchor = loadedTopCover('0.526');
+
+    equalizeRowRatios(
+      COVER_ROW_EQUALIZE,
+      makeCtx({
+        imageFormat: 'cover',
+        columns: 4,
+        groups: new Map([
+          [
+            undefined,
+            [
+              { el: anchor },
+              { el: null, lastKnownImageRatio: 0.667 },
+              { el: null, lastKnownImageRatio: 0.667 },
+              { el: null, lastKnownImageRatio: 0.667 },
+            ],
+          ],
+        ]),
+      })
+    );
+
+    expect(anchor._cssProps.get(COVER_VAR)).toBe('0.667');
+  });
+
+  it('counts an unmounted row mate with no memory through the first cached ratio in its image set', () => {
+    const mounted = loadedTopCover('0.526');
+    const unmounted = { el: null };
+    const memberImageUrls: RowEqualizeContext['memberImageUrls'] = (item) =>
+      item === unmounted ? ['first.png', 'second.png'] : [];
+    const lookupCachedRatio = (src: string) =>
+      src === 'second.png' ? 0.75 : undefined;
+
+    equalizeRowRatios(
+      COVER_ROW_EQUALIZE,
+      makeCtx({
+        imageFormat: 'cover',
+        columns: 3,
+        groups: new Map([[undefined, [{ el: mounted }, unmounted]]]),
+        memberImageUrls,
+        lookupCachedRatio,
+      })
+    );
+
+    expect(mounted._cssProps.get(COVER_VAR)).toBe('0.75');
+  });
+
+  it('reads no row mate and writes nothing in a row without a mounted card', () => {
+    const topRow = [loadedTopCover('0.5'), loadedTopCover('0.5')];
+    const detached = loadedTopCover('0.9', false);
+    const memberImageUrls = vi.fn(() => ['cached.png']);
+
+    equalizeRowRatios(
+      COVER_ROW_EQUALIZE,
+      makeCtx({
+        imageFormat: 'cover',
+        columns: 2,
+        groups: new Map([
+          [
+            undefined,
+            [...topRow.map((el) => ({ el })), { el: detached }, { el: null }],
+          ],
+        ]),
+        memberImageUrls,
+        lookupCachedRatio: () => 0.8,
+      })
+    );
+
+    for (const card of topRow) {
+      expect(card._cssProps.get(COVER_VAR)).toBe('0.5');
+    }
+    expect(detached._cssProps.has(COVER_VAR)).toBe(false);
+    expect(memberImageUrls).not.toHaveBeenCalled();
   });
 });
 
@@ -591,7 +687,7 @@ describe('seedRowRatio', () => {
     expect(card._cssProps.get(COVER_VAR)).toBe('0.75');
   });
 
-  it('writes nothing on a cover for a row that knows nothing, leaving the slider fallback', () => {
+  it('writes nothing on a cover for a row that knows nothing, leaving the row collapsed', () => {
     const card = topCover(['has-cover']);
 
     seedRowRatio(card, COVER_ROW_EQUALIZE, 0);
@@ -651,8 +747,7 @@ describe('rowEqualizeApplies', () => {
     ({
       imageFormat: 'cover',
       imageFit: 'contain',
-      trimCoverBars: 'grid',
-      trimPosterBars: 'grid',
+      trimLetterboxBars: 'grid',
       ...overrides,
     }) as RowEqualizeContext['settings'];
 
@@ -668,7 +763,7 @@ describe('rowEqualizeApplies', () => {
     expect(
       rowEqualizeApplies(
         COVER_ROW_EQUALIZE,
-        settings({ trimCoverBars: 'masonry' })
+        settings({ trimLetterboxBars: 'masonry' })
       )
     ).toBe(false);
   });

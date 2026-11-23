@@ -1,5 +1,5 @@
 /**
- * Per-device persistence for card view group folds.
+ * Per-device persistence for group folds in card views.
  *
  * Mirrors native Bases, which stores `bases-group-fold-<basePath>` in localStorage
  * and keys the view name inside: folds survive reopen and restart, and never sync.

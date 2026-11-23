@@ -138,10 +138,12 @@ $shadow-reach: 37px;
      Masonry takes it on .dynamic-views-masonry rather than .masonry-container:
      ungrouped, that container is the containing block for the absolutely positioned
      cards, and padding there moves their origin. */
-  #{$bases-leaf}
-    .dynamic-views.dynamic-views-card-shadow-#{$tier}
-    :is(.dynamic-views-grid, .dynamic-views-masonry) {
-    padding-bottom: $shadow-reach;
+  // Two arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket, tested against every element on every style recalc.
+  #{$bases-leaf} .dynamic-views.dynamic-views-card-shadow-#{$tier} {
+    .dynamic-views-grid,
+    .dynamic-views-masonry {
+      padding-bottom: $shadow-reach;
+    }
   }
 }
 

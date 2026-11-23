@@ -143,6 +143,12 @@ export const CONTEXT_MENU_SUPPRESS_MS = 500;
 /** JSON prefix for checkbox property markers */
 export const CHECKBOX_MARKER_PREFIX = '{"type":"checkbox"';
 
+/** JSON prefix for `image()` property value markers (`inline-value-marker.ts`) */
+export const INLINE_IMAGE_MARKER_PREFIX = '{"type":"image"';
+
+/** JSON prefix for `icon()` property value markers (`inline-value-marker.ts`) */
+export const INLINE_ICON_MARKER_PREFIX = '{"type":"icon"';
+
 /** What an empty property value, and an empty title, shows. */
 export const EMPTY_VALUE_MARKER = '—';
 

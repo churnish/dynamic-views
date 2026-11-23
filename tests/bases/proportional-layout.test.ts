@@ -4,6 +4,8 @@
  * The method is private but self-contained (its only instance state is the
  * hasExplicitScrollHeights flag), so it is invoked directly off the prototype
  * with a minimal stub as `this`.
+ *
+ * eagerPreMeasure, the post-resize pre-measure whose only instance state is lastLayoutCardWidth, is covered the same way at the end.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -75,6 +77,21 @@ function makeItem(overrides: Partial<VirtualItem> = {}): VirtualItem {
 
 const CARD_WIDTH = 100;
 const GAP = 10;
+
+/** A Masonry poster card with its image, whose height its image ratio sets rather than its content. */
+function makeRatioSizedPoster(): HTMLElement {
+  const el = document.createElement('div');
+  el.classList.add(
+    'card',
+    'image-format-poster',
+    'has-poster',
+    'image-ratio-known'
+  );
+  const posterEl = document.createElement('div');
+  posterEl.className = 'card-poster';
+  el.appendChild(posterEl);
+  return el;
+}
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -223,6 +240,57 @@ describe('proportionalResizeLayout', () => {
 
     expect(stub.hasExplicitScrollHeights).toBe(false);
   });
+
+  // A ratio-sized poster's height follows its image ratio, and a whole-pixel pin released at scroll idle would move its bottom-aligned text by the fractional difference
+  describe('ratio-sized poster', () => {
+    it('positions a mounted ratio-sized poster without pinning its height, while other cards keep theirs', () => {
+      const poster = makeRatioSizedPoster();
+      const plain = document.createElement('div');
+      const items = [
+        makeItem({ height: 90, col: 0, el: poster }),
+        makeItem({ height: 60, col: 1, el: plain }),
+      ];
+      const stub = makeStub();
+
+      proportionalResizeLayout.call(stub, items, CARD_WIDTH, 2, GAP, 2);
+
+      expect(poster.style.width).toBe(`${CARD_WIDTH}px`);
+      expect(poster.style.left).toBe('0px');
+      expect(poster.style.top).toBe('0px');
+      expect(poster.style.height).toBe('');
+      expect(plain.style.height).toBe('60px');
+      expect(stub.hasExplicitScrollHeights).toBe(true);
+    });
+
+    // The pin a mount wrote before the poster's ratio was known
+    it('clears a stale inline height from a ratio-sized poster', () => {
+      const poster = makeRatioSizedPoster();
+      poster.style.height = '287px';
+
+      proportionalResizeLayout.call(
+        makeStub(),
+        [makeItem({ height: 90, col: 0, el: poster })],
+        CARD_WIDTH,
+        2,
+        GAP,
+        2
+      );
+
+      expect(poster.style.height).toBe('');
+    });
+
+    it('leaves hasExplicitScrollHeights down when only ratio-sized posters are mounted', () => {
+      const items = [
+        makeItem({ height: 90, col: 0, el: makeRatioSizedPoster() }),
+        makeItem({ height: 60, col: 1, el: makeRatioSizedPoster() }),
+      ];
+      const stub = makeStub();
+
+      proportionalResizeLayout.call(stub, items, CARD_WIDTH, 2, GAP, 2);
+
+      expect(stub.hasExplicitScrollHeights).toBe(false);
+    });
+  });
 });
 
 describe('proportionalResizeLayout array reuse', () => {
@@ -304,5 +372,54 @@ describe('proportionalResizeLayout array reuse', () => {
 
     expect(result.columnHeights).not.toBe(heightsRef);
     expect(result.columnHeights).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// eagerPreMeasure
+// ---------------------------------------------------------------------------
+
+interface PreMeasureStub {
+  lastLayoutCardWidth: number;
+}
+
+type EagerPreMeasure = (this: PreMeasureStub, items: VirtualItem[]) => void;
+
+const eagerPreMeasure = (
+  DynamicViewsMasonryView.prototype as unknown as {
+    eagerPreMeasure: EagerPreMeasure;
+  }
+).eagerPreMeasure;
+
+describe('eagerPreMeasure', () => {
+  /** jsdom lays nothing out, so the natural height the read batch takes is pinned here. */
+  function withNaturalHeight(el: HTMLElement, height: number): HTMLElement {
+    Object.defineProperty(el, 'offsetHeight', { value: height });
+    return el;
+  }
+
+  // A ratio-sized poster stays unpinned for the same reason proportionalResizeLayout leaves it so
+  it('leaves a ratio-sized poster unpinned and restores the estimate on other cards, updating both baselines', () => {
+    const poster = withNaturalHeight(makeRatioSizedPoster(), 286);
+    poster.style.height = '287px';
+    const plain = withNaturalHeight(document.createElement('div'), 130);
+    plain.style.height = '120px';
+    const items = [
+      makeItem({ height: 287, el: poster }),
+      makeItem({ height: 120, el: plain }),
+    ];
+
+    eagerPreMeasure.call({ lastLayoutCardWidth: CARD_WIDTH }, items);
+
+    expect(poster.style.height).toBe('');
+    expect(plain.style.height).toBe('120px');
+    expect(items[0].measuredHeight).toBe(286);
+    expect(items[0].measuredAtWidth).toBe(CARD_WIDTH);
+    expect(items[0].scalableHeight).toBe(286);
+    expect(items[0].fixedHeight).toBe(0);
+    expect(items[1].measuredHeight).toBe(130);
+    expect(items[1].measuredAtWidth).toBe(CARD_WIDTH);
+    expect(items[1].scalableHeight).toBe(0);
+    expect(items[1].fixedHeight).toBe(130);
   });
 });

@@ -2,7 +2,6 @@ import { vi } from 'vitest';
 import {
   updateElementScrollGradient,
   updateScrollGradient,
-  updateScrollGradients,
   setupElementScrollGradient,
   setupScrollGradients,
   initializeScrollGradients,
@@ -263,7 +262,6 @@ describe('scroll-gradient', () => {
 
       const wrapper = field.querySelector('.property-content-wrapper')!;
       expect(wrapper.classList.contains('scroll-gradient-right')).toBe(true);
-      expect(field.classList.contains('is-scrollable')).toBe(true);
     });
 
     it('✓ removes gradient when content fits', () => {
@@ -277,7 +275,6 @@ describe('scroll-gradient', () => {
 
       const wrapper = field.querySelector('.property-content-wrapper')!;
       expect(wrapper.classList.contains('scroll-gradient-right')).toBe(false);
-      expect(field.classList.contains('is-scrollable')).toBe(false);
     });
 
     it('✓ skips when element disconnected', () => {
@@ -289,7 +286,11 @@ describe('scroll-gradient', () => {
 
       updateScrollGradient(field);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(false);
     });
 
     it('✓ skips when wrapper not found', () => {
@@ -327,7 +328,11 @@ describe('scroll-gradient', () => {
 
       updateScrollGradient(field);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(false);
     });
 
     it('✓ skips when content has zero width', () => {
@@ -339,7 +344,11 @@ describe('scroll-gradient', () => {
 
       updateScrollGradient(field);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(false);
     });
 
     it('✓ uses contentScrollWidth for gradient calculation', () => {
@@ -478,13 +487,11 @@ describe('scroll-gradient', () => {
       const wrapper2 = field2.querySelector('.property-content-wrapper')!;
 
       expect(wrapper1.classList.contains('scroll-gradient-right')).toBe(true);
-      expect(field1.classList.contains('is-scrollable')).toBe(true);
 
       expect(wrapper2.classList.contains('scroll-gradient-right')).toBe(false);
-      expect(field2.classList.contains('is-scrollable')).toBe(false);
     });
 
-    it('✓ skips unmeasured side-by-side fields', () => {
+    it('✓ processes side-by-side fields on the first pass', () => {
       const container = document.createElement('div');
       const propertyPair = document.createElement('div');
       propertyPair.className = 'property-pair';
@@ -500,26 +507,11 @@ describe('scroll-gradient', () => {
 
       initializeScrollGradients(container);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
-    });
-
-    it('✓ processes measured side-by-side fields', () => {
-      const container = document.createElement('div');
-      const propertyPair = document.createElement('div');
-      propertyPair.className = 'property-pair property-measured';
-
-      const field = createPropertyField({
-        wrapperClientWidth: 100,
-        contentScrollWidth: 200,
-        contentClientWidth: 200,
-      });
-      field.classList.add('pair-left');
-      propertyPair.appendChild(field);
-      container.appendChild(propertyPair);
-
-      initializeScrollGradients(container);
-
-      expect(field.classList.contains('is-scrollable')).toBe(true);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(true);
     });
 
     it('✓ processes side-by-side fields in compact mode', () => {
@@ -542,7 +534,11 @@ describe('scroll-gradient', () => {
 
       initializeScrollGradients(container);
 
-      expect(field.classList.contains('is-scrollable')).toBe(true);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(true);
     });
 
     it('✓ skips fields with zero-width wrapper', () => {
@@ -556,7 +552,11 @@ describe('scroll-gradient', () => {
 
       initializeScrollGradients(container);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(false);
     });
 
     it('✓ skips fields with zero-width content', () => {
@@ -570,78 +570,98 @@ describe('scroll-gradient', () => {
 
       initializeScrollGradients(container);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(false);
     });
 
-    it('✓ removes is-scrollable when content fits', () => {
+    it('✓ removes the fade when content fits', () => {
       const container = document.createElement('div');
       const field = createPropertyField({
         wrapperClientWidth: 100,
         contentScrollWidth: 80,
         contentClientWidth: 80,
       });
-      field.classList.add('is-scrollable');
+      field
+        .querySelector('.property-content-wrapper')!
+        .classList.add('scroll-gradient-right');
       container.appendChild(field);
 
       initializeScrollGradients(container);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      expect(
+        field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(false);
     });
   });
 
-  describe('updateScrollGradients', () => {
-    /** Overflows its 100px wrapper, so an update marks it scrollable. */
-    const overflowingField = () =>
-      createPropertyField({
-        wrapperClientWidth: 100,
-        contentScrollWidth: 200,
-        contentClientWidth: 200,
-      });
+  // With truncation on, an overflowing value is cut short, and the pass records which link its ellipsis lands in for the stylesheet to color it
+  describe('cut link classes', () => {
+    const TRUNCATE_CLASS = 'dynamic-views-truncate-property-values';
 
-    it('✓ writes the classes updateScrollGradient writes, on every field passed', () => {
-      const overflowing = overflowingField();
-      const fitting = createPropertyField({
-        wrapperClientWidth: 100,
-        contentScrollWidth: 80,
-        contentClientWidth: 80,
-      });
-      fitting.classList.add('is-scrollable');
-
-      updateScrollGradients([overflowing, fitting]);
-
-      expect(overflowing.classList.contains('is-scrollable')).toBe(true);
-      expect(
-        overflowing
-          .querySelector('.property-content-wrapper')!
-          .classList.contains('scroll-gradient-right')
-      ).toBe(true);
-      expect(fitting.classList.contains('is-scrollable')).toBe(false);
+    afterEach(() => {
+      document.body.classList.remove(TRUNCATE_CLASS);
     });
 
-    it('✓ skips fields inside a content-hidden card', () => {
-      const card = document.createElement('div');
-      card.className = 'card content-hidden';
-      const field = overflowingField();
-      card.appendChild(field);
+    /** A value 100px wide at 10px font, so the cut probe sits at x = 90, spanned by one internal link. Overflowing, it is 200px wide in a 100px wrapper; otherwise it fits. */
+    function fieldWithLinkAtProbe(options: { overflowing: boolean }): {
+      container: HTMLElement;
+      content: HTMLElement;
+    } {
+      const field = createPropertyField({
+        wrapperClientWidth: 100,
+        contentScrollWidth: options.overflowing ? 200 : 80,
+        contentClientWidth: options.overflowing ? 100 : 80,
+      });
+      const content = field.querySelector<HTMLElement>('.property-content')!;
+      // jsdom inherits no font size from an ancestor, so the value's own computed size must be set on it
+      content.style.fontSize = '10px';
+      content.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
+      const link = document.createElement('a');
+      link.className = 'internal-link';
+      link.getBoundingClientRect = () => new DOMRect(50, 0, 100, 20);
+      content.appendChild(link);
+      const container = document.createElement('div');
+      container.appendChild(field);
+      return { container, content };
+    }
 
-      updateScrollGradients([field]);
+    it('✓ marks the link an overflowing value is cut in', () => {
+      document.body.classList.add(TRUNCATE_CLASS);
+      const { container, content } = fieldWithLinkAtProbe({
+        overflowing: true,
+      });
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      initializeScrollGradients(container);
+
+      expect(content.classList.contains('cut-in-internal-link')).toBe(true);
     });
 
-    it('✓ skips a paired field until its pair is measured', () => {
-      const pair = document.createElement('div');
-      pair.className = 'property-pair';
-      const field = overflowingField();
-      field.classList.add('pair-left');
-      pair.appendChild(field);
+    it('✓ clears the mark when truncation is off', () => {
+      const { container, content } = fieldWithLinkAtProbe({
+        overflowing: true,
+      });
+      content.classList.add('cut-in-internal-link');
 
-      updateScrollGradients([field]);
-      expect(field.classList.contains('is-scrollable')).toBe(false);
+      initializeScrollGradients(container);
 
-      pair.classList.add('property-measured');
-      updateScrollGradients([field]);
-      expect(field.classList.contains('is-scrollable')).toBe(true);
+      expect(content.classList.contains('cut-in-internal-link')).toBe(false);
+    });
+
+    it('✓ clears the mark when the value fits', () => {
+      document.body.classList.add(TRUNCATE_CLASS);
+      const { container, content } = fieldWithLinkAtProbe({
+        overflowing: false,
+      });
+      content.classList.add('cut-in-internal-link');
+
+      initializeScrollGradients(container);
+
+      expect(content.classList.contains('cut-in-internal-link')).toBe(false);
     });
   });
 
@@ -668,23 +688,21 @@ describe('scroll-gradient', () => {
     }
 
     it('✓ initializeScrollGradientsForCards skips a hidden card and reports it stale', () => {
-      const { card, field, wrapper } = cardWithOverflowingRow({ hidden: true });
+      const { card, wrapper } = cardWithOverflowingRow({ hidden: true });
 
       initializeScrollGradientsForCards([card]);
 
-      expect(field.classList.contains('is-scrollable')).toBe(false);
       expect(wrapper.classList.contains('scroll-gradient-right')).toBe(false);
       expect(hasStaleScrollGradients(card)).toBe(true);
     });
 
     it('✓ initializeScrollGradientsForCards catches the card up once un-hidden and clears its stale state', () => {
-      const { card, field, wrapper } = cardWithOverflowingRow({ hidden: true });
+      const { card, wrapper } = cardWithOverflowingRow({ hidden: true });
       initializeScrollGradientsForCards([card]);
 
       card.classList.remove('content-hidden');
       initializeScrollGradientsForCards([card]);
 
-      expect(field.classList.contains('is-scrollable')).toBe(true);
       expect(wrapper.classList.contains('scroll-gradient-right')).toBe(true);
       expect(hasStaleScrollGradients(card)).toBe(false);
     });
@@ -697,20 +715,25 @@ describe('scroll-gradient', () => {
 
       initializeScrollGradients(container);
 
-      expect(hidden.field.classList.contains('is-scrollable')).toBe(false);
+      expect(
+        hidden.field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(false);
       expect(hasStaleScrollGradients(hidden.card)).toBe(true);
-      expect(visible.field.classList.contains('is-scrollable')).toBe(true);
+      expect(
+        visible.field
+          .querySelector('.property-content-wrapper')!
+          .classList.contains('scroll-gradient-right')
+      ).toBe(true);
       expect(hasStaleScrollGradients(visible.card)).toBe(false);
     });
 
-    it('✓ the field-scoped passes record a hidden card too', () => {
-      const batched = cardWithOverflowingRow({ hidden: true });
+    it('✓ the field-scoped pass records a hidden card too', () => {
       const single = cardWithOverflowingRow({ hidden: true });
 
-      updateScrollGradients([batched.field]);
       updateScrollGradient(single.field);
 
-      expect(hasStaleScrollGradients(batched.card)).toBe(true);
       expect(hasStaleScrollGradients(single.card)).toBe(true);
     });
   });

@@ -4,9 +4,13 @@ import type { BasesViewConfig, BasesPropertyId } from 'obsidian';
 
 describe('property-mapping', () => {
   describe('buildPropertyNameMaps', () => {
-    function mockConfig(displayNames: Record<string, string>): BasesViewConfig {
+    function mockConfig(
+      displayNames: Record<string, string>,
+      order: string[] = []
+    ): BasesViewConfig {
       return {
         getDisplayName: vi.fn((id: string) => displayNames[id] ?? ''),
+        getOrder: vi.fn(() => order),
       } as unknown as BasesViewConfig;
     }
 
@@ -91,6 +95,29 @@ describe('property-mapping', () => {
       const allProperties = ['file.name', 'note.prop123'] as BasesPropertyId[];
 
       buildPropertyNameMaps(config, allProperties);
+
+      expect(config.getDisplayName).toHaveBeenCalledTimes(2);
+    });
+
+    it('maps a shown property that no note carries yet', () => {
+      const config = mockConfig({ 'note.hello': 'display' }, ['note.hello']);
+
+      const { displayToSyntax, syntaxToDisplay } = buildPropertyNameMaps(
+        config,
+        []
+      );
+
+      expect(syntaxToDisplay['note.hello']).toBe('display');
+      expect(displayToSyntax['display']).toBe('note.hello');
+    });
+
+    it('asks once for a property both present and shown', () => {
+      const config = mockConfig(
+        { 'file.name': 'filename123', 'note.hello': 'display' },
+        ['file.name', 'note.hello']
+      );
+
+      buildPropertyNameMaps(config, ['file.name'] as BasesPropertyId[]);
 
       expect(config.getDisplayName).toHaveBeenCalledTimes(2);
     });

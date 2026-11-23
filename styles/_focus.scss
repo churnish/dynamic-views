@@ -58,7 +58,10 @@
    fires for the focus that lands on a card when an image viewer is dismissed
    with Escape, ringing a card the user never navigated to. keyboard-nav.ts
    owns the state instead and still consults :focus-visible to catch Tab. */
-body .dynamic-views-keyboard-nav .card:focus::after {
+// `.dynamic-views-ring-held` keeps the ring on a card whose delete confirmation has taken focus off it — see setCardRingHeld in keyboard-nav.ts.
+body
+  .dynamic-views-keyboard-nav
+  .card:is(:focus, .dynamic-views-ring-held)::after {
   content: '';
   position: absolute;
   inset: 0;

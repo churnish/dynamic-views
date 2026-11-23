@@ -105,7 +105,7 @@ These are exempt from the wrapping convention because they are scoped to individ
 | **Using an Obsidian theme variable** (e.g., `--text-muted`, `--color-red`) | Wrap it in `_variables.scss` with a `--dynamic-views-` prefix and fallback. Reference the wrapper in SCSS. |
 | **Using `--size-*` spacing tokens** | Use directly — exempt from wrapping per AGENTS.md. |
 | **Need a computed value from existing variables** | Add a derived variable in `_variables.scss` using `calc()`, `clamp()`, or `hsl()`. |
-| **Adding a display setting** | Add the field to `DisplaySettings` (`types.ts`), its default in `DISPLAY_SETTINGS` (`constants.ts`), and — if the stylesheet needs it — an entry in `DISPLAY_STYLE_OUTPUTS` (`display-styles.ts`), which writes it as a body class or CSS variable. JS reads the typed field directly; it never reads the class or variable back. |
+| **Adding a display setting** | Add the field to `DisplaySettings` (`types.ts`), its default in `DISPLAY_SETTINGS` (`constants.ts`), and — if the stylesheet needs it — an entry in `DISPLAY_STYLE_OUTPUTS` (`display-styles.ts`), which writes it as a body class. JS reads the typed field directly; it never reads the class back. |
 | **Adding a per-element layout value from JS** | Use a short, unprefixed name (e.g., `--hover-scale-x`) set via `el.style.setProperty()`. No wrapper needed. |
 | **Adding a string token consumed by CSS** | Define in `_variables.scss` as a plugin-owned variable. No current example — the list separator and empty-value marker are now typed settings read directly by JS instead. |
 

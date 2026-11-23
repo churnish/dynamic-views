@@ -18,6 +18,12 @@ export const VALID_IMAGE_EXTENSIONS: string[] = [
   'webp',
 ];
 
+/** Extensions of an image drawn at text size: the Icon property's image and `image()` property values. `.ico` is not Obsidian-native but decodes in Chromium and WebKit, so it is accepted only here. */
+export const VALID_INLINE_IMAGE_EXTENSIONS: readonly string[] = [
+  ...VALID_IMAGE_EXTENSIONS,
+  'ico',
+];
+
 /** Bases view type strings the plugin registers. Single source of truth —
  *  grid-view.ts and masonry-view.ts import these rather than declaring their own. */
 export const GRID_VIEW_TYPE = 'dynamic-views-grid';
@@ -75,13 +81,11 @@ export const DISPLAY_SETTINGS: DisplaySettings = {
   fileTypeIndicator: 'none',
   // Text preview
   omitFirstLine: 'ifMatchesTitle',
-  textPreviewPreserveHeadings: false,
   // Properties
   listSeparator: '',
   hideMissingProperties: false,
   hideEmptyProperties: 'names-hidden',
   truncatePropertyValues: false,
-  tagStyle: 'outline',
   // Dates
   dateFormat: '',
   timeFormat: '',
@@ -90,28 +94,13 @@ export const DISPLAY_SETTINGS: DisplaySettings = {
   timestampPastShort: false,
   // Images
   imageViewerDisabled: false,
-  disableImageHdr: false,
   dimImagesInDarkMode: false,
-  // Backdrop
-  backdropCrop: 'center',
-  backdropHoverZoom: false,
+  disableImageNavigation: false,
   // Poster
-  posterCrop: 'center',
-  posterDisableRevealZoom: false,
-  posterDisableScroll: false,
-  posterOverlayBlur: false,
-  trimPosterBars: 'masonry',
-  // Thumbnail
-  thumbnailCrop: 'center',
-  thumbnailDisableNavigation: false,
+  disableImageZoom: false,
+  trimLetterboxBars: 'masonry',
   // Cover
-  coverCrop: 'center',
-  trimCoverBars: 'masonry',
-  coverDisableHoverZoom: false,
-  coverDisableNavigation: false,
   coverNavigation: 'scrub',
-  // View
-  showGroupResultCount: false,
 };
 
 /** Every DisplaySettings key, in table order. */
@@ -122,8 +111,9 @@ export const PLUGIN_SETTINGS: PluginSettings = {
   openOnTitle: false,
   openRandomInNewTab: true,
   smartTimestamp: false,
-  createdTimeProperty: 'created time',
-  modifiedTimeProperty: 'modified time',
+  // Empty reads as the file's own file.ctime and file.mtime (resolveCreatedTimeProperty, resolveModifiedTimeProperty), never a Bases display name, which changes with the app language
+  createdTimeProperty: '',
+  modifiedTimeProperty: '',
   preventSidebarSwipe: true,
   revealInNotebookNavigator: 'disable',
   showYoutubeThumbnails: true,
@@ -213,8 +203,6 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   showPropertiesSideBySide: false,
   rightSidePropertyPosition: 'column',
   invertPropertyPairing: '',
-  showPropertiesAbove: false,
-  invertPropertyPosition: '',
   urlProperty: '',
   // Card
   cardBackgroundColor: 'flat',
@@ -232,10 +220,8 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   // View
   minimumColumns: 1 as const,
   cardGap: 8,
-  // 0 means "no cap", matching a native Bases embed, which carries none: the
-  // field is left empty and the cap is cleared rather than written as 0px. A
-  // card list has no natural height, so a cap has to be asked for (#435).
-  embeddedHeight: 0,
+  // 800 matches Obsidian's own cap on embedded search queries (app.css `.internal-query .search-result-container`): a card list has no natural height, so an uncapped embed grows the note unbounded (#435). Clearing the field lifts the cap, matching native Bases embeds, which carry none
+  embeddedHeight: 800,
   viewBackgroundColor: 'default',
   viewBackgroundColorCustom: '',
   cssclasses: '',
@@ -289,12 +275,8 @@ export function effectiveViewDefaults(viewKind?: ViewKind): ViewDefaults {
 }
 
 // posterInteractToShowDetails excluded — toggling requires re-render to wire hover intent + tap handlers
-// embeddedHeight excluded — it resizes the pane, which Masonry's virtual scroll and
-// Grid's content-visibility gating both read, so it needs the normal render path
-// cardBorderThickness excluded for the same reason one level down: it resizes the
-// CARD, feeding the cover, poster and backdrop insets. Measured: listing it
-// here saved nothing anyway — a thickness change
-// rebuilt every card either way, where a genuinely CSS-only key reuses them all.
+// embeddedHeight excluded — although its cap is only a CSS variable, it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read, so it needs the normal render path
+// cardBorderThickness excluded — it resizes the CARD, feeding the cover, poster and backdrop insets, which Masonry's virtual scroll and Grid's content-visibility gating both read through card size, so it needs the normal render path. Measured: listing it here saved nothing anyway — a thickness change rebuilt every card either way, where a genuinely CSS-only key reuses them all.
 // Members are typed so a typo fails to compile rather than silently routing that
 // setting through the full render path; the annotation keeps .has() taking the
 // plain strings Object.entries() hands the caller.
@@ -318,6 +300,8 @@ export const NON_COLOR_CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
   // .card-title-block and differ only by flex `order`, so the class swap alone
   // moves it — no card DOM changes.
   'subtitlePosition',
+  // The class swap alone re-lays out every pair — no card DOM changes.
+  'rightSidePropertyPosition',
 ]);
 
 /** Custom event dispatched when plugin-level settings change */

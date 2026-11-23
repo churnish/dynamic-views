@@ -623,7 +623,7 @@ export class FullScreenController {
     this.shieldEl = null;
   }
 
-  /** Arm the idle settle for pendingLayout, replacing any armed one. Also called from the iOS toggles: a reveal with no scroll after it — a tap reveal, or the last event of a slow drag — would otherwise never settle. */
+  /** Arm the idle settle for pendingLayout, replacing any armed one. Also called from every toggle once it sets pendingLayout: onScroll arms before the toggle runs in the same event, so a toggle with no scroll after it — a tap reveal, or a hide or reveal on the last event of a drag — would otherwise never settle. */
   private armIdleSettle(): void {
     if (this.scrollIdleTimer != null) window.clearTimeout(this.scrollIdleTimer);
     if (this.pendingLayout) {
@@ -817,15 +817,8 @@ export class FullScreenController {
       'dynamic-views-header-show',
       'dynamic-views-header-opaque'
     );
-    clearStyles(this.viewHeaderEl, [
-      'transform',
-      'opacity',
-      'pointer-events',
-      'transition',
-      'z-index',
-      'margin-top',
-      'min-height',
-    ]);
+    // The only inline header writes, both from the Android paths; Obsidian itself sets no inline style on the header
+    clearStyles(this.viewHeaderEl, ['transform', 'opacity']);
   }
 
   /** Apply background-color inlines on body/app-container/workspace. These elements are above the leaf — unreachable from the leaf-scoped full-screen-active class. Variable defined on body (_variables.scss). */
@@ -1480,6 +1473,7 @@ export class FullScreenController {
       setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
       this.pendingLayout = null;
     };
+    this.armIdleSettle();
   }
 
   /** Android initial hide — no spacer yet. Two-frame spacer expansion. */
@@ -1605,6 +1599,7 @@ export class FullScreenController {
         setStyle(this.scrollEl, 'height', `${this.lockedScrollHeight}px`);
         this.pendingLayout = null;
       };
+      this.armIdleSettle();
     });
   }
 
@@ -1750,6 +1745,7 @@ export class FullScreenController {
         // blocks CSS transitions on those elements until cancelled.
         this.cancelAnimations();
       };
+      this.armIdleSettle();
       return;
     }
 

@@ -8,7 +8,12 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import type { VirtualItem } from '../../src/core/virtual-scroll';
 import type { ResolvedSettings } from '../../src/types';
-import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
+import {
+  CONTENT_HIDDEN_CLASS,
+  hasStaleResponsiveClasses,
+  markStaleResponsiveClasses,
+} from '../../src/core/content-visibility';
+import { COMPACT_BREAKPOINT } from '../../src/core/constants';
 import {
   hasStaleScrollGradients,
   initializeScrollGradientsForCards,
@@ -349,5 +354,67 @@ describe('Grid syncVirtualScroll reveal from content-hidden', () => {
     expect(fresh.classList.contains(CONTENT_HIDDEN_CLASS)).toBe(false);
     expect(initializeScrollGradientsForCards).toHaveBeenCalledTimes(1);
     expect(initializeScrollGradientsForCards).toHaveBeenCalledWith([stale]);
+  });
+
+  // The responsive class writers skip a hidden card too, and a reveal that resizes nothing brings no card size observer delivery to catch it up
+  describe('responsive classes a writer skipped while the card was hidden', () => {
+    /** Two on-screen cards, content-hidden with `compact-mode` left from a narrower width, each reading `width` through a spy. Only the first is recorded as skipped. */
+    function revealPair(width: number) {
+      const { stub } = makeView({
+        scrollTop: 1000,
+        firstMountedRow: 7,
+        lastMountedRow: 15,
+      });
+      stub.lastRenderedSettings = {
+        compactBreakpoint: COMPACT_BREAKPOINT,
+      } as ResolvedSettings;
+      const [skipped, unmarked] = stub.virtualItems
+        .filter((item) => item.el && item.y === 1000)
+        .map((item) => item.el!);
+      const widthReads = new Map<HTMLElement, ReturnType<typeof vi.fn>>();
+      for (const el of [skipped, unmarked]) {
+        el.classList.add(CONTENT_HIDDEN_CLASS, 'compact-mode');
+        const read = vi.fn(() => width);
+        Object.defineProperty(el, 'offsetWidth', {
+          configurable: true,
+          get: read,
+        });
+        widthReads.set(el, read);
+      }
+      markStaleResponsiveClasses(skipped);
+      return { stub, skipped, unmarked, widthReads };
+    }
+
+    it('re-syncs a revealed card a writer skipped, ahead of the gradient pass it then joins, and reads no other', () => {
+      const { stub, skipped, unmarked, widthReads } = revealPair(676);
+      let compactAtGradientPass: boolean | undefined;
+      vi.mocked(initializeScrollGradientsForCards).mockImplementation(
+        (cards) => {
+          compactAtGradientPass = cards[0]?.classList.contains('compact-mode');
+        }
+      );
+
+      stub.syncVirtualScroll();
+
+      expect(skipped.classList.contains('compact-mode')).toBe(false);
+      expect(hasStaleResponsiveClasses(skipped)).toBe(false);
+      // No gradient pass skipped it, but its pairs unstacked, so its fields changed width
+      expect(initializeScrollGradientsForCards).toHaveBeenCalledTimes(1);
+      expect(initializeScrollGradientsForCards).toHaveBeenCalledWith([skipped]);
+      expect(compactAtGradientPass).toBe(false);
+      expect(unmarked.classList.contains(CONTENT_HIDDEN_CLASS)).toBe(false);
+      expect(unmarked.classList.contains('compact-mode')).toBe(true);
+      expect(widthReads.get(unmarked)).not.toHaveBeenCalled();
+    });
+
+    it('leaves a re-synced card whose classes held out of the gradient pass', () => {
+      const { stub, skipped } = revealPair(336);
+
+      stub.syncVirtualScroll();
+
+      expect(skipped.classList.contains('compact-mode')).toBe(true);
+      expect(hasStaleResponsiveClasses(skipped)).toBe(false);
+      expect(initializeScrollGradientsForCards).not.toHaveBeenCalled();
+    });
   });
 });

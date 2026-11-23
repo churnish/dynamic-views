@@ -41,10 +41,6 @@ vi.mock('../../src/core/text-preview-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/text-preview-dom')>()),
   initializeTextPreviewClampForCards: vi.fn(),
 }));
-vi.mock('../../src/core/property-measure', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/core/property-measure')>()),
-  measureCardPairsBatch: vi.fn(),
-}));
 vi.mock('../../src/core/poster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/poster')>()),
   clipPosterStaticOverflowBatch: vi.fn(),
@@ -74,6 +70,7 @@ interface UpdateStub {
   newlyMountedEls: HTMLElement[];
   correctionBlocked: () => boolean;
   remeasureAndReposition: ReturnType<typeof vi.fn>;
+  seedRowRatiosFromModel: ReturnType<typeof vi.fn>;
 }
 
 type UpdateCardsInPlace = (
@@ -104,6 +101,8 @@ function makeStub(): UpdateStub {
     // Height never changes under jsdom (offsetHeight is always 0), so Masonry's relayout branch is never reached — blocked here defensively either way.
     correctionBlocked: () => true,
     remeasureAndReposition: vi.fn(),
+    // Grid's row seed on a replaced card; mount-roundtrip.test.ts drives the real one
+    seedRowRatiosFromModel: vi.fn(),
   };
 }
 

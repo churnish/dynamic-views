@@ -129,9 +129,7 @@ body {
   --dynamic-views-touch-size-m: var(--touch-size-m, 44px);
   --dynamic-views-layer-modal: var(--layer-modal, 50);
   --dynamic-views-cursor: var(--cursor, default);
-  /* Optical space either side of an inline separator glyph — path `/` and date
-     punctuation share it so the two cannot drift apart. In em so it tracks the
-     font size of the text it separates rather than staying fixed as text grows. */
+  /* Optical space either side of the path separator glyph (`/`). In em so it tracks the font size of the text it separates rather than staying fixed as text grows. */
   --dynamic-views-separator-spacing: 0.15em;
 
   /* Colors */

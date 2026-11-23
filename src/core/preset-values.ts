@@ -150,9 +150,6 @@ export type ColorPropertySettingKey = (typeof COLOR_PROPERTY_KEYS)[number];
  * setting's stem.
  */
 
-/** Crop alignment for images that fit rather than fill their box — Cover, Poster and Backdrop each offer it. */
-export const CROP_ALIGNMENT_PRESETS = ['top', 'center', 'bottom'] as const;
-
 /** Which card views a setting applies to. */
 export const VIEW_SCOPE_PRESETS = ['grid', 'masonry', 'both', 'none'] as const;
 
@@ -174,14 +171,6 @@ export const HIDE_EMPTY_PROPERTIES_PRESETS = [
   'all',
   'names-hidden',
   'show',
-] as const;
-
-/** Visual appearance of tags. */
-export const TAG_STYLE_PRESETS = [
-  'outline',
-  'fill',
-  'plaintext',
-  'theme',
 ] as const;
 
 /** Which presses reveal in Notebook Navigator instead of the default file explorer — a plugin setting JS reads directly, so it has no page output. */

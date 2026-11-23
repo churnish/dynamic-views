@@ -1,7 +1,7 @@
 @use 'selectors' as *;
 
 /* Grid: remove margins (gap handles spacing), fill the subgrid row (equal-height
-   cards + margin-top: auto alignment — every host that can mount a card view is
+   cards + margin-top: auto alignment — every host that can mount a Grid view is
    already a bases leaf or a .bases-embed, so gating this on one is a no-op), and
    set flexbox layout. */
 .dynamic-views-grid .card {
@@ -12,6 +12,12 @@
   min-width: 0;
   overflow: hidden;
   container-type: inline-size;
+}
+
+// Whole-pixel rows: scrollTop moves in device pixels, so a row settling at a fractional height (316.24px) shifts the rows below by an amount no correction can match, and their text re-snaps a device pixel (visible jiggle). Posters excluded: their aspect-ratio must win over content height, so card/_poster.scss rounds their ratio height instead. Height-locked cards excluded: a min-height beats the lock's inline height, so a lock below content would stop clamping. WebKit has no calc-size() through Safari 27.2 and drops the declaration.
+.dynamic-views-grid
+  .card:not(.image-format-poster):not(.dynamic-views-height-locked) {
+  min-height: calc-size(max-content, round(up, size, 1px));
 }
 
 /* Explicit, NOT the `normal` default. Poster cards carry an aspect-ratio, and for an
@@ -134,7 +140,7 @@ body.dynamic-views-hide-group-divider-line
 /* Card spacing setting - Bases files and embeds. The extra .dynamic-views-grid
    ancestor already outweighs the more general .dynamic-views-group-section >
    .dynamic-views-group rule above, so no host gate is needed to win here —
-   every host that can mount a card view is already a bases leaf or a
+   every host that can mount a Grid view is already a bases leaf or a
    .bases-embed. */
 .dynamic-views-grid .dynamic-views-group-section > .dynamic-views-group {
   gap: var(--dynamic-views-card-spacing-desktop, 8px);
@@ -237,7 +243,8 @@ body:is(#{$grid-covers-untrimmed})
    the row ratio is the tallest ACTUAL image ratio in the row, so without it a
    single image taller than the slider stretched its whole row past the height the
    slider asked for — measured at 0.5625 against a slider of 0.25. Mirrors the
-   poster rule in card/_poster.scss, which has carried this cap all along. */
+   poster rule in card/_poster.scss, which has carried this cap all along.
+   Until its row or its own image has a known shape the cover is 0 tall — Masonry's collapse in card/_cover.scss, keyed on the same variable, made row-aware by the row variable. */
 body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
@@ -248,7 +255,10 @@ body:not(#{$grid-covers-untrimmed})
     min(
         var(
           --row-cover-aspect-ratio,
-          var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio))
+          var(
+            --actual-aspect-ratio,
+            var(--dynamic-views-unknown-cover-ratio, 0)
+          )
         ),
         var(--dynamic-views-image-aspect-ratio)
       ) *
@@ -256,7 +266,7 @@ body:not(#{$grid-covers-untrimmed})
   );
 }
 
-/* A failed image's placeholder takes its row or the slider, never its failure ratio. */
+/* A placeholder shows only in a row with a known image shape, at the row's height, never its own failure ratio; a row with none stays collapsed. */
 body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
@@ -265,11 +275,25 @@ body:not(#{$grid-covers-untrimmed})
   height: 0;
   padding-top: calc(
     min(
-        var(--row-cover-aspect-ratio, var(--dynamic-views-image-aspect-ratio)),
+        var(
+          --row-cover-aspect-ratio,
+          var(--dynamic-views-unknown-cover-ratio, 0)
+        ),
         var(--dynamic-views-image-aspect-ratio)
       ) *
       100%
   );
+}
+
+/* A cover-only card has nothing but its cover to show, so it holds the slider until a shape is known rather than collapsing to an invisible 0-height card that virtual scroll skips as unmeasured. */
+body:not(#{$grid-covers-untrimmed})
+  .dynamic-views.image-fit-contain
+  .dynamic-views-grid
+  .card.image-format-cover:is(.card-cover-top, .card-cover-bottom):not(
+    .has-card-content,
+    .has-title-area
+  ) {
+  --dynamic-views-unknown-cover-ratio: var(--dynamic-views-image-aspect-ratio);
 }
 
 /* Measurement lane: offscreen container for iOS pre-mount height reads.

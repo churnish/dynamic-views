@@ -26,7 +26,6 @@ import {
   invalidateImageResultsForFile,
   invalidateImageResultsReferencing,
 } from '../src/core/content-loader';
-import { evictWidthCacheForFile } from '../src/core/property-measure';
 import { invalidateCacheForFile } from '../src/core/image-loader';
 import { rebuildStaleCardViews } from '../src/bases/stale-views';
 import { planViewConfigRepair } from '../src/bases/view-config-repair';
@@ -36,10 +35,6 @@ vi.mock('../src/core/content-loader', async (importOriginal) => ({
   invalidateContentCacheForFile: vi.fn(),
   invalidateImageResultsForFile: vi.fn(),
   invalidateImageResultsReferencing: vi.fn(),
-}));
-vi.mock('../src/core/property-measure', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/core/property-measure')>()),
-  evictWidthCacheForFile: vi.fn(),
 }));
 vi.mock('../src/core/image-loader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/image-loader')>()),
@@ -108,7 +103,6 @@ describe('onload — vault listeners', () => {
 
   beforeEach(() => {
     vi.mocked(invalidateContentCacheForFile).mockClear();
-    vi.mocked(evictWidthCacheForFile).mockClear();
     vi.mocked(invalidateCacheForFile).mockClear();
     vi.mocked(invalidateImageResultsReferencing).mockClear();
     vi.mocked(invalidateImageResultsForFile).mockClear();
@@ -126,28 +120,25 @@ describe('onload — vault listeners', () => {
       'Images/photo.avif'
     );
     expect(invalidateContentCacheForFile).toHaveBeenCalledWith(file);
-    expect(evictWidthCacheForFile).toHaveBeenCalledWith(file);
   });
 
-  it('drops only the content and width caches when a note is modified', () => {
+  it('drops only the content caches when a note is modified', () => {
     const file = makeFile('Notes/note.md', 'md');
 
     fire('modify', file);
 
     expect(invalidateContentCacheForFile).toHaveBeenCalledWith(file);
-    expect(evictWidthCacheForFile).toHaveBeenCalledWith(file);
     expect(invalidateCacheForFile).not.toHaveBeenCalled();
     expect(invalidateImageResultsReferencing).not.toHaveBeenCalled();
     expect(invalidateImageResultsForFile).not.toHaveBeenCalled();
   });
 
-  it('drops the content and width caches when a file is deleted', () => {
+  it('drops the content caches when a file is deleted', () => {
     const file = makeFile('Notes/note.md', 'md');
 
     fire('delete', file);
 
     expect(invalidateContentCacheForFile).toHaveBeenCalledWith(file);
-    expect(evictWidthCacheForFile).toHaveBeenCalledWith(file);
   });
 
   it('invalidates the image results of a renamed file', () => {
@@ -613,7 +604,7 @@ describe('onload — display styles', () => {
 
     for (const doc of docs) {
       expect(
-        doc.body.classList.contains('dynamic-views-tag-style-outline')
+        doc.body.classList.contains('dynamic-views-trim-letterbox-bars-masonry')
       ).toBe(true);
     }
   });
@@ -621,21 +612,21 @@ describe('onload — display styles', () => {
   it('re-applies them to every document when a display setting changes', async () => {
     const { plugin, docs, fire } = await loadWithPopout();
     await plugin.persistenceManager.setPluginSettings({
-      tagStyle: 'fill',
-      posterOverlayBlur: true,
+      trimLetterboxBars: 'grid',
+      dimImagesInDarkMode: true,
     });
 
-    fire(new Set(['tagStyle', 'posterOverlayBlur']));
+    fire(new Set(['trimLetterboxBars', 'dimImagesInDarkMode']));
 
     for (const doc of docs) {
-      expect(doc.body.classList.contains('dynamic-views-tag-style-fill')).toBe(
-        true
-      );
       expect(
-        doc.body.classList.contains('dynamic-views-tag-style-outline')
+        doc.body.classList.contains('dynamic-views-trim-letterbox-bars-grid')
+      ).toBe(true);
+      expect(
+        doc.body.classList.contains('dynamic-views-trim-letterbox-bars-masonry')
       ).toBe(false);
       expect(
-        doc.body.classList.contains('dynamic-views-poster-overlay-blur')
+        doc.body.classList.contains('dynamic-views-dim-images-in-dark-mode')
       ).toBe(true);
     }
   });
@@ -643,14 +634,14 @@ describe('onload — display styles', () => {
   it('leaves every document as it is when no display setting changed', async () => {
     const { plugin, docs, fire } = await loadWithPopout();
     await plugin.persistenceManager.setPluginSettings({
-      posterOverlayBlur: true,
+      dimImagesInDarkMode: true,
     });
 
     fire(new Set(['folderCommands']));
 
     for (const doc of docs) {
       expect(
-        doc.body.classList.contains('dynamic-views-poster-overlay-blur')
+        doc.body.classList.contains('dynamic-views-dim-images-in-dark-mode')
       ).toBe(false);
     }
   });
@@ -662,7 +653,7 @@ describe('onload — display styles', () => {
 
     for (const doc of docs) {
       expect(
-        doc.body.classList.contains('dynamic-views-tag-style-outline')
+        doc.body.classList.contains('dynamic-views-trim-letterbox-bars-masonry')
       ).toBe(false);
     }
   });

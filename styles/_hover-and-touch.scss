@@ -104,11 +104,6 @@ body.theme-dark .dynamic-views.dynamic-views-open-on-card .card.interact {
     }
   }
 
-  /* Tags need higher specificity here — the default rule uses body:not() selectors. */
-  .dynamic-views .card:not(.interact) .card-properties .tag {
-    cursor: default;
-  }
-
   /* Poster cards: higher specificity needed — the pointer grant in
      card/_poster.scss matches the same element on the same container class, and
      only `:not(.interact)` puts this rule ahead of it. */

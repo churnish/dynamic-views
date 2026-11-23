@@ -30,7 +30,7 @@ describe('PersistenceManager', () => {
       const settings = manager.getPluginSettings();
       expect(settings).toBeDefined();
       // Returns defaults merged with empty stored data
-      expect(settings.createdTimeProperty).toBe('created time');
+      expect(settings.createdTimeProperty).toBe('');
     });
   });
 
@@ -80,9 +80,7 @@ describe('PersistenceManager', () => {
       });
       await manager.load();
 
-      expect(manager.getPluginSettings().createdTimeProperty).toBe(
-        'created time'
-      );
+      expect(manager.getPluginSettings().createdTimeProperty).toBe('');
     });
 
     it('falls back to empty pluginSettings when the stored value is an array', async () => {
@@ -91,9 +89,7 @@ describe('PersistenceManager', () => {
       });
       await manager.load();
 
-      expect(manager.getPluginSettings().createdTimeProperty).toBe(
-        'created time'
-      );
+      expect(manager.getPluginSettings().createdTimeProperty).toBe('');
     });
 
     it('falls back to empty templates when the stored value is not an object', async () => {
@@ -386,7 +382,7 @@ describe('PersistenceManager', () => {
   describe('getPluginSettings', () => {
     it('should return merged defaults with stored settings', () => {
       const settings = manager.getPluginSettings();
-      expect(settings.createdTimeProperty).toBe('created time');
+      expect(settings.createdTimeProperty).toBe('');
     });
   });
 
@@ -453,6 +449,25 @@ describe('PersistenceManager', () => {
 
       const template = manager.getSettingsTemplate('grid');
       expect(template).toBeUndefined();
+    });
+
+    it('stores no template and writes none to data.json when the template is empty', async () => {
+      await manager.setSettingsTemplate('grid', {});
+
+      expect(manager.getSettingsTemplate('grid')).toBeUndefined();
+      expect(mockPlugin.saveData).toHaveBeenLastCalledWith({});
+    });
+
+    it("removes an existing template when the kind's new template is empty, keeping the other kind's", async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      await manager.setSettingsTemplate('masonry', { cardSize: 250 });
+
+      await manager.setSettingsTemplate('grid', {});
+
+      expect(manager.getSettingsTemplate('grid')).toBeUndefined();
+      expect(mockPlugin.saveData).toHaveBeenLastCalledWith({
+        templates: { masonry: { cardSize: 250 } },
+      });
     });
 
     it('should save after updating', async () => {
@@ -728,49 +743,6 @@ describe('PersistenceManager', () => {
       expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
     });
   });
-
-  describe('clearPluginSettings', () => {
-    it('resets stored values to defaults, saves once without a pluginSettings key, and triggers PLUGIN_SETTINGS_CHANGE with exactly the previously stored keys', async () => {
-      const defaults = manager.getPluginSettings();
-      await manager.setPluginSettings({
-        folderCommands: false,
-        smartTimestamp: true,
-      });
-      (mockPlugin.saveData as Mock).mockClear();
-      (mockPlugin.app.workspace.trigger as Mock).mockClear();
-
-      await manager.clearPluginSettings();
-
-      expect(manager.getPluginSettings()).toEqual(defaults);
-      expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
-      expect(mockPlugin.saveData).toHaveBeenCalledWith({});
-      expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
-        PLUGIN_SETTINGS_CHANGE,
-        new Set(['folderCommands', 'smartTimestamp'])
-      );
-    });
-
-    it('neither saves nor triggers when nothing is stored', async () => {
-      await manager.clearPluginSettings();
-
-      expect(mockPlugin.saveData).not.toHaveBeenCalled();
-      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
-    });
-
-    it('restores the previous values and triggers nothing when the save rejects', async () => {
-      await manager.setPluginSettings({ folderCommands: false });
-      (mockPlugin.saveData as Mock).mockClear();
-      (mockPlugin.app.workspace.trigger as Mock).mockClear();
-      (mockPlugin.saveData as Mock).mockRejectedValueOnce(
-        new Error('disk full')
-      );
-
-      await expect(manager.clearPluginSettings()).rejects.toThrow('disk full');
-
-      expect(manager.getPluginSettings().folderCommands).toBe(false);
-      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
-    });
-  });
 });
 
 /** A manager over a plugin whose data.json holds `data`. */
@@ -786,7 +758,7 @@ function managerLoading(data: unknown) {
   };
 }
 
-// A template saved from all-default settings extracts to {} — no overrides at all
+// An older build stored a template saved from all-default settings as {} — no overrides at all
 describe('PersistenceManager — load drops an empty template', () => {
   it('drops a stored {} template that cleanup finds nothing to change in', async () => {
     const { manager } = managerLoading({

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, vi, type Mock } from 'vitest';
 import { cleanupImageCaches, initImageCaches } from '../../src/core/slideshow';
 
-// Stubs for driving the preload workers and the external blob cache under jsdom, shared by the blob-cache and preload suites. A worker loads every frame through the `Image` stub, and `requestUrl` is the seam of the blob fallback behind a failed one: each suite hoists its own mock and hands it to `mockFrame`.
+// Stubs for driving the preload workers and the external blob cache under jsdom, shared by the blob-cache and preload suites. A worker loads every frame through the `Image` stub, and `requestUrl` is the seam of the blob fallback behind a failed one: each suite hoists its own mock and hands it to `mockFrame` and `useBlobCacheStubs`.
 
 export const MB = 1024 * 1024;
 

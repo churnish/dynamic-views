@@ -46,10 +46,6 @@ import {
   isClippablePosterCard,
 } from '../core/poster';
 import {
-  evictWidthCacheForFile,
-  measureCardPairsBatch,
-} from '../core/property-measure';
-import {
   SharedCardRenderer,
   syncResponsiveClasses,
   applyViewContainerStyles,
@@ -123,7 +119,10 @@ import {
   initializeTextPreviewClamp,
   initializeTextPreviewClampForCards,
 } from '../core/text-preview-dom';
-import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
+import {
+  CONTENT_HIDDEN_CLASS,
+  hasStaleResponsiveClasses,
+} from '../core/content-visibility';
 import {
   COVER_ROW_EQUALIZE,
   POSTER_ROW_EQUALIZE,
@@ -502,6 +501,8 @@ export class DynamicViewsGridView extends CardViewShared {
           this.lastMeasuredCardWidth = newItems[0]?.width ?? 0;
         }
       } else {
+        // Before the post-render hooks' first layout read; the group index it reads was rebuilt above
+        this.seedRowRatiosForItems(newItems, settings);
         // Post-render hooks scoped to this group
         const groupCards = Array.from(
           groupEl.querySelectorAll<HTMLElement>('.card')
@@ -659,7 +660,6 @@ export class DynamicViewsGridView extends CardViewShared {
         if (ownerDoc !== this.currentDoc) {
           this.currentDoc = ownerDoc;
           this.handleDocumentChange();
-          // No resetPersistentWidthCache: its entries are keyed by file and property pairing and checked against the card's current width on every read, and a window move changes neither — clearing it would only throw away every open view's widths.
           // Re-render to recalculate layout with new window context
           this.onDataUpdated();
         }
@@ -848,7 +848,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
   private rowEqualizeRafId: number | null = null;
 
-  /** Re-equalize the rows a frame after an image loads or fails. On a full render with cached images this runs one pass ahead of the card observer's first delivery, which repeats it, because that delivery is not yet scheduled when the load fires. */
+  /** Re-equalize the rows at the next animation frame after an image loads or fails. A load calls this in the task that writes its ratio, so the pass runs before the next paint; the failure settle calls it from inside its second frame, so after a failed load the pass runs one frame after the fallback ratio is written. On a full render with cached images this runs one pass ahead of the card observer's first delivery, which repeats it, because that delivery is not yet scheduled when the load fires. */
   private scheduleRowEqualize(): void {
     // A pending card observer frame already runs remeasureMountedCards() then equalizeRowHeights()
     if (this.rowEqualizeRafId !== null || this.cardResizeRafId !== null) return;
@@ -1469,7 +1469,6 @@ export class DynamicViewsGridView extends CardViewShared {
           processedGroup.group,
           this.config,
           this.app,
-          processedGroup.entries.length,
           isCollapsed,
           () => {
             if (headerEl) this.toggleGroupCollapse(collapseKey, headerEl);
@@ -1550,7 +1549,12 @@ export class DynamicViewsGridView extends CardViewShared {
       // Track state for batch append
       this.previousVirtualItemCount = displayedSoFar;
 
+      // Ahead of the row seed below, which reads each item's group and cached index
+      this.rebuildGroupIndex();
+
       if (!windowedRender) {
+        // Before the post-insert passes' first layout read; a windowed render seeds each card as mountDeferredCards mounts it, in mountVirtualItem
+        this.seedRowRatiosForItems(this.virtualItems, settings);
         const renderedCards = Array.from(
           feedEl.querySelectorAll<HTMLElement>('.card')
         );
@@ -1561,8 +1565,6 @@ export class DynamicViewsGridView extends CardViewShared {
         // Last in every post-insert pass: the text clamp above rewrites a poster's paragraph budget, and a card left for the card size observer could be content-hidden by virtual scroll first — the observer skips hidden cards and nothing re-clips on reveal.
         this.cardRenderer.clipPosterCards(renderedCards);
       }
-
-      this.rebuildGroupIndex();
 
       if (windowedRender) {
         this.measurePlaceholdersAndMarkUnmounted(this.virtualItems);
@@ -1820,7 +1822,10 @@ export class DynamicViewsGridView extends CardViewShared {
             // gradients over every card, one forced layout)
             // is pure waste on an ordinary tab return. Masonry skips the same way
             // via its width-equality return. Changes arriving while hidden come
-            // back through pendingHiddenRender, not through this pass.
+            // back through pendingHiddenRender, not through this pass — except
+            // property images that loaded or failed while the tab was hidden,
+            // which come back through this call, over their own cards only.
+            this.cardRenderer.refreshImageChangesWhileHidden();
           } else if (width !== this.lastObservedWidth) {
             // A column change has to land in the SAME frame the width changes — deferring it leaves the old count applied to the new width, measured at ~68ms of 5 cards crushed into a 2-column pane. calculateColumnCount reads getBoundingClientRect, which is free here because observer callbacks run post-layout.
             const rvSettings = this.lastRenderedSettings;
@@ -1998,18 +2003,10 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Only update DOM for mounted cards. Title and subtitle are left alone: the caller takes this path only while the order-excluding settings hash, which carries titleProperty and subtitleProperty, is unchanged, and neither resolves from the order.
       if (item.el) {
-        this.cardRenderer.rerenderProperties(
-          item.el,
-          item.cardData,
-          item.entry,
-          settings
-        );
+        this.cardRenderer.rerenderProperties(item.el, item.cardData, settings);
         rebuiltPropertyCardEls.push(item.el);
       }
     }
-
-    // The rebuilt rows keep the card's size, so no card size observer delivery would measure their pairs. Before the clip, which reads the rows at their final widths.
-    measureCardPairsBatch(rebuiltPropertyCardEls);
 
     // Property DOM was rebuilt in place, so the dimension-gated card size observer does not re-clip — the card's outer box never changed.
     const clippableCards = rebuiltPropertyCardEls.filter(isClippablePosterCard);
@@ -2050,10 +2047,6 @@ export class DynamicViewsGridView extends CardViewShared {
     for (const entry of changedEntries) {
       this.contentCache.textPreviews.delete(entry.file);
       this.contentCache.images.delete(entry.file);
-      // The replaced-card branch below builds a fresh element whose width cache
-      // is empty, which skips the stale-delete inside the measurement path and
-      // would serve widths measured from the pre-edit property values.
-      evictWidthCacheForFile(entry.file);
     }
 
     // Only a file with a card in the loaded window needs its content now — one past it has nothing cached here any more, so it loads fresh when a batch reaches it
@@ -2135,6 +2128,8 @@ export class DynamicViewsGridView extends CardViewShared {
 
           vItem.el = handle.el;
           vItem.handle = handle;
+          // Before the height lock and the responsive-class read below
+          this.seedRowRatiosFromModel(vItem, handle.el, settings);
           this.cardResizeObserver?.observe(handle.el);
 
           // Height-lock + deferred passes (same as mountVirtualItem)
@@ -2157,9 +2152,6 @@ export class DynamicViewsGridView extends CardViewShared {
 
     // Batched here rather than per card inside updateCardContent: one forced layout for every patched card, and read after each card's structural classes are final. Before the clip, which re-clamps a poster's preview at its own reduced budget. Replaced cards are excluded: the deferred mount pass clamps them.
     initializeTextPreviewClampForCards(contentUpdatedCardEls);
-
-    // The rebuilt rows keep the card's size, so no card size observer delivery would measure their pairs. Before the clip, which reads the rows at their final widths. Replaced cards are excluded: their syncResponsiveClasses call above already measured them.
-    measureCardPairsBatch(contentUpdatedCardEls);
 
     // Property DOM was rebuilt in place, so the dimension-gated card size observer does not re-clip — the card's outer box never changed. Replaced cards are excluded: the deferred mount pass clips them.
     const clippableCards = contentUpdatedCardEls.filter(isClippablePosterCard);
@@ -2308,6 +2300,7 @@ export class DynamicViewsGridView extends CardViewShared {
       let newCardsRendered = 0;
       const startIndex = prevCount;
       const newCardEls: HTMLElement[] = [];
+      const newItems: VirtualItem[] = [];
       // One context for every group this batch transforms — see the render loop's
       const cardDataContext = createCardDataContext(
         settings,
@@ -2369,7 +2362,6 @@ export class DynamicViewsGridView extends CardViewShared {
             processedGroup.group,
             this.config,
             this.app,
-            processedGroup.entries.length,
             false, // not collapsed (we skipped collapsed groups above)
             () => {
               if (headerEl) this.toggleGroupCollapse(collapseKey, headerEl);
@@ -2419,6 +2411,7 @@ export class DynamicViewsGridView extends CardViewShared {
             slot
           );
           this.virtualItems.push(item);
+          newItems.push(item);
           this.cardResizeObserver?.observe(handle.el);
           newCardsRendered++;
         }
@@ -2430,9 +2423,15 @@ export class DynamicViewsGridView extends CardViewShared {
         displayedSoFar += groupEntriesToDisplay;
       }
 
+      // Ahead of the row seed, which reads each item's group and cached index
+      this.rebuildGroupIndex();
+
       // Update state for next append - use currCount (captured at start)
       // to ensure consistency even if this.virtualItemCount changed during async
       this.previousVirtualItemCount = currCount;
+
+      // Before the batch passes' first layout read
+      this.seedRowRatiosForItems(newItems, settings);
 
       // Batch-initialize scroll gradients for newly rendered cards only
       if (newCardEls.length > 0) {
@@ -2445,7 +2444,6 @@ export class DynamicViewsGridView extends CardViewShared {
         this.cardRenderer.clipPosterCards(newCardEls);
       }
 
-      this.rebuildGroupIndex();
       // Measure new cards (single reflow after batch)
       for (const item of this.virtualItems) {
         if (item.el && item.height === 0) {
@@ -2518,6 +2516,7 @@ export class DynamicViewsGridView extends CardViewShared {
     }
 
     this.syncEmbedScrollFade();
+    this.syncEmbedPaneObserver();
 
     // Create scroll handler: virtual scroll sync + infinite scroll throttle
     this.scrollThrottle.listener = () => {
@@ -2623,6 +2622,12 @@ export class DynamicViewsGridView extends CardViewShared {
     }
 
     // Trigger initial check in case pane already needs more content
+    this.checkAndLoadMore();
+  }
+
+  protected onEmbedPaneResize(): void {
+    // Gated: before the first user scroll every loaded card has DOM, so the fill check alone covers the pane, and the sync's frame would read group offsets for nothing before bailing on hasUserScrolled
+    if (this.hasUserScrolled) this.scheduleVirtualScrollSync();
     this.checkAndLoadMore();
   }
   // #endregion Infinite scroll
@@ -2918,6 +2923,16 @@ export class DynamicViewsGridView extends CardViewShared {
     );
   }
 
+  /** Seeds from the model, with no layout read, every card a render just built, ahead of the first layout read, so each row paints at its equalized height in its first frame; it resolves whichever format's equalization applies, so poster rows get the same first-frame height. Failure it prevents (measured, re-render under Trim letterbox bars `both`): the first equalize runs at the card size observer's frame, one rendering update after first paint, so a row's imageless, failed and still-loading cards painted collapsed and opened a frame later (about 12 frames later on the mount-remeasure paths), beside cards whose cached ratio painted them open. Needs the group index current: callers rebuild it first. */
+  private seedRowRatiosForItems(
+    items: readonly VirtualItem[],
+    settings: ResolvedSettings
+  ): void {
+    for (const item of items) {
+      if (item.el) this.seedRowRatiosFromModel(item, item.el, settings);
+    }
+  }
+
   private mountVirtualItem(
     item: VirtualItem,
     settings: ResolvedSettings
@@ -2962,7 +2977,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
     const isRemount = item.hasBeenMounted;
     item.hasBeenMounted = true;
-    // Before any height read: a cover whose ratio is not known yet otherwise takes the slider height, in the lane and on first layout alike. Sourced from the model, not mounted neighbors — mid-momentum every neighbor is a fresh remount without the row variable, and a card mounting first in its row has none at all.
+    // Before any height read: a cover whose ratio is not known yet otherwise measures collapsed (a cover-only card at the slider) even when its row's shape is known, in the lane and on first layout alike. Sourced from the model, not mounted neighbors — mid-momentum every neighbor is a fresh remount without the row variable, and a card mounting first in its row has none at all.
     this.seedRowRatiosFromModel(item, handle.el, settings);
 
     if (this.measureLane) {
@@ -3016,10 +3031,11 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Compact-mode from cached card width — avoids offsetWidth read
       const compactBreakpoint = settings.compactBreakpoint;
+      // Rounded like the offsetWidth the responsive class writers compare: the cached width can be an unmounted item's fractional column width, and an unrounded compare just under the breakpoint disagrees with the card size observer's first delivery
       if (
         compactBreakpoint > 0 &&
         this.lastMeasuredCardWidth > 0 &&
-        this.lastMeasuredCardWidth < compactBreakpoint
+        Math.round(this.lastMeasuredCardWidth) < compactBreakpoint
       ) {
         handle.el.classList.add('compact-mode');
       }
@@ -3339,8 +3355,8 @@ export class DynamicViewsGridView extends CardViewShared {
     // Phase 2: Content-hidden, unmount, restore, budgetExhausted detection.
     // Order-independent — forward scan.
     let budgetExhausted = false;
-    const revealedUnmeasuredEls: HTMLElement[] = [];
     const revealedStaleGradientEls: HTMLElement[] = [];
+    const revealedStaleResponsiveClassEls: HTMLElement[] = [];
 
     for (let i = 0; i < len; i++) {
       const item = this.virtualItems[i];
@@ -3358,13 +3374,13 @@ export class DynamicViewsGridView extends CardViewShared {
         } else if (item.el.classList.contains(CONTENT_HIDDEN_CLASS)) {
           item.el.classList.remove(CONTENT_HIDDEN_CLASS);
           item.el.style.removeProperty('contain-intrinsic-height');
-          // Pairs rebuilt while the card was hidden were skipped by every measuring path, and a reveal changes no size, so no card size observer delivery would measure them. The selector match forces no layout, so a card with measured or no pairs adds no layout work.
-          if (item.el.querySelector('.property-pair:not(.property-measured)')) {
-            revealedUnmeasuredEls.push(item.el);
-          }
-          // Gradient passes that ran while the card was hidden skipped its rows, unpaired ones included, which the pair measurement never refreshes. A set lookup, so a card revealed unchanged reads no layout.
+          // Gradient passes that ran while the card was hidden skipped its rows. A set lookup, so a card revealed unchanged reads no layout.
           if (hasStaleScrollGradients(item.el)) {
             revealedStaleGradientEls.push(item.el);
+          }
+          // The card size observer could not decide its classes while it was hidden (a thumbnail it never read), and a reveal need not resize it for that observer to deliver again. A set lookup too.
+          if (hasStaleResponsiveClasses(item.el)) {
+            revealedStaleResponsiveClassEls.push(item.el);
           }
         }
       } else if (
@@ -3388,10 +3404,18 @@ export class DynamicViewsGridView extends CardViewShared {
       // Items between mount zone and unmount zone: leave as-is (hysteresis)
     }
 
-    if (revealedUnmeasuredEls.length > 0) {
-      measureCardPairsBatch(revealedUnmeasuredEls);
+    // Ahead of the gradient pass, which every card whose classes change joins: a compact toggle stacks or unstacks its pairs, so its fields change width. No row pass here: a toggle that resizes a row resizes its cards, and the card resize observer re-measures that row as it does any other.
+    if (revealedStaleResponsiveClassEls.length > 0) {
+      for (const el of syncResponsiveClasses(
+        revealedStaleResponsiveClassEls,
+        settings.compactBreakpoint
+      )) {
+        if (!revealedStaleGradientEls.includes(el)) {
+          revealedStaleGradientEls.push(el);
+        }
+      }
     }
-    // After the pair measurement: a paired field's fade is refreshed only once its pair is measured
+
     if (revealedStaleGradientEls.length > 0) {
       initializeScrollGradientsForCards(revealedStaleGradientEls);
     }
@@ -3788,13 +3812,16 @@ export class DynamicViewsGridView extends CardViewShared {
   /** Equalize image ratios within each row, covers and posters both — the pass itself lives in grid-equalize.ts, where tests drive it directly. Both run on every call: each opens on a format check, so the format the view is not showing costs nothing. */
   private equalizeRowHeights(): void {
     if (!this.containerEl?.isConnected) return;
-    const context: RowEqualizeContext = {
+    const context: RowEqualizeContext<VirtualItem> = {
       settings: this.lastRenderedSettings,
       isPaneCollapsed: () => this.scrollEl.clientHeight === 0,
       groups: this.virtualItemsByGroup,
       columns: this.lastColumnCount,
       readAspectRatio: (el) =>
         this.win.getComputedStyle(el).getPropertyValue('--actual-aspect-ratio'),
+      // The image set and cache the mount-time seed reads, so the seed and this pass agree on what an unmounted row mate contributes
+      memberImageUrls: (item) => this.imageUrlsOf(item),
+      lookupCachedRatio: getCachedAspectRatio,
     };
     equalizeRowRatios(COVER_ROW_EQUALIZE, context);
     equalizeRowRatios(POSTER_ROW_EQUALIZE, context);
@@ -3965,6 +3992,7 @@ export class DynamicViewsGridView extends CardViewShared {
     }
     clearViewContainerStyles(this.containerEl);
     this.teardownEmbedScrollFade();
+    this.teardownEmbedPaneObserver();
     this.touchAbort?.abort();
     this.renderState.abortController?.abort();
     this.clearPendingDeleteFocus();

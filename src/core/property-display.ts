@@ -139,10 +139,7 @@ const PICKER_PROPERTY_KEYS = [
 ] as const;
 
 /** Settings holding typed property names, where a display name is as natural to write as an id, so they resolve through the display-name map. */
-const TYPED_PROPERTY_KEYS = [
-  'invertPropertyPairing',
-  'invertPropertyPosition',
-] as const;
+const TYPED_PROPERTY_KEYS = ['invertPropertyPairing'] as const;
 
 /**
  * Settings fields that contain property names needing normalization.

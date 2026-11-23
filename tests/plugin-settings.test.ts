@@ -1,12 +1,7 @@
 import { vi, describe, it, expect, afterEach, beforeAll } from 'vitest';
 import { DynamicViewsSettingTab } from '../src/plugin-settings';
-import {
-  Notice,
-  noticeLog,
-  resetNoticeLog,
-  confirmationModalLog,
-  resetConfirmationModalLog,
-} from './__mocks__/obsidian';
+import { PLUGIN_SETTINGS } from '../src/constants';
+import { Platform } from './__mocks__/obsidian';
 
 // Obsidian injects `createFragment` at runtime and jsdom has no equivalent, so
 // definitions whose `desc` is a fragment cannot be read at all without it.
@@ -39,14 +34,14 @@ function createHarness(options: HarnessOptions = {}) {
     openOnTitle: options.openOnTitle ?? false,
     // trimTextFieldSettings() reads both unconditionally on close — a harness
     // missing either throws reading .trim() off undefined the first time a
-    // test actually exercises that path.
-    createdTimeProperty: 'created time',
-    modifiedTimeProperty: 'modified time',
+    // test actually exercises that path. The real defaults, so the fields
+    // read what a fresh install shows.
+    createdTimeProperty: PLUGIN_SETTINGS.createdTimeProperty,
+    modifiedTimeProperty: PLUGIN_SETTINGS.modifiedTimeProperty,
   };
   const setPluginSettings = vi.fn(async (patch: Record<string, unknown>) => {
     Object.assign(stored, patch);
   });
-  const clearPluginSettings = vi.fn().mockResolvedValue(undefined);
 
   const close = vi.fn(options.close ?? (() => {}));
 
@@ -59,7 +54,6 @@ function createHarness(options: HarnessOptions = {}) {
     persistenceManager: {
       getPluginSettings: () => ({ ...stored }),
       setPluginSettings,
-      clearPluginSettings,
     },
   };
 
@@ -67,7 +61,6 @@ function createHarness(options: HarnessOptions = {}) {
   return {
     tab,
     setPluginSettings,
-    clearPluginSettings,
     close,
   };
 }
@@ -77,10 +70,12 @@ function createHarness(options: HarnessOptions = {}) {
 interface DefinitionLike {
   type?: string;
   name?: string;
+  desc?: string | DocumentFragment;
   heading?: string;
   items?: DefinitionLike[];
+  render?: unknown;
   visible?: boolean | (() => boolean);
-  control?: { key?: string };
+  control?: { key?: string; type?: string; placeholder?: string };
 }
 
 /** Takes the tab rather than building its own harness: getSettingDefinitions()
@@ -93,7 +88,7 @@ function getDefinitions(tab: DynamicViewsSettingTab): DefinitionLike[] {
 }
 
 /** Depth-first search by control key, which is unique across the whole tree
- *  — unlike `name`, which several rows (e.g. "Crop alignment") repeat per group. */
+ *  and, unlike `name`, survives a row's rename. */
 function findRowByKey(
   definitions: DefinitionLike[],
   key: string
@@ -111,6 +106,20 @@ function findRowByKey(
 function isVisible(row: DefinitionLike | undefined): boolean {
   const { visible } = row ?? {};
   return typeof visible === 'function' ? visible() : (visible ?? true);
+}
+
+/** Items as type, label (row name or group heading) and control key — pins both their order and which of them are groups. */
+function summarizeItems(items: DefinitionLike[] | undefined) {
+  return items?.map((item) => ({
+    type: item.type,
+    label: item.name ?? item.heading,
+    key: item.control?.key,
+  }));
+}
+
+/** A page's group by heading — a group carries no control key for findRowByKey to reach it by. */
+function findGroup(page: DefinitionLike | undefined, heading: string) {
+  return page?.items?.find((item) => item.heading === heading);
 }
 
 function makePluginLink(
@@ -177,7 +186,7 @@ function getSupportGroup(): {
 /** One button as a `render` callback configured it. */
 interface CapturedButton {
   text: string;
-  destructive: boolean;
+  disabled: boolean;
   clickHandler: undefined | (() => void | Promise<void>);
 }
 
@@ -191,14 +200,14 @@ function captureButtons(render: RenderRow['render']): CapturedButton[] {
     addButton(cb: (b: unknown) => unknown) {
       const button = {
         text: '',
-        destructive: false,
+        disabled: false,
         clickHandler: undefined as undefined | (() => void | Promise<void>),
         setButtonText(value: string) {
           button.text = value;
           return button;
         },
-        setDestructive() {
-          button.destructive = true;
+        setDisabled(value: boolean) {
+          button.disabled = value;
           return button;
         },
         onClick(handler: () => void | Promise<void>) {
@@ -253,133 +262,6 @@ describe('DynamicViewsSettingTab.setControlValue', () => {
     // applyViewContainerStyles — the tab writes no document class of its own.
     expect(document.body.classList.contains(OPEN_ON_TITLE)).toBe(false);
     expect(document.body.classList.contains(OPEN_ON_CARD)).toBe(false);
-  });
-});
-
-/** DefinitionLike plus desc, for rows this suite reads text from. */
-interface RowWithDesc extends DefinitionLike {
-  desc?: string;
-}
-
-/** Other's Configuration group, holding the backup/reset/clear rows. */
-function getConfigurationGroupItems(
-  tab: DynamicViewsSettingTab
-): RowWithDesc[] {
-  const definitions = getDefinitions(tab);
-  const otherPage = definitions.find((def) => def.name === 'Other');
-  const configGroup = otherPage?.items?.find(
-    (item) => item.heading === 'Configuration'
-  );
-  return configGroup?.items ?? [];
-}
-
-describe('Other › Configuration', () => {
-  beforeEach(() => {
-    resetConfirmationModalLog();
-    resetNoticeLog();
-  });
-
-  it('lists the three rows in order with the verbatim names and descs', () => {
-    const { tab } = createHarness();
-    const items = getConfigurationGroupItems(tab);
-
-    expect(items.map((item) => [item.name, item.desc])).toEqual([
-      [
-        'Back up and restore',
-        'Export plugin settings, or import from a backup.',
-      ],
-      [
-        'Reset default view settings',
-        'Clear the saved defaults for new plugin views.',
-      ],
-      ['Clear settings', 'Reset all plugin settings to default.'],
-    ]);
-  });
-
-  it('renders Import then Export with no click handler for Back up and restore', () => {
-    const { tab } = createHarness();
-    const row = getConfigurationGroupItems(tab).find(
-      (item) => item.name === 'Back up and restore'
-    ) as unknown as RenderRow;
-
-    const buttons = captureButtons(row.render);
-
-    expect(
-      buttons.map(({ text, clickHandler }) => ({
-        text,
-        hasClickHandler: clickHandler !== undefined,
-      }))
-    ).toEqual([
-      { text: 'Import', hasClickHandler: false },
-      { text: 'Export', hasClickHandler: false },
-    ]);
-  });
-
-  it('renders a destructive Clear button for Clear settings', () => {
-    const { tab } = createHarness();
-    const row = getConfigurationGroupItems(tab).find(
-      (item) => item.name === 'Clear settings'
-    ) as unknown as RenderRow;
-
-    const [button] = captureButtons(row.render);
-
-    expect(button.text).toBe('Clear');
-    expect(button.destructive).toBe(true);
-  });
-
-  it('opens a modal titled "Clear settings" when Clear is clicked', () => {
-    const { tab } = createHarness();
-    const row = getConfigurationGroupItems(tab).find(
-      (item) => item.name === 'Clear settings'
-    ) as unknown as RenderRow;
-    const [button] = captureButtons(row.render);
-
-    void button.clickHandler?.();
-
-    expect(confirmationModalLog).toHaveLength(1);
-    expect(confirmationModalLog[0].titleText).toBe('Clear settings');
-  });
-
-  it('calls clearPluginSettings and shows the success notice on confirm', async () => {
-    const { tab, clearPluginSettings } = createHarness();
-    const row = getConfigurationGroupItems(tab).find(
-      (item) => item.name === 'Clear settings'
-    ) as unknown as RenderRow;
-    const [button] = captureButtons(row.render);
-
-    void button.clickHandler?.();
-    const [confirmButton] = confirmationModalLog[0].buttons;
-    await confirmButton.clickHandler?.(new MouseEvent('click'));
-
-    expect(clearPluginSettings).toHaveBeenCalledTimes(1);
-    expect(noticeLog).toEqual(['Settings have been cleared.']);
-  });
-
-  it('shows a failure notice and no success notice when the clear rejects', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    // The mock Notice has no containerEl, and the failure path tints it; patched on the prototype, as card-view-shared.test.ts does, so an own property cannot shadow that file's patch
-    Object.defineProperty(Notice.prototype, 'containerEl', {
-      value: document.createElement('div'),
-      writable: true,
-      configurable: true,
-    });
-    // finally, not a trailing statement — the prototype is shared by every later test in this file
-    try {
-      const { tab, clearPluginSettings } = createHarness();
-      clearPluginSettings.mockRejectedValueOnce(new Error('disk full'));
-      const row = getConfigurationGroupItems(tab).find(
-        (item) => item.name === 'Clear settings'
-      ) as unknown as RenderRow;
-      const [button] = captureButtons(row.render);
-
-      void button.clickHandler?.();
-      const [confirmButton] = confirmationModalLog[0].buttons;
-      await confirmButton.clickHandler?.(new MouseEvent('click'));
-
-      expect(noticeLog).toEqual(['Failed to save settings.']);
-    } finally {
-      delete (Notice.prototype as { containerEl?: HTMLElement }).containerEl;
-    }
   });
 });
 
@@ -575,25 +457,34 @@ describe('plugin link clicks', () => {
 });
 
 describe('Support group', () => {
-  it('closes the page with a Support group holding both outbound rows', () => {
+  it('closes the page with a Support group holding all three rows', () => {
     const group = getSupportGroup();
 
     expect(group.type).toBe('group');
     expect(group.heading).toBe('Support');
-    expect(group.items).toHaveLength(2);
+    expect(group.items).toHaveLength(3);
   });
 
   // Order is load-bearing: self-serve help before the escalation path.
-  it('names both rows, which is what keeps them in the settings search index', () => {
+  it('names every row, which is what keeps them in the settings search index', () => {
     expect(getSupportGroup().items.map((row) => row.name)).toEqual([
       'Help',
+      'Discuss',
       'Send feedback',
     ]);
   });
 
-  it('opens the discussions board when the help button is clicked', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  it('shows the Help button disabled until the help site is published', () => {
     const [row] = getSupportGroup().items;
+
+    const [button] = captureButtons(row.render);
+    expect(button.text).toBe('Open');
+    expect(button.disabled).toBe(true);
+  });
+
+  it('opens the discussions board when the Discuss button is clicked', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const [, row] = getSupportGroup().items;
 
     const [button] = captureButtons(row.render);
     expect(button.text).toBe('Open');
@@ -607,7 +498,7 @@ describe('Support group', () => {
 
   it('opens the plugin issue tracker when the feedback button is clicked', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    const [, row] = getSupportGroup().items;
+    const [, , row] = getSupportGroup().items;
 
     const [button] = captureButtons(row.render);
     expect(button.text).toBe('Open');
@@ -632,19 +523,13 @@ describe('tab root structure', () => {
     ]);
   });
 
-  it('holds Text in Title, Text preview and Properties groups, with no plain rows', () => {
+  it('holds Text as the Omit first line row, then Title and Properties groups', () => {
     const { tab } = createHarness();
     const page = getDefinitions(tab).find((def) => def.name === 'Text');
 
-    expect(
-      page?.items?.map((item) => ({
-        type: item.type,
-        label: item.name ?? item.heading,
-        key: item.control?.key,
-      }))
-    ).toEqual([
+    expect(summarizeItems(page?.items)).toEqual([
+      { label: 'Omit first line in text preview', key: 'omitFirstLine' },
       { type: 'group', label: 'Title' },
-      { type: 'group', label: 'Text preview' },
       { type: 'group', label: 'Properties' },
     ]);
   });
@@ -660,35 +545,40 @@ describe('tab root structure', () => {
         key: row.control?.key,
       }))
     ).toEqual([
-      { name: 'List item separator', key: 'listSeparator' },
+      { name: 'List separator', key: 'listSeparator' },
       { name: 'Hide missing properties', key: 'hideMissingProperties' },
       { name: 'Hide empty properties', key: 'hideEmptyProperties' },
       { name: 'Truncate long properties', key: 'truncatePropertyValues' },
-      { name: 'Tag style', key: 'tagStyle' },
     ]);
   });
 
-  it('holds Other in View, Commands, Integrations and Configuration groups, View rows in order', () => {
+  it('holds Images as plain rows with every Disable row last, on desktop', () => {
+    const { tab } = createHarness();
+    const page = getDefinitions(tab).find((def) => def.name === 'Images');
+
+    expect(summarizeItems(page?.items)).toEqual([
+      { label: 'Trim letterbox bars', key: 'trimLetterboxBars' },
+      { label: 'Dim images in dark mode', key: 'dimImagesInDarkMode' },
+      { label: 'Disable image viewer', key: 'imageViewerDisabled' },
+      { label: 'Disable image zoom', key: 'disableImageZoom' },
+      { label: 'Disable image navigation', key: 'disableImageNavigation' },
+      { label: 'Cover navigation mode', key: 'coverNavigation' },
+    ]);
+  });
+
+  it('holds Other as the Reset row, then Mobile, Commands and Integrations groups, Mobile rows in order', () => {
     const { tab } = createHarness();
     const page = getDefinitions(tab).find((def) => def.name === 'Other');
 
-    expect(
-      page?.items?.map((item) => ({ type: item.type, label: item.heading }))
-    ).toEqual([
-      { type: 'group', label: 'View' },
+    expect(summarizeItems(page?.items)).toEqual([
+      { label: 'Reset default settings' },
+      { type: 'group', label: 'Mobile' },
       { type: 'group', label: 'Commands' },
       { type: 'group', label: 'Integrations' },
-      { type: 'group', label: 'Configuration' },
     ]);
-    expect(
-      page?.items?.[0]?.items?.map((row) => ({
-        name: row.name,
-        key: row.control?.key,
-      }))
-    ).toEqual([
-      { name: 'Show group result count', key: 'showGroupResultCount' },
-      { name: 'Full screen', key: 'fullScreen' },
-      { name: 'Disable sidebar swipe', key: 'preventSidebarSwipe' },
+    expect(summarizeItems(findGroup(page, 'Mobile')?.items)).toEqual([
+      { label: 'Full screen', key: 'fullScreen' },
+      { label: 'Disable sidebar swipe', key: 'preventSidebarSwipe' },
     ]);
   });
 
@@ -701,38 +591,103 @@ describe('tab root structure', () => {
     expect(page?.items?.map((item) => item.heading ?? item.name)).toEqual([
       'Created time property',
       'Modified time property',
+      'Smart timestamp',
       'Shorten recent timestamps',
       'Shorten past timestamps',
-      'Smart timestamp',
       'Formats',
     ]);
     expect(page?.items?.[5]?.items?.map((row) => row.name)).toEqual([
+      'Datetime format',
       'Date format',
       'Time format',
-      'Datetime format',
     ]);
   });
 
-  it('leaves Other without a Mobile group', () => {
-    const { tab } = createHarness();
-    const page = getDefinitions(tab).find((def) => def.name === 'Other');
+  // Empty reads the file system timestamp, so each placeholder is an example property, not a default
+  it.each([
+    {
+      key: 'createdTimeProperty',
+      desc: 'Property with note creation time. Leave empty to use the file creation time.',
+      placeholder: 'created',
+    },
+    {
+      key: 'modifiedTimeProperty',
+      desc: 'Property with note modification time. Leave empty to use the file modification time.',
+      placeholder: 'modified',
+    },
+  ])(
+    'offers $key as a text field, empty by default, whose description names the file system fallback',
+    ({ key, desc, placeholder }) => {
+      const { tab } = createHarness();
+      const row = findRowByKey(getDefinitions(tab), key);
 
-    expect(page?.items?.map((group) => group.heading)).not.toContain('Mobile');
+      expect(row?.desc).toBe(desc);
+      expect(row?.control?.type).toBe('text');
+      expect(row?.control?.placeholder).toBe(placeholder);
+      expect(tab.getControlValue(key)).toBe('');
+    }
+  );
+
+  it('offers Smart timestamp as a plain toggle with a one-sentence description', () => {
+    const { tab } = createHarness();
+    const row = findRowByKey(getDefinitions(tab), 'smartTimestamp');
+
+    expect(row?.control?.type).toBe('toggle');
+    expect(row?.render).toBeUndefined();
+    expect(row?.desc).toBe(
+      'Automatically switch between created time and modified time properties to match the view sort order.'
+    );
   });
 });
 
 describe('visibility predicates', () => {
-  it('hides navigation mode once cover navigation is disabled', async () => {
+  it('hides cover navigation mode once image navigation is disabled', async () => {
     const { tab } = createHarness();
 
     expect(
       isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
     ).toBe(true);
 
-    await tab.setControlValue('coverDisableNavigation', true);
+    await tab.setControlValue('disableImageNavigation', true);
 
     expect(
       isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
     ).toBe(false);
+  });
+
+  it('shows time format only while shorten recent timestamps is on', async () => {
+    const { tab } = createHarness();
+
+    await tab.setControlValue('timestampRecentShort', true);
+
+    expect(isVisible(findRowByKey(getDefinitions(tab), 'timeFormat'))).toBe(
+      true
+    );
+
+    await tab.setControlValue('timestampRecentShort', false);
+
+    expect(isVisible(findRowByKey(getDefinitions(tab), 'timeFormat'))).toBe(
+      false
+    );
+  });
+
+  it('leaves desktop-only rows out of the tree on mobile, so no hidden row leads a group', () => {
+    Platform.isMobile = true;
+    try {
+      const { tab } = createHarness();
+      const definitions = getDefinitions(tab);
+      for (const key of ['coverNavigation', 'disableImageZoom']) {
+        expect(findRowByKey(definitions, key)).toBeUndefined();
+      }
+      const images = definitions.find((def) => def.name === 'Images');
+      expect(summarizeItems(images?.items)).toEqual([
+        { label: 'Trim letterbox bars', key: 'trimLetterboxBars' },
+        { label: 'Dim images in dark mode', key: 'dimImagesInDarkMode' },
+        { label: 'Disable image viewer', key: 'imageViewerDisabled' },
+        { label: 'Disable image navigation', key: 'disableImageNavigation' },
+      ]);
+    } finally {
+      Platform.isMobile = false;
+    }
   });
 });

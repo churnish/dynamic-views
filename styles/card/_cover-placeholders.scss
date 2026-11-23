@@ -8,7 +8,7 @@
   }
 }
 
-/* Show placeholder for top/bottom covers in Grid. At (0,6,0) it clears the hide above but yields the height to the trim-state rules in _grid-view.scss and card/_cover-elements.scss — the same height, since the trimmed one uses this formula and equalizeRowRatios clears the row variable wherever the others apply. */
+/* Show placeholder for top/bottom covers in Grid. At (0,6,0) it clears the hide above but yields the height to the trim-state rules in _grid-view.scss and card/_cover-elements.scss — the height comes from the trim-state rules, and the trimmed one no longer shares this formula; the others still match it, since equalizeRowRatios clears the row variable wherever they apply. */
 .dynamic-views
   .dynamic-views-grid
   .card:is(.card-cover-top, .card-cover-bottom).image-format-cover

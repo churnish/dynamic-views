@@ -106,7 +106,8 @@ body:is(#{$grid-covers-untrimmed})
    the cap itself or trimming stretches the row past the height the slider asked
    for. Measured before the cap at a slider of 0.5 with a row ratio of 0.9:
    cover-top 100px, cover-bottom 180px. Matches cover-top in _grid-view.scss and
-   poster in _poster.scss, both of which have carried the cap. */
+   poster in _poster.scss, both of which have carried the cap.
+   Until its row or its own image has a known shape the cover is 0 tall — Masonry's collapse in card/_cover.scss, keyed on the same variable, made row-aware by the row variable. */
 body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
@@ -118,7 +119,10 @@ body:not(#{$grid-covers-untrimmed})
     min(
         var(
           --row-cover-aspect-ratio,
-          var(--actual-aspect-ratio, var(--dynamic-views-image-aspect-ratio))
+          var(
+            --actual-aspect-ratio,
+            var(--dynamic-views-unknown-cover-ratio, 0)
+          )
         ),
         var(--dynamic-views-image-aspect-ratio)
       ) *
@@ -126,7 +130,7 @@ body:not(#{$grid-covers-untrimmed})
   );
 }
 
-/* A failed image's placeholder takes its row or the slider, never its failure ratio. height and min-height 0 are what beat the cover-bottom placeholder base rule's slider min-height. */
+/* A placeholder shows only in a row with a known image shape, at the row's height, never its own failure ratio; a row with none stays collapsed. height and min-height 0 are what beat the cover-bottom placeholder base rule's slider min-height. */
 body:not(#{$grid-covers-untrimmed})
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
@@ -136,7 +140,10 @@ body:not(#{$grid-covers-untrimmed})
   min-height: 0;
   padding-top: calc(
     min(
-        var(--row-cover-aspect-ratio, var(--dynamic-views-image-aspect-ratio)),
+        var(
+          --row-cover-aspect-ratio,
+          var(--dynamic-views-unknown-cover-ratio, 0)
+        ),
         var(--dynamic-views-image-aspect-ratio)
       ) *
       100%
@@ -170,7 +177,8 @@ body:not(#{$grid-covers-untrimmed})
     height: 100%;
     z-index: 1;
     object-fit: cover;
-    object-position: center center;
+    /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
+    object-position: var(--dynamic-views-cover-object-position, center);
     border-radius: 0; /* Override theme styles; container handles border-radius */
     opacity: 0;
     transition: opacity var(--dynamic-views-anim-duration-moderate) ease;
@@ -206,10 +214,10 @@ body:not(#{$grid-covers-untrimmed})
 }
 
 /* Cover hover zoom — desktop only, enabled by default, disabled via the
-   Disable image zoom toggle under Cover. Uses interact-hover, the hover-only card class, so a finger
+   Disable image zoom toggle. Uses interact-hover, the hover-only card class, so a finger
    press never zooms; a trackpad or hovering pen zooms only on desktop, never
    on mobile even though both can set interact-hover there too. */
-body:not(.dynamic-views-cover-disable-hover-zoom):not(.is-mobile)
+body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
   .card-cover:not(.card-cover-slideshow):not(.multi-image)
@@ -218,7 +226,7 @@ body:not(.dynamic-views-cover-disable-hover-zoom):not(.is-mobile)
   transform: scale(1.05);
 }
 
-body:not(.dynamic-views-cover-disable-hover-zoom):not(.is-mobile)
+body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
   :is(.card-cover-slideshow, .card-cover.multi-image)
@@ -235,7 +243,8 @@ body:not(.dynamic-views-cover-disable-hover-zoom):not(.is-mobile)
 .dynamic-views {
   &.image-fit-contain .card.image-format-cover .card-cover img {
     object-fit: contain;
-    object-position: center;
+    /* Snippet hook for where the image sits in its box, replacing the removed Crop alignment setting */
+    object-position: var(--dynamic-views-cover-object-position, center);
     position: relative;
     border-radius: 0; /* Override theme styles; container handles border-radius */
   }

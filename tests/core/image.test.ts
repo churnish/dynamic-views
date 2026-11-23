@@ -5,7 +5,9 @@ import {
   getImageDisplayName,
   stripWikilinkSyntax,
   processImagePaths,
+  resolveInlineImageSrc,
   resolveInternalImagePaths,
+  toInlineImageReference,
 } from '../../src/core/image';
 import { App, TFile } from 'obsidian';
 
@@ -226,6 +228,11 @@ describe('image', () => {
       expect(processImagePaths([thumbnail]).externalUrls).toEqual([thumbnail]);
     });
 
+    // `.ico` is an Icon property extension only — the image property keeps Obsidian's own list
+    it('should reject an .ico path', () => {
+      expect(processImagePaths(['favicon.ico']).internalPaths).toEqual([]);
+    });
+
     // Broken-URL bookkeeping compares these strings against img.src, which the
     // browser normalizes on assignment — so they must already be in that form.
     describe('serializes external URLs the way img.src reads them back', () => {
@@ -267,6 +274,82 @@ describe('image', () => {
 
         expect(externalUrls).toEqual(['https://exa mple.com/a.png']);
       });
+    });
+  });
+
+  describe('toInlineImageReference', () => {
+    it.each([
+      ['a bare path', 'icons/x.png'],
+      ['a wikilink', '[[icons/x.png]]'],
+      ['an embed with a caption', '![[icons/x.png|cap]]'],
+    ])('gives the path of %s', (_label, value) => {
+      expect(toInlineImageReference(value)).toBe('icons/x.png');
+    });
+
+    it('accepts .ico', () => {
+      expect(toInlineImageReference('favicon.ico')).toBe('favicon.ico');
+    });
+
+    it('gives null for a file without an image extension', () => {
+      expect(toInlineImageReference('document.pdf')).toBeNull();
+    });
+
+    it('gives an https URL in its serialized form', () => {
+      expect(toInlineImageReference('https://Example.COM/my icon.png')).toBe(
+        'https://example.com/my%20icon.png'
+      );
+    });
+
+    it('gives null for a YouTube page URL', () => {
+      expect(
+        toInlineImageReference('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+      ).toBeNull();
+    });
+
+    it('gives null for empty input', () => {
+      expect(toInlineImageReference('')).toBeNull();
+      expect(toInlineImageReference('   ')).toBeNull();
+    });
+  });
+
+  describe('resolveInlineImageSrc', () => {
+    let mockApp: App;
+
+    beforeEach(() => {
+      mockApp = new App();
+    });
+
+    it('gives the resource path of a resolved link', () => {
+      mockApp.metadataCache.getFirstLinkpathDest = vi
+        .fn()
+        .mockReturnValue({ extension: 'ico' });
+      mockApp.vault.getResourcePath = vi
+        .fn()
+        .mockReturnValue('app://local/favicon.ico?1');
+
+      expect(resolveInlineImageSrc('favicon.ico', 'note.md', mockApp)).toBe(
+        'app://local/favicon.ico?1'
+      );
+      expect(mockApp.metadataCache.getFirstLinkpathDest).toHaveBeenCalledWith(
+        'favicon.ico',
+        'note.md'
+      );
+    });
+
+    it('gives null for a link that names no file', () => {
+      mockApp.metadataCache.getFirstLinkpathDest = vi
+        .fn()
+        .mockReturnValue(null);
+
+      expect(resolveInlineImageSrc('late.png', 'note.md', mockApp)).toBeNull();
+    });
+
+    it('passes a URL through without touching the vault', () => {
+      mockApp.metadataCache.getFirstLinkpathDest = vi.fn();
+      const url = 'https://example.com/favicon.ico';
+
+      expect(resolveInlineImageSrc(url, 'note.md', mockApp)).toBe(url);
+      expect(mockApp.metadataCache.getFirstLinkpathDest).not.toHaveBeenCalled();
     });
   });
 

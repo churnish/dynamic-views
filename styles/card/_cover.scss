@@ -207,10 +207,11 @@
    height comes from the slider and is known before anything loads, so there is
    nothing to collapse. The fixed-height rule below cannot be relied on to win —
    it carries one more element but one fewer class, so this selector outranks
-   it. */
+   it.
+   Grid states this collapse row-aware, through the fallback chains of its trim rules in _grid-view.scss and card/_cover-elements.scss — do not add a Grid copy of this rule, which would collapse a card its row has opened. */
 body:not(
-    .dynamic-views-trim-cover-bars-grid,
-    .dynamic-views-trim-cover-bars-none
+    .dynamic-views-trim-letterbox-bars-grid,
+    .dynamic-views-trim-letterbox-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
@@ -226,16 +227,16 @@ body:not(
 
 /* Masonry under contain fit, trimming off: use slider value (top/bottom bars visible) */
 body:is(
-    .dynamic-views-trim-cover-bars-grid,
-    .dynamic-views-trim-cover-bars-none
+    .dynamic-views-trim-letterbox-bars-grid,
+    .dynamic-views-trim-letterbox-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain
   .card.card-cover-top.image-format-cover
   .card-cover,
 body:is(
-    .dynamic-views-trim-cover-bars-grid,
-    .dynamic-views-trim-cover-bars-none
+    .dynamic-views-trim-letterbox-bars-grid,
+    .dynamic-views-trim-letterbox-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain

@@ -19,6 +19,8 @@ import {
   getFirstBasesPropertyValue,
 } from './property-extraction';
 import { getFirstImageCandidate } from './content-loader';
+import { toInlineImageReference } from './image';
+import { toInlineValueMarker } from './inline-value-marker';
 import { isCssColor } from './css-color';
 import { colorPropertyVar, VIEW_COLOR_SETTINGS } from './view-colors';
 import {
@@ -47,6 +49,8 @@ import {
   isModifiedTimeProperty,
   isPathProperty,
   isTagProperty,
+  resolveCreatedTimeProperty,
+  resolveModifiedTimeProperty,
 } from './property-helpers';
 
 /** Validate if a string is a valid URI. Blocks dangerous schemes (javascript:, data:, vbscript:). */
@@ -198,8 +202,8 @@ interface SmartTimestampSwap {
 
 /**
  * Resolve the swap smart timestamps would perform, or null when there is
- * nothing to act on: the feature is off, either timestamp setting is empty, or
- * the sort is by neither timestamp.
+ * nothing to act on: the feature is off, or the sort is by neither timestamp.
+ * An empty timestamp setting stands for the file's own timestamp.
  */
 function resolveSmartTimestampSwap(
   sortMethod: string,
@@ -210,19 +214,15 @@ function resolveSmartTimestampSwap(
     return null;
   }
 
-  // Prerequisite: both settings must be populated
-  if (!settings.createdTimeProperty || !settings.modifiedTimeProperty) {
-    return null;
-  }
-
-  const createdProp = settings.createdTimeProperty;
-  const modifiedProp = settings.modifiedTimeProperty;
+  const createdProp = resolveCreatedTimeProperty(settings.createdTimeProperty);
+  const modifiedProp = resolveModifiedTimeProperty(
+    settings.modifiedTimeProperty
+  );
   const createdStripped = stripNotePrefix(createdProp);
   const modifiedStripped = stripNotePrefix(modifiedProp);
 
   // Collect all known name forms for each timestamp.
-  // Bases getOrder() uses "note." prefix for YAML properties, getSort() uses
-  // internal names (file.mtime), and settings use display names (modified time).
+  // Bases getOrder() uses the "note." prefix for YAML properties, getSortMethod() the sorted property's id (file.mtime, note.created), and a setting holds either spelling, or resolves to the file's own id (file.mtime) when empty.
   const createdForms = new Set([
     createdProp,
     createdStripped,
@@ -593,7 +593,13 @@ export function basesEntryToCardData(
       // ships — no id in `getIconIds()` is non-ASCII — but `addIcon` stores ids
       // verbatim, so a plugin registering an emoji id would win it here.
       const emoji = resolveEmojiValue(candidate);
-      if (emoji) cardData.emoji = emoji;
+      if (emoji) {
+        cardData.emoji = emoji;
+      } else {
+        // Last, though no order is load-bearing: a Lucide id has no `.`, `/` or `:`, and the emoji test rejects any non-emoji character, so no image reference can match either.
+        const iconImage = candidate ? toInlineImageReference(candidate) : null;
+        if (iconImage) cardData.iconImage = iconImage;
+      }
     }
   }
 
@@ -776,6 +782,10 @@ export function resolveBasesProperty(
     return null;
   }
 
+  // Ahead of the string branch, which would return a URL image() value as a bare URL
+  const inlineMarker = toInlineValueMarker(value);
+  if (inlineMarker) return inlineMarker;
+
   // Check if it's a date/datetime value - format regardless of property type
   const timestampData = extractTimestamp(value);
   if (timestampData) {
@@ -852,6 +862,9 @@ export function resolveBasesProperty(
   if (Array.isArray(data)) {
     const stringElements = data
       .map((item: unknown) => {
+        // Safe ahead of the null-item guard: the marker reads an item only once it is an image() or icon() value
+        const itemMarker = toInlineValueMarker(item);
+        if (itemMarker) return itemMarker;
         // Handle nested Bases objects with .data
         if (item && typeof item === 'object' && 'data' in item) {
           const nestedData = item.data;

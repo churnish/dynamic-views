@@ -98,19 +98,19 @@ describe('applyDisplayStyles', () => {
     ).toBe(false);
   });
 
-  it('writes the overlay blur class while Overlay blur is on', () => {
+  it('writes the dim images class while Dim images in dark mode is on', () => {
     applyDisplayStyles([document], {
       ...DISPLAY_SETTINGS,
-      posterOverlayBlur: true,
+      dimImagesInDarkMode: true,
     });
     expect(
-      document.body.classList.contains('dynamic-views-poster-overlay-blur')
+      document.body.classList.contains('dynamic-views-dim-images-in-dark-mode')
     ).toBe(true);
 
     applyDisplayStyles([document], DISPLAY_SETTINGS);
 
     expect(
-      document.body.classList.contains('dynamic-views-poster-overlay-blur')
+      document.body.classList.contains('dynamic-views-dim-images-in-dark-mode')
     ).toBe(false);
   });
 
@@ -135,12 +135,12 @@ describe('applyDisplayStyles', () => {
 
     applyDisplayStyles(
       [document],
-      { ...DISPLAY_SETTINGS, posterOverlayBlur: true },
+      { ...DISPLAY_SETTINGS, dimImagesInDarkMode: true },
       new Set(['folderCommands'])
     );
 
     expect(
-      document.body.classList.contains('dynamic-views-poster-overlay-blur')
+      document.body.classList.contains('dynamic-views-dim-images-in-dark-mode')
     ).toBe(false);
   });
 
@@ -149,12 +149,12 @@ describe('applyDisplayStyles', () => {
 
     applyDisplayStyles(
       [document],
-      { ...DISPLAY_SETTINGS, posterOverlayBlur: true },
-      new Set(['folderCommands', 'posterOverlayBlur'])
+      { ...DISPLAY_SETTINGS, dimImagesInDarkMode: true },
+      new Set(['folderCommands', 'dimImagesInDarkMode'])
     );
 
     expect(
-      document.body.classList.contains('dynamic-views-poster-overlay-blur')
+      document.body.classList.contains('dynamic-views-dim-images-in-dark-mode')
     ).toBe(true);
   });
 });

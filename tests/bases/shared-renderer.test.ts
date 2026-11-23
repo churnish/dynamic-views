@@ -12,6 +12,7 @@ import type { CardData } from '../../src/core/card-data';
 
 // Mock all transitive dependencies of shared-renderer.ts
 vi.mock('../../src/core/text-preview-dom', () => ({
+  initializeTextPreviewClampForCards: vi.fn(),
   setTextPreviewContent: vi.fn(),
   updateTextPreviewDOM: vi.fn(),
 }));
@@ -43,14 +44,15 @@ vi.mock('../../src/core/context-menu', () => ({
   showFileContextMenu: vi.fn(),
 }));
 vi.mock('../../src/core/scroll-gradient', () => ({
+  initializeScrollGradientsForCards: vi.fn(),
   updateScrollGradient: vi.fn(),
+  updateVerticalScrollGradient: vi.fn(),
   setupScrollGradients: vi.fn(),
   setupVerticalScrollGradient: vi.fn(),
 }));
 vi.mock('../../src/core/render-utils', () => ({
   getTimestampIcon: vi.fn(),
   isTimestampProperty: vi.fn(),
-  splitDateSegments: vi.fn(() => []),
 }));
 // The gap write's contract is when it drops the cached gap, not the read, which tests/utils/card-spacing.test.ts covers.
 vi.mock('../../src/utils/card-spacing', () => ({
@@ -136,13 +138,7 @@ vi.mock('../../src/core/notebook-navigator', async (importOriginal) => ({
   navigateToFolderInNotebookNavigator: vi.fn(),
   revealFileInNotebookNavigator: vi.fn(),
 }));
-vi.mock('../../src/core/property-measure', () => ({
-  measureCardPairsBatch: vi.fn(),
-  registerCardMeasurementIdentity: vi.fn(),
-}));
-vi.mock('../../src/core/content-visibility', () => ({
-  CONTENT_HIDDEN_CLASS: 'content-hidden',
-}));
+// src/core/content-visibility is deliberately NOT mocked: the card size observer suite asserts on the stale responsive class record the renderer writes into it.
 // The property-name predicates stay real: the renderer resolves which tag list a property shows through them, and stubs would render no tags at all.
 vi.mock('../../src/core/property-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/core/property-helpers')>()),
@@ -189,7 +185,6 @@ import {
   setupSequentialFallback,
 } from '../../src/core/image-loader';
 import { frameRaw } from '../../src/core/frame-state';
-import { measureCardPairsBatch } from '../../src/core/property-measure';
 import { findLinksInText } from '../../src/utils/link-parser';
 import { createPreloadBrokenHandler } from '../../src/core/slideshow';
 import { setViewerImageSet } from '../../src/core/image-viewer';
@@ -198,9 +193,19 @@ import {
   getFileTypeIcon,
 } from '../../src/utils/file-extension';
 import { clipPosterStaticOverflowBatch } from '../../src/core/poster';
+import { initializeTextPreviewClampForCards } from '../../src/core/text-preview-dom';
+import {
+  initializeScrollGradientsForCards,
+  updateVerticalScrollGradient,
+} from '../../src/core/scroll-gradient';
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import { showFileContextMenu } from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import { COMPACT_BREAKPOINT } from '../../src/core/constants';
+import {
+  hasStaleResponsiveClasses,
+  markStaleResponsiveClasses,
+} from '../../src/core/content-visibility';
 import type { ResolvedSettings } from '../../src/types';
 import type { ParsedLink } from '../../src/utils/link-parser';
 import {
@@ -2383,34 +2388,73 @@ describe('renderCard — stand-in poster, backdrop and thumbnail', () => {
 });
 
 describe('applyViewContainerStyles — embedded height cap', () => {
+  /** The variable the cap rule in _grid-masonry-shared.scss reads after the user hook. */
+  const CAP_VAR = '--dynamic-views-embedded-height-setting';
+
   it.each([
     ['internal-embed bases-embed'],
     ['block-language-base bases-embed'],
-  ])('caps the scroller inside %s', (embedClass) => {
+  ])('writes the cap on the scroller inside %s', (embedClass) => {
     const { container, scrollEl } = mountView({ embedClass });
 
     applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
 
-    expect(scrollEl.style.maxHeight).toBe('520px');
+    expect(scrollEl.style.getPropertyValue(CAP_VAR)).toBe('520px');
   });
 
-  it('leaves a standalone view uncapped', () => {
-    const { container, scrollEl } = mountView();
+  it('writes the 800 default when the view stores nothing', () => {
+    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+
+    applyViewContainerStyles(container, viewSettings());
+
+    expect(scrollEl.style.getPropertyValue(CAP_VAR)).toBe('800px');
+  });
+
+  // The stylesheet owns the cap, so a snippet's variable can win over it; an inline max-height, or a write of the hook variable, would outrank the snippet
+  it('leaves max-height and the user hook variable to the stylesheet', () => {
+    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
 
     applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
 
     expect(scrollEl.style.maxHeight).toBe('');
+    expect(
+      scrollEl.style.getPropertyValue('--dynamic-views-embedded-height')
+    ).toBe('');
   });
 
-  // The element outlives the view, so a cap left from an embed would silently
-  // shorten whatever renders next.
-  it('releases a stale cap when the view is no longer embedded', () => {
-    const { container, scrollEl } = mountView();
-    scrollEl.style.maxHeight = '300px';
+  // 0 is the "no cap" sentinel an empty field parses to, not a zero-height
+  // embed — an embed that drops back to it must lose the cap the previous
+  // render wrote.
+  it('removes the cap when the view returns to no limit', () => {
+    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 400 }));
+    expect(scrollEl.style.getPropertyValue(CAP_VAR)).toBe('400px');
+
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 0 }));
+
+    expect(scrollEl.style.getPropertyValue(CAP_VAR)).toBe('');
+  });
+
+  // An absent key resolves to the template's raw number, which a hand-edited data.json can make negative or fractional
+  it.each([
+    [-5, ''],
+    [12.7, '13px'],
+  ])('parses a template cap of %j to %j', (embeddedHeight, expected) => {
+    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight }));
+
+    expect(scrollEl.style.getPropertyValue(CAP_VAR)).toBe(expected);
+  });
+
+  it('skips the write when the cap is unchanged', () => {
+    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
+    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
+    const setProperty = vi.spyOn(scrollEl.style, 'setProperty');
 
     applyViewContainerStyles(container, viewSettings({ embeddedHeight: 520 }));
 
-    expect(scrollEl.style.maxHeight).toBe('');
+    expect(setProperty).not.toHaveBeenCalledWith(CAP_VAR, expect.anything());
   });
 
   it('clears the cap at teardown', () => {
@@ -2419,20 +2463,7 @@ describe('applyViewContainerStyles — embedded height cap', () => {
 
     clearViewContainerStyles(container);
 
-    expect(scrollEl.style.maxHeight).toBe('');
-  });
-
-  // 0 is the "no cap" sentinel an empty field parses to, not a zero-height
-  // embed — an embed that drops back to it must lose the cap the previous
-  // render wrote.
-  it('clears the cap when an embedded view returns to the no-limit position', () => {
-    const { container, scrollEl } = mountView({ embedClass: EMBED_WRAPPER });
-    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 400 }));
-    expect(scrollEl.style.maxHeight).toBe('400px');
-
-    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 0 }));
-
-    expect(scrollEl.style.maxHeight).toBe('');
+    expect(scrollEl.style.getPropertyValue(CAP_VAR)).toBe('');
   });
 });
 
@@ -2569,7 +2600,7 @@ describe('applyViewContainerStyles — embed wrapper writes', () => {
   it('marks the wrapper and writes the chrome offset', () => {
     const { container, embedEl } = mountView({ embedClass: EMBED_WRAPPER });
 
-    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 400 }));
+    applyViewContainerStyles(container, viewSettings());
 
     expect(embedEl!.classList.contains('dynamic-views-embed')).toBe(true);
     expect(
@@ -2577,10 +2608,10 @@ describe('applyViewContainerStyles — embed wrapper writes', () => {
     ).toBe('0px');
   });
 
-  // The wrapper is Obsidian-owned and outlives the view.
+  // The wrapper is Obsidian-owned and outlives the view, and the stylesheet's embedded height cap keys on the marker, so a marker left behind would cap whatever renders next.
   it('releases both wrapper writes at teardown', () => {
     const { container, embedEl } = mountView({ embedClass: EMBED_WRAPPER });
-    applyViewContainerStyles(container, viewSettings({ embeddedHeight: 400 }));
+    applyViewContainerStyles(container, viewSettings());
 
     clearViewContainerStyles(container);
 
@@ -2920,8 +2951,12 @@ describe('renderCard — promoted marker slot', () => {
     );
 
     const row = rowOf(el);
-    expect(row!.querySelector('.card-title-emoji')!.textContent).toBe('🎉');
-    expect(row!.querySelector('.card-title-icon')).toBeNull();
+    expect(row!.querySelectorAll('.card-title-icon')).toHaveLength(1);
+    const glyphs = row!.querySelectorAll(
+      '.card-title-icon.is-custom > svg.dynamic-views-emoji-glyph'
+    );
+    expect(glyphs).toHaveLength(1);
+    expect(glyphs[0].textContent).toBe('🎉');
   });
 
   // No marker resolves, so a header here would be a phantom gap.
@@ -3127,7 +3162,6 @@ describe('renderCard — icon position', () => {
     // Above, not below: the block is a column flex, so DOM order is paint order.
     expect(blockEl.firstElementChild!.className).toBe('card-title-markers');
     expect(el.querySelector('.card-title .card-title-icon')).toBeNull();
-    expect(el.querySelector('.card-title .card-title-emoji')).toBeNull();
   });
 
   it('keeps the extension badge beside the title when the glyph moves up', () => {
@@ -3163,6 +3197,38 @@ describe('renderCard — icon position', () => {
     expect(host.classList).toContain('card-content');
     expect(host.classList).toContain('marker-host');
     expect(el.classList).toContain('has-promoted-markers');
+  });
+
+  // The Left gutter is one icon wide, so a run would run into the card text.
+  it('draws only the first emoji of a run under Left', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ emoji: '🎉 ❤️🔥' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'left' })
+    );
+
+    const glyphs = el.querySelectorAll(
+      '.card-title-markers .card-title-icon > svg.dynamic-views-emoji-glyph'
+    );
+    expect(glyphs).toHaveLength(1);
+    expect(glyphs[0].textContent).toBe('🎉');
+    expect(glyphs[0].getAttribute('viewBox')).toBe('0 0 100 100');
+  });
+
+  it('draws the whole emoji run under Top', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ emoji: '🎉 ❤️🔥' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+
+    expect(
+      el.querySelectorAll(
+        '.card-title-markers .card-title-icon > svg.dynamic-views-emoji-glyph'
+      )
+    ).toHaveLength(3);
   });
 
   it('homes a Left row on the body when the card has no title', () => {
@@ -3299,7 +3365,7 @@ describe('title emoji', () => {
       ...over,
     }) as ResolvedSettings;
 
-  /** Card shaped like the render path leaves it, for the surgical-update path. */
+  /** Card shaped like the render path leaves it, for the surgical-update path: the one icon slot, keyed by the glyph it holds. */
   function buildCard(marker?: 'icon' | 'emoji'): HTMLElement {
     const cardEl = document.createElement('div');
     cardEl.className = 'card';
@@ -3307,16 +3373,19 @@ describe('title emoji', () => {
     titleEl.className = 'card-title';
     const textEl = document.createElement('span');
     textEl.className = 'card-title-text';
-    if (marker === 'icon') {
+    if (marker) {
       const iconEl = document.createElement('span');
       iconEl.className = 'card-title-icon is-custom';
-      iconEl.setAttribute('data-icon', 'lucide-mails');
+      if (marker === 'icon') {
+        iconEl.setAttribute('data-icon', 'lucide-mails');
+        iconEl.dataset.glyph = 'lucide:lucide-mails';
+      } else {
+        iconEl.dataset.glyph = 'emoji:🎉';
+        iconEl
+          .createSvg('svg', { cls: 'dynamic-views-emoji-glyph' })
+          .createSvg('text').textContent = '🎉';
+      }
       textEl.appendChild(iconEl);
-    } else if (marker === 'emoji') {
-      const emojiEl = document.createElement('span');
-      emojiEl.className = 'card-title-emoji';
-      emojiEl.textContent = '🎉 ';
-      textEl.appendChild(emojiEl);
     }
     textEl.appendChild(document.createTextNode('Note'));
     titleEl.appendChild(textEl);
@@ -3330,10 +3399,13 @@ describe('title emoji', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue(null);
   });
 
-  const emojiOf = (el: HTMLElement) =>
-    el.querySelector<HTMLElement>('.card-title-emoji');
+  /** The emoji glyphs the one icon slot holds. */
+  const glyphsOf = (el: HTMLElement) =>
+    el.querySelectorAll<SVGSVGElement>(
+      '.card-title-icon.is-custom > svg.dynamic-views-emoji-glyph'
+    );
 
-  it('builds an emoji span and no icon span', () => {
+  it('draws the emoji as a glyph in the icon slot', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData({ emoji: '🎉' }),
@@ -3341,24 +3413,27 @@ describe('title emoji', () => {
       settings()
     );
 
-    expect(emojiOf(el)).not.toBeNull();
-    expect(el.querySelector('.card-title-icon')).toBeNull();
+    expect(el.querySelectorAll('.card-title-icon')).toHaveLength(1);
+    expect(glyphsOf(el)).toHaveLength(1);
+    expect(glyphsOf(el)[0].textContent).toBe('🎉');
   });
 
-  // No trailing space: the span floats, and the gap comes from its own
-  // margin-right, matching the icon. A space on a float collapses away anyway.
-  it('holds the emoji alone, with no trailing space', () => {
+  // One svg per glyph, so a run wraps like text instead of overflowing the card
+  it('draws one glyph per emoji of a run', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
-      cardData({ emoji: '🎉' }),
+      cardData({ emoji: '🎉 🔥' }),
       NOTE_ENTRY,
       settings()
     );
 
-    expect(emojiOf(el)!.textContent).toBe('🎉');
+    const glyphs = glyphsOf(el);
+    expect(Array.from(glyphs, (svg) => svg.textContent)).toEqual(['🎉', '🔥']);
+    expect(glyphs[0].getAttribute('viewBox')).toBe('0 0 125 100');
+    expect(glyphs[1].getAttribute('viewBox')).toBe('0 0 100 100');
   });
 
-  // Without the gate on the icon chain, a non-Markdown file gets both markers.
+  // The emoji takes the slot the file-type icon would, so a non-Markdown file shows one marker
   it('suppresses the file-type icon', () => {
     vi.mocked(getFileTypeIcon).mockReturnValue('image');
 
@@ -3369,8 +3444,11 @@ describe('title emoji', () => {
       settings()
     );
 
-    expect(el.querySelectorAll('.card-title-icon')).toHaveLength(0);
-    expect(el.querySelectorAll('.card-title-emoji')).toHaveLength(1);
+    expect(el.querySelectorAll('.card-title-icon')).toHaveLength(1);
+    expect(glyphsOf(el)).toHaveLength(1);
+    expect(
+      el.querySelector('.card-title-icon')!.getAttribute('data-icon')
+    ).toBeNull();
   });
 
   it('renders the emoji inside the link when open-on-title is on', () => {
@@ -3382,11 +3460,13 @@ describe('title emoji', () => {
     );
 
     expect(
-      el.querySelector('a.card-title-text .card-title-emoji')
+      el.querySelector(
+        'a.card-title-text .card-title-icon > svg.dynamic-views-emoji-glyph'
+      )
     ).not.toBeNull();
   });
 
-  it('updateCardContent replaces an icon span with an emoji span', () => {
+  it('updateCardContent replaces an icon with an emoji in the same slot', () => {
     const cardEl = buildCard('icon');
 
     rendererFor(app).updateCardContent(
@@ -3396,16 +3476,17 @@ describe('title emoji', () => {
       settings()
     );
 
-    expect(cardEl.querySelector('.card-title-icon')).toBeNull();
+    expect(cardEl.querySelectorAll('.card-title-icon')).toHaveLength(1);
     // First child, not merely present: the build order is marker, ext, text.
     const textEl = cardEl.querySelector('.card-title-text')!;
     expect(
-      textEl.firstElementChild!.classList.contains('card-title-emoji')
+      textEl.firstElementChild!.classList.contains('card-title-icon')
     ).toBe(true);
-    expect(emojiOf(cardEl)!.textContent).toBe('🎉');
+    expect(glyphsOf(cardEl)).toHaveLength(1);
+    expect(glyphsOf(cardEl)[0].textContent).toBe('🎉');
   });
 
-  it('updateCardContent replaces an emoji span with an icon span', () => {
+  it('updateCardContent replaces an emoji with an icon', () => {
     const cardEl = buildCard('emoji');
 
     rendererFor(app).updateCardContent(
@@ -3415,7 +3496,8 @@ describe('title emoji', () => {
       settings()
     );
 
-    expect(emojiOf(cardEl)).toBeNull();
+    expect(glyphsOf(cardEl)).toHaveLength(0);
+    expect(cardEl.querySelectorAll('.card-title-icon')).toHaveLength(1);
     expect(
       cardEl
         .querySelector<HTMLElement>('.card-title-icon')!
@@ -3433,8 +3515,9 @@ describe('title emoji', () => {
       settings()
     );
 
-    expect(cardEl.querySelectorAll('.card-title-emoji')).toHaveLength(1);
-    expect(emojiOf(cardEl)!.textContent).toBe('🔥');
+    expect(cardEl.querySelectorAll('.card-title-icon')).toHaveLength(1);
+    expect(glyphsOf(cardEl)).toHaveLength(1);
+    expect(glyphsOf(cardEl)[0].textContent).toBe('🔥');
   });
 
   it('updateCardContent removes the emoji when nothing resolves', () => {
@@ -3447,12 +3530,11 @@ describe('title emoji', () => {
       settings()
     );
 
-    expect(emojiOf(cardEl)).toBeNull();
     expect(cardEl.querySelector('.card-title-icon')).toBeNull();
   });
 
   // The title's own text node must survive the marker swap — updateTitleText
-  // rewrites the first DIRECT text node, which the span's space is not.
+  // rewrites the first DIRECT text node, which the glyph's svg text is not.
   it('leaves the title text intact across a swap', () => {
     const cardEl = buildCard('emoji');
 
@@ -3463,11 +3545,225 @@ describe('title emoji', () => {
       settings()
     );
 
-    // No space between them: the gap is the emoji span's margin, not a
+    // No space between them: the gap is the icon slot's margin, not a
     // character, so the concatenated text content runs them together.
     expect(cardEl.querySelector('.card-title-text')!.textContent).toBe(
       '🔥Note'
     );
+  });
+});
+
+describe('title image', () => {
+  const RESOURCE_SRC = 'app://local/icons/x.png?1';
+
+  /** The render app plus the two vault lookups an icon image reference resolves through. */
+  const app = {
+    ...makeRenderApp(),
+    metadataCache: { getFirstLinkpathDest: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn(), getResourcePath: vi.fn() },
+  };
+
+  const cardData = (over: Partial<CardData> = {}, path = 'Note.md'): CardData =>
+    ({ path, title: 'Note', properties: [], ...over }) as unknown as CardData;
+
+  const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
+    ({
+      ...VIEW_DEFAULTS,
+      openOnTitle: false,
+      titleProperty: 'note.title',
+      iconPosition: 'title',
+      ...over,
+    }) as ResolvedSettings;
+
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    vi.mocked(getFileTypeIcon).mockReturnValue(null);
+    vi.mocked(getFileExtInfo).mockReturnValue(null);
+    app.metadataCache.getFirstLinkpathDest.mockReturnValue({
+      extension: 'png',
+    });
+    app.vault.getResourcePath.mockReturnValue(RESOURCE_SRC);
+  });
+
+  const imageOf = (el: HTMLElement) =>
+    el.querySelector<HTMLImageElement>('.card-title-icon.is-custom > img');
+
+  it('draws a resolved reference as an img in the title', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    const img = el.querySelector<HTMLImageElement>(
+      '.card-title-text > .card-title-icon.is-custom > img'
+    );
+    expect(img!.getAttribute('src')).toBe(RESOURCE_SRC);
+    expect(img!.getAttribute('alt')).toBe('');
+    expect(app.metadataCache.getFirstLinkpathDest).toHaveBeenCalledWith(
+      'icons/x.png',
+      'Note.md'
+    );
+  });
+
+  it('draws a resolved reference as an img in the Top row', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+
+    expect(
+      el
+        .querySelector<HTMLImageElement>(
+          '.card-title-markers > .card-title-icon.is-custom > img'
+        )!
+        .getAttribute('src')
+    ).toBe(RESOURCE_SRC);
+    expect(el.querySelector('.card-title .card-title-icon')).toBeNull();
+  });
+
+  // A file created after its note resolves on a later draw; until then the slot holds nothing
+  it('builds no img and no row for a reference naming no file', () => {
+    app.metadataCache.getFirstLinkpathDest.mockReturnValue(null);
+
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconImage: 'late.png' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.querySelector('.card-title-icon')).toBeNull();
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+  });
+
+  it('switches image, emoji, Lucide and image in place with no stale child', () => {
+    const renderer = rendererFor(app);
+    const { el } = renderer.renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings()
+    );
+    const update = (over: Partial<CardData>) =>
+      renderer.updateCardContent(el, cardData(over), NOTE_ENTRY, settings());
+    const slots = () => el.querySelectorAll<HTMLElement>('.card-title-icon');
+    const emojiGlyphs = () =>
+      el.querySelectorAll('.card-title-icon > svg.dynamic-views-emoji-glyph');
+
+    update({ emoji: '🎉' });
+    expect(slots()).toHaveLength(1);
+    expect(el.querySelector('img')).toBeNull();
+    expect(emojiGlyphs()).toHaveLength(1);
+
+    update({ icon: 'lucide-mails' });
+    expect(slots()).toHaveLength(1);
+    expect(emojiGlyphs()).toHaveLength(0);
+    expect(slots()[0].getAttribute('data-icon')).toBe('lucide-mails');
+    expect(slots()[0].classList.contains('is-custom')).toBe(true);
+
+    update({ iconImage: 'icons/x.png' });
+    expect(slots()).toHaveLength(1);
+    expect(emojiGlyphs()).toHaveLength(0);
+    expect(slots()[0].children).toHaveLength(1);
+    expect(imageOf(el)!.getAttribute('src')).toBe(RESOURCE_SRC);
+  });
+
+  it('keeps the same img when the reference is unchanged', () => {
+    const renderer = rendererFor(app);
+    const { el } = renderer.renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings()
+    );
+    const before = imageOf(el);
+
+    renderer.updateCardContent(
+      el,
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    expect(imageOf(el)).toBe(before);
+  });
+
+  // A failed image would otherwise leave an empty box, and an empty row under Top
+  it('drops a failed image with its Top row', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+    vi.mocked(initializeTextPreviewClampForCards).mockClear();
+    vi.mocked(initializeScrollGradientsForCards).mockClear();
+
+    imageOf(el)!.dispatchEvent(new Event('error'));
+
+    expect(el.querySelector('.card-title-icon')).toBeNull();
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+    expect(el.querySelector('.card-title')).not.toBeNull();
+    // The passes an in-place content change runs, since the card's outer box may not change
+    expect(initializeTextPreviewClampForCards).toHaveBeenCalledWith([el]);
+    expect(initializeScrollGradientsForCards).toHaveBeenCalledWith([el]);
+  });
+
+  it('gives a non-Markdown card its file-type icon back when the image fails', () => {
+    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }, 'Note.pdf'),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+    imageOf(el)!.dispatchEvent(new Event('error'));
+
+    const slots = el.querySelectorAll<HTMLElement>('.card-title-icon');
+    expect(slots).toHaveLength(1);
+    expect(slots[0].getAttribute('data-icon')).toBe('image');
+    expect(slots[0].classList.contains('is-custom')).toBe(false);
+    expect(slots[0].querySelector('img')).toBeNull();
+    expect(el.querySelector('.card-title-markers')).toBeNull();
+  });
+
+  it('ignores the error of an img whose src was cleared', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+    const img = imageOf(el)!;
+
+    img.removeAttribute('src');
+    img.dispatchEvent(new Event('error'));
+
+    expect(imageOf(el)).toBe(img);
+    expect(el.querySelector('.card-title-markers')).not.toBeNull();
+  });
+
+  it('ignores the error of a detached img', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconImage: 'icons/x.png' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+    const img = imageOf(el)!;
+
+    el.remove();
+    img.dispatchEvent(new Event('error'));
+
+    expect(imageOf(el)).toBe(img);
+    expect(el.querySelector('.card-title-markers')).not.toBeNull();
   });
 });
 
@@ -3509,6 +3805,21 @@ describe('renderCard — multi-glyph emoji cover', () => {
     ).toBe('3');
     expect(box!.firstElementChild!.textContent).toBe('🎉🔥✨');
   });
+
+  // jsdom has no canvas, so the calibration takes its fallback, whose font size is the reference size
+  it('scales the emoji by the calibrated font size', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    const box = el.querySelector<HTMLElement>('.dynamic-views-image-emoji');
+    expect(box!.style.getPropertyValue('--dynamic-views-emoji-scale')).toBe(
+      '1'
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -3549,9 +3860,8 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       imageFormat,
       imagePosition: 'top',
       imageProperty: 'note.image',
-      coverDisableNavigation: false,
+      disableImageNavigation: false,
       coverNavigation,
-      thumbnailDisableNavigation: false,
     }) as ResolvedSettings;
 
   const container = useCardContainer();
@@ -3845,8 +4155,7 @@ describe('renderCard — sequential image fallback', () => {
       imageFormat,
       imagePosition: 'top',
       imageProperty: 'note.image',
-      coverDisableNavigation: true,
-      thumbnailDisableNavigation: true,
+      disableImageNavigation: true,
     }) as ResolvedSettings;
 
   const container = useCardContainer();
@@ -3960,6 +4269,11 @@ describe('SharedCardRenderer.cleanup — Mod preview suppression', () => {
     urlButtonRerenderController: new Map(),
     viewerCleanupFns: new Map(),
     viewerClones: new Map(),
+    cancelImageChangeFrame: vi.fn(),
+    imageRowCards: new Set(),
+    imageSubtitleCards: new Set(),
+    rowCardsWhileHidden: new Set(),
+    subtitleCardsWhileHidden: new Set(),
   });
 
   it('keeps the suppression through a per-render cleanup, which a Mod+Backspace delete triggers while Mod is still down', () => {
@@ -4035,7 +4349,7 @@ describe('SharedCardRenderer — per-card cleanup', () => {
         imageFormat: 'cover',
         imagePosition: 'top',
         imageProperty: 'note.image',
-        coverDisableNavigation: false,
+        disableImageNavigation: false,
         coverNavigation: 'slide',
       })
     );
@@ -4072,10 +4386,21 @@ describe('SharedCardRenderer — card size observer', () => {
       RecordingResizeObserver.instances.push(this);
     }
 
-    /** One entry per card, as a real delivery hands over for the cards that resized. */
-    deliver(cards: HTMLElement[]): void {
+    /** One entry per card, as a real delivery hands over for the cards that resized. Each entry's border box is the card's pinned size, unless `inlineSizes` gives a card's width as the browser reports it, unrounded. */
+    deliver(cards: HTMLElement[], inlineSizes: number[] = []): void {
       this.callback(
-        cards.map((target) => ({ target }) as unknown as ResizeObserverEntry),
+        cards.map(
+          (target, i) =>
+            ({
+              target,
+              borderBoxSize: [
+                {
+                  inlineSize: inlineSizes[i] ?? target.offsetWidth,
+                  blockSize: target.offsetHeight,
+                },
+              ],
+            }) as unknown as ResizeObserverEntry
+        ),
         this
       );
     }
@@ -4118,7 +4443,6 @@ describe('SharedCardRenderer — card size observer', () => {
     (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
       RecordingResizeObserver;
     stubPropertyRendering();
-    vi.mocked(measureCardPairsBatch).mockClear();
     vi.mocked(clipPosterStaticOverflowBatch).mockClear();
     // An imageless poster card is clippable only inside a Grid
     container().classList.add('dynamic-views-grid');
@@ -4204,7 +4528,7 @@ describe('SharedCardRenderer — card size observer', () => {
     expect(wide.classList.contains('compact-mode')).toBe(false);
   });
 
-  it('measures every resized card in one batch, and clips only the clippable cards whose size changed', () => {
+  it('clips only the clippable cards whose size changed', () => {
     const renderer = rendererFor(app);
     const render = (settings: ResolvedSettings) =>
       renderer.renderCard(container(), cardData(), NOTE_ENTRY, settings).el;
@@ -4215,17 +4539,11 @@ describe('SharedCardRenderer — card size observer', () => {
     const observer = onlyObserver();
     // The first delivery records each poster card's clip size
     observer.deliver([grown, unchanged, notPoster]);
-    vi.mocked(measureCardPairsBatch).mockClear();
     vi.mocked(clipPosterStaticOverflowBatch).mockClear();
 
     setCardSize(grown, 320, 420);
     observer.deliver([grown, unchanged, notPoster]);
 
-    expectSameCards(onlyBatch(vi.mocked(measureCardPairsBatch)), [
-      grown,
-      unchanged,
-      notPoster,
-    ]);
     expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [
       grown,
     ]);
@@ -4246,10 +4564,216 @@ describe('SharedCardRenderer — card size observer', () => {
 
     onlyObserver().deliver([visible, hidden, unsized]);
 
-    expectSameCards(onlyBatch(vi.mocked(measureCardPairsBatch)), [visible]);
     expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [
       visible,
     ]);
+  });
+
+  // The delivery a hidden card spends does not come again unless its reveal resizes it, so the observer writes a hidden card's classes from the delivery's own width, reading no size inside the subtree the browser skipped, and records only a card whose thumbnail width it has never read, for a later pass to sync. Several widths below are sub-pixel, so a comparison through the rounded offsetWidth fails them.
+  describe('stale responsive class record', () => {
+    /** A card with no image source, so no thumbnail, rendered against the default compact breakpoint and pinned at `width`. */
+    function renderSized(width: number): HTMLElement {
+      const el = rendererFor(app).renderCard(
+        container(),
+        cardData(),
+        NOTE_ENTRY,
+        viewSettings({
+          compactBreakpoint: COMPACT_BREAKPOINT,
+          showFileImages: 'never',
+        })
+      ).el;
+      setCardSize(el, width, 400);
+      return el;
+    }
+
+    /** A left thumbnail card with a text preview, so stacking moves its thumbnail, rendered against the default compact breakpoint and pinned at `width`. Its thumbnail reads `thumbnailWidth` through the returned spy. */
+    function renderThumbnailCard(
+      width: number,
+      thumbnailWidth: number
+    ): { el: HTMLElement; thumbnailEl: HTMLElement; thumbnailWidthRead: Mock } {
+      const el = rendererFor(app).renderCard(
+        container(),
+        {
+          ...cardData(),
+          imageUrl: ['https://example.com/thumbnail.png'],
+          textPreview: 'Preview',
+        },
+        NOTE_ENTRY,
+        viewSettings({
+          compactBreakpoint: COMPACT_BREAKPOINT,
+          imageFormat: 'thumbnail',
+          imagePosition: 'left',
+          imageProperty: 'note.image',
+        })
+      ).el;
+      setCardSize(el, width, 400);
+      const thumbnailEl = el.querySelector<HTMLElement>('.card-thumbnail')!;
+      const thumbnailWidthRead = vi.fn(() => thumbnailWidth);
+      Object.defineProperty(thumbnailEl, 'offsetWidth', {
+        configurable: true,
+        get: thumbnailWidthRead,
+      });
+      return { el, thumbnailEl, thumbnailWidthRead };
+    }
+
+    /** Swaps the card's pinned width for a spy returning it. A delivery given explicit widths reads none of its own, so the spy sees only the observer's reads. */
+    function spyOnCardWidth(el: HTMLElement): Mock {
+      const width = el.offsetWidth;
+      const widthRead = vi.fn(() => width);
+      Object.defineProperty(el, 'offsetWidth', {
+        configurable: true,
+        get: widthRead,
+      });
+      return widthRead;
+    }
+
+    it("writes a content-hidden card's compact mode from its first delivery's width, reading no size and recording nothing", () => {
+      const el = renderSized(400);
+      el.classList.add('content-hidden', 'compact-mode');
+      const widthRead = spyOnCardWidth(el);
+
+      onlyObserver().deliver([el], [400.2]);
+
+      expect(el.classList.contains('compact-mode')).toBe(false);
+      expect(hasStaleResponsiveClasses(el)).toBe(false);
+      expect(widthRead).not.toHaveBeenCalled();
+    });
+
+    it("rounds a content-hidden card's width like offsetWidth before comparing it with the breakpoint", () => {
+      const el = renderSized(COMPACT_BREAKPOINT);
+      el.classList.add('content-hidden', 'compact-mode');
+
+      // Below the breakpoint unrounded, while the card's next visible delivery reads the rounded width
+      onlyObserver().deliver([el], [COMPACT_BREAKPOINT - 0.4]);
+
+      expect(el.classList.contains('compact-mode')).toBe(false);
+    });
+
+    it('writes a content-hidden card whose delivery changes the width the last one reported, and clears its record', () => {
+      const el = renderSized(300);
+      const observer = onlyObserver();
+      observer.deliver([el], [300.4]);
+      el.classList.add('content-hidden');
+      // As a writer that last saw it wider would have left it
+      el.classList.remove('compact-mode');
+      markStaleResponsiveClasses(el);
+
+      // offsetWidth rounds both widths to 300, so only the entries show the change
+      observer.deliver([el], [300.2]);
+
+      expect(el.classList.contains('compact-mode')).toBe(true);
+      expect(hasStaleResponsiveClasses(el)).toBe(false);
+    });
+
+    it('writes nothing for a content-hidden card whose delivery repeats the width the last one reported', () => {
+      const el = renderSized(300);
+      el.classList.add('content-hidden');
+      const observer = onlyObserver();
+      observer.deliver([el], [300.4]);
+      // A class and a record that any write would replace and clear
+      el.classList.remove('compact-mode');
+      markStaleResponsiveClasses(el);
+      // Its height settles
+      setCardSize(el, 300, 250);
+
+      observer.deliver([el], [300.4]);
+
+      expect(el.classList.contains('compact-mode')).toBe(false);
+      expect(hasStaleResponsiveClasses(el)).toBe(true);
+    });
+
+    it('records a content-hidden thumbnail card no visible delivery has read, writing its compact mode and leaving its stacking', () => {
+      const { el, thumbnailEl, thumbnailWidthRead } = renderThumbnailCard(
+        200,
+        80
+      );
+      el.classList.add('content-hidden');
+      const previewsEl = thumbnailEl.parentElement;
+
+      onlyObserver().deliver([el], [200.3]);
+
+      expect(el.classList.contains('compact-mode')).toBe(true);
+      expect(el.classList.contains('thumbnail-stack')).toBe(false);
+      expect(thumbnailEl.parentElement).toBe(previewsEl);
+      expect(hasStaleResponsiveClasses(el)).toBe(true);
+      expect(thumbnailWidthRead).not.toHaveBeenCalled();
+    });
+
+    it('stacks a content-hidden card from the thumbnail width its last visible delivery read, moving the thumbnail with no size read', () => {
+      const { el, thumbnailEl, thumbnailWidthRead } = renderThumbnailCard(
+        400,
+        80
+      );
+      const bodyEl = el.querySelector('.card-body');
+      const previewsEl = el.querySelector('.card-previews');
+      const observer = onlyObserver();
+      // Three 80px thumbnails fit across 400px, so the card does not stack yet
+      observer.deliver([el], [400]);
+      expect(el.classList.contains('thumbnail-stack')).toBe(false);
+      el.classList.add('content-hidden');
+      thumbnailWidthRead.mockClear();
+      const widthRead = spyOnCardWidth(el);
+
+      observer.deliver([el], [200.4]);
+
+      expect(el.classList.contains('thumbnail-stack')).toBe(true);
+      expect(el.classList.contains('compact-mode')).toBe(true);
+      // A left thumbnail stacks ahead of the text preview, in the body
+      expect(thumbnailEl.parentElement).toBe(bodyEl);
+      expect(thumbnailEl.nextElementSibling).toBe(previewsEl);
+      expect(hasStaleResponsiveClasses(el)).toBe(false);
+      expect(thumbnailWidthRead).not.toHaveBeenCalled();
+      expect(widthRead).not.toHaveBeenCalled();
+    });
+
+    // Default settings give every imageless card a thumbnail placeholder, which never shows and reads zero wide
+    it('writes a content-hidden placeholder card shown once from the zero width its visible delivery read, recording nothing', () => {
+      const el = rendererFor(app).renderCard(
+        container(),
+        cardData(),
+        NOTE_ENTRY,
+        viewSettings({ compactBreakpoint: COMPACT_BREAKPOINT })
+      ).el;
+      setCardSize(el, 400, 400);
+      expect(el.querySelector('.card-thumbnail-placeholder')).not.toBeNull();
+      const observer = onlyObserver();
+      observer.deliver([el], [400]);
+      el.classList.add('content-hidden');
+
+      observer.deliver([el], [200.4]);
+
+      expect(el.classList.contains('compact-mode')).toBe(true);
+      expect(el.classList.contains('thumbnail-stack')).toBe(false);
+      expect(hasStaleResponsiveClasses(el)).toBe(false);
+    });
+
+    it('records the width of a delivery it sizes and writes, and clears the record', () => {
+      const el = renderSized(400);
+      el.classList.add('compact-mode');
+      markStaleResponsiveClasses(el);
+      const observer = onlyObserver();
+
+      observer.deliver([el], [400.4]);
+
+      expect(el.classList.contains('compact-mode')).toBe(false);
+      expect(hasStaleResponsiveClasses(el)).toBe(false);
+
+      // Hidden now, its height settles at the width just written
+      el.classList.add('content-hidden');
+      setCardSize(el, 400, 250);
+      observer.deliver([el], [400.4]);
+
+      expect(hasStaleResponsiveClasses(el)).toBe(false);
+    });
+
+    it('keeps the record of a card a delivery cannot size', () => {
+      const el = renderSized(0);
+      markStaleResponsiveClasses(el);
+
+      onlyObserver().deliver([el]);
+
+      expect(hasStaleResponsiveClasses(el)).toBe(true);
+    });
   });
 
   it('skips the first delivery for a card clipPosterCards already clipped at that size', () => {
@@ -4268,7 +4792,6 @@ describe('SharedCardRenderer — card size observer', () => {
 
     onlyObserver().deliver([el]);
 
-    expectSameCards(onlyBatch(vi.mocked(measureCardPairsBatch)), [el]);
     expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
   });
 
@@ -5086,7 +5609,7 @@ describe('renderCard — image viewer trigger press', () => {
           imagePosition: 'top',
           imageProperty: 'note.image',
           coverNavigation,
-          coverDisableNavigation: false,
+          disableImageNavigation: false,
         })
       ).el;
       const embed = cardEl.querySelector<HTMLElement>(
@@ -5199,5 +5722,461 @@ describe('renderCard — image click with the image viewer disabled', () => {
 
     expect(getLeaf).not.toHaveBeenCalled();
     expect(openFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('renderCard — image and icon property values', () => {
+  const IMAGE_SRC = 'app://local/icons/x.png?1';
+
+  /** The render app plus the two vault lookups an image reference resolves through. A reference starting `missing` names no file. */
+  const app = {
+    ...makeRenderApp(),
+    metadataCache: { getFirstLinkpathDest: vi.fn() },
+    vault: { getAbstractFileByPath: vi.fn(), getResourcePath: vi.fn() },
+  };
+  const container = useCardContainer();
+  let raf: FakeRaf;
+
+  beforeEach(() => {
+    stubPropertyRendering();
+    app.metadataCache.getFirstLinkpathDest.mockImplementation(
+      (reference: string) =>
+        reference.startsWith('missing') ? null : { extension: 'png' }
+    );
+    app.vault.getResourcePath.mockReturnValue(IMAGE_SRC);
+    raf = installFakeRaf();
+    vi.mocked(initializeScrollGradientsForCards).mockClear();
+    vi.mocked(clipPosterStaticOverflowBatch).mockClear();
+    vi.mocked(updateVerticalScrollGradient).mockClear();
+  });
+
+  afterEach(() => {
+    raf.restore();
+  });
+
+  const imageMarker = (reference: string) =>
+    JSON.stringify({ type: 'image', reference, text: reference });
+  const ICON_MARKER = JSON.stringify({
+    type: 'icon',
+    name: 'lucide-mails',
+    text: 'mails',
+  });
+  const listMarker = (items: string[]) =>
+    JSON.stringify({ type: 'array', items });
+
+  const settings = (over: Partial<ResolvedSettings> = {}) =>
+    viewSettings({
+      titleProperty: 'note.title',
+      listSeparator: ' · ',
+      ...over,
+    });
+  const SUBTITLE_SETTINGS = settings({ subtitleProperty: 'note.favicon' });
+
+  const rowCard = (value: string) =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [{ name: 'note.favicon', value }],
+    }) as unknown as CardData;
+  const subtitleCard = (value: string | undefined) =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      subtitle: value,
+      properties: [],
+    }) as unknown as CardData;
+
+  /** jsdom lays nothing out, so every element reads zero wide: a card a flush should pass needs a width. */
+  const giveWidth = (el: HTMLElement, width = 300) =>
+    Object.defineProperty(el, 'clientWidth', {
+      configurable: true,
+      value: width,
+    });
+
+  /** Renders `card`, then drains any frame the render itself queued, so a test's frame is the only one pending. */
+  function render(
+    card: CardData,
+    renderSettings: ResolvedSettings = settings(),
+    renderer = rendererFor(app)
+  ) {
+    const { el } = renderer.renderCard(
+      container(),
+      card,
+      NOTE_ENTRY,
+      renderSettings
+    );
+    raf.flush();
+    vi.mocked(initializeScrollGradientsForCards).mockClear();
+    vi.mocked(clipPosterStaticOverflowBatch).mockClear();
+    return { el, renderer };
+  }
+
+  const rowImage = (el: HTMLElement) =>
+    el.querySelector<HTMLImageElement>('.card-properties img.property-image')!;
+  const listEntries = (el: HTMLElement) => [
+    ...el.querySelectorAll<HTMLElement>(
+      '.card-properties .list-wrapper > span'
+    ),
+  ];
+
+  describe('drawing', () => {
+    it('draws an image value as one img in the row content, outside any image embed', () => {
+      const { el } = render(rowCard(imageMarker('icons/x.png')));
+
+      const images = el.querySelectorAll<HTMLImageElement>(
+        '.property-content > img.property-image'
+      );
+      expect(images).toHaveLength(1);
+      expect(images[0].getAttribute('src')).toBe(IMAGE_SRC);
+      expect(images[0].getAttribute('draggable')).toBe('false');
+      expect(images[0].getAttribute('alt')).toBe('');
+      expect(el.querySelector('.dynamic-views-image-embed')).toBeNull();
+      expect(app.metadataCache.getFirstLinkpathDest).toHaveBeenCalledWith(
+        'icons/x.png',
+        'Note.md'
+      );
+    });
+
+    // The row's text is empty, which the closing check of the generic branch would read as an empty value
+    it('keeps a row holding only an image', () => {
+      const { el } = render(rowCard(imageMarker('icons/x.png')));
+
+      expect(el.querySelector('.card-properties .property')).not.toBeNull();
+      expect(
+        el.querySelector('.property-content-wrapper > .property-content')
+      ).not.toBeNull();
+    });
+
+    it('shows the text of an image value whose reference names no file', () => {
+      const { el } = render(rowCard(imageMarker('missing.png')));
+
+      expect(el.querySelector('img.property-image')).toBeNull();
+      expect(
+        el.querySelector('.property-content > .text-wrapper')?.textContent
+      ).toBe('missing.png');
+    });
+
+    it('draws an icon value as a span carrying the resolved icon id', () => {
+      const { el } = render(rowCard(ICON_MARKER));
+
+      const iconEl = el.querySelector<HTMLElement>(
+        '.property-content > .property-icon'
+      );
+      expect(iconEl?.getAttribute('data-icon')).toBe('lucide-mails');
+      expect(el.querySelector('.property-content .text-wrapper')).toBeNull();
+    });
+  });
+
+  describe('failed images', () => {
+    it('replaces a row image that fails with its text', () => {
+      const { el } = render(rowCard(imageMarker('icons/x.png')));
+
+      rowImage(el).dispatchEvent(new Event('error'));
+
+      expect(el.querySelector('img.property-image')).toBeNull();
+      expect(
+        el.querySelector('.property-content > .text-wrapper')?.textContent
+      ).toBe('icons/x.png');
+    });
+
+    it('replaces a failed list image with its text in the item, keeping the gap and adding no separator', () => {
+      const { el } = render(
+        rowCard(listMarker([imageMarker('a.png'), imageMarker('b.png')]))
+      );
+      const [first] = listEntries(el);
+      expect(first.classList.contains('list-entry-picture-gap')).toBe(true);
+
+      first.querySelector('img')!.dispatchEvent(new Event('error'));
+
+      expect(first.querySelector('img')).toBeNull();
+      expect(first.querySelector('.list-item')?.textContent).toBe('a.png');
+      expect(first.classList.contains('list-entry-picture-gap')).toBe(true);
+      expect(el.querySelector('.list-separator')).toBeNull();
+    });
+
+    it('ignores the error of a detached img', () => {
+      const { el } = render(rowCard(imageMarker('icons/x.png')));
+      const img = rowImage(el);
+      const contentEl = img.parentElement!;
+
+      el.remove();
+      img.dispatchEvent(new Event('error'));
+
+      expect(img.parentElement).toBe(contentEl);
+      expect(contentEl.querySelector('.text-wrapper')).toBeNull();
+    });
+
+    it('ignores the error of an img whose src was cleared', () => {
+      const { el } = render(rowCard(imageMarker('icons/x.png')));
+      const img = rowImage(el);
+
+      img.removeAttribute('src');
+      img.dispatchEvent(new Event('error'));
+
+      expect(rowImage(el)).toBe(img);
+      expect(el.querySelector('.property-content .text-wrapper')).toBeNull();
+    });
+  });
+
+  describe('batched follow-up', () => {
+    it('runs one gradient pass over the card a frame after its image loads', () => {
+      const { el } = render(rowCard(imageMarker('icons/x.png')));
+      giveWidth(el);
+
+      rowImage(el).dispatchEvent(new Event('load'));
+      expect(initializeScrollGradientsForCards).not.toHaveBeenCalled();
+      raf.flush();
+
+      expect(initializeScrollGradientsForCards).toHaveBeenCalledExactlyOnceWith(
+        [el]
+      );
+    });
+
+    it('passes two cards whose images loaded before the frame in one call', () => {
+      const renderer = rendererFor(app);
+      const { el: first } = render(
+        rowCard(imageMarker('icons/x.png')),
+        settings(),
+        renderer
+      );
+      const { el: second } = render(
+        rowCard(imageMarker('icons/x.png')),
+        settings(),
+        renderer
+      );
+      giveWidth(first);
+      giveWidth(second);
+
+      rowImage(first).dispatchEvent(new Event('load'));
+      rowImage(second).dispatchEvent(new Event('load'));
+      expect(raf.pending()).toBe(1);
+      raf.flush();
+
+      expect(initializeScrollGradientsForCards).toHaveBeenCalledExactlyOnceWith(
+        [first, second]
+      );
+    });
+
+    it('drops a card removed between its load and the frame', () => {
+      const { el } = render(rowCard(imageMarker('icons/x.png')));
+      giveWidth(el);
+
+      rowImage(el).dispatchEvent(new Event('load'));
+      el.remove();
+      raf.flush();
+
+      expect(initializeScrollGradientsForCards).not.toHaveBeenCalled();
+    });
+
+    // A hidden tab's pane reads zero wide, and neither view re-runs the pass when the tab returns at the same width
+    it('holds a card in a hidden tab until the views refresh it', () => {
+      const { el, renderer } = render(rowCard(imageMarker('icons/x.png')));
+
+      rowImage(el).dispatchEvent(new Event('load'));
+      raf.flush();
+      expect(initializeScrollGradientsForCards).not.toHaveBeenCalled();
+
+      giveWidth(el);
+      renderer.refreshImageChangesWhileHidden();
+
+      expect(initializeScrollGradientsForCards).toHaveBeenCalledExactlyOnceWith(
+        [el]
+      );
+    });
+
+    // An img already complete has its full width at the mount's own gradient pass
+    it('requests no frame for an image already complete at render', () => {
+      const complete = vi
+        .spyOn(HTMLImageElement.prototype, 'complete', 'get')
+        .mockReturnValue(true);
+      try {
+        const { el } = render(rowCard(imageMarker('icons/x.png')));
+        giveWidth(el);
+
+        rowImage(el).dispatchEvent(new Event('load'));
+
+        expect(raf.pending()).toBe(0);
+      } finally {
+        complete.mockRestore();
+      }
+    });
+
+    it('clips a clippable poster card whose subtitle image loads, with no gradient pass', () => {
+      container().classList.add('poster-static');
+      const { el } = render(
+        subtitleCard(imageMarker('icons/x.png')),
+        SUBTITLE_SETTINGS
+      );
+      el.classList.add('image-format-poster', 'has-poster');
+      giveWidth(el);
+
+      el.querySelector('.card-subtitle img')!.dispatchEvent(new Event('load'));
+      raf.flush();
+
+      expect(clipPosterStaticOverflowBatch).toHaveBeenCalledExactlyOnceWith([
+        el,
+      ]);
+      expect(initializeScrollGradientsForCards).not.toHaveBeenCalled();
+    });
+
+    it('clips a clippable poster card held in a hidden tab once the views refresh it', () => {
+      container().classList.add('poster-static');
+      const { el, renderer } = render(
+        subtitleCard(imageMarker('icons/x.png')),
+        SUBTITLE_SETTINGS
+      );
+      el.classList.add('image-format-poster', 'has-poster');
+
+      el.querySelector('.card-subtitle img')!.dispatchEvent(new Event('load'));
+      raf.flush();
+      expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
+
+      giveWidth(el);
+      renderer.refreshImageChangesWhileHidden();
+
+      expect(clipPosterStaticOverflowBatch).toHaveBeenCalledExactlyOnceWith([
+        el,
+      ]);
+    });
+
+    // Its content scrolls, and the vertical fade otherwise updates only on scroll
+    it('updates the vertical fade of a poster card that is not clippable', () => {
+      const { el } = render(
+        subtitleCard(imageMarker('icons/x.png')),
+        SUBTITLE_SETTINGS
+      );
+      el.classList.add('image-format-poster', 'has-poster');
+      giveWidth(el);
+
+      el.querySelector('.card-subtitle img')!.dispatchEvent(new Event('load'));
+      raf.flush();
+
+      expect(updateVerticalScrollGradient).toHaveBeenCalledExactlyOnceWith(
+        el.querySelector('.card-content')
+      );
+      expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
+    });
+
+    // A frame id cancels only on its own window, and a frame left pending would block every later flush
+    it('cancels a pending frame on the window that issued it at cleanup', () => {
+      const frameWin = {
+        requestAnimationFrame: vi.fn(() => 7),
+        cancelAnimationFrame: vi.fn(),
+      };
+      const { el, renderer } = render(rowCard(imageMarker('icons/x.png')));
+      vi.mocked(getOwnerWindow).mockReturnValue(frameWin as never);
+      rowImage(el).dispatchEvent(new Event('load'));
+      expect(frameWin.requestAnimationFrame).toHaveBeenCalledTimes(1);
+
+      renderer.cleanup();
+      expect(frameWin.cancelAnimationFrame).toHaveBeenCalledExactlyOnceWith(7);
+
+      vi.mocked(getOwnerWindow).mockReturnValue(window);
+      const { el: next } = render(
+        rowCard(imageMarker('icons/x.png')),
+        settings(),
+        renderer
+      );
+      vi.mocked(getOwnerWindow).mockReturnValue(frameWin as never);
+      rowImage(next).dispatchEvent(new Event('load'));
+
+      expect(frameWin.requestAnimationFrame).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // A detached img keeps downloading to completion
+  describe('release on rebuild', () => {
+    it('strips the src of a row image the property rebuild removes', () => {
+      const card = rowCard(imageMarker('icons/x.png'));
+      const { el, renderer } = render(card);
+      const img = rowImage(el);
+
+      renderer.rerenderProperties(el, card, settings());
+
+      expect(img.isConnected).toBe(false);
+      expect(img.hasAttribute('src')).toBe(false);
+    });
+
+    it('strips the src of a subtitle image when the subtitle is removed', () => {
+      const { el, renderer } = render(
+        subtitleCard(imageMarker('icons/x.png')),
+        SUBTITLE_SETTINGS
+      );
+      const img = el.querySelector('.card-subtitle img')!;
+
+      renderer.rerenderSubtitle(el, subtitleCard(undefined), SUBTITLE_SETTINGS);
+
+      expect(el.querySelector('.card-subtitle')).toBeNull();
+      expect(img.hasAttribute('src')).toBe(false);
+    });
+
+    it('strips the src of a subtitle image when the subtitle is emptied for a new value', () => {
+      const { el, renderer } = render(
+        subtitleCard(imageMarker('icons/x.png')),
+        SUBTITLE_SETTINGS
+      );
+      const img = el.querySelector('.card-subtitle img')!;
+
+      renderer.rerenderSubtitle(el, subtitleCard('plain'), SUBTITLE_SETTINGS);
+
+      expect(img.isConnected).toBe(false);
+      expect(img.hasAttribute('src')).toBe(false);
+      expect(el.querySelector('.card-subtitle')?.textContent).toBe('plain');
+    });
+  });
+
+  describe('lists', () => {
+    it('spaces a picture from either neighbor with a gap and no separator, and keeps separators between text items', () => {
+      const { el } = render(
+        rowCard(
+          listMarker([
+            imageMarker('a.png'),
+            imageMarker('b.png'),
+            'text',
+            'more',
+            imageMarker('c.png'),
+          ])
+        )
+      );
+      const entries = listEntries(el);
+      const separatorOf = (entryEl: HTMLElement) =>
+        entryEl.querySelector(':scope > .list-item + .list-separator');
+
+      expect(entries).toHaveLength(5);
+      expect(
+        entries.map((entryEl) => separatorOf(entryEl)?.textContent ?? null)
+      ).toEqual([null, null, ' · ', null, null]);
+      expect(
+        entries.map((entryEl) =>
+          entryEl.classList.contains('list-entry-picture-gap')
+        )
+      ).toEqual([true, true, false, true, false]);
+      expect(
+        el.querySelectorAll('.list-item > img.property-image')
+      ).toHaveLength(3);
+    });
+
+    it('spaces a list item whose reference names no file as text between pictures: gaps, no separators', () => {
+      const { el } = render(
+        rowCard(
+          listMarker([
+            imageMarker('a.png'),
+            imageMarker('missing.png'),
+            imageMarker('b.png'),
+          ])
+        )
+      );
+      const entries = listEntries(el);
+
+      expect(entries[1].querySelector('.list-item')?.textContent).toBe(
+        'missing.png'
+      );
+      expect(el.querySelector('.list-separator')).toBeNull();
+      expect(
+        entries.map((entryEl) =>
+          entryEl.classList.contains('list-entry-picture-gap')
+        )
+      ).toEqual([true, true, false]);
+    });
   });
 });

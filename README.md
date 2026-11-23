@@ -20,6 +20,7 @@
 - Show text previews from note content
 - Wrap long titles
 - Scroll long properties sideways
+- `image()` and `icon()` formula values show as images and icons in properties
 - Hide menus when scrolling on phone
 - Extensive customization options
 
@@ -44,27 +45,6 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
 - Show YouTube thumbnails
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
-
-### Network use
-
-Dynamic Views requests images from the web only when a note's image or icon property names an `http(s)` URL or the note embeds one, plus YouTube thumbnails for videos a note embeds. Nothing else leaves the device.
-
-## Styling
-
-A [CSS snippet](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian:~:text=CSS%20classes) can target these classes to restyle card text and properties:
-
-- `.card-title`, `.card-subtitle`, `.card-text-preview`
-- `.property-name`, `.property-content`
-- `.tag`
-- `.bases-group-*` (group heading elements)
-
-Scope a snippet to a single view by adding a class through its CSS classes setting — the class lands on the view's own container:
-
-```css
-.my-view .card-title {
-  font-family: serif;
-}
-```
 
 ## Perfect for
 

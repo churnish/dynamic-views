@@ -24,7 +24,7 @@ import { isUninitializedViewRecord } from './base-file';
  *
  * Derived from main-line git history, not recalled: every key the view defaults object ever held (`DEFAULT_VIEW_SETTINGS`, renamed `VIEW_DEFAULTS`, and its former `BASES_DEFAULTS` overlay, all in `src/constants.ts`), every `key` the Bases view options schema ever declared (`getBasesViewOptions` and `getMasonryViewOptions`, in `src/shared/settings-schema.ts` and later `src/core/settings-schema.ts`), and every key the plugin set on a view itself through `config.set()` or a direct `.base` rewrite — minus today's `VIEW_DEFAULTS` keys, the live markers `newView` and `isTemplate`, and `imageAspectRatio`, which is also a native Cards and Kanban key. Keys only the early combined `DEFAULT_SETTINGS` table held never reached a view's config, so they are not listed.
  *
- * A key retired from `VIEW_DEFAULTS` later must be added here, or it lingers in every `.base` file that ever stored it.
+ * A key retired from `VIEW_DEFAULTS` later must be added here, or it lingers in every `.base` file that ever stored it. The shipped-keys guard in `tests/bases/view-config-repair.test.ts` fails until it is.
  */
 export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
   // Markers the plugin set on a view itself
@@ -128,6 +128,7 @@ export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
   'formatSecondAsSubtitle',
   'invertPairingForProperty',
   'invertPositionForProperty',
+  'invertPropertyPosition',
   'listMarker',
   'minMasonryColumns',
   'modifiedProperty',
@@ -139,6 +140,7 @@ export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
   'propertyNames',
   'queryHeight',
   'rightPropertyPosition',
+  'showPropertiesAbove',
   'showTextPreview',
   'showThumbnails',
   'showTimestamp',

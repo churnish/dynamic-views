@@ -14,7 +14,7 @@
    finger is harder to explain than one that behaves the same everywhere.
 
    Neither platform loses content to this. The static mode line-clips to fit
-   instead (see `clipPosterStaticOverflow` in poster.ts). */
+   instead (see `clipPosterStaticOverflowBatch` in poster.ts). */
 
 .dynamic-views {
   .card.image-format-poster {
@@ -33,7 +33,10 @@
       }
 
       /* Prevent flex children from shrinking — maintain natural size so overflow-y triggers */
-      > * {
+      /* Named rather than `> *`, which Blink files in its universal bucket and tests against every element on every style recalc. These are the only children .card-content is given, so a new one must be added here. */
+      > .card-title-area,
+      > .card-body,
+      > .card-title-markers {
         flex-shrink: 0;
       }
     }
@@ -97,43 +100,6 @@
   }
 }
 
-/* The reveal-state arms are not redundant with the bare one: they exist purely
-   to out-specify the rules that open scrolling. The bare arm is (0,5,1), which
-   loses to the hover rule above at (0,6,0) — class count decides before element
-   count. Naming the state class brings each arm to (0,6,1), which wins. Both
-   states are listed because either can be the one that opened scrolling:
-   `poster-hover-active` comes from hover intent, gated on `(hover: hover)`, and
-   `poster-revealed` from the tap path, gated on `app.isMobile` in
-   shared-renderer.ts. The gates are independent, so one device can pass both —
-   an iPad with a trackpad. */
-body.dynamic-views-poster-disable-scroll
-  .dynamic-views
-  .card.image-format-poster
-  .card-content,
-body.dynamic-views-poster-disable-scroll
-  .dynamic-views
-  .card.image-format-poster.poster-hover-active
-  .card-content,
-body.dynamic-views-poster-disable-scroll
-  .dynamic-views
-  .card.image-format-poster.poster-revealed
-  .card-content {
-  overflow-y: hidden;
-}
-
-/* No scroll = no scroll gradient */
-body.dynamic-views-poster-disable-scroll
-  .dynamic-views
-  .card.image-format-poster
-  .card-content:is(
-    .scroll-gradient-top,
-    .scroll-gradient-bottom,
-    .scroll-gradient-vertical-both
-  ) {
-  mask-image: none;
-  -webkit-mask-image: none;
-}
-
 /* Poster img: opacity for load fade-in, filter for overlay tint. Independent of zoom. */
 .dynamic-views .card.image-format-poster .card-poster img {
   transition:
@@ -147,7 +113,7 @@ body.dynamic-views-poster-disable-scroll
    applies there either.
    will-change deferred to active states below — pre-promoting every poster
    image to its own GPU layer costs 60-96ms composite on iPhone 13. */
-body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
+body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-poster
   .card-poster
@@ -166,7 +132,7 @@ body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
    than the zoom's own interact-hover — a promotion guard, not a trigger, and
    it must never be narrower than the class that actually animates. */
 @media (any-hover: hover) {
-  body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
+  body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
     .dynamic-views
     .card.image-format-poster.interact
     .card-poster
@@ -182,7 +148,7 @@ body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
    both can set interact-hover there too. This is the ONLY poster zoom:
    tap-to-reveal had a second one keyed on poster-revealed, removed so the
    zoom is hover-driven on desktop, matching cover and backdrop. */
-body:not(.dynamic-views-poster-disable-reveal-zoom):not(.is-mobile)
+body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-poster.interact-hover
   .card-poster
@@ -399,7 +365,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
   );
 }
 
-/* The property and subtitle colour presets own the hover colour for links AND path segments, at a specificity an over-image-scoped rule cannot reach without padding the selector (theirs lands around (0,11,2) against (0,7,0) here). Repointing the variables they read is what makes the dim stick: their rules keep winning, they just resolve to the dim. Each variable is consumed in exactly one hover rule, so nothing else moves. */
+/* The property and subtitle hover rules own the hover colour for links AND path segments, and on segments the winner differs by row (measured): the property rule outranks the direct segment rule below, (0,8,0) against (0,7,0), while the subtitle rule loses to it at (0,6,0). Repointing the variables they read is what makes the dim stick whichever rule wins — every arm resolves to it. Each variable is consumed in exactly one hover rule, so nothing else moves. */
 /* Without this a segment shifts 245 -> 250 on hover under the muted preset — a change too small to read as feedback at all. */
 .dynamic-views #{$over-image-card} {
   --dynamic-views-subtitle-color-hover-color: var(
@@ -425,7 +391,7 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
 
 /* Unresolved links hover the OTHER way — up to full strength, landing where a resolved link sits at rest. They are the one link type with headroom to brighten, because they rest at 0.7, so hover can gain legibility here instead of spending it. */
 /* Dimming them instead compounds against their own opacity (0.7 x 0.7 = 0.49) and lands the faintest text on the card at the moment it is being read. */
-/* Repointing the dim variable to currentColor is what opts them out: whichever rule wins the colour — the preset rules at ~(0,11,2) or the direct one above — resolves through this variable, so neutralising it here beats out-specifying either. */
+/* Repointing the dim variable to currentColor is what opts them out: whichever rule wins the colour — a hover rule reading one of the variables repointed above, or the direct one above — resolves through this variable, so neutralising it here beats out-specifying either. */
 .dynamic-views #{$over-image-card} .property a.internal-link.is-unresolved {
   --dynamic-views-tinted-hover-dim: currentColor;
   /* Obsidian gives every `a` a `transition: opacity`, and this is the one link whose hover moves opacity rather than colour — so alone among them it faded in and out instead of switching. Cleared on the RESTING rule, not the hover one, or only the hover-in would be instant and the fade would return on the way out. */
@@ -471,11 +437,9 @@ $over-image-card: '.card:is(.image-format-poster.has-poster, .image-format-backd
    state spells its identity chain out, for the reason on its rule.
    ============================================ */
 
-/* Overlay blur (posterOverlayBlur) opts poster cards in through its body class, and the filters below blur by 0px without it. The amount reads --dynamic-views-poster-overlay-blur, which the plugin never declares, so a snippet setting it on body wins by inheritance with no specificity to beat; 3px otherwise. */
+/* Overlay blur always applies. A snippet sets --dynamic-views-poster-overlay-blur to change the amount, and 0px turns it off. The plugin never declares that variable, so a value set on body wins by inheritance with no specificity to beat; 3px otherwise. */
 /* Declared on the card rather than body because var() substitutes where the property is declared: resolved here, it picks up a value set on any ancestor, a view's own container included. */
-body.dynamic-views-poster-overlay-blur
-  .dynamic-views
-  .card.image-format-poster {
+.dynamic-views .card.image-format-poster {
   --dynamic-views-poster-overlay-blur-applied: var(
     --dynamic-views-poster-overlay-blur,
     3px
@@ -734,10 +698,14 @@ body.theme-light
 .dynamic-views {
   .dynamic-views-grid .card.image-format-poster {
     height: auto;
+    // Whole pixels, as _grid-view.scss gives every other Grid card: a fractional ratio height (254.8px) differs from the whole-pixel height Grid records for the row (offsetHeight 255), so a returning row that replaces its placeholder shifts the rows below by the difference and their text re-snaps. Placed after the plain auto, which WebKit (no calc-size() through Safari 27.2) keeps.
+    height: calc-size(auto, round(nearest, size, 1px));
   }
 
   .dynamic-views-masonry .card.image-format-poster.has-poster {
     aspect-ratio: 1 / var(--dynamic-views-image-aspect-ratio);
+    // Whole pixels, like Grid posters: Masonry places each card from its offsetHeight, so a fractional ratio height left the gap below every poster up to half a pixel off (7.5–8.5px against 8px). No plain height before it: WebKit (no calc-size() through Safari 27.2) drops the line and keeps the cascade it has today.
+    height: calc-size(auto, round(nearest, size, 1px));
   }
 
   /* Masonry contain: shrink to actual aspect ratio (collapse letterbox bars) */
@@ -762,8 +730,8 @@ body.theme-light
    aspect-ratio rule, so without it a crop poster would match neither arm and
    size to its content. */
 body:is(
-    .dynamic-views-trim-poster-bars-masonry,
-    .dynamic-views-trim-poster-bars-none
+    .dynamic-views-trim-letterbox-bars-masonry,
+    .dynamic-views-trim-letterbox-bars-none
   )
   .dynamic-views
   .dynamic-views-grid
@@ -782,8 +750,8 @@ body:is(
    is folded in here instead, with the fit gate on the selector so crop takes the
    slider arm above rather than an uncapped row ratio. */
 body:not(
-    .dynamic-views-trim-poster-bars-masonry,
-    .dynamic-views-trim-poster-bars-none
+    .dynamic-views-trim-letterbox-bars-masonry,
+    .dynamic-views-trim-letterbox-bars-none
   )
   .dynamic-views.image-fit-contain
   .dynamic-views-grid
@@ -800,8 +768,8 @@ body:not(
 
 /* Masonry contain + fixed poster height: force slider value (bars visible) */
 body:is(
-    .dynamic-views-trim-poster-bars-grid,
-    .dynamic-views-trim-poster-bars-none
+    .dynamic-views-trim-letterbox-bars-grid,
+    .dynamic-views-trim-letterbox-bars-none
   )
   [data-view-type='dynamic-views-masonry']
   .dynamic-views.image-fit-contain

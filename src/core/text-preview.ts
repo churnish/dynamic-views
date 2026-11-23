@@ -16,7 +16,6 @@ export interface TextPreviewOptions {
   /** Fall back to the note's own content when the text preview property holds nothing */
   showNoteContent: boolean;
   omitFirstLine: OmitFirstLineMode;
-  preserveHeadings?: boolean;
 }
 
 /**
@@ -40,9 +39,6 @@ export interface TextPreviewOptions {
  * because capture-group counts differ per pattern and a shared heuristic silently
  * mis-substitutes when a pattern has no groups.
  */
-/** Heading lines — extracted so `stripMarkdownSyntax` can skip it by reference */
-const headingPattern = /^#{1,6}(?:[ \t].*)?$/gm;
-
 /**
  * Bracket-balanced link label: plain characters, or one nested `[...]` group.
  * Obsidian renders `[[FR] Feature request](url)` as a link, so the label must be
@@ -130,7 +126,7 @@ const markdownPatterns: MarkdownPattern[] = [
   { pattern: /^\s*(\d+[.)]\s*)\[[^\]]\]\s*/gm, replacement: '$1' }, // Task list markers (numbered) - preserves number
   { pattern: /\[[^\]]\](?=\s|$)/g, replacement: '' }, // Bare task checkboxes (after task markers, only before whitespace/EOL)
   { pattern: /^\s*[-*+]\s+/gm, replacement: '' }, // Bullet list markers (after task markers)
-  { pattern: headingPattern, replacement: '' }, // Heading lines (full removal, [ \t] prevents cross-newline matching)
+  { pattern: /^#{1,6}(?:[ \t].*)?$/gm, replacement: '' }, // Heading lines (full removal, [ \t] prevents cross-newline matching)
   {
     pattern: /^\s*(?:[-_*])\s*(?:[-_*])\s*(?:[-_*])[\s\-_*]*$/gm,
     replacement: '', // Horizontal rules
@@ -395,12 +391,8 @@ function truncateForPreview(content: string): string {
 
 /**
  * Strip Markdown syntax from text while preserving content
- * @param options.preserveHeadings - Strip `#` markers but keep heading text
  */
-export function stripMarkdownSyntax(
-  text: string,
-  options?: { preserveHeadings?: boolean }
-): string {
+export function stripMarkdownSyntax(text: string): string {
   if (!text || text.trim().length === 0) return '';
 
   // First pass: remove callout title lines at any nesting depth
@@ -431,16 +423,8 @@ export function stripMarkdownSyntax(
   const { text: codeProtected, map: inlineCodeMap } = protectInlineCode(result);
   result = codeProtected;
 
-  // Strip heading markers but keep content (requires space after #, so #hashtag is safe)
-  if (options?.preserveHeadings) {
-    result = result.replace(/^#{1,6}[ \t]+/gm, '');
-  }
-
   // Apply each pattern
   markdownPatterns.forEach(({ pattern, replacement }) => {
-    // Skip heading removal when preserving headings (markers already stripped above)
-    if (options?.preserveHeadings && pattern === headingPattern) return;
-
     result = result.replace(pattern, replacement);
   });
 
@@ -467,13 +451,10 @@ export function sanitizeForTextPreview(
   content: string,
   omitFirstLine: OmitFirstLineMode = 'ifMatchesTitle',
   filename?: string,
-  titleValue?: string,
-  options?: { preserveHeadings?: boolean }
+  titleValue?: string
 ): string {
   const cleaned = stripFrontmatter(content).trim();
-  let stripped = stripMarkdownSyntax(truncateForPreview(cleaned), {
-    preserveHeadings: options?.preserveHeadings,
-  });
+  let stripped = stripMarkdownSyntax(truncateForPreview(cleaned));
 
   // Check if first line matches filename or title
   const firstLineEnd = stripped.indexOf('\n');
@@ -556,10 +537,7 @@ export async function loadNotePreview(
       content,
       settings.omitFirstLine,
       fileName,
-      titleValue,
-      {
-        preserveHeadings: settings.preserveHeadings,
-      }
+      titleValue
     );
   }
 

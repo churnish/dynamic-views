@@ -8,12 +8,22 @@ updated: 2026-09-29
 
 ```
 dynamic-views/
-├── .github/                          # CI workflows, issue templates
+├── .github/                          # CI workflows (tests, release, help site), issue templates
 │   └── ...
 ├── archive/                          # Preserved deprecated code
 │   └── ...
 ├── docs/                             # Project docs
 │   └── ...
+├── help/                             # Dynamic Views Help site source, built by Quartz in CI (see help/AGENTS.md)
+│   ├── content/                      # Help pages
+│   ├── plugins/
+│   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
+│   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
+│   │   ├── language-switcher/        # Local Quartz component plugin: Obsidian Help's language menu (English only), hand-written dist/index.js
+│   │   └── outline-current/          # Local Quartz component plugin: marks the outline entry for the section being read and flashes the heading an entry jumps to
+│   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
+│   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings
+│   └── quartz.config.yaml            # Quartz site settings
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
@@ -41,7 +51,7 @@ dynamic-views/
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
 │   │   ├── css-color.ts              # CSS colour detection for property values that may hold a colour (memoised CSS.supports)
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation
-│   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes and CSS variables the stylesheet already reads, per-document (main + popouts)
+│   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes the stylesheet already reads, per-document (main + popouts)
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
 │   │   ├── emoji-glyph.ts            # Emoji drawn as calibrated svg glyphs in the title icon slot: per-session canvas measurement of the reference square, one svg per glyph
@@ -56,6 +66,7 @@ dynamic-views/
 │   │   ├── image-loader.ts           # Image aspect ratio caching + fallbacks
 │   │   ├── image-viewer.ts           # Image viewer clone lifecycle, open/close FLIP animation, keyboard scope, history-back wiring
 │   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
+│   │   ├── inline-value-marker.ts    # JSON markers for Bases image() and icon() values, which property rows, list items and the subtitle draw as an image or a Lucide icon
 │   │   ├── keyboard-nav.ts           # Keyboard focus management for cards
 │   │   ├── multi-image-icon.ts       # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
 │   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery) + shared visibility reset IO for multi-image covers and thumbnails
@@ -203,6 +214,7 @@ dynamic-views/
 │   │   ├── image-viewer-lifecycle.test.ts
 │   │   ├── image-viewer-preload.test.ts
 │   │   ├── image.test.ts
+│   │   ├── inline-value-marker.test.ts
 │   │   ├── keyboard-nav-arrows.test.ts
 │   │   ├── keyboard-nav-cull-guard.test.ts
 │   │   ├── keyboard-nav-delete-focus.test.ts

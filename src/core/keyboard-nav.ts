@@ -13,6 +13,10 @@ import { afterTwoFrames } from '../utils/after-two-frames';
 import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { hasOpenViewer } from './image-viewer';
+import {
+  hasStaleScrollGradients,
+  initializeScrollGradientsForCards,
+} from './scroll-gradient';
 import { watchUserScrollIntent } from './user-scroll-intent';
 
 const CARD_SELECTOR = '.card';
@@ -192,6 +196,10 @@ export function handleArrowNavigation(
     // the card measures clientWidth 0, so any measurement the callback runs finds
     // nothing to measure.
     targetCard.classList.remove(CONTENT_HIDDEN_CLASS);
+    // The view's reveal catches up only the cards it un-hides itself, so the rows a gradient pass skipped while this one was hidden are refreshed here
+    if (hasStaleScrollGradients(targetCard)) {
+      initializeScrollGradientsForCards([targetCard]);
+    }
     onNavigate?.(targetCard, targetIdx);
     targetCard.focus({ preventScroll: true });
     revealCard(targetCard, block);
@@ -975,6 +983,10 @@ function handleVirtualArrowNavigation(
   const block = planCardReveal(targetEl, e.key);
   // Reveal before the callback — see handleArrowNavigation.
   targetEl.classList.remove(CONTENT_HIDDEN_CLASS);
+  // Stale row fades caught up here — see handleArrowNavigation.
+  if (hasStaleScrollGradients(targetEl)) {
+    initializeScrollGradientsForCards([targetEl]);
+  }
   onNavigate?.(targetEl, targetVirt.index);
   targetEl.focus({ preventScroll: true });
   revealCard(targetEl, block);

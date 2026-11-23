@@ -392,7 +392,7 @@ export function invalidateCacheForFile(filePath: string): void {
 /**
  * Records the card's cover aspect ratio and marks it as known.
  *
- * The class is what lets Masonry's CSS collapse a cover whose shape it cannot know yet — reserving space at the fallback ratio would size the cover wrong and resize it on load. Grid collapses nothing: a cover there holds the slider until an image in its row loads, and the row's tallest loaded image after. Always set the two together: a Masonry card left without the class keeps its cover collapsed forever.
+ * The class is what lets Masonry's CSS collapse a cover whose shape it cannot know yet — reserving space at the fallback ratio would size the cover wrong and resize it on load. Grid collapses by row: a cover stays collapsed while neither it nor any card in its row has a known shape, then takes the row's tallest; a cover-only card holds the slider instead. Always set the two together: a card left without the class keeps its cover collapsed — for good in Masonry, until a row neighbor's shape is known in Grid.
  *
  * A string ratio is accepted so a caller with no image to measure can hand over
  * a `var()` reference instead of a literal, keeping the card live as the slider
@@ -468,6 +468,8 @@ export function handleImageLoad(
   // Set actual aspect ratio for masonry contain mode (used when Trim letterbox bars names Masonry — see isFixedHeightForMasonry)
   // Use default ratio for invalid/missing dimensions to prevent layout issues
   setKnownAspectRatio(cardEl, aspectRatio ?? DEFAULT_ASPECT_RATIO);
+  // In the ratio write's own task, as the first-pixels path does, so Grid's row variable lands in the frame the cover opens whenever no mount remeasure is pending (scheduleRowEqualize's bails hand it to that pass); deferred with the fade, whose image-ready no layout rule reads, it opened one cover a frame ahead of its row (measured)
+  onLayoutUpdate?.();
 
   // Skip transition when fade is unnecessary: shuffle re-render (.skip-cover-fade)
   // or virtual scroll remount (.skip-image-fade — set inside renderCard before
@@ -477,9 +479,6 @@ export function handleImageLoad(
     cardEl.classList.contains('skip-image-fade')
   ) {
     cardEl.classList.add('image-ready');
-    if (onLayoutUpdate) {
-      onLayoutUpdate();
-    }
   } else {
     // Double rAF for truly async loads — ensures browser paints initial opacity:0
     // before triggering the transition to opacity:1
@@ -487,9 +486,6 @@ export function handleImageLoad(
       getOwnerWindow(cardEl),
       () => {
         cardEl.classList.add('image-ready');
-        if (onLayoutUpdate) {
-          onLayoutUpdate();
-        }
       },
       { isStale: () => !cardEl.isConnected }
     );

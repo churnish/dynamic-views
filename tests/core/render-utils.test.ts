@@ -4,7 +4,6 @@ import {
   isTimestampProperty,
   isBasesDateValue,
   extractTimestamp,
-  splitDateSegments,
   type TimestampFormatSettings,
 } from '../../src/core/render-utils';
 import type { ResolvedSettings } from '../../src/types';
@@ -166,7 +165,7 @@ describe('render-utils', () => {
     // A cleared format field reads as the locale's own pattern rather than printing nothing
     it.each([
       ['date', 'L', true, false, 1000000],
-      ['datetime', 'L, LT', false, false, 1000000],
+      ['datetime', 'L LT', false, false, 1000000],
       ['time', 'LT', false, true, Date.now() - 1000],
     ] as const)(
       'should fall back to the locale %s pattern when that format is empty',
@@ -186,7 +185,7 @@ describe('render-utils', () => {
 
   describe('getTimestampIcon', () => {
     const standardSettings = {
-      createdTimeProperty: 'created time',
+      createdTimeProperty: '',
     } as ResolvedSettings;
 
     it('should return "calendar" for file.ctime', () => {
@@ -242,8 +241,8 @@ describe('render-utils', () => {
     ): ResolvedSettings =>
       ({
         smartTimestamp: false,
-        createdTimeProperty: 'created time',
-        modifiedTimeProperty: 'modified time',
+        createdTimeProperty: '',
+        modifiedTimeProperty: '',
         ...overrides,
       }) as ResolvedSettings;
 
@@ -307,14 +306,16 @@ describe('render-utils', () => {
       expect(isTimestampProperty('note.tags', settings)).toBe(false);
     });
 
-    // The same guard getTimestampIcon applies: a cleared setting names no property, where a bare match would pair it with any name that strips to empty
-    it('should let a cleared Created or Modified time property match nothing', () => {
+    // An empty field names the file's own timestamp: never a note property carrying the display name, nor any name that strips to empty
+    it("should read an empty Created or Modified time property as the file's own timestamp alone", () => {
       const settings = makeSettings({
         createdTimeProperty: '',
         modifiedTimeProperty: '',
       });
-      expect(isTimestampProperty('note.', settings)).toBe(false);
       expect(isTimestampProperty('file.ctime', settings)).toBe(true);
+      expect(isTimestampProperty('file.mtime', settings)).toBe(true);
+      expect(isTimestampProperty('note.created time', settings)).toBe(false);
+      expect(isTimestampProperty('note.', settings)).toBe(false);
       expect(getTimestampIcon('note.', settings)).toBe('clock');
     });
   });
@@ -380,52 +381,6 @@ describe('render-utils', () => {
       expect(extractTimestamp(undefined)).toBeNull();
       expect(extractTimestamp('2024-01-01')).toBeNull();
       expect(extractTimestamp({ date: new Date() })).toBeNull();
-    });
-  });
-
-  describe('splitDateSegments', () => {
-    it('should split an ISO-style datetime into values and separators', () => {
-      expect(splitDateSegments('2026-08-09, 00:09')).toEqual([
-        { text: '2026', isSeparator: false },
-        { text: '-', isSeparator: true },
-        { text: '08', isSeparator: false },
-        { text: '-', isSeparator: true },
-        { text: '09', isSeparator: false },
-        { text: ', ', isSeparator: true },
-        { text: '00', isSeparator: false },
-        { text: ':', isSeparator: true },
-        { text: '09', isSeparator: false },
-      ]);
-    });
-
-    it('should treat a meridiem indicator as a value and the space before it as a separator', () => {
-      expect(splitDateSegments('08/09/2026, 12:09 AM')).toEqual([
-        { text: '08', isSeparator: false },
-        { text: '/', isSeparator: true },
-        { text: '09', isSeparator: false },
-        { text: '/', isSeparator: true },
-        { text: '2026', isSeparator: false },
-        { text: ', ', isSeparator: true },
-        { text: '12', isSeparator: false },
-        { text: ':', isSeparator: true },
-        { text: '09', isSeparator: false },
-        { text: ' ', isSeparator: true },
-        { text: 'AM', isSeparator: false },
-      ]);
-    });
-
-    it('should treat a month name as a value', () => {
-      expect(splitDateSegments('Aug 9, 2026')).toEqual([
-        { text: 'Aug', isSeparator: false },
-        { text: ' ', isSeparator: true },
-        { text: '9', isSeparator: false },
-        { text: ', ', isSeparator: true },
-        { text: '2026', isSeparator: false },
-      ]);
-    });
-
-    it('should return no segments for an empty string', () => {
-      expect(splitDateSegments('')).toEqual([]);
     });
   });
 });

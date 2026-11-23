@@ -11,6 +11,7 @@
  * card that silently loses its layout on scroll-back.
  *
  * Also extended below to cover syncVirtualScroll's own post-mount pass: every mount it makes, not only a never-measured one, must run the deferred responsive-class, gradient and text-clamp batch before onMountRemeasure's synchronous remeasure runs.
+ * The same harness covers its reveal of a content-hidden card, which must catch up the row fades a gradient pass skipped while the card was hidden.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -25,6 +26,7 @@ import type { CardHandle } from '../../src/bases/shared-renderer';
 import type { ImageOutcome, ResolvedSettings } from '../../src/types';
 import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
 import { SCROLL_IDLE_SYNC_MS } from '../../src/core/constants';
+import { initializeScrollGradientsForCards } from '../../src/core/scroll-gradient';
 
 // ---------------------------------------------------------------------------
 // Prototype access + stub
@@ -82,7 +84,8 @@ interface MountStub {
   renderOptionsLog: Array<{ skipImageFade?: boolean } | undefined>;
 }
 
-function makeStub(): MountStub {
+/** `cardClasses` go on every card the render stub builds, standing in for the format and image-state classes the real renderCard sets. */
+function makeStub(cardClasses: readonly string[] = []): MountStub {
   const stub: MountStub = {
     contentCache: {
       textPreviews: new WeakMap(),
@@ -111,6 +114,7 @@ function makeStub(): MountStub {
       stub.renderOptionsLog.push(renderOptions);
       const el = document.createElement('div');
       el.className = 'card';
+      el.classList.add(...cardClasses);
       const img = document.createElement('img');
       img.setAttribute('src', 'app://local/cover.png');
       img.setAttribute('srcset', 'app://local/cover.png 2x');
@@ -340,6 +344,46 @@ describe('mount/unmount round trip', () => {
 
     expect(stub.cardSlots.has(item)).toBe(true);
     expect(item.el!.parentElement).toBe(stub.cardSlots.get(item));
+  });
+
+  // A whole-pixel pin released at scroll idle would move a ratio-sized poster's bottom-aligned text by the fractional difference, and its ratio height has no content drift for a pin to absorb
+  describe('ratio-sized poster', () => {
+    const RATIO_SIZED_POSTER_CLASSES = [
+      'image-format-poster',
+      'has-poster',
+      'image-ratio-known',
+    ];
+
+    it('mounts and remounts with no inline height, without raising the flag or arming the idle remeasure', () => {
+      const stub = makeStub(RATIO_SIZED_POSTER_CLASSES);
+      const container = document.createElement('div');
+      const item = makeItem({ height: 287 });
+
+      mount(stub, item, container);
+      expect(item.el!.style.height).toBe('');
+      // Still positioned: only the height is left to the ratio
+      expect(item.el!.style.width).toBe('300px');
+      expect(item.el!.style.left).toBe('40px');
+      expect(item.el!.style.top).toBe('120px');
+
+      unmountVirtualItem.call(stub, item);
+      mount(stub, item, container);
+      expect(item.el!.style.height).toBe('');
+
+      expect(stub.hasExplicitScrollHeights).toBe(false);
+      expect(stub.armScrollIdleRemeasure).not.toHaveBeenCalled();
+    });
+
+    it('still pins a plain card and raises the flag', () => {
+      const stub = makeStub();
+      const container = document.createElement('div');
+      const item = makeItem({ height: 287 });
+
+      mount(stub, item, container);
+
+      expect(item.el!.style.height).toBe('287px');
+      expect(stub.hasExplicitScrollHeights).toBe(true);
+    });
   });
 });
 
@@ -628,8 +672,7 @@ describe('Grid mountVirtualItem', () => {
   const CONTAIN_COVER_SETTINGS = {
     imageFormat: 'cover',
     imageFit: 'contain',
-    trimCoverBars: 'grid',
-    trimPosterBars: 'grid',
+    trimLetterboxBars: 'grid',
     imageRatio: 2.5,
   } as ResolvedSettings;
 
@@ -1116,6 +1159,60 @@ describe('Masonry syncVirtualScroll post-mount pass', () => {
       ]);
       expect(items[2].el).toBeNull();
       expect(stub.scheduleVirtualScrollSync).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // A reveal changes no size, so no card size observer delivery re-runs a gradient pass the card skipped while hidden — the reveal itself has to
+  describe('reveal from content-hidden', () => {
+    /** A content-hidden card whose one unpaired row overflows its 100px wrapper, the row pair measurement never refreshes. jsdom lays nothing out, so the widths a gradient pass reads are pinned. */
+    function makeHiddenCardWithOverflowingRow(): {
+      card: HTMLElement;
+      wrapper: HTMLElement;
+    } {
+      const card = document.createElement('div');
+      card.className = `card ${CONTENT_HIDDEN_CLASS}`;
+      const field = document.createElement('div');
+      field.className = 'property';
+      const wrapper = document.createElement('div');
+      wrapper.className = 'property-content-wrapper';
+      Object.defineProperty(wrapper, 'clientWidth', { value: 100 });
+      const content = document.createElement('div');
+      content.className = 'property-content';
+      Object.defineProperty(content, 'clientWidth', { value: 200 });
+      Object.defineProperty(content, 'scrollWidth', { value: 200 });
+      wrapper.appendChild(content);
+      field.appendChild(wrapper);
+      card.appendChild(field);
+      return { card, wrapper };
+    }
+
+    it('refreshes the row fades a gradient pass skipped while the card was hidden', () => {
+      const { card, wrapper } = makeHiddenCardWithOverflowingRow();
+      // The in-place update's gradient pass, run while the card was hidden
+      initializeScrollGradientsForCards([card]);
+      const stub = makeSyncStub(
+        [makeItem({ y: 0, hasBeenMounted: true, el: card })],
+        () => false
+      );
+
+      syncVirtualScroll.call(stub);
+
+      expect(card.classList.contains(CONTENT_HIDDEN_CLASS)).toBe(false);
+      expect(wrapper.classList.contains('scroll-gradient-right')).toBe(true);
+    });
+
+    // Control for the case above: the fade comes from the skipped pass's record, so a card no pass skipped is revealed without a gradient read
+    it('reads no gradients on a card no pass skipped while it was hidden', () => {
+      const { card, wrapper } = makeHiddenCardWithOverflowingRow();
+      const stub = makeSyncStub(
+        [makeItem({ y: 0, hasBeenMounted: true, el: card })],
+        () => false
+      );
+
+      syncVirtualScroll.call(stub);
+
+      expect(card.classList.contains(CONTENT_HIDDEN_CLASS)).toBe(false);
+      expect(wrapper.classList.contains('scroll-gradient-right')).toBe(false);
     });
   });
 });

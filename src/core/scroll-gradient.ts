@@ -1,6 +1,11 @@
 import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { SCROLL_TOLERANCE } from './constants';
+import {
+  applyCutLinkKind,
+  readCutLinkKind,
+  type CutLinkKind,
+} from './truncation-cut';
 
 /** Gradient class names */
 const GRADIENT_CLASSES = [
@@ -168,12 +173,8 @@ export function updateScrollGradient(element: HTMLElement): void {
 
   if (!isScrollable) {
     setGradientClasses(wrapper, null);
-    element.classList.remove('is-scrollable');
     return;
   }
-
-  // Mark field as scrollable for conditional alignment
-  element.classList.add('is-scrollable');
 
   // Calculate and apply gradient class (use contentScrollWidth for consistency)
   const targetClass = getGradientClass(
@@ -270,29 +271,18 @@ export function setupScrollGradients(
  * Core gradient initialization for a set of property fields.
  * Uses read-then-write pattern to avoid layout thrashing.
  */
-function initializeGradientFields(
-  fields: Iterable<HTMLElement>,
-  isColumnMode: boolean
-): void {
+function initializeGradientFields(fields: Iterable<HTMLElement>): void {
   // Phase 1: Read all dimensions (single forced layout)
   const measurements: Array<{
-    field: HTMLElement;
     wrapper: HTMLElement;
-    isScrollable: boolean;
+    content: HTMLElement;
     targetClass: string | null;
+    cutLinkKind: CutLinkKind | null;
   }> = [];
+  // Read off the page rather than the typed setting: the pass has no settings in reach, and what it measures is the layout the class produces
+  let isTruncating: boolean | undefined;
 
   for (const field of fields) {
-    // Skip paired fields that haven't been measured yet
-    // (unless in compact/column mode where JS measurement isn't needed)
-    const pair = field.closest('.property-pair');
-    const isPaired = !!pair;
-    const isMeasured = pair?.classList.contains('property-measured') ?? false;
-    const isCompact = field
-      .closest('.card')
-      ?.classList.contains('compact-mode');
-    if (isPaired && !isMeasured && !isCompact && !isColumnMode) continue;
-
     // Get cached refs or query and cache (only cache successful finds)
     let wrapper = wrapperCache.get(field);
     let content = contentCache.get(field);
@@ -319,35 +309,30 @@ function initializeGradientFields(
     const targetClass = isScrollable
       ? getGradientClass(wrapper.scrollLeft, contentScrollWidth, wrapperWidth)
       : null;
+    isTruncating ??= field.ownerDocument.body.classList.contains(
+      'dynamic-views-truncate-property-values'
+    );
+    // With truncation on, a value that overflows is a value cut short
+    const cutLinkKind =
+      isScrollable && isTruncating ? readCutLinkKind(content) : null;
 
-    measurements.push({ field, wrapper, isScrollable, targetClass });
+    measurements.push({ wrapper, content, targetClass, cutLinkKind });
   }
 
   // Phase 2: Apply all classes (no layout reads)
-  for (const { field, wrapper, isScrollable, targetClass } of measurements) {
-    if (isScrollable) {
-      field.classList.add('is-scrollable');
-    } else {
-      field.classList.remove('is-scrollable');
-    }
+  for (const { wrapper, content, targetClass, cutLinkKind } of measurements) {
     setGradientClasses(wrapper, targetClass);
+    applyCutLinkKind(content, cutLinkKind);
   }
 }
 
 export function initializeScrollGradients(container: HTMLElement): void {
   const allFields = container.querySelectorAll<HTMLElement>('.property');
 
-  // Column mode skips JS measurement (CSS handles 50% widths),
-  // so paired fields never get "property-measured" — allow gradient init directly
-  const isColumnMode =
-    container
-      .closest('.dynamic-views')
-      ?.classList.contains('dynamic-views-paired-property-column') ?? false;
-
   // Fields in content-hidden cards are skipped, and their cards left for the reveal to refresh
   const fields = Array.from(allFields).filter((f) => !deferIfContentHidden(f));
 
-  initializeGradientFields(fields, isColumnMode);
+  initializeGradientFields(fields);
 }
 
 /**
@@ -356,11 +341,6 @@ export function initializeScrollGradients(container: HTMLElement): void {
  */
 export function initializeScrollGradientsForCards(cards: HTMLElement[]): void {
   if (cards.length === 0) return;
-
-  const isColumnMode =
-    cards[0]
-      .closest('.dynamic-views')
-      ?.classList.contains('dynamic-views-paired-property-column') ?? false;
 
   const fields: HTMLElement[] = [];
   for (const card of cards) {
@@ -373,17 +353,7 @@ export function initializeScrollGradientsForCards(cards: HTMLElement[]): void {
     fields.push(...card.querySelectorAll<HTMLElement>('.property'));
   }
 
-  initializeGradientFields(fields, isColumnMode);
-}
-
-/** Field-scoped batch variant of updateScrollGradient: writes the same classes, but reads every field before writing any, so a batch pays one layout instead of one per field. A paired field is updated only once its pair is measured. */
-export function updateScrollGradients(fields: Iterable<HTMLElement>): void {
-  const visibleFields: HTMLElement[] = [];
-  for (const field of fields) {
-    // Fields in content-hidden cards are skipped, and their cards left for the reveal to refresh
-    if (!deferIfContentHidden(field)) visibleFields.push(field);
-  }
-  initializeGradientFields(visibleFields, false);
+  initializeGradientFields(fields);
 }
 
 /**
@@ -424,7 +394,7 @@ function setVerticalGradientClasses(
 /**
  * Updates vertical scroll gradient classes for a scrollable element.
  */
-function updateVerticalScrollGradient(element: HTMLElement): void {
+export function updateVerticalScrollGradient(element: HTMLElement): void {
   if (!element.isConnected || element.clientHeight === 0) return;
 
   const isScrollable = element.scrollHeight > element.clientHeight;

@@ -1,5 +1,8 @@
 import { App } from 'obsidian';
-import { VALID_IMAGE_EXTENSIONS } from '../constants';
+import {
+  VALID_IMAGE_EXTENSIONS,
+  VALID_INLINE_IMAGE_EXTENSIONS,
+} from '../constants';
 import { isYouTubePageUrl } from './youtube-preview';
 
 /**
@@ -44,13 +47,23 @@ export function getImageDisplayName(src: string): string {
   }
 }
 
-// Generate regex from VALID_IMAGE_EXTENSIONS to ensure they stay in sync
+// Generated from the extension lists to ensure they stay in sync
 // Combines jpeg/jpg as jpe?g for efficiency (order-independent)
-const IMAGE_EXTENSION_REGEX = new RegExp(
-  `\\.(${VALID_IMAGE_EXTENSIONS.filter((e) => e !== 'jpeg' && e !== 'jpg')
-    .concat(['jpe?g'])
-    .join('|')})$`,
-  'i'
+function buildImageExtensionRegex(extensions: readonly string[]): RegExp {
+  return new RegExp(
+    `\\.(${extensions
+      .filter((e) => e !== 'jpeg' && e !== 'jpg')
+      .concat(['jpe?g'])
+      .join('|')})$`,
+    'i'
+  );
+}
+
+const IMAGE_EXTENSION_REGEX = buildImageExtensionRegex(VALID_IMAGE_EXTENSIONS);
+
+/** Extensions of an image drawn at text size: the Icon property's image and `image()` property values. */
+const INLINE_IMAGE_EXTENSION_REGEX = buildImageExtensionRegex(
+  VALID_INLINE_IMAGE_EXTENSIONS
 );
 
 /**
@@ -131,6 +144,28 @@ export function processImagePaths(imagePaths: string[]): {
   }
 
   return { internalPaths, externalUrls };
+}
+
+/** The reference to an image drawn at text size: the Icon property's image and `image()` property values. A serialized http(s) URL or a vault link path with an inline image extension, or null. Pure: resolution against the vault happens at each draw. */
+export function toInlineImageReference(value: string): string | null {
+  const cleanPath = stripWikilinkSyntax(value);
+  if (!cleanPath) return null;
+  if (isExternalUrl(cleanPath))
+    return isYouTubePageUrl(cleanPath) ? null : toSerializedUrl(cleanPath);
+  return INLINE_IMAGE_EXTENSION_REGEX.test(cleanPath) ? cleanPath : null;
+}
+
+/** The src an image drawn at text size draws from now: the Icon property's image and `image()` property values. A URL as is, a link path through the vault. Null when the link names no file, or one without an inline image extension. */
+export function resolveInlineImageSrc(
+  reference: string,
+  sourcePath: string,
+  app: App
+): string | null {
+  if (isExternalUrl(reference)) return reference;
+  const file = app.metadataCache.getFirstLinkpathDest(reference, sourcePath);
+  return file && VALID_INLINE_IMAGE_EXTENSIONS.includes(file.extension)
+    ? app.vault.getResourcePath(file)
+    : null;
 }
 
 /** What {@link resolveInternalImagePaths} resolves a set of internal paths to. */

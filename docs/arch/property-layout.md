@@ -23,7 +23,7 @@ For the full row DOM (names, wrappers, value spans), see [card-dom-structure.md]
 | `src/bases/shared-renderer.ts` | `renderProperties()` (pairing walk, top/bottom split, `.has-pairs`, empty-field handling), `rerenderProperties()`, `invertPairsFor()`, `syncResponsiveClasses()` and the card size observer (compact mode). |
 | `src/core/property-helpers.ts` | `computeInvertPairs()`, `shouldCollapseField()`, property type checks. |
 | `src/core/property-display.ts` | `parsePropertyList()` — comma-separated setting to `Set<string>`. |
-| `src/core/scroll-gradient.ts` | Gradient passes: `.is-scrollable`, the three gradient classes, the cut-link classes, and the record of cards a pass skipped while content-hidden. |
+| `src/core/scroll-gradient.ts` | Gradient passes: the three gradient classes, the cut-link classes, and the record of cards a pass skipped while content-hidden. |
 | `src/core/truncation-cut.ts` | `readCutLinkKind()` and `applyCutLinkKind()` — which link a truncated value's ellipsis cuts, written as a `cut-in-*` class. |
 | `src/core/constants.ts` | `COMPACT_BREAKPOINT`, `SCROLL_TOLERANCE`. |
 | `styles/_properties.scss` | Pair halves, unpaired rows beside pairs, collapsed partners, compact stacking, truncation rules. |
@@ -150,14 +150,13 @@ A row whose value overflows its wrapper scrolls sideways and shows an edge fade 
 | `scroll-gradient-right` | `.property-content-wrapper` | At start, content extends right. |
 | `scroll-gradient-left` | `.property-content-wrapper` | At end, content extends left. |
 | `scroll-gradient-both` | `.property-content-wrapper` | Scrolled into the middle. |
-| `is-scrollable` | `.property` | `.property-content` `scrollWidth` exceeds the wrapper's `clientWidth`. No plugin stylesheet rule reads it. |
 
 Edge state compares `scrollLeft` against `SCROLL_TOLERANCE = 1` (px). `setGradientClasses()` caches each wrapper's current class in a `WeakMap` and skips writes that change nothing.
 
 ### Passes
 
 - **Batch passes**: `initializeScrollGradients(container)` and `initializeScrollGradientsForCards(cards)` both feed `initializeGradientFields()`, which reads every field (wrapper width, content `scrollWidth`, `scrollLeft`, and under truncation the cut-link rects) before writing any class — one forced layout per pass.
-- **User scroll**: `setupScrollGradients()`, called at the end of `renderProperties()`, attaches a scroll listener to each field's wrapper that runs `updateScrollGradient(field)` at most once per animation frame. This per-field path writes `.is-scrollable` and the gradient class only.
+- **User scroll**: `setupScrollGradients()`, called at the end of `renderProperties()`, attaches a scroll listener to each field's wrapper that runs `updateScrollGradient(field)` at most once per animation frame. This per-field path writes the gradient class only.
 - **Skipped fields**: A field whose wrapper or content reads zero width is left as it is, so invalid reads never clear an existing fade.
 
 ### When a batch pass runs
@@ -171,6 +170,7 @@ Edge state compares `scrollLeft` against `SCROLL_TOLERANCE = 1` (px). `setGradie
 | Pane resize | Grid: `syncResponsiveClasses()` then `initializeScrollGradients()`, on a column change and in a frame after a same-column width change. Masonry: `initializeScrollGradientsForCards()` a frame after the post-resize correction. |
 | Reveal of a recorded card | Both views' `syncVirtualScroll()` and keyboard navigation — see the invariants. |
 | `truncatePropertyValues` toggle | `initializeScrollGradients()` on the view container, since truncation changes no card width and no other pass would re-read which rows overflow. |
+| Property image load or failure | `flushImageChanges()`: one `initializeScrollGradientsForCards()` a frame later over every card whose row image loaded after render or failed and became text. A card in a hidden tab is held for `refreshImageChangesWhileHidden()`, which both views call when the pane returns from zero width. See [image-loading.md](image-loading.md#property-images). |
 
 ## Truncated values
 
@@ -192,7 +192,6 @@ The `truncatePropertyValues` plugin setting (**Truncate long properties**) write
 | `.property-collapsed` | Field | Renderer | Empty or missing field hidden (`display: none`). |
 | `.names-above` | `.card-properties` | Renderer | Names render above values; wider row gap. |
 | `.compact-mode` | Card | `syncResponsiveClasses()`, card size observer | Card narrower than `COMPACT_BREAKPOINT`; pairs stack. |
-| `.is-scrollable` | Field | Gradient passes | Value overflows its wrapper. |
 | `.scroll-gradient-*` | Wrapper | Gradient passes | Which edge fades. |
 | `.cut-in-*-link` | `.property-content` | Batch gradient passes | Under truncation, the link kind the ellipsis cuts. |
 | `.content-hidden` | Card | Views' scroll syncs | Off-screen card with `content-visibility: hidden`; gradient passes skip it. |
@@ -224,4 +223,4 @@ The `truncatePropertyValues` plugin setting (**Truncate long properties**) write
 4. **Gradient passes never read a content-hidden card.** A dimension read there forces layout of a subtree the browser skipped and raises Chromium's `content-visibility` warning. `initializeScrollGradients()`, `initializeScrollGradientsForCards()` and `updateScrollGradient()` skip such a card and record it in a `WeakSet` that `hasStaleScrollGradients()` reads; `initializeScrollGradientsForCards()` clears every card it reads.
 5. **A compact toggle changes field widths.** Stacking or unstacking a pair resizes its fields, so overflow read before the toggle is stale. Each trigger in [When a batch pass runs](#when-a-batch-pass-runs) runs its gradient pass after its responsive sync, and the reveal paths add every card whose classes changed to their gradient batch. The card size observer writes `.compact-mode` without a gradient pass of its own.
 6. **A card's row fades survive content-hiding.** Masonry runs the post-mount passes on the cards a sync mounted before any of them can be content-hidden, and an appended batch runs the gradient and clamp passes before the sync that culls it. Both views' `syncVirtualScroll()` reveal first re-syncs the responsive classes of cards recorded by `markStaleResponsiveClasses()`, adds every card whose classes changed to the cards `hasStaleScrollGradients()` flagged, and runs one `initializeScrollGradientsForCards()` over them; Masonry runs `processNewlyMountedCards()` between the two. Keyboard navigation refreshes a recorded card it reveals itself. A card revealed with no record costs a set lookup and no layout read. The text preview clamp, the poster clip and the title and subtitle fades keep no record, so a pass of theirs that a hidden card skipped is not re-run on reveal.
-7. **Truncation keeps `scrollWidth` honest.** `.property-content` clips and the wrapper does not, so `scrollWidth` still reports the whole value and `.is-scrollable` stays correct for when truncation is turned off. The icon timestamp is the one exception: its date clips below `.property-content`, so a pass run under truncation marks it not scrollable, and the pass the settings listener runs when truncation is turned off restores its fade.
+7. **Truncation keeps `scrollWidth` honest.** `.property-content` clips and the wrapper does not, so `scrollWidth` still reports the whole value and the row's fade is correct when truncation is turned off. The icon timestamp is the one exception: its date clips below `.property-content`, so a pass run under truncation marks it not scrollable, and the pass the settings listener runs when truncation is turned off restores its fade.

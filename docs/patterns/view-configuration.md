@@ -150,8 +150,6 @@ Both the image property and `iconProperty` accept emoji, and both apply the same
 | `propertyValueColorCustom` | `string` | `''` | Shown only when `propertyValueColor` is `custom` |
 | `showPropertiesSideBySide` | `boolean` | `false` | — |
 | `invertPropertyPairing` | `string` | `''` | Comma-separated property names |
-| `showPropertiesAbove` | `boolean` | `false` | Hardcoded (no UI) |
-| `invertPropertyPosition` | `string` | `''` | Hardcoded (no UI) |
 | `urlProperty` | `string` | `''` | URL for card click target |
 
 **`Invert pairing for property` keeps its label, and `invertPropertyPairing` its key, by decision — do not reopen it.** The setting is an exception list that flips the side-by-side default per property: with `Show properties side-by-side` on, the named properties stay full-width, and with it off, they pair with their neighbor (see [property-layout.md](../arch/property-layout.md#two-modes)). "Invert" is the right verb in both states. The known costs are accepted: "pairing" is orphaned vocabulary now that the toggle reads `Show properties side-by-side`, and "for property" is a dangling singular over a comma-separated list. `Exceptions` and `Invert for these properties` were both proposed and declined.
@@ -177,7 +175,7 @@ Shadows apply in standalone `.base` files only — an embed's `overflow: hidden`
 |---|---|---|---|---|---|
 | `minimumColumns` | `1 \| 2` | `1` | `2` | `1`, `2` | Bases YAML: `'one'`/`'two'` strings. A stored value is kept across a Grid ↔ Masonry switch; with nothing stored, a switch keeps the column count the view was showing |
 | `cardGap` | `number` | `8` | `8` | 0–64 px | Gap between cards. Also sets the view edge inset, floored at 12px. Slider hidden on phone |
-| `embeddedHeight` | `number` | `0` | `0` | Whole px, no ceiling | **Not** CSS-only. A text field, not a slider. Applies only inside `.bases-embed`, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. The default `0`, a blank field, a negative number or free text all mean no cap, matching native Bases embeds, which carry no cap at all. A trailing `px` and thousands separators are accepted |
+| `embeddedHeight` | `number` | `800` | `800` | Whole px, no ceiling | **Not** CSS-only. A text field, not a slider. Applies only in an embedded or code block base, never a Canvas node or a hover popover, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. The default `800` matches Obsidian's own cap on embedded search queries. A blank field, `0`, a negative number or free text all mean no cap, matching native Bases embeds, which carry none; the repair stores each as a blank field rather than deleting the key, which would read as `800` again. A trailing `px` and thousands separators are accepted. Written as `--dynamic-views-embedded-height-setting` on `.bases-view`; a snippet or a `cssclasses` class that sets `--dynamic-views-embedded-height` wins over it, and `none` there lifts the cap |
 | `viewBackgroundColor` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colours, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
 | `viewBackgroundColorCustom` | `string` | `''` | `''` | — | Shown only when `viewBackgroundColor` is `custom` |
 | `cssclasses` | `string` | `''` | `''` | — | Comma-separated CSS classes |
@@ -192,7 +190,7 @@ These only affect CSS custom properties — changing them does NOT trigger a car
 
 `iconProperty` and `iconPosition` are deliberately NOT in this set: both change card DOM, so they take the normal render path.
 
-`embeddedHeight` is deliberately NOT in this set: it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read, so it takes the normal render path like `cardSize`.
+`embeddedHeight` is deliberately NOT in this set: although the cap is only a CSS variable, it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read, so it takes the normal render path like `cardSize`.
 
 ## Colour settings
 
@@ -203,7 +201,7 @@ These only affect CSS custom properties — changing them does NOT trigger a car
 
 ## Per-view CSS variable overrides via `cssclasses`
 
-The `cssclasses` setting adds classes to the `.dynamic-views` container. A CSS snippet can define helper classes that set CSS custom properties on this element, enabling per-view overrides of the plugin's own display settings — every variable `display-styles.ts` writes on `body` inherits down through the container, so a container-level override on the same variable wins there. Toggle and select settings write body classes rather than variables (read via `document.body.classList`), so they cannot be overridden per view this way.
+The `cssclasses` setting adds classes to the view's `.bases-view` element, which encloses the `.dynamic-views` container. A CSS snippet can define helper classes that set CSS custom properties on this element, enabling per-view overrides of the plugin's own CSS variables — a value set there inherits down through the container to every card. Display settings write body classes rather than variables (read via `document.body.classList`), so they cannot be overridden per view this way.
 
 **Card radius example** — a `radius-16` class in a CSS snippet:
 
@@ -213,9 +211,17 @@ The `cssclasses` setting adds classes to the `.dynamic-views` container. A CSS s
 }
 ```
 
-**How it works**: CSS variables inherit through the DOM tree, so a value set on the container is visible to every card below it and overrides the plugin's own value declared on `body`.
+**How it works**: CSS variables inherit through the DOM tree, so a value set on `.bases-view` is visible to every card below it and replaces the fallback the stylesheet reads the variable with.
 
-**Limitations**: Only display settings that write a CSS variable (the sliders) work with this pattern — they inherit through the DOM. Toggle and select settings write body classes read via `document.body.classList`, which cannot be overridden per-container.
+**Limitations**: Only variables the plugin never writes on an element below `.bases-view` work with this pattern. One `applyViewContainerStyles()` writes inline on the container — the line counts, image ratio and card gap — is specified on the container itself, so the inherited value never reaches the cards. Display settings write body classes read via `document.body.classList`, which cannot be overridden per view.
+
+**Embedded height example** — the cap rule reads `--dynamic-views-embedded-height` before the view's own Embedded height value, so a class that sets it caps one view whatever its option says, and `none` lifts the cap:
+
+```css
+.cap-400 {
+  --dynamic-views-embedded-height: 400px;
+}
+```
 
 **Card gap is no longer a `cssclasses` case**: `cardGap` is a per-view setting. `applyViewContainerStyles()` writes `--dynamic-views-card-spacing-desktop|-phone` as an inline style on the container, which beats any `cssclasses` helper class by specificity. Use the Card gap slider instead (desktop and tablet — the phone gap is fixed).
 
@@ -244,7 +250,6 @@ Crop fit produces no bars, so the setting is inert outside `Contain`.
 - **Qualified property ids**: `titleProperty`, `subtitleProperty`, `urlProperty`, `textPreviewProperty`, `imageProperty` and `iconProperty` are blanked unless their value is displayed, tested against `config.getOrder()` the way Obsidian's own `getAsPropertyId` reads a stored id: a value carrying a Bases prefix (`note.`, `file.`, `formula.`) as is, a bare `file` as the file itself, and any other bare name as the note property of that name. A bare `url` is therefore read as the displayed `note.url` property, not blanked — the property must still be present in `order` at all, but a hand-edited bare name resolves correctly rather than needing the qualified form. The Bases property picker in the settings panel does its own, separate lookup: it matches the stored value against its filtered candidates by exact id, and a bare value that misses shows as the raw name beside a question-mark icon rather than the correct selection — never blank — until the picker is used to re-select the property. This reading is resolution-time only; the `.base` file itself is never rewritten.
 - **`urlProperty` pane targeting**: the URL button, and bare URLs rendered in property rows and subtitles, follow the same modifier keys as file opens — Mod for a new tab, Mod+Alt for a split, Mod+Alt+Shift for a new window — and land in the counterpart pane when the base's tab is pinned. Whether the click lands in an Obsidian pane at all, or falls through to the system browser, is decided by the Web viewer core plugin, not by this setting.
 - **Stale config guards**: Obsidian fires duplicate `onDataUpdated()` callbacks with stale values. `imageFormat` and `propertyNamePosition` have guards — see [settings-resolution.md](../arch/settings-resolution.md).
-- **Hardcoded fields**: `showPropertiesAbove` and `invertPropertyPosition` bypass `config.get()` and always use static defaults. They have no schema entries, making them invisible to users.
 - **One setting, one property**: `imageProperty` and `iconProperty` each name a single property. A picker only ever writes one; a comma in a hand-edited `.base` resolves to the first name and the rest are ignored, with no fall-through when that first property is empty.
 - **One property, one text role**: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` each render the property's own text on the card, so the pickers are mutually exclusive — choosing a property for one removes it from the other three. A subtitle stored while the title is empty is inert and reserves nothing. A collision that reaches storage anyway — via that inert window, or a hand-edited `.base` — is resolved at read time in the fixed precedence title, subtitle, text preview, URL: the first role keeps the property, the later ones resolve to empty. The file is not rewritten.
 - **Titleless views**: A card renders no title when `titleProperty` is cleared, or when the property it names is absent from the view's property order. The subtitle follows: it blanks with the title, so no card has a subtitle alone. `repairConfig()` seeds `titleProperty: file.name` on the first visible render that initializes a view — embedded or standalone, since the pass runs against the view's own config either way — marks it initialized in the same pass, and never seeds it again. A cleared title stays cleared: the seed runs only on a view that has never been initialized, and the view carries `newView: false` from then on.
