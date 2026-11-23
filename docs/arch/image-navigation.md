@@ -2,7 +2,7 @@
 title: Image navigation
 description: Card cover image slideshow — navigation, gesture detection, animation, the per-element frame record, native frame preloading with its blob fallback and the reasons behind its scheduling, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-23
 ---
 # Image navigation
 
@@ -36,7 +36,7 @@ The two share the global `brokenImageUrls` skip set, the only record of failed f
 
 ## Cover navigation modes
 
-Multi-image covers navigate in one of two modes, chosen by the Images › Cover › Navigation mode setting (`coverNavigation`). All four cover positions honour both.
+Multi-image covers navigate in one of two modes, chosen by the plugin's **Cover navigation mode** setting (`coverNavigation`). All four cover positions honour both.
 
 | Mode | Body class | Interaction | Engine |
 |---|---|---|---|
@@ -47,7 +47,7 @@ Multi-image covers navigate in one of two modes, chosen by the Images › Cover 
 
 Scrub mode reuses the thumbnail path wholesale: `renderCoverWrapper` creates a plain `.card-cover` and hands `renderImage` the capped URL array, which builds the dual `slideshow-img` pair, wires hover scrub and `setupTouchSwipeNavigation`, and calls `setViewerImageSet`. The cover gets `.multi-image` and, unless the icon is hidden, a `.slideshow-icon`. It does NOT get nav arrows or wheel gestures. It does get the hover zoom, applied as `scale` rather than `transform` so it cannot fight the frame slide animation, and only on the frame the hover started on — the first frame change cancels it.
 
-The `Disable navigation` toggle (`dynamic-views-cover-disable-navigation`) still kills both modes, on every platform. The mode dropdown itself is hidden on every mobile device, not just phones, since the setting it controls no longer has any effect there — Scrub is what mobile always renders.
+The **Disable image navigation** setting (`disableImageNavigation`) still turns off both modes, on every platform: `shared-renderer.ts` reads it at render and wires no navigation, so no class is involved. The mode dropdown itself is hidden on every mobile device, not just phones, since the setting it controls no longer has any effect there — Scrub is what mobile always renders.
 
 ### URL button dead zone
 
