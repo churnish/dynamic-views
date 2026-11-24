@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-11-21
+updated: 2026-11-23
 ---
 # View configuration
 
@@ -81,7 +81,7 @@ pm.clearPluginSettings();  // Resets every plugin setting to its default in one 
 | `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `titleProperty` and `subtitleProperty` are set |
 | `subtitleColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `subtitleColorCustom` | `string` | `''` | Shown only when `subtitleColor` is `custom` |
-| `iconProperty` | `string` | `''` | Property naming a Lucide icon, holding an emoji, or naming an image, rendered in place of the file-type icon. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing. An image is any Obsidian image format plus `.ico`, as a vault path, a wikilink or embed (`[[x.png]]`, `![[x.png\|cap]]`) or an `http(s)` URL; a YouTube page URL and an extension-less link render nothing. The image is resolved at each draw of the card, so a file created, renamed or modified later shows on its next draw. A failed image shows no icon — a non-Markdown file shows its file-type icon instead — and is tried again on the card's next draw. A Lucide icon, an emoji and an image all draw in one box of the same size. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
+| `iconProperty` | `string` | `''` | Property naming a Lucide icon, holding an emoji, or naming an image, rendered in place of the file-type icon. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing. An image is any card image format (Obsidian's image formats plus `.ico`), as a vault path, a wikilink or embed (`[[x.png]]`, `![[x.png\|cap]]`) or an `http(s)` URL; a YouTube page URL and an extension-less link render nothing. The image is resolved at each draw of the card, so a file created, renamed or modified later shows on its next draw. A failed image shows no icon — a non-Markdown file shows its file-type icon instead — and is tried again on the card's next draw. A Lucide icon, an emoji and an image all draw in one box of the same size. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
 | `iconPosition` | `string` | `'top'` | `top` (Top), `left` (Left), `title` (Title). `Top` and `Left` move the glyph out of the title line and enlarge it to `--icon-xl`: `top` is a row above the card's text, `left` a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. Under `left` an emoji run draws only its first emoji, since the gutter is one icon wide. The extension badge and the file-type icon never move — the setting governs the Icon property's glyph only. Row hidden unless `iconProperty` is set. `Title` is not offered while the view renders no title, and a titleless card cannot honour it and falls back to `top`. A stored `right` or `bottom`, both retired, reads as `top` |
 | `iconColor` | `string` | `'normal'` | Same options as `titleColor`. Hidden unless `iconProperty` holds a value |
 | `iconColorCustom` | `string` | `''` | Shown only when `iconColor` is `custom` |
@@ -150,6 +150,7 @@ Both the image property and `iconProperty` accept emoji, and both apply the same
 | `propertyValueColorCustom` | `string` | `''` | Shown only when `propertyValueColor` is `custom` |
 | `showPropertiesSideBySide` | `boolean` | `false` | — |
 | `invertPropertyPairing` | `string` | `''` | Comma-separated property names |
+| `rightSidePropertyPosition` | `string` | `'column'` | `'left'`, `'column'`, `'right'`. CSS-only. Row hidden where no pair can form — see [property-layout.md](../arch/property-layout.md#pair-widths) |
 | `urlProperty` | `string` | `''` | URL for card click target |
 
 **`Invert pairing for property` keeps its label, and `invertPropertyPairing` its key, by decision — do not reopen it.** The setting is an exception list that flips the side-by-side default per property: with `Show properties side-by-side` on, the named properties stay full-width, and with it off, they pair with their neighbor (see [property-layout.md](../arch/property-layout.md#two-modes)). "Invert" is the right verb in both states. The known costs are accepted: "pairing" is orphaned vocabulary now that the toggle reads `Show properties side-by-side`, and "for property" is a dangling singular over a comma-separated list. `Exceptions` and `Invert for these properties` were both proposed and declined.
@@ -186,7 +187,7 @@ The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`
 
 These only affect CSS custom properties — changing them does NOT trigger a card re-render:
 
-`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, `subtitlePosition`, and all colour keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowDepthHover`, `cardShadowColor`, `viewBackgroundColor`, and each one's `*Custom` and `*Property` partners).
+`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, `subtitlePosition`, `rightSidePropertyPosition`, and all colour keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowDepthHover`, `cardShadowColor`, `viewBackgroundColor`, and each one's `*Custom` and `*Property` partners).
 
 `iconProperty` and `iconPosition` are deliberately NOT in this set: both change card DOM, so they take the normal render path.
 

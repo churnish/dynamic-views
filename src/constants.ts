@@ -6,22 +6,17 @@ import type {
   DisplaySettings,
 } from './types';
 
-/** Valid image file extensions supported by the plugin */
+/** Valid image file extensions supported by the plugin: Obsidian's own image formats plus `.ico`, which Obsidian does not embed but which decodes in Chromium and WebKit. */
 export const VALID_IMAGE_EXTENSIONS: string[] = [
   'avif',
   'bmp',
   'gif',
+  'ico',
   'jpeg',
   'jpg',
   'png',
   'svg',
   'webp',
-];
-
-/** Extensions of an image drawn at text size: the Icon property's image and `image()` property values. `.ico` is not Obsidian-native but decodes in Chromium and WebKit, so it is accepted only here. */
-export const VALID_INLINE_IMAGE_EXTENSIONS: readonly string[] = [
-  ...VALID_IMAGE_EXTENSIONS,
-  'ico',
 ];
 
 /** Bases view type strings the plugin registers. Single source of truth —

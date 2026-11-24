@@ -228,9 +228,10 @@ describe('image', () => {
       expect(processImagePaths([thumbnail]).externalUrls).toEqual([thumbnail]);
     });
 
-    // `.ico` is an Icon property extension only — the image property keeps Obsidian's own list
-    it('should reject an .ico path', () => {
-      expect(processImagePaths(['favicon.ico']).internalPaths).toEqual([]);
+    it('should accept an .ico path', () => {
+      expect(processImagePaths(['favicon.ico']).internalPaths).toEqual([
+        'favicon.ico',
+      ]);
     });
 
     // Broken-URL bookkeeping compares these strings against img.src, which the

@@ -131,7 +131,7 @@ The first candidate decides for the whole list — a list led by a colour or an 
 | `'if-unavailable'`         | Embeds only if property images array is empty        |
 | `'never'`                  | Property images only, no embeds, no self-image check |
 
-**Self-image**: Image files (extension in `VALID_IMAGE_EXTENSIONS`) use themselves as card image when no property images exist. Gated on `showFileImages !== 'never'` AND `imagePropertyValues.length === 0`. Synchronous (`getResourcePath`), bypasses in-flight dedup.
+**Self-image**: Image files (extension in `VALID_IMAGE_EXTENSIONS`, Obsidian's image formats plus `.ico`) use themselves as card image when no property images exist. Gated on `showFileImages !== 'never'` AND `imagePropertyValues.length === 0`. Synchronous (`getResourcePath`), bypasses in-flight dedup.
 
 ## Embed extraction (`extractImageEmbeds()`)
 
@@ -242,7 +242,7 @@ The title icon's `img` ([card-dom-structure.md](card-dom-structure.md)) runs out
 
 A Bases `image()` value in a property row, a list item or the subtitle draws as `img.property-image` ([card-dom-structure.md](card-dom-structure.md)). Like the Icon property's image it runs outside this pipeline: no cache, no `brokenImageUrls` entry, no placeholder, no aspect ratio.
 
-- **The inline image reference**: `toInlineValueMarker()` ([inline-value-marker.ts](../../src/core/inline-value-marker.ts)) stores the value's `toInlineImageReference()` in its marker, and every draw of the row resolves it with `resolveInlineImageSrc()` against the card's note. The formats are the Icon property's, `.ico` included. A reference naming no file renders the value's text instead.
+- **The inline image reference**: `toInlineValueMarker()` ([inline-value-marker.ts](../../src/core/inline-value-marker.ts)) stores the value's `toInlineImageReference()` in its marker, and every draw of the row resolves it with `resolveInlineImageSrc()` against the card's note. The formats are the card image formats (`VALID_IMAGE_EXTENSIONS`), `.ico` included. A reference naming no file renders the value's text instead.
 - **Differs from native**: native sets the value as the src, resolving a bare name from the vault root, and draws `file:///`, `data:` and `app://` values too. Here a bare name resolves from the card's note, as links in that note do, and only vault image files and http(s) URLs draw.
 - **A failure falls back to its text**: the img's `error` replaces it with the value's text — a `div.text-wrapper` in `.property-content`, the list item's own text in a list — then queues the card for the follow-up below. It ignores an `error` on an img no longer connected, or whose `src` was cleared (`isClearedImageSrc()`). The next draw tries the image again.
 - **Release**: the img is stripped on virtual-scroll unmount with the rest of the card, and when `rerenderProperties()` or `rerenderSubtitle()` rebuilds the row or subtitle in place (see [Releasing downloads](#releasing-downloads-image-releasets)).
