@@ -2035,6 +2035,37 @@ export class SharedCardRenderer {
     }
   }
 
+  /**
+   * Renders a subtitle's text with everything from its first line break on in a `.subtitle-more-lines` span, and marks the wrapper `.has-more-lines` when there is one.
+   *
+   * A one-line subtitle then shows only its first line and an ellipsis, as a one-line title does, while two lines or more show every line (`_title-area.scss`). Split before link parsing, since no link spans a line break.
+   */
+  private renderSubtitleText(
+    textWrapper: HTMLElement,
+    text: string,
+    sourcePath: string,
+    signal: AbortSignal
+  ): void {
+    const breakIndex = text.indexOf('\n');
+    if (breakIndex === -1) {
+      this.renderTextWithLinks(textWrapper, text, sourcePath, signal);
+      return;
+    }
+    this.renderTextWithLinks(
+      textWrapper,
+      text.slice(0, breakIndex),
+      sourcePath,
+      signal
+    );
+    textWrapper.addClass('has-more-lines');
+    this.renderTextWithLinks(
+      textWrapper.createSpan('subtitle-more-lines'),
+      text.slice(breakIndex),
+      sourcePath,
+      signal
+    );
+  }
+
   private renderLink(
     container: HTMLElement,
     link: ParsedLink,
@@ -5329,6 +5360,8 @@ export class SharedCardRenderer {
       if (isDate) {
         // A formatted date carries no links, so link parsing is skipped
         appendDate(textWrapper, renderedValue);
+      } else if (role === 'subtitle') {
+        this.renderSubtitleText(textWrapper, renderedValue, card.path, signal);
       } else {
         this.renderTextWithLinks(textWrapper, renderedValue, card.path, signal);
       }
@@ -5384,9 +5417,16 @@ export class SharedCardRenderer {
         }
         // The same wrapper the render-time fallback builds: the truncation fill rules key on .text-wrapper
         const textWrapper = parent.createDiv('text-wrapper');
-        const text =
-          role === 'subtitle' ? value.text : value.text.replace(/\n/g, ' ');
-        this.renderTextWithLinks(textWrapper, text, card.path, signal);
+        if (role === 'subtitle') {
+          this.renderSubtitleText(textWrapper, value.text, card.path, signal);
+        } else {
+          this.renderTextWithLinks(
+            textWrapper,
+            value.text.replace(/\n/g, ' '),
+            card.path,
+            signal
+          );
+        }
         this.queueImageChange(textWrapper);
       },
       { once: true, signal }

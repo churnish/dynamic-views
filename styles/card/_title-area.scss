@@ -705,12 +705,11 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
   white-space: normal;
 }
 
-/* Three arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket. The span arm is (0,3,1) and the other two (0,3,0), above the (0,2,0) .property-content and .text-wrapper rules those two override. */
+/* Two arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket. (0,3,0), above the (0,2,0) .property-content and .text-wrapper rules they override. The text spans inside stay inline: as blocks, the text either side of a link broke onto lines of its own. */
 .dynamic-views {
   .card-subtitle {
     .property-content,
-    .text-wrapper,
-    .text-wrapper > span {
+    .text-wrapper {
       display: block;
       width: 100%;
       height: auto;
@@ -726,23 +725,32 @@ body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
 
 /* A one-line subtitle truncates rather than wraps. With a one-line clamp any wrapped remainder is deleted outright — no ellipsis, and the visible remnant stops at the wrap point instead of the edge, which reads as truncating early. Wrapping is still correct at two lines or more, so this is gated on the one-line case, and that gate's .subtitle-single-line is what outranks the pre-line wrap rule above: (0,4,1) against its (0,3,1). */
 .dynamic-views.subtitle-single-line .card-subtitle .text-wrapper > span {
-  overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .dynamic-views.subtitle-single-line .card-subtitle {
   white-space: nowrap;
 }
 
-/* Links, lists and paths are inline content of .property-content or .text-wrapper, and text-overflow acts only on a block's own line boxes — so the ellipsis is declared on those two blocks, which the plain-text span rule above cannot reach. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
+/* A one-line subtitle shows only the text before its first line break, then an ellipsis, as a one-line title does. nowrap alone would run the lines together, so the renderer puts everything from the first break on in .subtitle-more-lines and marks the wrapper .has-more-lines (renderSubtitleText). When the first line is too long as well, the ellipsis below cuts it at the edge and this one goes with the clipped text. */
+.dynamic-views.subtitle-single-line .card-subtitle {
+  .subtitle-more-lines {
+    display: none;
+  }
+
+  .text-wrapper.has-more-lines::after {
+    content: '\2026';
+  }
+}
+
+/* Text spans, links, lists and paths are inline content of .property-content or .text-wrapper, and text-overflow acts only on a block's own line boxes — so the ellipsis is declared on those two blocks. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
 .dynamic-views.subtitle-single-line .card-subtitle .property-content,
 .dynamic-views.subtitle-single-line .card-subtitle .text-wrapper {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* WebKit paints no text-overflow ellipsis for text inside a -webkit-box line-clamp container — the span above is clipped mid-letter instead, on every Apple device, while Chromium computes -webkit-box plus a clamp as flow-root and paints it. The one-line case needs no clamp, because nowrap already holds it to one line, so the wrapper is a plain block here. Block, not the wrapper's default flex, which would size the text to its full width and leave nothing to truncate. */
+/* WebKit paints no text-overflow ellipsis for text inside a -webkit-box line-clamp container — the text is clipped mid-letter instead, on every Apple device, while Chromium computes -webkit-box plus a clamp as flow-root and paints it. The one-line case needs no clamp, because nowrap already holds it to one line, so the wrapper is a plain block here. Block, not the wrapper's default flex, which would size the text to its full width and leave nothing to truncate. */
 .dynamic-views.subtitle-single-line .card-subtitle .property-content-wrapper {
   display: block;
 }

@@ -1453,6 +1453,46 @@ describe('Property newline stripping', () => {
     );
   });
 
+  it('puts a subtitle line break and everything after it apart, so a one-line subtitle can hide them', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        subtitle: 'Line one\nLine two\nLine three',
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({
+        titleProperty: 'note.title',
+        subtitleProperty: 'note.summary',
+      })
+    );
+    const wrapper = el.querySelector('.card-subtitle .text-wrapper')!;
+    expect(wrapper.classList.contains('has-more-lines')).toBe(true);
+    expect(wrapper.querySelector('.subtitle-more-lines')!.textContent).toBe(
+      '\nLine two\nLine three'
+    );
+  });
+
+  it('marks no more lines on a one-line subtitle value', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        subtitle: 'Line one',
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      viewSettings({
+        titleProperty: 'note.title',
+        subtitleProperty: 'note.summary',
+      })
+    );
+    const wrapper = el.querySelector('.card-subtitle .text-wrapper')!;
+    expect(wrapper.classList.contains('has-more-lines')).toBe(false);
+    expect(wrapper.querySelector('.subtitle-more-lines')).toBeNull();
+  });
+
   it('strips newlines for regular properties', () => {
     expect(renderValue('Line one\nLine two').row).toBe('Line one Line two');
   });
