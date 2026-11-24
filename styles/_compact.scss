@@ -7,8 +7,7 @@
   }
 }
 
-/* Compact breakpoint: unnamed container query resolves to .bases-view
-   (has container-type: inline-size). */
+/* Below 700px wide, tags and file paths wrap from the start of the row. An unnamed container query resolves to the nearest inline-size container: in Masonry the view, in Grid each .card (_grid-view.scss). */
 @container (max-width: 699px) and (min-width: 51px) {
   .bases-view {
     .tags-wrapper,
@@ -16,18 +15,21 @@
       justify-content: flex-start !important;
       flex-wrap: wrap;
     }
+  }
+}
 
-    .card.thumbnail-stack .card-previews {
-      flex-direction: column;
-      flex-grow: 0;
-    }
+/* A thumbnail stacks wherever a card is narrower than three times its thumbnail (THUMBNAIL_STACK_MULTIPLIER, which sets thumbnail-stack), in both views. Kept out of the query above, which in Masonry measures the whole view, not the card. */
+.bases-view {
+  .card.thumbnail-stack .card-previews {
+    flex-direction: column;
+    flex-grow: 0;
+  }
 
-    // Two arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket, tested against every element on every style recalc. A Sass comment, since a CSS one here would compile into an empty .bases-view rule.
-    .card.thumbnail-stack.card-thumbnail-left .card-previews {
-      .card-thumbnail,
-      .card-thumbnail-placeholder {
-        order: -1;
-      }
+  // Two arms rather than a trailing :is() list: Blink buckets a rule by its rightmost compound, and a bare multi-argument :is() lands it in the universal bucket, tested against every element on every style recalc. A Sass comment, since a CSS one here would compile into an empty .bases-view rule.
+  .card.thumbnail-stack.card-thumbnail-left .card-previews {
+    .card-thumbnail,
+    .card-thumbnail-placeholder {
+      order: -1;
     }
   }
 }
