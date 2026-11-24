@@ -603,6 +603,11 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             heading: 'Integrations',
             items: [
               {
+                name: 'Show YouTube thumbnails',
+                desc: 'Fetch preview images from YouTube embeds in notes.',
+                control: { type: 'toggle', key: 'showYoutubeThumbnails' },
+              },
+              {
                 name: `Reveal in ${PLUGIN_NOTEBOOK_NAVIGATOR}`,
                 desc: createFragment((frag) => {
                   frag.appendText(
@@ -620,11 +625,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   key: 'revealInNotebookNavigator',
                   options: REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS,
                 },
-              },
-              {
-                name: 'Show YouTube thumbnails',
-                desc: 'Fetch preview images from YouTube embeds in notes.',
-                control: { type: 'toggle', key: 'showYoutubeThumbnails' },
               },
               {
                 // `render` rather than `control`: this row also has to host
