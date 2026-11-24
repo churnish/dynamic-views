@@ -129,14 +129,6 @@ body.is-ios .dynamic-views-grid .card.dynamic-views-height-locked {
   pointer-events: none;
 }
 
-/* Padding is retained so hiding the line does not also collapse group spacing. */
-body.dynamic-views-hide-group-divider-line
-  .is-grouped
-  .dynamic-views-group-section
-  > .dynamic-views-group::after {
-  display: none;
-}
-
 /* Card spacing setting - Bases files and embeds. The extra .dynamic-views-grid
    ancestor already outweighs the more general .dynamic-views-group-section >
    .dynamic-views-group rule above, so no host gate is needed to win here —
