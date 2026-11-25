@@ -2,7 +2,7 @@
 title: Image loading and caching pipeline
 description: Image URL resolution, two-tier dedup cache, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 # Image loading and caching pipeline
 
@@ -17,6 +17,7 @@ The image loading pipeline resolves property values and in-note embeds into rend
 | `src/core/content-loader.ts` | Async image/text loading through one cache path: caller cache, loads in flight, module results. |
 | `src/core/image-loader.ts`   | Image load/error handlers, aspect ratio caching, broken URL tracking, placeholder injection. |
 | `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`, `toSerializedUrl`), and the inline image reference and its per-draw resolution (`toInlineImageReference`, `resolveInlineImageSrc`), shared by the Icon property's image and `image()` property values. |
+| `src/core/visual-value.ts`    | `resolveVisualValue()`, the resolver the image property and the Icon property share: color, icon, image reference, or emoji or symbol text. |
 | `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`).                                          |
 | `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, thumbnail probes and their memo.                   |
 | `src/core/opaque-scan.ts`     | Positions where Markdown syntax is literal — code and comments — plus cardlink block bodies. |
@@ -51,7 +52,7 @@ The module entry of an image result (`CachedImageResult`) carries the outcome pl
 
 | Structure      | Type                           | Purpose |
 | -------------- | ------------------------------ | ------- |
-| `images`       | `WeakMap<TFile, ImageOutcome>` | The file's resolved outcome: `images`, `hasImage`, `color`, `icon`, `emoji` |
+| `images`       | `WeakMap<TFile, ImageOutcome>` | The file's resolved outcome: `images`, `hasImage`, `color`, `icon`, `emoji` (emoji or symbol text, whole) |
 | `textPreviews` | `WeakMap<TFile, string>`       | The file's resolved text preview |
 
 A hit means this view already resolved the file, so the load returns before computing a key. Two maps rather than one, so a file resolved for one kind of content still loads the kind it misses. A view drops both when its settings change, both entries of a file an in-place update changed, and its text previews when a rendered display setting changes.
@@ -64,7 +65,7 @@ loadThroughCaches(channel, file, callerCache, plan)
   2. plan() answers at once (self-image; a text preview known without reading the note)? → caller cache, return
   3. A load in flight under the same key? → await it; keep its result unless an invalidation named the file meanwhile
   4. Module cache hit? → caller cache, return
-  5. Register the load and await it (image: color test, icon test, emoji test, property images, embeds)
+  5. Register the load and await it (image: color, icon, image and emoji or symbol tests, property images, embeds)
   6. File's generation moved? → drop the result
      Else → caller cache, then promote while still the registered load, past no nameless invalidation, and canPromote
   7. Release the load's own registration
@@ -102,28 +103,30 @@ The create listener registers once the layout is ready, since the vault fires `c
 
 ### Fallback chain
 
-Order in `loadImageForEntry()`: Per-caller cache check -> Self-image check (sync, short-circuits) -> Colour test -> Icon test -> Emoji test -> Property image processing -> Embed extraction (async) -> Empty string.
+Order in `loadImageForEntry()`: Per-caller cache check -> Self-image check (sync, short-circuits) -> `resolveVisualValue()` on the first value (color, icon, image, emoji or symbol text) -> Property image processing -> Embed extraction (async) -> Empty string.
 
 The self-image check runs BEFORE property processing. When `showFileImages !== 'never'`, no property values exist, and the file itself is an image, it returns the file's resource path immediately — skipping property processing and embed extraction entirely.
 
-### Four-way outcome: image, colour, icon, or emoji
+### Four-way outcome: image, color, icon, or text
 
-The image property does not have to name a path. `getFirstImageCandidate(values)` — the first non-empty string in the value list — is tested three times before anything is resolved as a path, and any of those tests short-circuits the whole pipeline: no path processing, no embed extraction, no aspect-ratio measurement, and `hasImage: false`.
+The image property does not have to name a path. `getFirstImageCandidate(values)` — the first non-empty string in the value list — goes through `resolveVisualValue()` ([visual-value.ts](../../src/core/visual-value.ts)) before anything is resolved as a path. The Icon property resolves its value through the same function, so the two properties accept the same values in the same order; each draws the result its own way. A color, an icon or a text result short-circuits the whole pipeline: no path processing, no embed extraction, no aspect-ratio measurement, and `hasImage: false`. An image reference, or no result, sends the whole list on to the path pipeline, which also finds an image later in a list whose first entry is neither.
 
-| Test | Detector | Result field | Carried on |
-| --- | --- | --- | --- |
-| CSS colour | `isCssColor()` ([css-color.ts](../../src/core/css-color.ts)) | `color` | `CardData.imageColor` |
-| Lucide icon name | `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) | `icon` | `CardData.imageIcon` |
-| Emoji | `resolveEmojiValue()` ([emoji-value.ts](../../src/utils/emoji-value.ts)) | `emoji` | `CardData.imageEmoji` |
+| Order | Test | Detector | Result field | Carried on |
+| --- | --- | --- | --- | --- |
+| 1 | CSS color | `isCssColor()` ([css-color.ts](../../src/core/css-color.ts)) | `color` | `CardData.imageColor` |
+| 2 | Lucide icon name | `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) | `icon` | `CardData.imageIcon` |
+| 3 | Image reference | `toInlineImageReference()` ([image.ts](../../src/core/image.ts)) | — (path pipeline) | `CardData.imageUrl` |
+| 4 | Opens with an emoji or symbol | `resolveGlyphText()` ([emoji-value.ts](../../src/utils/emoji-value.ts)) | `emoji`, the whole text | `CardData.imageEmoji` |
 
-Four details are load-bearing:
+Five details are load-bearing:
 
 - **Colour is tested first, and that ordering is permanent.** Lucide gains icons steadily, so the overlap between icon names and CSS colour keywords only grows. Colour-first means a future addition can never change what an existing card renders; icon-first means shipping an icon named after a colour would silently flip existing cards from a swatch to a glyph. As of the bundled set the overlap is exactly `menu` and `wheat`.
 - **`lucide-` is the escape hatch, and it needs no list.** `CSS.supports('color', 'lucide-…')` is false for every input, so a prefixed name always reaches the icon test. This holds for collisions that do not exist yet.
 - **The decision lives here, not in `data-transform`.** Both caches already key on the joined value list; `data-transform` cannot see a comma-separated multi-property string.
-- **Emoji is tested last, and the ordering against the icon test is free.** `getIconIds()` returns Lucide keys plus the built-in set, and no id in either block is non-ASCII, so no value can satisfy both detectors. `addIcon` stores ids verbatim with no sanitising, so a plugin *could* register an emoji id and have the icon test claim it — recorded rather than coded around. The emoji detector returns the **normalised** string, so a bare `❤` is stored as `❤️`; see [emoji-value.ts](../../src/utils/emoji-value.ts) for the VS16 rules.
+- **The image test precedes the text test.** A path or URL can open with a symbol, such as `~` or `$`, so `~photo.png` would otherwise draw as text. Color, icon and image are disjoint for everything Obsidian ships: a Lucide id has no `.`, `/` or `:`, and no color ends in an image extension. `addIcon` stores ids verbatim with no sanitizing, so a plugin *could* register an id that also reads as an image or a glyph and have the icon test claim it — recorded rather than coded around.
+- **Text is kept whole and normalized.** Any value opening with an emoji or a Unicode symbol (`\p{S}`) is text, and the outcome holds the whole trimmed value: `★★★`, `🎉 🔥` and `★ Favorite` each draw whole, where the Icon property draws only the first glyph at Title and Left. A value opening with a letter, digit or punctuation is not text (`Favorite ★` is nothing). Every glyph with an emoji form is stored in emoji presentation, so a bare `❤` is stored as `❤️`, while `★`, which has none, stays text; see [emoji-value.ts](../../src/utils/emoji-value.ts) for the VS16 rules.
 
-The first candidate decides for the whole list — a list led by a colour or an icon name ignores every path after it, and a list led by a path takes the multi-image route unchanged.
+The first candidate decides for the whole list — a list led by a color, an icon name or text ignores every path after it, and a list led by a path takes the multi-image route unchanged.
 
 | `showFileImages` setting | Behavior                                             |
 | -------------------------- | ---------------------------------------------------- |
@@ -246,8 +249,7 @@ A Bases `image()` value in a property row, a list item or the subtitle draws as 
 - **Differs from native**: native sets the value as the src, resolving a bare name from the vault root, and draws `file:///`, `data:` and `app://` values too. Here a bare name resolves from the card's note, as links in that note do, and only vault image files and http(s) URLs draw.
 - **A failure falls back to its text**: the img's `error` replaces it with the value's text — a `div.text-wrapper` in `.property-content`, the list item's own text in a list — then queues the card for the follow-up below. It ignores an `error` on an img no longer connected, or whose `src` was cleared (`isClearedImageSrc()`). The next draw tries the image again.
 - **Release**: the img is stripped on virtual-scroll unmount with the rest of the card, and when `rerenderProperties()` or `rerenderSubtitle()` rebuilds the row or subtitle in place (see [Releasing downloads](#releasing-downloads-image-releasets)).
-- **Markdown image embeds share the rules**: an external `![](url)` in a value draws from `renderLink()` as `img.external-embed.property-image`, its URL set as the src unresolved. It queues the same follow-up below when it loads late, takes the same two error guards and is released the same way.
-- **An embed fails to a link**: the error replaces the img with the external link `renderExternalLink()` builds for a plain URL, captioned with the embed's caption or, when that is empty, the URL, so its click, drag and menu match. A URL `isDangerousUrl()` flags falls back to plain text instead: the link parser never screens an embed's URL, since an img cannot run its src, but an anchor carrying it would.
+- **Markdown image embeds download nothing**: an external `![](url)` in a value renders as a link, not a picture (see [card-dom-structure.md](card-dom-structure.md)). Only `image()` values draw here.
 
 #### Batched follow-up (`queueImageChange()`)
 
@@ -411,7 +413,7 @@ Called through `scheduleAllImagesFailed()` once every card image has failed at r
 
 1. `hasImage` is always set (never `undefined`) -- differentiates "no images" from "not yet loaded"
 2. Composite key includes all output-affecting params -- immutable contract
-3. Self-image short-circuits before property processing; the colour test precedes the icon test, which precedes the emoji test, and all three precede property images; property images checked before embed fallback
+3. Self-image short-circuits before property processing; `resolveVisualValue()` tests color, then icon, then image, then emoji or symbol text, and all of it precedes property images; property images checked before embed fallback
 4. Embeds appended after property images, never prepended (in `'always'` mode)
 5. YouTube URLs in properties skipped as non-images (thumbnails only extracted from embeds)
 6. Frontmatter stripped before embed parsing

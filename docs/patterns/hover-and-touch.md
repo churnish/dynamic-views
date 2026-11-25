@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-24
 ---
 # Hover and touch interactions
 
@@ -79,7 +79,7 @@ The image viewer is not a source either. `viewer-active` makes the hover-intent 
 | Set by `setupHoverIntent` | Yes (via the union) | Yes |
 | Set by `setupTouchPress` | Yes (via the union) | **No** |
 | Meaning | Hover OR touch press OR poster reveal | Hover input only (mouse, trackpad, pen in hover range) |
-| Gates | Hover colors, card background, elevation, cursors, slideshow arrows | Cover, poster and backdrop image zoom (desktop only — see below) |
+| Gates | Hover colors, card background, elevation, cursors, slideshow arrows | Cover and poster image zoom (desktop only — see below) |
 
 `interact-hover` is always a subset of `interact` — nothing sets it alone. Selectors that should answer both a mouse and a finger keep using `interact`; only effects that must never fire from a finger use `interact-hover`. The same split holds in JS: the slideshow wheel guard never reads the union, which would let a finger press unlock a trackpad gesture. It runs its own `setupHoverIntent` on the card instead, which filters on `isHoverPointer`, and keeps its wheel listener attached only while that hover intent holds.
 
@@ -89,7 +89,7 @@ Image zoom on a touch press looks like a glitch, but no device-level test alone 
 
 The correct predicate is the input that produced the event, and `setupHoverIntent` already applies it: every listener is filtered through `isHoverPointer()`, which rejects touch and pressured pen. `interact-hover` simply publishes that filter's verdict as a class the CSS can read.
 
-That predicate is not the whole gate for cover, poster and backdrop zoom, though: those rules also require `body:not(.is-mobile)`, so the zoom is desktop-only regardless of input — on an iPad, neither a trackpad move nor a finger press zooms, even though the trackpad still sets `interact-hover`. `interact-hover` remains load-bearing on desktop, where it is what keeps a touchscreen laptop's finger press from zooming an image a mouse would, and it still gates the other `interact-hover`-only effects (title accent, URL button hover background) on mobile.
+That predicate is not the whole gate for cover and poster zoom, though: those rules also require `body:not(.is-mobile)`, so the zoom is desktop-only regardless of input — on an iPad, neither a trackpad move nor a finger press zooms, even though the trackpad still sets `interact-hover`. `interact-hover` remains load-bearing on desktop, where it is what keeps a touchscreen laptop's finger press from zooming an image a mouse would, and it still gates the other `interact-hover`-only effects (title accent, URL button hover background) on mobile.
 
 ### Write sites
 
@@ -164,7 +164,6 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Card elevation + enlarge** (scale/translate)                             | CSS `.interact`                                    | Same                                                 | `.interact`                          |
 | **Card border/shadow hover**                                               | CSS `.interact` scoped                            | Same                                                 | `.interact`                          |
 | **Cover hover zoom**                                                       | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | --                                   |
-| **Backdrop hover zoom**                                                    | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | --                                   |
 | **Poster image zoom**                                                      | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | -- (tap-to-reveal uses `.poster-revealed`) |
 | **Tag hover colors** (property-row tags only; subtitle tags are plain text and have no hover) | CSS `.interact .card-properties .tag:is(:hover, :active)` | Same                                         | `.interact` + `:active`             |
 | **Property link hover**                                                    | CSS `.interact .property a:is(:hover, :active)`   | Same                                                 | `.interact` + `:active`             |
@@ -224,7 +223,6 @@ A theme's own image dimming is suppressed separately and unconditionally — not
 | `card/_core.scss`             | (Card border/shadow hover unwrapped)                             |
 | `card/_url-button.scss`       | URL button pointer-events gating, drag suppression (the hover background is unwrapped, keyed on `.interact-hover`) |
 | `card/_cover-elements.scss`   | Cover hover zoom transition (trigger unwrapped)                  |
-| `card/_backdrop.scss`         | Backdrop hover zoom transition (trigger unwrapped)               |
 | `card/_previews.scss`         | Scrub indicator hide                                             |
 | `card/_poster.scss`           | Content scroll, overlay reveal, content display, will-change     |
 | `card/_slideshow.scss`        | Nav arrows, cover image transition, hover zoom cancel (the multi-image icon hide is unwrapped, keyed on `.interact-hover`) |

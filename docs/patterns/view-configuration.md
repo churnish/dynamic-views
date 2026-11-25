@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 # View configuration
 
@@ -81,8 +81,8 @@ pm.clearPluginSettings();  // Resets every plugin setting to its default in one 
 | `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `titleProperty` and `subtitleProperty` are set |
 | `subtitleColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `subtitleColorCustom` | `string` | `''` | Shown only when `subtitleColor` is `custom` |
-| `iconProperty` | `string` | `''` | Property naming a Lucide icon, holding an emoji, or naming an image, rendered in place of the file-type icon. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing. An image is any card image format (Obsidian's image formats plus `.ico`), as a vault path, a wikilink or embed (`[[x.png]]`, `![[x.png\|cap]]`) or an `http(s)` URL; a YouTube page URL and an extension-less link render nothing. The image is resolved at each draw of the card, so a file created, renamed or modified later shows on its next draw. A failed image shows no icon — a non-Markdown file shows its file-type icon instead — and is tried again on the card's next draw. A Lucide icon, an emoji and an image all draw in one box of the same size. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
-| `iconPosition` | `string` | `'top'` | `top` (Top), `left` (Left), `title` (Title). `Top` and `Left` move the glyph out of the title line and enlarge it to `--icon-xl`: `top` is a row above the card's text, `left` a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. Under `left` an emoji run draws only its first emoji, since the gutter is one icon wide. The extension badge and the file-type icon never move — the setting governs the Icon property's glyph only. Row hidden unless `iconProperty` is set. `Title` is not offered while the view renders no title, and a titleless card cannot honour it and falls back to `top`. A stored `right` or `bottom`, both retired, reads as `top` |
+| `iconProperty` | `string` | `''` | Property holding a CSS color, naming a Lucide icon or an image, or opening with an emoji or a Unicode symbol (`★`, `→`), rendered in place of the file-type icon. Accepts the same values as `imageProperty`, through the same resolver and in the same order — see [Image property: path, colour, icon or emoji](#image-property-path-colour-icon-or-emoji). A color draws a filled circle of that color in the icon's box, and ignores `iconColor`. An emoji or symbol value draws whole where `iconPosition` resolves to `top` (`★★★`, `🎉 🔥`, `★ Favorite`), ending in an ellipsis where it is wider than the card, and only its first emoji or symbol at `title` and `left`: `🎉 🔥` draws `🎉`, `★ Favorite` draws `★`. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing, and a name that is also a color (`wheat`, `menu`) draws the color unless prefixed. An image is any card image format (Obsidian's image formats plus `.ico`), as a vault path, a wikilink or embed (`[[x.png]]`, `![[x.png\|cap]]`) or an `http(s)` URL; a YouTube page URL and an extension-less link render nothing. The image is resolved at each draw of the card, so a file created, renamed or modified later shows on its next draw. A failed image shows no icon — a non-Markdown file shows its file-type icon instead — and is tried again on the card's next draw. A color, a Lucide icon, an emoji, a symbol and an image all draw in one box of the same size, and a whole value at `top` is that box's height and as wide as it draws; a symbol or letter takes `iconColor`, an emoji never does. Only the first entry of a list is tested. Must name a property the view displays, and choosing it hides that property's own row |
+| `iconPosition` | `string` | `'top'` | `top` (Top), `left` (Left), `title` (Title). `Top` and `Left` move the glyph out of the title line and enlarge it to `--icon-xl`: `top` is a row above the card's text, `left` a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. The extension badge and the file-type icon never move — the setting governs the Icon property's glyph only. An `iconProperty` value opening with an emoji or symbol draws whole at `top` and only its first glyph at `left` and `title`. Row hidden unless `iconProperty` is set. `Title` is not offered while the view renders no title, and a titleless card cannot honour it and falls back to `top`, where an emoji or symbol value draws whole. A stored `right` or `bottom`, both retired, reads as `top` |
 | `iconColor` | `string` | `'normal'` | Same options as `titleColor`. Hidden unless `iconProperty` holds a value |
 | `iconColorCustom` | `string` | `''` | Shown only when `iconColor` is `custom` |
 | `iconColorProperty` | `string` | `''` | Shown only when `iconColor` is `property` |
@@ -101,7 +101,7 @@ pm.clearPluginSettings();  // Resets every plugin setting to its default in one 
 
 | Key | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `imageProperty` | `string` | `''` | — | Property for card image. Accepts a path, a CSS colour, a Lucide icon name or an emoji — see [Image property: path, colour, icon or emoji](#image-property-path-colour-icon-or-emoji). Must name a property the view displays, and choosing it hides that property's own row |
+| `imageProperty` | `string` | `''` | — | Property for card image. Accepts a path, a CSS color, a Lucide icon name, or text opening with an emoji or a symbol — see [Image property: path, colour, icon or emoji](#image-property-path-colour-icon-or-emoji). Must name a property the view displays, and choosing it hides that property's own row |
 | `showFileImages` | `string` | `'always'` | `'always'`, `'if-unavailable'`, `'never'` | |
 | `imageFormat` | `string` | `'thumbnail'` | `'thumbnail'`, `'cover'`, `'poster'`, `'backdrop'` | |
 | `posterDisplayMode` | `string` | `'fade'` | `'fade'`, `'overlay'` | Only when `imageFormat` is `'poster'` |
@@ -121,10 +121,11 @@ The image property's first non-empty value decides what the image box holds. All
 | `[[photo.jpg]]`, `https://…/photo.png` | The image |
 | `#e63946`, `rebeccapurple`, `rgb(34 139 230)`, `color-mix(…)`, `var(--color-accent)` | A flat block of that colour |
 | `mails`, `lucide-star` | That Lucide glyph, in a darker shade of the card colour — lighter in dark themes |
-| `🎉`, `🎉🔥✨`, `🎉 🔥`, `👨‍👩‍👧‍👦`, `👋🏽`, `🇯🇵`, `1️⃣`, `❤` | The emoji, centred and scaled to the box's shorter edge |
-| Prose, a number, empty, absent | Nothing — the card falls back to its normal imageless layout |
+| `🎉`, `🎉🔥✨`, `🎉 🔥`, `👨‍👩‍👧‍👦`, `👋🏽`, `🇯🇵`, `1️⃣`, `❤`, `★★★`, `★ Favorite`, `→` | The whole text on one row, centered: a short value scaled to the box's shorter edge, a longer one shrunk to fit its width. Symbols and letters take the Lucide glyph's color |
+| Prose, a number, `Favorite ★`, empty, absent | Nothing — the card falls back to its normal imageless layout |
 
-- **The first value decides for the whole list.** A list led by a colour, an icon name or an emoji ignores every path after it; a list led by a path is a multi-image list as before.
+- **The first value decides for the whole list.** A list led by a color, an icon name or emoji or symbol text ignores every path after it; a list led by a path is a multi-image list as before.
+- **An image path is tested before text.** A path can open with a symbol, such as `~photo.png`, and still reads as a path.
 - **A colour beats an icon of the same name.** `wheat` and `menu` are both CSS colour keywords and Lucide icons, and both render the colour. Write `lucide-wheat` or `lucide-menu` to force the glyph — the prefix is never a valid colour, so it always reaches the icon test.
 - **A bare name and its prefixed form are the same icon.** `star` and `lucide-star` render identically.
 - **The glyph colour is not configurable.** It is derived from the card colour, so it follows every card colour preset and custom value. The Icon section's `Color` setting governs the title-adjacent glyph only, not this one.
@@ -132,12 +133,12 @@ The image property's first non-empty value decides what the image box holds. All
 
 #### Emoji values
 
-Both the image property and `iconProperty` accept emoji, and both apply the same rules.
+Both the image property and `iconProperty` accept emoji and symbols, and both apply the same rules.
 
-- **The whole value must be emoji.** Runs are fine, run together or separated by spaces; anything mixing text with an emoji renders nothing, and so does a bare number — `1` is a digit, `1️⃣` is a keycap.
+- **The value must open with an emoji or a symbol.** Whatever follows is kept: the image property draws the whole value, `iconProperty` the whole value at `top` and only its first emoji or symbol at `title` and `left`. A value opening with a letter, digit or punctuation renders nothing — `1` is a digit, `1️⃣` is a keycap.
 - **A text-presentation glyph is upgraded, not rejected.** `❤`, `⚠` and `✂` render as the emoji forms `❤️`, `⚠️` and `✂️`. The same upgrade is what makes bare `❤‍🔥` and bare `🏳‍🌈` work.
-- **Emoji never take a colour.** The upgrade above puts the glyph in emoji presentation, which the emoji font paints in its own colours. The Icon section's `Color` setting leaves a title emoji unchanged, and an Icon property image ignores it too.
-- **A title emoji is a calibrated glyph.** Each emoji draws as its own svg in the Lucide icon's box, sized by a measurement taken once per session, so its square fills the box edge to edge on every platform — Android's emoji font would otherwise draw it 10% larger. A run is one glyph per emoji, so it wraps like text instead of overflowing the card. Under the `Left` position a run draws only its first emoji, since that gutter is one icon wide.
+- **Emoji never take a color.** The upgrade above puts the glyph in emoji presentation, which the emoji font paints in its own colors. The Icon section's `Color` setting leaves a title emoji unchanged, and an Icon property image ignores it too. A symbol with no emoji form, such as `★`, stays text and takes the color: `iconColor` in the title, the Lucide glyph's color in the image area.
+- **A title emoji is a calibrated glyph.** Each emoji draws as its own svg in the Lucide icon's box, sized by a measurement taken once per session, so its square fills the box edge to edge on every platform — Android's emoji font would otherwise draw it 10% larger.
 
 ### Properties
 
@@ -153,7 +154,7 @@ Both the image property and `iconProperty` accept emoji, and both apply the same
 | `rightSidePropertyPosition` | `string` | `'column'` | `'left'`, `'column'`, `'right'`. CSS-only. Row hidden where no pair can form — see [property-layout.md](../arch/property-layout.md#pair-widths) |
 | `urlProperty` | `string` | `''` | URL for card click target |
 
-**`Invert pairing for property` keeps its label, and `invertPropertyPairing` its key, by decision — do not reopen it.** The setting is an exception list that flips the side-by-side default per property: with `Show properties side-by-side` on, the named properties stay full-width, and with it off, they pair with their neighbor (see [property-layout.md](../arch/property-layout.md#two-modes)). "Invert" is the right verb in both states. The known costs are accepted: "pairing" is orphaned vocabulary now that the toggle reads `Show properties side-by-side`, and "for property" is a dangling singular over a comma-separated list. `Exceptions` and `Invert for these properties` were both proposed and declined.
+**`Invert pairing for property` keeps its label, and `invertPropertyPairing` its key, by decision — do not reopen it.** The setting is an exception list that flips the side-by-side default per property: with `Show properties side by side` on, the named properties stay full-width, and with it off, they pair with their neighbor (see [property-layout.md](../arch/property-layout.md#two-modes)). "Invert" is the right verb in both states. The known costs are accepted: "pairing" is orphaned vocabulary now that the toggle reads `Show properties side by side`, and "for property" is a dangling singular over a comma-separated list. `Exceptions` and `Invert for these properties` were both proposed and declined.
 
 ### Card
 

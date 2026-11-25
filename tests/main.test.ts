@@ -352,7 +352,7 @@ describe('createBaseFile', () => {
 
     await plugin.createBaseFile('grid', false);
 
-    expect(noticeLog).toEqual(['Failed to create file.']);
+    expect(noticeLog).toEqual(['Failed to create file']);
     expect(consoleError).toHaveBeenCalled();
     expect(app.workspace.getLeaf).not.toHaveBeenCalled();
     expect(leaf.openFile).not.toHaveBeenCalled();

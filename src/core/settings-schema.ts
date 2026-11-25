@@ -837,7 +837,7 @@ export function getBasesViewOptions(
         },
         {
           type: 'toggle',
-          displayName: 'Show properties side-by-side',
+          displayName: 'Show properties side by side',
           key: 'showPropertiesSideBySide',
           default: d.showPropertiesSideBySide,
           shouldHide: sideBySideHidden,

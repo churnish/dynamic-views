@@ -2,7 +2,7 @@
 title: Poster image format
 description: Poster image format architecture — static content clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, and the CSS-only vs full-render setting boundary.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-23
 ---
 # Poster image format
 
@@ -50,14 +50,14 @@ The `posterInteractToShowDetails` setting controls the interaction model:
 
 ## Static clipping pipeline
 
-`clipPosterStaticOverflow(cardEl)` measures card content and hides elements that don't fit. Internally decomposed into **five phases** — three writes and two reads — that can run per-card or batched across multiple cards. Two of the phases exist solely to fold the per-paragraph text preview clamp into the same read/write separation.
+`clipPosterStaticOverflowBatch(cards)` measures card content and hides elements that don't fit. Internally decomposed into **five phases** — three writes and two reads — run across every card in the batch; a single card is a one-element batch. Two of the phases exist solely to fold the per-paragraph text preview clamp into the same read/write separation.
 
 ```
-clipPosterStaticOverflow(cardEl)      — single card
-clipPosterStaticOverflowBatch(cards)  — batched (2 reflows total, not 2 per card)
+clipPosterStaticOverflowBatch(cards)  — the only entry point (2 reflows total, not 2 per card)
 │
 ├── 1. clearPosterClipState(cardEl) → PosterClipPrepared | null           [WRITE]
-│      ├── Card is content-hidden → return null (see Content-hidden filter)
+│      ├── Card is content-hidden → record as stale, return null (see Content-hidden filter)
+│      ├── Otherwise drop any stale record
 │      ├── Remove .poster-clip-hidden from all elements
 │      ├── Reset --dynamic-views-title-lines on .card-title
 │      ├── Reset --dynamic-views-subtitle-lines on .card-subtitle
@@ -96,15 +96,20 @@ clipPosterStaticOverflowBatch(cards)  — batched (2 reflows total, not 2 per ca
 
 **Why phase 5 needs no re-measure**: `ParagraphClampMeasurement.heights` are recorded unclamped, so they stay valid at any budget. Phase 5 re-runs `applyParagraphClamp` with the reduced fitted count using the same heights, keeping the write phase read-free.
 
-**Batch variant**: `clipPosterStaticOverflowBatch` runs each phase across every card before moving to the next — all clears, then all paragraph reads, then all paragraph clamps, then all geometry reads, then all clip writes. Two forced reflows total regardless of card count. The single-card `clipPosterStaticOverflow` calls the same five functions sequentially.
+**Batch variant**: `clipPosterStaticOverflowBatch` runs each phase across every card before moving to the next — all clears, then all paragraph reads, then all paragraph clamps, then all geometry reads, then all clip writes. Two forced reflows total regardless of card count.
 
 **Container caps in the batch**: caps are memoized per `.dynamic-views` container rather than read once off the first card. A compact-stacked batch is collected per document and can span two views with different line settings.
 
 ### Content-hidden filter
 
-`clearPosterClipState` returns `null` for any card inside a `content-visibility: hidden` subtree, so every entry point inherits the filter — callers do not repeat it. Such cards measure at zero height, making clip work meaningless. The per-card `ResizeObserver` applies the same guard independently.
+`clearPosterClipState` returns `null` for any card inside a `content-visibility: hidden` subtree, so every entry point inherits the filter — callers do not repeat it. Such cards measure at zero height, making clip work meaningless.
 
-**Known gap**: a hidden card keeps whatever clip state it had rather than having it cleared. Neither state is correct — nothing re-clips on reveal, because the IntersectionObserver only toggles the visibility class. Stale clipping is the cheaper of the two wrong states, which is why the guard sits before the clear rather than after it.
+- **Stale clip kept**: a hidden card keeps whatever clip state it had rather than having it cleared. Stale clipping is the cheaper of the two wrong states, which is why the guard sits before the clear rather than after it.
+- **Recorded for the reveal**: the guard adds the card to a module-level `WeakSet` that `hasStalePosterClip()` reads, and a batch that reaches a visible card drops it. It mirrors the stale gradient record in `scroll-gradient.ts` (see [property-layout.md](property-layout.md)), for the same reason: a reveal need not resize the card, so the size-guarded clip in the card size observer need not run.
+- **Hidden cards still reach the batch**: the card size observer reads no size of a content-hidden card, but passes one whose width changed to the batch, and `clipPosterCards()` passes its hidden cards on while seeding no clip size from them, so both get recorded.
+- **Re-clipped on reveal**: Grid's `runVirtualScrollSync()` and Masonry's `syncVirtualScroll()` collect the cards they reveal that `hasStalePosterClip()` reports, and run one batch over those still clippable (`isClippablePosterCard()`), after the gradient catch-up. Keyboard navigation does the same for a card it reveals itself, in `handleArrowNavigation` and `handleVirtualArrowNavigation`. A card revealed with no record costs a set lookup.
+
+**Why it matters**: measured before the record existed, 5 of 12 revealed clippable poster cards whose subtitle grew one line while hidden overflowed their content box by 1.6 to 15.7 px until a clip ran.
 
 ### Clippable elements (DOM order)
 
@@ -135,8 +140,9 @@ It returns **the applied line count**, or `0` when not even one line fits. The t
 
 | Context | Caller | Variant | Notes |
 |---|---|---|---|
-| Grid initial render | `shared-renderer.ts` | Single | One condition covering static cards and imageless cards. Masonry defers to the card RO — cards have no final size at render time |
-| Card ResizeObserver | `shared-renderer.ts` | Single | One branch covering both poster-static cards and imageless Grid cards. Size-guarded (`lastClipWidth`/`lastClipHeight`) |
+| Grid initial render | `clipPosterCards` | Batch | Last in Grid's post-insert pass, over the clippable cards. Masonry defers to the card RO — cards have no final size at render time |
+| Card ResizeObserver | `shared-renderer.ts` | Batch | Clippable cards (`isClippablePosterCard`). Size-guarded (`lastClipWidth`/`lastClipHeight`); a content-hidden card whose width changed joins the batch only to be recorded |
+| Reveal | Both views' scroll sync, `keyboard-nav.ts` | Batch | Recorded cards still clippable, after the gradient catch-up |
 | `textPreviewLines` change | `applyCssOnlySettings` | Batch | Gated by `lastClippedTextPreviewLines` so an unchanged value fires nothing. Imageless Grid cards are included regardless of static mode |
 | Static mode toggled ON | `applyCssOnlySettings` | Batch | Cards with an image only — static mode does not change the imageless content area |
 | Display mode changed | `applyCssOnlySettings` | Batch | Deferred via `requestAnimationFrame` (CSS needs one frame to recalculate layout after class swap) |
@@ -233,15 +239,16 @@ On Chromium, Masonry rounds its posters' ratio height to a whole pixel as Grid d
 
 ## Invariants
 
-1. `clipPosterStaticOverflow` always clears stale state before clipping — callers never need to call `resetPosterClipping` first.
+1. `clipPosterStaticOverflowBatch` always clears stale state before clipping — callers never need to call `resetPosterClipping` first.
 2. `posterInteractToShowDetails` is excluded from `CSS_ONLY_SETTINGS_KEYS` — toggling triggers a full re-render.
 3. `posterDisplayMode` IS in `CSS_ONLY_SETTINGS_KEYS` — changes are instant CSS class swaps with deferred re-clip.
 4. `transitionend` listeners in `resetPosterScroll` use manual removal, not `{ once: true }`.
 5. `.interact` must be removed on ALL dismiss paths.
 6. Batch reads (rects + lineHeights) happen before writes — no read-write interleaving within a single card. The batch variant extends this across multiple cards: all clears → all reads (one reflow) → all writes.
 7. Display mode re-clip uses a `null`-guarded tri-state to skip the first call.
-8. Loop call sites MUST use `clipPosterStaticOverflowBatch` — per-card `clipPosterStaticOverflow` in a loop causes O(K) forced reflows.
+8. Loop call sites MUST pass every card to one `clipPosterStaticOverflowBatch` call — a one-card batch per loop iteration causes O(K) forced reflows.
 9. `clearPosterClipState` does NOT guard on `has-poster` — callers are responsible for passing the right cards.
 10. A new display setting that affects poster rendering MUST be classified correctly in `change-detection.ts` — added to `RENDERED_DISPLAY_KEYS` if it changes card DOM (so it reaches `renderHash` via `displayHash`), or left CSS-only otherwise (so the plugin-settings listener's `remeasureTextMetrics()` reclips posters instead). Misclassifying it silently drops the change.
 11. `clampToFit` MUST NOT exceed the container's line-count value. The cap is read in the measure phase, never in the write phase — a `getComputedStyle` call during writes would break invariant 6 and force one style recalc per card in the batch path.
 12. Content is only scrollable outside `poster-static`. Scrolling is gated behind interact-to-reveal on every platform, not just touch, so poster cards do not behave differently by input device — see the rationale comment in `card/_poster.scss`.
+13. A clip that skips a content-hidden card records it, and every path that reveals a card — both views' scroll sync and keyboard navigation — re-clips a recorded card that is still clippable. A new reveal path MUST do the same, after its gradient catch-up.

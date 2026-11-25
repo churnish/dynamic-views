@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-23
 ---
 # Project structure
 
@@ -18,11 +18,17 @@ dynamic-views/
 │   ├── content/                      # Help pages
 │   ├── plugins/
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
+│   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
+│   │   ├── graph-look/               # Local Quartz component plugin: draws the local and global graphs as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
+│   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global graph, when its box changes width, as after widening a window that loaded with the graph hidden
 │   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
+│   │   ├── image-viewer/             # Local Quartz component plugin: Obsidian Help's image viewer for pictures in the page text (grows out of the picture, steps through the page's pictures, zoom, pan, touch gestures), its styles in the component's own CSS
 │   │   ├── language-switcher/        # Local Quartz component plugin: Obsidian Help's language menu (English only), hand-written dist/index.js
+│   │   ├── not-found/                # Local Quartz component plugin: the 404 page's message as Obsidian Help shows it (a Lucide page drawing with "404", "Not found", "This page does not exist"), rendered on the 404 page only
 │   │   └── outline-current/          # Local Quartz component plugin: marks the outline entry for the section being read and flashes the heading an entry jumps to
 │   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
-│   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings
+│   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by prepare-quartz.sh
+│   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, draws the tab icon
 │   └── quartz.config.yaml            # Quartz site settings
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
@@ -54,7 +60,7 @@ dynamic-views/
 │   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes the stylesheet already reads, per-document (main + popouts)
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
-│   │   ├── emoji-glyph.ts            # Emoji drawn as calibrated svg glyphs in the title icon slot: per-session canvas measurement of the reference square, one svg per glyph
+│   │   ├── emoji-glyph.ts            # The title icon slot's emoji (a calibrated svg glyph: per-session canvas measurement of the reference square) and symbol (text in the title font), the Icon property's whole text at Top as one run in the calibrated font, and the canvas width of the image area's text in that font
 │   │   ├── file.ts                   # File timestamps + path resolution
 │   │   ├── frame-state.ts            # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
 │   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
@@ -95,6 +101,7 @@ dynamic-views/
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
 │   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
+│   │   ├── visual-value.ts           # The resolver the Icon property and the image property share: color, Lucide icon, image reference, or text opening with an emoji or symbol
 │   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
 │   │
 │   ├── utils/                        # Pure utility functions
@@ -104,7 +111,7 @@ dynamic-views/
 │   │   ├── card-spacing.ts           # Card gap reads for the layout math, cached per view container
 │   │   ├── class-swap.ts             # Swap one class out of a mutually exclusive group, comparing first so unchanged updates leave the tree clean
 │   │   ├── css-time.ts               # CSS time value parsing: `300ms` or `0.3s` to milliseconds, null for anything else
-│   │   ├── emoji-value.ts            # RGI emoji detection with VS16 presentation normalisation (v-flag, feature-detected once), and a run's per-glyph advances
+│   │   ├── emoji-value.ts            # Text opening with an emoji or a Unicode symbol: the whole value with VS16 presentation normalization and its first glyph (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
 │   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards so their successors can join downloads in flight
@@ -182,6 +189,7 @@ dynamic-views/
 │   │   ├── hidden-render-replay.test.ts
 │   │   ├── masonry-reveal.test.ts
 │   │   ├── mount-roundtrip.test.ts
+│   │   ├── pair-position-fast-path.test.ts
 │   │   ├── proportional-layout.test.ts
 │   │   ├── scroll-pin.test.ts
 │   │   ├── shared-renderer.test.ts
@@ -251,6 +259,7 @@ dynamic-views/
 │   │   ├── view-colors.test.ts
 │   │   ├── view-validation.test.ts
 │   │   ├── virtual-scroll.test.ts
+│   │   ├── visual-value.test.ts
 │   │   └── youtube-preview.test.ts
 │   ├── helpers/                      # Shared test fixture factories
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in

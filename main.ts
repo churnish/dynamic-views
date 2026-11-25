@@ -448,7 +448,7 @@ export default class DynamicViews extends Plugin {
       const leaf = this.app.workspace.getLeaf(paneType);
       await leaf.openFile(file, { eState: { rename: 'all' } });
     } catch (error) {
-      new Notice(`Failed to create file.`);
+      new Notice('Failed to create file');
       console.error('Base file creation failed:', error);
     }
   }

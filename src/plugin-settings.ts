@@ -90,7 +90,7 @@ const HIDE_EMPTY_PROPERTIES_LABELS: Record<HideEmptyMode, string> = {
 const VIEW_SCOPE_LABELS: Record<ViewScopePreset, string> = {
   grid: 'In Grid',
   masonry: 'In Masonry',
-  both: 'In Grid & Masonry',
+  both: 'In Grid and Masonry',
   none: 'Never',
 };
 const COVER_NAVIGATION_LABELS: Record<CoverNavigationPreset, string> = {
@@ -101,9 +101,9 @@ const REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS: Record<
   RevealInNotebookNavigatorPreset,
   string
 > = {
-  'files-folders': 'Files & folders',
+  'files-folders': 'Files and folders',
   tags: 'Tags',
-  all: 'Files, folders & tags',
+  all: 'Files, folders, and tags',
   disable: 'None',
 };
 
@@ -343,7 +343,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
         items: [
           {
             name: 'Omit first line in text preview',
-            desc: 'When the first line should not be shown in the text preview.',
+            desc: 'When to omit the first line from the text preview.',
             control: {
               type: 'dropdown',
               key: 'omitFirstLine',
@@ -410,7 +410,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
       {
         type: 'page',
         name: 'Images',
-        desc: 'Letterbox bars, dimming, viewer, zoom, navigation.',
+        desc: 'Letterbox bars, dimming, image viewer, zoom, navigation.',
         items: [
           {
             name: 'Trim letterbox bars',
@@ -444,7 +444,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
           // Last on the page, so hiding it with the toggle above moves no other row
           ...desktopOnly({
             name: 'Cover navigation mode',
-            desc: 'How multi-image covers move between images. Desktop only.',
+            desc: 'How multi-image covers move between images.',
             visible: () => !this.liveSetting('disableImageNavigation'),
             control: {
               type: 'dropdown',
@@ -499,7 +499,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             heading: 'Formats',
             items: [
               {
-                name: 'Datetime format',
+                name: 'Date & time format',
                 desc: momentFormatDesc(
                   " format for date & time properties. Leave empty to use your locale's format."
                 ),
@@ -592,7 +592,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 name: 'Open random file in new tab',
                 desc: Platform.isPhone
                   ? 'When opening a random file, open it in a new tab instead of the same tab.'
-                  : 'When opening a random file, open it in a new tab instead of the same tab. Hold Ctrl/Cmd to override.',
+                  : Platform.isMacOS
+                    ? 'When opening a random file, open it in a new tab instead of the same tab. Hold Command to override.'
+                    : 'When opening a random file, open it in a new tab instead of the same tab. Hold Ctrl to override.',
                 control: { type: 'toggle', key: 'openRandomInNewTab' },
               },
             ],

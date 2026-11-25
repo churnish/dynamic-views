@@ -21,28 +21,28 @@
 - Wrap long titles
 - Scroll long properties sideways
 - `image()` and `icon()` formula values show as images and icons in properties
-- Hide menus when scrolling on phone
+- Hide menus when scrolling on a phone
 - Extensive customization options
 
 ### Extras
 
-- Position images on top, bottom, left or right of text
+- Position images above, below, left of, or right of text
 - Position property names above, inline, or hide them
-- Display properties stacked or side-by-side
+- Display properties stacked or side by side
 - Navigate with keyboard
 - Configure default settings for new views
 - Select card text
 - Toggle checkbox properties
 - Apply [CSS snippets](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian) to individual views
-- “Open URL ↗” card button
-- “Open random file” and “Shuffle view” ribbon buttons
-- Customize typography, images, cards, dates and more from the plugin's own settings tab
+- Open URL card button
+- **Open random file from base** and **Shuffle base** ribbon buttons
+- Customize typography, images, cards, dates, and more from the plugin's own settings tab
 
 And numerous other quality‑of‑life improvements over the default Bases Cards view.
 
 ### Integrations
 
-- Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
+- Reveal files, folders, and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
 - Show YouTube thumbnails
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
 

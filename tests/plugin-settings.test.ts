@@ -597,7 +597,7 @@ describe('tab root structure', () => {
       'Formats',
     ]);
     expect(page?.items?.[5]?.items?.map((row) => row.name)).toEqual([
-      'Datetime format',
+      'Date & time format',
       'Date format',
       'Time format',
     ]);

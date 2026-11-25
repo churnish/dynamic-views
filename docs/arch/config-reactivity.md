@@ -2,7 +2,7 @@
 title: Config reactivity
 description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, plugin settings reactivity, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-23
 ---
 # Config reactivity
 
@@ -69,6 +69,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 | `tint` | `.tint-dark` / `.tint-light` / `.tint-adapt` class toggle |
 | `imageFit` | `.image-fit-crop` / `.image-fit-contain` class toggle |
 | `subtitlePosition` | `.dynamic-views-subtitle-position-above` / `-below` class toggle, which flips flex `order` inside `.card-title-block` |
+| `rightSidePropertyPosition` | `.dynamic-views-paired-property-left` / `-column` / `-right` class toggle, which re-lays out every pair. Both views diff it across `applyCssOnlySettings()` and run a gradient pass when it moved, since no render follows to re-read which rows overflow |
 
 These are excluded from the settings hash so they don't trigger a full DOM rebuild.
 

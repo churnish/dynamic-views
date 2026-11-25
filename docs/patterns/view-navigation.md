@@ -153,6 +153,7 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `is-grouped` | View has groupBy enabled |
 | `title-single-line` | `titleLines` is 1 |
 | `dynamic-views-subtitle-position-{above\|below}` | Subtitle placement |
+| `dynamic-views-paired-property-{left\|column\|right}` | Right-side property position — picks the paired property layout |
 
 ## Toolbar structure
 
