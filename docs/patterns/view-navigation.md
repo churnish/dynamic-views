@@ -1,8 +1,8 @@
 ---
 title: View navigation
-description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, image fixtures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
+description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, computed colors and shadows mid-transition, image fixtures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-25
 ---
 # View navigation
 
@@ -359,6 +359,13 @@ Multi-image preloading claims one card at a time — see [image-navigation.md](.
 - **A hover scrub has no no-preload control.** Every committed frame change claims the card, so a scrub starts the preload even without a card `pointerenter`.
 - **A hover scrub cannot test a preempted card's demand.** A card that loses the slot still fetches the frame on screen it waits on, but moving the pointer to another card fires `pointerleave` on the first, which returns it to its first frame and releases its focus, so no demand survives to test. Use Slide arrows or a touch swipe, which keep their frame on leave.
 - **Time-to-show on the Mac is network noise.** The same frame took 0.6–3.2s across four runs, so bandwidth contention between the frame on screen and the preload cannot be separated there.
+
+### Computed colors and shadows
+
+**Observed**: 2026-11-25, Electron 43.8.4.
+
+- **A card's shadow and background read mid-transition.** `.card` transitions `box-shadow` and `background-color` over `--dynamic-views-anim-duration-fast`, so `getComputedStyle(card)` read right after a class change — a color preset swap, or `theme-light` ↔ `theme-dark` on the body — returns the interpolated start value. A dark-mode shadow read at once showed the light-mode alpha and looked like a missed dark rule.
+  - **Precondition** for reading `boxShadow` or `backgroundColor` after a change: wait out the transition, or set `transition: none` on the probed cards first. Custom properties don't transition, so `--card-bg`, `--card-shadow-color` and the `--dynamic-views-shadow-*` tiers read their new values at once.
 
 ### Image fixtures
 
