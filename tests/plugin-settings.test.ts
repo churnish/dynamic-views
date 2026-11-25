@@ -591,7 +591,7 @@ describe('tab root structure', () => {
     expect(page?.items?.map((item) => item.heading ?? item.name)).toEqual([
       'Created time property',
       'Modified time property',
-      'Smart timestamp',
+      'Match timestamp to sort order',
       'Shorten recent timestamps',
       'Shorten past timestamps',
       'Formats',
@@ -628,7 +628,7 @@ describe('tab root structure', () => {
     }
   );
 
-  it('offers Smart timestamp as a plain toggle with a one-sentence description', () => {
+  it('offers Match timestamp to sort order as a plain toggle with a one-sentence description', () => {
     const { tab } = createHarness();
     const row = findRowByKey(getDefinitions(tab), 'smartTimestamp');
 

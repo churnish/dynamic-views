@@ -480,7 +480,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             },
           },
           {
-            name: 'Smart timestamp',
+            name: 'Match timestamp to sort order',
             desc: 'Automatically switch between created time and modified time properties to match the view sort order.',
             control: { type: 'toggle', key: 'smartTimestamp' },
           },

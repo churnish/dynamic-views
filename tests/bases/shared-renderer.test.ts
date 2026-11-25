@@ -1314,7 +1314,7 @@ describe('getPropertiesRenderedElsewhere', () => {
     expect([...excluded].sort()).toEqual(['note.description', 'note.url']);
   });
 
-  // Smart timestamps substitute the title onto the timestamp being sorted by in
+  // Timestamps matched to the sort order substitute the title onto the timestamp being sorted by in
   // readCurrentSettings, upstream of both this set and the row rewrite. The
   // exclusion therefore has to carry the substituted name — matching the
   // original would let the swapped row repeat the date the title already shows.

@@ -583,7 +583,7 @@ export function getSortMethod(config: BasesConfigWithSort): string {
 
   if (sortConfigs && sortConfigs.length > 0) {
     const firstSort = sortConfigs[0];
-    // The property id, never its display name: a display name follows the app language and any rename in the base, so Smart timestamp could not match a timestamp sort against it
+    // The property id, never its display name: a display name follows the app language and any rename in the base, so Match timestamp to sort order could not match a timestamp sort against it
     const property = firstSort.property;
     const direction = firstSort.direction.toLowerCase();
     return `${property}-${direction}`;

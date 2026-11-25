@@ -1767,7 +1767,7 @@ export abstract class CardViewShared extends BasesView {
     // spelling of the same property compare unequal as raw strings, so
     // de-duplicating before normalization let both survive and print twice.
     claimTextRoles(settings);
-    // Smart timestamps reach the title and subtitle here, not at the many
+    // Timestamps matched to the sort order reach the title and subtitle here, not at the many
     // getSortMethod call sites in each view: this is the single place either
     // view builds a ResolvedSettings, so everything downstream — card data,
     // title resolution, the rendered-elsewhere exclusion set — reads a value

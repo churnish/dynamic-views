@@ -254,7 +254,7 @@ describe('render-utils', () => {
       expect(isTimestampProperty('created time', settings)).toBe(true);
     });
 
-    // Smart timestamp governs only the switch to whichever timestamp the view sorts by
+    // Match timestamp to sort order governs only the switch to whichever timestamp the view sorts by
     it('should return true for custom names when smartTimestamp is OFF', () => {
       const settings = makeSettings({
         smartTimestamp: false,

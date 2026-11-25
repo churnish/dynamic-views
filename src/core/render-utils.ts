@@ -130,7 +130,7 @@ export function getTimestampIcon(
 /**
  * Check if a property is a known or configured timestamp property
  *
- * True for the hardcoded file timestamps, and for the Created and Modified time properties whenever they are set — independent of Smart timestamp, which governs only the switch to whichever timestamp the view sorts by (see resolveSmartTimestampSwap in data-transform.ts).
+ * True for the hardcoded file timestamps, and for the Created and Modified time properties whenever they are set — independent of Match timestamp to sort order, which governs only the switch to whichever timestamp the view sorts by (see resolveSmartTimestampSwap in data-transform.ts).
  */
 export function isTimestampProperty(
   propertyName: string,
