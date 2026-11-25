@@ -14,7 +14,7 @@ const LUCIDE_PREFIX = 'lucide-';
  * Shape of an icon id, used only to decide whether a miss is worth asking
  * `getIcon` about.
  *
- * Every id `getIconIds()` returns matches it, so no real icon is turned away.
+ * Not every registered id matches it (plugins register ids such as `BratIcon`), but those are found in the id set first, so no real icon is turned away.
  * Its job is the opposite: keep the alias cache below from accumulating an entry
  * per distinct image path, colour or sentence a vault happens to hold, since the
  * image property funnels all of those through this resolver too.
