@@ -870,7 +870,11 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     // CSS fast-path: apply CSS-only settings immediately (bypasses throttle)
     const textPreviewLinesBefore = this.readTextPreviewLines();
-    applyCssOnlySettings(this.config, this.containerEl);
+    applyCssOnlySettings(
+      this.config,
+      this.containerEl,
+      this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+    );
     // Re-measure per-paragraph clamps after a CSS-only line count change (previews split into paragraphs only) — the one write on this fast path they read, so any other update skips the walk over every text preview.
     if (this.readTextPreviewLines() !== textPreviewLinesBefore) {
       initializeTextPreviewClamp(this.containerEl);
@@ -955,7 +959,11 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.recordRenderedSettings(settings);
 
       // Apply per-view CSS classes and variables to container
-      applyViewContainerStyles(this.containerEl, settings);
+      applyViewContainerStyles(
+        this.containerEl,
+        settings,
+        this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+      );
 
       // Apply custom CSS classes from settings (mimics cssclasses frontmatter)
       applyCustomClasses(this.scrollEl, settings.cssclasses);

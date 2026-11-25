@@ -4,12 +4,17 @@ import {
   applyCardColorOverrides,
   applyColorSetting,
   clearColorSetting,
+  colorPropertyClass,
+  colorPropertyMarkerClass,
   colorPropertyVar,
+  resolvePropertyFallback,
   VIEW_BACKGROUND_SETTING,
   VIEW_COLOR_SETTINGS,
   type ViewColorSetting,
 } from '../../src/core/view-colors';
 import { VALID_VIEW_VALUES } from '../../src/core/view-validation';
+import { VIEW_DEFAULTS } from '../../src/constants';
+import type { SettingsTemplate } from '../../src/types';
 
 // applyColorSetting screens custom values through isCssColor, and the shared
 // setup stub rejects everything. Recognise the shapes these tests use so the
@@ -44,6 +49,10 @@ const shadowDepthHover = VIEW_COLOR_SETTINGS.find(
 const shadowColor = VIEW_COLOR_SETTINGS.find(
   (s) => s.key === 'cardShadowColor'
 ) as ViewColorSetting;
+const cardBackground = VIEW_COLOR_SETTINGS.find(
+  (s) => s.key === 'cardBackgroundColor'
+) as ViewColorSetting;
+const propertyCapable = VIEW_COLOR_SETTINGS.filter((s) => s.propertyKey);
 
 function makeEl(): HTMLElement {
   return document.createElement('div');
@@ -155,15 +164,15 @@ describe('applyColorSetting — custom colour', () => {
   it('marks the container only while the shadow custom field holds a colour', () => {
     const el = makeEl();
     applyColorSetting(el, shadowColor, 'custom', '#ff0000');
-    expect(el.classList.contains('has-shadow-color-custom')).toBe(true);
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(true);
     applyColorSetting(el, shadowColor, 'custom', 'banana');
-    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(false);
     applyColorSetting(el, shadowColor, 'custom', '   ');
-    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(false);
     applyColorSetting(el, shadowColor, 'custom', 'red');
-    expect(el.classList.contains('has-shadow-color-custom')).toBe(true);
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(true);
     applyColorSetting(el, shadowColor, 'accent', 'red');
-    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(false);
   });
 
   it('removes the property when the dropdown leaves Custom', () => {
@@ -210,6 +219,126 @@ describe('applyColorSetting — icon colour', () => {
   });
 });
 
+describe('resolvePropertyFallback', () => {
+  it("takes the template's preset", () => {
+    expect(
+      resolvePropertyFallback(cardBackground, { cardBackgroundColor: 'red' })
+    ).toEqual({ value: 'red', custom: '' });
+  });
+
+  it("carries the template's custom colour with its Custom preset", () => {
+    expect(
+      resolvePropertyFallback(cardBackground, {
+        cardBackgroundColor: 'custom',
+        cardBackgroundColorCustom: 'rgb(250, 200, 0)',
+      })
+    ).toEqual({ value: 'custom', custom: 'rgb(250, 200, 0)' });
+  });
+
+  it('falls back to the built-in default when the template is on Property', () => {
+    expect(
+      resolvePropertyFallback(titleColor, { titleColor: 'property' })
+    ).toEqual({ value: VIEW_DEFAULTS.titleColor, custom: '' });
+  });
+
+  it('falls back to the built-in default without a template', () => {
+    expect(resolvePropertyFallback(cardBackground, undefined)).toEqual({
+      value: VIEW_DEFAULTS.cardBackgroundColor,
+      custom: '',
+    });
+  });
+
+  it("falls back to the built-in default when the template doesn't set the setting", () => {
+    expect(resolvePropertyFallback(titleColor, { cardSize: 400 })).toEqual({
+      value: VIEW_DEFAULTS.titleColor,
+      custom: '',
+    });
+  });
+
+  it('falls back to the built-in default for a value outside the option list', () => {
+    const template = {
+      titleColor: 'chartreuse',
+    } as unknown as SettingsTemplate;
+    expect(resolvePropertyFallback(titleColor, template)).toEqual({
+      value: VIEW_DEFAULTS.titleColor,
+      custom: '',
+    });
+  });
+});
+
+describe('applyColorSetting — Property', () => {
+  it("adds the fallback's class, the Property class and the template's custom colour", () => {
+    const el = makeEl();
+    applyColorSetting(el, cardBackground, 'property', '', {
+      cardBackgroundColor: 'custom',
+      cardBackgroundColorCustom: '#aabbcc',
+    });
+    expect(el.classList.contains('dynamic-views-card-background-custom')).toBe(
+      true
+    );
+    expect(el.classList.contains(colorPropertyClass(cardBackground))).toBe(
+      true
+    );
+    expect(
+      el.style.getPropertyValue('--dynamic-views-card-background-color-custom')
+    ).toBe('#aabbcc');
+  });
+
+  it("ignores the view's own custom colour while on Property", () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'property', '#ff0000', {
+      titleColor: 'accent',
+    });
+    expect(el.classList.contains('dynamic-views-title-color-accent')).toBe(
+      true
+    );
+    expect(
+      el.style.getPropertyValue('--dynamic-views-title-color-custom')
+    ).toBe('');
+  });
+
+  it("paints the built-in default's class without a template", () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'property', '');
+    expect(
+      el.classList.contains(
+        `dynamic-views-title-color-${VIEW_DEFAULTS.titleColor}`
+      )
+    ).toBe(true);
+    expect(el.classList.contains(colorPropertyClass(titleColor))).toBe(true);
+  });
+
+  it('removes the Property class and the fallback custom colour on leaving Property', () => {
+    const el = makeEl();
+    applyColorSetting(el, shadowColor, 'property', '', {
+      cardShadowColor: 'custom',
+      cardShadowColorCustom: '#ff0000',
+    });
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(true);
+    applyColorSetting(el, shadowColor, 'blue', '');
+    expect(el.classList.contains(colorPropertyClass(shadowColor))).toBe(false);
+    expect(el.classList.contains('dynamic-views-card-shadow-color-blue')).toBe(
+      true
+    );
+    expect(
+      el.classList.contains('dynamic-views-card-shadow-color-custom')
+    ).toBe(false);
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(false);
+    expect(
+      el.style.getPropertyValue('--dynamic-views-card-shadow-color-custom')
+    ).toBe('');
+  });
+
+  it('follows a changed template on the next pass', () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'property', '', { titleColor: 'red' });
+    applyColorSetting(el, titleColor, 'property', '', { titleColor: 'green' });
+    expect(el.classList.contains('dynamic-views-title-color-red')).toBe(false);
+    expect(el.classList.contains('dynamic-views-title-color-green')).toBe(true);
+    expect(el.classList.contains(colorPropertyClass(titleColor))).toBe(true);
+  });
+});
+
 describe('applyCardColorOverrides', () => {
   it('writes the per-card variable and marker class for a resolved Property colour', () => {
     const el = makeEl();
@@ -219,8 +348,23 @@ describe('applyCardColorOverrides', () => {
     expect(el.style.getPropertyValue(colorPropertyVar(shadowColor))).toBe(
       '#ff0000'
     );
-    expect(el.classList.contains('has-shadow-color-property')).toBe(true);
+    expect(el.classList.contains('has-card-shadow-color-property')).toBe(true);
   });
+
+  it.each(propertyCapable.map((setting) => [setting.key, setting] as const))(
+    'toggles the %s marker class with its variable',
+    (_key, setting) => {
+      const el = makeEl();
+      applyCardColorOverrides(el, { [colorPropertyVar(setting)]: '#ff0000' });
+      expect(el.classList.contains(colorPropertyMarkerClass(setting))).toBe(
+        true
+      );
+      applyCardColorOverrides(el, undefined);
+      expect(el.classList.contains(colorPropertyMarkerClass(setting))).toBe(
+        false
+      );
+    }
+  );
 
   it('clears every Property-capable variable a card no longer carries', () => {
     const el = makeEl();
@@ -235,7 +379,7 @@ describe('applyCardColorOverrides', () => {
       [colorPropertyVar(shadowColor)]: '#ff0000',
     });
     applyCardColorOverrides(el, {});
-    expect(el.classList.contains('has-shadow-color-property')).toBe(false);
+    expect(el.classList.contains('has-card-shadow-color-property')).toBe(false);
   });
 
   it('never writes a variable for a setting with no propertyKey', () => {
@@ -262,7 +406,15 @@ describe('clearColorSetting', () => {
     expect(
       el.style.getPropertyValue('--dynamic-views-card-shadow-color-custom')
     ).toBe('');
-    expect(el.classList.contains('has-shadow-color-custom')).toBe(false);
+    expect(el.classList.contains('has-card-shadow-color-custom')).toBe(false);
+  });
+
+  it('removes the Property class and its fallback class', () => {
+    const el = makeEl();
+    applyColorSetting(el, titleColor, 'property', '', { titleColor: 'red' });
+    clearColorSetting(el, titleColor);
+    expect(el.classList.contains(colorPropertyClass(titleColor))).toBe(false);
+    expect(el.classList.contains('dynamic-views-title-color-red')).toBe(false);
   });
 
   it('leaves a sibling setting sharing a class prefix untouched', () => {

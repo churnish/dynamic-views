@@ -28,6 +28,7 @@ div.card                                    ← data-path="{path}"
 │              has-poster, has-backdrop, has-cover, has-cover-placeholder,
 │              has-cover-wrapper-placeholder, has-image-icon, has-image-emoji]
 │ [state: clickable-card, compact-mode, thumbnail-stack]
+│ [color markers: has-{stem}-property, one per Property color setting the card resolved a color for]
 │ [transient: interact, poster-hover-active, poster-revealed]
 │
 ├─ div.card-cover-wrapper                   ← cover format, position=top|left (before .card-content)
@@ -161,6 +162,8 @@ The elements are the **same ones** the title carries, so the three File type ind
 - **Measured font**: the span draws in `--dynamic-views-image-emoji-font`, the calibrated font family (see the title emoji note above), so the text that draws is the text that was measured whatever font the card inherits.
 - **Calibrated emoji**: `--dynamic-views-emoji-scale`, the calibrated font size over the reference size, applies to the height term only, so Noto's 1.10em square comes down to the 55% the Lucide glyph takes. The width term needs none: the measurement already holds the emoji font's real width.
 - **Color**: the span takes `--dynamic-views-image-icon-color`, the Lucide glyph's color, so symbols and letters draw in the same ink as an icon. Emoji keep their own colors: the resolver stores every glyph with an emoji form in emoji presentation, where CSS `color` is inert.
+
+**Color marker note**: A color setting on **Property** writes its per-card color as `--dynamic-views-{stem}-property` inline on `.card`, and `applyCardColorOverrides()` ([view-colors.ts](../../src/core/view-colors.ts)) toggles the matching `has-{stem}-property` marker with it, on every render and every in-place update. The marker is what separates a card that resolved a color from one whose property is missing, empty or not a color: the container carries the fallback preset's class for every card (see [view-configuration.md](../patterns/view-configuration.md#colour-settings)), and the Property arms gate on the marker, so an unmarked card keeps the fallback. A class rather than `:has()` or a test on the variable, since CSS cannot select on whether a custom property is set.
 
 **Poster format note**: In poster format, `.card-content` is the scroll container (not `.card-body`). Both `.card-title-area` and `.card-body` are direct children of `.card-content` and scroll together when content overflows.
 

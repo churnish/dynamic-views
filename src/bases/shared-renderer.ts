@@ -102,6 +102,7 @@ import type {
   HideEmptyMode,
   ResolvedSettings,
   LayoutSource,
+  SettingsTemplate,
   ViewDefaults,
 } from '../types';
 import {
@@ -546,10 +547,13 @@ export function readPairedPropertyPosition(el: HTMLElement): string {
 /**
  * Apply per-view CSS classes and variables from settings to the view container
  * Replaces another plugin's body-level classes with view-scoped equivalents
+ *
+ * `template` is the view's layout's saved default settings, which a colour setting on Property paints the cards its property leaves uncoloured with.
  */
 export function applyViewContainerStyles(
   container: HTMLElement,
-  settings: ResolvedSettings
+  settings: ResolvedSettings,
+  template?: SettingsTemplate
 ): void {
   // Line counts, image sizing, and display-mode classes — shared with the CSS
   // fast-path so both entry points leave the container in the same state.
@@ -596,7 +600,8 @@ export function applyViewContainerStyles(
       container,
       setting,
       settings[setting.key],
-      setting.customKey ? settings[setting.customKey] : ''
+      setting.customKey ? settings[setting.customKey] : '',
+      template
     );
   }
 
@@ -761,10 +766,11 @@ export function clearViewContainerStyles(container: HTMLElement): void {
  */
 const lastClippedTextPreviewLines = new WeakMap<HTMLElement, number>();
 
-/** Apply CSS-only settings immediately for instant feedback (bypasses throttle) */
+/** Apply CSS-only settings immediately for instant feedback (bypasses throttle). `template` is the same layout default settings applyViewContainerStyles() takes, so both entry points paint a Property setting's fallback alike. */
 export function applyCssOnlySettings(
   config: BasesViewConfig,
-  containerEl: HTMLElement
+  containerEl: HTMLElement,
+  template?: SettingsTemplate
 ): void {
   if (!config || !containerEl) return;
 
@@ -780,7 +786,8 @@ export function applyCssOnlySettings(
   // calls whose config reads come back empty (see staleConfigFallback).
   const applyColorFromConfig = (
     el: HTMLElement,
-    setting: ViewColorSetting
+    setting: ViewColorSetting,
+    fallbackTemplate?: SettingsTemplate
   ): void => {
     const value = getString(setting.key);
     if (value === undefined) return;
@@ -801,11 +808,11 @@ export function applyCssOnlySettings(
     // loop, which walks that same enum, can never reach.
     const allowed: readonly string[] = VALID_VIEW_VALUES[setting.key];
     if (!allowed.includes(value)) return;
-    applyColorSetting(el, setting, value, custom);
+    applyColorSetting(el, setting, value, custom, fallbackTemplate);
   };
 
   for (const setting of VIEW_COLOR_SETTINGS) {
-    applyColorFromConfig(containerEl, setting);
+    applyColorFromConfig(containerEl, setting, template);
   }
 
   const bgScrollEl = containerEl.closest<HTMLElement>('.bases-view');

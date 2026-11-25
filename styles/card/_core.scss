@@ -107,15 +107,14 @@ $shadow-reach: 37px;
 
 /* Property — declared on .card, NOT on the container like the arms above: the
    colour is an inline variable the renderer writes per card, and a container
-   declaration would substitute it there, where it does not exist, leaving every
-   card on the fallback. Every --card-bg consumer reads it at the card, the
+   declaration would substitute it there, where it does not exist, leaving no
+   card with its colour. Every --card-bg consumer reads it at the card, the
    dimmed-placeholder derivation and the .interact hover strengthen included, so
    moving the declaration down costs nothing. */
-.dynamic-views.dynamic-views-card-background-property .card {
-  --card-bg: var(
-    --dynamic-views-card-background-property,
-    var(--dynamic-views-background-primary-alt)
-  );
+/* Only a card that resolved a colour carries the marker; the rest keep the fallback preset's arm above, which the container carries beside the Property class. */
+.dynamic-views.dynamic-views-card-background-property
+  .card.has-card-background-property {
+  --card-bg: var(--dynamic-views-card-background-property);
 }
 
 /* Card shadow presets — scoped to Bases files only (embed overflow: hidden clips shadow) */
@@ -178,26 +177,24 @@ $shadow-reach: 37px;
    unparseable one removed it outright (both measured), where the useful answer
    in each case is the theme shadow the Default option gives. */
 #{$bases-leaf}
-  .dynamic-views.dynamic-views-card-shadow-color-custom.has-shadow-color-custom
+  .dynamic-views.dynamic-views-card-shadow-color-custom.has-card-shadow-color-custom
   .card {
   --card-shadow-color: var(
     --dynamic-views-card-shadow-color-custom,
     var(--dynamic-views-color-accent)
   );
 }
-/* Property is the one shadow value gated per card rather than per view, because
-   the tier rebuild below replaces the shadow geometry instead of recolouring it.
+/* Property is gated per card rather than per view, because the tier rebuild
+   below replaces the shadow geometry instead of recolouring it.
    Gated on the container alone, every card in the view would be rebuilt, and a
    card whose property holds no colour would leave --card-shadow-color undeclared,
    computing the tiers to empty and dropping the shadow outright (measured:
-   box-shadow: none). The renderer writes has-shadow-color-property only on cards
-   that resolved a colour, so the rest keep the theme's own shadow — which is what
-   the Default option gives, and what every other colour setting's Property arm
-   falls back to. The accent fallback is a desync guard, unreachable while the
+   box-shadow: none). The accent fallback is a desync guard, unreachable while the
    class and the variable are written together. */
+/* The renderer writes has-card-shadow-color-property only on cards that resolved a colour; the rest keep the fallback preset the container carries beside the Property class, as every other colour setting's Property arm does — the theme's own shadow when that fallback is Default. */
 #{$bases-leaf}
   .dynamic-views.dynamic-views-card-shadow-color-property
-  .card.has-shadow-color-property {
+  .card.has-card-shadow-color-property {
   --card-shadow-color: var(
     --dynamic-views-card-shadow-color-property,
     var(--dynamic-views-color-accent)
@@ -237,11 +234,11 @@ $shadow-reach: 37px;
 // Light mode (3×)
 #{$bases-leaf} .dynamic-views:is(#{shadow-color-gate()}) .card,
 #{$bases-leaf}
-  .dynamic-views.dynamic-views-card-shadow-color-custom.has-shadow-color-custom
+  .dynamic-views.dynamic-views-card-shadow-color-custom.has-card-shadow-color-custom
   .card,
 #{$bases-leaf}
   .dynamic-views.dynamic-views-card-shadow-color-property
-  .card.has-shadow-color-property {
+  .card.has-card-shadow-color-property {
   @include shadow-color-tiers(3);
 }
 
@@ -249,11 +246,11 @@ $shadow-reach: 37px;
 body.theme-dark #{$bases-leaf} .dynamic-views:is(#{shadow-color-gate()}) .card,
 body.theme-dark
   #{$bases-leaf}
-  .dynamic-views.dynamic-views-card-shadow-color-custom.has-shadow-color-custom
+  .dynamic-views.dynamic-views-card-shadow-color-custom.has-card-shadow-color-custom
   .card,
 body.theme-dark
   #{$bases-leaf}
   .dynamic-views.dynamic-views-card-shadow-color-property
-  .card.has-shadow-color-property {
+  .card.has-card-shadow-color-property {
   @include shadow-color-tiers(6.5);
 }

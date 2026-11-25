@@ -50,6 +50,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 |---|---|
 | `layout-change` workspace event | View moves to/from popout window |
 | `PLUGIN_SETTINGS_CHANGE` event | Plugin settings tab save |
+| `SETTINGS_TEMPLATE_CHANGE` event | A layout's saved default settings saved or reset, for views of that layout only |
 | `foldAllGroups()` / `unfoldAllGroups()` | Manual group collapse toggle |
 
 **Why `queueMicrotask`**: Obsidian may fire `onDataUpdated()` before `config.getOrder()` reflects the new property order. The microtask delay gives Obsidian time to finish updating config state. The early-return guard also schedules delayed re-checks at 100/250/500ms (`scheduleLateConfigRechecks()` in `change-detection.ts`) as a safety net for late config updates.
@@ -212,6 +213,10 @@ Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `t
    - A key in `RENDERED_DISPLAY_KEYS` (`anyChangeIsRenderedDisplay()`) → drops the cached text previews (`contentCache.textPreviews`), since a rendered display key moves `renderHash` via `displayHash` alone, never `settingsHash`, which is what the cache wipe normally rides on.
    - A key in `CSS_ONLY_PLUGIN_KEYS` (`anyChangeIsCssOnly()`) → `remeasureTextMetrics()` (re-clamps text previews, then re-clips poster cards), since the page-level listener above has already written the new styles and no render will follow to pick up the moved metrics.
    - `onDataUpdated()` runs unconditionally afterward — even for a CSS-only change, since that is what runs Masonry's underfill check (its scroll resize observer ignores height decreases).
+
+### Template changes
+
+A color setting on Property paints the cards its property leaves uncolored with the preset the layout's saved default settings give it (see [view-configuration.md](../patterns/view-configuration.md#colour-settings)), read live from `getSettingsTemplate(viewKind)` by both `applyCssOnlySettings()` and `applyViewContainerStyles()`. Nothing else re-runs either when a template changes, so `PersistenceManager` fires `SETTINGS_TEMPLATE_CHANGE` after every save: `setSettingsTemplate()` with its kind, `clearSettingsTemplates()` once per kind. `bindPluginSettingsListener()` also registers a listener for it that calls `onDataUpdated()` when the kind is the view's own. The CSS fast path is what re-applies the classes; the full `onDataUpdated()` runs anyway, for parity with the settings listener, since a hidden view replays a full render on reveal and template saves are rare. An initialized view reads no other template value, so its render hash does not move and no re-render follows.
 
 `bindFontChangeRemeasure()` is unrelated to `PLUGIN_SETTINGS_CHANGE` — it listens for the workspace's own `css-change` event (font and theme changes) unfiltered, and re-clips posters on every firing. Another plugin's or a theme's own option change is still capable of firing `css-change`, which this listener still reacts to.
 

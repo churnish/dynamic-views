@@ -11,6 +11,8 @@ import type {
   CustomColorSettingKey,
   PresetSettingKey,
 } from './preset-values';
+import type { SettingsTemplate } from '../types';
+import { VIEW_DEFAULTS } from '../constants';
 import { isCssColor } from './css-color';
 import { VALID_VIEW_VALUES } from './view-validation';
 import { swapExclusiveClass } from '../utils/class-swap';
@@ -27,9 +29,7 @@ export interface ViewColorSetting {
   readonly customVar?: string;
   /** ViewDefaults key naming the property a per-card colour is read from; absent for dropdowns with no Property option */
   readonly propertyKey?: ColorPropertySettingKey;
-  /** Class marking a card that actually resolved a Property colour. Only shadow needs it: its arm rebuilds the shadow geometry rather than recolouring it, so a card with no colour must be excluded from the rebuild entirely to keep the theme's own shadow. */
-  readonly propertyMarkerClass?: string;
-  /** Container counterpart of `propertyMarkerClass`, marking a view whose Custom field holds a usable colour. Custom is one value for the whole view, so the marker lands on the container rather than the card. */
+  /** Class marking a view whose Custom field holds a usable colour, for arms that must not fire on an empty one. Custom is one value for the whole view, so the marker lands on the container, unlike the per-card `colorPropertyMarkerClass()`. */
   readonly customMarkerClass?: string;
 }
 
@@ -42,6 +42,16 @@ export interface ViewColorSetting {
  */
 export function colorPropertyVar(setting: ViewColorSetting): string {
   return `--dynamic-views-${setting.stem}-property`;
+}
+
+/** The container class marking a view whose dropdown reads `property`. Not one of the exclusive preset classes: it sits beside the fallback preset's class, which paints every card the property leaves uncoloured, and the Property arms gate on it together with the card's own marker. */
+export function colorPropertyClass(setting: ViewColorSetting): string {
+  return `dynamic-views-${setting.stem}-property`;
+}
+
+/** The class marking a card that resolved a Property colour; only a marked card leaves the fallback preset for the colour its note names. */
+export function colorPropertyMarkerClass(setting: ViewColorSetting): string {
+  return `has-${setting.stem}-property`;
 }
 
 /** Preset settings that live on the `.dynamic-views` container. */
@@ -110,8 +120,7 @@ export const VIEW_COLOR_SETTINGS: readonly ViewColorSetting[] = [
     customKey: 'cardShadowColorCustom',
     customVar: '--dynamic-views-card-shadow-color-custom',
     propertyKey: 'cardShadowColorProperty',
-    propertyMarkerClass: 'has-shadow-color-property',
-    customMarkerClass: 'has-shadow-color-custom',
+    customMarkerClass: 'has-card-shadow-color-custom',
   },
 ];
 
@@ -142,12 +151,32 @@ function classGroup(setting: ViewColorSetting): readonly string[] {
   if (!group) {
     // No ?? [] fallback needed: PresetSettingKey is now a subset of
     // VALID_VIEW_VALUES's own key type, so every setting.key indexes a real entry.
-    group = VALID_VIEW_VALUES[setting.key].map(
-      (option) => `dynamic-views-${setting.stem}-${option}`
-    );
+    // `property` is left out: its class rides beside the fallback preset's rather than replacing it, so applyColorSetting() toggles it on its own.
+    group = VALID_VIEW_VALUES[setting.key]
+      .filter((option) => option !== 'property')
+      .map((option) => `dynamic-views-${setting.stem}-${option}`);
     classGroups.set(setting, group);
   }
   return group;
+}
+
+/** The preset and custom colour a Property setting paints the cards its property leaves uncoloured with: the layout's saved default settings, else the built-in default. */
+export function resolvePropertyFallback(
+  setting: ViewColorSetting,
+  template: SettingsTemplate | undefined
+): { value: string; custom: string } {
+  const templateValue = template?.[setting.key];
+  const allowed: readonly string[] = VALID_VIEW_VALUES[setting.key];
+  // Screened against the option list because data.json can be hand-edited, and against `property` itself because a fallback that reads the property again would leave those cards with no colour at all.
+  if (
+    templateValue !== undefined &&
+    templateValue !== 'property' &&
+    allowed.includes(templateValue)
+  ) {
+    const custom = setting.customKey ? template?.[setting.customKey] : '';
+    return { value: templateValue, custom: custom ?? '' };
+  }
+  return { value: VIEW_DEFAULTS[setting.key], custom: '' };
 }
 
 /**
@@ -156,18 +185,31 @@ function classGroup(setting: ViewColorSetting): readonly string[] {
  * The colour string reaches CSS untouched — hex, rgb(), hsl(), a named colour
  * and var(--token) all work, and CSS is the only validator. An unparseable
  * value is invalid at computed-value time, so the element simply inherits.
+ *
+ * `property` writes the fallback's preset class and custom colour instead, read from `template` by resolvePropertyFallback(), plus the Property class beside them.
  */
 export function applyColorSetting(
   el: HTMLElement,
   setting: ViewColorSetting,
   value: string,
-  custom: string
+  custom: string,
+  template?: SettingsTemplate
 ): void {
+  const readsProperty = value === 'property' && !!setting.propertyKey;
+  const fallback = readsProperty
+    ? resolvePropertyFallback(setting, template)
+    : undefined;
+  const paintedValue = fallback?.value ?? value;
+  const paintedCustom = fallback?.custom ?? custom;
+
   swapExclusiveClass(
     el,
     classGroup(setting),
-    `dynamic-views-${setting.stem}-${value}`
+    `dynamic-views-${setting.stem}-${paintedValue}`
   );
+  // A forced toggle writes no class attribute when the class already matches, so no compare is needed to keep an unchanged pass from dirtying the tree.
+  if (setting.propertyKey)
+    el.classList.toggle(colorPropertyClass(setting), readsProperty);
 
   if (!setting.customVar) return;
   // Empty and unparseable are both rejected, for different reasons. An empty
@@ -176,7 +218,7 @@ export function applyColorSetting(
   // fine and poisons the consumer at computed-value time instead — which for the
   // shadow tiers means no shadow at all rather than a wrong colour. Screening
   // both here lets every arm's declared fallback be what actually renders.
-  const candidate = value === 'custom' ? custom.trim() : '';
+  const candidate = paintedValue === 'custom' ? paintedCustom.trim() : '';
   const usable = isCssColor(candidate) ? candidate : '';
   const current = el.style.getPropertyValue(setting.customVar);
   if (usable) {
@@ -191,13 +233,13 @@ export function applyColorSetting(
 /** Each Property-capable setting's per-card variable and marker class, derived once: the override walk below runs per card on every render and every surgical update. */
 const CARD_OVERRIDE_TARGETS: readonly {
   variable: string;
-  markerClass: string | undefined;
+  markerClass: string;
 }[] = VIEW_COLOR_SETTINGS.flatMap((setting) =>
   setting.propertyKey
     ? [
         {
           variable: colorPropertyVar(setting),
-          markerClass: setting.propertyMarkerClass,
+          markerClass: colorPropertyMarkerClass(setting),
         },
       ]
     : []
@@ -211,10 +253,7 @@ const CARD_OVERRIDE_TARGETS: readonly {
  * because a surgical update reuses the card element: a variable left behind
  * from the previous data would keep painting after the property lost its value.
  *
- * Most settings need no class: the arm consuming the variable is gated on the
- * container's `dynamic-views-{stem}-property` class, so a card whose property
- * holds no colour falls through to the same fallback as an empty custom field.
- * A setting declaring `propertyMarkerClass` is the exception — see that field.
+ * Every variable travels with its marker class: the Property arms are gated on the marker as well as on the container's Property class, so a card whose property holds no colour carries no marker and keeps the fallback preset the container paints every card with.
  */
 export function applyCardColorOverrides(
   cardEl: HTMLElement,
@@ -224,7 +263,7 @@ export function applyCardColorOverrides(
     const value = overrides?.[variable];
     if (value) cardEl.style.setProperty(variable, value);
     else cardEl.style.removeProperty(variable);
-    if (markerClass) cardEl.classList.toggle(markerClass, !!value);
+    cardEl.classList.toggle(markerClass, !!value);
   }
 }
 
@@ -236,12 +275,15 @@ export function applyCardColorOverrides(
  * so the two can never disagree about what belongs to the setting — a prefix
  * strip cannot, because `dynamic-views-card-shadow-` also prefixes two sibling
  * settings.
+ *
+ * The Property class is removed beside that list, since applyColorSetting() toggles it outside it.
  */
 export function clearColorSetting(
   el: HTMLElement,
   setting: ViewColorSetting
 ): void {
   for (const cls of classGroup(setting)) el.classList.remove(cls);
+  if (setting.propertyKey) el.classList.remove(colorPropertyClass(setting));
   if (setting.customMarkerClass) el.classList.remove(setting.customMarkerClass);
   if (setting.customVar) el.style.removeProperty(setting.customVar);
 }

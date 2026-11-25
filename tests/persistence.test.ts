@@ -1,7 +1,10 @@
 import { vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { PersistenceManager, diffSparseSettingsKeys } from '../src/persistence';
-import { PLUGIN_SETTINGS_CHANGE } from '../src/constants';
+import {
+  PLUGIN_SETTINGS_CHANGE,
+  SETTINGS_TEMPLATE_CHANGE,
+} from '../src/constants';
 import type { PluginSettings } from '../src/types';
 import { Plugin } from 'obsidian';
 
@@ -475,6 +478,37 @@ describe('PersistenceManager', () => {
 
       expect(mockPlugin.saveData).toHaveBeenCalled();
     });
+
+    it('broadcasts the saved kind only after the save', async () => {
+      const order: string[] = [];
+      vi.mocked(mockPlugin.saveData).mockImplementation(() => {
+        order.push('save');
+        return Promise.resolve();
+      });
+      vi.mocked(mockPlugin.app.workspace.trigger).mockImplementation(
+        (name: string) => {
+          order.push(name);
+        }
+      );
+
+      await manager.setSettingsTemplate('masonry', { cardSize: 250 });
+
+      expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledTimes(1);
+      expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
+        SETTINGS_TEMPLATE_CHANGE,
+        'masonry'
+      );
+      expect(order).toEqual(['save', SETTINGS_TEMPLATE_CHANGE]);
+    });
+
+    it('broadcasts a cleared template too', async () => {
+      await manager.setSettingsTemplate('grid', null);
+
+      expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
+        SETTINGS_TEMPLATE_CHANGE,
+        'grid'
+      );
+    });
   });
 
   describe('cleanupTemplateSettings (via load)', () => {
@@ -741,6 +775,15 @@ describe('PersistenceManager', () => {
       expect(manager.getSettingsTemplate('grid')).toBeUndefined();
       expect(manager.getSettingsTemplate('masonry')).toBeUndefined();
       expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
+    });
+
+    it('broadcasts the change once for each kind', async () => {
+      await manager.clearSettingsTemplates();
+
+      const trigger = vi.mocked(mockPlugin.app.workspace.trigger);
+      expect(trigger).toHaveBeenCalledTimes(2);
+      expect(trigger).toHaveBeenCalledWith(SETTINGS_TEMPLATE_CHANGE, 'grid');
+      expect(trigger).toHaveBeenCalledWith(SETTINGS_TEMPLATE_CHANGE, 'masonry');
     });
   });
 });

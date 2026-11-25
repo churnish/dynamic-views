@@ -421,8 +421,8 @@ export function resolveCardTitle(
  * Deliberately the same chain the image path runs — `getAllPropertyValueStrings`
  * for the raw values, `getFirstImageCandidate` for the one that decides, and
  * `isCssColor` to judge it — so a value that paints a colour cover cannot fail
- * to paint a colour title. A property holding anything else contributes nothing
- * and the CSS fallback stands, with no JS branch.
+ * to paint a colour title. A property holding anything else contributes nothing,
+ * so the card gets no marker and the view's fallback preset paints it.
  *
  * Returns undefined rather than an empty object so the common case allocates
  * nothing: this runs once per card on every full render.

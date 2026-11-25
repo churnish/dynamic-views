@@ -24,8 +24,13 @@ import type {
   PendingDeleteFocus,
   ResolvedSettings,
   SettingsTemplate,
+  ViewKind,
 } from '../../src/types';
-import { PLUGIN_SETTINGS } from '../../src/constants';
+import {
+  PLUGIN_SETTINGS,
+  PLUGIN_SETTINGS_CHANGE,
+  SETTINGS_TEMPLATE_CHANGE,
+} from '../../src/constants';
 import { createBasesConfigStub } from '../helpers/bases-config';
 import {
   lastRenderedKind,
@@ -2632,10 +2637,12 @@ describe('restoreFocusAfterDelete', () => {
 
 describe('bindPluginSettingsListener', () => {
   type SettingsListener = (changedKeys?: ReadonlySet<string>) => void;
+  type TemplateListener = (kind: ViewKind) => void;
 
-  /** Real prototype, so the listener resolves the plugin through the registry as a view does. */
+  /** Real prototype, so the listener resolves the plugin through the registry as a view does. A Grid view, for the template listener's kind test. */
   function listenerStub(): {
     fire: SettingsListener;
+    fireTemplate: TemplateListener;
     containerEl: HTMLElement;
     onDataUpdated: Mock;
     remeasureTextMetrics: Mock;
@@ -2645,6 +2652,7 @@ describe('bindPluginSettingsListener', () => {
     };
   } {
     let listener: SettingsListener | null = null;
+    let templateListener: TemplateListener | null = null;
     const containerEl = document.createElement('div');
     const onDataUpdated = vi.fn();
     const remeasureTextMetrics = vi.fn();
@@ -2656,8 +2664,11 @@ describe('bindPluginSettingsListener', () => {
       app: {
         isMobile: false,
         workspace: {
-          on: vi.fn((_name: string, callback: SettingsListener) => {
-            listener = callback;
+          on: vi.fn((name: string, callback: unknown) => {
+            if (name === PLUGIN_SETTINGS_CHANGE)
+              listener = callback as SettingsListener;
+            if (name === SETTINGS_TEMPLATE_CHANGE)
+              templateListener = callback as TemplateListener;
             return {};
           }),
         },
@@ -2674,6 +2685,7 @@ describe('bindPluginSettingsListener', () => {
           },
         },
       },
+      viewKind: 'grid',
       containerEl,
       fullScreen: null,
       contentCache,
@@ -2683,6 +2695,7 @@ describe('bindPluginSettingsListener', () => {
     view.bindPluginSettingsListener();
     return {
       fire: (changedKeys) => listener?.(changedKeys),
+      fireTemplate: (kind) => templateListener?.(kind),
       containerEl,
       onDataUpdated,
       remeasureTextMetrics,
@@ -2767,6 +2780,23 @@ describe('bindPluginSettingsListener', () => {
     fire(new Set(['fileTypeIndicator']));
 
     expect(initializeScrollGradients).not.toHaveBeenCalled();
+  });
+
+  // A Property colour setting paints its uncoloured cards from the layout's template, and nothing else re-applies it
+  it("re-renders once when its own layout's default settings change", () => {
+    const { fireTemplate, onDataUpdated } = listenerStub();
+
+    fireTemplate('grid');
+
+    expect(onDataUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a change to the other layout's default settings", () => {
+    const { fireTemplate, onDataUpdated } = listenerStub();
+
+    fireTemplate('masonry');
+
+    expect(onDataUpdated).not.toHaveBeenCalled();
   });
 });
 

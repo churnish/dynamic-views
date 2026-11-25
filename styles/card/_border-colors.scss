@@ -43,11 +43,10 @@
 }
 /* Property reads the per-card variable the renderer writes; --card-border-color
    already declares on .card, so no relocation is needed. */
-.dynamic-views.dynamic-views-card-border-color-property .card {
-  --card-border-color: var(
-    --dynamic-views-card-border-color-property,
-    var(--dynamic-views-background-modifier-border)
-  );
+/* Only a card that resolved a colour carries the marker; the rest keep the fallback preset's arm above, which the container carries beside the Property class. */
+.dynamic-views.dynamic-views-card-border-color-property
+  .card.has-card-border-color-property {
+  --card-border-color: var(--dynamic-views-card-border-color-property);
 }
 
 /* Border hover — a fixed step on whatever colour is set, rather than a jump to a

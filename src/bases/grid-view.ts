@@ -761,7 +761,11 @@ export class DynamicViewsGridView extends CardViewShared {
       IMAGE_ASPECT_RATIO_VAR
     );
     const textPreviewLinesBefore = this.readTextPreviewLines();
-    applyCssOnlySettings(this.config, this.containerEl);
+    applyCssOnlySettings(
+      this.config,
+      this.containerEl,
+      this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+    );
     // A RAISED image ratio changes no layout by itself, so nothing would schedule
     // the equalize pass that the new ratio needs. equalizeRowHeights writes
     // --row-cover-aspect-ratio / --row-poster-aspect-ratio as literals, and the
@@ -939,7 +943,11 @@ export class DynamicViewsGridView extends CardViewShared {
       this.recordRenderedSettings(settings);
 
       // Apply per-view CSS classes and variables to container
-      applyViewContainerStyles(this.containerEl, settings);
+      applyViewContainerStyles(
+        this.containerEl,
+        settings,
+        this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+      );
 
       // Apply custom CSS classes from settings (mimics cssclasses frontmatter)
       applyCustomClasses(this.scrollEl, settings.cssclasses);

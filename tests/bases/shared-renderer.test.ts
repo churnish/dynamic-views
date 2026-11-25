@@ -2524,6 +2524,29 @@ describe('applyViewContainerStyles — colour settings', () => {
     );
   });
 
+  it("writes a Property setting's template preset beside the Property class", () => {
+    const { container } = mountView();
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ cardBackgroundColor: 'property', titleColor: 'property' }),
+      { cardBackgroundColor: 'red', titleColor: 'accent' }
+    );
+
+    expect(
+      container.classList.contains('dynamic-views-card-background-red')
+    ).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-card-background-property')
+    ).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-title-color-accent')
+    ).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-title-color-property')
+    ).toBe(true);
+  });
+
   it('writes the view background on the scroller, not the container', () => {
     const { container, scrollEl } = mountView();
 
@@ -2589,6 +2612,21 @@ describe('applyCssOnlySettings — colour fast path', () => {
     );
     expect(
       scrollEl.classList.contains('dynamic-views-view-background-nord')
+    ).toBe(true);
+  });
+
+  it("writes a Property setting's template preset beside the Property class", () => {
+    const { container } = mountView();
+
+    applyCssOnlySettings(mockConfig({ titleColor: 'property' }), container, {
+      titleColor: 'green',
+    });
+
+    expect(
+      container.classList.contains('dynamic-views-title-color-green')
+    ).toBe(true);
+    expect(
+      container.classList.contains('dynamic-views-title-color-property')
     ).toBe(true);
   });
 

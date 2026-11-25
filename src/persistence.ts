@@ -8,6 +8,7 @@ import type {
 import {
   PLUGIN_SETTINGS,
   PLUGIN_SETTINGS_CHANGE,
+  SETTINGS_TEMPLATE_CHANGE,
   VIEW_DEFAULTS,
   VIEW_KINDS,
 } from './constants';
@@ -286,6 +287,8 @@ export class PersistenceManager {
       delete this.data.templates[viewType];
     }
     await this.save();
+    // Open views on Property colour settings paint their uncoloured cards from this template, and nothing else re-renders them when it changes.
+    this.plugin.app.workspace.trigger(SETTINGS_TEMPLATE_CHANGE, viewType);
   }
 
   /** Deletes both view-type templates in a single save, so a failure cannot
@@ -295,5 +298,7 @@ export class PersistenceManager {
   async clearSettingsTemplates(): Promise<void> {
     for (const kind of VIEW_KINDS) delete this.data.templates[kind];
     await this.save();
+    for (const kind of VIEW_KINDS)
+      this.plugin.app.workspace.trigger(SETTINGS_TEMPLATE_CHANGE, kind);
   }
 }

@@ -61,18 +61,17 @@ $hue-presets: ();
   // Namespaced fallback variable (e.g. --text-faint -> --dynamic-views-text-faint)
   $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
 
-  // Property picker — direct element override with fallback, no gate-level
-  // --...-value counterpart. The override is written per card by the renderer,
-  // so a declaration on the container could only ever resolve to the fallback:
-  // a custom property substitutes its var() references at the element that
-  // declares it, and the card sits below the gate.
+  // Property picker — direct element override, no gate-level --...-value
+  // counterpart. The override is written per card by the renderer, so a
+  // declaration on the container could never see it: a custom property
+  // substitutes its var() references at the element that declares it, and the
+  // card sits below the gate.
+  // Gated on the card's marker, which only a card that resolved a colour carries, so no fallback is declared: the rest keep the fallback preset the container carries beside the Property class, painted by the arms above.
   @if $selector {
-    #{$gate}.dynamic-views-#{$class-stem}-property {
+    #{$gate}.dynamic-views-#{$class-stem}-property
+      .card.has-#{$class-stem}-property {
       #{$selector} {
-        #{$property}: var(
-          --dynamic-views-#{$class-stem}-property,
-          var(#{$namespaced-fallback})
-        );
+        #{$property}: var(--dynamic-views-#{$class-stem}-property);
       }
     }
   }
@@ -192,14 +191,17 @@ $hue-presets: ();
     );
   }
 
-  // Property mirrors Custom exactly — same mix, same card scope. Every value
-  // this setting can take MUST declare the hover variable: the consuming rules
+  // Property mirrors Custom — same mix, same card scope. Every value this
+  // setting can take MUST declare the hover variable: the consuming rules
   // carry no preset gate, so a missing declaration resolves them to `inherit`
   // and the hover feedback disappears.
-  .dynamic-views.dynamic-views-#{$class-stem}-property .card {
+  // Only a marked card takes it; the rest keep the fallback preset's arm above, which the container carries beside the Property class.
+  // The marker sits in :where() to keep this at (0,3,0), so the over-image hover dim in card/_poster.scss, (0,4,0), still wins; it ties the fallback's card-scoped arms above and wins on source order, so it must stay last.
+  .dynamic-views.dynamic-views-#{$class-stem}-property
+    .card:where(.has-#{$class-stem}-property) {
     --dynamic-views-#{$var-stem}-hover-color: color-mix(
       in hsl,
-      var(--dynamic-views-#{$class-stem}-property, var(#{$custom-fallback})),
+      var(--dynamic-views-#{$class-stem}-property),
       white 15%
     );
   }

@@ -301,3 +301,6 @@ export const NON_COLOR_CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
 
 /** Custom event dispatched when plugin-level settings change */
 export const PLUGIN_SETTINGS_CHANGE = 'dynamic-views-plugin-settings';
+
+/** Custom event dispatched when a layout's saved default settings are saved or reset, carrying that layout's kind */
+export const SETTINGS_TEMPLATE_CHANGE = 'dynamic-views-settings-template';

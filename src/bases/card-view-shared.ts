@@ -49,6 +49,7 @@ import {
   CARD_VIEWS,
   PLUGIN_SETTINGS,
   PLUGIN_SETTINGS_CHANGE,
+  SETTINGS_TEMPLATE_CHANGE,
 } from '../constants';
 import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
@@ -1510,8 +1511,17 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
-  /** Re-render when plugin settings change from the settings tab. Registered once per view, from each constructor. */
+  /**
+   * Re-render when plugin settings change from the settings tab, or when this view's layout's saved default settings are saved or reset. Registered once per view, from each constructor.
+   *
+   * A template change matters only to a view with a colour setting on Property, whose uncoloured cards take the template's colour, and the CSS fast path is what re-applies those classes. The full `onDataUpdated()` runs anyway, for parity with the settings listener: a hidden view replays a full render on reveal, and template saves are rare.
+   */
   protected bindPluginSettingsListener(): void {
+    this.registerEvent(
+      this.app.workspace.on(SETTINGS_TEMPLATE_CHANGE, (kind) => {
+        if (kind === this.viewKind) this.onDataUpdated();
+      })
+    );
     this.registerEvent(
       this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, (changedKeys) => {
         const plugin = this.plugin;

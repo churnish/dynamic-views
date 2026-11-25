@@ -13,8 +13,11 @@ import {
   WorkspaceFloating,
   WorkspaceWindow,
 } from 'obsidian';
-import type { PLUGIN_SETTINGS_CHANGE } from './constants';
-import type { PluginSettings } from './types';
+import type {
+  PLUGIN_SETTINGS_CHANGE,
+  SETTINGS_TEMPLATE_CHANGE,
+} from './constants';
+import type { PluginSettings, ViewKind } from './types';
 
 declare global {
   interface Window {
@@ -120,6 +123,12 @@ declare module 'obsidian' {
     on(
       name: typeof PLUGIN_SETTINGS_CHANGE,
       callback: (changedKeys: ReadonlySet<keyof PluginSettings>) => unknown,
+      ctx?: unknown
+    ): EventRef;
+    /** The plugin's own template broadcast, named by SETTINGS_TEMPLATE_CHANGE: PersistenceManager triggers it with the layout whose saved default settings were just saved or reset, once per layout on a reset. */
+    on(
+      name: typeof SETTINGS_TEMPLATE_CHANGE,
+      callback: (kind: ViewKind) => unknown,
       ctx?: unknown
     ): EventRef;
   }
