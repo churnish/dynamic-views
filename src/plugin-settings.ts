@@ -608,25 +608,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 control: { type: 'toggle', key: 'showYoutubeThumbnails' },
               },
               {
-                name: `Reveal in ${PLUGIN_NOTEBOOK_NAVIGATOR}`,
-                desc: createFragment((frag) => {
-                  frag.appendText(
-                    'When pressing tags or file path segments, reveal in '
-                  );
-                  this.createPluginLink(
-                    frag,
-                    'notebook-navigator',
-                    PLUGIN_NOTEBOOK_NAVIGATOR
-                  );
-                  frag.appendText(' instead of the default file explorer.');
-                }),
-                control: {
-                  type: 'dropdown',
-                  key: 'revealInNotebookNavigator',
-                  options: REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS,
-                },
-              },
-              {
                 // `render` rather than `control`: this row also has to host
                 // the delegated plugin-link listener below, which only a
                 // render callback can mount.
@@ -660,8 +641,8 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   // `desc` fragments offer none, and `display()` is skipped
                   // entirely once getSettingDefinitions() returns rows. A
                   // sub-page is its own DOM root, so only a row inside THIS
-                  // page can host the delegated listener the Notebook
-                  // Navigator link above and the two links below both need —
+                  // page can host the delegated listener that this row's two
+                  // links and the Notebook Navigator link below all need —
                   // deleting or reordering this row silently drops all three
                   // to plain browser links. They still open, just in a browser.
                   //
@@ -683,6 +664,25 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                       'click',
                       this.handlePluginLinkClick
                     );
+                },
+              },
+              {
+                name: `Reveal in ${PLUGIN_NOTEBOOK_NAVIGATOR}`,
+                desc: createFragment((frag) => {
+                  frag.appendText(
+                    'When pressing tags or file path segments, reveal in '
+                  );
+                  this.createPluginLink(
+                    frag,
+                    'notebook-navigator',
+                    PLUGIN_NOTEBOOK_NAVIGATOR
+                  );
+                  frag.appendText(' instead of the default file explorer.');
+                }),
+                control: {
+                  type: 'dropdown',
+                  key: 'revealInNotebookNavigator',
+                  options: REVEAL_IN_NOTEBOOK_NAVIGATOR_LABELS,
                 },
               },
             ],
