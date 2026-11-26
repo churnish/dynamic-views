@@ -11,7 +11,6 @@ import {
 import type DynamicViews from '../main';
 import type {
   PluginSettings,
-  FileTypeIndicatorPreset,
   OmitFirstLineMode,
   HideEmptyMode,
   ViewScopePreset,
@@ -72,11 +71,6 @@ const TEXT_FIELD_DEBOUNCE_MS = 400;
 // Dropdown label maps — one per string-preset family. Typed as
 // Record<Preset, string> rather than built from the preset arrays, so a preset
 // value added without a matching label here fails to compile.
-const FILE_TYPE_INDICATOR_LABELS: Record<FileTypeIndicatorPreset, string> = {
-  none: 'None',
-  flair: 'Flair',
-  icon: 'Icon',
-};
 const OMIT_FIRST_LINE_LABELS: Record<OmitFirstLineMode, string> = {
   always: 'Always',
   ifMatchesTitle: 'If matches title',
@@ -360,13 +354,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 control: { type: 'toggle', key: 'openOnTitle' },
               },
               {
-                name: 'File type indicator',
-                desc: 'How to show the file type in the title of non-Markdown files.',
-                control: {
-                  type: 'dropdown',
-                  key: 'fileTypeIndicator',
-                  options: FILE_TYPE_INDICATOR_LABELS,
-                },
+                name: 'Show file type badge',
+                desc: 'Label the title of non-Markdown files with their extension, such as PDF.',
+                control: { type: 'toggle', key: 'showFileTypeBadge' },
               },
             ],
           },

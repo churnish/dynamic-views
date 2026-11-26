@@ -12,10 +12,7 @@
  */
 
 import type { DisplaySettings } from '../types';
-import {
-  VIEW_SCOPE_PRESETS,
-  FILE_TYPE_INDICATOR_PRESETS,
-} from './preset-values';
+import { VIEW_SCOPE_PRESETS } from './preset-values';
 
 /** One key's page output: a class toggled by a boolean, or one class per
  *  option for a select (only one is ever true at a time). */
@@ -32,10 +29,9 @@ export const DISPLAY_STYLE_OUTPUTS: Partial<
   Record<keyof DisplaySettings, DisplayStyleOutput>
 > = {
   // Title
-  fileTypeIndicator: {
-    kind: 'select',
-    stem: 'dynamic-views-file-type',
-    values: FILE_TYPE_INDICATOR_PRESETS,
+  showFileTypeBadge: {
+    kind: 'toggle',
+    className: 'dynamic-views-show-file-type-badge',
   },
   // Properties
   truncatePropertyValues: {

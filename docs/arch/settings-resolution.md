@@ -44,7 +44,7 @@ Plugin-level settings from the settings tab. Not per-view.
 | `fullScreen`                | `boolean`                                         | Hide interface on scroll (phone)      |
 | `openRandomInNewTab`        | `boolean`                                         | Open random file in new tab           |
 
-**Not in this table**: `omitFirstLine` is a `DisplaySettings` field, inherited via `PluginSettings extends DisplaySettings` — the table above lists only `PluginSettings`' own added fields, not the 69 inherited `DisplaySettings` ones (configured in the plugin's settings tab; see `types.ts`, `constants.ts`).
+**Not in this table**: `omitFirstLine` is a `DisplaySettings` field, inherited via `PluginSettings extends DisplaySettings` — the table above lists only `PluginSettings`' own added fields, not the 17 inherited `DisplaySettings` ones (configured in the plugin's settings tab; see `types.ts`, `constants.ts`).
 
 ### ViewDefaults (`src/types.ts`)
 

@@ -79,7 +79,6 @@ vi.mock('../../src/core/image-viewer', () => ({
 }));
 vi.mock('../../src/utils/file-extension', () => ({
   getFileExtInfo: vi.fn(),
-  getFileTypeIcon: vi.fn(),
 }));
 vi.mock('../../src/core/slideshow', () => ({
   cancelHoverZoom: vi.fn(),
@@ -188,10 +187,7 @@ import { frameRaw } from '../../src/core/frame-state';
 import { findLinksInText } from '../../src/utils/link-parser';
 import { createPreloadBrokenHandler } from '../../src/core/slideshow';
 import { setViewerImageSet } from '../../src/core/image-viewer';
-import {
-  getFileExtInfo,
-  getFileTypeIcon,
-} from '../../src/utils/file-extension';
+import { getFileExtInfo } from '../../src/utils/file-extension';
 import { clipPosterStaticOverflowBatch } from '../../src/core/poster';
 import { initializeTextPreviewClampForCards } from '../../src/core/text-preview-dom';
 import {
@@ -2828,7 +2824,7 @@ describe('title icon', () => {
     }) as ResolvedSettings;
 
   /** Card shaped like the render path leaves it, for the surgical-update path. */
-  function buildCard(iconId?: string, isCustom = false): HTMLElement {
+  function buildCard(iconId?: string): HTMLElement {
     const cardEl = document.createElement('div');
     cardEl.className = 'card';
     const titleEl = document.createElement('div');
@@ -2837,9 +2833,7 @@ describe('title icon', () => {
     textEl.className = 'card-title-text';
     if (iconId) {
       const iconEl = document.createElement('span');
-      iconEl.className = isCustom
-        ? 'card-title-icon is-custom'
-        : 'card-title-icon';
+      iconEl.className = 'card-title-icon';
       iconEl.setAttribute('data-icon', iconId);
       textEl.appendChild(iconEl);
     }
@@ -2851,16 +2845,10 @@ describe('title icon', () => {
 
   const container = useCardContainer();
 
-  beforeEach(() => {
-    vi.mocked(getFileTypeIcon).mockReturnValue(null);
-  });
-
   const iconOf = (el: HTMLElement) =>
     el.querySelector<HTMLElement>('.card-title-icon');
 
-  it('renders the resolved icon in place of the file-type icon', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-
+  it('renders the resolved icon on a non-Markdown card', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData('lucide-mails', 'Note.png'),
@@ -2871,21 +2859,6 @@ describe('title icon', () => {
     const icons = el.querySelectorAll('.card-title-icon');
     expect(icons).toHaveLength(1);
     expect(iconOf(el)!.getAttribute('data-icon')).toBe('lucide-mails');
-    expect(iconOf(el)!.classList.contains('is-custom')).toBe(true);
-  });
-
-  it('marks a file-type icon as not custom', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      cardData(undefined, 'Note.png'),
-      NOTE_ENTRY,
-      settings()
-    );
-
-    expect(iconOf(el)!.getAttribute('data-icon')).toBe('image');
-    expect(iconOf(el)!.classList.contains('is-custom')).toBe(false);
   });
 
   // An unresolved name must leave no span: an empty one still carries its
@@ -2915,7 +2888,7 @@ describe('title icon', () => {
   });
 
   it('updateCardContent swaps the icon on a reused card', () => {
-    const cardEl = buildCard('lucide-mails', true);
+    const cardEl = buildCard('lucide-mails');
 
     rendererFor(app).updateCardContent(
       cardEl,
@@ -2925,7 +2898,6 @@ describe('title icon', () => {
     );
 
     expect(iconOf(cardEl)!.getAttribute('data-icon')).toBe('lucide-star');
-    expect(iconOf(cardEl)!.classList.contains('is-custom')).toBe(true);
   });
 
   it('updateCardContent adds an icon the card did not have', () => {
@@ -2947,7 +2919,7 @@ describe('title icon', () => {
   });
 
   it('updateCardContent removes the icon when nothing resolves', () => {
-    const cardEl = buildCard('lucide-mails', true);
+    const cardEl = buildCard('lucide-mails');
 
     rendererFor(app).updateCardContent(
       cardEl,
@@ -2957,23 +2929,6 @@ describe('title icon', () => {
     );
 
     expect(iconOf(cardEl)).toBeNull();
-  });
-
-  // Clearing the icon property of a non-Markdown file falls back to its
-  // file-type icon, not to no icon at all.
-  it('updateCardContent falls back to the file-type icon', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-    const cardEl = buildCard('lucide-mails', true);
-
-    rendererFor(app).updateCardContent(
-      cardEl,
-      cardData(undefined, 'Note.png'),
-      NOTE_ENTRY,
-      settings()
-    );
-
-    expect(iconOf(cardEl)!.getAttribute('data-icon')).toBe('image');
-    expect(iconOf(cardEl)!.classList.contains('is-custom')).toBe(false);
   });
 });
 
@@ -2995,7 +2950,6 @@ describe('renderCard — promoted marker slot', () => {
   const container = useCardContainer();
 
   beforeEach(() => {
-    vi.mocked(getFileTypeIcon).mockReturnValue(null);
     vi.mocked(getFileExtInfo).mockReturnValue(null);
   });
 
@@ -3015,9 +2969,7 @@ describe('renderCard — promoted marker slot', () => {
     const row = rowOf(el);
     expect(row).not.toBeNull();
     expect(el.querySelector('.card-title')).toBeNull();
-    const iconEl = row!.querySelector('.card-title-icon');
-    expect(iconEl).not.toBeNull();
-    expect(iconEl!.classList.contains('is-custom')).toBe(true);
+    expect(row!.querySelector('.card-title-icon')).not.toBeNull();
   });
 
   it('promotes an Icon property emoji instead of a glyph', () => {
@@ -3031,7 +2983,7 @@ describe('renderCard — promoted marker slot', () => {
     const row = rowOf(el);
     expect(row!.querySelectorAll('.card-title-icon')).toHaveLength(1);
     const glyphs = row!.querySelectorAll(
-      '.card-title-icon.is-custom > svg.dynamic-views-emoji-glyph'
+      '.card-title-icon > svg.dynamic-views-emoji-glyph'
     );
     expect(glyphs).toHaveLength(1);
     expect(glyphs[0].textContent).toBe('🎉');
@@ -3049,11 +3001,11 @@ describe('renderCard — promoted marker slot', () => {
     expect(el.querySelector('.card-title-area')).toBeNull();
   });
 
-  // The position setting governs an Icon property glyph only. A file-type glyph
-  // never promotes, so a titleless card carrying nothing else must build no row
-  // — and no empty header to hold one, which is what has-title-block gates.
-  it('builds no row for a file-type glyph on a titleless card', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
+  // The badge never promotes: it annotates a filename, and a titleless card has
+  // no filename for it to annotate — so no row, and no empty header to hold one,
+  // which is what has-title-block gates.
+  it('builds no header for an extension badge with no icon property', () => {
+    vi.mocked(getFileExtInfo).mockReturnValue({ ext: '.png' });
 
     const { el } = rendererFor(app).renderCard(
       container(),
@@ -3065,38 +3017,6 @@ describe('renderCard — promoted marker slot', () => {
     expect(el.querySelector('.card-title-markers')).toBeNull();
     expect(el.querySelector('.card-title-area')).toBeNull();
     expect(el.classList.contains('has-title-block')).toBe(false);
-  });
-
-  // A property glyph on the same card still promotes — the two are decoupled.
-  it('promotes a property glyph while a file-type glyph is available', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      cardData({ path: 'Note.png', icon: 'lucide-mails' }),
-      NOTE_ENTRY,
-      settings()
-    );
-
-    const iconEl = rowOf(el)!.querySelector('.card-title-icon');
-    expect(iconEl).not.toBeNull();
-    expect(iconEl!.classList.contains('is-custom')).toBe(true);
-  });
-
-  // The badge never promotes: it annotates a filename, and a titleless card has
-  // no filename for it to annotate.
-  it('builds no header for an extension badge with no icon property', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-    vi.mocked(getFileExtInfo).mockReturnValue({ ext: '.png' });
-
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      cardData({ path: 'Note.png' }),
-      NOTE_ENTRY,
-      settings()
-    );
-
-    expect(el.querySelector('.card-title-area')).toBeNull();
   });
 
   it.each([[false], [true]])(
@@ -3115,7 +3035,7 @@ describe('renderCard — promoted marker slot', () => {
 
       expect(el.querySelector('.card-title-markers')).toBeNull();
       expect(
-        el.querySelector('.card-title-text > .card-title-icon.is-custom')
+        el.querySelector('.card-title-text > .card-title-icon')
       ).not.toBeNull();
     }
   );
@@ -3153,7 +3073,7 @@ describe('renderCard — promoted marker slot', () => {
     // Markers left, button right — the header's space-between depends on order.
     expect(headerEl.firstElementChild!.classList).toContain('card-title-block');
     expect(
-      headerEl.querySelector('.card-title-markers .card-title-icon.is-custom')
+      headerEl.querySelector('.card-title-markers .card-title-icon')
     ).not.toBeNull();
     expect(headerEl.lastElementChild).toBe(buttonEl);
   });
@@ -3220,7 +3140,6 @@ describe('renderCard — icon position', () => {
   const container = useCardContainer();
 
   beforeEach(() => {
-    vi.mocked(getFileTypeIcon).mockReturnValue(null);
     vi.mocked(getFileExtInfo).mockReturnValue(null);
   });
 
@@ -3234,7 +3153,7 @@ describe('renderCard — icon position', () => {
 
     const blockEl = el.querySelector('.card-title-area > .card-title-block')!;
     expect(
-      blockEl.querySelector('.card-title-markers .card-title-icon.is-custom')
+      blockEl.querySelector('.card-title-markers .card-title-icon')
     ).not.toBeNull();
     expect(blockEl.querySelector('.card-title')).not.toBeNull();
     // Above, not below: the block is a column flex, so DOM order is paint order.
@@ -3257,7 +3176,7 @@ describe('renderCard — icon position', () => {
     ).not.toBeNull();
     expect(el.querySelector('.card-title-markers .card-title-ext')).toBeNull();
     expect(
-      el.querySelector('.card-title-markers .card-title-icon.is-custom')
+      el.querySelector('.card-title-markers .card-title-icon')
     ).not.toBeNull();
   });
 
@@ -3375,7 +3294,7 @@ describe('renderCard — icon position', () => {
 
     expect(el.querySelector('.card-title-markers')).toBeNull();
     expect(
-      el.querySelector('.card-title-text > .card-title-icon.is-custom')
+      el.querySelector('.card-title-text > .card-title-icon')
     ).not.toBeNull();
   });
 
@@ -3398,7 +3317,7 @@ describe('renderCard — icon position', () => {
     );
 
     expect(
-      el.querySelector('.card-title-markers .card-title-icon.is-custom')
+      el.querySelector('.card-title-markers .card-title-icon')
     ).not.toBeNull();
     expect(el.querySelector('.card-title .card-title-icon')).toBeNull();
     expect(el.querySelector('.card-title')).not.toBeNull();
@@ -3453,7 +3372,7 @@ describe('title emoji', () => {
     textEl.className = 'card-title-text';
     if (marker) {
       const iconEl = document.createElement('span');
-      iconEl.className = 'card-title-icon is-custom';
+      iconEl.className = 'card-title-icon';
       if (marker === 'icon') {
         iconEl.setAttribute('data-icon', 'lucide-mails');
         iconEl.dataset.glyph = 'lucide:lucide-mails';
@@ -3473,14 +3392,10 @@ describe('title emoji', () => {
 
   const container = useCardContainer();
 
-  beforeEach(() => {
-    vi.mocked(getFileTypeIcon).mockReturnValue(null);
-  });
-
   /** The emoji glyphs the one icon slot holds. */
   const glyphsOf = (el: HTMLElement) =>
     el.querySelectorAll<SVGSVGElement>(
-      '.card-title-icon.is-custom > svg.dynamic-views-emoji-glyph'
+      '.card-title-icon > svg.dynamic-views-emoji-glyph'
     );
 
   it('draws the emoji as a glyph in the icon slot', () => {
@@ -3509,24 +3424,6 @@ describe('title emoji', () => {
     expect(Array.from(glyphs, (svg) => svg.textContent)).toEqual(['🎉', '🔥']);
     expect(glyphs[0].getAttribute('viewBox')).toBe('0 0 125 100');
     expect(glyphs[1].getAttribute('viewBox')).toBe('0 0 100 100');
-  });
-
-  // The emoji takes the slot the file-type icon would, so a non-Markdown file shows one marker
-  it('suppresses the file-type icon', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      cardData({ emoji: '🎉' }, 'Note.png'),
-      NOTE_ENTRY,
-      settings()
-    );
-
-    expect(el.querySelectorAll('.card-title-icon')).toHaveLength(1);
-    expect(glyphsOf(el)).toHaveLength(1);
-    expect(
-      el.querySelector('.card-title-icon')!.getAttribute('data-icon')
-    ).toBeNull();
   });
 
   it('renders the emoji inside the link when open-on-title is on', () => {
@@ -3656,7 +3553,6 @@ describe('title image', () => {
   const container = useCardContainer();
 
   beforeEach(() => {
-    vi.mocked(getFileTypeIcon).mockReturnValue(null);
     vi.mocked(getFileExtInfo).mockReturnValue(null);
     app.metadataCache.getFirstLinkpathDest.mockReturnValue({
       extension: 'png',
@@ -3665,7 +3561,7 @@ describe('title image', () => {
   });
 
   const imageOf = (el: HTMLElement) =>
-    el.querySelector<HTMLImageElement>('.card-title-icon.is-custom > img');
+    el.querySelector<HTMLImageElement>('.card-title-icon > img');
 
   it('draws a resolved reference as an img in the title', () => {
     const { el } = rendererFor(app).renderCard(
@@ -3676,7 +3572,7 @@ describe('title image', () => {
     );
 
     const img = el.querySelector<HTMLImageElement>(
-      '.card-title-text > .card-title-icon.is-custom > img'
+      '.card-title-text > .card-title-icon > img'
     );
     expect(img!.getAttribute('src')).toBe(RESOURCE_SRC);
     expect(img!.getAttribute('alt')).toBe('');
@@ -3697,7 +3593,7 @@ describe('title image', () => {
     expect(
       el
         .querySelector<HTMLImageElement>(
-          '.card-title-markers > .card-title-icon.is-custom > img'
+          '.card-title-markers > .card-title-icon > img'
         )!
         .getAttribute('src')
     ).toBe(RESOURCE_SRC);
@@ -3743,7 +3639,6 @@ describe('title image', () => {
     expect(slots()).toHaveLength(1);
     expect(emojiGlyphs()).toHaveLength(0);
     expect(slots()[0].getAttribute('data-icon')).toBe('lucide-mails');
-    expect(slots()[0].classList.contains('is-custom')).toBe(true);
 
     update({ iconImage: 'icons/x.png' });
     expect(slots()).toHaveLength(1);
@@ -3793,23 +3688,19 @@ describe('title image', () => {
     expect(initializeScrollGradientsForCards).toHaveBeenCalledWith([el]);
   });
 
-  it('gives a non-Markdown card its file-type icon back when the image fails', () => {
-    vi.mocked(getFileTypeIcon).mockReturnValue('image');
-
+  // A non-Markdown file has no glyph of its own to fall back to
+  it('leaves a non-Markdown card no icon when the image fails', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData({ iconImage: 'icons/x.png' }, 'Note.pdf'),
       NOTE_ENTRY,
-      settings({ iconPosition: 'top' })
+      settings()
     );
     imageOf(el)!.dispatchEvent(new Event('error'));
 
-    const slots = el.querySelectorAll<HTMLElement>('.card-title-icon');
-    expect(slots).toHaveLength(1);
-    expect(slots[0].getAttribute('data-icon')).toBe('image');
-    expect(slots[0].classList.contains('is-custom')).toBe(false);
-    expect(slots[0].querySelector('img')).toBeNull();
+    expect(el.querySelector('.card-title-icon')).toBeNull();
     expect(el.querySelector('.card-title-markers')).toBeNull();
+    expect(el.querySelector('.card-title')).not.toBeNull();
   });
 
   it('ignores the error of an img whose src was cleared', () => {

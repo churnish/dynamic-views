@@ -16,7 +16,6 @@ import type {
   SHADOW_COLOR_PRESETS,
   VIEW_SCOPE_PRESETS,
   COVER_NAVIGATION_PRESETS,
-  FILE_TYPE_INDICATOR_PRESETS,
   OMIT_FIRST_LINE_PRESETS,
   HIDE_EMPTY_PROPERTIES_PRESETS,
   REVEAL_IN_NOTEBOOK_NAVIGATOR_PRESETS,
@@ -30,10 +29,6 @@ export type ViewScopePreset = (typeof VIEW_SCOPE_PRESETS)[number];
 
 /** How multi-image covers move between images */
 export type CoverNavigationPreset = (typeof COVER_NAVIGATION_PRESETS)[number];
-
-/** How the file type is shown in the title of non-Markdown files */
-export type FileTypeIndicatorPreset =
-  (typeof FILE_TYPE_INDICATOR_PRESETS)[number];
 
 /** When a note's first line is omitted from its text preview */
 export type OmitFirstLineMode = (typeof OMIT_FIRST_LINE_PRESETS)[number];
@@ -53,7 +48,7 @@ export type RevealInNotebookNavigatorPreset =
  */
 export interface DisplaySettings {
   // Title
-  fileTypeIndicator: FileTypeIndicatorPreset;
+  showFileTypeBadge: boolean;
   // Text preview
   omitFirstLine: OmitFirstLineMode;
   // Properties

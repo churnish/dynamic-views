@@ -156,9 +156,6 @@ export const VIEW_SCOPE_PRESETS = ['grid', 'masonry', 'both', 'none'] as const;
 /** How multi-image covers move between images. */
 export const COVER_NAVIGATION_PRESETS = ['scrub', 'slide'] as const;
 
-/** How the file type is shown in the title of non-Markdown files. */
-export const FILE_TYPE_INDICATOR_PRESETS = ['none', 'flair', 'icon'] as const;
-
 /** When a note's first line is omitted from its text preview. */
 export const OMIT_FIRST_LINE_PRESETS = [
   'always',

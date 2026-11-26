@@ -858,12 +858,12 @@ describe('PersistenceManager — load validates plugin setting enums', () => {
 
   it('deletes a hand-edited DisplaySettings select value the dropdown never offers', async () => {
     const { plugin, manager } = managerLoading({
-      pluginSettings: { fileTypeIndicator: 'bogus', folderCommands: false },
+      pluginSettings: { omitFirstLine: 'bogus', folderCommands: false },
     });
 
     await manager.load();
 
-    expect(manager.getPluginSettings().fileTypeIndicator).toBe('none');
+    expect(manager.getPluginSettings().omitFirstLine).toBe('ifMatchesTitle');
     expect(plugin.saveData).toHaveBeenCalledWith({
       pluginSettings: { folderCommands: false },
     });

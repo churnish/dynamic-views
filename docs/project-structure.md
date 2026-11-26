@@ -141,7 +141,7 @@ dynamic-views/
 │   │   ├── _cover-placeholders.scss  # Placeholder/skeleton styles and visibility
 │   │   ├── _cover-side.scss          # Side cover layout adjustments
 │   │   ├── _cover.scss               # Cover flexbox system, wrapper positioning, masonry cover height overrides
-│   │   ├── _title-area.scss          # Title, subtitle, file type indicators
+│   │   ├── _title-area.scss          # Title, subtitle, Icon property glyph, extension badge
 │   │   ├── _image-color.scss         # Colour-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph colour, one absolute layout rule
 │   │   ├── _image.scss               # Shared image styles across all formats (skip-cover-fade, fullbleed img)
 │   │   ├── _poster.scss              # Poster image format

@@ -534,6 +534,27 @@ describe('tab root structure', () => {
     ]);
   });
 
+  it('holds the Text page Title rows in order, Show file type badge as a toggle after Press title to open', () => {
+    const { tab } = createHarness();
+    const page = getDefinitions(tab).find((def) => def.name === 'Text');
+    const group = page?.items?.find((item) => item.heading === 'Title');
+
+    expect(
+      group?.items?.map((row) => ({
+        name: row.name,
+        type: row.control?.type,
+        key: row.control?.key,
+      }))
+    ).toEqual([
+      { name: 'Press title to open', type: 'toggle', key: 'openOnTitle' },
+      {
+        name: 'Show file type badge',
+        type: 'toggle',
+        key: 'showFileTypeBadge',
+      },
+    ]);
+  });
+
   it('holds the Text page Properties rows in order, Truncate long properties right after Hide empty properties', () => {
     const { tab } = createHarness();
     const page = getDefinitions(tab).find((def) => def.name === 'Text');

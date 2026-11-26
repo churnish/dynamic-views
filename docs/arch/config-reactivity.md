@@ -1,8 +1,8 @@
 ---
 title: Config reactivity
-description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs, stale config guards, incremental update paths, plugin settings reactivity, and the rebuild of views a plugin reload leaves stale.
+description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-26
 ---
 # Config reactivity
 
@@ -97,7 +97,7 @@ The caller passes `this.lastRenderedSettings` as the fallback source, which stor
 
 ## Render hash
 
-The render hash is an 8-component string built from the **config-level** inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, and `settingsHashExcludingOrder`). If the hash is unchanged AND the entry set is unchanged AND cards are already rendered, the view skips re-rendering entirely.
+The render hash is a 9-component string built from the **config-level** inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, and `settingsHashExcludingOrder`). If the hash is unchanged AND the entry set is unchanged AND cards are already rendered, the view skips re-rendering entirely.
 
 ### Hash components
 
@@ -108,9 +108,10 @@ The render hash is an 8-component string built from the **config-level** inputs 
 | 3 | `sortMethod` | Entry-level sort field/direction change |
 | 4 | `groupOrderHash` | Group sort order change (group key sequence) |
 | 5 | `displayHash` | A change to a rendered display setting (`RENDERED_DISPLAY_KEYS`) |
-| 6 | `collapsedHash` | Group collapse/expand state |
-| 7 | `isShuffled` flag | Shuffle toggle |
-| 8 | `shuffledOrder` | Shuffle seed/sequence |
+| 6 | `formulasKey` | An edit to any of the base's formulas — see below |
+| 7 | `collapsedHash` | Group collapse/expand state |
+| 8 | `isShuffled` flag | Shuffle toggle |
+| 9 | `shuffledOrder` | Shuffle seed/sequence |
 
 `visibleProperties` is folded into `settingsHash` rather than appended separately, as are `sortMethod` and `groupByProperty`.
 
@@ -121,7 +122,7 @@ The hash carries **no entry data** — no paths, no mtimes. Entry churn (additio
 Two consequences worth knowing:
 
 - **The early-return guard must test entry state itself** — the hash no longer implies it. See below.
-- **The hash can never be the empty string.** It always contains `settingsHash` (minimally `{}`) plus five literal `\0\0` separators, so the eight `lastRenderHash = ''` invalidation sites across the views remain effective sentinels.
+- **The hash can never be the empty string.** It always contains `settingsHash` (minimally `{}`) plus six literal `\0\0` separators, so the eight `lastRenderHash = ''` invalidation sites across the views remain effective sentinels.
 
 ### `settingsHash` internals
 
@@ -140,6 +141,30 @@ Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS`, `RENDER_INERT_PLUGIN_KE
 The remaining `DisplaySettings` keys (`CSS_ONLY_PLUGIN_KEYS` — every key not in `RENDERED_DISPLAY_KEYS`) reach no hash at all: `display-styles.ts` writes them straight onto the page as body classes, and no card DOM depends on them.
 
 **Adding a new display setting that affects rendering**: add its key to `RENDERED_DISPLAY_KEYS` (`change-detection.ts`). A key left off it, when it changes JS-relevant rendering behavior rather than pure CSS, will change the page's classes but never move `renderHash` — the change is silently swallowed until something else forces a re-render.
+
+### `formulasKey`
+
+`formulaDefinitionsKey()` (`change-detection.ts`), read through `CardViewShared.formulasKey()`: every formula's name and source text from `config.query.formulas`, sorted so reordering formulas in the file moves nothing. See `odkb/undocumented-obsidian-apis.md` ("Formula definitions") for the API.
+
+A formula edit is invisible to everything else in the pipeline:
+
+- **No mtime moves**: Bases hands the view new `entry.getValue('formula.x')` results, but no note changed, so `detectEntryChanges()` reports nothing and the early return would keep the old cards.
+- **No setting moves**: the formula lives in the base's `formulas` block, outside any view's config.
+
+What a change of the key does:
+
+- **Full render, scroll kept**: it moves `renderHash` only. Keeping it out of `settingsHash` keeps the batch and the scroll position, which the settings-changed branch would reset; the config-change anchor restores the reading position as for any other full render.
+- **Never in place**: both views compare it against `renderState.lastFormulasKey` (`formulasChanged`) and refuse `updateCardsInPlace()` and `updatePropertyOrder()` while it moved. A formula edit landing together with a note edit would otherwise take the in-place path and redraw only the edited note.
+- **Content caches dropped**: `contentCache.textPreviews` and `.images` are keyed by file, and a formula-backed text preview or image property cached its old result there. A formula change drops both, as a settings change does, but leaves `virtualItemCount` and `scrollTop` alone.
+
+### Formula results that change with no edit
+
+A formula reading `now()`, `today()` or `this` changes its result with no edit to the formula and no note's mtime moving, so neither `formulasKey` nor `detectEntryChanges()` sees it. Native views redraw from the current entries on every update; the card views match that with `detectFormulaResultChanges()` (`change-detection.ts`), run through `CardViewShared.addFormulaResultChanges()` before the early-return guard whenever `formulasChanged` is false.
+
+- **Why entry identity is the signal**: Bases caches each formula's result on the entry object, and builds new entry objects only when it re-runs the query — a filter edit, or the current file changing for `this`, which an unpinned standalone base does on every file open — or when the note itself changes. An unchanged entry object cannot have changed results, so it is skipped without evaluating anything.
+- **What is compared**: for each loaded card (`virtualItems`) whose entry Bases replaced, every formula of the base, between the entry the card was drawn from and the new one, with `Value.equals()`, which compares lists, objects, dates and links deeply.
+- **What a difference does**: the path joins `changedPaths` and the file's text preview and image caches are dropped, so the card redraws through `updateCardsInPlace()` like a note edit — scroll and batch kept, and only cards whose results differ redrawn. A re-run that changes no result redraws nothing.
+- **Cards past the window**: not compared. They are built from the current entry when a batch reaches them.
 
 ## Dirty-checking: early-return guard
 
@@ -180,13 +205,13 @@ Two derived flags control the update path:
 
 ### Full re-render
 
-Triggered when settings changed, files were added/removed, or order changed. Clears all card DOM, rebuilds from scratch.
+Triggered when settings changed, a formula changed, files were added/removed, or order changed. Clears all card DOM, rebuilds from scratch.
 
 The pane returns to the top only when the card set changed or the view's own sort or grouping did (`orderingChanged`). A reorder the data alone caused, such as an edit lifting its note to the front of a modified-time sort, keeps the scroll position, as native Bases does. A delete keeps it too. In a grouped view, when the card set changed because the search box query changed — narrowing, widening or clearing alike — the render ends at the top of the group that was topmost before the change instead of the view top. That target falls back to the ordinary view-top reset when the group no longer has cards, or when `orderingChanged` is also true.
 
 ### Incremental content update (`updateCardsInPlace`)
 
-**Conditions**: `changedPaths > 0` AND `!settingsChanged` AND `pathsUnchanged` AND `orderUnchanged`.
+**Conditions**: `changedPaths > 0` AND `!settingsChanged` AND `!formulasChanged` AND `pathsUnchanged` AND `orderUnchanged`.
 
 Surgically updates only the changed cards:
 1. Invalidate cache entries for changed files only
@@ -197,7 +222,7 @@ Surgically updates only the changed cards:
 
 ### Property reorder (`updatePropertyOrder`)
 
-**Conditions**: `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPropertyPairing` AND `pathsUnchanged` AND `changedPaths.size === 0` AND `settingsHashExcludingOrder` unchanged.
+**Conditions**: `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPropertyPairing` AND `pathsUnchanged` AND `changedPaths.size === 0` AND `!formulasChanged` AND `settingsHashExcludingOrder` unchanged.
 
 The `invertPropertyPairing` guard is necessary because pairing inversion is position-dependent — reordering properties changes which pairs get inverted, affecting card height.
 
@@ -241,6 +266,8 @@ An in-place reload of the plugin — an update, its settings toggle, the CLI's `
 - `queueMicrotask` delay between `onDataUpdated()` and `processDataUpdate()` is mandatory — `config.getOrder()` may return stale values without it.
 - `lastMtimes` insertion order MUST match `allEntries` order for `orderUnchanged` to work — `detectEntryChanges()` now reads that order directly from the map's key iterator.
 - The render hash carries NO entry data. Any new early-exit condition MUST consult `detectEntryChanges()` output, never the hash, to learn about entry churn.
+- A formula edit reaches `renderHash` through `formulasKey` only, never `settingsHash`, and drops the content caches without resetting the batch or scroll.
+- A formula result that changes with no edit reaches the cards through `changedPaths`, never a hash — and only from an entry object Bases replaced, since results are cached per entry.
 - Stale config guards only protect `imageFormat` and `propertyNamePosition` — other enum settings are not known to produce stale callbacks.
 - A rendered display key change reaches `renderHash` through `displayHash` only, never `settingsHash` — routing it through `settingsHash` instead would drop every image outcome and, in a view scrolled past its first batch, reset `virtualItemCount` and `scrollTop` to 0.
 - `main.ts`'s `PLUGIN_SETTINGS_CHANGE` listener MUST be registered before `registerBasesView()` — registration order is dispatch order, and a view's own listener must never run against stale styles.

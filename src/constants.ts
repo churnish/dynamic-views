@@ -73,7 +73,7 @@ export const VIEW_KINDS: readonly ViewKind[] = Object.values(CARD_VIEWS).map(
  */
 export const DISPLAY_SETTINGS: DisplaySettings = {
   // Title
-  fileTypeIndicator: 'none',
+  showFileTypeBadge: false,
   // Text preview
   omitFirstLine: 'ifMatchesTitle',
   // Properties

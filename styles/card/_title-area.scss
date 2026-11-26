@@ -99,9 +99,7 @@
        further down replaces it for `Left`.
        Row flex, so the markers lay out as the title
        line does. float is inert on a flex item, which is why
-       .card-title-icon's float: inline-start needs no override here, and its
-       margin-inline-end still separates glyph from badge when Flair and an Icon
-       property coincide.
+       .card-title-icon's float: inline-start needs no override here.
        Block only, never inline: the glyph shares the card's left edge with the
        property rows and the text preview below it, and any inline padding here
        would break that alignment.
@@ -322,9 +320,8 @@
   }
 
   .card-title-markers .card-title-icon :is(svg, img) {
-    /* Only the glyph takes the largest rung, whatever its kind; the Flair badge
-       keeps its own type scale, since a 32px text badge is not what that asks
-       for.
+    /* The glyph takes the largest rung, whatever its kind; the extension badge
+       never promotes, so it keeps its own type scale beside the title.
        Known cost, accepted: xl is the one size Obsidian ships with no
        `calc(Npx * var(--preferred-text-scale))` arm, so this glyph alone does
        not follow the mobile text-scale slider.
@@ -443,7 +440,7 @@
 }
 
 .dynamic-views {
-  /* File type indicator styles */
+  /* Title markers: the Icon property glyph and the extension badge */
   /* Floated (#418): both markers are inline-level boxes at the start of the
      line, and `.card-title`'s word-break: break-word prefers moving an
      unbreakable token to a fresh line over breaking it — so a long filename
@@ -452,15 +449,23 @@
      marker shortens the first line instead of consuming it, and word-breaking is
      untouched everywhere else. `inline-start` rather than `left` so an RTL title
      floats correctly. */
+  /* The badge is built for every non-Markdown file and hidden until Show file
+     type badge is on. */
   .card-title-ext {
     display: none;
     float: inline-start;
   }
 
+  /* The slot is built only when the Icon property resolves to a glyph, so it
+     always shows. Sizing needs nothing here: `.card-title-icon :is(svg, img)`
+     carries the default, and the marker row's own rule enlarges it. */
   .card-title-icon {
     margin-inline-end: var(--size-2-2);
-    display: none;
+    display: inline-block;
     float: inline-start;
+    vertical-align: top;
+    pointer-events: none;
+    cursor: default;
   }
 
   /* A Lucide svg, an emoji svg per glyph, or an img: every kind fills the same
@@ -492,8 +497,8 @@
   }
 }
 
-/* File type indicator: Flair */
-body.dynamic-views-file-type-flair .dynamic-views .card-title-ext {
+/* Show file type badge: the extension badge */
+body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext {
   display: inline-flex;
   align-items: center;
   vertical-align: top;
@@ -504,7 +509,7 @@ body.dynamic-views-file-type-flair .dynamic-views .card-title-ext {
   margin-inline-end: var(--size-2-2);
 }
 
-body.dynamic-views-file-type-flair .dynamic-views .card-title-ext::before {
+body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext::before {
   content: attr(data-ext);
   color: color-mix(in srgb, currentColor 80%, transparent);
   font-family: var(--dynamic-views-font-interface);
@@ -522,12 +527,12 @@ body.dynamic-views-file-type-flair .dynamic-views .card-title-ext::before {
   text-transform: uppercase;
 }
 
-/* Flair: normal title — subtler tint */
+/* Badge on a normal title — subtler tint */
 /* The container always carries a title-colour class, so `normal` alone covers the
    untinted case and no :not([class*=...]) arm is needed. */
 /* On Property with a Normal fallback the container carries `normal` too, so a card whose title took its note's colour is excluded by its marker. A marker left for the frames before the re-render that follows leaving Property is transient. */
-/* Now (0,6,2), which ties the poster flair rule below: this rule must stay above it, so the poster's transparent badge wins on source order. */
-body.dynamic-views-file-type-flair
+/* Now (0,6,2), which ties the poster badge rule below: this rule must stay above it, so the poster's transparent badge wins on source order. */
+body.dynamic-views-show-file-type-badge
   .dynamic-views.dynamic-views-title-color-normal
   .card:not(.has-title-color-property)
   .card-title-ext::before {
@@ -538,8 +543,8 @@ body.dynamic-views-file-type-flair
   );
 }
 
-/* Poster: transparent flair with border, color matches title */
-body.dynamic-views-file-type-flair
+/* Poster: transparent badge with border, color matches title */
+body.dynamic-views-show-file-type-badge
   .dynamic-views
   .card.image-format-poster.has-poster
   .card-title-ext::before {
@@ -548,64 +553,25 @@ body.dynamic-views-file-type-flair
   border: 1px solid color-mix(in srgb, currentColor 60%, transparent);
 }
 
-/* Poster flair: stronger border for colored title */
+/* Poster badge: stronger border for colored title */
 /* The second arm covers a title on Property whose fallback is Muted or Normal: the first arm reads the container's fallback class, so a card whose title took its note's colour needs its own. */
-body.dynamic-views-file-type-flair
+body.dynamic-views-show-file-type-badge
   .dynamic-views:not(
     .dynamic-views-title-color-muted,
     .dynamic-views-title-color-normal
   )
   .card.image-format-poster.has-poster
   .card-title-ext::before,
-body.dynamic-views-file-type-flair
+body.dynamic-views-show-file-type-badge
   .dynamic-views.dynamic-views-title-color-property
   .card.has-title-color-property.image-format-poster.has-poster
   .card-title-ext::before {
   border-color: currentColor;
 }
 
-/* Flair: Hide extension suffix (badge replaces it) */
-body.dynamic-views-file-type-flair .dynamic-views .card-title-ext-suffix {
+/* Badge: hide extension suffix (badge replaces it) */
+body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext-suffix {
   display: none;
-}
-
-/* File type indicator: Icon */
-body.dynamic-views-file-type-icon .dynamic-views .card-title-ext {
-  display: none;
-}
-
-body.dynamic-views-file-type-icon .dynamic-views .card-title-icon {
-  display: inline-block;
-  vertical-align: top;
-  pointer-events: none;
-  cursor: default;
-}
-
-/* File type indicator: None */
-body.dynamic-views-file-type-none .dynamic-views .card-title-ext,
-body.dynamic-views-file-type-none .dynamic-views .card-title-icon {
-  display: none;
-}
-
-/* `.is-custom` marks the Icon property glyph of every kind — Lucide icon, emoji
-   or image — and it comes from a view setting, so it shows whatever the File
-   type indicator setting says — that setting gates the file-type icon, and its
-   default (None) would otherwise leave Icon property looking broken.
-   Four classes (0,4,0) beats the -none arm's (0,3,1) — `body` is a type
-   selector, so a rule that merely added `body` would tie and win on source order
-   alone. Two selectors, not one: `.card-title-text` covers both title build
-   sites, since the open-on-title branch's anchor carries it too, but a titleless
-   card's promoted marker slot has no title text above it and needs its own arm.
-   Without that arm the Icon property glyph is invisible in the slot under None —
-   the default — and under Flair, leaving exactly the phantom header the slot is
-   built to avoid. Sizing needs nothing here: `.card-title-icon :is(svg, img)`
-   carries the default, and the slot's own rule enlarges it. */
-.dynamic-views .card-title-text .card-title-icon.is-custom,
-.dynamic-views .card-title-markers .card-title-icon.is-custom {
-  display: inline-block;
-  vertical-align: top;
-  pointer-events: none;
-  cursor: default;
 }
 
 /* app.css underlines and re-tints `.markdown-rendered .internal-link:hover` at

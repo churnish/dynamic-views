@@ -88,7 +88,7 @@ import { applyOpenFileActionClass } from '../core/open-file-action';
 import { hasCardImage } from '../core/virtual-scroll';
 import { releaseCustomClasses } from './change-detection';
 import { swapExclusiveClass } from '../utils/class-swap';
-import { getFileExtInfo, getFileTypeIcon } from '../utils/file-extension';
+import { getFileExtInfo } from '../utils/file-extension';
 import { emojiAdvanceUnits, layoutEmojiRun } from '../utils/emoji-value';
 import { appendEmojiGlyphs, getEmojiGlyphGeometry } from '../core/emoji-glyph';
 import { isClearedImageSrc, resolveInlineImageSrc } from '../core/image';
@@ -1180,22 +1180,19 @@ function prependTitleArea(cardEl: HTMLElement): HTMLElement | null {
 
 /** What a card's title icon slot draws. Every kind shares the one `.card-title-icon` span and box. */
 type TitleGlyph =
-  | { kind: 'lucide'; id: string; custom: boolean }
+  | { kind: 'lucide'; id: string }
   | { kind: 'emoji'; value: string }
   | { kind: 'image'; src: string };
 
-/** The glyph a card's icon slot draws now: the Icon property's image (its reference resolved through the vault at this draw), emoji or Lucide id, else the file-type icon. CardData holds at most one of the three; an image reference naming no file falls through to the file-type icon. */
+/** The glyph a card's icon slot draws now: the Icon property's image (its reference resolved through the vault at this draw), emoji or Lucide id, else nothing. CardData holds at most one of the three; an image reference naming no file draws nothing. */
 function resolveTitleGlyph(card: CardData, app: App): TitleGlyph | null {
   if (card.iconImage) {
     const src = resolveInlineImageSrc(card.iconImage, card.path, app);
     if (src) return { kind: 'image', src };
   }
   if (card.emoji) return { kind: 'emoji', value: card.emoji };
-  if (card.icon) return { kind: 'lucide', id: card.icon, custom: true };
-  const fileTypeIcon = getFileTypeIcon(card.path);
-  return fileTypeIcon
-    ? { kind: 'lucide', id: fileTypeIcon, custom: false }
-    : null;
+  if (card.icon) return { kind: 'lucide', id: card.icon };
+  return null;
 }
 
 /** The glyph as `position` draws it: `Left` hangs it in a gutter one icon wide, so an emoji run keeps only its first emoji, the rest would run into the card's text. */
@@ -1233,8 +1230,6 @@ function fillTitleGlyph(
   onImageError: () => void,
   signal?: AbortSignal
 ): void {
-  // Before the key test: a file-type icon and an Icon property icon can share an id and differ only here.
-  iconEl.classList.toggle('is-custom', glyph.kind !== 'lucide' || glyph.custom);
   const key = titleGlyphKey(glyph);
   if (iconEl.dataset.glyph === key) return;
   // A detached img keeps downloading to completion, so the outgoing one is released before it leaves.
@@ -1271,23 +1266,20 @@ function fillTitleGlyph(
  * Append the title's leading markers to `parent`: the glyph, then the extension
  * badge.
  *
- * The caller resolves the glyph through `resolveTitleGlyph`, where an Icon
- * property glyph REPLACES the file-type icon rather than sitting beside it, so a
- * collision is impossible by construction — a file property or a formula
- * resolves for non-Markdown files too, which "only Markdown files carry
- * properties" would not survive. Every kind — Lucide icon, emoji or image — draws
- * into the one `.card-title-icon` span, so the emoji is no longer an element of
- * its own and there is never a second marker to gate.
+ * The caller resolves the glyph through `resolveTitleGlyph`. Every kind —
+ * Lucide icon, emoji or image — draws into the one `.card-title-icon` span, so
+ * the emoji is no longer an element of its own and there is never a second
+ * glyph to gate.
  *
  * Shared by the title's two build sites and by the promoted marker slot, so all
- * three carry the same elements in the same order and the File type indicator's
- * three modes gate them through the rules they already have. Mode-agnostic on
- * purpose: it builds what the title builds, and CSS decides what shows.
+ * three carry the same elements in the same order. Setting-agnostic on purpose:
+ * it builds the badge whether Show file type badge is on or off, and CSS decides
+ * whether it shows.
  *
  * A `null` glyph is what splits the two markers apart when the glyph is promoted:
- * the row takes the glyph and no badge, and the title keeps its Flair badge and
- * no glyph. The badge never promotes — a text badge annotating a filename reads
- * as debris on a row of its own.
+ * the row takes the glyph and no badge, and the title keeps its extension badge
+ * and no glyph. The badge never promotes — a text badge annotating a filename
+ * reads as debris on a row of its own.
  */
 function appendTitleMarkers(
   parent: HTMLElement,
@@ -1345,16 +1337,13 @@ function resolveIconPosition(
  * become `Top` by the time the test runs — so the single comparison below covers
  * both ways in.
  *
- * Only an Icon property glyph promotes. The Flair badge annotates a filename and
- * stays beside the title, which is why no `extInfo` comes back — and so does the
- * file-type icon, which the setting does not govern at all: `Position` places the
- * glyph a user chose, not the one the file extension implies. That also keeps a
- * card whose only marker is a file-type glyph out of the promoted path entirely,
- * so it can never hold a row that the File type indicator mode then hides.
+ * Only the Icon property glyph promotes. The extension badge annotates a filename
+ * and stays beside the title, which is why no `extInfo` comes back. That also
+ * keeps a card whose only marker is the badge out of the promoted path entirely,
+ * so it can never hold a row that Show file type badge, when off, then hides.
  *
  * Reads the glyph the caller resolved, not the card: an image reference naming no
- * file resolves to the file-type icon or to nothing, so it never builds an empty
- * row.
+ * file resolves to nothing, so it never builds an empty row.
  */
 function resolvePromotedMarkers(
   glyph: TitleGlyph | null,
@@ -1364,10 +1353,7 @@ function resolvePromotedMarkers(
   const position = resolveIconPosition(settings.iconPosition, hasTitle);
   return {
     position,
-    show:
-      position !== 'title' &&
-      !!glyph &&
-      (glyph.kind !== 'lucide' || glyph.custom),
+    show: position !== 'title' && !!glyph,
   };
 }
 
@@ -4202,9 +4188,8 @@ export class SharedCardRenderer {
    * until the view was reopened. A titleless card has no title text at all, so
    * the row is the only thing that could carry the change.
    *
-   * Resolved against the full chain rather than card.icon alone: clearing the
-   * icon property of a non-Markdown file has to fall back to its file-type
-   * icon, not to no icon at all.
+   * Resolved against the full chain rather than card.icon alone: the Icon
+   * property may hold an image or an emoji as well as a Lucide icon.
    */
   private updateTitleIcon(
     cardEl: HTMLElement,
@@ -4251,8 +4236,8 @@ export class SharedCardRenderer {
     if (!containerEl) return;
 
     // Exactly one container may hold the glyph. A title built while the glyph
-    // was still beside it keeps a hidden file-type span, which `icon` mode would
-    // then show twice once the row takes over.
+    // was still beside it keeps that span, which would show the glyph twice
+    // once the row takes over.
     const staleTitleIconEl =
       markerRowEl && titleTextEl?.querySelector('.card-title-icon');
     if (staleTitleIconEl) removeReleasingImages(staleTitleIconEl);
@@ -4266,7 +4251,7 @@ export class SharedCardRenderer {
 
     // prepend rather than insert before the text node: the build order is icon,
     // ext, text, so inserting before the text would land the icon after
-    // .card-title-ext and show it on the wrong side under Flair.
+    // .card-title-ext and show it on the wrong side of the extension badge.
     iconEl ??= containerEl.createSpan({
       cls: 'card-title-icon',
       prepend: true,

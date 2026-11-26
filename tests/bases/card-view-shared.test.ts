@@ -2754,7 +2754,7 @@ describe('bindPluginSettingsListener', () => {
       listenerStub();
     const { textPreviews } = contentCache;
 
-    fire(new Set(['fileTypeIndicator']));
+    fire(new Set(['showFileTypeBadge']));
 
     expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
     expect(contentCache.textPreviews).toBe(textPreviews);
@@ -2777,7 +2777,7 @@ describe('bindPluginSettingsListener', () => {
   it('runs no gradient pass for a change that leaves truncation alone', () => {
     const { fire } = listenerStub();
 
-    fire(new Set(['fileTypeIndicator']));
+    fire(new Set(['showFileTypeBadge']));
 
     expect(initializeScrollGradients).not.toHaveBeenCalled();
   });

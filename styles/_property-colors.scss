@@ -220,7 +220,7 @@ $hue-presets: ();
 /* Title hover, open-on-title: fade the whole link to 50%.
    `opacity` on the anchor, not alpha on `color`: everything the link contains has
    to fade together — the text, the Lucide glyph whatever colour it carries, the
-   Flair badge, and an emoji, which ignores `color` outright and would otherwise
+   extension badge, and an emoji, which ignores `color` outright and would otherwise
    sit at full strength beside faded text. It is also the property the touch
    press already uses on this same element (`a:active` in card/_title-area.scss), so
    hover and press now speak the same language and the transition declared there

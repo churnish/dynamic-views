@@ -22,7 +22,6 @@ import {
 import {
   VIEW_SCOPE_PRESETS,
   COVER_NAVIGATION_PRESETS,
-  FILE_TYPE_INDICATOR_PRESETS,
   OMIT_FIRST_LINE_PRESETS,
   HIDE_EMPTY_PROPERTIES_PRESETS,
 } from './core/preset-values';
@@ -67,7 +66,6 @@ const VALID_PLUGIN_SETTINGS_VALUES: {
   readonly [K in PresetPluginSettingKey]: readonly PluginSettings[K][];
 } = {
   revealInNotebookNavigator: ['disable', 'files-folders', 'tags', 'all'],
-  fileTypeIndicator: FILE_TYPE_INDICATOR_PRESETS,
   omitFirstLine: OMIT_FIRST_LINE_PRESETS,
   hideEmptyProperties: HIDE_EMPTY_PROPERTIES_PRESETS,
   trimLetterboxBars: VIEW_SCOPE_PRESETS,

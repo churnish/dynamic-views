@@ -41,10 +41,12 @@ describe('applyDisplayStyles', () => {
     applyDisplayStyles([document], DISPLAY_SETTINGS);
 
     expect(
-      document.body.classList.contains('dynamic-views-file-type-none')
+      document.body.classList.contains(
+        'dynamic-views-trim-letterbox-bars-masonry'
+      )
     ).toBe(true);
     expect(
-      document.body.classList.contains('dynamic-views-file-type-flair')
+      document.body.classList.contains('dynamic-views-trim-letterbox-bars-both')
     ).toBe(false);
   });
 
@@ -114,19 +116,37 @@ describe('applyDisplayStyles', () => {
     ).toBe(false);
   });
 
+  it('writes the file type badge class while Show file type badge is on', () => {
+    applyDisplayStyles([document], {
+      ...DISPLAY_SETTINGS,
+      showFileTypeBadge: true,
+    });
+    expect(
+      document.body.classList.contains('dynamic-views-show-file-type-badge')
+    ).toBe(true);
+
+    applyDisplayStyles([document], DISPLAY_SETTINGS);
+
+    expect(
+      document.body.classList.contains('dynamic-views-show-file-type-badge')
+    ).toBe(false);
+  });
+
   it('swaps a select class, leaving only the new option on', () => {
     applyDisplayStyles([document], DISPLAY_SETTINGS);
 
     applyDisplayStyles([document], {
       ...DISPLAY_SETTINGS,
-      fileTypeIndicator: 'flair',
+      trimLetterboxBars: 'both',
     });
 
     expect(
-      document.body.classList.contains('dynamic-views-file-type-flair')
+      document.body.classList.contains('dynamic-views-trim-letterbox-bars-both')
     ).toBe(true);
     expect(
-      document.body.classList.contains('dynamic-views-file-type-none')
+      document.body.classList.contains(
+        'dynamic-views-trim-letterbox-bars-masonry'
+      )
     ).toBe(false);
   });
 
@@ -172,7 +192,8 @@ describe('clearDisplayStyles', () => {
     applyDisplayStyles([document], {
       ...DISPLAY_SETTINGS,
       truncatePropertyValues: true,
-      fileTypeIndicator: 'flair',
+      showFileTypeBadge: true,
+      trimLetterboxBars: 'both',
     });
 
     clearDisplayStyles([document]);

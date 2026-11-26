@@ -1,7 +1,6 @@
 import {
   getFileExtInfo,
   stripExtFromTitle,
-  getFileTypeIcon,
 } from '../../src/utils/file-extension';
 
 describe('file-extension', () => {
@@ -78,41 +77,6 @@ describe('file-extension', () => {
 
     it('returns title unchanged for extensionless paths', () => {
       expect(stripExtFromTitle('Makefile', 'Makefile')).toBe('Makefile');
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // getFileTypeIcon
-  // ---------------------------------------------------------------------------
-  describe('getFileTypeIcon', () => {
-    it('returns null for .md files', () => {
-      expect(getFileTypeIcon('notes/readme.md')).toBeNull();
-    });
-
-    it('returns "layout-dashboard" for .canvas', () => {
-      expect(getFileTypeIcon('diagrams/flow.canvas')).toBe('layout-dashboard');
-    });
-
-    it('returns "layout-list" for .base', () => {
-      expect(getFileTypeIcon('views/tasks.base')).toBe('layout-list');
-    });
-
-    it('returns "file-text" for .pdf', () => {
-      expect(getFileTypeIcon('docs/report.pdf')).toBe('file-text');
-    });
-
-    it('returns "image" for image extensions', () => {
-      expect(getFileTypeIcon('photos/cat.png')).toBe('image');
-      expect(getFileTypeIcon('photos/dog.jpg')).toBe('image');
-      expect(getFileTypeIcon('photos/banner.webp')).toBe('image');
-    });
-
-    it('returns "file" for unknown extensions', () => {
-      expect(getFileTypeIcon('data/export.csv')).toBe('file');
-    });
-
-    it('returns null for extensionless files', () => {
-      expect(getFileTypeIcon('Makefile')).toBeNull();
     });
   });
 });

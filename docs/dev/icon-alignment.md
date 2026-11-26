@@ -8,7 +8,7 @@ updated: 2026-04-10
 
 See also: [`odkb/android-chromium-quirks.md`](https://github.com/churnish/odkb/blob/main/android-chromium-quirks.md)
 
-Timestamp icons (calendar/clock SVGs) and file type icons in card views need to be optically vertically centered with adjacent text. Flex `align-items: center` aligns geometric centers, but text glyphs (especially digits without descenders) concentrate visual weight above the geometric center, making icons appear ~0.3-0.5px too low.
+Timestamp icons (calendar/clock SVGs) and title icons in card views need to be optically vertically centered with adjacent text. Flex `align-items: center` aligns geometric centers, but text glyphs (especially digits without descenders) concentrate visual weight above the geometric center, making icons appear ~0.3-0.5px too low.
 
 ## Two icon contexts
 
@@ -17,7 +17,7 @@ Timestamp icons (calendar/clock SVGs) and file type icons in card views need to 
 | **Timestamp** (properties) | `inline-flex` + `align-items: center` | `calc(1lh / line-height-tight)` = font-size | 0.45px desktop, 0.34px Android | Yes |
 | **File type** (title) | Inline + `vertical-align: bottom` | `1lh` (fills line box) | 0px (icon fills line box) | No |
 
-The file type icon at `height: 1lh` spans the entire line box, so its visual center and the text's geometric center coincide by construction. Only the timestamp icon (shorter than the line box) has a measurable offset.
+The title icon at `height: 1lh` spans the entire line box, so its visual center and the text's geometric center coincide by construction. Only the timestamp icon (shorter than the line box) has a measurable offset.
 
 ## Icon sizing (solved)
 

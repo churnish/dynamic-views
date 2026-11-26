@@ -901,8 +901,8 @@ export function getBasesViewOptions(
             : { top: 'Top', left: 'Left', title: 'Title' },
           default: d.iconPosition,
           // Gated on the Icon property alone: the setting governs only the glyph
-          // that property supplies, never the file-type icon, which stays beside
-          // the title in every position.
+          // that property supplies, never the extension badge, which stays
+          // beside the title in every position.
           // Deliberately NOT also gated on `titleHidden()`, which it was while
           // only `Top` and `Title` existed and a titleless card therefore had one
           // possible position. Two of the three now work without a title;
