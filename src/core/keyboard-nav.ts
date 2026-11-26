@@ -16,6 +16,11 @@ import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { hasOpenViewer } from './image-viewer';
 import {
+  clipPosterStaticOverflowBatch,
+  hasStalePosterClip,
+  isClippablePosterCard,
+} from './poster';
+import {
   hasStaleScrollGradients,
   initializeScrollGradientsForCards,
 } from './scroll-gradient';
@@ -190,6 +195,10 @@ export function handleArrowNavigation(
   // The view's own un-hide pass catches up only the cards it un-hides itself, so the rows a gradient pass skipped while this one was hidden are refreshed here
   if (hasStaleScrollGradients(targetEl)) {
     initializeScrollGradientsForCards([targetEl]);
+  }
+  // A poster clip skipped while it was hidden too, after the row fades as the views' reveals order it. Only while still clippable: the view can leave static mode while a card is hidden.
+  if (hasStalePosterClip(targetEl) && isClippablePosterCard(targetEl)) {
+    clipPosterStaticOverflowBatch([targetEl]);
   }
   onNavigate(targetEl, target.index);
   targetEl.focus({ preventScroll: true });

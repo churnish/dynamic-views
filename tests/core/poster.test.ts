@@ -21,6 +21,7 @@ import { setInteractSource } from '../../src/core/hover-and-touch';
 import {
   handlePosterTapReveal,
   clipPosterStaticOverflowBatch,
+  hasStalePosterClip,
   isRatioSizedPoster,
   resetPosterClipping,
   resetPosterScroll,
@@ -1099,6 +1100,28 @@ describe('clipPosterStaticOverflowBatch — content-hidden cards', () => {
 
     expect(hiddenCard.querySelector('.poster-clip-hidden')).toBeNull();
     expect(visibleCard.querySelector('.poster-clip-hidden')).toBeTruthy();
+  });
+
+  // A reveal need not resize the card, so the reveal paths read this record to re-clip it
+  it('records a skipped content-hidden card as stale', () => {
+    const { card } = makeClipCard();
+    card.classList.add('content-hidden');
+
+    clipPosterStaticOverflowBatch([card]);
+
+    expect(hasStalePosterClip(card)).toBe(true);
+  });
+
+  it('clears the record once a batch clips the card visible', () => {
+    mockComputedStyle({ lineHeight: '20px', transitionDuration: '0.3s' });
+    const { card } = makeClipCard();
+    card.classList.add('content-hidden');
+    clipPosterStaticOverflowBatch([card]);
+
+    card.classList.remove('content-hidden');
+    clipPosterStaticOverflowBatch([card]);
+
+    expect(hasStalePosterClip(card)).toBe(false);
   });
 });
 

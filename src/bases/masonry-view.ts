@@ -30,6 +30,7 @@ import {
 } from '../core/scroll-gradient';
 import {
   clipPosterStaticOverflowBatch,
+  hasStalePosterClip,
   isClippablePosterCard,
   isRatioSizedPoster,
 } from '../core/poster';
@@ -3429,6 +3430,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     let mountZoneFilled = true;
     const revealedStaleGradientEls: HTMLElement[] = [];
     const revealedStaleResponsiveClassEls: HTMLElement[] = [];
+    const revealedStalePosterClipEls: HTMLElement[] = [];
     const hiddenZoneCandidates: Array<{
       item: VirtualItem;
       top: number;
@@ -3460,6 +3462,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
           // The card size observer could not decide its classes while it was hidden (a thumbnail it never read), and a reveal need not resize it for that observer to deliver again. A set lookup too.
           if (hasStaleResponsiveClasses(item.el)) {
             revealedStaleResponsiveClassEls.push(item.el);
+          }
+          // A poster clip that ran while the card was hidden skipped it, and a reveal need not resize it for the card size observer to clip it. A set lookup too.
+          if (hasStalePosterClip(item.el)) {
+            revealedStalePosterClipEls.push(item.el);
           }
         }
       } else if (itemBottom > hiddenTop && itemTop < hiddenBottom) {
@@ -3540,6 +3546,14 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     if (revealedStaleGradientEls.length > 0) {
       initializeScrollGradientsForCards(revealedStaleGradientEls);
+    }
+
+    // After the gradient catch-up. Only cards still clippable: the view may have left static mode while they were hidden.
+    const staleClipEls = revealedStalePosterClipEls.filter(
+      isClippablePosterCard
+    );
+    if (staleClipEls.length > 0) {
+      clipPosterStaticOverflowBatch(staleClipEls);
     }
 
     // Eager pre-measurement: measure post-resize cards in the content-hidden

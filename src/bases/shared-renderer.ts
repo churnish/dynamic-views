@@ -3568,6 +3568,10 @@ export class SharedCardRenderer {
       state.lastClipHeight = clipHeight;
       clipCards.push(cardEl);
     }
+    // A content-hidden card's clip went stale with its width: the batch clips none, only records it for its reveal to re-clip. Class and ancestor lookups, so this reads no layout.
+    for (const { cardEl } of hiddenResized) {
+      if (isClippablePosterCard(cardEl)) clipCards.push(cardEl);
+    }
     if (clipCards.length > 0) clipPosterStaticOverflowBatch(clipCards);
   }
 
@@ -3614,21 +3618,18 @@ export class SharedCardRenderer {
   }
 
   /**
-   * Clips the clippable poster cards among `cards`. A Grid view calls this last in every post-insert pass, after the text preview clamp — which rewrites a poster's paragraph budget — so a card is clipped in the task that renders it, before virtual scroll can content-hide it: the observer skips hidden cards, and nothing re-clips on reveal.
+   * Clips the clippable poster cards among `cards`. A Grid view calls this last in every post-insert pass, after the text preview clamp — which rewrites a poster's paragraph budget — so a card is clipped in the task that renders it, before virtual scroll can content-hide it: the observer skips hidden cards, leaving the clip to the card's reveal.
    *
    * Seeds each card's last clipped size, so the card size observer's first delivery skips a card clipped here.
    */
   public clipPosterCards(cards: HTMLElement[]): void {
-    // The batch clips no content-hidden card, and reading one's size raises Chromium's content-visibility warning
-    const clipCards = cards.filter(
-      (cardEl) =>
-        isClippablePosterCard(cardEl) &&
-        !cardEl.classList.contains(CONTENT_HIDDEN_CLASS)
-    );
+    const clipCards = cards.filter(isClippablePosterCard);
     if (clipCards.length === 0) return;
 
     // Every size read before the batch's first write
     for (const cardEl of clipCards) {
+      // The batch clips no content-hidden card, only records it for its reveal, and reading one's size raises Chromium's content-visibility warning
+      if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) continue;
       const state = this.cardSizeStates.get(cardEl);
       if (!state) continue;
       state.lastClipWidth = cardEl.offsetWidth;

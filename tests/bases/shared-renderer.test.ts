@@ -4510,7 +4510,8 @@ describe('SharedCardRenderer — card size observer', () => {
     ]);
   });
 
-  it('leaves content-hidden and unsized cards out of a delivery', () => {
+  // The batch clips no content-hidden card, only records it so its reveal re-clips it: the delivery its width change spent does not come again unless the reveal resizes it
+  it('leaves unsized cards out of a delivery, and passes a resized content-hidden card on for its reveal', () => {
     const renderer = rendererFor(app);
     const render = () =>
       renderer.renderCard(container(), cardData(), NOTE_ENTRY, posterSettings())
@@ -4527,6 +4528,7 @@ describe('SharedCardRenderer — card size observer', () => {
 
     expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [
       visible,
+      hidden,
     ]);
   });
 
@@ -4756,7 +4758,8 @@ describe('SharedCardRenderer — card size observer', () => {
     expect(clipPosterStaticOverflowBatch).not.toHaveBeenCalled();
   });
 
-  it('clipPosterCards leaves content-hidden and non-poster cards out of the batch', () => {
+  // A content-hidden card reaches the batch only to be recorded for its reveal, and reading its size would raise Chromium's content-visibility warning
+  it('clipPosterCards leaves non-poster cards out of the batch, and reads no size of a content-hidden one', () => {
     const renderer = rendererFor(app);
     const poster = renderer.renderCard(
       container(),
@@ -4777,12 +4780,21 @@ describe('SharedCardRenderer — card size observer', () => {
       viewSettings({ imageFormat: 'cover' })
     ).el;
     hiddenPoster.classList.add('content-hidden');
+    const hiddenSizeRead = vi.fn(() => 300);
+    for (const size of ['offsetWidth', 'offsetHeight']) {
+      Object.defineProperty(hiddenPoster, size, {
+        configurable: true,
+        get: hiddenSizeRead,
+      });
+    }
 
     renderer.clipPosterCards([poster, hiddenPoster, notPoster]);
 
     expectSameCards(onlyBatch(vi.mocked(clipPosterStaticOverflowBatch)), [
       poster,
+      hiddenPoster,
     ]);
+    expect(hiddenSizeRead).not.toHaveBeenCalled();
   });
 });
 

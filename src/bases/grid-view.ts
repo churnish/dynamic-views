@@ -43,6 +43,7 @@ import {
 } from '../core/scroll-gradient';
 import {
   clipPosterStaticOverflowBatch,
+  hasStalePosterClip,
   isClippablePosterCard,
 } from '../core/poster';
 import {
@@ -1560,7 +1561,7 @@ export class DynamicViewsGridView extends CardViewShared {
         initializeScrollGradients(feedEl);
         initializeTextPreviewClamp(feedEl);
         setHoverScaleForCards(renderedCards);
-        // Last in every post-insert pass: the text clamp above rewrites a poster's paragraph budget, and a card left for the card size observer could be content-hidden by virtual scroll first — the observer skips hidden cards and nothing re-clips on reveal.
+        // Last in every post-insert pass: the text clamp above rewrites a poster's paragraph budget, and a card left for the card size observer could be content-hidden by virtual scroll first — the observer skips hidden cards, leaving the clip to the card's reveal.
         this.cardRenderer.clipPosterCards(renderedCards);
       }
 
@@ -3335,6 +3336,7 @@ export class DynamicViewsGridView extends CardViewShared {
     let budgetExhausted = false;
     const revealedStaleGradientEls: HTMLElement[] = [];
     const revealedStaleResponsiveClassEls: HTMLElement[] = [];
+    const revealedStalePosterClipEls: HTMLElement[] = [];
 
     for (let i = 0; i < len; i++) {
       const item = this.virtualItems[i];
@@ -3359,6 +3361,10 @@ export class DynamicViewsGridView extends CardViewShared {
           // The card size observer could not decide its classes while it was hidden (a thumbnail it never read), and a reveal need not resize it for that observer to deliver again. A set lookup too.
           if (hasStaleResponsiveClasses(item.el)) {
             revealedStaleResponsiveClassEls.push(item.el);
+          }
+          // A poster clip that ran while the card was hidden skipped it, and a reveal need not resize it for the card size observer to clip it. A set lookup too.
+          if (hasStalePosterClip(item.el)) {
+            revealedStalePosterClipEls.push(item.el);
           }
         }
       } else if (
@@ -3396,6 +3402,14 @@ export class DynamicViewsGridView extends CardViewShared {
 
     if (revealedStaleGradientEls.length > 0) {
       initializeScrollGradientsForCards(revealedStaleGradientEls);
+    }
+
+    // After the gradient catch-up. Only cards still clippable: the view may have left static mode while they were hidden.
+    const staleClipEls = revealedStalePosterClipEls.filter(
+      isClippablePosterCard
+    );
+    if (staleClipEls.length > 0) {
+      clipPosterStaticOverflowBatch(staleClipEls);
     }
 
     // Run deferred passes inline (same RAF) so height changes + scroll

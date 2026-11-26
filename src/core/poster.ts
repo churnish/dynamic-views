@@ -194,10 +194,23 @@ function clearClipOverrides(
     : [];
 }
 
+/** Cards a clip skipped while content-hidden. A reveal need not resize a card, so the size-guarded clip in the card size observer need not run, and the reveal paths catch these cards up from here. Weak, so a culled card leaves nothing behind. */
+const stalePosterClipCards = new WeakSet<HTMLElement>();
+
+/** True when a clip skipped `card` while it was content-hidden and none has clipped it since. A set lookup, so a reveal can test every card it shows without reading layout. */
+export function hasStalePosterClip(card: HTMLElement): boolean {
+  return stalePosterClipCards.has(card);
+}
+
 /** Clears previous clip state and collects clippable elements. Returns null if clipping is inapplicable. */
 function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
-  // Content-hidden cards measure at zero height, so clipping them is meaningless work — the same guard the card ResizeObserver applies. Consequence: a hidden card now keeps whatever clip state it had rather than having it cleared. Both states are wrong (nothing re-clips on reveal — the IntersectionObserver only toggles the class), but stale clipping is the cheaper of the two.
-  if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) return null;
+  // Content-hidden cards measure at zero height, so clipping them is meaningless work — the same guard the card ResizeObserver applies. A hidden card keeps whatever clip state it had rather than having it cleared, since stale clipping is the cheaper wrong state, and is recorded so its reveal re-clips it.
+  if (cardEl.classList.contains(CONTENT_HIDDEN_CLASS)) {
+    stalePosterClipCards.add(cardEl);
+    return null;
+  }
+  // Every batch clears through here, so a card reaching this line is caught up and its reveal has nothing left to clip
+  stalePosterClipCards.delete(cardEl);
 
   const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
   const titleEl = contentEl?.querySelector<HTMLElement>('.card-title') ?? null;
