@@ -97,6 +97,7 @@ import {
   holdsFocus,
   initializeContainerFocus,
   setupHoverKeyboardNavigation,
+  toVirtualCardRect,
 } from '../core/keyboard-nav';
 import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
@@ -228,8 +229,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
   /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the two indices. Declared after the ref it captures, which is never reassigned. */
   private readonly keyboardNavHooks: CardKeyboardNavHooks = {
     containerRef: this.containerRef,
-    onFocusChange: (newIndex) => {
-      this.focusState.cardIndex = newIndex;
+    onFocusChange: (el, renderedIndex) => {
+      this.focusState.cardIndex =
+        this.currentIndexOf(el, renderedIndex) ?? renderedIndex;
     },
     onHoverStart: (el) => {
       this.focusState.hoveredEl = el;
@@ -252,15 +254,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
           group = groupOrdinals.get(v.groupKey) ?? groupOrdinals.size;
           groupOrdinals.set(v.groupKey, group);
         }
-        return {
-          index: v.index,
-          x: v.x,
-          y: v.y + (this.cachedGroupOffsets.get(v.groupKey) ?? 0),
-          width: v.width,
-          height: v.height,
-          el: v.el,
-          group,
-        };
+        return toVirtualCardRect(
+          v,
+          v.index,
+          this.cachedGroupOffsets.get(v.groupKey) ?? 0,
+          group
+        );
       });
     },
     onMountItem: (idx) => this.mountVirtualItemByIndex(idx),
@@ -773,9 +772,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     this.keyboardNav = setupHoverKeyboardNavigation(
       () => this.focusState.hoveredEl,
       () => this.containerRef.current,
-      (index) => {
-        this.focusState.cardIndex = index;
-      },
       (e, cardEl) => this.cardRenderer.handleNavigationStart(e, cardEl)
     );
     this.register(this.keyboardNav.cleanup);
@@ -3330,7 +3326,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // A card holding focus survives the cull only while the ring shows, since unmounting it drops focus to body and the focusout handler clears the ring; one focused by a click, or handed focus by the image viewer's close, has no ring to lose, and keeping it left it mounted indefinitely, ahead of its row on the way back.
     // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
     if (
-      (holdsFocus(el) && this.isKeyboardNavVisible()) ||
+      (this.isKeyboardNavVisible() && holdsFocus(el)) ||
       (this.settleAnchorPath != null &&
         el.dataset.path === this.settleAnchorPath) ||
       (this.idleTopLeftPath != null &&

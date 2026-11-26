@@ -1,59 +1,53 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  cancelPendingReveal,
+  revealIfClipped,
   setupHoverKeyboardNavigation,
   type FocusManagedContainer,
 } from '../../src/core/keyboard-nav';
+import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
+import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
 
 /**
- * An arrow press with the ring showing navigates from the focused card. Once that card has scrolled wholly out of the pane, though, a card holding hover intent takes the press instead: navigating from the unseen card scrolled the pane away from where the pointer said the user was.
+ * An arrow press with the ring showing navigates from the focused card. Once that card has scrolled wholly out of the pane, though, a card holding hover intent takes the press instead: navigating from the unseen card scrolled the pane away from where the pointer said the user was. A ring whose reveal is still bringing it in keeps the press, so only a user scroll can hand it over.
  */
-function rect(top: number, height = 60): DOMRect {
-  return {
-    left: 0,
-    top,
-    right: 80,
-    bottom: top + height,
-    width: 80,
-    height,
-    x: 0,
-    y: top,
-    toJSON: () => ({}),
-  };
-}
 
-function makeCard(parent: HTMLElement, top: number): HTMLElement {
-  const card = document.createElement('div');
-  card.className = 'card';
-  card.tabIndex = -1;
-  card.getBoundingClientRect = () => rect(top);
-  parent.appendChild(card);
-  return card;
-}
-
-/** A 400px port holding a Grid container whose ring is showing on a card at `focusedTop`. */
-function setup(focusedTop: number) {
-  const port = document.createElement('div');
-  port.style.overflowY = 'auto';
-  // Getter-only in jsdom, and strict mode makes a plain assignment throw
-  Object.defineProperty(port, 'scrollHeight', { value: 4000 });
-  Object.defineProperty(port, 'clientHeight', { value: 400 });
-  port.getBoundingClientRect = () => rect(0, 400);
-  document.body.appendChild(port);
+/** A Grid container in a 400px port, or loose in the document when `port` is false, so no ancestor scrolls. */
+function makeView(port = true): FocusManagedContainer {
   const container: FocusManagedContainer = document.createElement('div');
   container.className = 'dynamic-views-grid';
-  port.appendChild(container);
-  const focused = makeCard(container, focusedTop);
-  const hovered = makeCard(container, 200);
+  (port ? makeScrollPort() : document.body).appendChild(container);
+  return container;
+}
+
+/** A view whose ring shows on a card at `focusedTop`, and the hover handler for the view `hoverView` names — this one when omitted — with that view's card at 200 holding hover intent. */
+function setup(
+  focusedTop: number,
+  options: { port?: boolean; hoverView?: FocusManagedContainer } = {}
+) {
+  const container = makeView(options.port);
+  const focused = makeCard(container, rect(0, focusedTop, 80, 60));
+  const hoverView = options.hoverView ?? container;
+  const hovered = makeCard(hoverView, rect(0, 200, 80, 60));
   container._keyboardNavActive = true;
   focused.focus();
   const onNavigationStart = vi.fn();
+  let hoveredCard: HTMLElement | null = hovered;
   const handle = setupHoverKeyboardNavigation(
-    () => hovered,
-    () => container,
-    vi.fn(),
+    () => hoveredCard,
+    () => hoverView,
     onNavigationStart
   );
-  return { focused, hovered, onNavigationStart, handle };
+  return {
+    container,
+    focused,
+    hovered,
+    onNavigationStart,
+    handle,
+    setHovered: (card: HTMLElement | null) => {
+      hoveredCard = card;
+    },
+  };
 }
 
 function pressArrowDown(): KeyboardEvent {
@@ -67,18 +61,14 @@ function pressArrowDown(): KeyboardEvent {
 
 describe('hovered card takes an arrow press from a ring off the pane', () => {
   let cleanup: (() => void) | null = null;
-
-  beforeEach(() => {
-    // jsdom has no requestAnimationFrame; the hover branch only clears a flag in it
-    window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
-      cb(0);
-      return 0;
-    };
-  });
+  let raf: FakeRaf | null = null;
 
   afterEach(() => {
     cleanup?.();
     cleanup = null;
+    cancelPendingReveal();
+    raf?.restore();
+    raf = null;
     document.body.empty();
   });
 
@@ -105,5 +95,85 @@ describe('hovered card takes an arrow press from a ring off the pane', () => {
     expect(document.activeElement).toBe(focused);
     expect(onNavigationStart).not.toHaveBeenCalled();
     expect(e.defaultPrevented).toBe(false);
+  });
+
+  it('leaves the press to the focused card when it is the hovered card itself', () => {
+    const { focused, onNavigationStart, handle, setHovered } = setup(-3000);
+    cleanup = handle.cleanup;
+    setHovered(focused);
+    const e = pressArrowDown();
+    expect(document.activeElement).toBe(focused);
+    expect(onNavigationStart).not.toHaveBeenCalled();
+    expect(e.defaultPrevented).toBe(false);
+  });
+
+  it('leaves the press to the focused card when the hovered card has been unmounted', () => {
+    const { focused, hovered, onNavigationStart, handle } = setup(-3000);
+    cleanup = handle.cleanup;
+    hovered.remove();
+    const e = pressArrowDown();
+    expect(document.activeElement).toBe(focused);
+    expect(onNavigationStart).not.toHaveBeenCalled();
+    expect(e.defaultPrevented).toBe(false);
+  });
+
+  it('leaves the press to the focused card when nothing above it scrolls', () => {
+    const { focused, onNavigationStart, handle } = setup(-3000, {
+      port: false,
+    });
+    cleanup = handle.cleanup;
+    pressArrowDown();
+    expect(document.activeElement).toBe(focused);
+    expect(onNavigationStart).not.toHaveBeenCalled();
+  });
+
+  it("hands another view's unseen ring over to the card hovered in this view", () => {
+    const hoverView = makeView();
+    const { hovered, handle } = setup(-3000, { hoverView });
+    cleanup = handle.cleanup;
+    pressArrowDown();
+    expect(document.activeElement).toBe(hovered);
+    expect(hoverView._keyboardNavActive).toBe(true);
+  });
+
+  it("leaves another view's ring its press while any of it is in view", () => {
+    const hoverView = makeView();
+    const { focused, onNavigationStart, handle } = setup(-40, { hoverView });
+    cleanup = handle.cleanup;
+    pressArrowDown();
+    expect(document.activeElement).toBe(focused);
+    expect(onNavigationStart).not.toHaveBeenCalled();
+    expect(hoverView._keyboardNavActive).toBeUndefined();
+  });
+
+  it('keeps the press with a ring whose reveal is still bringing it in, until that reveal ends', () => {
+    raf = installFakeRaf();
+    const { focused, hovered, onNavigationStart, handle } = setup(400);
+    cleanup = handle.cleanup;
+    // The previous press's reveal, still waiting out its two frames
+    revealIfClipped(focused);
+    const e = pressArrowDown();
+    expect(document.activeElement).toBe(focused);
+    expect(onNavigationStart).not.toHaveBeenCalled();
+    expect(e.defaultPrevented).toBe(false);
+
+    cancelPendingReveal();
+    pressArrowDown();
+    expect(document.activeElement).toBe(hovered);
+  });
+
+  it('hands the press over once a user scroll ends the reveal mid-correction', () => {
+    raf = installFakeRaf();
+    const { focused, hovered, handle } = setup(400);
+    cleanup = handle.cleanup;
+    revealIfClipped(focused);
+    raf.flush();
+    raf.flush();
+    pressArrowDown();
+    expect(document.activeElement).toBe(focused);
+
+    focused.parentElement?.parentElement?.dispatchEvent(new Event('wheel'));
+    pressArrowDown();
+    expect(document.activeElement).toBe(hovered);
   });
 });

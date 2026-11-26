@@ -36,7 +36,7 @@ describe('resolveSuccessorIndex', () => {
 
 /**
  * Deleting a group's only card empties the group, and focus crosses into a
- * neighbour: the first card of the nearest group below, else the last card of
+ * neighbor: the first card of the nearest group below, else the last card of
  * the nearest group above. Each group arrives as its post-render indices,
  * nearest group first; a folded group renders no cards and arrives empty.
  */

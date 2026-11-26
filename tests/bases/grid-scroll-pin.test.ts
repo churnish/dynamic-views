@@ -259,6 +259,72 @@ describe('Grid withScrollPin', () => {
     expect(stub.committedRow).not.toBeNull();
   });
 
+  // Both guards read no layout, so a pass they hold back skips the capture's candidate walk and rect reads altogether
+  describe('capture skipped while a write guard holds', () => {
+    function heldBackView(hold: (stub: PinStub) => void) {
+      const view = makeView({
+        scrollTop: 1000,
+        firstMountedRow: 9,
+        lastMountedRow: 13,
+      });
+      hold(view.stub);
+      return {
+        ...view,
+        pinCandidates: vi.spyOn(view.stub, 'pinCandidates'),
+        paneRectReads: vi.spyOn(view.stub.scrollEl, 'getBoundingClientRect'),
+      };
+    }
+
+    const holdKeyScroll = (stub: PinStub) => {
+      stub.isKeyScrollRunning = vi.fn(() => true);
+    };
+
+    it('takes no capture while a key scroll is running', () => {
+      const { stub, boxes, pinCandidates, paneRectReads } =
+        heldBackView(holdKeyScroll);
+
+      const result = stub.withScrollPin(() => {
+        growAbove(boxes, 7);
+        return 'done';
+      });
+
+      expect(result).toBe('done');
+      expect(pinCandidates).not.toHaveBeenCalled();
+      expect(paneRectReads).not.toHaveBeenCalled();
+      expect(stub.scrollEl.writes).toBe(0);
+    });
+
+    it('takes no capture during WebKit momentum', () => {
+      const { stub, boxes, pinCandidates, paneRectReads } = heldBackView(
+        (held) => {
+          held.measureLane = document.createElement('div');
+          held.touchActive = false;
+          held.lastTouchEndTime = performance.now();
+        }
+      );
+
+      stub.withScrollPin(() => growAbove(boxes, 7));
+
+      expect(pinCandidates).not.toHaveBeenCalled();
+      expect(paneRectReads).not.toHaveBeenCalled();
+      expect(stub.scrollEl.writes).toBe(0);
+    });
+
+    it('still counts the pass, so one nested in it captures nothing either', () => {
+      const { stub, boxes, pinCandidates } = heldBackView(holdKeyScroll);
+      let depthInside = 0;
+
+      stub.withScrollPin(() => {
+        depthInside = stub.scrollPinDepth;
+        stub.withScrollPin(() => growAbove(boxes, 7));
+      });
+
+      expect(depthInside).toBe(1);
+      expect(pinCandidates).not.toHaveBeenCalled();
+      expect(stub.scrollPinDepth).toBe(0);
+    });
+  });
+
   // The column-change path keeps its model correction, so it takes no pin at all
   it('captures and writes nothing during a column change', () => {
     const { stub, boxes } = makeView({

@@ -35,14 +35,6 @@ describe('setupHoverKeyboardNavigation container attach', () => {
 
   beforeEach(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
-    // jsdom defines no requestAnimationFrame at all here, so vi.spyOn has
-    // nothing to wrap — assign it directly and flush synchronously so the
-    // hover branch's frame (which clears _intentionalFocus) does not depend
-    // on a real one.
-    window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
-      cb(0);
-      return 0;
-    };
   });
 
   afterEach(() => {
@@ -59,7 +51,6 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => null,
-      vi.fn(),
       onNavigationStart
     );
     expect(vi.getTimerCount()).toBe(0);
@@ -80,7 +71,6 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => container,
-      vi.fn(),
       onNavigationStart
     );
 
@@ -103,7 +93,6 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => container,
-      vi.fn(),
       onNavigationStart
     );
 
@@ -131,7 +120,6 @@ describe('setupHoverKeyboardNavigation container attach', () => {
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
       () => container,
-      vi.fn(),
       onNavigationStart
     );
 

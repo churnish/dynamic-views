@@ -62,6 +62,7 @@ import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
 import { afterTwoFrames } from '../utils/after-two-frames';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
+import { isEditableKeyTarget } from '../utils/editable-target';
 import { showNotice } from '../utils/notice';
 import { sanitizeString } from '../utils/sanitize';
 import { SCROLL_KEYS, watchUserScrollIntent } from '../core/user-scroll-intent';
@@ -147,9 +148,6 @@ const TEMPLATE_TOGGLE_COOLDOWN_MS = 3000;
 
 /** The class a Canvas node's own `.bases-embed` wrapper carries. The node sizes its view itself, so the stylesheet's embedded height cap leaves it out, and so does the edge fade. */
 const CANVAS_NODE_EMBED_CLASS = 'canvas-node-content';
-
-/** Key targets that edit text rather than scroll a card view — a key typed in one never stamps the key-scroll guard. */
-const EDITABLE_KEY_TARGET = 'input, textarea, [contenteditable], .cm-editor';
 
 /** The group a search-driven render ends scrolled to, read from the DOM before the render and matched back by its serialized key, undefined included. */
 export interface SearchGroupTarget {
@@ -472,14 +470,13 @@ export abstract class CardViewShared extends BasesView {
 
   /** Move the ring to the card that takes a deleted card's place — this
    *  group's successor via `resolveInGroupSuccessor`, or, when the delete
-   *  emptied the group, the nearest neighboring group's edge card — without
-   *  animating anything.
+   *  emptied the group, the nearest neighboring group's edge card. The ring
+   *  does not fade in, while an off-screen successor still scrolls in smoothly
+   *  through `revealIfClipped`.
    *
    *  Called from the render tail, where every item has a position (in Masonry, written synchronously, so x/y are valid there). A render over DEFERRED_MOUNT_THRESHOLD mounts only the window around the pane, so the successor may still be unmounted. */
   protected restoreFocusAfterDelete(pending: PendingDeleteFocus): void {
-    // Belt and braces: with the resets above gated off, restoreAfterRender() has
-    // already put the pane back here. No clamping of our own — the browser clamps
-    // a bare write against the current scrollHeight, and again on any later shrink.
+    // Belt and braces: with the views' processDataUpdate scroll resets gated off for a delete render, restoreAfterRender() has already put the pane back here. No clamping of our own — the browser clamps a bare write against the current scrollHeight, and again on any later shrink.
     this.scrollEl.scrollTop = pending.scrollTop;
     const candidates = this.virtualItemsByGroup.get(pending.groupKey);
     const groupIndices = (key: string | undefined): number[] =>
@@ -491,7 +488,7 @@ export abstract class CardViewShared extends BasesView {
           pending.groupsAbove.map(groupIndices)
         );
     if (successor === null) return;
-    // A delete render over DEFERRED_MOUNT_THRESHOLD mounts only the window, so the successor can still be unmounted, and this mounts it. The class removal is a cheap defence against a content-hidden successor.
+    // A delete render over DEFERRED_MOUNT_THRESHOLD mounts only the window, so the successor can still be unmounted, and this mounts it. The class removal is a cheap defense against a content-hidden successor.
     const el = this.mountVirtualItemByIndex(successor);
     if (!el) return;
     el.classList.remove(CONTENT_HIDDEN_CLASS);
@@ -528,6 +525,16 @@ export abstract class CardViewShared extends BasesView {
     setCardRingHeld(el, false);
   }
   // #endregion Delete restore
+
+  /** The index of the item `el` renders, read off the item because a group collapse renumbers items after a card's closure captured the index it rendered at. That index is tried first, since it holds until a collapse. */
+  protected currentIndexOf(
+    el: HTMLElement,
+    renderedIndex: number
+  ): number | undefined {
+    const atRenderedIndex = this.virtualItems[renderedIndex];
+    if (atRenderedIndex?.el === el) return atRenderedIndex.index;
+    return this.virtualItems.find((item) => item.el === el)?.index;
+  }
 
   /** Path of the card holding DOM focus in this view, or null — raw DOM focus, regardless of whether the ring is showing; see visiblyFocusedCardPath for the gated version resize anchoring uses. */
   protected focusedCardPath(): string | null {
@@ -869,13 +876,13 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
-  /** When Home/End or ⌘↑/⌘↓ was last pressed in this view's document. */
+  /** When Home/End or ⌘↑/⌘↓ was last pressed on body or inside this view's leaf. */
   private edgeKeyAt = -Infinity;
   /** When a wheel, touch, pointer press or step key last reached this view. */
   private scrollInputAt = -Infinity;
   /** When the current scroll session began: the first scroll event after SCROLL_IDLE_SYNC_MS without one, whatever moved the view. */
   private scrollSessionAt = -Infinity;
-  /** When a key that can animate this pane last reached its document from outside an editor: an edge key, a step key, or Left/Right. Read by isKeyScrollRunning. */
+  /** When a key that can animate this pane last reached body or this view's leaf from outside an editor: an edge key, a step key, or a first Left/Right press. Read by isKeyScrollRunning. */
   private keyScrollAt = -Infinity;
   /** When this view's pane last fired scrollend, which closes a key scroll before KEY_SCROLL_MAX_MS runs out. */
   private scrollEndAt = -Infinity;
@@ -887,14 +894,28 @@ export abstract class CardViewShared extends BasesView {
   };
 
   private readonly onScrollKey = (e: KeyboardEvent): void => {
-    // Left/Right card reveals animate through keyboard-nav's smooth scrollIntoView but start no scroll session, so they stamp keyScrollAt alone
-    if (isEdgeKey(e)) this.edgeKeyAt = performance.now();
-    else if (SCROLL_KEYS.has(e.key)) this.scrollInputAt = performance.now();
-    else if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    // A key typed in an editor animates no card view, and stamping it would hold off every card view's scroll corrections in the window for up to a second
-    if (!(e.target as Element | null)?.closest?.(EDITABLE_KEY_TARGET))
-      this.keyScrollAt = performance.now();
+    const isEdge = isEdgeKey(e);
+    const isStep = !isEdge && SCROLL_KEYS.has(e.key);
+    const isSideways = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+    // Left/Right start no scroll session, so they stamp keyScrollAt alone, and only on a first press: its card reveal animates through keyboard-nav's smooth scrollIntoView, while a repeat's reveal jumps instantly
+    if (!isEdge && !isStep && (!isSideways || e.repeat)) return;
+    // A key aimed at another pane — the file explorer, a Reading view, another card view — scrolls nothing here, and stamping it held off this view's compensating writes for up to KEY_SCROLL_MAX_MS
+    if (!this.isOwnKeyTarget(e.target)) return;
+    const now = performance.now();
+    if (isEdge) this.edgeKeyAt = now;
+    else if (isStep) this.scrollInputAt = now;
+    // A key typed in an editor or a field inside this leaf, such as the note an embed sits in or the toolbar's search, animates no card view, and stamping it would hold off this view's scroll corrections for up to a second
+    if (!isEditableKeyTarget(e.target)) this.keyScrollAt = now;
   };
+
+  /** Whether a key aims at this view: at body, where a key lands with the pane clicked rather than a card focused, or anywhere inside this view's own leaf. A view in no leaf counts its own scroller. */
+  private isOwnKeyTarget(target: EventTarget | null): boolean {
+    if (target === this.containerEl.ownerDocument.body) return true;
+    const scope =
+      this.containerEl.closest<HTMLElement>('.workspace-leaf') ?? this.scrollEl;
+    // contains rather than an instanceof Node test, which is false for a popout's elements
+    return scope.contains(target as Node | null);
+  }
 
   /** Stamp the scroll sources isEdgeJump reads. Called once from each view constructor, right after containerEl is assigned. */
   protected registerScrollSourceWatch(): void {

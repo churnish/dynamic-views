@@ -1,4 +1,4 @@
-/** A `requestAnimationFrame` queue the test flushes itself, shared by the image viewer and image loader suites — a module of its own so neither suite's fixtures is the other's dependency. */
+/** A `requestAnimationFrame` queue the test flushes itself, in a module of its own so no suite that uses it depends on another's fixtures. */
 
 /** A manually flushed `requestAnimationFrame` queue on `window`. */
 export interface FakeRaf {

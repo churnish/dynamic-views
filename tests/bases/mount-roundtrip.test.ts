@@ -63,6 +63,8 @@ interface MountStub {
   };
   /** Path of an in-flight resize settle's anchor, which the cull guard spares. */
   settleAnchorPath: string | null;
+  /** The ring's visibility, which the cull guard reads before testing focus. */
+  isKeyboardNavVisible: () => boolean;
   hasExplicitScrollHeights: boolean;
   armScrollIdleRemeasure: () => void;
   newlyMountedEls: HTMLElement[];
@@ -92,6 +94,7 @@ function makeStub(cardClasses: readonly string[] = []): MountStub {
       images: new WeakMap(),
     },
     settleAnchorPath: null,
+    isKeyboardNavVisible: () => false,
     hasExplicitScrollHeights: false,
     armScrollIdleRemeasure: vi.fn(),
     newlyMountedEls: [],
@@ -435,6 +438,7 @@ describe('settle anchor cull guard', () => {
   function gridStub(settleAnchorPath: string | null) {
     return {
       settleAnchorPath,
+      isKeyboardNavVisible: () => false,
       focusState: { cardIndex: 0, hoveredEl: null },
       placeholderEls: new Map<VirtualItem, HTMLElement>(),
       cardSlots: new WeakMap<VirtualItem, HTMLElement>(),
@@ -602,6 +606,7 @@ describe('Grid mountVirtualItem', () => {
       renderOptions?: { skipImageFade?: boolean }
     ) => CardHandle;
     settleAnchorPath: string | null;
+    isKeyboardNavVisible: () => boolean;
     focusState: { cardIndex: number; hoveredEl: HTMLElement | null };
     cardRenderer: { abortCardRerenderControllers: (el: HTMLElement) => void };
     cardResizeObserver: { unobserve: (el: HTMLElement) => void } | null;
@@ -655,6 +660,7 @@ describe('Grid mountVirtualItem', () => {
         return { el, cleanup: vi.fn() };
       },
       settleAnchorPath: null,
+      isKeyboardNavVisible: () => false,
       focusState: { cardIndex: 0, hoveredEl: null },
       cardRenderer: { abortCardRerenderControllers: vi.fn() },
       cardResizeObserver: { unobserve: vi.fn() },

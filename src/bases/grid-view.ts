@@ -89,6 +89,7 @@ import {
   initializeContainerFocus,
   resolveSuccessorIndex,
   setupHoverKeyboardNavigation,
+  toVirtualCardRect,
   type VirtualCardRect,
 } from '../core/keyboard-nav';
 import { setupSelectionScoping } from '../core/text-selection';
@@ -208,8 +209,9 @@ export class DynamicViewsGridView extends CardViewShared {
   /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the two indices. Declared after the ref it captures, which is never reassigned. */
   private readonly keyboardNavHooks: CardKeyboardNavHooks = {
     containerRef: this.feedContainerRef,
-    onFocusChange: (newIndex) => {
-      this.focusState.cardIndex = newIndex;
+    onFocusChange: (el, renderedIndex) => {
+      this.focusState.cardIndex =
+        this.currentIndexOf(el, renderedIndex) ?? renderedIndex;
     },
     onHoverStart: (el) => {
       this.focusState.hoveredEl = el;
@@ -650,9 +652,6 @@ export class DynamicViewsGridView extends CardViewShared {
     this.keyboardNav = setupHoverKeyboardNavigation(
       () => this.focusState.hoveredEl,
       () => this.feedContainerRef.current,
-      (index) => {
-        this.focusState.cardIndex = index;
-      },
       (e, cardEl) => this.cardRenderer.handleNavigationStart(e, cardEl)
     );
     this.register(this.keyboardNav.cleanup);
@@ -2835,7 +2834,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // holdsFocus covers a focused link inside the card, not just the card.
     // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
     if (
-      (holdsFocus(item.el) && this.isKeyboardNavVisible()) ||
+      (this.isKeyboardNavVisible() && holdsFocus(item.el)) ||
       (this.settleAnchorPath != null &&
         item.el.dataset.path === this.settleAnchorPath) ||
       (this.idleTopLeftPath != null &&
@@ -3485,7 +3484,10 @@ export class DynamicViewsGridView extends CardViewShared {
   private withScrollPin<T>(work: () => T): T {
     // A column change keeps its model correction: it re-anchors on the resize anchor it took before the reflow
     if (this.scrollPinDepth > 0 || this.isUpdatingColumns) return work();
-    const pin = captureScrollPin(this.scrollEl, this.pinCandidates());
+    // Tested before the capture, whose candidate walk and rect reads would be wasted on a pin that cannot write. The depth still counts the pass, so the passes nested in it stand down exactly as under a pin whose write is held back
+    const pin = this.isScrollPinWriteBlocked()
+      ? null
+      : captureScrollPin(this.scrollEl, this.pinCandidates());
     let result: T;
     this.scrollPinDepth++;
     try {
@@ -3497,16 +3499,19 @@ export class DynamicViewsGridView extends CardViewShared {
     return result;
   }
 
-  /** Move scrollTop by as far as the pinned card drifted during the pass, so it sits where it did. Guards that read no layout run ahead of the ones that do. */
-  private applyScrollPin(pin: ScrollPin): void {
-    if (this.isKeyScrollRunning()) return;
+  /** Whether a scroll pin's write would land in a scroll it must not touch. Reads no layout, so withScrollPin tests it before capturing anything. */
+  private isScrollPinWriteBlocked(): boolean {
+    if (this.isKeyScrollRunning()) return true;
     // The WebKit momentum guard: a scrollTop write mid-deceleration is overridden by it
-    if (
-      this.measureLane &&
+    return (
+      !!this.measureLane &&
       !this.touchActive &&
       performance.now() - this.lastTouchEndTime < MOMENTUM_GUARD_MS
-    )
-      return;
+    );
+  }
+
+  /** Move scrollTop by as far as the pinned card drifted during the pass, so it sits where it did. withScrollPin has already tested the guards that read no layout. */
+  private applyScrollPin(pin: ScrollPin): void {
     const from = this.scrollEl.scrollTop;
     // At the top edge the top row stays the top: pinning the second row there would scroll the top row's changed height out above the pane
     if (from <= 1) return;
@@ -3947,19 +3952,14 @@ export class DynamicViewsGridView extends CardViewShared {
   }
 
   private getVirtualRects(): VirtualCardRect[] {
-    return this.virtualItems.map((item, arrayIndex) => {
-      // Add group offset to y for absolute positioning.
-      // Without this, all groups overlap near y=0.
-      const groupOffsetY = this.cachedGroupOffsets.get(item.groupKey) ?? 0;
-      return {
-        index: arrayIndex, // Array position — stable identity
-        x: item.x, // Already absolute (groups span full width via subgrid)
-        y: item.y + groupOffsetY, // Convert group-local to absolute
-        width: item.width,
-        height: item.height,
-        el: item.el,
-      };
-    });
+    return this.virtualItems.map((item, arrayIndex) =>
+      // x is already absolute (groups span full width via subgrid). The group offset converts the group-local y to absolute; without it, all groups overlap near y=0.
+      toVirtualCardRect(
+        item,
+        arrayIndex,
+        this.cachedGroupOffsets.get(item.groupKey) ?? 0
+      )
+    );
   }
 
   protected mountVirtualItemByIndex(arrayIndex: number): HTMLElement | null {

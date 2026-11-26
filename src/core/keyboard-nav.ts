@@ -10,6 +10,8 @@
  */
 
 import { afterTwoFrames } from '../utils/after-two-frames';
+import { parseCssTimeMs } from '../utils/css-time';
+import { isEditableKeyTarget } from '../utils/editable-target';
 import { getOwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
 import { hasOpenViewer } from './image-viewer';
@@ -19,20 +21,32 @@ import {
 } from './scroll-gradient';
 import { watchUserScrollIntent } from './user-scroll-intent';
 
-const CARD_SELECTOR = '.card';
+const CARD_CLASS = 'card';
+const CARD_SELECTOR = `.${CARD_CLASS}`;
+const GROUP_SECTION_SELECTOR = '.dynamic-views-group-section';
+const GROUP_HEADING_SELECTOR = '.bases-group-heading';
+/** Ungrouped Masonry's flat card container, which its top row is measured against. */
+const MASONRY_CONTAINER_SELECTOR = '.masonry-container';
+const MASONRY_VIEW_SELECTOR = '.dynamic-views-masonry';
+/** Either card view's container, the element that carries `_keyboardNavActive`. */
+const CARD_VIEW_CONTAINER_SELECTOR = `${MASONRY_VIEW_SELECTOR}, .dynamic-views-grid`;
+const MODAL_CONTAINER_SELECTOR = '.modal-container';
+const OPEN_IMAGE_VIEWER_SELECTOR =
+  '.dynamic-views-image-embed.is-zoomed:not([data-closing])';
+
+const ARROW_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
 /** Tolerance in pixels for same-column detection (handles floating point variance) */
 const COLUMN_TOLERANCE = 5;
 
-/** How the post-scroll correction watches for drift: this many samples at this
- *  interval, covering the frames in which late mounts finish shifting content.
- *  Long enough for the 27px drift measured after an instant reveal, short enough
- *  that a correction still reads as part of the same keypress. */
-// Enough samples to outlast a smooth scroll, since the correction below now
-// waits for the animation to stop before judging it. It exits early the moment
-// the position settles correctly, so the ceiling costs nothing in the common case.
+/** Ceiling on the post-scroll correction's samples. The correction judges only a stopped scroll, so the window must outlast a smooth scroll and then cover the frames in which late mounts finish shifting content: long enough for the 27px drift measured after an instant reveal, short enough that a correction still reads as part of the same keypress. A landing that holds exits after SETTLED_SAMPLES_TO_EXIT, so only a scroll that keeps moving reaches the ceiling. */
 const SCROLL_SETTLE_SAMPLES = 12;
+
+/** Interval between the post-scroll correction's samples. */
 const SCROLL_SETTLE_INTERVAL_MS = 120;
+
+/** Consecutive settled, in-tolerance samples after which the correction stops watching: 360ms past the scroll's stop. Measured in both views after a 5000px smooth reveal, the target never moved once the scroll stopped, so a short window loses nothing while the ceiling still waits out a scroll that keeps moving. */
+const SETTLED_SAMPLES_TO_EXIT = 3;
 
 /** How far a revealed element may drift from where the scroll left it before a
  *  correction is issued. Wide enough to ignore subpixel rounding, far below the
@@ -65,21 +79,39 @@ interface NavRect {
   group?: number;
 }
 
-interface CardRect extends NavRect {
-  card: HTMLElement;
+/** A card's navigation rect, mounted or not, in the view's own coordinates. Already in the shape the navigation maths reads, so a view's array is navigated as given. */
+export interface VirtualCardRect extends NavRect {
+  index: number;
+  el: HTMLElement | null;
 }
 
-/** Stored card position for virtual scrolling keyboard navigation */
-export interface VirtualCardRect {
-  index: number;
+/** The box a view stores for every card, mounted or not, with `y` relative to the card's group. */
+interface StoredCardBox {
   x: number;
   y: number;
   width: number;
   height: number;
   el: HTMLElement | null;
-  /** Display-order group ordinal — see NavRect.group. Masonry only; Grid's
-   *  own getVirtualRects leaves it unset because Grid never reads it. */
-  group?: number;
+}
+
+/** A view's stored card box as a navigation rect, the one derivation both views share. `offsetY` lifts the group-local `y` into the view's coordinates. */
+export function toVirtualCardRect(
+  box: StoredCardBox,
+  index: number,
+  offsetY: number,
+  group?: number
+): VirtualCardRect {
+  const top = box.y + offsetY;
+  return {
+    index,
+    el: box.el,
+    left: box.x,
+    top,
+    bottom: top + box.height,
+    centerX: box.x + box.width / 2,
+    centerY: top + box.height / 2,
+    group,
+  };
 }
 
 /**
@@ -105,8 +137,8 @@ function isSameColumn(leftA: number, leftB: number): boolean {
  *  one column over scores better than nothing at all.
  *
  *  Overlap rather than a shared row: Masonry has no rows, its columns are staggered and
- *  its cards differ in height, so any centre-line or top-edge test would leave Right and
- *  Left dead there. Neighbouring columns still overlap vertically, which is the property
+ *  its cards differ in height, so any center-line or top-edge test would leave Right and
+ *  Left dead there. Neighboring columns still overlap vertically, which is the property
  *  that actually means "beside". A card with nothing overlapping it — the bottom of the
  *  tallest column — correctly goes nowhere. */
 function overlapsVertically(a: NavRect, b: NavRect): boolean {
@@ -116,94 +148,52 @@ function overlapsVertically(a: NavRect, b: NavRect): boolean {
 /**
  * Handle arrow key navigation between cards using 2D spatial positioning.
  *
- * When `virtualRects` is provided, uses stored positions for all items
- * (including unmounted ones) instead of querying the DOM. If the target card
- * is unmounted, calls `onMountItem` to mount it before focusing.
+ * Navigates the view's stored positions for every card, mounted or not, rather
+ * than querying the DOM. If the target card is unmounted, calls `onMountItem`
+ * to mount it before focusing.
  *
  * @param e - KeyboardEvent from keydown handler
  * @param currentCard - Currently focused card element
- * @param container - Parent container holding all cards
- * @param onNavigate - Optional callback when navigation occurs
- * @param virtualRects - Stored positions for all cards (virtual scrolling)
+ * @param onNavigate - Callback when navigation occurs, before the target takes focus
+ * @param virtualRects - Stored positions for all cards, from the view's getVirtualRects
  * @param onMountItem - Callback to mount an unmounted card (returns mounted element)
  */
 export function handleArrowNavigation(
   e: KeyboardEvent,
   currentCard: HTMLElement,
-  container: HTMLElement,
-  onNavigate?: (targetCard: HTMLElement, index: number) => void,
-  virtualRects?: readonly VirtualCardRect[],
-  onMountItem?: (index: number) => HTMLElement | null
+  onNavigate: (targetCard: HTMLElement, index: number) => void,
+  virtualRects: readonly VirtualCardRect[],
+  onMountItem: (index: number) => HTMLElement | null
 ): void {
-  // Virtual scrolling path: use stored positions for all items
-  if (virtualRects?.length) {
-    handleVirtualArrowNavigation(
-      e,
-      currentCard,
-      virtualRects,
-      onNavigate,
-      onMountItem
-    );
-    return;
-  }
+  if (virtualRects.length <= 1) return;
+  const currentIndex = virtualRects.findIndex((r) => r.el === currentCard);
+  if (currentIndex === -1) return;
 
-  // DOM-based path: query mounted cards
-  const cards = Array.from(
-    container.querySelectorAll<HTMLElement>(CARD_SELECTOR)
-  );
-  const currentIndex = cards.indexOf(currentCard);
-
-  if (currentIndex === -1 || cards.length <= 1) return;
-
-  // Batch all getBoundingClientRect calls to avoid layout thrashing.
-  // Group ordinals come from each card's enclosing group section, assigned in
-  // the document order querySelectorAll already returned them in — needed for
-  // column-only navigation across a group boundary (see findColumnOnlyVerticalTarget
-  // and findColumnOnlyHorizontalTarget).
-  const groupOrdinals = new Map<Element, number>();
-  const cardRects: CardRect[] = cards.map((card) => {
-    const rect = card.getBoundingClientRect();
-    const section = card.closest('.dynamic-views-group-section');
-    let group: number | undefined;
-    if (section) {
-      group = groupOrdinals.get(section) ?? groupOrdinals.size;
-      groupOrdinals.set(section, group);
-    }
-    return {
-      card,
-      left: rect.left,
-      top: rect.top,
-      bottom: rect.top + rect.height,
-      centerX: rect.left + rect.width / 2,
-      centerY: rect.top + rect.height / 2,
-      group,
-    };
-  });
-
-  const current = cardRects[currentIndex];
-  const targetIdx = findNavigationTarget(
+  const targetIndex = findNavigationTarget(
     e.key,
-    current,
-    cardRects,
+    virtualRects[currentIndex],
+    virtualRects,
     currentIndex,
     hasRowLayout(currentCard)
   );
+  if (targetIndex < 0) return;
 
-  if (targetIdx >= 0) {
-    const targetCard = cards[targetIdx];
-    const block = planCardReveal(targetCard, e.key);
-    // Reveal before the callback, never after: under content-visibility: hidden
-    // the card measures clientWidth 0, so any measurement the callback runs finds
-    // nothing to measure.
-    targetCard.classList.remove(CONTENT_HIDDEN_CLASS);
-    // The view's reveal catches up only the cards it un-hides itself, so the rows a gradient pass skipped while this one was hidden are refreshed here
-    if (hasStaleScrollGradients(targetCard)) {
-      initializeScrollGradientsForCards([targetCard]);
-    }
-    onNavigate?.(targetCard, targetIdx);
-    targetCard.focus({ preventScroll: true });
-    revealCard(targetCard, block, e.repeat);
+  const target = virtualRects[targetIndex];
+  const targetEl = target.el ?? onMountItem(target.index);
+  if (!targetEl) return;
+
+  const plan = planCardReveal(targetEl, e.key);
+  // Un-hide before the callback, never after: under content-visibility: hidden
+  // the card measures clientWidth 0, so any measurement the callback runs finds
+  // nothing to measure.
+  targetEl.classList.remove(CONTENT_HIDDEN_CLASS);
+  // The view's own un-hide pass catches up only the cards it un-hides itself, so the rows a gradient pass skipped while this one was hidden are refreshed here
+  if (hasStaleScrollGradients(targetEl)) {
+    initializeScrollGradientsForCards([targetEl]);
   }
+  onNavigate(targetEl, target.index);
+  targetEl.focus({ preventScroll: true });
+  revealCard(targetEl, plan, e.repeat);
 }
 
 /** The scroll port a card sits in. Found by walking up rather than by naming a
@@ -224,18 +214,22 @@ function findScrollPort(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** Whether a card lies wholly inside the port, so revealing it needs no scroll. */
+function isWhollyInside(cardRect: DOMRect, portRect: DOMRect): boolean {
+  return cardRect.top >= portRect.top && cardRect.bottom <= portRect.bottom;
+}
+
 /** Where the vertical-reveal rules land a card that is not fully visible in
  *  `port` — the rule `planCardReveal`'s vertical branch and `revealIfClipped`
  *  both need, extracted so it lives in one place. Null means the card is
  *  already fully visible, so no scroll is needed at all; a caller that wants
- *  the browser's own minimal scroll for that case substitutes `nearest`. */
+ *  the browser's own minimal scroll for that case substitutes `nearest`, as
+ *  revealCard does while an earlier reveal is still in flight. */
 export function verticalRevealBlock(
   cardRect: DOMRect,
   portRect: DOMRect
 ): 'start' | 'end' | null {
-  const fullyVisible =
-    cardRect.top >= portRect.top && cardRect.bottom <= portRect.bottom;
-  if (fullyVisible) return null;
+  if (isWhollyInside(cardRect, portRect)) return null;
   // A card taller than the port can show one edge or the other, never both.
   // The top edge wins — it is the invariant every other direction upholds, and
   // bottom-aligning an oversized card would push its title off the screen.
@@ -249,19 +243,26 @@ export function verticalRevealBlock(
   return cardRect.top < portRect.top ? 'start' : 'end';
 }
 
+/** Where a press's target lands, and the scroll port it lands in, found once per press. */
+export interface CardRevealPlan {
+  /** Where `scrollIntoView` puts the target, or null when it already lies wholly inside the port. */
+  block: ScrollLogicalPosition | null;
+  /** The target's scroll port, or null when no ancestor scrolls. */
+  port: HTMLElement | null;
+}
+
 /** Where `scrollIntoView` should put a card the navigation just landed on.
  *
- *  A fully visible target always keeps the minimal `nearest` scroll. Otherwise
- *  the answer depends on the direction of travel — see the comments in the body.
+ *  A fully visible target needs no scroll and gets a null block, except a card
+ *  arriving in the view's top row, which goes to the very top. Otherwise the
+ *  answer depends on the direction of travel — see the comments in the body.
  *
  *  MUST be called before `focus()`, which scrolls the element itself unless
  *  passed `preventScroll` and would otherwise decide this question first. */
-export function planCardReveal(
-  card: HTMLElement,
-  key: string
-): ScrollLogicalPosition {
+export function planCardReveal(card: HTMLElement, key: string): CardRevealPlan {
   const port = findScrollPort(card);
-  if (!port) return 'nearest';
+  // Nothing to measure against, so the browser's own minimal scroll is the only safe reveal
+  if (!port) return { block: 'nearest', port };
   const portRect = port.getBoundingClientRect();
   const cardRect = card.getBoundingClientRect();
 
@@ -275,9 +276,9 @@ export function planCardReveal(
     // card itself is already in view: revealCard scrolls to zero for it, and
     // stopping anywhere short leaves the heading or the view's inset clipped.
     if (key === 'ArrowUp' && port.scrollTop > 0 && isInViewTopRow(card)) {
-      return 'start';
+      return { block: 'start', port };
     }
-    return verticalRevealBlock(cardRect, portRect) ?? 'nearest';
+    return { block: verticalRevealBlock(cardRect, portRect), port };
   }
 
   // Horizontal movement guarantees only that the card's TOP edge is visible.
@@ -287,7 +288,11 @@ export function planCardReveal(
   // fits and `nearest` may settle on the bottom edge instead. Top-aligning only
   // when the top is actually out of view keeps a sideways press from scrolling
   // further than the invariant needs.
-  return cardRect.top < portRect.top ? 'start' : 'nearest';
+  if (cardRect.top < portRect.top) return { block: 'start', port };
+  return {
+    block: isWhollyInside(cardRect, portRect) ? null : 'nearest',
+    port,
+  };
 }
 
 /** What to align to the top of the port.
@@ -301,14 +306,14 @@ export function planCardReveal(
  *  heading's own, and aligning the wrapper takes the heading's margins with it.
  *
  *  "Starts its group" is the card's offset within the section rather than a row
- *  index, because on the virtualised path a group's earlier rows may be
+ *  index, because on the virtualized path a group's earlier rows may be
  *  unmounted and a row test would misread a card deep in the group as its
  *  first. One card height separates the two cases with room to spare —
  *  measured, a first-row card sits ~46px into its section and a second-row card
  *  ~344px, against card heights of 286px. */
 function findRevealAnchor(card: HTMLElement): HTMLElement {
-  const section = card.closest<HTMLElement>('.dynamic-views-group-section');
-  if (!section?.querySelector('.bases-group-heading')) return card;
+  const section = card.closest<HTMLElement>(GROUP_SECTION_SELECTOR);
+  if (!section?.querySelector(GROUP_HEADING_SELECTOR)) return card;
   return isInFirstRowOf(card, section) ? section : card;
 }
 
@@ -323,13 +328,13 @@ function isInFirstRowOf(card: HTMLElement, scope: HTMLElement): boolean {
 /** Whether a card is in the view's top row: the first row of the first group,
  *  or of an ungrouped view, so that only the view's own inset lies above it.
  *  Read from the group structure rather than from which cards are mounted,
- *  because on the virtualised path a group above may simply have none mounted. */
+ *  because on the virtualized path a group above may simply have none mounted. */
 function isInViewTopRow(card: HTMLElement): boolean {
-  const section = card.closest<HTMLElement>('.dynamic-views-group-section');
+  const section = card.closest<HTMLElement>(GROUP_SECTION_SELECTOR);
   // Ungrouped Masonry is flat: its cards sit straight in the container
   if (!section) {
     // Not parentElement — a Masonry card's parent is its slot, whose rect is 0,0,0x0.
-    const scope = card.closest<HTMLElement>('.masonry-container');
+    const scope = card.closest<HTMLElement>(MASONRY_CONTAINER_SELECTOR);
     return !!scope && isInFirstRowOf(card, scope);
   }
   // Any group above disqualifies it, a folded one included: scrolling to zero
@@ -340,7 +345,7 @@ function isInViewTopRow(card: HTMLElement): boolean {
     previous;
     previous = previous.previousElementSibling
   ) {
-    if (previous.matches('.dynamic-views-group-section')) return false;
+    if (previous.matches(GROUP_SECTION_SELECTOR)) return false;
   }
   return isInFirstRowOf(card, section);
 }
@@ -364,6 +369,39 @@ function isClipped(card: HTMLElement, port: HTMLElement): boolean {
   return cardRect.top < portRect.top || cardRect.bottom > portRect.bottom;
 }
 
+/** One reveal, from its scroll's issue to the end of its drift correction. */
+interface RevealToken {
+  /** The card the reveal brings into view. */
+  card: HTMLElement;
+  /** The correction's next sample, or null while none is scheduled. */
+  sampleTimer: number | null;
+  /** Ends the correction's user-scroll-intent watch, or null while none runs. */
+  disposeIntentWatch: (() => void) | null;
+}
+
+/** The reveal still in flight — its two-frame step pending, or its scroll or drift correction still running — or null once it finishes or is canceled. Every deferred step checks this one token, so whatever supersedes or cancels a reveal stops all of it: a correction samples for up to SCROLL_SETTLE_SAMPLES intervals, which outlasts a fast key repeat, and left running it re-asserted the PREVIOUS card's edge in the middle of the new card's scroll, so the view visibly fought itself (the "jumps around frantically" report). A superseded two-frame step pulled the pane back to a card focus had left the same way. */
+let inFlightReveal: RevealToken | null = null;
+
+/** End `token`'s reveal while it is still the one in flight, by cancellation or because it ran to a conclusion. A no-op for a superseded token, whose sample timer and watch were already cleared when it was superseded. */
+function endReveal(token: RevealToken): void {
+  if (inFlightReveal !== token) return;
+  inFlightReveal = null;
+  if (token.sampleTimer !== null) window.clearTimeout(token.sampleTimer);
+  token.sampleTimer = null;
+  token.disposeIntentWatch?.();
+  token.disposeIntentWatch = null;
+}
+
+/** Stop the reveal in flight: its pending two-frame step, its scroll's re-assert and its drift correction alike. */
+export function cancelPendingReveal(): void {
+  if (inFlightReveal) endReveal(inFlightReveal);
+}
+
+/** Whether `card`'s reveal is still bringing it into view. */
+function isRevealInFlight(card: HTMLElement): boolean {
+  return inFlightReveal?.card === card;
+}
+
 /** Re-assert a scroll after the layout around it settles, because the target
  *  moves underneath it. Scrolling mounts the cards it passes, and those mounts
  *  change the content above the target after the scroll has been issued.
@@ -381,51 +419,67 @@ function isClipped(card: HTMLElement, port: HTMLElement): boolean {
  *  the drift, finds nothing wrong and cancels the check.
  *
  *  The aligned modes are judged against the edge the scroll was aiming for, not
- *  against where the element sat when the scroll was issued: every reveal is
- *  smooth, so at that moment it had not moved yet, and the old "has it moved
- *  since" test fired after every smooth `start`, snapping a landing that was
+ *  against where the element sat when the scroll was issued: a first press's
+ *  reveal is smooth, so at that moment it had not moved yet, and the old "has it
+ *  moved since" test fired after every smooth `start`, snapping a landing that was
  *  only 0.5px off — one device pixel, seen as an overshoot and snap back. At
- *  most one correction, taken instantly so it cannot restart the race. */
-/**
- * The correction scheduled by the most recent reveal, so the next reveal can
- * cancel it.
+ *  most one correction, taken instantly so it cannot restart the race.
  *
- * A correction samples for up to SCROLL_SETTLE_SAMPLES intervals, which outlasts
- * a fast key repeat. Left running, it re-asserts the PREVIOUS card's edge in the
- * middle of the new card's scroll and the view visibly fights itself — the
- * "jumps around frantically" report. One reveal, one live correction.
- */
-let pendingCorrection: number | null = null;
-
-/** Disposer for the current correction's user-scroll-intent watch, or null
- *  between corrections — see correctAfterScroll. */
-let pendingCorrectionIntentDispose: (() => void) | null = null;
-
-/** Also the natural-completion path out of a running correction: once check()
- *  has run to a conclusion, there is by definition no pending correction left. */
-function cancelPendingCorrection(): void {
-  pendingCorrectionIntentDispose?.();
-  pendingCorrectionIntentDispose = null;
-  if (pendingCorrection === null) return;
-  window.clearTimeout(pendingCorrection);
-  pendingCorrection = null;
-}
-
+ *  A landing that holds for SETTLED_SAMPLES_TO_EXIT samples in a row ends the watch early. A null `block` judges nothing: the top row's scroll to zero is watched only so its reveal stays in flight until it stops. */
 function correctAfterScroll(
+  token: RevealToken,
   el: HTMLElement,
   port: HTMLElement,
-  block: ScrollLogicalPosition
+  block: ScrollLogicalPosition | null
 ): void {
   const win = getOwnerWindow(el);
+  // Read once: scroll padding and margin do not change while one reveal runs, and each read resolves style
+  const portStyle = win.getComputedStyle(port);
+  // `start` puts the top of the element's scroll-margin box on the port's
+  // padding edge, so a group section, whose scroll margin cancels part of
+  // the padding, is judged against its own landing line.
+  const startLine =
+    block === 'start'
+      ? (parseFloat(portStyle.scrollPaddingTop) || 0) +
+        (parseFloat(win.getComputedStyle(el).scrollMarginTop) || 0)
+      : 0;
+  const endPadding =
+    block === 'end' ? parseFloat(portStyle.scrollPaddingBottom) || 0 : 0;
   let remaining = SCROLL_SETTLE_SAMPLES;
+  let settledInPlace = 0;
   let previousScrollTop = Number.NaN;
   const schedule = () => {
     // `window`, NOT the card's own window: a timer scheduled on a popout is destroyed when it closes, and check() already stands down once the card is gone
-    pendingCorrection = window.setTimeout(check, SCROLL_SETTLE_INTERVAL_MS);
+    token.sampleTimer = window.setTimeout(check, SCROLL_SETTLE_INTERVAL_MS);
+  };
+  const isOffTarget = (judged: ScrollLogicalPosition): boolean => {
+    const portRect = port.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    // `nearest` corrects only a card that genuinely does not fit; nudging one
+    // that is merely off-center would undo its deliberate minimal scroll. The
+    // two aligned modes are held to their exact edge instead, because a smooth
+    // scroll settling a few pixels short leaves a visible misalignment that
+    // `isClipped` is happy with — measured at 14-23px below a `scroll-padding`
+    // of 8 before this branch existed.
+    if (judged === 'start') {
+      return (
+        Math.abs(elRect.top - portRect.top - startLine) > SCROLL_DRIFT_TOLERANCE
+      );
+    }
+    if (judged === 'end') {
+      // An oversized card never reaches here — planCardReveal sends it to
+      // `start` — so this can never fight a card that cannot fit.
+      return (
+        Math.abs(
+          elRect.bottom - portRect.top - (portRect.height - endPadding)
+        ) > SCROLL_DRIFT_TOLERANCE
+      );
+    }
+    return isClipped(el, port);
   };
   const check = () => {
-    pendingCorrection = null;
-    if (!el.isConnected) return cancelPendingCorrection();
+    token.sampleTimer = null;
+    if (!el.isConnected) return endReveal(token);
     // Judge only a STOPPED scroll. Correcting mid-animation re-scrolls instantly
     // and the smooth scroll then carries on to its own target, overriding the
     // correction — which is why bottom-aligned cards kept settling 14-22px short
@@ -433,56 +487,27 @@ function correctAfterScroll(
     const settled = port.scrollTop === previousScrollTop;
     previousScrollTop = port.scrollTop;
     if (!settled) {
+      settledInPlace = 0;
       if (--remaining > 0) schedule();
-      else cancelPendingCorrection();
+      else endReveal(token);
       return;
     }
-    const portRect = port.getBoundingClientRect();
-    const elRect = el.getBoundingClientRect();
-    // `nearest` corrects only a card that genuinely does not fit; nudging one
-    // that is merely off-centre would undo its deliberate minimal scroll. The
-    // two aligned modes are held to their exact edge instead, because a smooth
-    // scroll settling a few pixels short leaves a visible misalignment that
-    // `isClipped` is happy with — measured at 14-23px below a `scroll-padding`
-    // of 8 before this branch existed.
-    let needed: boolean;
-    if (block === 'start') {
-      // `start` puts the top of the element's scroll-margin box on the port's
-      // padding edge, so a group section, whose scroll margin cancels part of
-      // the padding, is judged against its own landing line.
-      const target =
-        (parseFloat(win.getComputedStyle(port).scrollPaddingTop) || 0) +
-        (parseFloat(win.getComputedStyle(el).scrollMarginTop) || 0);
-      needed =
-        Math.abs(elRect.top - portRect.top - target) > SCROLL_DRIFT_TOLERANCE;
-    } else if (block === 'end') {
-      // An oversized card never reaches here — planCardReveal sends it to
-      // `start` — so this can never fight a card that cannot fit.
-      const padding =
-        parseFloat(
-          getOwnerWindow(el).getComputedStyle(port).scrollPaddingBottom
-        ) || 0;
-      needed =
-        Math.abs(elRect.bottom - portRect.top - (portRect.height - padding)) >
-        SCROLL_DRIFT_TOLERANCE;
-    } else {
-      needed = isClipped(el, port);
-    }
-    if (needed) {
+    if (block !== null && isOffTarget(block)) {
       el.scrollIntoView({ block, behavior: 'auto' });
-      return cancelPendingCorrection();
+      return endReveal(token);
     }
-    if (--remaining > 0) schedule();
-    else cancelPendingCorrection();
+    if (++settledInPlace >= SETTLED_SAMPLES_TO_EXIT || --remaining <= 0) {
+      return endReveal(token);
+    }
+    schedule();
   };
   // A genuine user scroll must abort the correction instantly rather than have
   // it re-assert over the input — the scroll event itself can't tell the two
   // apart (see user-scroll-intent.ts) — so this watches the port for the
-  // correction's whole lifetime, across every sample until it completes or is
-  // superseded by the next reveal's own cancelPendingCorrection() call.
-  pendingCorrectionIntentDispose = watchUserScrollIntent(
-    port,
-    cancelPendingCorrection
+  // correction's whole lifetime, across every sample until it completes or its
+  // reveal is canceled.
+  token.disposeIntentWatch = watchUserScrollIntent(port, () =>
+    endReveal(token)
   );
   schedule();
 }
@@ -500,56 +525,72 @@ export function revealIfClipped(card: HTMLElement): void {
     card.getBoundingClientRect(),
     port.getBoundingClientRect()
   );
-  if (block) revealCard(card, block);
+  if (block) revealCard(card, { block, port });
 }
 
-/** Counts reveals, so a reveal still waiting out its two frames stands down once a newer one has taken over instead of pulling the pane back to a card focus has left. */
-let revealGeneration = 0;
-
-/** Run the planned scroll. `held` marks a key-repeat press — see the held branch. */
+/** Run a press's planned scroll. `held` marks a key-repeat press.
+ *
+ *  - **Held key**: jumps instantly in the same task as the focus, then re-asserts the jump instantly two frames out.
+ *  - **First press, `nearest`**: scrolls smoothly at once.
+ *  - **First press, `start` / `end`**: scrolls smoothly two frames out.
+ *
+ *  `start` and `end` wait two frames on the smooth path, and a held key's jump is re-asserted after them, because reaching an off-screen card on the virtualized path mounts it first, and the mount's own layout work — placeholder heights, row recomputation, the scroll compensation that keeps the anchor still — lands after the call and overrode an immediate scroll.
+ *
+ *  A target already wholly inside the port scrolls nowhere, unless an earlier reveal is still in flight. */
 function revealCard(
   card: HTMLElement,
-  block: ScrollLogicalPosition,
+  plan: CardRevealPlan,
   held = false
 ): void {
-  cancelPendingCorrection();
-  const generation = ++revealGeneration;
-  const port = findScrollPort(card);
-  const isStale = () => !card.isConnected || generation !== revealGeneration;
+  const earlierRevealInFlight = !!inFlightReveal?.card.isConnected;
+  // Superseded in every case, a target needing no scroll included: left running, an earlier reveal would pull the pane back to a card focus has left
+  cancelPendingReveal();
+  // An earlier reveal's smooth scroll keeps animating after its token is canceled and can carry a target that is in view now out of it, and only a fresh `nearest` scroll replaces that animation. With nothing in flight the pane is at rest, so a wholly visible target needs neither scroll nor correction.
+  if (plan.block === null && !earlierRevealInFlight) return;
+  const block = plan.block ?? 'nearest';
+  const { port } = plan;
+  const token: RevealToken = {
+    card,
+    sampleTimer: null,
+    disposeIntentWatch: null,
+  };
+  inFlightReveal = token;
+  const frameOptions = {
+    isStale: () => !card.isConnected || inFlightReveal !== token,
+    onStale: () => endReveal(token),
+  };
+  const alignAndCorrect = (behavior: ScrollBehavior): void => {
+    const anchor = alignCardForReveal(card, port, block, behavior);
+    if (!port) return endReveal(token);
+    // A null anchor is the top row's scroll to zero, which has nothing to correct but is still watched until it stops, so its reveal stays in flight while it animates
+    correctAfterScroll(token, anchor ?? card, port, anchor ? block : null);
+  };
 
   if (held) {
     // A held key repeats every 30-80ms, and each repeat restarted the smooth scroll from rest before it gathered speed: measured at the 75ms macOS repeat, the pane gained ~35px per repeat against a ~140px row, leaving the ring 2310px below the pane in Grid and 201px in Masonry. Jumping in the same task as the focus lands every repeat before the next paint, so the ring never leaves the pane.
+    // So card-view-shared's key-scroll guard (onScrollKey) takes no stamp from a Left/Right repeat. An Up/Down repeat still stamps it: with no card focused, that repeat is a native smooth scroll
     alignCardForReveal(card, port, block, 'instant');
-    // Re-asserted after two frames, for the mount layout work that lands after this call — see the `start` notes on alignCardForReveal
+    // Re-asserted after two frames, for the mount layout work that lands after this call — see revealCard's docblock
     afterTwoFrames(
       getOwnerWindow(card),
-      () => {
-        const anchor = alignCardForReveal(card, port, block, 'instant');
-        if (port && anchor) correctAfterScroll(anchor, port, block);
-      },
-      { isStale }
+      () => alignAndCorrect('instant'),
+      frameOptions
     );
     return;
   }
   if (block === 'nearest') {
-    card.scrollIntoView({ block, behavior: 'smooth' });
-    if (port) correctAfterScroll(card, port, 'nearest');
+    alignAndCorrect('smooth');
     return;
   }
   afterTwoFrames(
     getOwnerWindow(card),
-    () => {
-      // Always animated. A wholly-off-screen target used to jump instantly, on the theory that a smooth scroll would crawl across the distance, but the branch keyed off whether the PREVIOUS card happened to leave the target a pixel inside the pane or a pixel outside it — measured flipping between a 32-frame animation and a 2-frame jump over a 4px difference, which reads as random. Chromium caps smooth-scroll duration rather than scaling it with distance, so the long case it protected costs little.
-      const anchor = alignCardForReveal(card, port, block, 'smooth');
-      if (port && anchor) correctAfterScroll(anchor, port, block);
-    },
-    { isStale }
+    // Always animated. A wholly-off-screen target used to jump instantly, on the theory that a smooth scroll would crawl across the distance, but the branch keyed off whether the PREVIOUS card happened to leave the target a pixel inside the pane or a pixel outside it — measured flipping between a 32-frame animation and a 2-frame jump over a 4px difference, which reads as random. Chromium caps smooth-scroll duration rather than scaling it with distance, so the long case it protected costs little.
+    () => alignAndCorrect('smooth'),
+    frameOptions
   );
 }
 
-/** Scroll the pane so `card` sits at `block`. Returns the element the scroll aligned, which the drift correction then watches, or null when the view's top row went to the very top.
- *
- *  `start` and `end` run two frames after the focus on the smooth path: reaching an off-screen card on the virtualised path mounts it first, and the mount's own layout work — placeholder heights, row recomputation, the scroll compensation that keeps the anchor still — lands after the call and overrode an immediate scroll. */
+/** Scroll the pane so `card` sits at `block`. Returns the element the scroll aligned, which the drift correction then watches, or null when the view's top row went to the very top. */
 function alignCardForReveal(
   card: HTMLElement,
   port: HTMLElement | null,
@@ -580,7 +621,7 @@ function alignCardForReveal(
 function findBestTargetIndex(
   key: string,
   current: NavRect,
-  candidates: NavRect[],
+  candidates: readonly NavRect[],
   currentIndex: number,
   requireSameColumn = true,
   groupFilter?: number
@@ -692,12 +733,12 @@ function isVerticalKey(key: string): boolean {
  *  A fixed fraction of the card height cannot: the Card gap slider runs to
  *  64px, so a 200px card would give a tolerance of 50 and fail the lower
  *  bound, sending Masonry sideways on a straight-down press. Reaches that
- *  clamped to zero are excluded — an overlapping neighbour says nothing about
+ *  clamped to zero are excluded — an overlapping neighbor says nothing about
  *  the row spacing. */
 function gapBelow(
   key: string,
   current: NavRect,
-  candidates: NavRect[]
+  candidates: readonly NavRect[]
 ): number {
   let smallest = Infinity;
   for (const candidate of candidates) {
@@ -707,24 +748,6 @@ function gapBelow(
   return smallest === Infinity ? 0 : smallest;
 }
 
-/** Pick the card an arrow key should move to.
- *
- *  Vertical keys prefer a card in the same column, so a straight run down a column
- *  stays in that column even when a neighbouring one has a nearer card. But a column
- *  runs out — the last row is usually partial, and in Masonry the columns end at
- *  different heights — so both a strict same-column pass and a relaxed any-column
- *  pass always run for vertical keys, not only when the strict one finds nothing.
- *
- *  The strict pass's minimisation has no cap on reach, so left alone it would prefer
- *  a same-column card several rows down over the nearest row's off-column card,
- *  bypassing every row and group between. The strict candidate wins only when it
- *  does not reach meaningfully further than the relaxed one — "meaningfully" past
- *  the gap to the next row, from gapBelow — otherwise the relaxed candidate does,
- *  landing on the nearest row's closest column rather than skipping past it.
- *
- *  A zero-height `current` collapses that gap to 0 and degenerates to "always
- *  nearest". Not reachable in practice — the focused card is always mounted and
- *  measured — so this is left unguarded rather than papered over. */
 /**
  * Whether the card's layout has genuine ROWS, which decides if vertical
  * navigation may leave its column.
@@ -739,13 +762,31 @@ function gapBelow(
  * of a column is the end of the line; the rest is reached with Left/Right first.
  */
 function hasRowLayout(card: HTMLElement): boolean {
-  return !card.closest('.dynamic-views-masonry');
+  return !card.closest(MASONRY_VIEW_SELECTOR);
 }
 
+/** Pick the card an arrow key should move to.
+ *
+ *  Vertical keys prefer a card in the same column, so a straight run down a column
+ *  stays in that column even when a neighboring one has a nearer card. But a column
+ *  runs out — the last row is usually partial, and in Masonry the columns end at
+ *  different heights — so both a strict same-column pass and a relaxed any-column
+ *  pass always run for vertical keys, not only when the strict one finds nothing.
+ *
+ *  The strict pass's minimization has no cap on reach, so left alone it would prefer
+ *  a same-column card several rows down over the nearest row's off-column card,
+ *  bypassing every row and group between. The strict candidate wins only when it
+ *  does not reach meaningfully further than the relaxed one — "meaningfully" past
+ *  the gap to the next row, from gapBelow — otherwise the relaxed candidate does,
+ *  landing on the nearest row's closest column rather than skipping past it.
+ *
+ *  A zero-height `current` collapses that gap to 0 and degenerates to "always
+ *  nearest". Not reachable in practice — the focused card is always mounted and
+ *  measured — so this is left unguarded rather than papered over. */
 function findNavigationTarget(
   key: string,
   current: NavRect,
-  candidates: NavRect[],
+  candidates: readonly NavRect[],
   currentIndex: number,
   rowLayout: boolean
 ): number {
@@ -759,13 +800,6 @@ function findNavigationTarget(
       : findColumnOnlyHorizontalTarget(key, current, candidates, currentIndex);
   }
 
-  const sameColumn = findBestTargetIndex(
-    key,
-    current,
-    candidates,
-    currentIndex
-  );
-
   // Column-only layouts never leave the column on a vertical press, so the
   // relaxed pass below — which exists to find the nearest ROW — has nothing to
   // offer them. But a short group fills only its leftmost columns (Masonry
@@ -774,15 +808,15 @@ function findNavigationTarget(
   // reach this column — findColumnOnlyVerticalTarget walks one group at a
   // time instead, so a group without this column is entered, never skipped.
   if (!rowLayout) {
-    return findColumnOnlyVerticalTarget(
-      key,
-      current,
-      candidates,
-      currentIndex,
-      sameColumn
-    );
+    return findColumnOnlyVerticalTarget(key, current, candidates, currentIndex);
   }
 
+  const sameColumn = findBestTargetIndex(
+    key,
+    current,
+    candidates,
+    currentIndex
+  );
   const nearest = findBestTargetIndex(
     key,
     current,
@@ -809,17 +843,18 @@ function findNavigationTarget(
  *      the boundary just crossed (topmost going Down, bottommost going Up).
  *  No group ahead at all → no move.
  *
- *  Falls back to the plain strict result when group identity is missing —
- *  Grid's rects never carry one, and an ungrouped Masonry view has exactly one
- *  implicit group, so there is nothing to walk into. */
+ *  Falls back to the plain strict same-column search when group identity is
+ *  missing — an ungrouped Masonry view has exactly one implicit group, so
+ *  there is nothing to walk into. */
 function findColumnOnlyVerticalTarget(
   key: string,
   current: NavRect,
-  candidates: NavRect[],
-  currentIndex: number,
-  sameColumnFallback: number
+  candidates: readonly NavRect[],
+  currentIndex: number
 ): number {
-  if (current.group === undefined) return sameColumnFallback;
+  if (current.group === undefined) {
+    return findBestTargetIndex(key, current, candidates, currentIndex);
+  }
   const forward = key === 'ArrowDown';
 
   const inGroup = findBestTargetIndex(
@@ -855,7 +890,7 @@ function findColumnOnlyVerticalTarget(
 function nearestGroupAhead(
   fromGroup: number,
   forward: boolean,
-  candidates: NavRect[]
+  candidates: readonly NavRect[]
 ): number | undefined {
   let nearest: number | undefined;
   for (const candidate of candidates) {
@@ -877,7 +912,7 @@ function nearestGroupAhead(
  *  just crossed — topmost going Down, bottommost going Up. */
 function nearestColumnEntry(
   current: NavRect,
-  candidates: NavRect[],
+  candidates: readonly NavRect[],
   targetGroup: number,
   forward: boolean
 ): number {
@@ -921,7 +956,7 @@ function nearestColumnEntry(
 function findColumnOnlyHorizontalTarget(
   key: string,
   current: NavRect,
-  candidates: NavRect[],
+  candidates: readonly NavRect[],
   currentIndex: number
 ): number {
   const forward = key === 'ArrowRight';
@@ -961,64 +996,11 @@ function findColumnOnlyHorizontalTarget(
   return best;
 }
 
-/** Arrow navigation using stored virtual positions (works with unmounted cards) */
-function handleVirtualArrowNavigation(
-  e: KeyboardEvent,
-  currentCard: HTMLElement,
-  virtualRects: readonly VirtualCardRect[],
-  onNavigate?: (targetCard: HTMLElement, index: number) => void,
-  onMountItem?: (index: number) => HTMLElement | null
-): void {
-  // Find current card in virtual rects
-  const currentIdx = virtualRects.findIndex((r) => r.el === currentCard);
-  if (currentIdx === -1 || virtualRects.length <= 1) return;
-
-  // Build card rects from stored positions (container-relative coordinates)
-  const rects = virtualRects.map((r) => ({
-    left: r.x,
-    top: r.y,
-    bottom: r.y + r.height,
-    centerX: r.x + r.width / 2,
-    centerY: r.y + r.height / 2,
-    group: r.group,
-  }));
-
-  const current = rects[currentIdx];
-  const targetIdx = findNavigationTarget(
-    e.key,
-    current,
-    rects,
-    currentIdx,
-    hasRowLayout(currentCard)
-  );
-  if (targetIdx < 0) return;
-
-  const targetVirt = virtualRects[targetIdx];
-
-  // Mount if unmounted
-  let targetEl = targetVirt.el;
-  if (!targetEl && onMountItem) {
-    targetEl = onMountItem(targetVirt.index);
-  }
-  if (!targetEl) return;
-
-  const block = planCardReveal(targetEl, e.key);
-  // Reveal before the callback — see handleArrowNavigation.
-  targetEl.classList.remove(CONTENT_HIDDEN_CLASS);
-  // Stale row fades caught up here — see handleArrowNavigation.
-  if (hasStaleScrollGradients(targetEl)) {
-    initializeScrollGradientsForCards([targetEl]);
-  }
-  onNavigate?.(targetEl, targetVirt.index);
-  targetEl.focus({ preventScroll: true });
-  revealCard(targetEl, block, e.repeat);
-}
-
 /**
  * Check if a key is an arrow key
  */
 export function isArrowKey(key: string): boolean {
-  return ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key);
+  return ARROW_KEYS.has(key);
 }
 
 /**
@@ -1039,7 +1021,7 @@ export function isArrowKey(key: string): boolean {
  * Line numbers read against Obsidian 1.13.6; re-resolve by symbol.
  */
 function isModalOpen(doc: Document): boolean {
-  return !!doc.querySelector('.modal-container');
+  return !!doc.querySelector(MODAL_CONTAINER_SELECTOR);
 }
 
 /** Check if image viewer should block keyboard navigation for a container. */
@@ -1055,9 +1037,7 @@ export function isImageViewerBlockingNav(
   // blocking card navigation for those frames.
   // Any open image viewer blocks every view in its document: it covers the whole
   // window, so no card behind it is reachable whichever view owns it.
-  return !!doc.querySelector(
-    '.dynamic-views-image-embed.is-zoomed:not([data-closing])'
-  );
+  return !!doc.querySelector(OPEN_IMAGE_VIEWER_SELECTOR);
 }
 
 /**
@@ -1065,8 +1045,6 @@ export function isImageViewerBlockingNav(
  *
  * @property _keyboardNavActive - When true, shows focus ring on focused card.
  *   Set true on keyboard activation, false on mouse click, Escape, or focusout.
- * @property _intentionalFocus - Guards against focus event handlers rejecting
- *   programmatic focus changes. Set true before focus(), cleared on next frame.
  * @property _focusCleanup - Cleanup function for focusout listener, used to
  *   prevent duplicate handler registration on re-initialization.
  * @property _ringFadeTimer - Closes the window in which the ring may animate in.
@@ -1075,24 +1053,17 @@ export function isImageViewerBlockingNav(
  */
 export interface FocusManagedContainer extends HTMLElement {
   _keyboardNavActive?: boolean;
-  _intentionalFocus?: boolean;
   _focusCleanup?: () => void;
   _ringFadeTimer?: number;
   _navDeleteHold?: boolean;
   _navDeleteHoldTimer?: number;
 }
 
-/**
- * Initialize focus management on a container element.
- * Sets up focusout handler and initializes state.
- * Call this when container is created/re-created.
- * @returns Cleanup function to remove handlers
- */
 /** Class mirroring `_keyboardNavActive` so CSS can see it.
  *  The focus ring cannot key on `:focus-visible`: WebKit does not carry that
  *  state across a script-driven `focus()`, so arrow navigation — which is
  *  nothing but script-driven focus — drew no ring on iPadOS at all, except on
- *  cards at a grid edge where the arrow found no neighbour and focus never
+ *  cards at a grid edge where the arrow found no neighbor and focus never
  *  moved. Chromium carries it, which is why desktop looked correct. */
 const KEYBOARD_NAV_CLASS = 'dynamic-views-keyboard-nav';
 
@@ -1115,15 +1086,12 @@ const NAV_DELETE_HOLD_MS = 2000;
  *  from the container rather than hardcoded so a theme overriding Obsidian's
  *  `--anim-duration-fast` moves the JS window with it. */
 function readRingFadeMs(container: HTMLElement): number {
-  const raw = getOwnerWindow(container)
-    .getComputedStyle(container)
-    .getPropertyValue('--dynamic-views-anim-duration-fast')
-    .trim();
-  const value = parseFloat(raw);
-  if (!Number.isFinite(value) || value <= 0) return RING_FADE_FALLBACK_MS;
-  // A bare unitless number is not a valid duration, so anything that is not
-  // seconds is already milliseconds.
-  return raw.endsWith('ms') ? value : value * 1000;
+  const fadeMs = parseCssTimeMs(
+    getOwnerWindow(container)
+      .getComputedStyle(container)
+      .getPropertyValue('--dynamic-views-anim-duration-fast')
+  );
+  return fadeMs !== null && fadeMs > 0 ? fadeMs : RING_FADE_FALLBACK_MS;
 }
 
 /** Single writer for keyboard-nav visibility: the property drives JS decisions,
@@ -1151,6 +1119,10 @@ export function setKeyboardNavActive(
   // class mid-transition would cancel the fade, so the window outlasts it.
   if (!active) {
     container.classList.remove(RING_FADE_CLASS);
+    // A ring switched off has nothing left to reveal, so Escape, a click or focus leaving the view stops this view's pending scroll and correction from pulling the pane after a card the user has left. Another view's reveal is not this one's to stop.
+    if (inFlightReveal && container.contains(inFlightReveal.card)) {
+      cancelPendingReveal();
+    }
     return;
   }
   // A ring restored under the user rather than summoned by them must not fade in:
@@ -1168,7 +1140,7 @@ export function setKeyboardNavActive(
  *
  *  A confirmation modal takes focus off the card, and that focusout carries a
  *  null relatedTarget, so the container's own handler would deactivate nav —
- *  leaving a cancelled delete's card ringless once the modal hands focus back.
+ *  leaving a canceled delete's card ringless once the modal hands focus back.
  *  Holds for as long as the prompt is open. The cancel path releases it; a completed delete's render replaces the container instead, so completion only starts a ceiling — see lapseKeyboardNavHold. */
 export function holdKeyboardNavAcrossDelete(
   container: HTMLElement | null
@@ -1279,6 +1251,12 @@ export function holdsFocus(el: HTMLElement | null): boolean {
   return el.contains(el.ownerDocument.activeElement);
 }
 
+/**
+ * Initialize focus management on a container element.
+ * Sets up focusout handler and initializes state.
+ * Call this when container is created/re-created.
+ * @returns Cleanup function to remove handlers
+ */
 export function initializeContainerFocus(container: HTMLElement): () => void {
   const el = container as FocusManagedContainer;
 
@@ -1289,17 +1267,18 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
 
   // Initialize focus state
   setKeyboardNavActive(el, false);
-  el._intentionalFocus = false;
 
-  // Reset keyboard nav mode when focus leaves all cards
+  // Reset keyboard nav mode when focus leaves this view's cards
   const handleFocusout = (e: FocusEvent) => {
     // A delete in flight has parked focus on one of its prompts, so this
     // would strip the ring from a card the user may yet decide to keep.
     if (el._navDeleteHold) return;
     const relatedTarget = e.relatedTarget as HTMLElement | null;
-    // Only reset if focus is leaving to something that's not a card
-    // Use optional chaining for defensive access to classList
-    if (!relatedTarget?.classList?.contains('card')) {
+    // Only a card in THIS container keeps nav on: a card in another view is that view's to activate. `contains` rather than an `instanceof Node` test, which is false for a popout's elements; optional chaining on classList because a relatedTarget need not be an element.
+    if (!(
+      relatedTarget?.classList?.contains(CARD_CLASS) &&
+      el.contains(relatedTarget)
+    )) {
       setKeyboardNavActive(el, false);
     }
   };
@@ -1311,7 +1290,7 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
   // is a genuine key press the user did not aim at the card.
   const handleFocusin = (e: FocusEvent) => {
     const card = (e.target as HTMLElement | null)?.closest?.<HTMLElement>(
-      '.card'
+      CARD_SELECTOR
     );
     if (!card) return;
     if (card.dataset.viewerDismissing) return;
@@ -1345,7 +1324,10 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
  * Handles the initial activation of visible focus from arrow keys.
  *
  * Priority order:
- * 1. If any card is visibly focused, defer to that card's keydown handler
+ * 1. If any card is visibly focused, defer to that card's keydown handler —
+ *    unless its ring lies wholly outside its scroll pane with no reveal of it
+ *    still in flight, and another card holds hover intent: that card then takes
+ *    the press as in 2
  * 2. If hovering over a card, visibly focus that card
  * 3. If a card has DOM focus (but not visible), activate visible focus
  * 4. Otherwise, do nothing (let arrow keys scroll the page, etc.)
@@ -1356,7 +1338,6 @@ export function initializeContainerFocus(container: HTMLElement): () => void {
 export function setupHoverKeyboardNavigation(
   getHoveredCard: () => HTMLElement | null,
   getContainerRef: () => FocusManagedContainer | null,
-  setFocusableIndex: (index: number) => void,
   /** Runs for the press that STARTS navigation from a hovered card. That press is
    *  swallowed here, so the card's own keydown branch — which handles the preview
    *  for every later press — never sees it. */
@@ -1370,34 +1351,38 @@ export function setupHoverKeyboardNavigation(
 
     const containerRef = getContainerRef();
     const doc = containerRef?.ownerDocument ?? document;
+    const hoveredCard = getHoveredCard();
+    const activeEl = doc.activeElement as HTMLElement | null;
+    const focusedCard = activeEl?.classList.contains(CARD_CLASS)
+      ? activeEl
+      : null;
+
+    // Case 4: Not hovering and no card has DOM focus → do nothing. Settled before the guards below, which query the document, because it is the common case for an arrow pressed anywhere else in the window.
+    if (!hoveredCard?.isConnected && !focusedCard) return;
+    // An arrow typed into an editor or input belongs to it, even while a card holds hover intent
+    if (isEditableKeyTarget(e.target)) return;
     if (isImageViewerBlockingNav(containerRef)) return;
     if (isModalOpen(doc)) return;
 
-    const hoveredCard = getHoveredCard();
-    const activeEl = doc.activeElement as HTMLElement | null;
-    const isCardFocused = activeEl?.classList.contains('card');
-
     // Check the DOM-focused card's container for visible focus state
-    const focusedCardContainer = activeEl?.closest<FocusManagedContainer>(
-      '.dynamic-views-masonry, .dynamic-views-grid'
-    );
-    const isVisiblyFocused =
-      focusedCardContainer?._keyboardNavActive && isCardFocused;
+    const focusedCardContainer =
+      focusedCard?.closest<FocusManagedContainer>(
+        CARD_VIEW_CONTAINER_SELECTOR
+      ) ?? null;
+    const isVisiblyFocused = focusedCardContainer?._keyboardNavActive === true;
 
     // Case 1: Any card is visibly focused → let card's keydown handler navigate
-    // Return early so the card's handler (in card-renderer/shared-renderer)
-    // can call handleArrowNavigation() to move focus to an adjacent card
-    // Except when the ring has left the pane and a card here holds hover intent: the pointer then marks where the user is, and navigating from the unseen card scrolled the pane away from it — measured, from 3000 back to 266. A ring still partly in view keeps navigating.
-    if (
+    // Return early so the card's handler (in shared-renderer) can call
+    // handleArrowNavigation() to move focus to an adjacent card
+    // Except when the ring has left the pane and a card here holds hover intent: the pointer then marks where the user is, and navigating from the unseen card scrolled the pane away from it — measured, from 3000 back to 266. A ring still partly in view keeps navigating, and so does one whose reveal is still in flight: a quick press lands while the previous press's scroll is still bringing the ring in, so only a user scroll can leave it unseen.
+    const hoverTakesOverUnseenRing =
+      focusedCard !== null &&
       isVisiblyFocused &&
-      !(
-        activeEl &&
-        hoveredCard?.isConnected &&
-        hoveredCard !== activeEl &&
-        isOutsideScrollPort(activeEl)
-      )
-    )
-      return;
+      !!hoveredCard?.isConnected &&
+      hoveredCard !== focusedCard &&
+      !isRevealInFlight(focusedCard) &&
+      isOutsideScrollPort(focusedCard);
+    if (isVisiblyFocused && !hoverTakesOverUnseenRing) return;
 
     // Case 2: Hovering over a card → visibly focus that card
     // Hover takes priority because user's cursor indicates intent
@@ -1406,29 +1391,12 @@ export function setupHoverKeyboardNavigation(
       e.stopImmediatePropagation();
       onNavigationStart?.(e, hoveredCard);
 
-      const container = getContainerRef();
-
-      if (container?.isConnected) {
-        container._intentionalFocus = true;
-        setKeyboardNavActive(container, true);
+      if (containerRef?.isConnected) {
+        setKeyboardNavActive(containerRef, true);
       }
 
+      // The roving tabindex follows from the card's own focus listener, which reports its item index; a count of mounted cards would misnumber every card past an unmounted one
       hoveredCard.focus();
-
-      if (container?.isConnected) {
-        const allCards = container.querySelectorAll('.card');
-        const index = Array.from(allCards).indexOf(hoveredCard);
-        if (index >= 0) {
-          setFocusableIndex(index);
-        }
-        // Capture container reference to prevent stale closure
-        const containerSnapshot = container;
-        getOwnerWindow(containerSnapshot).requestAnimationFrame(() => {
-          if (containerSnapshot?.isConnected) {
-            containerSnapshot._intentionalFocus = false;
-          }
-        });
-      }
       return;
     }
 
@@ -1438,15 +1406,9 @@ export function setupHoverKeyboardNavigation(
     // keydown handler must receive this event to perform arrow navigation.
     // Only activate for cards in OUR container — when multiple views exist,
     // each registers this handler, and we must not activate focus cross-view.
-    if (
-      isCardFocused &&
-      focusedCardContainer &&
-      focusedCardContainer === getContainerRef()
-    ) {
+    if (focusedCardContainer && focusedCardContainer === containerRef) {
       setKeyboardNavActive(focusedCardContainer, true);
     }
-
-    // Case 4: Not hovering and no card has DOM focus → do nothing
   };
 
   // Binds to the container's own document (popout-safe), and only once the container exists: the view calls reattach() when it creates it. Never poll for it — a view Bases feeds no data never renders, and a zero-delay poll spun ~210 times a second for as long as such a view stayed loaded.

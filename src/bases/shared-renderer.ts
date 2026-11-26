@@ -1163,7 +1163,7 @@ export function syncPosterUrlButtonPlacement(
  * subtitle does.
  *
  * Returns null when the card has no `.card-content`. Unreachable in practice —
- * every card renders one unconditionally — so this is defence, not a live case.
+ * every card renders one unconditionally — so this is defense, not a live case.
  */
 function prependTitleArea(cardEl: HTMLElement): HTMLElement | null {
   const contentEl = cardEl.querySelector<HTMLElement>('.card-content');
@@ -1301,7 +1301,7 @@ function appendTitleMarkers(
 
 /**
  * The position a card's glyph actually takes, which is the stored one except when
- * the card cannot honour it.
+ * the card cannot honor it.
  *
  * `Title` is the only value with a precondition: it needs a title to sit beside.
  * A titleless card falls back to `Top`, the default and the position `Title` most
@@ -1463,7 +1463,7 @@ function ensureMarkerRow(
  * reference would otherwise leave the value invisible. Both pickers now offer only
  * properties the view displays, so choosing one is a deliberate act on a visible
  * row, and the row it leaves behind would print `#8a3324` or `party-popper` beside
- * the very swatch or glyph it produced. Do not restore the old behaviour from that
+ * the very swatch or glyph it produced. Do not restore the old behavior from that
  * issue.
  *
  * The subtitle needs no title test of its own: `readBasesSettings` blanks it
@@ -1713,6 +1713,40 @@ export class SharedCardRenderer {
    *  no listener outlives the suppression it clears. */
   private modReleaseCleanup: (() => void) | null = null;
 
+  /** Counts the opens Mod+Arrow starts, so only the newest one's completion hands focus back to its card. */
+  private navigateOpenGeneration = 0;
+
+  /** The card carrying this view's one tab stop (tabindex 0). Moved on every card focus, so Tab re-enters the view where focus last was rather than where the render put the stop. */
+  private tabStopCard: HTMLElement | null = null;
+  /** Whether tabStopCard only stands in while the last-focused card is not mounted, so that card takes the stop back when it mounts. */
+  private tabStopIsStandIn = false;
+
+  /** Make `cardEl` the view's one tab stop, taking the stop off the card that had it. */
+  private moveTabStop(cardEl: HTMLElement, standIn: boolean): void {
+    if (this.tabStopCard && this.tabStopCard !== cardEl) {
+      this.tabStopCard.tabIndex = -1;
+    }
+    cardEl.tabIndex = 0;
+    this.tabStopCard = cardEl;
+    this.tabStopIsStandIn = standIn;
+  }
+
+  /** Pass the tab stop from `cardEl`, leaving the view, to the card in the next slot, else to the first card still mounted in `container`, so Tab can always enter the view. */
+  private handOffTabStop(
+    cardEl: HTMLElement,
+    container: HTMLElement | null
+  ): void {
+    this.tabStopCard = null;
+    // The next slot's card first: the mounted window is contiguous, so when the window's first card scrolls away its neighbor is the new first, and the query below would walk every placeholder slot above it
+    const neighbor = cardEl.parentElement?.nextElementSibling
+      ?.firstElementChild as HTMLElement | null | undefined;
+    // A class test rather than instanceof HTMLElement, which is false for a popout's elements. Matching tabindex -1 passes over the departing card, the only one carrying 0, on the unmount paths that clean a card up before detaching it
+    const next = neighbor?.classList.contains('card')
+      ? neighbor
+      : container?.querySelector<HTMLElement>('.card[tabindex="-1"]');
+    if (next) this.moveTabStop(next, true);
+  }
+
   /** The press that STARTS navigation from a hovered card, with no card focused yet.
    *  `setupHoverKeyboardNavigation` swallows that event before the card's own keydown
    *  handler can see it, so everything the handler would have done for it has to
@@ -1816,6 +1850,7 @@ export class SharedCardRenderer {
   private async openWhileNavigating(cardEl: HTMLElement): Promise<void> {
     const path = cardEl.dataset.path;
     if (!path) return;
+    const generation = ++this.navigateOpenGeneration;
     const sourceLeaf = getOwningLeaf(this.app, cardEl);
     const { target, retainFocus } = resolveNavigateOpenPlan(
       this.app,
@@ -1829,9 +1864,12 @@ export class SharedCardRenderer {
     await openFileAtTarget(this.app, path, target, sourceLeaf, {
       active: retainFocus ? false : undefined,
     });
+    // Every press of a held Mod+Arrow starts an open, and a completion landing after a newer one started would pull focus and the pane back to a card the ring has already left
+    if (generation !== this.navigateOpenGeneration) return;
     if (!retainFocus || !sourceLeaf || !cardEl.isConnected) return;
     this.app.workspace.setActiveLeaf(sourceLeaf, { focus: true });
-    cardEl.focus();
+    // The press's own reveal places the card, and a focus scroll landing mid-reveal would cut that scroll short
+    cardEl.focus({ preventScroll: true });
   }
 
   // Wrapper that tags image-load relayouts with source for coalescing in masonry
@@ -1886,6 +1924,9 @@ export class SharedCardRenderer {
       this.app.keymap.popScope(this.activeScope);
       this.activeScope = null;
     }
+    // Every card the stop could sit on is discarded, so the next render's cards seed it afresh
+    this.tabStopCard = null;
+    this.tabStopIsStandIn = false;
 
     // Abort all card event listeners, Slide covers' included
     this.cardAbortControllers.forEach((controller) => controller.abort());
@@ -2219,6 +2260,88 @@ export class SharedCardRenderer {
     );
   }
 
+  /** The key scope a focused card pushes: Mod+Enter opens the card's note in a new tab, and the platform's delete key deletes it. Built at the card's first focus rather than at render, since only a focused card ever pushes it. */
+  private buildCardKeyScope(
+    card: CardData,
+    cardEl: HTMLElement,
+    keyboardNav: CardKeyboardNavHooks
+  ): Scope {
+    // Pass app.scope as parent so unhandled keys bubble up to Obsidian
+    const scope = new Scope(this.app.scope);
+    scope.register(['Mod'], 'Enter', () => {
+      void this.app.workspace.openLinkText(card.path, '', 'tab');
+      return false;
+    });
+    // Delete the card's file, on whichever key the native file explorer uses:
+    // Mod+Backspace on macOS, bare Delete elsewhere. Obsidian gates its own two
+    // registrations on Platform.isMacOS the same way, so a single Mod binding
+    // would leave Windows and Linux users pressing a key the explorer never
+    // taught them. Empty modifier array is an exact match — a held modifier
+    // compiles to a different string and simply will not fire.
+    // promptForDeletion rather than trashFile: it reads the vault's own
+    // "Confirm before deleting files" setting and raises Obsidian's confirmation
+    // modal when that is on, then honors the Deleted files and unlinked-attachment
+    // settings too. trashFile does none of that and deleted without asking.
+    const trashCardFile = (e: KeyboardEvent) => {
+      const file = this.app.vault.getAbstractFileByPath(card.path);
+      if (!(file instanceof TFile)) return false;
+      // A live page preview would hang over the confirmation modal and then over
+      // the successor card, so it goes on the keypress. Through the shared gate
+      // rather than a bare dismiss because the macOS binding HOLDS Mod: with page
+      // preview set to require Mod, the held key is itself what summons a new
+      // preview under the parked pointer, so the run stays suppressed until the
+      // modifier comes up. The bare Delete binding elsewhere just dismisses.
+      this.handleNavKeyPreview(e, cardEl);
+      // Bound now rather than read on the promise: a completed delete re-renders
+      // the view, which replaces the focus container, so a later read would
+      // release the hold on the NEW container and leave this one's to its timer.
+      const container = keyboardNav.containerRef.current;
+      keyboardNav.onCardDeleteRequested?.(card.path);
+      holdKeyboardNavAcrossDelete(container);
+      setCardRingHeld(cardEl, true);
+      const abandonDelete = () => {
+        keyboardNav.onCardDeleteRequested?.(null);
+        releaseKeyboardNavHold(container);
+        // Obsidian's Modal normally refocuses the card itself as it closes, so
+        // this only covers a path where nothing did.
+        if (
+          cardEl.isConnected &&
+          cardEl.ownerDocument.activeElement !== cardEl
+        ) {
+          cardEl.focus({ preventScroll: true });
+        }
+        setCardRingHeld(cardEl, false);
+      };
+      this.app.fileManager.promptForDeletion(file).then(
+        (deleted) => {
+          if (!deleted) {
+            abandonDelete();
+            return;
+          }
+          // The closing modal has already handed focus back to this card, so :focus carries the ring until the render moves it on; holding it longer would leave a second ring behind an arrow press made before that render.
+          setCardRingHeld(cardEl, false);
+          // Hold stays set: the render that consumes the record is what moves
+          // focus to the successor, and releasing here would let this card's
+          // own focusout deactivate nav before it lands.
+          // Completion only starts the hold's ceiling.
+          lapseKeyboardNavHold(container);
+          keyboardNav.onCardDeleteSettled?.(card.path);
+        },
+        () => {
+          abandonDelete();
+          new Notice('Failed to delete file');
+        }
+      );
+      return false;
+    };
+    if (Platform.isMacOS) {
+      scope.register(['Mod'], 'Backspace', trashCardFile);
+    } else {
+      scope.register([], 'Delete', trashCardFile);
+    }
+    return scope;
+  }
+
   /**
    * Renders a complete card with all sub-components
    * @param container - Container to append card to
@@ -2237,7 +2360,8 @@ export class SharedCardRenderer {
       index: number;
       focusableCardIndex: number;
       containerRef: { current: FocusManagedContainer | null };
-      onFocusChange?: (index: number) => void;
+      /** A card took focus. Hands over the element with the index it rendered at, because a group collapse renumbers items after a card's closure captured `index`, so the view reads the current index off its own item. */
+      onFocusChange?: (cardEl: HTMLElement, renderedIndex: number) => void;
       onHoverStart?: (el: HTMLElement) => void;
       onHoverEnd?: () => void;
       getVirtualRects?: () => readonly VirtualCardRect[];
@@ -2339,97 +2463,30 @@ export class SharedCardRenderer {
     // Hoisted for per-card cleanup closure (scope leak prevention on unmount)
     let cardScope: Scope | null = null;
     if (keyboardNav) {
-      cardEl.tabIndex =
-        keyboardNav.index === keyboardNav.focusableCardIndex ? 0 : -1;
-
-      // Create scope for Cmd/Ctrl+Enter handling
-      // Pass app.scope as parent so unhandled keys bubble up to Obsidian
-      cardScope = new Scope(this.app.scope);
-      cardScope.register(['Mod'], 'Enter', () => {
-        void this.app.workspace.openLinkText(card.path, '', 'tab');
-        return false;
-      });
-      // Delete the card's file, on whichever key the native file explorer uses:
-      // Mod+Backspace on macOS, bare Delete elsewhere. Obsidian gates its own two
-      // registrations on Platform.isMacOS the same way, so a single Mod binding
-      // would leave Windows and Linux users pressing a key the explorer never
-      // taught them. Empty modifier array is an exact match — a held modifier
-      // compiles to a different string and simply will not fire.
-      // promptForDeletion rather than trashFile: it reads the vault's own
-      // "Confirm before deleting files" setting and raises Obsidian's confirmation
-      // modal when that is on, then honours the Deleted files and unlinked-attachment
-      // settings too. trashFile does none of that and deleted without asking.
-      const trashCardFile = (e: KeyboardEvent) => {
-        const file = this.app.vault.getAbstractFileByPath(card.path);
-        if (!(file instanceof TFile)) return false;
-        // A live page preview would hang over the confirmation modal and then over
-        // the successor card, so it goes on the keypress. Through the shared gate
-        // rather than a bare dismiss because the macOS binding HOLDS Mod: with page
-        // preview set to require Mod, the held key is itself what summons a new
-        // preview under the parked pointer, so the run stays suppressed until the
-        // modifier comes up. The bare Delete binding elsewhere just dismisses.
-        this.handleNavKeyPreview(e, cardEl);
-        // Bound now rather than read on the promise: a completed delete re-renders
-        // the view, which replaces the focus container, so a later read would
-        // release the hold on the NEW container and leave this one's to its timer.
-        const container = keyboardNav.containerRef.current;
-        keyboardNav.onCardDeleteRequested?.(card.path);
-        holdKeyboardNavAcrossDelete(container);
-        setCardRingHeld(cardEl, true);
-        const abandonDelete = () => {
-          keyboardNav.onCardDeleteRequested?.(null);
-          releaseKeyboardNavHold(container);
-          // Obsidian's Modal normally refocuses the card itself as it closes, so
-          // this only covers a path where nothing did.
-          if (
-            cardEl.isConnected &&
-            cardEl.ownerDocument.activeElement !== cardEl
-          ) {
-            cardEl.focus({ preventScroll: true });
-          }
-          setCardRingHeld(cardEl, false);
-        };
-        this.app.fileManager.promptForDeletion(file).then(
-          (deleted) => {
-            if (!deleted) {
-              abandonDelete();
-              return;
-            }
-            // The closing modal has already handed focus back to this card, so :focus carries the ring until the render moves it on; holding it longer would leave a second ring behind an arrow press made before that render.
-            setCardRingHeld(cardEl, false);
-            // Hold stays set: the render that consumes the record is what moves
-            // focus to the successor, and releasing here would let this card's
-            // own focusout deactivate nav before it lands.
-            // Completion only starts the hold's ceiling.
-            lapseKeyboardNavHold(container);
-            keyboardNav.onCardDeleteSettled?.(card.path);
-          },
-          () => {
-            abandonDelete();
-            new Notice('Failed to delete file');
-          }
-        );
-        return false;
-      };
-      if (Platform.isMacOS) {
-        cardScope.register(['Mod'], 'Backspace', trashCardFile);
-      } else {
-        cardScope.register([], 'Delete', trashCardFile);
+      cardEl.tabIndex = -1;
+      // focusState.cardIndex only seeds a card mounting while no mounted card carries the stop, or a stand-in does: the stop otherwise follows focus
+      if (keyboardNav.index === keyboardNav.focusableCardIndex) {
+        if (this.tabStopIsStandIn || !this.tabStopCard?.isConnected) {
+          this.moveTabStop(cardEl, false);
+        }
+      } else if (!this.tabStopCard?.isConnected) {
+        // The last-focused card is not mounted, so this one carries the stop until it is, and Tab can still enter the view
+        this.moveTabStop(cardEl, true);
       }
 
       // Update focus state and push scope when card receives focus
       cardEl.addEventListener(
         'focus',
         () => {
-          if (keyboardNav.onFocusChange) {
-            keyboardNav.onFocusChange(keyboardNav.index);
-          }
+          this.moveTabStop(cardEl, false);
+          keyboardNav.onFocusChange?.(cardEl, keyboardNav.index);
+          cardScope ??= this.buildCardKeyScope(card, cardEl, keyboardNav);
           // Pop previous scope if exists and different (handles rapid focus switching)
           if (this.activeScope && this.activeScope !== cardScope) {
             this.app.keymap.popScope(this.activeScope);
           }
           this.activeScope = cardScope;
-          this.app.keymap.pushScope(cardScope!);
+          this.app.keymap.pushScope(cardScope);
         },
         { signal }
       );
@@ -2447,13 +2504,13 @@ export class SharedCardRenderer {
         { signal }
       );
 
-      // Handle keyboard events (Enter/Space, arrows, Tab, Escape)
+      // Handle keyboard events (Enter/Space, arrows, Escape)
       cardEl.addEventListener(
         'keydown',
         (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
-            // Open file (Mod+key handled by scope above)
-            if (!e.metaKey && !e.ctrlKey) {
+            // Open file (Mod+key handled by scope above). Only a key aimed at the card itself: one on a control inside it, such as a checkbox property, belongs to that control
+            if (e.target === cardEl && !e.metaKey && !e.ctrlKey) {
               e.preventDefault();
               void this.app.workspace.openLinkText(card.path, '', false);
             }
@@ -2474,16 +2531,12 @@ export class SharedCardRenderer {
             e.preventDefault();
             const container = keyboardNav.containerRef.current;
             if (container?.isConnected) {
-              container._intentionalFocus = true;
               handleArrowNavigation(
                 e,
                 cardEl,
-                container,
-                (targetCard, targetIndex) => {
+                // The target's own focus listener reports its index and moves the tab stop
+                (targetCard) => {
                   setKeyboardNavActive(container, true);
-                  if (keyboardNav.onFocusChange) {
-                    keyboardNav.onFocusChange(targetIndex);
-                  }
                   // Mod held while arrowing opens whatever focus lands on, mirroring
                   // the file explorer's own Mod+Arrow. The arrow event is deliberately
                   // NOT passed to resolveFileOpenTarget: there Mod means "new tab", and
@@ -2494,11 +2547,10 @@ export class SharedCardRenderer {
                     void this.openWhileNavigating(targetCard);
                   }
                 },
-                keyboardNav.getVirtualRects?.(),
-                keyboardNav.onMountItem
+                // Both views supply both hooks; without them there is nothing to navigate
+                keyboardNav.getVirtualRects?.() ?? [],
+                keyboardNav.onMountItem ?? (() => null)
               );
-              // Clear immediately after navigation completes (synchronous)
-              container._intentionalFocus = false;
             }
           } else if (e.key === 'Escape') {
             // Exit keyboard nav mode and unfocus card
@@ -3383,6 +3435,9 @@ export class SharedCardRenderer {
       if (cardScope && this.activeScope === cardScope) {
         this.app.keymap.popScope(cardScope);
         this.activeScope = null;
+      }
+      if (this.tabStopCard === cardEl) {
+        this.handOffTabStop(cardEl, keyboardNav?.containerRef.current ?? null);
       }
     };
 

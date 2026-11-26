@@ -1,124 +1,115 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   planCardReveal,
   verticalRevealBlock,
 } from '../../src/core/keyboard-nav';
+import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
 
 /**
  * planCardReveal decides where scrollIntoView aligns a navigation target.
  * Vertical alignment follows the target's POSITION relative to the scroll
- * port, not the key that reached it — see the comment above the function's
- * final return for why key-based alignment overshot once the previously
- * focused card had scrolled out of view.
+ * port, not the key that reached it — see the comment above
+ * verticalRevealBlock's final return for why key-based alignment overshot once
+ * the previously focused card had scrolled out of view. A target already
+ * wholly inside the port gets a null block: it needs no scroll.
  */
 
-function rect(
-  left: number,
-  top: number,
-  width: number,
-  height: number
-): DOMRect {
-  return {
-    left,
-    top,
-    right: left + width,
-    bottom: top + height,
-    width,
-    height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  };
-}
-
-/** A scroll port with a card inside, matching what findScrollPort walks for:
- *  overflow-y auto and scrollHeight greater than clientHeight. */
+/** A card at `cardRect` inside a port at `portRect`. */
 function makePort(
   portRect: DOMRect,
   cardRect: DOMRect
 ): { port: HTMLElement; card: HTMLElement } {
-  const port = document.createElement('div');
-  port.style.overflowY = 'auto';
-  // scrollHeight/clientHeight are getter-only in jsdom; a direct assignment
-  // throws under strict mode, which every ES module runs in.
-  Object.defineProperty(port, 'scrollHeight', {
-    value: portRect.height + 1000,
-    configurable: true,
-  });
-  Object.defineProperty(port, 'clientHeight', {
-    value: portRect.height,
-    configurable: true,
-  });
-  port.getBoundingClientRect = () => portRect;
-  document.body.appendChild(port);
-
+  const port = makeScrollPort({ rect: portRect });
   const container = document.createElement('div');
   port.appendChild(container);
-
-  const card = document.createElement('div');
-  card.className = 'card';
-  card.getBoundingClientRect = () => cardRect;
-  container.appendChild(card);
-
-  return { port, card };
+  return { port, card: makeCard(container, cardRect) };
 }
 
 const PORT = rect(0, 0, 800, 400);
 
+afterEach(() => {
+  document.body.empty();
+});
+
 describe('planCardReveal: vertical alignment follows the target position', () => {
   it('aligns to the end when ArrowUp lands on a card entirely below the port', () => {
     const { card } = makePort(PORT, rect(0, 500, 80, 60));
-    expect(planCardReveal(card, 'ArrowUp')).toBe('end');
+    expect(planCardReveal(card, 'ArrowUp').block).toBe('end');
   });
 
   it('aligns to the start when ArrowDown lands on a card entirely above the port', () => {
     const { card } = makePort(PORT, rect(0, -200, 80, 60));
-    expect(planCardReveal(card, 'ArrowDown')).toBe('start');
+    expect(planCardReveal(card, 'ArrowDown').block).toBe('start');
   });
 
   it('aligns to the end when ArrowUp lands on a card clipped at the bottom', () => {
     const { card } = makePort(PORT, rect(0, 350, 80, 100));
-    expect(planCardReveal(card, 'ArrowUp')).toBe('end');
+    expect(planCardReveal(card, 'ArrowUp').block).toBe('end');
   });
 
   it('aligns to the start when ArrowDown lands on a card clipped at the top', () => {
     const { card } = makePort(PORT, rect(0, -50, 80, 100));
-    expect(planCardReveal(card, 'ArrowDown')).toBe('start');
+    expect(planCardReveal(card, 'ArrowDown').block).toBe('start');
   });
 
   it('still aligns to the end when ArrowDown lands on a card entirely below', () => {
     const { card } = makePort(PORT, rect(0, 500, 80, 60));
-    expect(planCardReveal(card, 'ArrowDown')).toBe('end');
+    expect(planCardReveal(card, 'ArrowDown').block).toBe('end');
   });
 
   it('still aligns to the start when ArrowUp lands on a card entirely above', () => {
     const { card } = makePort(PORT, rect(0, -200, 80, 60));
-    expect(planCardReveal(card, 'ArrowUp')).toBe('start');
+    expect(planCardReveal(card, 'ArrowUp').block).toBe('start');
   });
 
   it('aligns a card taller than the port to the start, whichever key reached it', () => {
     const below = rect(0, 450, 80, 500);
-    expect(planCardReveal(makePort(PORT, below).card, 'ArrowUp')).toBe('start');
-    expect(planCardReveal(makePort(PORT, below).card, 'ArrowDown')).toBe(
+    expect(planCardReveal(makePort(PORT, below).card, 'ArrowUp').block).toBe(
+      'start'
+    );
+    expect(planCardReveal(makePort(PORT, below).card, 'ArrowDown').block).toBe(
       'start'
     );
   });
 
-  it('keeps the minimal nearest scroll for a fully visible card', () => {
+  it('asks for no scroll for a fully visible card', () => {
     const { card } = makePort(PORT, rect(0, 100, 80, 60));
-    expect(planCardReveal(card, 'ArrowDown')).toBe('nearest');
+    expect(planCardReveal(card, 'ArrowDown').block).toBeNull();
+  });
+
+  it('hands back the port it measured against, so the reveal need not look it up again', () => {
+    const { port, card } = makePort(PORT, rect(0, 500, 80, 60));
+    expect(planCardReveal(card, 'ArrowDown').port).toBe(port);
+  });
+
+  it('falls back to the minimal nearest scroll when no ancestor scrolls', () => {
+    const card = makeCard(document.body, rect(0, 500, 80, 60));
+    expect(planCardReveal(card, 'ArrowDown')).toEqual({
+      block: 'nearest',
+      port: null,
+    });
   });
 });
 
-describe('planCardReveal: horizontal alignment is unchanged', () => {
+describe('planCardReveal: horizontal alignment guarantees only the top edge', () => {
   it('settles for nearest when ArrowRight lands on a card entirely below the port', () => {
     const { card } = makePort(PORT, rect(0, 500, 80, 60));
-    expect(planCardReveal(card, 'ArrowRight')).toBe('nearest');
+    expect(planCardReveal(card, 'ArrowRight').block).toBe('nearest');
   });
 
   it('aligns to the start when ArrowRight lands on a card entirely above the port', () => {
     const { card } = makePort(PORT, rect(0, -200, 80, 60));
-    expect(planCardReveal(card, 'ArrowRight')).toBe('start');
+    expect(planCardReveal(card, 'ArrowRight').block).toBe('start');
+  });
+
+  it('settles for nearest when ArrowRight lands on a card the port clips at the bottom', () => {
+    const { card } = makePort(PORT, rect(0, 350, 80, 100));
+    expect(planCardReveal(card, 'ArrowRight').block).toBe('nearest');
+  });
+
+  it('asks for no scroll when ArrowRight lands on a fully visible card', () => {
+    const { card } = makePort(PORT, rect(0, 100, 80, 60));
+    expect(planCardReveal(card, 'ArrowRight').block).toBeNull();
   });
 });
 
@@ -130,23 +121,11 @@ function makeGroupedPort(options: {
   sectionsBefore: { folded: boolean }[];
   cardOffset: number;
 }): HTMLElement {
-  const port = document.createElement('div');
-  port.style.overflowY = 'auto';
-  Object.defineProperty(port, 'scrollHeight', {
-    value: 2000,
-    configurable: true,
+  const port = makeScrollPort({
+    rect: PORT,
+    scrollHeight: 2000,
+    scrollTop: options.scrollTop,
   });
-  Object.defineProperty(port, 'clientHeight', {
-    value: 400,
-    configurable: true,
-  });
-  Object.defineProperty(port, 'scrollTop', {
-    value: options.scrollTop,
-    writable: true,
-    configurable: true,
-  });
-  port.getBoundingClientRect = () => PORT;
-  document.body.appendChild(port);
 
   const feed = document.createElement('div');
   port.appendChild(feed);
@@ -165,12 +144,8 @@ function makeGroupedPort(options: {
 
   const section = addSection(false);
   section.getBoundingClientRect = () => rect(0, 20, 800, 600);
-  const card = document.createElement('div');
-  card.className = 'card';
   // Fully inside the port, so only the top-row rule can ask for a scroll
-  card.getBoundingClientRect = () => rect(0, 20 + options.cardOffset, 80, 60);
-  section.appendChild(card);
-  return card;
+  return makeCard(section, rect(0, 20 + options.cardOffset, 80, 60));
 }
 
 describe('planCardReveal: ArrowUp into the view top row scrolls to the very top', () => {
@@ -180,7 +155,7 @@ describe('planCardReveal: ArrowUp into the view top row scrolls to the very top'
       sectionsBefore: [],
       cardOffset: 40,
     });
-    expect(planCardReveal(card, 'ArrowUp')).toBe('start');
+    expect(planCardReveal(card, 'ArrowUp').block).toBe('start');
   });
 
   // Scrolling to zero would bring the folded headers back on screen
@@ -190,7 +165,7 @@ describe('planCardReveal: ArrowUp into the view top row scrolls to the very top'
       sectionsBefore: [{ folded: true }, { folded: true }],
       cardOffset: 40,
     });
-    expect(planCardReveal(card, 'ArrowUp')).toBe('nearest');
+    expect(planCardReveal(card, 'ArrowUp').block).toBeNull();
   });
 
   it('leaves a later group with an open group above it to the usual rules', () => {
@@ -199,7 +174,7 @@ describe('planCardReveal: ArrowUp into the view top row scrolls to the very top'
       sectionsBefore: [{ folded: false }],
       cardOffset: 40,
     });
-    expect(planCardReveal(card, 'ArrowUp')).toBe('nearest');
+    expect(planCardReveal(card, 'ArrowUp').block).toBeNull();
   });
 
   it('leaves a second-row card to the usual rules', () => {
@@ -208,7 +183,7 @@ describe('planCardReveal: ArrowUp into the view top row scrolls to the very top'
       sectionsBefore: [],
       cardOffset: 140,
     });
-    expect(planCardReveal(card, 'ArrowUp')).toBe('nearest');
+    expect(planCardReveal(card, 'ArrowUp').block).toBeNull();
   });
 
   it('asks for nothing when the view is already at the top', () => {
@@ -217,7 +192,7 @@ describe('planCardReveal: ArrowUp into the view top row scrolls to the very top'
       sectionsBefore: [],
       cardOffset: 40,
     });
-    expect(planCardReveal(card, 'ArrowUp')).toBe('nearest');
+    expect(planCardReveal(card, 'ArrowUp').block).toBeNull();
   });
 });
 

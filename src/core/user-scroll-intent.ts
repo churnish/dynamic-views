@@ -15,9 +15,7 @@ export const SCROLL_KEYS = new Set([
   'ArrowDown',
 ]);
 
-/** Capture phase, so scrollbar drag, wheel and touch are seen before anything
- *  downstream can stop the event; passive where the listener never calls
- *  preventDefault, which is every one of them here. */
+/** Capture phase, so scrollbar drag, wheel and touch are seen before anything downstream can stop the event, and passive, since none of those listeners calls preventDefault. Not the keydown listener's: it listens in the bubble phase, for the reason its own comment gives. */
 const CAPTURE_PASSIVE: AddEventListenerOptions = {
   capture: true,
   passive: true,
@@ -71,7 +69,7 @@ export function watchUserScrollIntent(
   scrollEl.addEventListener('wheel', onWheel, CAPTURE_PASSIVE);
   scrollEl.addEventListener('touchstart', onTouchStart, CAPTURE_PASSIVE);
   scrollEl.addEventListener('touchmove', onTouchMove, CAPTURE_PASSIVE);
-  scrollEl.addEventListener('pointerdown', onPointerDown, CAPTURE);
+  scrollEl.addEventListener('pointerdown', onPointerDown, CAPTURE_PASSIVE);
   scrollEl.addEventListener('keydown', onKeydown);
 
   return dispose;

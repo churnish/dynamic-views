@@ -1,52 +1,34 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleArrowNavigation } from '../../src/core/keyboard-nav';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cancelPendingReveal } from '../../src/core/keyboard-nav';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
+import { makeScrollPort, rect } from '../helpers/scroll-port';
+import {
+  buildCardsAndRects,
+  makeGridRects,
+  pressArrow,
+  type NavFixture,
+} from '../helpers/virtual-card-rects';
 
 /**
- * A held arrow key's repeats restarted the reveal's smooth scroll from rest every 30-80ms, so the pane fell behind the focus and the ring ran off the pane until the key came up. A repeat now jumps in the same task as the focus, and a reveal a newer one has superseded stands down rather than pulling the pane back.
+ * A held arrow key's repeats restarted the reveal's smooth scroll from rest every 30-80ms, so the pane fell behind the focus and the ring ran off the pane until the key came up. A repeat jumps in the same task as the focus and re-asserts the jump two frames out, and a reveal a newer one has superseded stands down rather than pulling the pane back.
  */
-function rect(top: number, height = 60): DOMRect {
-  return {
-    left: 0,
-    top,
-    right: 80,
-    bottom: top + height,
-    width: 80,
-    height,
-    x: 0,
-    y: top,
-    toJSON: () => ({}),
-  };
-}
 
-/** A 400px port holding one column of cards 100px apart: the first three fit, the rest sit below the port. */
-function makeColumn(count: number): HTMLElement[] {
-  const port = document.createElement('div');
-  port.style.overflowY = 'auto';
-  // Getter-only in jsdom, and strict mode makes a plain assignment throw
-  Object.defineProperty(port, 'scrollHeight', { value: 2000 });
-  Object.defineProperty(port, 'clientHeight', { value: 400 });
-  port.getBoundingClientRect = () => rect(0, 400);
-  document.body.appendChild(port);
-  const container = document.createElement('div');
-  port.appendChild(container);
-  return Array.from({ length: count }, (_, i) => {
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.tabIndex = 0;
-    card.scrollIntoView = vi.fn();
-    card.getBoundingClientRect = () => rect(i * 100 + 20);
-    container.appendChild(card);
-    return card;
-  });
-}
-
-function pressDown(card: HTMLElement, repeat: boolean): void {
-  handleArrowNavigation(
-    new KeyboardEvent('keydown', { key: 'ArrowDown', repeat }),
-    card,
-    card.parentElement as HTMLElement
+/** A 400px port holding one column of cards 100px apart, 60px tall from 20px down: the first four fit, the rest sit below the port. */
+function makeColumn(count: number): NavFixture {
+  const port = makeScrollPort({ rect: rect(0, 0, 80, 400) });
+  return makeGridRects(
+    Array.from({ length: count }, (_, i) => ({ x: 0, y: i * 100 + 20 })),
+    { w: 80, h: 60 },
+    port
   );
+}
+
+function pressDown(
+  { cards, rects }: NavFixture,
+  from: number,
+  repeat: boolean
+): void {
+  pressArrow('ArrowDown', cards[from], rects, { repeat });
 }
 
 describe('held arrow key reveal', () => {
@@ -57,41 +39,85 @@ describe('held arrow key reveal', () => {
   });
 
   afterEach(() => {
+    cancelPendingReveal();
     raf.restore();
     document.body.empty();
   });
 
   it('jumps a repeat press to the pane edge before the next frame', () => {
-    const cards = makeColumn(5);
-    pressDown(cards[3], true);
-    expect(cards[4].scrollIntoView).toHaveBeenCalledWith({
+    const column = makeColumn(5);
+    pressDown(column, 3, true);
+    expect(column.cards[4].scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      block: 'end',
+      behavior: 'instant',
+    });
+  });
+
+  it('re-asserts the jump instantly once two frames have passed', () => {
+    const column = makeColumn(5);
+    pressDown(column, 3, true);
+    raf.flush();
+    expect(column.cards[4].scrollIntoView).toHaveBeenCalledTimes(1);
+    raf.flush();
+    expect(column.cards[4].scrollIntoView).toHaveBeenCalledTimes(2);
+    expect(column.cards[4].scrollIntoView).toHaveBeenLastCalledWith({
       block: 'end',
       behavior: 'instant',
     });
   });
 
   it('keeps the first press of a key smooth, two frames out', () => {
-    const cards = makeColumn(5);
-    pressDown(cards[3], false);
-    expect(cards[4].scrollIntoView).not.toHaveBeenCalled();
+    const column = makeColumn(5);
+    pressDown(column, 3, false);
+    expect(column.cards[4].scrollIntoView).not.toHaveBeenCalled();
     raf.flush();
     raf.flush();
-    expect(cards[4].scrollIntoView).toHaveBeenCalledWith({
+    expect(column.cards[4].scrollIntoView).toHaveBeenCalledWith({
       block: 'end',
       behavior: 'smooth',
     });
   });
 
   it('stands down a pending reveal once a newer reveal takes over', () => {
-    const cards = makeColumn(6);
-    pressDown(cards[3], false);
-    pressDown(cards[4], true);
+    const column = makeColumn(6);
+    pressDown(column, 3, false);
+    pressDown(column, 4, true);
     raf.flush();
     raf.flush();
-    expect(cards[4].scrollIntoView).not.toHaveBeenCalled();
-    expect(cards[5].scrollIntoView).toHaveBeenLastCalledWith({
+    expect(column.cards[4].scrollIntoView).not.toHaveBeenCalled();
+    expect(column.cards[5].scrollIntoView).toHaveBeenLastCalledWith({
       block: 'end',
       behavior: 'instant',
     });
+  });
+
+  it('jumps a repeat into the view top row to the very top, and re-asserts it there', () => {
+    const port = makeScrollPort({ rect: rect(0, 0, 80, 400), scrollTop: 100 });
+    const container = document.createElement('div');
+    container.className = 'dynamic-views-grid';
+    port.appendChild(container);
+    const section = document.createElement('div');
+    section.className = 'dynamic-views-group-section';
+    section.getBoundingClientRect = () => rect(0, -80, 80, 1000);
+    container.appendChild(section);
+    // Card 0 sits 20px into its section, so in the view's first row; card 1 is a row below it
+    const { cards, rects } = buildCardsAndRects(section, [
+      { x: 0, y: -60 },
+      { x: 0, y: 60 },
+    ]);
+
+    pressArrow('ArrowUp', cards[1], rects, { repeat: true });
+    expect(port.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      top: 0,
+      behavior: 'instant',
+    });
+    raf.flush();
+    raf.flush();
+    expect(port.scrollTo).toHaveBeenCalledTimes(2);
+    expect(port.scrollTo).toHaveBeenLastCalledWith({
+      top: 0,
+      behavior: 'instant',
+    });
+    expect(cards[0].scrollIntoView).not.toHaveBeenCalled();
   });
 });

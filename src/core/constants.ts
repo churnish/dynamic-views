@@ -166,7 +166,7 @@ export const HOVER_GROWTH_PX = 4;
 
 export const MAX_HOVER_SCALE = 1.04;
 
-/** Selector for visible body children — used by card-renderer and shared-renderer. */
+/** Selector for visible body children — used by shared-renderer. */
 export const VISIBLE_BODY_SELECTOR =
   '.card-properties-top, .card-properties-bottom, .card-previews:not(.thumbnail-placeholder-only)';
 
