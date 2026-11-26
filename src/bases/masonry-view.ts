@@ -3,7 +3,6 @@
  * Masonry layout view using Bases API
  */
 
-import type { TFile } from 'obsidian';
 import { BasesEntry, Platform, QueryController } from 'obsidian';
 import { CardData } from '../core/card-data';
 import {
@@ -17,6 +16,7 @@ import {
   computeRenderHashes,
   detectEntryChanges,
   commitMtimes,
+  applyMovedMtimes,
   findMovedPaths,
   scheduleLateConfigRechecks,
   cancelLateConfigRechecks,
@@ -106,7 +106,6 @@ import type {
   LayoutSource,
   LastGroupState,
   ScrollThrottleState,
-  SortState,
   FocusState,
   AnchorScrollState,
   MountEstimateProfile,
@@ -126,6 +125,7 @@ import {
   estimateUnmountedHeight,
   getScrollAnchor,
   getAnchorTop,
+  anchorRestoreScrollTop,
   buildMountEstimateProfile,
   estimateCardHeight,
   hasCardImage,
@@ -171,34 +171,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
     listener: null,
     timeoutId: null,
   };
-  private sortState: SortState = {
-    isShuffled: false,
-    order: [],
-    lastMethod: null,
-  };
   private focusState: FocusState = { cardIndex: 0, hoveredEl: null };
   private focusCleanup: (() => void) | null = null;
-
-  // Public accessors for sortState (used by randomize.ts)
-  get isShuffled(): boolean {
-    return this.sortState.isShuffled;
-  }
-  set isShuffled(value: boolean) {
-    this.sortState.isShuffled = value;
-  }
-  get shuffledOrder(): TFile[] {
-    return this.sortState.order;
-  }
-  set shuffledOrder(value: TFile[]) {
-    this.sortState.order = value;
-  }
-  get viewScrollEl(): HTMLElement {
-    return this.scrollEl;
-  }
-  /** Set by toggleShuffleActiveView before it triggers a re-render. `groupIndex: null`
-   *  means scroll to the very top; a number means align that group section with the pane
-   *  top. Consumed and cleared by the render the shuffle triggers. */
-  pendingShuffleScroll: { groupIndex: number | null } | null = null;
 
   // Masonry-specific state
   private updateLayoutRef: {
@@ -960,7 +934,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         groupedData,
         collapsedGroups: this.collapsedGroups,
         isShuffled: this.sortState.isShuffled,
-        shuffleOrder: this.sortState.order,
+        shuffleGeneration: this.shuffleGeneration,
         orderingKey,
         propertyLabels: this.propertyLabelsKey(
           visibleProperties,
@@ -979,7 +953,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // The fold set rides in no render hash, since a surgical collapse or expand draws it without a full render. Every path short of the full render keeps the drawn groups, so each requires it unchanged
       const foldSetDrawn = collapsedHash === this.renderState.lastCollapsedHash;
 
-      const { changedPaths, pathsUnchanged, orderUnchanged } =
+      const { changedPaths, movedMtimes, pathsUnchanged, orderUnchanged } =
         detectEntryChanges(allEntries, this.renderState.lastMtimes);
       // A formula edit changes values on every card but no file's mtime, so it needs a full render: the in-place path would redraw only the files whose mtime moved
       const formulasChanged =
@@ -991,14 +965,21 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.renderState.lastSettingsHashExcludingOrder !==
           settingsHashExcludingOrder;
       // Results that moved with no edit — now(), today(), this — reach only the cards showing a different value, through the in-place path like a note edit
-      if (!formulasChanged) {
-        this.addFormulaResultChanges(allEntries, changedPaths);
+      if (!formulasChanged && !settingsBeyondOrderChanged) {
+        this.addFormulaResultChanges(
+          allEntries,
+          changedPaths,
+          this.shownFormulaIds(settings, visibleProperties, groupByProperty)
+        );
       }
+      // Before every render path, the full render included: a cached text preview or image of a changed file is stale whichever path draws it
+      this.dropCachedContentFor(changedPaths, allEntries);
 
       // Before the early-return guard: a render that returns early must still record the query, or the next comparison runs against a stale one.
       const searchChanged = this.consumeSearchChange();
       // Recorded here for the same reason: a filter edit that changes no card returns early
       const queryScopeChanged = this.consumeQueryScopeChange();
+      const userChangedQuery = searchChanged || queryScopeChanged;
 
       // Whether THIS render is the one a delete is waiting for. Resolved here,
       // from the full result: virtualItems holds only the rendered window — 40 of
@@ -1009,16 +990,23 @@ export class DynamicViewsMasonryView extends CardViewShared {
         !!pending && !allEntries.some((e) => e.file.path === pending.path);
       // A delete made anywhere else — the card menu, the file explorer, sync — must not move the pane either. Read before commitMtimes, which forgets the previous path set.
       const deletionOnly = this.takeDeletionOnlyChange(allEntries);
-      // The cards this update moved, which the scroll anchor must skip. Read before commitMtimes, which forgets the previous order; an unchanged order moves none.
-      const movedPaths = orderUnchanged
-        ? new Set<string>()
-        : findMovedPaths(this.renderState.lastMtimes.keys(), allEntries);
+      // A change the notes alone made — a note created, deleted or edited into or out of the filters, or edited so the sort moves it — anchors too, on the topmost card the change left in place (not one whose content changed: a `this` formula changes every card), so the cards on screen stay put even when a note lands above them or leaves for the front. Native views keep only the pixel position, and a full render rebuilds the rows above at new heights, so the pixel position alone can land rows away. A keyboard delete keeps its own successor-focus restore.
+      const cardSetChangedByNotes =
+        !orderUnchanged && !userChangedQuery && !deleteRenderPending;
+      // The cards this update moved or removed, which the scroll anchor must skip — computed only when an anchor will read it. Read before commitMtimes, which forgets the previous order.
+      const anchorExcludedPaths =
+        cardSetChangedByNotes &&
+        this.virtualItems.length > 0 &&
+        !this.pendingShuffleScroll
+          ? findMovedPaths(this.renderState.lastMtimes.keys(), allEntries)
+          : undefined;
       // Entry churn no longer feeds renderHash, so the early-exit has to test it
       // directly — detectEntryChanges is now the only thing that sees it.
-      const entriesUnchanged =
-        pathsUnchanged && orderUnchanged && changedPaths.size === 0;
-      // Rebuilding the map would reproduce it key for key in the same order
-      if (!entriesUnchanged) {
+      const entriesUnchanged = orderUnchanged && changedPaths.size === 0;
+      // An unchanged order keeps every key in place, so only the moved mtimes need writing; a formula-result path joins changedPaths with its mtime unmoved
+      if (orderUnchanged) {
+        applyMovedMtimes(movedMtimes, this.renderState.lastMtimes);
+      } else {
         commitMtimes(allEntries, this.renderState.lastMtimes);
       }
 
@@ -1061,14 +1049,15 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.renderState.lastSettingsHash !== null &&
         this.renderState.lastSettingsHash !== settingsHash;
 
-      // If only content changed (not paths/settings/order), update in-place
+      // If only content changed (not paths/settings/order), update in-place. Any other render hash movement — a forced full render, a shuffle, a display setting — needs the full render even when a note edit shares its update, and so do a fold set not drawn and a card whose group the edit changed.
       if (
         changedPaths.size > 0 &&
+        renderHash === this.renderState.lastRenderHash &&
         foldSetDrawn &&
         !settingsChanged &&
         !formulasChanged &&
-        pathsUnchanged &&
-        orderUnchanged
+        orderUnchanged &&
+        this.changedCardsKeepGroups(changedPaths, groupedData)
       ) {
         // Cleared before the await: the version bail below can return without
         // reaching the full-render consumption site.
@@ -1080,8 +1069,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
           sortMethod,
           visibleProperties
         );
-        if (this.renderState.version !== currentVersion) return;
-        this.renderState.lastRenderHash = renderHash;
+        // No hash to claim: the gate required it unchanged, and writing it back would undo an invalidation made during the await
         return;
       }
 
@@ -1112,34 +1100,25 @@ export class DynamicViewsMasonryView extends CardViewShared {
         return;
       }
 
-      // Save scroll anchor before rebuild (config change restore).
-      // Skip when order changed (sort/group flip) — anchor would land at the
-      // card's new position, flinging the user to an unexpected location.
-      // A shuffle leaves paths and order untouched, so the anchor would otherwise be
-      // captured and win over the pending shuffle target.
+      // Save scroll anchor before rebuild.
+      // Skip on a sort or group change (orderingChanged) — anchor would land at the card's new position, flinging the user to an unexpected location.
+      // A shuffle leaves paths and order untouched, so the anchor would otherwise be captured and win over the pending shuffle target.
       const orderingChanged = this.consumeOrderingChange(orderingKey);
-      let configChangeAnchor: ScrollAnchor | null = null;
-      let configChangeColumns = this.lastLayoutColumnCount;
-      // A change the notes alone made — a note created, deleted or edited into or out of the filters, or edited so the sort moves it — anchors too, on the topmost card the change left in place (not one whose content changed: a `this` formula changes every card), so the cards on screen stay put even when a note lands above them or leaves for the front. Native views keep only the pixel position, and a full render rebuilds the rows above at new heights, so the pixel position alone can land rows away. A keyboard delete keeps its own successor-focus restore.
-      const notesChangedCards =
-        (!pathsUnchanged || !orderUnchanged) &&
-        !searchChanged &&
-        !queryScopeChanged &&
-        !deleteRenderPending;
+      let redrawAnchor: ScrollAnchor | null = null;
+      const redrawAnchorColumns = this.lastLayoutColumnCount;
       if (
         this.virtualItems.length > 0 &&
-        ((pathsUnchanged && orderUnchanged) || notesChangedCards) &&
+        (orderUnchanged || cardSetChangedByNotes) &&
         !orderingChanged &&
         !this.pendingShuffleScroll
       ) {
         this.updateCachedGroupOffsets(true);
-        configChangeAnchor = getScrollAnchor(
+        redrawAnchor = getScrollAnchor(
           this.virtualItems,
           this.cachedGroupOffsets,
           this.scrollEl.scrollTop,
           this.scrollEl.clientHeight,
-          null,
-          notesChangedCards ? movedPaths : undefined
+          { excludePaths: anchorExcludedPaths }
         );
       }
 
@@ -1154,8 +1133,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // A delete changes the path set too, but throwing the pane to the top is
       // exactly what the successor focus exists to avoid.
       if (
-        (orderingChanged ||
-          (!pathsUnchanged && (searchChanged || queryScopeChanged))) &&
+        (orderingChanged || (!pathsUnchanged && userChangedQuery)) &&
         !deleteRenderPending &&
         !deletionOnly
       ) {
@@ -1192,16 +1170,35 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.claimRenderHashes(renderHashes);
       this.renderState.lastFormulasKey = formulasKey;
 
-      // Recompute anchor index against current entry set (order may have changed)
-      if (configChangeAnchor) {
-        const currentIndex = allEntries.findIndex(
-          (e: BasesEntry) => e.file.path === configChangeAnchor!.path
+      // Reset shuffle state if sort method changed
+      if (
+        this.sortState.lastMethod !== null &&
+        this.sortState.lastMethod !== sortMethod
+      ) {
+        this.isShuffled = false;
+        this.shuffledOrder = [];
+      }
+      this.sortState.lastMethod = sortMethod;
+
+      // Process groups and apply shuffle within groups if enabled. Ahead of the count expansion below, which counts the anchor's position in this display order.
+      const processedGroups = processGroups(
+        groupedData,
+        this.sortState.isShuffled,
+        this.sortState.order
+      );
+
+      // Determine grouping state early — collapse state only applies when grouped
+      const isGrouped = !!groupByProperty;
+
+      // Recompute anchor index in the display order this render collects (order may have changed)
+      if (redrawAnchor) {
+        const displayIndex = this.displayIndexOf(
+          redrawAnchor.path,
+          processedGroups,
+          isGrouped
         );
-        if (currentIndex >= 0) {
-          configChangeAnchor = { ...configChangeAnchor, index: currentIndex };
-        } else {
-          configChangeAnchor = null;
-        }
+        redrawAnchor =
+          displayIndex >= 0 ? { ...redrawAnchor, index: displayIndex } : null;
       }
 
       // Set virtualItemCount when starting fresh (first render or after reset).
@@ -1238,21 +1235,18 @@ export class DynamicViewsMasonryView extends CardViewShared {
         }
       }
 
-      // Expand virtualItemCount to include anchor card for config change restore
-      if (
-        configChangeAnchor &&
-        this.virtualItemCount < configChangeAnchor.index + 1
-      ) {
+      // Expand virtualItemCount to include the anchor card
+      if (redrawAnchor && this.virtualItemCount < redrawAnchor.index + 1) {
         const paneHeight = this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
         const totalItems = Math.max(
           1,
-          this.virtualItems.length || configChangeAnchor.index
+          this.virtualItems.length || redrawAnchor.index
         );
         const scrollHeight = this.scrollEl.scrollHeight || 1;
         const paneItems = Math.ceil(paneHeight / (scrollHeight / totalItems));
         this.virtualItemCount = Math.min(
           allEntries.length,
-          configChangeAnchor.index + 2 * paneItems
+          redrawAnchor.index + 2 * paneItems
         );
       }
 
@@ -1321,26 +1315,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       }
       // Local capture survives resetVirtualState's null-and-restore of the field below
       const deferredHeight = this.ephemeralEstimatedHeight;
-
-      // Reset shuffle state if sort method changed
-      if (
-        this.sortState.lastMethod !== null &&
-        this.sortState.lastMethod !== sortMethod
-      ) {
-        this.sortState.isShuffled = false;
-        this.sortState.order = [];
-      }
-      this.sortState.lastMethod = sortMethod;
-
-      // Process groups and apply shuffle within groups if enabled
-      const processedGroups = processGroups(
-        groupedData,
-        this.sortState.isShuffled,
-        this.sortState.order
-      );
-
-      // Determine grouping state early — collapse state only applies when grouped
-      const isGrouped = !!groupByProperty;
 
       // Collect visible entries across all groups (up to virtualItemCount), skipping collapsed
       const visibleEntries: BasesEntry[] = [];
@@ -1651,18 +1625,19 @@ export class DynamicViewsMasonryView extends CardViewShared {
           scrollToGroupIndex(this.scrollEl, this.containerEl, groupIndex);
         }
       } else if (!this.restoreEphemeralScroll()) {
-        if (configChangeAnchor) {
+        if (redrawAnchor) {
           this.updateCachedGroupOffsets(true);
           const anchorTop = getAnchorTop(
-            configChangeAnchor.path,
+            redrawAnchor.path,
             this.virtualItems,
             this.cachedGroupOffsets
           );
           if (anchorTop !== null) {
-            this.scrollEl.scrollTop = this.computeAnchorScrollTop(
+            this.scrollEl.scrollTop = anchorRestoreScrollTop(
               anchorTop,
-              configChangeColumns,
-              configChangeAnchor.offset
+              redrawAnchor.offset,
+              this.lastLayoutColumnCount === redrawAnchorColumns,
+              getCardSpacing(this.containerEl)
             );
           }
         } else {
@@ -1859,7 +1834,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
           this.cachedGroupOffsets,
           this.scrollEl.scrollTop,
           this.scrollEl.clientHeight,
-          preferredAnchorPath
+          { preferredPath: preferredAnchorPath }
         );
         const savedColumns = this.lastLayoutColumnCount;
 
@@ -1980,16 +1955,17 @@ export class DynamicViewsMasonryView extends CardViewShared {
                 );
             if (anchorTop !== null) {
               // A focused anchor lands at the pane top with one gap above it,
-              // whether or not the column count changed. computeAnchorScrollTop
+              // whether or not the column count changed. anchorRestoreScrollTop
               // preserves the saved offset on an unchanged count, which would
               // put the card flush against the top edge instead.
               const anchoredTop =
                 resizeAnchor.path === preferredAnchorPath
                   ? anchorTop - this.resizeTopGap()
-                  : this.computeAnchorScrollTop(
+                  : anchorRestoreScrollTop(
                       anchorTop,
-                      savedColumns,
-                      resizeAnchor.offset
+                      resizeAnchor.offset,
+                      this.lastLayoutColumnCount === savedColumns,
+                      getCardSpacing(this.containerEl)
                     );
               this.scrollEl.scrollTop = anchoredTop;
               // A compensating write is not movement: the sync this method re-enters must not read it as a scroll delta
@@ -2417,18 +2393,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       heights.set(key, result.containerHeight);
     }
     return heights;
-  }
-
-  /** Anchor-based scrollTop after relayout. When the column count changed the saved offset is meaningless — align the anchor to the pane top minus one gap instead. */
-  private computeAnchorScrollTop(
-    anchorTop: number,
-    savedColumns: number,
-    savedOffset: number
-  ): number {
-    if (this.lastLayoutColumnCount === savedColumns) {
-      return anchorTop + savedOffset;
-    }
-    return anchorTop - getCardSpacing(this.containerEl);
   }
 
   /** (Re)start the delayed remeasure safety net that catches slow async height changes after initial or deferred mounts. */
@@ -3901,13 +3865,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       changedPaths.has(e.file.path)
     );
 
-    // Clear cache for changed files only. Keyed off the entries rather than the
-    // paths, because the caches are keyed by TFile.
-    for (const entry of changedEntries) {
-      this.contentCache.textPreviews.delete(entry.file);
-      this.contentCache.images.delete(entry.file);
-    }
-
+    // The changed files' cached content was already dropped by processDataUpdate (dropCachedContentFor)
     // Only a file with a card in the loaded window needs its content now — one past it has nothing cached here any more, so it loads fresh when a batch reaches it
     const windowedEntries = changedEntries.filter((e) =>
       itemsByPath.has(e.file.path)
@@ -4795,15 +4753,15 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.virtualItems,
         this.cachedGroupOffsets
       );
-      if (anchorTop === null) {
-        this.scrollEl.scrollTop = 0;
-      } else {
-        this.scrollEl.scrollTop = this.computeAnchorScrollTop(
-          anchorTop,
-          state.columns,
-          state.anchorOffset
-        );
-      }
+      this.scrollEl.scrollTop =
+        anchorTop === null
+          ? 0
+          : anchorRestoreScrollTop(
+              anchorTop,
+              state.anchorOffset,
+              this.lastLayoutColumnCount === state.columns,
+              getCardSpacing(this.containerEl)
+            );
     } else {
       this.scrollEl.scrollTop = state.top;
     }

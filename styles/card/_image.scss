@@ -1,9 +1,9 @@
 /* Shared image styles across formats */
 
 /* Skip image fade-in while a render redraws cards already on screen (data or config change, shuffle); handleImageLoad marks cached pictures ready under it */
-.skip-cover-fade .card.image-format-cover .card-cover img,
-.skip-cover-fade .card .card-thumbnail img,
-.skip-cover-fade
+.dynamic-views-redraw-no-fade .card.image-format-cover .card-cover img,
+.dynamic-views-redraw-no-fade .card .card-thumbnail img,
+.dynamic-views-redraw-no-fade
   .card:is(.image-format-backdrop, .image-format-poster)
   :is(.card-backdrop, .card-poster)
   img {

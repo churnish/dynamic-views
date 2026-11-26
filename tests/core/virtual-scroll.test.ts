@@ -3,6 +3,7 @@ import {
   estimateUnmountedHeight,
   getScrollAnchor,
   getAnchorTop,
+  anchorRestoreScrollTop,
   buildMountEstimateProfile,
   estimateCardHeight,
   hasCardImage,
@@ -412,16 +413,27 @@ describe('getScrollAnchor', () => {
       stub({ y: 0, height: 100, path: 'a.md', index: 0 }),
       stub({ y: 100, height: 100, path: 'b.md', index: 1 }),
     ];
-    const anchor = getScrollAnchor(
-      items,
-      noOffsets,
-      50,
-      300,
-      null,
-      new Set(['a.md'])
-    );
+    const anchor = getScrollAnchor(items, noOffsets, 50, 300, {
+      excludePaths: new Set(['a.md']),
+    });
     expect(anchor?.path).toBe('b.md');
     expect(anchor?.offset).toBe(-50);
+  });
+
+  it('prefers a mounted preferred card over the topmost visible one', () => {
+    const items = [
+      stub({ y: 0, height: 100, path: 'a.md', index: 0 }),
+      stub({ y: 500, height: 100, path: 'focused.md', index: 1 }),
+    ];
+    const anchor = getScrollAnchor(items, noOffsets, 0, 300, {
+      preferredPath: 'focused.md',
+    });
+    expect(anchor).toEqual({
+      path: 'focused.md',
+      offset: 0,
+      index: 1,
+      item: items[1],
+    });
   });
 
   it('skips unmounted items (el: null)', () => {
@@ -489,6 +501,17 @@ describe('getScrollAnchor', () => {
     // scrollTop=500, paneHeight=100 — both cards end before scrollTop
     const anchor = getScrollAnchor(items, noOffsets, 500, 100);
     expect(anchor).toBeNull();
+  });
+});
+
+describe('anchorRestoreScrollTop', () => {
+  it('keeps the saved offset while the column count held', () => {
+    expect(anchorRestoreScrollTop(800, 30, true, 12)).toBe(830);
+  });
+
+  // The saved offset belongs to a layout that no longer exists
+  it('puts the card one gap below the pane top after a column change', () => {
+    expect(anchorRestoreScrollTop(800, 30, false, 12)).toBe(788);
   });
 });
 

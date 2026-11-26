@@ -11,6 +11,7 @@ import {
   setupBackdropImageLoader,
   setupSequentialFallback,
   DEFAULT_ASPECT_RATIO,
+  REDRAW_NO_FADE_CLASS,
   getCachedAspectRatio,
   initAspectRatioPersistence,
   flushAspectRatioPersistence,
@@ -928,9 +929,9 @@ describe('image-loader', () => {
       cardEl.remove();
     });
 
-    it('adds image-ready synchronously when ancestor has skip-cover-fade', () => {
+    it('adds image-ready synchronously when ancestor has the redraw no-fade class', () => {
       const wrapper = document.createElement('div');
-      wrapper.classList.add('skip-cover-fade');
+      wrapper.classList.add(REDRAW_NO_FADE_CLASS);
       const cardEl = document.createElement('div');
       wrapper.appendChild(cardEl);
       document.body.appendChild(wrapper);

@@ -9,10 +9,10 @@
 import {
   BasesView,
   Platform,
-  Value,
   type BasesEntry,
   type BasesPropertyId,
   type BasesViewConfig,
+  type TFile,
 } from 'obsidian';
 import {
   FullScreenController,
@@ -86,7 +86,10 @@ import {
   extractBasesTemplate,
 } from '../core/settings-schema';
 import { smartTimestampForTitlePair } from '../core/data-transform';
-import { normalizeSettingsPropertyNames } from '../core/property-display';
+import {
+  normalizeSettingsPropertyNames,
+  pickerPropertyIds,
+} from '../core/property-display';
 import { buildPropertyNameMaps } from '../core/property-mapping';
 import type { SelectionScoping } from '../core/text-selection';
 import type DynamicViews from '../../main';
@@ -96,6 +99,7 @@ import {
   SCROLL_IDLE_SYNC_MS,
 } from '../core/constants';
 import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
+import { REDRAW_NO_FADE_CLASS } from '../core/image-loader';
 import {
   resolveEmptiedGroupSuccessor,
   revealIfClipped,
@@ -113,6 +117,7 @@ import type {
   ResolvedSettings,
   ScrollRestoreState,
   SettingsTemplate,
+  SortState,
   ViewDefaults,
   ViewKind,
 } from '../types';
@@ -165,6 +170,13 @@ export function findGroupFirstIndex(
     index += group.count;
   }
   return -1;
+}
+
+/** The fields of a Bases entry group the in-place group check reads — BasesEntryGroup's shape, key optional as there. */
+interface EntryGroupLike {
+  entries: readonly BasesEntry[];
+  hasKey(): boolean;
+  key?: unknown;
 }
 
 export abstract class CardViewShared extends BasesView {
@@ -267,6 +279,44 @@ export abstract class CardViewShared extends BasesView {
     textPreviews: new WeakMap(),
     images: new WeakMap(),
   };
+
+  /** Shuffle state, read by processGroups in both views. Write `order` only through the shuffledOrder setter, which counts the writes for the render hash. */
+  protected sortState: SortState = {
+    isShuffled: false,
+    order: [],
+    lastMethod: null,
+  };
+  /** How many times the shuffle order was set: the render hash carries this instead of an O(n) string of every path. */
+  protected shuffleGeneration = 0;
+
+  get isShuffled(): boolean {
+    return this.sortState.isShuffled;
+  }
+  set isShuffled(value: boolean) {
+    this.sortState.isShuffled = value;
+  }
+  get shuffledOrder(): TFile[] {
+    return this.sortState.order;
+  }
+  set shuffledOrder(value: TFile[]) {
+    this.sortState.order = value;
+    this.shuffleGeneration++;
+  }
+  /** Set by shuffle() before it triggers a re-render. `groupIndex: null`
+   *  means scroll to the very top; a number means align that group section with the pane
+   *  top. Consumed and cleared by the render the shuffle triggers. */
+  pendingShuffleScroll: { groupIndex: number | null } | null = null;
+
+  /** Show the cards in `files`' order within each group, keeping the group at the pane top — the shuffle command's one entry point. Files, not paths: Obsidian mutates TFile.path in place on rename, so a path list would drop the renamed card to the end. */
+  shuffle(files: TFile[]): void {
+    this.isShuffled = true;
+    this.shuffledOrder = files;
+    // Read before the re-render wipes the DOM. The group index survives a shuffle, since processGroups reorders only within each group.
+    this.pendingShuffleScroll = {
+      groupIndex: getTopmostVisibleGroupIndex(this.scrollEl, this.containerEl),
+    };
+    this.onDataUpdated();
+  }
 
   protected scrollRestoreState: ScrollRestoreState = null;
   /** Separate copy of ephemeral scroll state for deferred mount decisions.
@@ -605,30 +655,138 @@ export abstract class CardViewShared extends BasesView {
     return formulaDefinitionsKey(this.config.query?.formulas);
   }
 
-  /** Adds to `changedPaths` every loaded card whose formula results changed with no edit to the formulas — see detectFormulaResultChanges — and drops those files' cached text previews and images, which a formula-backed property may have computed. Not needed when the formulas themselves changed: that takes a full render with every cache dropped. */
+  /** The formula ids a card or group heading reads — the shown properties, the properties the picker settings name, and the group-by property — for addFormulaResultChanges. A formula another formula reads is covered through the one shown. */
+  protected shownFormulaIds(
+    settings: ResolvedSettings,
+    visibleProperties: readonly string[],
+    groupByProperty: string | undefined
+  ): BasesPropertyId[] {
+    const ids = new Set<string>([
+      ...visibleProperties,
+      ...pickerPropertyIds(settings),
+    ]);
+    if (groupByProperty) ids.add(groupByProperty);
+    return [...ids].filter((id): id is BasesPropertyId =>
+      id.startsWith('formula.')
+    );
+  }
+
+  /** Adds to `changedPaths` every loaded card whose shown formula results changed with no edit to the formulas — see detectFormulaResultChanges — and hands a card whose results compared equal its new entry, so the next update finds the same object and compares nothing. Not needed when the formulas themselves changed: that takes a full render with every cache dropped. */
   protected addFormulaResultChanges(
     allEntries: BasesEntry[],
-    changedPaths: Set<string>
+    changedPaths: Set<string>,
+    formulaIds: readonly BasesPropertyId[]
   ): void {
-    const formulas = this.config.query?.formulas;
-    if (!formulas) return;
-    const formulaIds = Object.keys(formulas).map(
-      (name) => `formula.${name}` as BasesPropertyId
-    );
+    if (formulaIds.length === 0) return;
+    // Every item per path: a multi-value group-by draws a file once in each of its groups
+    const itemsByPath = new Map<string, VirtualItem[]>();
     const drawnEntries = new Map<string, BasesEntry>();
     for (const item of this.virtualItems) {
-      drawnEntries.set(item.cardData.path, item.entry);
+      const items = itemsByPath.get(item.cardData.path);
+      if (items) {
+        items.push(item);
+      } else {
+        itemsByPath.set(item.cardData.path, [item]);
+        drawnEntries.set(item.cardData.path, item.entry);
+      }
     }
-    for (const entry of detectFormulaResultChanges(
+    const { changed, equal } = detectFormulaResultChanges(
       drawnEntries,
       allEntries,
-      formulaIds,
-      (a, b) => Value.equals(a, b)
-    )) {
-      changedPaths.add(entry.file.path);
+      formulaIds
+    );
+    for (const entry of changed) changedPaths.add(entry.file.path);
+    // Safe to swap: the results the card shows are the same, and the renderer reads nothing else off the entry but its file
+    for (const entry of equal) {
+      for (const item of itemsByPath.get(entry.file.path) ?? []) {
+        item.entry = entry;
+      }
+    }
+  }
+
+  /** Drops the cached text preview and images of every changed file, before any render path runs: the caches are keyed by file and hold what was read before the change, so a full render — an edit that also moved the note in the sort, say — would otherwise rebuild the card from them. Call after addFormulaResultChanges, whose paths need the same, since a formula-backed text preview or image property cached its old result. */
+  protected dropCachedContentFor(
+    changedPaths: ReadonlySet<string>,
+    allEntries: readonly BasesEntry[]
+  ): void {
+    if (changedPaths.size === 0) return;
+    // Keyed off the entries rather than the paths, because the caches are keyed by TFile
+    for (const entry of allEntries) {
+      if (!changedPaths.has(entry.file.path)) continue;
       this.contentCache.textPreviews.delete(entry.file);
       this.contentCache.images.delete(entry.file);
     }
+  }
+
+  /**
+   * Whether every changed card in the loaded window still belongs to exactly the groups it is drawn in, as far as the window reaches. The in-place path patches each card inside the group it was drawn in, and the flat order the in-place gate checks is the sort's alone, so a note edited into another group — under a sort that does not read the group-by property — needs a full render to move its card.
+   *
+   * A group none of whose cards is loaded, collapsed or past the window, is not compared: it is built from the current data when the user reaches it.
+   */
+  protected changedCardsKeepGroups(
+    changedPaths: ReadonlySet<string>,
+    groupedData: readonly EntryGroupLike[]
+  ): boolean {
+    // Ungrouped data is one keyless group, which no edit can leave
+    if (groupedData.length === 1 && !groupedData[0].hasKey()) return true;
+    const loadedGroups = new Set<string | undefined>();
+    const drawnGroups = new Map<string, Set<string | undefined>>();
+    for (const item of this.virtualItems) {
+      loadedGroups.add(item.groupKey);
+      if (!changedPaths.has(item.cardData.path)) continue;
+      let groups = drawnGroups.get(item.cardData.path);
+      if (!groups) {
+        groups = new Set();
+        drawnGroups.set(item.cardData.path, groups);
+      }
+      groups.add(item.groupKey);
+    }
+    if (drawnGroups.size === 0) return true;
+    const currentGroups = new Map<string, Set<string | undefined>>();
+    for (const group of groupedData) {
+      const key = group.hasKey() ? serializeGroupKey(group.key) : undefined;
+      for (const entry of group.entries) {
+        const path = entry.file.path;
+        const drawn = drawnGroups.get(path);
+        if (!drawn) continue;
+        // Joined a loaded group the card is not drawn in
+        if (loadedGroups.has(key) && !drawn.has(key)) return false;
+        let groups = currentGroups.get(path);
+        if (!groups) {
+          groups = new Set();
+          currentGroups.set(path, groups);
+        }
+        groups.add(key);
+      }
+    }
+    // Left a group the card is still drawn in
+    for (const [path, drawn] of drawnGroups) {
+      const current = currentGroups.get(path);
+      for (const key of drawn) if (!current?.has(key)) return false;
+    }
+    return true;
+  }
+
+  /** Display position of the first card for `path`: its index among the cards a full render collects, walking `processedGroups` as that collection does — collapsed groups skipped, shuffle order within each group — or -1 when no shown group holds it. The anchor's flat index in the sort order says nothing about how many cards precede it on screen in a grouped or shuffled view. */
+  protected displayIndexOf(
+    path: string,
+    processedGroups: readonly {
+      group: EntryGroupLike;
+      entries: readonly BasesEntry[];
+    }[],
+    isGrouped: boolean
+  ): number {
+    let index = 0;
+    for (const { group, entries } of processedGroups) {
+      if (isGrouped) {
+        const key = group.hasKey() ? serializeGroupKey(group.key) : undefined;
+        if (this.collapsedGroups.has(this.getCollapseKey(key))) continue;
+      }
+      const at = entries.findIndex((entry) => entry.file.path === path);
+      if (at >= 0) return index + at;
+      index += entries.length;
+    }
+    return -1;
   }
 
   /**
@@ -1662,11 +1820,14 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
-  /** Record every file the vault deletes, so a render can tell a delete from a search or filter change. On desktop the card menu's Delete is Obsidian's own file-menu item, which the plugin cannot tag the way it tags the keyboard delete. Registered once per view. */
+  /** Record every file the vault deletes that this view last rendered, so a render can tell a delete from a search or filter change. On desktop the card menu's Delete is Obsidian's own file-menu item, which the plugin cannot tag the way it tags the keyboard delete. Registered by registerSharedListeners(). */
   protected bindDeletedPathTracking(): void {
     this.registerEvent(
       this.app.vault.on('delete', (file) => {
-        this.deletedPaths.add(file.path);
+        // A path the view never showed explains nothing, and a hidden view would hoard every vault delete until its next render prunes them
+        if (this.renderState.lastMtimes.has(file.path)) {
+          this.deletedPaths.add(file.path);
+        }
       })
     );
   }
@@ -1943,9 +2104,9 @@ export abstract class CardViewShared extends BasesView {
   protected skipImageFadeForRedraw(): void {
     if (!this.containerEl.querySelector('.card')) return;
     const containerEl = this.containerEl;
-    containerEl.classList.add('skip-cover-fade');
+    containerEl.classList.add(REDRAW_NO_FADE_CLASS);
     afterTwoFrames(getOwnerWindow(containerEl), () =>
-      containerEl.classList.remove('skip-cover-fade')
+      containerEl.classList.remove(REDRAW_NO_FADE_CLASS)
     );
   }
 

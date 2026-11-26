@@ -210,6 +210,9 @@ const imageMetadataIndex = new FileNameIndex();
 // Default aspect ratio for failed images to prevent layout issues
 export const DEFAULT_ASPECT_RATIO = 0.75; // 4:3 landscape
 
+/** View-container class a full render over cards already on screen sets for two frames — see skipImageFadeForRedraw — under which a loaded picture shows with no fade. */
+export const REDRAW_NO_FADE_CLASS = 'dynamic-views-redraw-no-fade';
+
 /** Entry ceiling for the persisted store — keeps the serialized payload small on huge vaults. */
 const MAX_PERSISTED_RATIOS = 2000;
 /** Trailing debounce (ms) so a burst of image loads produces one write, not one per card. */
@@ -471,11 +474,11 @@ export function handleImageLoad(
   // In the ratio write's own task, as the first-pixels path does, so Grid's row variable lands in the frame the cover opens whenever no mount remeasure is pending (scheduleRowEqualize's bails hand it to that pass); deferred with the fade, whose image-ready no layout rule reads, it opened one cover a frame ahead of its row (measured)
   onLayoutUpdate?.();
 
-  // Skip transition when fade is unnecessary: a redraw of cards already on screen (.skip-cover-fade)
+  // Skip transition when fade is unnecessary: a redraw of cards already on screen (REDRAW_NO_FADE_CLASS)
   // or virtual scroll remount (.skip-image-fade — set inside renderCard before
   // image handlers run, so it's always present by the time this executes).
   if (
-    cardEl.closest('.skip-cover-fade') ||
+    cardEl.closest(`.${REDRAW_NO_FADE_CLASS}`) ||
     cardEl.classList.contains('skip-image-fade')
   ) {
     cardEl.classList.add('image-ready');

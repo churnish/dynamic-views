@@ -11,7 +11,14 @@
  */
 
 import { describe, it, expect, vi, type Mock } from 'vitest';
-import { Notice, Platform, TFile } from 'obsidian';
+import {
+  Notice,
+  Platform,
+  StringValue,
+  TFile,
+  type BasesEntry,
+  type BasesPropertyId,
+} from 'obsidian';
 import {
   CardViewShared,
   findGroupFirstIndex,
@@ -19,6 +26,7 @@ import {
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { getCardSpacing } from '../../src/utils/card-spacing';
+import type { VirtualItem } from '../../src/core/virtual-scroll';
 import { sanitizeString } from '../../src/utils/sanitize';
 import type {
   PendingDeleteFocus,
@@ -34,6 +42,7 @@ import {
 import { createBasesConfigStub } from '../helpers/bases-config';
 import { flushMicrotasks } from '../helpers/async';
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
+import { REDRAW_NO_FADE_CLASS } from '../../src/core/image-loader';
 import { installFakeRaf } from '../helpers/frame-queue';
 import {
   lastRenderedKind,
@@ -3653,12 +3662,12 @@ describe('skipImageFadeForRedraw', () => {
       const containerEl = document.createElement('div');
       containerEl.createDiv('card');
       skipImageFadeForRedraw.call({ containerEl });
-      expect(containerEl.classList.contains('skip-cover-fade')).toBe(true);
+      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(true);
       raf.flush();
       // One frame can share a rendering update with the render, so the mark must outlast it
-      expect(containerEl.classList.contains('skip-cover-fade')).toBe(true);
+      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(true);
       raf.flush();
-      expect(containerEl.classList.contains('skip-cover-fade')).toBe(false);
+      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(false);
     } finally {
       raf.restore();
     }
@@ -3670,10 +3679,488 @@ describe('skipImageFadeForRedraw', () => {
     try {
       const containerEl = document.createElement('div');
       skipImageFadeForRedraw.call({ containerEl });
-      expect(containerEl.classList.contains('skip-cover-fade')).toBe(false);
+      expect(containerEl.classList.contains(REDRAW_NO_FADE_CLASS)).toBe(false);
       expect(raf.pending()).toBe(0);
     } finally {
       raf.restore();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Formula results that change with no edit — which cards redraw, and which adopt the new entry
+// ---------------------------------------------------------------------------
+
+/** An entry whose formula results are fixed at construction, as Bases caches them per entry object. `file` is shared across rebuilds of one path, as Bases reuses the TFile. */
+function formulaEntry(
+  file: { path: string },
+  results: Record<string, string>
+): BasesEntry {
+  return {
+    file,
+    getValue: vi.fn((id: string) =>
+      id in results ? new StringValue(results[id]) : null
+    ),
+  } as unknown as BasesEntry;
+}
+
+/** A loaded card drawn from `entry`, in `groupKey`'s group. */
+function loadedItem(
+  entry: BasesEntry,
+  groupKey: string | undefined = undefined
+): VirtualItem {
+  return {
+    cardData: { path: entry.file.path },
+    entry,
+    groupKey,
+  } as unknown as VirtualItem;
+}
+
+describe('addFormulaResultChanges', () => {
+  interface FormulaStub {
+    virtualItems: VirtualItem[];
+  }
+  const addFormulaResultChanges = (
+    CardViewShared.prototype as unknown as {
+      addFormulaResultChanges: (
+        this: FormulaStub,
+        allEntries: BasesEntry[],
+        changedPaths: Set<string>,
+        formulaIds: readonly BasesPropertyId[]
+      ) => void;
+    }
+  ).addFormulaResultChanges;
+  const ids = ['formula.age'] as BasesPropertyId[];
+  const fileA = { path: 'a.md' };
+
+  it('compares nothing when the view shows no formula', () => {
+    const drawn = formulaEntry(fileA, { 'formula.age': '1 day' });
+    const fresh = formulaEntry(fileA, { 'formula.age': '2 days' });
+    const changedPaths = new Set<string>();
+    addFormulaResultChanges.call(
+      { virtualItems: [loadedItem(drawn)] },
+      [fresh],
+      changedPaths,
+      []
+    );
+    expect(changedPaths.size).toBe(0);
+    expect(fresh.getValue).not.toHaveBeenCalled();
+  });
+
+  // The card still shows the old result until its redraw, so it keeps the entry it was drawn from
+  it('adds a replaced entry with a different result, leaving the card its drawn entry', () => {
+    const drawn = formulaEntry(fileA, { 'formula.age': '1 day' });
+    const fresh = formulaEntry(fileA, { 'formula.age': '2 days' });
+    const item = loadedItem(drawn);
+    const changedPaths = new Set<string>();
+    addFormulaResultChanges.call(
+      { virtualItems: [item] },
+      [fresh],
+      changedPaths,
+      ids
+    );
+    expect(changedPaths).toEqual(new Set(['a.md']));
+    expect(item.entry).toBe(drawn);
+  });
+
+  it('hands every card of a replaced entry with equal results the new entry, so the next call compares nothing', () => {
+    const drawn = formulaEntry(fileA, { 'formula.age': '1 day' });
+    const fresh = formulaEntry(fileA, { 'formula.age': '1 day' });
+    // A multi-value group-by draws the file in two groups
+    const items = [loadedItem(drawn, 'x'), loadedItem(drawn, 'y')];
+    const view = { virtualItems: items };
+    const changedPaths = new Set<string>();
+    addFormulaResultChanges.call(view, [fresh], changedPaths, ids);
+    expect(changedPaths.size).toBe(0);
+    expect(items.map((item) => item.entry)).toEqual([fresh, fresh]);
+
+    vi.mocked(fresh.getValue).mockClear();
+    addFormulaResultChanges.call(view, [fresh], changedPaths, ids);
+    expect(fresh.getValue).not.toHaveBeenCalled();
+  });
+
+  it('skips an entry Bases did not replace', () => {
+    const entry = formulaEntry(fileA, { 'formula.age': '1 day' });
+    const changedPaths = new Set<string>();
+    addFormulaResultChanges.call(
+      { virtualItems: [loadedItem(entry)] },
+      [entry],
+      changedPaths,
+      ids
+    );
+    expect(changedPaths.size).toBe(0);
+    expect(entry.getValue).not.toHaveBeenCalled();
+  });
+
+  // A card past the loaded window is built from the current entry when a batch reaches it
+  it('skips a card outside the loaded window', () => {
+    const fresh = formulaEntry({ path: 'far.md' }, { 'formula.age': '2 days' });
+    const changedPaths = new Set<string>();
+    addFormulaResultChanges.call(
+      { virtualItems: [] },
+      [fresh],
+      changedPaths,
+      ids
+    );
+    expect(changedPaths.size).toBe(0);
+    expect(fresh.getValue).not.toHaveBeenCalled();
+  });
+
+  // Bases evaluates a formula on its first read, so an unshown one must never be read
+  it('compares only the shown formulas', () => {
+    const drawn = formulaEntry(fileA, {
+      'formula.age': '1 day',
+      'formula.hidden': 'old',
+    });
+    const fresh = formulaEntry(fileA, {
+      'formula.age': '1 day',
+      'formula.hidden': 'new',
+    });
+    const changedPaths = new Set<string>();
+    addFormulaResultChanges.call(
+      { virtualItems: [loadedItem(drawn)] },
+      [fresh],
+      changedPaths,
+      ids
+    );
+    expect(changedPaths.size).toBe(0);
+    expect(vi.mocked(fresh.getValue).mock.calls).toEqual([['formula.age']]);
+  });
+});
+
+describe('shownFormulaIds', () => {
+  const shownFormulaIds = (
+    CardViewShared.prototype as unknown as {
+      shownFormulaIds: (
+        settings: Partial<ResolvedSettings>,
+        visibleProperties: readonly string[],
+        groupByProperty: string | undefined
+      ) => string[];
+    }
+  ).shownFormulaIds;
+
+  it('collects the formulas the shown properties, the picker settings and the group-by name, once each', () => {
+    const ids = shownFormulaIds(
+      {
+        titleProperty: 'formula.title',
+        imageProperty: 'note.cover, formula.cover',
+        iconProperty: 'formula.title',
+        cardBackgroundColorProperty: 'formula.tint',
+      },
+      ['note.status', 'formula.age'],
+      'formula.bucket'
+    );
+    expect(new Set(ids)).toEqual(
+      new Set([
+        'formula.age',
+        'formula.title',
+        'formula.cover',
+        'formula.tint',
+        'formula.bucket',
+      ])
+    );
+    expect(ids).toHaveLength(5);
+  });
+
+  it('returns nothing when no shown property is a formula', () => {
+    expect(
+      shownFormulaIds(
+        { titleProperty: 'file.name' },
+        ['note.status'],
+        'note.status'
+      )
+    ).toEqual([]);
+  });
+});
+
+describe('dropCachedContentFor', () => {
+  interface CacheStub {
+    contentCache: {
+      textPreviews: WeakMap<object, string>;
+      images: WeakMap<object, unknown>;
+    };
+  }
+  const dropCachedContentFor = (
+    CardViewShared.prototype as unknown as {
+      dropCachedContentFor: (
+        this: CacheStub,
+        changedPaths: ReadonlySet<string>,
+        allEntries: readonly BasesEntry[]
+      ) => void;
+    }
+  ).dropCachedContentFor;
+
+  // A full render — an edit that also moved the note in the sort — rebuilds the card from these caches
+  it('drops both caches for every changed file and keeps the rest', () => {
+    const edited = { path: 'edited.md' };
+    const untouched = { path: 'untouched.md' };
+    const view: CacheStub = {
+      contentCache: { textPreviews: new WeakMap(), images: new WeakMap() },
+    };
+    for (const file of [edited, untouched]) {
+      view.contentCache.textPreviews.set(file, 'text');
+      view.contentCache.images.set(file, {});
+    }
+    const entries = [edited, untouched].map(
+      (file) => ({ file }) as unknown as BasesEntry
+    );
+    dropCachedContentFor.call(view, new Set(['edited.md']), entries);
+    expect(view.contentCache.textPreviews.has(edited)).toBe(false);
+    expect(view.contentCache.images.has(edited)).toBe(false);
+    expect(view.contentCache.textPreviews.has(untouched)).toBe(true);
+    expect(view.contentCache.images.has(untouched)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// changedCardsKeepGroups — whether a note edit can be patched where its card sits
+// ---------------------------------------------------------------------------
+
+describe('changedCardsKeepGroups', () => {
+  interface GroupStub {
+    virtualItems: VirtualItem[];
+  }
+  const changedCardsKeepGroups = (
+    CardViewShared.prototype as unknown as {
+      changedCardsKeepGroups: (
+        this: GroupStub,
+        changedPaths: ReadonlySet<string>,
+        groupedData: readonly {
+          entries: readonly BasesEntry[];
+          hasKey(): boolean;
+          key?: unknown;
+        }[]
+      ) => boolean;
+    }
+  ).changedCardsKeepGroups;
+
+  const entry = (path: string) => ({ file: { path } }) as unknown as BasesEntry;
+  const group = (key: string, ...paths: string[]) => ({
+    key,
+    hasKey: () => true,
+    entries: paths.map(entry),
+  });
+  const drawn = (path: string, groupKey: string) =>
+    loadedItem(entry(path), groupKey);
+
+  it('keeps an ungrouped view on the in-place path', () => {
+    const view = { virtualItems: [loadedItem(entry('a.md'))] };
+    const ungrouped = { hasKey: () => false, entries: [entry('a.md')] };
+    expect(
+      changedCardsKeepGroups.call(view, new Set(['a.md']), [ungrouped])
+    ).toBe(true);
+  });
+
+  it('keeps a card still in the group it is drawn in', () => {
+    const view = {
+      virtualItems: [drawn('a.md', 'todo'), drawn('b.md', 'done')],
+    };
+    expect(
+      changedCardsKeepGroups.call(view, new Set(['a.md']), [
+        group('todo', 'a.md'),
+        group('done', 'b.md'),
+      ])
+    ).toBe(true);
+  });
+
+  // The sort does not read the group-by property, so the flat order holds while the card changes group
+  it('refuses a card edited into another loaded group', () => {
+    const view = {
+      virtualItems: [drawn('a.md', 'todo'), drawn('b.md', 'done')],
+    };
+    expect(
+      changedCardsKeepGroups.call(view, new Set(['a.md']), [
+        group('todo'),
+        group('done', 'a.md', 'b.md'),
+      ])
+    ).toBe(false);
+  });
+
+  it('refuses a card that left its group for one past the loaded window', () => {
+    const view = {
+      virtualItems: [drawn('a.md', 'todo'), drawn('b.md', 'todo')],
+    };
+    expect(
+      changedCardsKeepGroups.call(view, new Set(['a.md']), [
+        group('todo', 'b.md'),
+        group('later', 'a.md'),
+      ])
+    ).toBe(false);
+  });
+
+  // A group with no card loaded — collapsed, or past the window — is built from the current data when reached
+  it('ignores a group the card joined that has no card loaded', () => {
+    const view = { virtualItems: [drawn('a.md', 'todo')] };
+    expect(
+      changedCardsKeepGroups.call(view, new Set(['a.md']), [
+        group('todo', 'a.md'),
+        group('later', 'a.md'),
+      ])
+    ).toBe(true);
+  });
+
+  it('refuses a multi-value card that joined a loaded group too', () => {
+    const view = { virtualItems: [drawn('a.md', 'x'), drawn('b.md', 'y')] };
+    expect(
+      changedCardsKeepGroups.call(view, new Set(['a.md']), [
+        group('x', 'a.md'),
+        group('y', 'a.md', 'b.md'),
+      ])
+    ).toBe(false);
+  });
+
+  it('ignores changed paths with no card loaded', () => {
+    const view = { virtualItems: [drawn('b.md', 'todo')] };
+    expect(
+      changedCardsKeepGroups.call(view, new Set(['far.md']), [
+        group('todo', 'b.md'),
+        group('done', 'far.md'),
+      ])
+    ).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// displayIndexOf — the anchor's position among the cards a render collects
+// ---------------------------------------------------------------------------
+
+describe('displayIndexOf', () => {
+  const displayIndexOf = (
+    CardViewShared.prototype as unknown as {
+      displayIndexOf: (
+        this: { collapsedGroups: Set<string> },
+        path: string,
+        processedGroups: readonly {
+          group: { hasKey(): boolean; key?: unknown };
+          entries: readonly BasesEntry[];
+        }[],
+        isGrouped: boolean
+      ) => number;
+    }
+  ).displayIndexOf;
+  const processed = (key: string, ...paths: string[]) => ({
+    group: { key, hasKey: () => true },
+    entries: paths.map((path) => ({ file: { path } }) as unknown as BasesEntry),
+  });
+  const groups = [
+    processed('a', 'a1', 'a2'),
+    processed('b', 'b1', 'b2', 'b3'),
+    processed('c', 'c1'),
+  ];
+  /** The prototype's own getCollapseKey, so the stub keys folds as a view does. */
+  const view = (collapsed: string[]) =>
+    Object.assign(Object.create(CardViewShared.prototype), {
+      collapsedGroups: new Set(collapsed.map((key) => sanitizeString(key))),
+    }) as { collapsedGroups: Set<string> };
+
+  it('counts the cards of every group shown before the anchor', () => {
+    expect(displayIndexOf.call(view([]), 'b2', groups, true)).toBe(3);
+  });
+
+  // The flat sort index would load content for every card of the folded group
+  it('skips a collapsed group, as the render collection does', () => {
+    expect(displayIndexOf.call(view(['b']), 'c1', groups, true)).toBe(2);
+    expect(displayIndexOf.call(view(['b']), 'b2', groups, true)).toBe(-1);
+  });
+
+  it('ignores folds while the view is ungrouped', () => {
+    expect(displayIndexOf.call(view(['b']), 'c1', groups, false)).toBe(5);
+  });
+
+  it('reads the order within a group as given, shuffle included', () => {
+    const shuffled = [processed('a', 'a2', 'a1')];
+    expect(displayIndexOf.call(view([]), 'a1', shuffled, true)).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// bindDeletedPathTracking — which vault deletes a view records
+// ---------------------------------------------------------------------------
+
+describe('bindDeletedPathTracking', () => {
+  it('records only deletes of files the view last rendered', () => {
+    let onDelete: ((file: { path: string }) => void) | undefined;
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      app: {
+        vault: {
+          on: (_name: string, cb: (file: { path: string }) => void) => {
+            onDelete = cb;
+            return {};
+          },
+        },
+      },
+      registerEvent: vi.fn(),
+      deletedPaths: new Set<string>(),
+      renderState: { lastMtimes: new Map([['shown.md', 1]]) },
+    }) as {
+      bindDeletedPathTracking(): void;
+      deletedPaths: Set<string>;
+    };
+    view.bindDeletedPathTracking();
+    onDelete?.({ path: 'attachment.png' });
+    onDelete?.({ path: 'shown.md' });
+    expect(view.deletedPaths).toEqual(new Set(['shown.md']));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// shuffle — the shuffle command's entry point
+// ---------------------------------------------------------------------------
+
+describe('shuffle', () => {
+  interface ShuffleView {
+    scrollEl: HTMLElement;
+    containerEl: HTMLElement;
+    onDataUpdated: Mock;
+    sortState: { isShuffled: boolean; order: TFile[]; lastMethod: null };
+    shuffleGeneration: number;
+    pendingShuffleScroll: { groupIndex: number | null } | null;
+    shuffledOrder: TFile[];
+    shuffle(files: TFile[]): void;
+  }
+
+  function makeShuffleView(containerEl: HTMLElement): ShuffleView {
+    const scrollEl = document.createElement('div');
+    scrollEl.appendChild(containerEl);
+    return Object.assign(Object.create(CardViewShared.prototype), {
+      scrollEl,
+      containerEl,
+      onDataUpdated: vi.fn(),
+      sortState: { isShuffled: false, order: [], lastMethod: null },
+      shuffleGeneration: 0,
+      pendingShuffleScroll: null,
+    }) as ShuffleView;
+  }
+
+  it('sets the order, counts the write for the render hash and re-renders', () => {
+    const view = makeShuffleView(document.createElement('div'));
+    const files = [new TFile(), new TFile()];
+    view.shuffle(files);
+    expect(view.sortState.isShuffled).toBe(true);
+    expect(view.sortState.order).toBe(files);
+    expect(view.shuffleGeneration).toBe(1);
+    // Ungrouped: the render goes to the very top
+    expect(view.pendingShuffleScroll).toEqual({ groupIndex: null });
+    expect(view.onDataUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the group at the pane top as its target', () => {
+    const containerEl = document.createElement('div');
+    containerEl.classList.add('is-grouped');
+    const view = makeShuffleView(containerEl);
+    Object.defineProperty(view.scrollEl, 'scrollTop', { value: 500 });
+    for (const top of [-500, -100, 300]) {
+      const section = containerEl.createDiv('dynamic-views-group-section');
+      section.getBoundingClientRect = () => ({ top }) as DOMRect;
+    }
+    view.shuffle([]);
+    expect(view.pendingShuffleScroll).toEqual({ groupIndex: 1 });
+  });
+
+  it('counts every write of the order, a reset included', () => {
+    const view = makeShuffleView(document.createElement('div'));
+    view.shuffledOrder = [];
+    view.shuffledOrder = [];
+    expect(view.shuffleGeneration).toBe(2);
   });
 });

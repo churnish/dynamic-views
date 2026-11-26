@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { BasesEntry, BasesPropertyId, TFile } from 'obsidian';
-import { StringValue, Value } from 'obsidian';
+import type { BasesEntry, BasesPropertyId } from 'obsidian';
+import { StringValue } from 'obsidian';
 import type { ResolvedSettings } from '../../src/types';
 import {
   computeRenderHashes,
   detectEntryChanges,
   commitMtimes,
+  applyMovedMtimes,
   applyCustomClasses,
   releaseCustomClasses,
   scheduleLateConfigRechecks,
@@ -31,10 +32,6 @@ function makeEntry(path: string, mtime: number): BasesEntry {
   return { file: { path, stat: { mtime } } } as BasesEntry;
 }
 
-function makeFile(path: string): TFile {
-  return { path } as TFile;
-}
-
 function makeSettings(overrides: Record<string, unknown> = {}) {
   return {
     cardSize: 300,
@@ -53,7 +50,7 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     groupedData: [{ hasKey: () => true, key: 'Group A' }],
     collapsedGroups: new Set<string>(),
     isShuffled: false,
-    shuffleOrder: [] as TFile[],
+    shuffleGeneration: 0,
     orderingKey: 'name:ASC',
     propertyLabels: 'note.a\u0001a\0note.b\u0001b',
     formulasKey: '',
@@ -182,13 +179,10 @@ describe('computeRenderHashes', () => {
     );
   });
 
-  it('shuffle-order changes affect only renderHash', () => {
+  it('shuffle-order changes affect only the render hashes', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
-      makeParams({
-        isShuffled: true,
-        shuffleOrder: [makeFile('b.md'), makeFile('a.md')],
-      })
+      makeParams({ isShuffled: true, shuffleGeneration: 1 })
     );
     expect(after.renderHash).not.toBe(before.renderHash);
     expect(after.settingsHash).toBe(before.settingsHash);
@@ -293,85 +287,60 @@ describe('detectFormulaResultChanges', () => {
     } as unknown as BasesEntry;
   }
   const ids = ['formula.icon', 'formula.age'] as BasesPropertyId[];
-  const equals = (a: Value | null, b: Value | null) => Value.equals(a, b);
 
   it('reports a rebuilt entry whose result changed', () => {
     const drawn = formulaEntry('a.md', { 'formula.age': '1 day' });
     const fresh = formulaEntry('a.md', { 'formula.age': '2 days' });
     expect(
-      detectFormulaResultChanges(
-        new Map([['a.md', drawn]]),
-        [fresh],
-        ids,
-        equals
-      )
-    ).toEqual([fresh]);
+      detectFormulaResultChanges(new Map([['a.md', drawn]]), [fresh], ids)
+    ).toEqual({ changed: [fresh], equal: [] });
   });
 
-  it('skips a rebuilt entry whose results are all equal', () => {
+  // The card adopts it, so the next update meets the same object and compares nothing
+  it('reports a rebuilt entry whose results are all equal as equal', () => {
     const drawn = formulaEntry('a.md', { 'formula.icon': '🖼️' });
     const fresh = formulaEntry('a.md', { 'formula.icon': '🖼️' });
     expect(
-      detectFormulaResultChanges(
-        new Map([['a.md', drawn]]),
-        [fresh],
-        ids,
-        equals
-      )
-    ).toEqual([]);
+      detectFormulaResultChanges(new Map([['a.md', drawn]]), [fresh], ids)
+    ).toEqual({ changed: [], equal: [fresh] });
   });
 
   it('never compares an entry Bases did not rebuild', () => {
     const entry = formulaEntry('a.md', { 'formula.icon': '🖼️' });
     const getValue = vi.spyOn(entry, 'getValue');
-    detectFormulaResultChanges(
-      new Map([['a.md', entry]]),
-      [entry],
-      ids,
-      equals
-    );
+    expect(
+      detectFormulaResultChanges(new Map([['a.md', entry]]), [entry], ids)
+    ).toEqual({ changed: [], equal: [] });
     expect(getValue).not.toHaveBeenCalled();
   });
 
   it('ignores entries with no card drawn, which are built fresh when a batch reaches them', () => {
     const fresh = formulaEntry('b.md', { 'formula.icon': '🎨' });
-    expect(detectFormulaResultChanges(new Map(), [fresh], ids, equals)).toEqual(
-      []
-    );
+    expect(detectFormulaResultChanges(new Map(), [fresh], ids)).toEqual({
+      changed: [],
+      equal: [],
+    });
   });
 
   it('reports a result that appeared or vanished', () => {
     const drawn = formulaEntry('a.md', {});
     const fresh = formulaEntry('a.md', { 'formula.icon': '🎨' });
     expect(
-      detectFormulaResultChanges(
-        new Map([['a.md', drawn]]),
-        [fresh],
-        ids,
-        equals
-      )
+      detectFormulaResultChanges(new Map([['a.md', drawn]]), [fresh], ids)
+        .changed
     ).toEqual([fresh]);
     expect(
-      detectFormulaResultChanges(
-        new Map([['a.md', fresh]]),
-        [drawn],
-        ids,
-        equals
-      )
+      detectFormulaResultChanges(new Map([['a.md', fresh]]), [drawn], ids)
+        .changed
     ).toEqual([drawn]);
   });
 
-  it('does nothing when the base has no formulas', () => {
+  it('does nothing when no formula is shown', () => {
     const drawn = formulaEntry('a.md', { 'formula.icon': '🖼️' });
     const fresh = formulaEntry('a.md', { 'formula.icon': '🎨' });
     expect(
-      detectFormulaResultChanges(
-        new Map([['a.md', drawn]]),
-        [fresh],
-        [],
-        equals
-      )
-    ).toEqual([]);
+      detectFormulaResultChanges(new Map([['a.md', drawn]]), [fresh], [])
+    ).toEqual({ changed: [], equal: [] });
   });
 });
 
@@ -609,6 +578,7 @@ describe('detectEntryChanges', () => {
       lastMtimes
     );
     expect(result.changedPaths).toEqual(new Set(['a.md']));
+    expect(result.movedMtimes).toEqual(new Map([['a.md', 99]]));
     expect(result.pathsUnchanged).toBe(true);
     expect(result.orderUnchanged).toBe(true);
   });
@@ -694,10 +664,22 @@ describe('findMovedPaths', () => {
     ).toEqual(new Set());
   });
 
-  it('moves no card when a note is removed or renamed', () => {
+  // A removed card is still in the previous render's items, so the anchor must skip it too
+  it('reports only the removed card when a note is removed or renamed', () => {
     expect(
       findMovedPaths(['a', 'old', 'b', 'c'], entries('renamed', 'a', 'b', 'c'))
-    ).toEqual(new Set());
+    ).toEqual(new Set(['old']));
+  });
+
+  it('reads a one-shot iterator of the previous order', () => {
+    const previous = new Map([
+      ['a', 1],
+      ['gone', 1],
+      ['b', 1],
+    ]);
+    expect(findMovedPaths(previous.keys(), entries('b', 'a'))).toEqual(
+      new Set(['gone', 'b'])
+    );
   });
 
   it('reports only the card an edit lifted to the front', () => {
@@ -727,6 +709,44 @@ describe('findMovedPaths', () => {
     expect(findMovedPaths(['a', 'b', 'c'], entries('c', 'b', 'a')).size).toBe(
       2
     );
+  });
+});
+
+describe('applyMovedMtimes', () => {
+  // The key order is the previous render's entry order, which the next orderUnchanged check walks
+  it('updates moved mtimes in place, keeping every key where it was', () => {
+    const lastMtimes = new Map([
+      ['a.md', 1],
+      ['b.md', 2],
+      ['c.md', 3],
+    ]);
+    applyMovedMtimes(new Map([['b.md', 20]]), lastMtimes);
+    expect(Array.from(lastMtimes.entries())).toEqual([
+      ['a.md', 1],
+      ['b.md', 20],
+      ['c.md', 3],
+    ]);
+  });
+
+  it('leaves the map as it was when nothing moved', () => {
+    const lastMtimes = new Map([['a.md', 1]]);
+    applyMovedMtimes(new Map(), lastMtimes);
+    expect(Array.from(lastMtimes.entries())).toEqual([['a.md', 1]]);
+  });
+
+  it('keeps the next update unchanged once the moved mtimes are written back', () => {
+    const lastMtimes = new Map([
+      ['a.md', 1],
+      ['b.md', 2],
+    ]);
+    const entries = [makeEntry('a.md', 1), makeEntry('b.md', 5)];
+    applyMovedMtimes(
+      detectEntryChanges(entries, lastMtimes).movedMtimes,
+      lastMtimes
+    );
+    const next = detectEntryChanges(entries, lastMtimes);
+    expect(next.changedPaths.size).toBe(0);
+    expect(next.orderUnchanged).toBe(true);
   });
 });
 

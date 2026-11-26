@@ -72,15 +72,21 @@ export interface ScrollAnchor {
   item?: VirtualItem;
 }
 
+/** How getScrollAnchor picks its card, beyond the topmost visible one. No caller passes both. */
+export interface ScrollAnchorOptions {
+  /** A card that outranks the topmost visible one while mounted — the keyboard-focused card. */
+  preferredPath?: string | null;
+  /** Cards the change moved in the order or removed, so the anchor is the topmost card it left in place. */
+  excludePaths?: ReadonlySet<string>;
+}
+
 // Find topmost-leftmost mounted card with >=1px visible
 export function getScrollAnchor(
   virtualItems: VirtualItem[],
   cachedGroupOffsets: Map<string | undefined, number>,
   scrollTop: number,
   paneHeight: number,
-  preferredPath?: string | null,
-  // Cards the change moved in the order, so the anchor is the topmost card it left in place
-  excludePaths?: ReadonlySet<string>
+  { preferredPath, excludePaths }: ScrollAnchorOptions = {}
 ): ScrollAnchor | null {
   // A keyboard-focused card outranks the topmost visible one: a reflow moves it
   // anywhere, and losing sight of the ring is worse than losing the scroll
@@ -118,6 +124,16 @@ export function getScrollAnchor(
     index: bestItem.index,
     item: bestItem,
   };
+}
+
+/** The scrollTop that puts an anchor card back after a relayout: at its saved offset while the column count held, otherwise one gap below the pane top, since the saved offset belongs to a layout that no longer exists. */
+export function anchorRestoreScrollTop(
+  anchorTop: number,
+  offset: number,
+  columnsUnchanged: boolean,
+  gap: number
+): number {
+  return columnsUnchanged ? anchorTop + offset : anchorTop - gap;
 }
 
 // Find anchor card's current absolute Y by path

@@ -1,13 +1,10 @@
 /**
  * Scroll preservation for Bases views
- * Simple scroll save/restore - no visibility manipulation (matches fork behavior)
+ * Simple scroll save/restore - no visibility manipulation
  */
 
 import type { App, EventRef, WorkspaceLeaf } from 'obsidian';
 import { getOwnerWindow } from '../utils/owner-window';
-
-// Shared scroll positions across all views (keyed by leafId)
-const scrollPositions = new Map<string, number>();
 
 /** Runtime-only properties on WorkspaceLeaf not exposed in public types */
 export interface LeafRuntimeProps {
@@ -34,10 +31,13 @@ export interface ScrollPreservationConfig {
 }
 
 export class ScrollPreservation {
+  /** Only matched against active-leaf-change: every embed in a note resolves the note's leaf, so a position keyed by it would be shared between them. */
   private leafId: string;
   private scrollEl: HTMLElement;
   private app: App;
   private scrollHandler: () => void;
+  /** This view's own saved position, 0 when none. Per instance: each instance owns one scroller and dies with its view, so nothing outlives it to share. */
+  private savedScrollTop = 0;
 
   constructor(config: ScrollPreservationConfig) {
     if (!config.leafId || config.leafId.length === 0) {
@@ -75,9 +75,8 @@ export class ScrollPreservation {
   /** Restore scroll position from saved state */
   private restore(): void {
     if (!this.scrollEl.isConnected) return;
-    const saved = scrollPositions.get(this.leafId) ?? 0;
-    if (saved > 0) {
-      this.scrollEl.scrollTop = saved;
+    if (this.savedScrollTop > 0) {
+      this.scrollEl.scrollTop = this.savedScrollTop;
     }
   }
 
@@ -99,18 +98,19 @@ export class ScrollPreservation {
     // Only save for same-pane switches
     if (thisParent !== newParent) return;
 
-    // Check container state before reading scrollTop (avoids forced reflow)
-    if (
-      this.scrollEl.scrollHeight === 0 ||
-      this.scrollEl.scrollHeight <= this.scrollEl.clientHeight
-    ) {
-      return;
-    }
+    // Don't save when container collapsed or has no scrollable content
+    if (!this.hasScrollableContent()) return;
 
     const currentScroll = this.scrollEl.scrollTop;
     if (currentScroll > 0) {
-      scrollPositions.set(this.leafId, currentScroll);
+      this.savedScrollTop = currentScroll;
     }
+  }
+
+  /** Whether the scroller holds content taller than itself — false while collapsed (0 tall) or with nothing to scroll. */
+  private hasScrollableContent(): boolean {
+    const { scrollHeight, clientHeight } = this.scrollEl;
+    return scrollHeight > 0 && scrollHeight > clientHeight;
   }
 
   private createScrollHandler(): () => void {
@@ -123,14 +123,9 @@ export class ScrollPreservation {
         if (!this.scrollEl.isConnected) return;
 
         // Don't save when container collapsed or has no scrollable content
-        if (
-          this.scrollEl.scrollHeight === 0 ||
-          this.scrollEl.scrollHeight <= this.scrollEl.clientHeight
-        ) {
-          return;
-        }
+        if (!this.hasScrollableContent()) return;
 
-        scrollPositions.set(this.leafId, this.scrollEl.scrollTop);
+        this.savedScrollTop = this.scrollEl.scrollTop;
       });
     };
   }
@@ -142,11 +137,11 @@ export class ScrollPreservation {
 
   /** Clear saved scroll position (for intentional scroll-to-top) */
   clearSavedPosition(): void {
-    scrollPositions.delete(this.leafId);
+    this.savedScrollTop = 0;
   }
 
   /** Clean up on view unload */
   cleanup(): void {
-    scrollPositions.delete(this.leafId);
+    this.savedScrollTop = 0;
   }
 }

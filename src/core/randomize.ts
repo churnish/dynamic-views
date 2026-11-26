@@ -1,7 +1,6 @@
 import { App, Notice, View, BasesEntry, WorkspaceLeaf } from 'obsidian';
 import type { DynamicViewsGridView } from '../bases/grid-view';
 import type { DynamicViewsMasonryView } from '../bases/masonry-view';
-import { getTopmostVisibleGroupIndex } from '../bases/utils';
 import { getLeafProps } from './scroll-preservation';
 import { openFileAtTarget, resolveFileOpenTarget } from './pane-target';
 import { isCardViewType } from '../constants';
@@ -93,7 +92,7 @@ function getBasesViewFromLeaf(
       const viewInstanceType = basesView.type || 'unknown';
 
       // For dynamic-views custom views, return the actual view instance
-      // This ensures property modifications (isShuffled, shuffledOrder) persist
+      // This ensures the shuffle() call reaches the view itself
       if (isCardViewType(viewInstanceType)) {
         return basesView;
       }
@@ -172,28 +171,9 @@ export function toggleShuffleActiveView(app: App): void {
     // Always reshuffle — original sort restores on view reopen
     const dynamicView = basesView as BasesCardView;
     const entries = basesView.data?.data;
+    // Files, not paths: Obsidian mutates TFile.path in place on rename, so a path list would hand the renamed card's slot to whatever file takes the vacated path. The mapped array is already a copy, so it is shuffled in place.
     if (entries && entries.length > 0) {
-      // Files, not paths: Obsidian mutates TFile.path in place on rename, so a
-      // path list would drop the renamed card to the end of the shuffle and
-      // hand its slot to whatever different file takes the vacated path.
-      const files = entries.map((e) => e.file);
-      dynamicView.isShuffled = true;
-      dynamicView.shuffledOrder = shuffleArray([...files]);
-
-      // Capture the scroll target before the re-render wipes the DOM. Group index
-      // survives a shuffle — processGroups reorders only within each group.
-      const scrollEl = dynamicView.viewScrollEl;
-      const container = scrollEl?.querySelector<HTMLElement>('.dynamic-views');
-      dynamicView.pendingShuffleScroll = {
-        groupIndex:
-          scrollEl && container
-            ? getTopmostVisibleGroupIndex(scrollEl, container)
-            : null,
-      };
-    }
-
-    if (dynamicView.onDataUpdated) {
-      dynamicView.onDataUpdated();
+      dynamicView.shuffle(shuffleArray(entries.map((e) => e.file)));
     }
   } else {
     // For other Bases views, shuffle the data array once

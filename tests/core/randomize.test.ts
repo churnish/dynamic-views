@@ -601,7 +601,6 @@ describe('randomize', () => {
     });
 
     it('should toggle shuffle on Dynamic Views Grid view', () => {
-      const mockOnDataUpdated = vi.fn();
       const mockEntries = [
         { file: { path: 'a.md' } },
         { file: { path: 'b.md' } },
@@ -611,9 +610,7 @@ describe('randomize', () => {
       const mockView = {
         type: 'dynamic-views-grid',
         data: { data: mockEntries },
-        onDataUpdated: mockOnDataUpdated,
-        isShuffled: false,
-        shuffledOrder: [],
+        shuffle: vi.fn(),
       };
 
       const mockLeaf = {
@@ -627,24 +624,24 @@ describe('randomize', () => {
 
       toggleShuffleActiveView(mockApp);
 
-      expect(mockView.isShuffled).toBe(true);
-      expect(mockView.shuffledOrder.length).toBe(3);
+      expect(mockView.shuffle).toHaveBeenCalledTimes(1);
+      const [order] = mockView.shuffle.mock.calls[0] as [unknown[]];
+      expect(order).toHaveLength(3);
       // Files, not paths — the shuffle survives a rename
-      expect(new Set(mockView.shuffledOrder)).toEqual(
-        new Set(mockEntries.map((e) => e.file))
-      );
-      expect(mockOnDataUpdated).toHaveBeenCalled();
+      expect(new Set(order)).toEqual(new Set(mockEntries.map((e) => e.file)));
+      // The view's own data is left in Bases' order
+      expect(mockEntries.map((e) => e.file.path)).toEqual([
+        'a.md',
+        'b.md',
+        'c.md',
+      ]);
     });
 
     it('should reshuffle when toggling on already shuffled view', () => {
-      const mockOnDataUpdated = vi.fn();
-      const existingFile = { path: 'a.md' };
       const mockView = {
         type: 'dynamic-views-masonry',
         data: { data: [{ file: { path: 'a.md' } }] },
-        onDataUpdated: mockOnDataUpdated,
-        isShuffled: true,
-        shuffledOrder: [existingFile],
+        shuffle: vi.fn(),
       };
 
       const mockLeaf = {
@@ -657,11 +654,10 @@ describe('randomize', () => {
       mockApp.workspace.getMostRecentLeaf = vi.fn().mockReturnValue(mockLeaf);
 
       toggleShuffleActiveView(mockApp);
+      toggleShuffleActiveView(mockApp);
 
       // Always reshuffles - original sort restores on view reopen
-      expect(mockView.isShuffled).toBe(true);
-      expect(mockView.shuffledOrder).toHaveLength(1);
-      expect(mockOnDataUpdated).toHaveBeenCalled();
+      expect(mockView.shuffle).toHaveBeenCalledTimes(2);
     });
 
     it('should shuffle standard Bases views once', () => {

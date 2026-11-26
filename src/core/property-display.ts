@@ -138,6 +138,15 @@ const PICKER_PROPERTY_KEYS = [
   ...COLOR_PROPERTY_KEYS,
 ] as const;
 
+/** Every property id the picker settings name — the properties a card reads besides the shown ones. Pass settings already through normalizeSettingsPropertyNames, so each name is an id. */
+export function pickerPropertyIds(settings: {
+  [K in (typeof PICKER_PROPERTY_KEYS)[number]]?: string;
+}): string[] {
+  return PICKER_PROPERTY_KEYS.flatMap((key) =>
+    splitPropertyNames(settings[key] ?? '')
+  );
+}
+
 /** Settings holding typed property names, where a display name is as natural to write as an id, so they resolve through the display-name map. */
 const TYPED_PROPERTY_KEYS = ['invertPropertyPairing'] as const;
 

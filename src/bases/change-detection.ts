@@ -1,7 +1,7 @@
 /** Shared render-pipeline logic for Grid and Masonry views: render-hash and
  *  entry-diff computation, plus the DOM-mutating custom-class helpers and the
  *  late-config-recheck timer scheduling. Fast-path dispatch stays in the views. */
-import type { BasesEntry, BasesPropertyId, TFile, Value } from 'obsidian';
+import { Value, type BasesEntry, type BasesPropertyId } from 'obsidian';
 import type {
   DisplaySettings,
   PluginSettings,
@@ -148,33 +148,38 @@ export function formulaDefinitionsKey(
     .join('\0');
 }
 
+/** What detectFormulaResultChanges found among the entries Bases rebuilt for a loaded card. */
+export interface FormulaResultComparison {
+  /** Rebuilt entries whose results differ from the drawn entry's — their cards need a redraw. */
+  changed: BasesEntry[];
+  /** Rebuilt entries whose results all equal the drawn entry's — their cards can adopt them, so the next update finds the same object and compares nothing. */
+  equal: BasesEntry[];
+}
+
 /**
- * The new entries whose formula results differ from those of the entry the view last drew for the same path.
+ * The new entries whose formula results differ from those of the entry the view last drew for the same path, and those whose results do not.
  *
  * Bases caches each formula's result on the entry object and builds new entry objects only when it re-runs the query — the current file changing for `this`, which a standalone base does on every file open, or a filter edit — or when the note itself changes. So a formula reading `now()`, `today()` or `this` changes its result with no edit and no mtime move, but always on a new entry, and the old entry still holds what the card shows. Native views redraw from the new entry on every update; comparing the two finds the cards where that redraw would show something different.
  *
- * `drawnEntries` holds only the cards in the loaded window: a card past it is built from the current entry when a batch reaches it.
+ * `drawnEntries` holds only the cards in the loaded window: a card past it is built from the current entry when a batch reaches it. `formulaIds` should name only the formulas the cards read, since Bases evaluates a formula on its first read and comparing an unshown one evaluates it for nothing.
  */
 export function detectFormulaResultChanges(
   drawnEntries: ReadonlyMap<string, BasesEntry>,
   allEntries: readonly BasesEntry[],
-  formulaIds: readonly BasesPropertyId[],
-  resultsEqual: (a: Value | null, b: Value | null) => boolean
-): BasesEntry[] {
-  const changed: BasesEntry[] = [];
-  if (formulaIds.length === 0 || drawnEntries.size === 0) return changed;
+  formulaIds: readonly BasesPropertyId[]
+): FormulaResultComparison {
+  const comparison: FormulaResultComparison = { changed: [], equal: [] };
+  if (formulaIds.length === 0 || drawnEntries.size === 0) return comparison;
   for (const entry of allEntries) {
     const drawn = drawnEntries.get(entry.file.path);
     // Same object: Bases has not rebuilt it, so its cached results are the ones drawn
     if (!drawn || drawn === entry) continue;
-    for (const id of formulaIds) {
-      if (!resultsEqual(drawn.getValue(id), entry.getValue(id))) {
-        changed.push(entry);
-        break;
-      }
-    }
+    const differs = formulaIds.some(
+      (id) => !Value.equals(drawn.getValue(id), entry.getValue(id))
+    );
+    (differs ? comparison.changed : comparison.equal).push(entry);
   }
-  return changed;
+  return comparison;
 }
 
 export interface RenderHashes {
@@ -206,7 +211,8 @@ export function computeRenderHashes(params: {
   groupedData: Array<{ hasKey(): boolean; key?: unknown }>;
   collapsedGroups: ReadonlySet<string>;
   isShuffled: boolean;
-  shuffleOrder: TFile[];
+  // CardViewShared's count of shuffle-order writes: a reshuffle moves the hash without an O(n) string of every path
+  shuffleGeneration: number;
   // Group-by property:direction plus every sort entry's property:direction, from
   // CardViewShared.orderingKey() — unlike sortMethod/groupByProperty below, it carries
   // direction and every sort entry past the first, so it is what lets a direction flip or
@@ -226,7 +232,7 @@ export function computeRenderHashes(params: {
     groupedData,
     collapsedGroups,
     isShuffled,
-    shuffleOrder,
+    shuffleGeneration,
     orderingKey,
     propertyLabels,
     formulasKey,
@@ -285,10 +291,7 @@ export function computeRenderHashes(params: {
     '\0\0' +
     String(isShuffled) +
     '\0\0' +
-    // Mapped to paths explicitly. TAbstractFile.toString() also returns the
-    // path, so a bare join would work by accident and break silently the day
-    // that changes.
-    shuffleOrder.map((file) => file.path).join('\0');
+    String(shuffleGeneration);
   // groupByProperty, sortMethod, and visibleProperties are already inside settingsHash — not re-appended.
   // Entry paths/mtimes are deliberately absent: detectEntryChanges() is the sole
   // authority on entry churn, and building an O(n) string here every update cycle
@@ -313,8 +316,12 @@ export function computeRenderHashes(params: {
 }
 
 export interface EntryChanges {
+  /** Paths whose mtime moved. The views add formula-result changes to this set afterwards, so read the mtime changes alone from movedMtimes. */
   changedPaths: Set<string>;
+  /** The new mtime of every path whose mtime moved — what applyMovedMtimes writes back. */
+  movedMtimes: Map<string, number>;
   pathsUnchanged: boolean;
+  /** Implies pathsUnchanged: same length, same path at every index. */
   orderUnchanged: boolean;
 }
 
@@ -329,6 +336,7 @@ export function detectEntryChanges(
 ): EntryChanges {
   // Detect files with changed content (mtime changed but paths unchanged)
   const changedPaths = new Set<string>();
+  const movedMtimes = new Map<string, number>();
   const sameLength = allEntries.length === lastMtimes.size;
   let pathsUnchanged = sameLength;
   // Detect sort-order changes: when a sort-relevant property is edited,
@@ -347,16 +355,18 @@ export function detectEntryChanges(
     const lastMtime = lastMtimes.get(path);
     if (lastMtime !== undefined && lastMtime !== entry.file.stat.mtime) {
       changedPaths.add(path);
+      movedMtimes.set(path, entry.file.stat.mtime);
     }
     if (orderUnchanged && lastKeys.next().value !== path)
       orderUnchanged = false;
   }
 
-  return { changedPaths, pathsUnchanged, orderUnchanged };
+  return { changedPaths, movedMtimes, pathsUnchanged, orderUnchanged };
 }
 
 /** Clear + refill lastMtimes in allEntries order — insertion order feeds the
- *  next render's orderUnchanged check. */
+ *  next render's orderUnchanged check. Only needed when the path set or the
+ *  order changed; otherwise applyMovedMtimes does the same work in place. */
 export function commitMtimes(
   allEntries: BasesEntry[],
   lastMtimes: Map<string, number>
@@ -367,20 +377,34 @@ export function commitMtimes(
   }
 }
 
-/** Paths of the cards that left their place in the order: every surviving card outside the longest run that kept its previous relative order. A note added or removed, or one card moved, leaves the rest in this run, so they stay valid scroll anchors even when their content changed.
+/** Write the moved mtimes onto lastMtimes in place, for an update that kept every path in its position — set() on an existing key keeps its insertion position, so the order the next orderUnchanged check reads survives without commitMtimes' clear and refill. */
+export function applyMovedMtimes(
+  movedMtimes: ReadonlyMap<string, number>,
+  lastMtimes: Map<string, number>
+): void {
+  for (const [path, mtime] of movedMtimes) lastMtimes.set(path, mtime);
+}
+
+/** Paths of the previous cards that left their place in the order, which no scroll anchor may land on: every card the update removed, and every surviving card outside the longest run that kept its previous relative order. A note added or removed, or one card moved, leaves the rest in this run, so they stay valid scroll anchors even when their content changed.
  *  Pass the previous render's order (lastMtimes' keys) before commitMtimes replaces it. */
 export function findMovedPaths(
   previousOrder: Iterable<string>,
   allEntries: readonly BasesEntry[]
 ): Set<string> {
   const previousRank = new Map<string, number>();
-  let rank = 0;
-  for (const path of previousOrder) previousRank.set(path, rank++);
+  // Kept by rank, since previousOrder may be a one-shot iterator: the removed cards are read back from it below
+  const previousPaths: string[] = [];
+  for (const path of previousOrder) {
+    previousRank.set(path, previousPaths.length);
+    previousPaths.push(path);
+  }
+  const survived = new Uint8Array(previousPaths.length);
   const survivorPaths: string[] = [];
   const survivorRanks: number[] = [];
   for (const entry of allEntries) {
     const survivorRank = previousRank.get(entry.file.path);
     if (survivorRank === undefined) continue;
+    survived[survivorRank] = 1;
     survivorPaths.push(entry.file.path);
     survivorRanks.push(survivorRank);
   }
@@ -409,6 +433,10 @@ export function findMovedPaths(
   const movedPaths = new Set<string>();
   for (let i = 0; i < survivorPaths.length; i++) {
     if (!kept.has(i)) movedPaths.add(survivorPaths[i]);
+  }
+  // A removed card is still in the previous render's items, so getScrollAnchor would pick it and then find it nowhere in the new entries
+  for (let r = 0; r < previousPaths.length; r++) {
+    if (!survived[r]) movedPaths.add(previousPaths[r]);
   }
   return movedPaths;
 }
