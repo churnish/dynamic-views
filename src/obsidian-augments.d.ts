@@ -156,7 +156,15 @@ declare module 'obsidian' {
   }
   interface BasesViewConfig {
     /** Back-reference to the query this config belongs to; `config.set` is `data[k]=v; this.query.save()` (undocumented API). Optional because a ```base code block is parsed from note text and never gets a file. */
-    query?: { file?: TFile };
+    query?: {
+      file?: TFile;
+      /** The base's formulas by name, each holding its source in `text`, shared by every view of the base (undocumented API). */
+      formulas?: Record<string, { text?: string } | undefined>;
+      /** The base's global filters as a parsed tree, absent when none; plain data, so it serializes (undocumented API). */
+      filters?: unknown;
+    };
+    /** This view's own filters as a parsed tree, absent when none (undocumented API). */
+    filters?: unknown;
     /** Every stored key except the own properties `type`, `name`, `filters`, `groupBy`, `order`, `sort`, `limit`, `summaries` — the live `data` object, or a fresh `{}` while none is stored (undocumented API). */
     getAll?(): Record<string, unknown>;
   }

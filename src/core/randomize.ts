@@ -192,15 +192,6 @@ export function toggleShuffleActiveView(app: App): void {
       };
     }
 
-    // Skip cover image fade-in during shuffle (not a fresh load).
-    // The view's scrollEl lives in the correct document (main or popout).
-    // Target workspace-leaf-content which survives re-render (inner DOM is destroyed).
-    // The view removes this class at render completion (see grid-view/masonry-view).
-    const leafContent = dynamicView.viewScrollEl?.closest(
-      '.workspace-leaf-content'
-    );
-    leafContent?.classList.add('skip-cover-fade');
-
     if (dynamicView.onDataUpdated) {
       dynamicView.onDataUpdated();
     }

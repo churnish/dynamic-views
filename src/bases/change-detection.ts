@@ -1,7 +1,7 @@
 /** Shared render-pipeline logic for Grid and Masonry views: render-hash and
  *  entry-diff computation, plus the DOM-mutating custom-class helpers and the
  *  late-config-recheck timer scheduling. Fast-path dispatch stays in the views. */
-import type { BasesEntry, TFile } from 'obsidian';
+import type { BasesEntry, BasesPropertyId, TFile, Value } from 'obsidian';
 import type {
   DisplaySettings,
   PluginSettings,
@@ -124,6 +124,46 @@ export function anyChangeIsRenderedDisplay(
   return anyKeyIn(changedKeys, RENDERED_DISPLAY_KEYS);
 }
 
+/** A base's formula definitions as one order-independent key: each formula's `name` and source text, sorted so reordering formulas in the file moves nothing. A formula edit changes the values Bases hands the view but no file's mtime, so detectEntryChanges never sees it — this key is what does. */
+export function formulaDefinitionsKey(
+  formulas: Readonly<Record<string, { text?: string } | undefined>> | undefined
+): string {
+  if (!formulas) return '';
+  return Object.entries(formulas)
+    .map(([name, formula]) => `${name}\u0001${formula?.text ?? ''}`)
+    .sort()
+    .join('\0');
+}
+
+/**
+ * The new entries whose formula results differ from those of the entry the view last drew for the same path.
+ *
+ * Bases caches each formula's result on the entry object and builds new entry objects only when it re-runs the query — the current file changing for `this`, which a standalone base does on every file open, or a filter edit — or when the note itself changes. So a formula reading `now()`, `today()` or `this` changes its result with no edit and no mtime move, but always on a new entry, and the old entry still holds what the card shows. Native views redraw from the new entry on every update; comparing the two finds the cards where that redraw would show something different.
+ *
+ * `drawnEntries` holds only the cards in the loaded window: a card past it is built from the current entry when a batch reaches it.
+ */
+export function detectFormulaResultChanges(
+  drawnEntries: ReadonlyMap<string, BasesEntry>,
+  allEntries: readonly BasesEntry[],
+  formulaIds: readonly BasesPropertyId[],
+  resultsEqual: (a: Value | null, b: Value | null) => boolean
+): BasesEntry[] {
+  const changed: BasesEntry[] = [];
+  if (formulaIds.length === 0 || drawnEntries.size === 0) return changed;
+  for (const entry of allEntries) {
+    const drawn = drawnEntries.get(entry.file.path);
+    // Same object: Bases has not rebuilt it, so its cached results are the ones drawn
+    if (!drawn || drawn === entry) continue;
+    for (const id of formulaIds) {
+      if (!resultsEqual(drawn.getValue(id), entry.getValue(id))) {
+        changed.push(entry);
+        break;
+      }
+    }
+  }
+  return changed;
+}
+
 export interface RenderHashes {
   settingsHash: string;
   propertySetHash: string;
@@ -150,6 +190,8 @@ export function computeRenderHashes(params: {
   orderingKey: string;
   // From CardViewShared.propertyLabelsKey(): the labels a render prints for property names, read from the base's config.
   propertyLabels: string;
+  // From formulaDefinitionsKey(): the base's formula definitions. In renderHash only, never settingsHash, which would reset a deep scroll to the first batch.
+  formulasKey: string;
 }): RenderHashes {
   const {
     settings,
@@ -162,6 +204,7 @@ export function computeRenderHashes(params: {
     shuffleOrder,
     orderingKey,
     propertyLabels,
+    formulasKey,
   } = params;
 
   // The filter keeps settings that need no full re-render out of the hash — CSS-only ones, which applyCssOnlySettings() (grid-view.ts / masonry-view.ts) applies instantly by naming each setting rather than reading CSS_ONLY_SETTINGS_KEYS, and render-inert plugin keys, which touch no card DOM. It is CSS_ONLY_SETTINGS_KEYS' only reader; RENDER_INERT_PLUGIN_KEYS has a second in allChangesRenderInert(), which lets the plugin-settings listener skip the re-render outright.
@@ -246,6 +289,8 @@ export function computeRenderHashes(params: {
     '\0\0' +
     displayHash +
     '\0\0' +
+    formulasKey +
+    '\0\0' +
     collapsedHash +
     '\0\0' +
     String(isShuffled) +
@@ -316,6 +361,52 @@ export function commitMtimes(
   for (const entry of allEntries) {
     lastMtimes.set(entry.file.path, entry.file.stat.mtime);
   }
+}
+
+/** Paths of the cards that left their place in the order: every surviving card outside the longest run that kept its previous relative order. A note added or removed, or one card moved, leaves the rest in this run, so they stay valid scroll anchors even when their content changed.
+ *  Pass the previous render's order (lastMtimes' keys) before commitMtimes replaces it. */
+export function findMovedPaths(
+  previousOrder: Iterable<string>,
+  allEntries: readonly BasesEntry[]
+): Set<string> {
+  const previousRank = new Map<string, number>();
+  let rank = 0;
+  for (const path of previousOrder) previousRank.set(path, rank++);
+  const survivorPaths: string[] = [];
+  const survivorRanks: number[] = [];
+  for (const entry of allEntries) {
+    const survivorRank = previousRank.get(entry.file.path);
+    if (survivorRank === undefined) continue;
+    survivorPaths.push(entry.file.path);
+    survivorRanks.push(survivorRank);
+  }
+  // Longest increasing run of previous ranks by patience sorting, O(n log n): tails[k] indexes the smallest last rank of any increasing run of length k + 1
+  const tails: number[] = [];
+  const predecessor: number[] = [];
+  for (let i = 0; i < survivorRanks.length; i++) {
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (survivorRanks[tails[middle]] < survivorRanks[i]) low = middle + 1;
+      else high = middle;
+    }
+    predecessor.push(low > 0 ? tails[low - 1] : -1);
+    tails[low] = i;
+  }
+  const kept = new Set<number>();
+  for (
+    let i = tails.length > 0 ? tails[tails.length - 1] : -1;
+    i !== -1;
+    i = predecessor[i]
+  ) {
+    kept.add(i);
+  }
+  const movedPaths = new Set<string>();
+  for (let i = 0; i < survivorPaths.length; i++) {
+    if (!kept.has(i)) movedPaths.add(survivorPaths[i]);
+  }
+  return movedPaths;
 }
 
 /** Pending recheck timer ids per caller. Scoped by owner so a burst of no-op

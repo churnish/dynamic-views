@@ -347,7 +347,7 @@ Executed after successful image load.
 2. Cache `aspectRatio = naturalHeight / naturalWidth`
 3. Set `--actual-aspect-ratio` CSS variable on card element
 4. Lock `dataset.aspectRatioSet` flag
-5. Fade-in: with a `.skip-cover-fade` ancestor or the card's own `skip-image-fade` (a remount), add `image-ready` immediately (no transition); otherwise double-rAF pattern
+5. Fade-in: with a `.skip-cover-fade` ancestor (a full render redrawing cards already on screen, shuffle included) or the card's own `skip-image-fade` (a remount), add `image-ready` synchronously with no transition, which for a memory-cached picture is the render task itself; otherwise double-rAF pattern
 6. Guard `isConnected` during both rAF callbacks
 7. Call optional `onLayoutUpdate` callback (masonry reflow)
 
@@ -421,7 +421,7 @@ Called through `scheduleAllImagesFailed()` once every card image has failed at r
 8. Embed paths deduplicated -- no image loaded twice even if referenced multiple ways
 9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (fade and ratio only) and never substitutes for it. A remount adds `image-ready` before any outcome arrives, so the load and error handlers key on the ratio (`image-ratio-known`) and on a measured load (`aspectRatioSet`) instead of on `image-ready` alone
 10. The broken URL set is never persisted, and no `brokenImageUrls` entry hides a picture past its card's next draw
-11. `skip-image-fade` (card-level, set inside `renderCard` before image handlers run) makes `handleImageLoad` add `image-ready` synchronously instead of deferring via double-rAF -- prevents re-fade on virtual scroll remount. `skip-cover-fade` (container-level, transient during shuffle) uses `transition: none !important` + `opacity: 1 !important` to suppress ALL image transitions during rearrange
+11. `skip-image-fade` (card-level, set inside `renderCard` before image handlers run) makes `handleImageLoad` add `image-ready` synchronously instead of deferring via double-rAF -- prevents re-fade on virtual scroll remount. `skip-cover-fade` sits on the view container (`.dynamic-views`) during any full render that redraws existing cards, shuffle included -- `skipImageFadeForRedraw()` sets it before `empty()` when cards are present and lifts it two frames out. It suppresses image transitions only (`transition: none !important`), never forcing opacity, and `handleImageLoad` adds `image-ready` synchronously under it. A first render has no cards to redraw and keeps the fade; a picture still loading when the class lifts fades in as usual
 12. A loaded card image is held at full opacity, unconditionally -- `_image.scss` forces `opacity: 1 !important` on every `:is(.image-ready, .image-has-pixels)` card's `img` (excluding the four slideshow enter/exit states, which keyframe their own opacity), so no theme's own image-dimming (e.g. Baseline's Dim media in dark mode, Minimal's image muting) ever reaches a card. `Dim images in dark mode` -- which dims the image's wrapper, never the `img` -- is therefore the only dimming control cards have. Any future opacity change on a loaded card image MUST target the wrapper, not the `img`, or this rule overrides it
 
 ## Reactive image updates (Bases)

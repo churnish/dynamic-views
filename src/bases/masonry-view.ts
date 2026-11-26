@@ -17,6 +17,7 @@ import {
   computeRenderHashes,
   detectEntryChanges,
   commitMtimes,
+  findMovedPaths,
   scheduleLateConfigRechecks,
   cancelLateConfigRechecks,
   applyCustomClasses,
@@ -975,6 +976,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const sortMethod = getSortMethod(this.config);
       const orderingKey = this.orderingKey();
       const visibleProperties = this.config.getOrder();
+      const formulasKey = this.formulasKey();
 
       const {
         settingsHash,
@@ -995,13 +997,24 @@ export class DynamicViewsMasonryView extends CardViewShared {
           visibleProperties,
           groupByProperty
         ),
+        formulasKey,
       });
 
       const { changedPaths, pathsUnchanged, orderUnchanged } =
         detectEntryChanges(allEntries, this.renderState.lastMtimes);
+      // A formula edit changes values on every card but no file's mtime, so it needs a full render: the in-place path would redraw only the files whose mtime moved
+      const formulasChanged =
+        this.renderState.lastFormulasKey !== null &&
+        this.renderState.lastFormulasKey !== formulasKey;
+      // Results that moved with no edit — now(), today(), this — reach only the cards showing a different value, through the in-place path like a note edit
+      if (!formulasChanged) {
+        this.addFormulaResultChanges(allEntries, changedPaths);
+      }
 
       // Before the early-return guard: a render that returns early must still record the query, or the next comparison runs against a stale one.
       const searchChanged = this.consumeSearchChange();
+      // Recorded here for the same reason: a filter edit that changes no card returns early
+      const queryScopeChanged = this.consumeQueryScopeChange();
 
       // Whether THIS render is the one a delete is waiting for. Resolved here,
       // from the full result: virtualItems holds only the rendered window — 40 of
@@ -1012,6 +1025,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
         !!pending && !allEntries.some((e) => e.file.path === pending.path);
       // A delete made anywhere else — the card menu, the file explorer, sync — must not move the pane either. Read before commitMtimes, which forgets the previous path set.
       const deletionOnly = this.takeDeletionOnlyChange(allEntries);
+      // The cards this update moved, which the scroll anchor must skip. Read before commitMtimes, which forgets the previous order; an unchanged order moves none.
+      const movedPaths = orderUnchanged
+        ? new Set<string>()
+        : findMovedPaths(this.renderState.lastMtimes.keys(), allEntries);
       // Entry churn no longer feeds renderHash, so the early-exit has to test it
       // directly — detectEntryChanges is now the only thing that sees it.
       const entriesUnchanged =
@@ -1071,6 +1088,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       if (
         changedPaths.size > 0 &&
         !settingsChanged &&
+        !formulasChanged &&
         pathsUnchanged &&
         orderUnchanged
       ) {
@@ -1102,6 +1120,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         !settings.invertPropertyPairing &&
         pathsUnchanged &&
         changedPaths.size === 0 &&
+        !formulasChanged &&
         settingsHashExcludingOrder ===
           this.renderState.lastSettingsHashExcludingOrder;
 
@@ -1125,10 +1144,15 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const orderingChanged = this.consumeOrderingChange(orderingKey);
       let configChangeAnchor: ScrollAnchor | null = null;
       let configChangeColumns = this.lastLayoutColumnCount;
+      // A change the notes alone made — a note created, deleted or edited into or out of the filters, or edited so the sort moves it — anchors too, on the topmost card the change left in place (not one whose content changed: a `this` formula changes every card), so the cards on screen stay put even when a note lands above them or leaves for the front. Native views keep only the pixel position, and a full render rebuilds the rows above at new heights, so the pixel position alone can land rows away. A keyboard delete keeps its own successor-focus restore.
+      const notesChangedCards =
+        (!pathsUnchanged || !orderUnchanged) &&
+        !searchChanged &&
+        !queryScopeChanged &&
+        !deleteRenderPending;
       if (
         this.virtualItems.length > 0 &&
-        pathsUnchanged &&
-        orderUnchanged &&
+        ((pathsUnchanged && orderUnchanged) || notesChangedCards) &&
         !orderingChanged &&
         !this.pendingShuffleScroll
       ) {
@@ -1137,7 +1161,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
           this.virtualItems,
           this.cachedGroupOffsets,
           this.scrollEl.scrollTop,
-          this.scrollEl.clientHeight
+          this.scrollEl.clientHeight,
+          null,
+          notesChangedCards ? movedPaths : undefined
         );
       }
 
@@ -1147,14 +1173,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
           ? this.captureSearchGroupTarget()
           : null;
 
-      // Scroll to top when card set or order changed (search results differ,
-      // or sort/group flipped). pathsUnchanged is false when file list differs;
-      // orderingChanged is true when the view's sort or grouping changed.
+      // Scroll to top when the user changed what the view shows: its sort or grouping (orderingChanged), or the card set through a search, a filter edit or a view switch.
+      // A card set the notes alone changed — a note created, or edited into or out of the filters — keeps the pane where it was, as native Bases does, and so does a reorder the data alone caused, such as an edit lifting its note to the front of a modified-time sort.
       // A delete changes the path set too, but throwing the pane to the top is
       // exactly what the successor focus exists to avoid.
-      // A reorder the data alone caused, such as an edit lifting its note to the front of a modified-time sort, keeps the pane where it was, as native Bases does.
       if (
-        (!pathsUnchanged || orderingChanged) &&
+        (orderingChanged ||
+          (!pathsUnchanged && (searchChanged || queryScopeChanged))) &&
         !deleteRenderPending &&
         !deletionOnly
       ) {
@@ -1182,8 +1207,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
           this.scrollEl.scrollTop = 0;
           this.scrollPreservation?.clearSavedPosition();
         }
+      } else if (formulasChanged) {
+        // The caches hold each file's text preview and images, which a formula-backed text preview or image property computed from the old formula. Only the caches go: the batch and scroll stay, as for any edit to the notes.
+        this.contentCache.textPreviews = new WeakMap();
+        this.contentCache.images = new WeakMap();
       }
       this.renderState.lastSettingsHash = settingsHash;
+      this.renderState.lastFormulasKey = formulasKey;
       this.renderState.lastRenderHash = renderHash;
       this.renderState.lastPropertySetHash = propertySetHash;
       this.renderState.lastSettingsHashExcludingOrder =
@@ -1397,6 +1427,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.focusState.cardIndex = 0;
 
       // Clear and re-render
+      // Before empty(): it reads the cards about to be removed
+      this.skipImageFadeForRedraw();
       // Released ahead of empty(), which leaves the old cards out of reach; deferred so the redraw's cards can join downloads still in flight
       releaseDiscardedCardImages(this.containerEl);
       this.containerEl.empty();
@@ -1692,15 +1724,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.restoreFocusAfterDelete(pending);
         if (this.pendingDeleteFocus === pending) this.clearPendingDeleteFocus();
       }
-
-      // Clear skip-cover-fade after cached image load events have fired.
-      // Double-rAF lets the browser process queued load events for cached images
-      // before removing the class (matching handleImageLoad's double-rAF timing).
-      afterTwoFrames(this.win, () => {
-        this.scrollEl
-          .closest('.workspace-leaf-content')
-          ?.classList.remove('skip-cover-fade');
-      });
     })().catch((e) => console.error('Dynamic Views: render failed', e));
   }
   // #endregion Data processing

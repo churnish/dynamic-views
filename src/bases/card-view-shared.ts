@@ -9,6 +9,7 @@
 import {
   BasesView,
   Platform,
+  Value,
   type BasesEntry,
   type BasesPropertyId,
   type BasesViewConfig,
@@ -32,6 +33,8 @@ import {
   allChangesRenderInert,
   anyChangeIsCssOnly,
   anyChangeIsRenderedDisplay,
+  detectFormulaResultChanges,
+  formulaDefinitionsKey,
 } from './change-detection';
 import { getConfigBaseFile, newViewOverridesFor } from './base-file';
 import {
@@ -53,6 +56,7 @@ import {
 } from '../constants';
 import { diffSparseSettingsKeys } from '../persistence';
 import { getOwnerWindow } from '../utils/owner-window';
+import { afterTwoFrames } from '../utils/after-two-frames';
 import { getBasesEmbedWrapper } from '../utils/bases-embed';
 import { showNotice } from '../utils/notice';
 import { sanitizeString } from '../utils/sanitize';
@@ -220,6 +224,7 @@ export abstract class CardViewShared extends BasesView {
     lastSettingsHash: null,
     lastPropertySetHash: null,
     lastSettingsHashExcludingOrder: null,
+    lastFormulasKey: null,
     lastMtimes: new Map(),
   };
 
@@ -552,6 +557,37 @@ export abstract class CardViewShared extends BasesView {
       .join('\0');
   }
 
+  /** The base's formula definitions as one key for the render hash — see formulaDefinitionsKey. */
+  protected formulasKey(): string {
+    return formulaDefinitionsKey(this.config.query?.formulas);
+  }
+
+  /** Adds to `changedPaths` every loaded card whose formula results changed with no edit to the formulas — see detectFormulaResultChanges — and drops those files' cached text previews and images, which a formula-backed property may have computed. Not needed when the formulas themselves changed: that takes a full render with every cache dropped. */
+  protected addFormulaResultChanges(
+    allEntries: BasesEntry[],
+    changedPaths: Set<string>
+  ): void {
+    const formulas = this.config.query?.formulas;
+    if (!formulas) return;
+    const formulaIds = Object.keys(formulas).map(
+      (name) => `formula.${name}` as BasesPropertyId
+    );
+    const drawnEntries = new Map<string, BasesEntry>();
+    for (const item of this.virtualItems) {
+      drawnEntries.set(item.cardData.path, item.entry);
+    }
+    for (const entry of detectFormulaResultChanges(
+      drawnEntries,
+      allEntries,
+      formulaIds,
+      (a, b) => Value.equals(a, b)
+    )) {
+      changedPaths.add(entry.file.path);
+      this.contentCache.textPreviews.delete(entry.file);
+      this.contentCache.images.delete(entry.file);
+    }
+  }
+
   /**
    * Whether this render's ordering — group-by property, group-by direction, or any sort entry's property or direction — differs from the SAME config's last full render, and records the key for the next comparison.
    *
@@ -578,6 +614,29 @@ export abstract class CardViewShared extends BasesView {
     const changed =
       this.lastSearchQuery !== null && this.lastSearchQuery !== query;
     this.lastSearchQuery = query;
+    return changed;
+  }
+
+  /** Config and filters the last render saw; the config is null until the first render. */
+  private lastScopeConfig: unknown = null;
+  private lastFiltersKey = '';
+
+  /**
+   * Whether the user changed what the query selects since the previous render — a filter edit, or a switch to another view — recording it for the next. The first render counts as changed.
+   *
+   * A card set that changed with neither this nor a search change changed because the notes did — a note created, deleted, or edited into or out of the filters, or a `this` filter following the open note — and keeps the pane where it was, as native Bases views do (their `onDataUpdated()` re-applies the previous scroll fraction).
+   */
+  protected consumeQueryScopeChange(): boolean {
+    // Both filter trees are parsed plain data, so a stringified pair is a stable key
+    const filtersKey = JSON.stringify([
+      this.config.query?.filters ?? null,
+      this.config.filters ?? null,
+    ]);
+    const changed =
+      this.lastScopeConfig !== this.config ||
+      this.lastFiltersKey !== filtersKey;
+    this.lastScopeConfig = this.config;
+    this.lastFiltersKey = filtersKey;
     return changed;
   }
 
@@ -1725,6 +1784,16 @@ export abstract class CardViewShared extends BasesView {
   /** Mark whether the render just completed displayed any card. Written by every full render, so the class also clears the moment results return. */
   protected syncEmptyState(isEmpty: boolean): void {
     this.containerEl.toggleClass(EMPTY_VIEW_CLASS, isEmpty);
+  }
+
+  /** Lets pictures already on screen keep showing through a full render that rebuilds their cards: their rebuilt img would otherwise sit at opacity 0 until its load event and two frames, flashing the placeholder (measured 2–4 frames). Under the class handleImageLoad marks a memory-cached picture ready in the render task; one still loading when the class lifts two frames out fades in as usual. Marks the view's own container, not the leaf content: a note can hold several bases, and the container dies with the view, so a torn-down embed cannot leave the class behind. A first render has no cards yet and keeps the fade. Call before the container is emptied: it reads the cards about to be removed. */
+  protected skipImageFadeForRedraw(): void {
+    if (!this.containerEl.querySelector('.card')) return;
+    const containerEl = this.containerEl;
+    containerEl.classList.add('skip-cover-fade');
+    afterTwoFrames(getOwnerWindow(containerEl), () =>
+      containerEl.classList.remove('skip-cover-fade')
+    );
   }
 
   /** The container's inline text preview line count, diffed around applyCssOnlySettings so the per-paragraph clamp — a walk over every text preview in the view — runs only when that count actually moved. Read off inline style, as applyCssOnlySettings writes it there, so no layout flush is forced. */

@@ -467,3 +467,16 @@ export class StringValue {
 export class ImageValue extends StringValue {}
 
 export class IconValue extends StringValue {}
+
+// Mock of the static equality test only — same identity-then-same-class-then-data shape as Obsidian's, with `data` standing in for each class's own equals()
+export abstract class Value {
+  static equals(
+    a: { data?: unknown } | null,
+    b: { data?: unknown } | null
+  ): boolean {
+    return (
+      a === b ||
+      (!!a && !!b && a.constructor === b.constructor && a.data === b.data)
+    );
+  }
+}

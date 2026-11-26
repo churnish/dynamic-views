@@ -471,7 +471,7 @@ export function handleImageLoad(
   // In the ratio write's own task, as the first-pixels path does, so Grid's row variable lands in the frame the cover opens whenever no mount remeasure is pending (scheduleRowEqualize's bails hand it to that pass); deferred with the fade, whose image-ready no layout rule reads, it opened one cover a frame ahead of its row (measured)
   onLayoutUpdate?.();
 
-  // Skip transition when fade is unnecessary: shuffle re-render (.skip-cover-fade)
+  // Skip transition when fade is unnecessary: a redraw of cards already on screen (.skip-cover-fade)
   // or virtual scroll remount (.skip-image-fade — set inside renderCard before
   // image handlers run, so it's always present by the time this executes).
   if (

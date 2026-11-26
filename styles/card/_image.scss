@@ -1,13 +1,13 @@
 /* Shared image styles across formats */
 
-/* Skip image fade-in during shuffle (rearrange, not fresh load) */
+/* Skip image fade-in while a render redraws cards already on screen (data or config change, shuffle); handleImageLoad marks cached pictures ready under it */
 .skip-cover-fade .card.image-format-cover .card-cover img,
 .skip-cover-fade .card .card-thumbnail img,
 .skip-cover-fade
   .card:is(.image-format-backdrop, .image-format-poster)
   :is(.card-backdrop, .card-poster)
   img {
-  opacity: 1 !important;
+  /* No forced opacity: lifting it along with this override would start a 1→0 transition on any picture not yet ready (measured, 300ms on thumbnails) */
   transition: none !important;
 }
 

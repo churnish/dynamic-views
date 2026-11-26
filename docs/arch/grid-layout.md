@@ -682,7 +682,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 > For the full image loading pipeline, dedup caching, and fade-in pattern, see [image-loading.md](image-loading.md).
 
 - **No coalescing needed** — grid cards have natural height (`height: auto`). When images load, CSS Grid auto-reflows rows without JavaScript intervention.
-- **Cover fade-in**: Double-RAF delay clears `skip-cover-fade` class after cached image load events have fired.
+- **Cover fade-in**: a full render over cards already on screen marks the container `skip-cover-fade` (`skipImageFadeForRedraw()`) so cached pictures show at once; it lifts the class two frames later. See `image-loading.md`.
 
 ## CSS positioning model
 

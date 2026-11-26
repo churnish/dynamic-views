@@ -406,6 +406,24 @@ describe('getScrollAnchor', () => {
     });
   });
 
+  // An edited note may leave for another sort position, so anchoring on it would carry the pane after it
+  it('skips excluded paths and anchors on the next card down', () => {
+    const items = [
+      stub({ y: 0, height: 100, path: 'a.md', index: 0 }),
+      stub({ y: 100, height: 100, path: 'b.md', index: 1 }),
+    ];
+    const anchor = getScrollAnchor(
+      items,
+      noOffsets,
+      50,
+      300,
+      null,
+      new Set(['a.md'])
+    );
+    expect(anchor?.path).toBe('b.md');
+    expect(anchor?.offset).toBe(-50);
+  });
+
   it('skips unmounted items (el: null)', () => {
     const items = [
       stub({ y: 0, height: 100, path: 'a.md', index: 0, el: null }),

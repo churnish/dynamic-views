@@ -32,6 +32,7 @@ import {
   SETTINGS_TEMPLATE_CHANGE,
 } from '../../src/constants';
 import { createBasesConfigStub } from '../helpers/bases-config';
+import { installFakeRaf } from '../helpers/frame-queue';
 import {
   lastRenderedKind,
   recordConfigKind,
@@ -1076,6 +1077,50 @@ describe('loadCollapsedGroupsForView', () => {
 
     expect(loadGroupFolds).toHaveBeenCalledTimes(2);
     expect([...view.collapsedGroups]).toEqual(['Fiction']);
+  });
+});
+
+// Decides whether a changed card set sends the pane to the top: only a change the user made to what the query selects does — a note created or edited into the view keeps the place, as native Bases views do.
+describe('consumeQueryScopeChange', () => {
+  type ScopeConfig = { query?: { filters?: unknown }; filters?: unknown };
+  const makeView = (config: ScopeConfig) =>
+    Object.assign(Object.create(CardViewShared.prototype), {
+      config,
+      lastScopeConfig: null,
+      lastFiltersKey: '',
+    }) as { config: ScopeConfig; consumeQueryScopeChange(): boolean };
+
+  it('counts the first render as changed', () => {
+    expect(makeView({}).consumeQueryScopeChange()).toBe(true);
+  });
+
+  it('reports nothing while the config and its filters stay the same', () => {
+    const view = makeView({ query: { filters: { rule: 'a' } } });
+    view.consumeQueryScopeChange();
+    expect(view.consumeQueryScopeChange()).toBe(false);
+  });
+
+  it('reports a global filter edit', () => {
+    const view = makeView({ query: { filters: { rule: 'a' } } });
+    view.consumeQueryScopeChange();
+    view.config.query = { filters: { rule: 'b' } };
+    expect(view.consumeQueryScopeChange()).toBe(true);
+  });
+
+  it('reports a view filter added or removed', () => {
+    const view = makeView({});
+    view.consumeQueryScopeChange();
+    view.config.filters = { rule: 'a' };
+    expect(view.consumeQueryScopeChange()).toBe(true);
+    delete view.config.filters;
+    expect(view.consumeQueryScopeChange()).toBe(true);
+  });
+
+  it('reports a switch to another view, even with the same filters', () => {
+    const view = makeView({});
+    view.consumeQueryScopeChange();
+    view.config = {};
+    expect(view.consumeQueryScopeChange()).toBe(true);
   });
 });
 
@@ -3288,5 +3333,47 @@ describe('isEdgeJump', () => {
     at(14_000);
     expect(isEdgeJump.call(view, 0)).toBe(true);
     vi.restoreAllMocks();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// skipImageFadeForRedraw — the fade skip a full render over drawn cards sets
+// ---------------------------------------------------------------------------
+
+const skipImageFadeForRedraw = (
+  CardViewShared.prototype as unknown as {
+    skipImageFadeForRedraw: (this: { containerEl: HTMLElement }) => void;
+  }
+).skipImageFadeForRedraw;
+
+describe('skipImageFadeForRedraw', () => {
+  it('marks a container holding cards, and lifts the mark two frames out', () => {
+    const raf = installFakeRaf();
+    try {
+      const containerEl = document.createElement('div');
+      containerEl.createDiv('card');
+      skipImageFadeForRedraw.call({ containerEl });
+      expect(containerEl.classList.contains('skip-cover-fade')).toBe(true);
+      raf.flush();
+      // One frame can share a rendering update with the render, so the mark must outlast it
+      expect(containerEl.classList.contains('skip-cover-fade')).toBe(true);
+      raf.flush();
+      expect(containerEl.classList.contains('skip-cover-fade')).toBe(false);
+    } finally {
+      raf.restore();
+    }
+  });
+
+  // A first render draws pictures nobody has seen yet, so they keep their fade
+  it('leaves an empty container unmarked', () => {
+    const raf = installFakeRaf();
+    try {
+      const containerEl = document.createElement('div');
+      skipImageFadeForRedraw.call({ containerEl });
+      expect(containerEl.classList.contains('skip-cover-fade')).toBe(false);
+      expect(raf.pending()).toBe(0);
+    } finally {
+      raf.restore();
+    }
   });
 });

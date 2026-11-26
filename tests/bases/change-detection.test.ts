@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { BasesEntry, TFile } from 'obsidian';
+import type { BasesEntry, BasesPropertyId, TFile } from 'obsidian';
+import { StringValue, Value } from 'obsidian';
 import type { ResolvedSettings } from '../../src/types';
 import {
   computeRenderHashes,
@@ -15,6 +16,9 @@ import {
   RENDER_INERT_PLUGIN_KEYS,
   anyChangeIsCssOnly,
   anyChangeIsRenderedDisplay,
+  detectFormulaResultChanges,
+  formulaDefinitionsKey,
+  findMovedPaths,
 } from '../../src/bases/change-detection';
 import { DISPLAY_SETTINGS, DISPLAY_SETTING_KEYS } from '../../src/constants';
 import {
@@ -51,6 +55,7 @@ function makeParams(overrides: Record<string, unknown> = {}) {
     shuffleOrder: [] as TFile[],
     orderingKey: 'name:ASC',
     propertyLabels: 'note.a\u0001a\0note.b\u0001b',
+    formulasKey: '',
     ...overrides,
   };
 }
@@ -203,6 +208,157 @@ describe('computeRenderHashes', () => {
 
   it("never produces the empty string, so lastRenderHash = '' always invalidates", () => {
     expect(computeRenderHashes(makeParams()).renderHash).not.toBe('');
+  });
+
+  // A formula edit changes card values but no file's mtime, so renderHash is the only thing that can see it — and it must stay out of settingsHash, whose change resets a deep scroll to the first batch.
+  it('a formula edit moves renderHash and no settings hash', () => {
+    const before = computeRenderHashes(
+      makeParams({
+        formulasKey: formulaDefinitionsKey({ icon: { text: '"🖼️"' } }),
+      })
+    );
+    const after = computeRenderHashes(
+      makeParams({
+        formulasKey: formulaDefinitionsKey({ icon: { text: '"🎨"' } }),
+      })
+    );
+    expect(after.renderHash).not.toBe(before.renderHash);
+    expect(after.settingsHash).toBe(before.settingsHash);
+    expect(after.propertySetHash).toBe(before.propertySetHash);
+    expect(after.settingsHashExcludingOrder).toBe(
+      before.settingsHashExcludingOrder
+    );
+  });
+});
+
+describe('detectFormulaResultChanges', () => {
+  // An entry whose formula results are fixed at construction, as Bases caches them per entry object
+  function formulaEntry(
+    path: string,
+    results: Record<string, string>
+  ): BasesEntry {
+    return {
+      file: { path, stat: { mtime: 1 } },
+      getValue: (id: string) =>
+        id in results ? new StringValue(results[id]) : null,
+    } as unknown as BasesEntry;
+  }
+  const ids = ['formula.icon', 'formula.age'] as BasesPropertyId[];
+  const equals = (a: Value | null, b: Value | null) => Value.equals(a, b);
+
+  it('reports a rebuilt entry whose result changed', () => {
+    const drawn = formulaEntry('a.md', { 'formula.age': '1 day' });
+    const fresh = formulaEntry('a.md', { 'formula.age': '2 days' });
+    expect(
+      detectFormulaResultChanges(
+        new Map([['a.md', drawn]]),
+        [fresh],
+        ids,
+        equals
+      )
+    ).toEqual([fresh]);
+  });
+
+  it('skips a rebuilt entry whose results are all equal', () => {
+    const drawn = formulaEntry('a.md', { 'formula.icon': '🖼️' });
+    const fresh = formulaEntry('a.md', { 'formula.icon': '🖼️' });
+    expect(
+      detectFormulaResultChanges(
+        new Map([['a.md', drawn]]),
+        [fresh],
+        ids,
+        equals
+      )
+    ).toEqual([]);
+  });
+
+  it('never compares an entry Bases did not rebuild', () => {
+    const entry = formulaEntry('a.md', { 'formula.icon': '🖼️' });
+    const getValue = vi.spyOn(entry, 'getValue');
+    detectFormulaResultChanges(
+      new Map([['a.md', entry]]),
+      [entry],
+      ids,
+      equals
+    );
+    expect(getValue).not.toHaveBeenCalled();
+  });
+
+  it('ignores entries with no card drawn, which are built fresh when a batch reaches them', () => {
+    const fresh = formulaEntry('b.md', { 'formula.icon': '🎨' });
+    expect(detectFormulaResultChanges(new Map(), [fresh], ids, equals)).toEqual(
+      []
+    );
+  });
+
+  it('reports a result that appeared or vanished', () => {
+    const drawn = formulaEntry('a.md', {});
+    const fresh = formulaEntry('a.md', { 'formula.icon': '🎨' });
+    expect(
+      detectFormulaResultChanges(
+        new Map([['a.md', drawn]]),
+        [fresh],
+        ids,
+        equals
+      )
+    ).toEqual([fresh]);
+    expect(
+      detectFormulaResultChanges(
+        new Map([['a.md', fresh]]),
+        [drawn],
+        ids,
+        equals
+      )
+    ).toEqual([drawn]);
+  });
+
+  it('does nothing when the base has no formulas', () => {
+    const drawn = formulaEntry('a.md', { 'formula.icon': '🖼️' });
+    const fresh = formulaEntry('a.md', { 'formula.icon': '🎨' });
+    expect(
+      detectFormulaResultChanges(
+        new Map([['a.md', drawn]]),
+        [fresh],
+        [],
+        equals
+      )
+    ).toEqual([]);
+  });
+});
+
+describe('formulaDefinitionsKey', () => {
+  it('changes when a formula’s source changes', () => {
+    expect(formulaDefinitionsKey({ a: { text: 'file.name' } })).not.toBe(
+      formulaDefinitionsKey({ a: { text: 'file.ext' } })
+    );
+  });
+
+  it('changes when a formula is added, removed or renamed', () => {
+    const one = formulaDefinitionsKey({ a: { text: 'x' } });
+    expect(
+      formulaDefinitionsKey({ a: { text: 'x' }, b: { text: 'y' } })
+    ).not.toBe(one);
+    expect(formulaDefinitionsKey({})).not.toBe(one);
+    expect(formulaDefinitionsKey({ b: { text: 'x' } })).not.toBe(one);
+  });
+
+  it('ignores the order formulas are listed in', () => {
+    expect(formulaDefinitionsKey({ a: { text: 'x' }, b: { text: 'y' } })).toBe(
+      formulaDefinitionsKey({ b: { text: 'y' }, a: { text: 'x' } })
+    );
+  });
+
+  it('does not let a name and source boundary shift pass for the same key', () => {
+    expect(formulaDefinitionsKey({ ab: { text: 'c' } })).not.toBe(
+      formulaDefinitionsKey({ a: { text: 'bc' } })
+    );
+  });
+
+  it('reads a missing formulas object or source as empty', () => {
+    expect(formulaDefinitionsKey(undefined)).toBe('');
+    expect(formulaDefinitionsKey({ a: undefined })).toBe(
+      formulaDefinitionsKey({ a: { text: '' } })
+    );
   });
 });
 
@@ -472,6 +628,51 @@ describe('detectEntryChanges', () => {
     );
     expect(result.pathsUnchanged).toBe(true);
     expect(result.orderUnchanged).toBe(false);
+  });
+});
+
+describe('findMovedPaths', () => {
+  const entries = (...paths: string[]) => paths.map((p) => makeEntry(p, 1));
+
+  it('moves no card when a note is added above the others', () => {
+    expect(
+      findMovedPaths(['a', 'b', 'c'], entries('new', 'a', 'b', 'c'))
+    ).toEqual(new Set());
+  });
+
+  it('moves no card when a note is removed or renamed', () => {
+    expect(
+      findMovedPaths(['a', 'old', 'b', 'c'], entries('renamed', 'a', 'b', 'c'))
+    ).toEqual(new Set());
+  });
+
+  it('reports only the card an edit lifted to the front', () => {
+    expect(
+      findMovedPaths(
+        ['a', 'b', 'c', 'd', 'e'],
+        entries('d', 'a', 'b', 'c', 'e')
+      )
+    ).toEqual(new Set(['d']));
+  });
+
+  it('reports only the card an edit sent from the front to the end', () => {
+    expect(
+      findMovedPaths(['a', 'b', 'c', 'd'], entries('b', 'c', 'd', 'a'))
+    ).toEqual(new Set(['a']));
+  });
+
+  it('keeps the longest run in order when several cards move', () => {
+    const moved = findMovedPaths(
+      ['a', 'b', 'c', 'd', 'e', 'f'],
+      entries('e', 'a', 'b', 'f', 'c', 'd')
+    );
+    expect(moved).toEqual(new Set(['e', 'f']));
+  });
+
+  it('moves every card but one when the order is reversed', () => {
+    expect(findMovedPaths(['a', 'b', 'c'], entries('c', 'b', 'a')).size).toBe(
+      2
+    );
   });
 });
 

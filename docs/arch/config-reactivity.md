@@ -207,7 +207,20 @@ Two derived flags control the update path:
 
 Triggered when settings changed, a formula changed, files were added/removed, or order changed. Clears all card DOM, rebuilds from scratch.
 
-The pane returns to the top only when the card set changed or the view's own sort or grouping did (`orderingChanged`). A reorder the data alone caused, such as an edit lifting its note to the front of a modified-time sort, keeps the scroll position, as native Bases does. A delete keeps it too. In a grouped view, when the card set changed because the search box query changed — narrowing, widening or clearing alike — the render ends at the top of the group that was topmost before the change instead of the view top. That target falls back to the ordinary view-top reset when the group no longer has cards, or when `orderingChanged` is also true.
+A re-render over cards already drawn skips the image fade-in (`skipImageFadeForRedraw()`), so pictures already on screen stay visible through the rebuild — see [image-loading.md](image-loading.md#handleimageload).
+
+The pane returns to the top only when the user changed what the view shows:
+
+- **Sort or grouping**: `orderingChanged`.
+- **The card set, through the query**: a search box change (`consumeSearchChange()`), or a filter edit or view switch (`consumeQueryScopeChange()`, keyed on the config object and both filter trees).
+
+A change the notes alone made — a note created, deleted, edited into or out of the filters, or edited so the sort moves it, or a `this` filter following the open note — never goes to the top. Native Bases views keep only the pixel position there (their `onDataUpdated()` re-applies the previous scroll fraction), so a note landing above the visible cards shifts them down a slot. The card views go further and keep the cards on screen in place:
+
+- **Anchored on a card the change left in place**: the same `configChangeAnchor` a config change uses is captured, but `getScrollAnchor()` skips the cards the update moved (`findMovedPaths()`: every surviving card outside the longest run that kept its previous relative order), so it lands on the topmost card that stays put. The render restores that card to its old offset from the pane top, with `scrollTop` absorbing the difference.
+- **Moved, not changed**: skipping `changedPaths` instead fails whenever every card changes. A formula reading `this` does that on each `file-open` and on each rename of the open note — typing a new note's first line renames it once per keystroke under an auto-rename plugin — so no card was left to anchor on and the render fell back to the pixel position, which put a note landing above the pane 35 rows off in Grid.
+- **Why not the pixel position**: a full render rebuilds the rows above at new heights. Measured in Grid before this anchor: an edit lifting a note from below the pane to the front of a modified-time sort kept `scrollTop` but landed 30 cards (6 rows) earlier.
+- **Measured with it**: a note created above the pane, a note moving from below the pane to the front, and the top card itself moving to the front each kept the anchored card at its offset in both layouts (Grid 3000 → 3376 and 3000 → 3426, Masonry within 25px). In Grid the anchored card can move a column sideways, since every later card shifts a slot.
+- **Keyboard delete**: keeps its own successor-focus restore (`deleteRenderPending`), and any delete skips the batch reset through `takeDeletionOnlyChange()`.
 
 ### Incremental content update (`updateCardsInPlace`)
 

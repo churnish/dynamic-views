@@ -25,7 +25,8 @@ dynamic-views/
 │   │   ├── image-viewer/             # Local Quartz component plugin: Obsidian Help's image viewer for pictures in the page text (grows out of the picture, steps through the page's pictures, zoom, pan, touch gestures), its styles in the component's own CSS
 │   │   ├── language-switcher/        # Local Quartz component plugin: Obsidian Help's language menu (English only), hand-written dist/index.js
 │   │   ├── not-found/                # Local Quartz component plugin: the 404 page's message as Obsidian Help shows it (a Lucide page drawing with "404", "Not found", "This page does not exist"), rendered on the 404 page only
-│   │   └── outline-current/          # Local Quartz component plugin: marks the outline entry for the section being read and flashes the heading an entry jumps to
+│   │   ├── outline-current/          # Local Quartz component plugin: marks the outline entry for the section being read and flashes the heading an entry jumps to
+│   │   └── search-preview-callouts/  # Local Quartz component plugin: a folded callout in the search window's page preview opens and closes on its title, which Quartz's per-page fold listeners miss on the preview's cloned nodes
 │   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
 │   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by prepare-quartz.sh
 │   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, draws the tab icon

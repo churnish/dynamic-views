@@ -270,6 +270,8 @@ export interface RenderState {
   lastSettingsHash: string | null;
   lastPropertySetHash: string | null;
   lastSettingsHashExcludingOrder: string | null;
+  /** formulaDefinitionsKey() of the last full render, null before the first — a change drops the content caches, which hold formula results by file. */
+  lastFormulasKey: string | null;
   lastMtimes: Map<string, number>;
 }
 

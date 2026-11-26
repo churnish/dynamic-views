@@ -78,7 +78,9 @@ export function getScrollAnchor(
   cachedGroupOffsets: Map<string | undefined, number>,
   scrollTop: number,
   paneHeight: number,
-  preferredPath?: string | null
+  preferredPath?: string | null,
+  // Cards the change moved in the order, so the anchor is the topmost card it left in place
+  excludePaths?: ReadonlySet<string>
 ): ScrollAnchor | null {
   // A keyboard-focused card outranks the topmost visible one: a reflow moves it
   // anywhere, and losing sight of the ring is worse than losing the scroll
@@ -98,6 +100,7 @@ export function getScrollAnchor(
 
   for (const item of virtualItems) {
     if (item.el === null) continue;
+    if (excludePaths?.has(item.cardData.path)) continue;
     const absoluteY = (cachedGroupOffsets.get(item.groupKey) ?? 0) + item.y;
     // Card is visible if at least 1px overlaps the pane
     if (absoluteY + item.height <= scrollTop || absoluteY >= bottom) continue;
