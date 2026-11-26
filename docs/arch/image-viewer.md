@@ -2,7 +2,7 @@
 title: Image viewer
 description: Full screen image viewer architecture — why the card view stays rendered underneath, the merged pointer-type-routed gesture backend, the safe-area media box, keyboard handler map (hotkeys first), focus and Tab, history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-27
 ---
 # Image viewer
 
@@ -63,7 +63,7 @@ One cost has no native counterpart: opening claims the card's preload (see [The 
 
 **A press on a card image opens the image viewer whether or not its picture has arrived, for mouse, pen and touch alike.** A picture that has not arrived, a scrubbed-to frame still behind `scrub-loading`, and a card image still at `opacity: 0` all show the `zoom-in` cursor and open at once, like any other card image.
 
-**The image viewer never streams a picture, as native never does.** Native builds each picture with `decoding: "async"`, holds the one it opens on until `load`, and paints nothing of a picture stepped to mid-download until its file is complete. The image viewer shows a picture only once its file is complete too, on open and on every step, whatever the source: an external frame's blob, which arrives whole; an external frame's raw URL, which a step receives while a card's worker is loading the frame or after a transient failure, and which can stream; a vault frame's raw URL (`app://` on desktop), which can stream too; or the card's own URL, still streaming. Cards are unaffected — they still stream their first picture, their vault frames and, into an emptied element, their external frames (see [image-loading.md](image-loading.md#first-rows-watch-watchfirstrows) and [image-navigation.md](image-navigation.md#streaming-into-an-emptied-element)).
+**The image viewer never streams a picture, as native never does.** Native builds each picture with `decoding: "async"`, holds the one it opens on until `load`, and paints nothing of a picture stepped to mid-download until its file is complete. The image viewer shows a picture only once its file is complete too, on open and on every step, whatever the source: an external frame's raw URL, which a step receives while a card's worker is loading the frame or after a transient failure, and which can stream; a vault frame's raw URL (`app://` on desktop), which can stream too; or the card's own URL, still streaming. Cards are unaffected — they still stream their first picture, their vault frames and, into an emptied element, their external frames (see [image-loading.md](image-loading.md#first-rows-watch-watchfirstrows) and [image-navigation.md](image-navigation.md#streaming-into-an-emptied-element)).
 
 **Measured, not inferred.** In a desktop popout, over a note in Reading view, native's open builds one `img` per image in the note, each with its `src` set, and holds only the one it opens on at opacity 0 until `load`. An arrow step onto a picture still streaming changed the title and showed an `img` reading `naturalWidth` 2400, `complete` false, opacity 1 and visible — yet it painted nothing, while the dimmed note behind showed that same picture's rows. So native streams pictures in notes and on Cards view cards, but never in its own image viewer, on open or on step.
 
@@ -112,7 +112,7 @@ The clone carries three chrome elements, all absolutely positioned against it (t
 
 The titlebar and close button replicate Obsidian's native image viewer declarations (`.lightbox-titlebar`, `.modal-close-button` + `.clickable-icon` + `.mod-raised`) rather than reusing those class names. Obsidian's internal class names carry no compatibility guarantee — the native image viewer itself is not part of the plugin API (see [#419](https://github.com/churnish/dynamic-views/issues/419)) — so borrowing them would couple the image viewer's appearance to private implementation detail. Theme customization still reaches these elements through the wrapped `--lightbox-titlebar-color` / `--lightbox-titlebar-display` variables, which is the supported surface.
 
-The titlebar name resolves as `img.title || img.alt || getImageDisplayName(src)` — the same chain the native image viewer uses, verified against Obsidian 1.13.5. It must be computed **before** `getCachedBlobUrl()` swaps external `src` values for `blob:` URLs, which have no usable basename.
+The titlebar name resolves as `img.title || img.alt || getImageDisplayName(src)` — the same chain the native image viewer uses, verified against Obsidian 1.13.5. Its `src` is `currentRawUrl`, never `imgEl.src` — see [The title must not come from `imgEl.src`](#the-title-must-not-come-from-imgelsrc).
 
 Card images always carry `alt=""`, so in practice the name is the basename of the URL's decoded path, query string stripped — matching native for external images (`…/300` → `300`, `…demo.png?cachebust=99` → `demo.png`). Native shows a vault-relative path for `![[wikilink]]` embeds only because Obsidian sets `alt` to the link text there; that is the `alt` branch, not URL derivation.
 
@@ -362,9 +362,9 @@ The mobile `touchstart` stopPropagation that hides the press from Obsidian's lon
 
 ### The title must not come from `imgEl.src`
 
-An external card image usually holds its raw URL, and a blob only after a native failure: a frame the card's preload could not load natively and `requestUrl` then served. The image viewer swaps its own `img.src` to that cached blob at open, and a card that was scrubbed or slideshow-stepped before opening may *already* be showing one. So `imgEl.src` is unreliable at every point in the image viewer's life, and anything needing the image's real address must read `currentRawUrl` instead — tracked from open and updated on every navigation step.
+Every image the image viewer shows holds a raw URL, but `imgEl.src` still does not name the frame on screen. The getter reads a raw URL back in serialized form, and a card scrubbed or slideshow-stepped onto a frame still downloading carries the previous frame's source, or none, until that frame arrives — and the clone copies it. So anything needing the image's real address must read `currentRawUrl` instead — tracked from open and updated on every navigation step.
 
-The titlebar name depends on this: reading a blob `imgEl.src` produces the blob's UUID instead of a filename. `currentRawUrl` is derived from the matched entry in the navigable set, falling back to `imgEl.src` only for cards with no set, whose src is never swapped. The YouTube upgrade reads and rewrites it too.
+The titlebar name depends on this: read from the clone's `imgEl.src` while the card awaits a frame, it would name the frame the card left. `currentRawUrl` is derived from the matched entry in the navigable set, falling back to `imgEl.src` only for cards with no set. The YouTube upgrade reads and rewrites it too.
 
 ## YouTube resolution upgrade
 
@@ -451,9 +451,9 @@ Two render sites in `shared-renderer.ts` populate it, both with a state built fr
 
 ### Index independence
 
-The image viewer tracks its own `currentIndex`, resolved at open by `locateCardFrame()` from the card image's frame record (`frameRaw`, `src/core/frame-state.ts` — see [Frame record](image-navigation.md#frame-record-frame-statets)). The record names the set entry whatever the element's `src` reads — a blob after a native failure, a raw URL in its serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. It is read from the card's own element, never the clone, since the record is keyed by element.
+The image viewer tracks its own `currentIndex`, resolved at open by `locateCardFrame()` from the card image's frame record (`frameRaw`, `src/core/frame-state.ts` — see [Frame record](image-navigation.md#frame-record-frame-statets)). The record names the set entry whatever the element's `src` reads — a raw URL in its serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. It is read from the card's own element, never the clone, since the record is keyed by element.
 
-Only an image whose record names no entry of the set — it has none, or the frame it names was spliced out as broken — falls back to matching its `src`, in four forms: the raw attribute, the resolved `src`, and each through `getCachedBlobUrl`. No match falls back to index 0.
+Only an image whose record names no entry of the set — it has none, or the frame it names was spliced out as broken — falls back to matching its `src`, in two forms: the raw attribute and the resolved `src`. No match falls back to index 0.
 
 **A frame the card's image is waiting on outranks its `src`.** A scrub or Slide step onto a frame no worker has started loading yet — typically while both of the card's preload slots are busy — leaves the card's element awaiting that frame while it still holds the previous frame's `src` or has cleared it, so the `src` names the frame the card left, or nothing. When `awaitsFrame` holds for the card's own element — never the clone's, since frame state is keyed by element — the image viewer opens on the awaited frame instead: the clone's `src` is removed before it mounts, so the previous frame never paints, the frame is fetched through the same frame-scheduler path a step uses, carrying the open's claim, and it shows through that path too: hidden until its `load`, under the chrome the open revealed at once.
 
@@ -588,7 +588,7 @@ The navigable set is the card's `PreloadState` (`src/core/slideshow.ts`), regist
 8. **Focus on every platform, return on desktop only.** The clone gets `tabindex="-1"` and focus regardless of platform, and a capture-phase pointerdown re-focuses it on tab switch. Only the RETURN of focus to the card on close is desktop-only — see [Focus](#focus).
 9. **The image viewer's image set is a snapshot.** Indices stay valid for the image viewer's lifetime even as the card splices broken URLs out of its own arrays.
 10. **One navigation step's listeners at a time.** Each step aborts the previous step's controller (`navStep`) before arming its own `load` and `error`, which attach only once its source is applied; the close aborts whatever remains.
-11. **`imgEl.src` is never a reliable address.** An external image usually holds its raw URL, read back in serialized form, and a `blob:` URL only after a native failure — then both after the image viewer's own swap at open and, for a scrubbed or stepped card, before it. Read `currentRawUrl`.
+11. **`imgEl.src` is never a reliable address.** It reads a raw URL back in serialized form, and while a card awaits a frame it still names the frame the card left, or nothing. Read `currentRawUrl`.
 12. **Module-scope registries are pruned per clone, never cleared.** They are shared across all card views; clearing them from one view's teardown strands another view's open image viewer with no close path.
 13. **Every exit without an image viewer rolls back `viewer-active`.** Early returns and the setup catch share `abandonViewerOpen()`.
 14. **The YouTube resolution upgrade runs on every index change, never only at open.** Applying it once lets one arrow round trip revert the image permanently, because `showIndex` re-reads the card's raw URLs.

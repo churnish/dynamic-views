@@ -1,6 +1,6 @@
 import { vi, type Mock } from 'vitest';
 
-// The seam under the blob fallback, for the cases that run the real preload scheduler
+// The seam under the status probe, for the cases that run the real preload scheduler
 const requestUrl = vi.hoisted(() => vi.fn());
 vi.mock('obsidian', async (importOriginal) => ({
   ...(await importOriginal<typeof import('obsidian')>()),
@@ -12,7 +12,7 @@ vi.mock('obsidian', async (importOriginal) => ({
 // handler claims with the right state, frame and wrap, not reproduce the
 // demand scheduling behind it (covered in slideshow-preload.test.ts). The
 // applyScrubImage cases swap the real one back in, to run against the workers'
-// native loads and the blob fallback. The rest stays real: the display paths, the role swap and the slide
+// native loads and the status probe. The rest stays real: the display paths, the role swap and the slide
 // classes are shared with the Slide navigator, and createPreloadState is the
 // only way to build a handle.
 vi.mock('../../src/core/slideshow', async (importOriginal) => ({
@@ -42,8 +42,7 @@ import {
   claimPreload,
   createPreloadBrokenHandler,
   focusFrame,
-  getCachedBlobUrl,
-  getExternalBlobUrl,
+  markShownNatively,
   readyFrameSrc,
   type PreloadState,
 } from '../../src/core/slideshow';
@@ -62,15 +61,13 @@ import {
 } from '../../src/core/constants';
 import {
   deferred,
-  frameResponse,
   HttpFailingImage,
   LoadingImage,
-  mockFrame,
-  notFoundError,
+  requestedUrls,
   timeoutError,
-  useBlobCacheStubs,
-  type FrameResponse,
-} from '../helpers/blob-cache-fixtures';
+  usePreloadStubs,
+  type StatusResponse,
+} from '../helpers/preload-fixtures';
 import {
   firePointer,
   flushMicrotasks,
@@ -145,7 +142,7 @@ describe('computeScrubIndex', () => {
 // ── applyScrubImage ───────────────────────────────────────────────────────
 
 describe('applyScrubImage', () => {
-  useBlobCacheStubs(requestUrl);
+  usePreloadStubs(requestUrl);
   let imgEl: HTMLImageElement;
   let controller: AbortController;
   let onFrameBroken: Mock;
@@ -161,7 +158,7 @@ describe('applyScrubImage', () => {
     imgEl = document.createElement('img');
     controller = new AbortController();
     onFrameBroken = vi.fn();
-    // The real one, so readiness comes from the workers and the blob cache themselves
+    // The real one, so readiness comes from the workers themselves
     const actual = await vi.importActual<
       typeof import('../../src/core/slideshow')
     >('../../src/core/slideshow');
@@ -174,16 +171,16 @@ describe('applyScrubImage', () => {
     vi.mocked(focusFrame).mockImplementation(readyEverywhere);
   });
 
-  /** Start the card's preload with every native load failing, and let the one of frame 1 fail: its requestUrl fallback is then out, answering with `response`, and a hover reaching the frame meanwhile waits on it. */
-  async function failNativelyThenFetch(
+  /** Start the card's preload with every native load failing, and let the one of frame 1 fail: its status probe is then out, answering with `response`, and a hover reaching the frame meanwhile waits on it. */
+  async function failNativelyThenProbe(
     state: PreloadState,
-    response: Promise<FrameResponse>
+    response: Promise<StatusResponse>
   ): Promise<void> {
     vi.stubGlobal('Image', HttpFailingImage);
     requestUrl.mockReturnValueOnce(response);
     claimPreload(state);
     await flushMicrotasks();
-    expect(requestUrl).toHaveBeenCalledWith(state.imageUrls[1]);
+    expect(requestedUrls(requestUrl)).toEqual([state.imageUrls[1]]);
   }
 
   it('streams an uncached web frame into the element once a worker starts loading it, with no placeholder', async () => {
@@ -231,38 +228,17 @@ describe('applyScrubImage', () => {
     }
   });
 
-  it('keeps the placeholder over a frame the blob fallback serves until it has loaded', async () => {
-    const state = webState('arrives');
+  it('shows a ready frame at once, clearing the placeholder and the hidden state', () => {
+    const state = webState('ready');
     const url = state.imageUrls[1];
-    const download = deferred<FrameResponse>();
-    await failNativelyThenFetch(state, download.promise);
-
-    applyScrubImage(imgEl, url, state, onFrameBroken);
-    download.resolve(frameResponse(1));
-    await flushMicrotasks();
-
-    const blobUrl = getCachedBlobUrl(url);
-    expect(blobUrl).toMatch(/^blob:/);
-    expect(imgEl.getAttribute('src')).toBe(blobUrl);
-    expect(imgEl.classList.contains('scrub-loading')).toBe(true);
-
-    imgEl.dispatchEvent(new Event('load'));
-
-    expect(imgEl.classList.contains('scrub-loading')).toBe(false);
-  });
-
-  it('shows a cached frame at once, clearing the placeholder and the hidden state', async () => {
-    const state = webState('cached');
-    const url = state.imageUrls[1];
-    mockFrame(requestUrl, 1);
-    await getExternalBlobUrl(url);
+    markShownNatively(state, url);
     imgEl.classList.add('scrub-loading', 'dynamic-views-hidden');
 
     applyScrubImage(imgEl, url, state, onFrameBroken);
 
     expect(imgEl.classList.contains('scrub-loading')).toBe(false);
     expect(imgEl.classList.contains('dynamic-views-hidden')).toBe(false);
-    expect(imgEl.getAttribute('src')).toBe(getCachedBlobUrl(url));
+    expect(imgEl.getAttribute('src')).toBe(url);
   });
 
   // Every pointermove inside one frame's band lands here, and only the first
@@ -295,30 +271,38 @@ describe('applyScrubImage', () => {
     expect(requestUrl).not.toHaveBeenCalled();
   });
 
-  it('streams the raw URL after a transient failure, with no placeholder', async () => {
-    const state = webState('transient');
-    const url = state.imageUrls[1];
-    const download = deferred<FrameResponse>();
-    await failNativelyThenFetch(state, download.promise);
+  // The host serving the frame, or no answer at all: either way nothing copies it, and the element tries the raw URL itself
+  it.each([
+    ['the host serves it', 'served', { status: 200 }],
+    ['its probe times out', 'timeout', timeoutError()],
+  ])(
+    'streams the raw URL after a transient failure, with no placeholder, when %s',
+    async (_, tag, outcome) => {
+      const state = webState(`transient-${tag}`);
+      const url = state.imageUrls[1];
+      const answer = deferred<StatusResponse>();
+      await failNativelyThenProbe(state, answer.promise);
 
-    applyScrubImage(imgEl, url, state, onFrameBroken);
-    download.reject(timeoutError());
-    await flushMicrotasks();
+      applyScrubImage(imgEl, url, state, onFrameBroken);
+      if (outcome instanceof Error) answer.reject(outcome);
+      else answer.resolve(outcome);
+      await flushMicrotasks();
 
-    expect(imgEl.getAttribute('src')).toBe(url);
-    expect(imgEl.classList.contains('scrub-loading')).toBe(false);
-    // The element fetches it from here on, so a later visit waits on nothing
-    expect(readyFrameSrc(state, url)).toBe(url);
-  });
+      expect(imgEl.getAttribute('src')).toBe(url);
+      expect(imgEl.classList.contains('scrub-loading')).toBe(false);
+      // The element fetches it from here on, so a later visit waits on nothing
+      expect(readyFrameSrc(state, url)).toBe(url);
+    }
+  );
 
   it('hands a frame whose download proves broken to the recovery path', async () => {
     const state = webState('broken');
     const url = state.imageUrls[1];
-    const download = deferred<FrameResponse>();
-    await failNativelyThenFetch(state, download.promise);
+    const answer = deferred<StatusResponse>();
+    await failNativelyThenProbe(state, answer.promise);
 
     applyScrubImage(imgEl, url, state, onFrameBroken);
-    download.reject(notFoundError());
+    answer.resolve({ status: 404 });
     await flushMicrotasks();
 
     expect(onFrameBroken).toHaveBeenCalledWith(url, imgEl);
@@ -1367,8 +1351,8 @@ describe('setupTouchSwipeNavigation', () => {
 
   // A swipe hands the current role to the other element, which only the
   // swipe's own one-shot listener used to watch — a hover frame failing there
-  // left its loading placeholder up for good.
-  it('takes the loading placeholder down when a frame fails on the element a swipe swapped in', async () => {
+  // was never recovered.
+  it('recovers a frame that fails on the element a swipe swapped in', async () => {
     imageUrls.splice(
       0,
       imageUrls.length,
@@ -1380,19 +1364,14 @@ describe('setupTouchSwipeNavigation', () => {
     swapRoles();
     expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
 
-    // The hover's frame arrives as a blob from the fallback, still behind the placeholder until it loads — a raw URL would stream with none
+    // The hover's frame waits behind the placeholder until a worker takes it, then streams its raw URL
     vi.mocked(focusFrame).mockReturnValueOnce({
-      pending: Promise.resolve({
-        kind: 'cached',
-        blobUrl: 'blob:https://example.com/swapped-c',
-      }),
+      pending: Promise.resolve({ kind: 'native' }),
     });
     applyScrubImage(nextImg, imageUrls[2], preloadState, vi.fn());
-    await Promise.resolve();
-    expect(nextImg.getAttribute('src')).toBe(
-      'blob:https://example.com/swapped-c'
-    );
     expect(nextImg.classList.contains('scrub-loading')).toBe(true);
+    await Promise.resolve();
+    expect(nextImg.getAttribute('src')).toBe(imageUrls[2]);
     nextImg.dispatchEvent(new Event('error'));
 
     expect(nextImg.classList.contains('scrub-loading')).toBe(false);

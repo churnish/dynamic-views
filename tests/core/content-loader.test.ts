@@ -14,7 +14,7 @@ import {
 import type { ImageOutcome } from '../../src/types';
 import { MAX_MULTI_IMAGES } from '../../src/core/constants';
 import type { ExtractedImageEmbeds } from '../../src/core/image-extraction';
-import { deferred } from '../helpers/blob-cache-fixtures';
+import { deferred } from '../helpers/preload-fixtures';
 import { flushMicrotasks } from '../helpers/multi-image-fixtures';
 
 /** What the mocked resolveInternalImagePaths answers: these URLs, and these paths as resolving to no file. */

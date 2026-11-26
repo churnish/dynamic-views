@@ -3,7 +3,7 @@
 @use 'color-presets' as *;
 @use 'selectors' as *;
 
-// Named colour-scheme backgrounds: light value, then dark. One map feeds the two
+// Named color-scheme backgrounds: light value, then dark. One map feeds the two
 // theme blocks and the consumption gate, so a scheme can no longer reach one
 // without the others — half-listed it either loses its dark value or sets the
 // variable with nothing consuming it.
@@ -130,7 +130,7 @@ $view-bg-schemes: (
     --dynamic-views-view-bg-color: #{map.get($values, light)};
   }
 }
-/* View background colour presets — same 7% tint over primary as the card
+/* View background color presets — same 7% tint over primary as the card
    background presets, from the same $preset-colors list. Unlike the named scheme
    presets above, these need no theme-dark override: the mix resolves against
    --dynamic-views-background-primary, which already differs per theme. */
@@ -145,7 +145,7 @@ $view-bg-schemes: (
 }
 
 /* Gated on the marker class, which is written only when the Custom field parses
-   as a colour. An unparseable or empty field must leave this variable UNDEFINED
+   as a color. An unparseable or empty field must leave this variable UNDEFINED
    rather than set it to `transparent`: every other consumer reads it through a
    var() fallback, and a fallback fires only for an undefined variable. Defining
    it as `transparent` silently kills the phone full screen scrims, which then
@@ -166,14 +166,14 @@ $view-bg-schemes: (
 /* Single consumption rule. "Default" has no class rule at all, so it simply
    never sets the variable and the view stays transparent.
    Builds the :is() gate from the same lists that define the presets, so a new
-   colour cannot be added to $preset-colors without the gate picking it up — a
+   color cannot be added to $preset-colors without the gate picking it up — a
    gate missing a class leaves that preset setting the variable with nothing
    consuming it. Enumerated rather than [class*=] to avoid substring
    invalidation on every class change. */
 @function view-bg-gate() {
   $sel: ();
   // Custom is appended rather than mapped: it reads a user-supplied variable, so
-  // it has no scheme colours to carry.
+  // it has no scheme colors to carry.
   @each $c
     in list.append(
       list.join($preset-colors, map.keys($view-bg-schemes)),
@@ -186,7 +186,7 @@ $view-bg-schemes: (
 }
 
 /* Same list as view-bg-gate(), except Custom must also carry the marker class
-   proving its field parsed as a colour. Used by the line tint, which cannot
+   proving its field parsed as a color. Used by the line tint, which cannot
    derive anything usable from a transparent background. */
 @function view-bg-gate-tintable() {
   $sel: ();
@@ -205,7 +205,7 @@ $view-bg-schemes: (
 }
 
 /* Divider and end-of-view lines tint to the view background instead of the theme
-   border grey, so a coloured view does not carry a stray neutral line across it.
+   border grey, so a colored view does not carry a stray neutral line across it.
    Consumed through a var() fallback at each line rule rather than declared with a
    default here: these rules live on descendants of .bases-view, and a default
    declared lower down would outrank the inherited value from this one.
@@ -217,7 +217,7 @@ $view-bg-schemes: (
    --background-modifier-border #e4e4e4 on #ffffff is -27, and #333333 on #1e1e1e
    is +21.
 
-   Custom must prove it holds a colour. Its arm falls back to `transparent`, and a
+   Custom must prove it holds a color. Its arm falls back to `transparent`, and a
    line derived from that is itself transparent — the marker class is written only
    when the field parses. */
 $view-line-gate: ':is(#{view-bg-gate-tintable()})';
@@ -340,7 +340,7 @@ $embed-fade-distance: 28px;
    Fix without touching the paint: hand the containing block to the wrapper,
    which does not scroll. `position: static` undoes app.css's `relative` so the
    absolutely positioned pseudo resolves against `.bases-embed` instead and
-   escapes the scroller entirely. The tint keeps app.css's own colour and alpha,
+   escapes the scroller entirely. The tint keeps app.css's own color and alpha,
    so it follows the accent and any theme that restyles that rule.
 
    The marker class is written by applyViewContainerStyles. It exists because
@@ -431,8 +431,8 @@ $embed-fade-distance: 28px;
 }
 
 .dynamic-views {
-  /* Default card background — inherited by .card, overridden by the background presets on the container. Flat, matching the setting's default, for the first paint before any preset class lands. */
-  --card-bg: var(--dynamic-views-background-primary);
+  /* Default card background — inherited by .card, overridden by the background presets on the container. The setting's default, for the first paint before any preset class lands. */
+  --card-bg: #{$card-background-default};
 
   /* Universal content wrapper: contains header + body */
   .card .card-content {
@@ -567,9 +567,9 @@ $embed-fade-distance: 28px;
       var(--dynamic-views-cover-inset, 0px) + var(--card-border-thickness-fixed)
     );
     /* Resolved card border color — read by the ::after border */
-    --card-border-color: var(--dynamic-views-background-modifier-border);
+    --card-border-color: #{$card-border-default};
     /* What every consumer actually reads. Split from --card-border-color because
-       the hover step in card/_border-colors.scss derives from the resting colour,
+       the hover step in card/_border-colors.scss derives from the resting color,
        and a custom property cannot reference itself. */
     --card-border-color-rendered: var(--card-border-color);
 
@@ -587,7 +587,7 @@ $embed-fade-distance: 28px;
     }
   }
 
-  /* Set by each view's scroll sync on a card scrolling away, before it unmounts: Grid off WebKit, Masonry on desktop only */
+  /* Set by each view's scroll sync on a card scrolling away, before it unmounts, on desktop only in both views */
   .card.content-hidden {
     content-visibility: hidden;
     contain-intrinsic-height: auto 300px;

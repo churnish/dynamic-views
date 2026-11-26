@@ -72,7 +72,6 @@ import {
   CARD_HEIGHT_DRIFT_TOLERANCE_PX,
 } from '../core/constants';
 import {
-  setupBasesSwipePrevention,
   setupIndicatorRestoreTriggers,
   getSortMethod,
   loadContentForEntries,
@@ -361,7 +360,8 @@ export class DynamicViewsGridView extends CardViewShared {
         this.refreshGroupOffsets();
       }
 
-      this.renderState.lastRenderHash = '';
+      // The fold is drawn, and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path
+      this.claimDrawnFoldSet();
       const headerTop = headerEl.getBoundingClientRect().top;
       const scrollTop = this.scrollEl.getBoundingClientRect().top;
       // Only scroll when the heading has been scrolled past — collapsing a group
@@ -413,8 +413,9 @@ export class DynamicViewsGridView extends CardViewShared {
       this.devicePixelRatio
     );
 
-    // Bail if a new render started during content loading
-    if (this.renderState.version !== currentVersion) return;
+    // Bail if a new render started during content loading. A full render already in flight when the heading was clicked bumps no version, but replaces groupEl once it draws: drawing into the detached element would splice its cards into that render's items.
+    if (this.renderState.version !== currentVersion || !groupEl.isConnected)
+      return;
 
     const cards = transformBasesEntries(
       this.app,
@@ -547,8 +548,8 @@ export class DynamicViewsGridView extends CardViewShared {
     // Immediate cull: expanding a large group can dump many cards into DOM
     if (this.hasUserScrolled) this.syncVirtualScroll();
 
-    // Invalidate render hash so next onDataUpdated() doesn't skip
-    this.renderState.lastRenderHash = '';
+    // The group is drawn and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path. The bails above claim nothing, leaving the fold set mismatched so the next update takes the full render.
+    this.claimDrawnFoldSet();
   }
 
   /** Whether this view has grouped data */
@@ -643,31 +644,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // Placeholder - calculated dynamically on first render
     this.virtualItemCount = 0;
 
-    // Setup swipe prevention on mobile if enabled
-    setupBasesSwipePrevention(this.containerEl, this.app, pluginSettings);
-
-    // Setup full screen mobile scrolling (deferred — navbar may not exist yet on Android)
-    if (Platform.isPhone) this.initFullScreen();
-
-    // Theme and font changes move text metrics without resizing a card
-    this.bindFontChangeRemeasure();
-    this.bindDeletedPathTracking();
-
-    // Detect popout move: rebind observers to the new document
-    this.registerEvent(
-      this.app.workspace.on('layout-change', () => {
-        const ownerDoc = this.containerEl.ownerDocument;
-        if (ownerDoc !== this.currentDoc) {
-          this.currentDoc = ownerDoc;
-          this.handleDocumentChange();
-          // Re-render to recalculate layout with new window context
-          this.onDataUpdated();
-        }
-      })
-    );
-
-    this.bindPluginSettingsListener();
-    this.bindSettingsTemplateListener();
+    this.registerSharedListeners(pluginSettings);
 
     // Setup hover-to-start keyboard navigation
     this.keyboardNav = setupHoverKeyboardNavigation(
@@ -794,11 +771,12 @@ export class DynamicViewsGridView extends CardViewShared {
     queueMicrotask(() => this.processDataUpdate());
   }
 
-  /** Replay a render skipped while the pane was hidden. The throttle stamp and render hash are both cleared, or the replay would be rejected as a duplicate of the update that bailed. */
+  /** Replay a render skipped while the pane was hidden. The throttle stamp and render hash are both cleared, or the replay would be rejected as a duplicate of the update that bailed. Any re-measure a CSS-only change left to the reveal goes too: the full render re-measures every card. */
   private replayHiddenRender(): void {
     this.pendingHiddenRender = false;
+    this.pendingRevealCssChanges = null;
     this.lastDataUpdateTime.value = 0;
-    this.renderState.lastRenderHash = '';
+    this.invalidateRender();
     this.onDataUpdated();
   }
 
@@ -962,13 +940,7 @@ export class DynamicViewsGridView extends CardViewShared {
       const visibleProperties = this.config.getOrder();
       const formulasKey = this.formulasKey();
 
-      const {
-        settingsHash,
-        propertySetHash,
-        settingsHashExcludingOrder,
-        renderHash,
-        renderHashExcludingOrder,
-      } = computeRenderHashes({
+      const renderHashes = computeRenderHashes({
         settings,
         visibleProperties,
         sortMethod,
@@ -984,6 +956,16 @@ export class DynamicViewsGridView extends CardViewShared {
         ),
         formulasKey,
       });
+      const {
+        settingsHash,
+        propertySetHash,
+        settingsHashExcludingOrder,
+        renderHash,
+        renderHashExcludingOrder,
+        collapsedHash,
+      } = renderHashes;
+      // The fold set rides in no render hash, since a surgical collapse or expand draws it without a full render. Every path short of the full render keeps the drawn groups, so each requires it unchanged
+      const foldSetDrawn = collapsedHash === this.renderState.lastCollapsedHash;
 
       const { changedPaths, pathsUnchanged, orderUnchanged } =
         detectEntryChanges(allEntries, this.renderState.lastMtimes);
@@ -991,6 +973,11 @@ export class DynamicViewsGridView extends CardViewShared {
       const formulasChanged =
         this.renderState.lastFormulasKey !== null &&
         this.renderState.lastFormulasKey !== formulasKey;
+      // A settings change beyond the property list takes a full render that drops every cached text preview and image (the batch reset below) and rebuilds every card from the current entries, discarding whatever the formula comparison would find. Every other path keeps the caches and so needs the comparison's per-file drops: a pure reorder (updatePropertyOrder redraws from each card's drawn entry), and a full render for a property shown or hidden, a display setting or a Property color. Read off the settings hash, not renderHashExcludingOrder, for that reason
+      const settingsBeyondOrderChanged =
+        this.renderState.lastSettingsHashExcludingOrder !== null &&
+        this.renderState.lastSettingsHashExcludingOrder !==
+          settingsHashExcludingOrder;
       // Results that moved with no edit — now(), today(), this — reach only the cards showing a different value, through the in-place path like a note edit
       if (!formulasChanged) {
         this.addFormulaResultChanges(allEntries, changedPaths);
@@ -1025,6 +1012,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
       if (
         renderHash === this.renderState.lastRenderHash &&
+        foldSetDrawn &&
         entriesUnchanged &&
         this.feedContainerRef.current?.children.length
       ) {
@@ -1076,6 +1064,7 @@ export class DynamicViewsGridView extends CardViewShared {
       // If only content changed (not paths/settings/order), update in-place
       if (
         changedPaths.size > 0 &&
+        foldSetDrawn &&
         !settingsChanged &&
         !formulasChanged &&
         pathsUnchanged &&
@@ -1102,29 +1091,23 @@ export class DynamicViewsGridView extends CardViewShared {
       const propertySetUnchanged =
         this.renderState.lastPropertySetHash !== null &&
         this.renderState.lastPropertySetHash === propertySetHash;
+      // orderUnchanged, not just the path set: updatePropertyOrder keeps the cards where they are, and commitMtimes has already recorded a new entry order. A forced full render (popout move, fold-all, hidden replay) needs no term of its own: invalidateRender() cleared lastRenderHashExcludingOrder, so the comparison fails. A fold set not drawn does, since collapsedHash rides in no render hash.
       const isPropertyReorderOnly =
         settingsChanged &&
         propertySetUnchanged &&
         !settings.invertPropertyPairing &&
-        pathsUnchanged &&
+        orderUnchanged &&
         changedPaths.size === 0 &&
         !formulasChanged &&
+        foldSetDrawn &&
         renderHashExcludingOrder ===
-          this.renderState.lastRenderHashExcludingOrder &&
-        // A cleared lastRenderHash is a forced full render (popout move, fold restore, hidden replay) that a reorder in the same update must not downgrade to a row rewrite
-        this.renderState.lastRenderHash !== '';
+          this.renderState.lastRenderHashExcludingOrder;
 
       if (isPropertyReorderOnly) {
         // Drop the shuffle target — no full render here to consume it.
         this.pendingShuffleScroll = null;
         this.updatePropertyOrder(visibleProperties, settings, sortMethod);
-        this.renderState.lastRenderHash = renderHash;
-        this.renderState.lastSettingsHash = settingsHash;
-        this.renderState.lastPropertySetHash = propertySetHash;
-        this.renderState.lastSettingsHashExcludingOrder =
-          settingsHashExcludingOrder;
-        this.renderState.lastRenderHashExcludingOrder =
-          renderHashExcludingOrder;
+        this.claimRenderHashes(renderHashes);
         return;
       }
 
@@ -1181,7 +1164,8 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Reset to initial batch if settings changed AND infinite scroll has appended batches
       // (avoids lag with many cards; skips scroll-to-top when only initial batch shown)
-      if (settingsChanged) {
+      // Settings beyond the property list only: neither cache depends on which properties are shown or in what order, so a reorder or a show/hide that reaches the full render keeps both, and the scroll. The image or text preview property leaving the order still lands here, since readBasesSettings blanks it and so moves the settings JSON.
+      if (settingsBeyondOrderChanged) {
         this.contentCache.textPreviews = new WeakMap();
         this.contentCache.images = new WeakMap();
         // A delete can still reach here when a view setting names a property by its
@@ -1204,12 +1188,8 @@ export class DynamicViewsGridView extends CardViewShared {
         this.contentCache.textPreviews = new WeakMap();
         this.contentCache.images = new WeakMap();
       }
-      this.renderState.lastSettingsHash = settingsHash;
+      this.claimRenderHashes(renderHashes);
       this.renderState.lastFormulasKey = formulasKey;
-      this.renderState.lastRenderHash = renderHash;
-      this.renderState.lastPropertySetHash = propertySetHash;
-      this.renderState.lastSettingsHashExcludingOrder =
-        settingsHashExcludingOrder;
 
       // Recompute anchor index against current entry set (order may have changed)
       if (configChangeAnchor) {
@@ -1399,7 +1379,7 @@ export class DynamicViewsGridView extends CardViewShared {
       ) {
         // An aborted render un-claims only its own hash — a superseding render has already written its own claim synchronously, and an unconditional reset would clobber it (tab-switch-flash rebuild).
         if (this.renderState.lastRenderHash === renderHash) {
-          this.renderState.lastRenderHash = '';
+          this.invalidateRender();
         }
         return;
       }
@@ -1635,10 +1615,8 @@ export class DynamicViewsGridView extends CardViewShared {
       // Setup infinite scroll
       this.setupInfiniteScroll();
 
-      // Show end indicator if all items fit in initial render (skip if 0 results)
-      if (displayedSoFar >= this.totalEntries && this.totalEntries > 0) {
-        this.showEndIndicator();
-      }
+      // Show end indicator if all items fit in initial render. Ahead of the scroll restore below — see showEndIndicatorIfComplete.
+      this.showEndIndicatorIfComplete(displayedSoFar);
 
       // Setup ResizeObserver for dynamic grid updates (double-RAF debounce)
       const currentWindow = this.containerEl.ownerDocument.defaultView;
@@ -1859,8 +1837,10 @@ export class DynamicViewsGridView extends CardViewShared {
               // A render was skipped while collapsed — replay it in full rather
               // than repairing columns against geometry that was never seeded.
               this.replayHiddenRender();
-            } else if (width !== this.lastNonZeroObservedWidth) {
-              updateColumns();
+            } else {
+              if (width !== this.lastNonZeroObservedWidth) updateColumns();
+              // CSS-only plugin setting changes made while hidden re-measure here, after any column repair, followed by the underfill check their no-op pass would have run
+              if (this.flushRevealCssChanges()) this.checkAndLoadMore();
             }
             // Same width restored and nothing was deferred: the layout cannot have
             // changed, so the repair pass (querySelectorAll + responsive classes +
@@ -1869,7 +1849,8 @@ export class DynamicViewsGridView extends CardViewShared {
             // via its width-equality return. Changes arriving while hidden come
             // back through pendingHiddenRender, not through this pass — except
             // property images that loaded or failed while the tab was hidden,
-            // which come back through this call, over their own cards only.
+            // which come back through this call, over their own cards only, and
+            // CSS-only plugin setting changes, through the flush above.
             this.cardRenderer.refreshImageChangesWhileHidden();
           } else if (width !== this.lastObservedWidth) {
             // A column change has to land in the SAME frame the width changes — deferring it leaves the old count applied to the new width, measured at ~68ms of 5 cards crushed into a 2-column pane. calculateColumnCount reads getBoundingClientRect, which is free here because observer callbacks run post-layout.
@@ -2029,7 +2010,7 @@ export class DynamicViewsGridView extends CardViewShared {
         cardDataContext,
         item.cardData.textPreview,
         item.cardData.imageUrl,
-        // Dropping the colour, the icon or the emoji would make the next
+        // Dropping the color, the icon or the emoji would make the next
         // in-place update see a changed image and replace the whole card
         // instead of patching it
         item.cardData.imageColor,
@@ -2324,9 +2305,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
       // Abort if renderVersion changed during loading
       if (this.renderState.version !== currentVersion) {
-        this.containerEl
-          .querySelector('.dynamic-views-end-indicator')
-          ?.remove();
+        this.removeEndIndicator();
         return;
       }
 
@@ -2504,10 +2483,8 @@ export class DynamicViewsGridView extends CardViewShared {
       // Mark that batch append occurred (for end indicator)
       this.hasBatchAppended = true;
 
-      // Show end indicator if all items displayed (skip if 0 results)
-      if (this.virtualItemCount >= this.totalEntries && this.totalEntries > 0) {
-        this.showEndIndicator();
-      }
+      // Show end indicator if all items displayed
+      this.showEndIndicatorIfComplete(this.virtualItemCount);
     } finally {
       // Flags clear in finally so a render throw or the version abort cannot strand
       // them (a stuck isLayoutBusy blocks every future virtual-scroll sync)
@@ -2544,11 +2521,9 @@ export class DynamicViewsGridView extends CardViewShared {
       this.scrollThrottle.timeoutId = null;
     }
 
-    // Show end indicator only after batch append completed all items (skip if 0 results)
-    if (this.virtualItemCount >= this.totalEntries && this.totalEntries > 0) {
-      if (this.hasBatchAppended) {
-        this.showEndIndicator();
-      }
+    // Show end indicator only after batch append completed all items
+    if (this.hasBatchAppended) {
+      this.showEndIndicatorIfComplete(this.virtualItemCount);
     }
 
     this.syncEmbedScrollFade();
@@ -3128,9 +3103,9 @@ export class DynamicViewsGridView extends CardViewShared {
     const unmountTop = scrollTop - paneHeight * 1.25;
     const unmountBottom = scrollTop + paneHeight * 2.25;
 
-    // Tier 2 (content-hidden zone): pane ± HIDDEN_BUFFER_MULTIPLIER × paneHeight
-    // WebKit reflow loop with content-visibility toggling — skip on WebKit
-    const useContentHidden = !Platform.isIosApp;
+    // Tier 2 (content-hidden zone): pane ± HIDDEN_BUFFER_MULTIPLIER × paneHeight, desktop only, as in Masonry
+    // WebKit enters a reflow loop toggling content-visibility, and on Android the tier added frames over 33ms during flicks (Pixel 8a, about 27 against 23 per five flicks) with no visible gain
+    const useContentHidden = !Platform.isMobile;
     const hiddenTop = scrollTop - paneHeight * HIDDEN_BUFFER_MULTIPLIER;
     const hiddenBottom =
       scrollTop + paneHeight * (HIDDEN_BUFFER_MULTIPLIER + 1);

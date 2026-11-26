@@ -88,19 +88,19 @@ export interface PluginSettings extends DisplaySettings {
   fullScreen: boolean;
 }
 
-/** Colour presets shared by every text element and by the card border */
+/** Color presets shared by every text element and by the card border */
 export type TextColorPreset = (typeof TEXT_COLOR_PRESETS)[number];
 
-/** View background presets — theme colours plus the named colour schemes */
+/** View background presets — theme colors plus the named color schemes */
 export type ViewBackgroundPreset = (typeof VIEW_BACKGROUND_PRESETS)[number];
 
-/** Card background presets — surface tiers plus the theme colours */
+/** Card background presets — surface tiers plus the theme colors */
 export type CardBackgroundPreset = (typeof CARD_BACKGROUND_PRESETS)[number];
 
 /** Card shadow depth tiers */
 export type ShadowDepthPreset = (typeof SHADOW_DEPTH_PRESETS)[number];
 
-/** Card shadow colour presets */
+/** Card shadow color presets */
 export type ShadowColorPreset = (typeof SHADOW_COLOR_PRESETS)[number];
 
 /** Per-view visual defaults */
@@ -235,12 +235,12 @@ export type LayoutSource =
 // ============================================================================
 
 /** What a file's image property resolved to. Written as one unit, because the
- *  five fields are decided together and any split lets a card read a colour
+ *  five fields are decided together and any split lets a card read a color
  *  that belongs to a different outcome. */
 export interface ImageOutcome {
   images: string | string[] | null;
   hasImage: boolean;
-  /** CSS colour the image property resolved to, or null when it named images. */
+  /** CSS color the image property resolved to, or null when it named images. */
   color: string | null;
   /** Registered icon id the image property resolved to, or null. Never set alongside `color`. */
   icon: string | null;
@@ -262,19 +262,24 @@ export interface ContentCache {
   images: WeakMap<TFile, ImageOutcome>;
 }
 
-/** Render version and abort control */
+/** The previous render's hashes and version, which both views' processDataUpdate compares to choose a render path, and the abort control of the render in flight. The hashes are written only by CardViewShared.claimRenderHashes() — lastCollapsedHash by claimDrawnFoldSet() too — and cleared only by invalidateRender(). */
 export interface RenderState {
   version: number;
   abortController: AbortController | null;
+  /** renderHash of the last full render or property reorder. '' forces the next update to a full render (see invalidateRender()), since computeRenderHashes() never produces it; the early return and the in-place path run only while it is unchanged. */
   lastRenderHash: string;
+  /** settingsHash of the last full render or property reorder, null before the first — a change keeps a note edit off the in-place path, and the reorder fast path runs only on one. */
   lastSettingsHash: string | null;
+  /** propertySetHash of the last full render or property reorder, null before the first — the reorder fast path runs only while the shown set is unchanged. */
   lastPropertySetHash: string | null;
-  /** settingsHashExcludingOrder of the last full render or property reorder, null before the first — a change skips the formula-result comparison, since the full render it brings drops every cached text preview and image. */
+  /** settingsHashExcludingOrder of the last full render or property reorder, null before the first — a change drops every cached text preview and image and resets a deep scroll to the first batch, and so skips the formula-result comparison, whose per-file drops it supersedes. */
   lastSettingsHashExcludingOrder: string | null;
-  /** renderHashExcludingOrder of the last full render or property reorder, null before the first — the property reorder fast path runs only while it is unchanged. */
+  /** renderHashExcludingOrder of the last full render or property reorder, null before the first or after invalidateRender() — the property reorder fast path runs only while it is unchanged. */
   lastRenderHashExcludingOrder: string | null;
   /** formulaDefinitionsKey() of the last full render, null before the first — a change drops the content caches, which hold formula results by file. */
   lastFormulasKey: string | null;
+  /** collapsedHash of the fold set the cards show, null before the first render: claimed by the full render and the property reorder, and by a surgical collapse or a finished surgical expand (claimDrawnFoldSet()). The early return, the in-place path and the reorder fast path run only while it matches the current fold set, so a fold changed without being drawn — fold-all, unfold-all, a fold restore on a view switch, an expand that bailed — reaches the full render. invalidateRender() leaves it: its cleared lastRenderHash already forces that render. */
+  lastCollapsedHash: string | null;
   lastMtimes: Map<string, number>;
 }
 

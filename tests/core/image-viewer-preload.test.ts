@@ -29,11 +29,7 @@ import {
   VIEWER_ANIM_TIMING,
 } from '../../src/core/image-viewer';
 import { VIEWER_DISMISS_SUPPRESS_MS } from '../../src/core/constants';
-import {
-  focusFrame,
-  type ExternalBlobResult,
-  type FrameResult,
-} from '../../src/core/slideshow';
+import { focusFrame, type FrameResult } from '../../src/core/slideshow';
 import {
   assignFrame,
   awaitingFrame,
@@ -41,7 +37,7 @@ import {
 } from '../../src/core/frame-state';
 import { brokenImageUrls } from '../../src/core/image-loader';
 import { setupImageViewerGestures } from '../../src/core/image-viewer-gestures';
-import { deferred } from '../helpers/blob-cache-fixtures';
+import { deferred } from '../helpers/preload-fixtures';
 import {
   flushMicrotasks,
   mainWindowPreloadState,
@@ -261,7 +257,7 @@ describe('Image viewer navigation to an image still loading', () => {
   });
 
   it('leaves an already available image visible', () => {
-    const { embed, state } = buildCard('cached');
+    const { embed, state } = buildCard('available');
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10),
       'n.md',
@@ -343,7 +339,7 @@ describe('Image viewer navigation through a pending frame request', () => {
     const { embed, state } = buildCard('pending-step');
     open(embed);
     const img = clones.get(embed)!.querySelector('img')!;
-    const { promise } = deferred<ExternalBlobResult>();
+    const { promise } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
     stepRight();
@@ -352,33 +348,11 @@ describe('Image viewer navigation through a pending frame request', () => {
     expect(img.src).toBe(state.imageUrls[0]);
   });
 
-  it('a cached result sets the blob URL, and its load event clears the loading class', async () => {
-    const { embed } = buildCard('pending-cached');
-    open(embed);
-    const img = clones.get(embed)!.querySelector('img')!;
-    const { promise, resolve } = deferred<ExternalBlobResult>();
-    vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
-
-    stepRight();
-    resolve({
-      kind: 'cached',
-      blobUrl: 'blob:https://example.com/cached-frame',
-    });
-    await promise;
-
-    expect(img.src).toBe('blob:https://example.com/cached-frame');
-    expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(true);
-
-    img.dispatchEvent(new Event('load'));
-
-    expect(img.classList.contains('dynamic-views-viewer-loading')).toBe(false);
-  });
-
   it('a broken result marks the URL broken and retries onto the next image with no further focusFrame call', async () => {
     const { embed, state } = buildCard('pending-broken');
     open(embed);
     const img = clones.get(embed)!.querySelector('img')!;
-    const { promise, resolve } = deferred<ExternalBlobResult>();
+    const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
     stepRight();
@@ -395,7 +369,7 @@ describe('Image viewer navigation through a pending frame request', () => {
     const { embed, state } = buildCard('pending-transient');
     open(embed);
     const img = clones.get(embed)!.querySelector('img')!;
-    const { promise, resolve } = deferred<ExternalBlobResult>();
+    const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
     stepRight();
@@ -432,17 +406,14 @@ describe('Image viewer navigation through a pending frame request', () => {
   it('a result for a step already superseded by a later one changes nothing', async () => {
     const { embed, state } = buildCard('pending-superseded');
     open(embed);
-    const { promise, resolve } = deferred<ExternalBlobResult>();
+    const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
     stepRight();
 
     vi.mocked(focusFrame).mockReturnValueOnce({ src: state.imageUrls[2] });
     stepRight();
 
-    resolve({
-      kind: 'cached',
-      blobUrl: 'blob:https://example.com/stale-frame',
-    });
+    resolve({ kind: 'transient' });
     await promise;
 
     const img = clones.get(embed)!.querySelector('img')!;
@@ -453,7 +424,7 @@ describe('Image viewer navigation through a pending frame request', () => {
     const { embed } = buildCard('pending-stale-load');
     open(embed);
     const img = clones.get(embed)!.querySelector('img')!;
-    const { promise } = deferred<ExternalBlobResult>();
+    const { promise } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
     stepRight();
@@ -737,7 +708,7 @@ describe.each<[label: string, pixelsAtOpen: number]>([
     // The open would otherwise show the picture it waited on over the frame stepped to
     it("an arrow step while it waits takes over, and the open's own reveal never runs", () => {
       const { clone, img } = open(buildCard('downloading-step').embed);
-      const { promise } = deferred<ExternalBlobResult>();
+      const { promise } = deferred<FrameResult>();
       vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
       lastScopeHandler(app)(
@@ -992,9 +963,6 @@ describe('Image viewer open on a complete picture', () => {
 });
 
 describe('Image viewer open on a frame the card is still waiting on', () => {
-  // The blob a cached download of the awaited frame resolves to
-  const BLOB_B = 'blob:https://example.com/awaited-frame';
-
   // Sources whose file is complete, read against each element's own src so an image reports complete, with pixels, for exactly the frame it holds
   let loaded: Set<string>;
   let savedImageState: ImageStateDescriptors;
@@ -1065,7 +1033,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     const { embed, currImg, state, urls } = buildFrameCard('awaited-scrub');
     // What a hover scrub onto a frame with no download yet leaves: frame A's src kept, frame B awaited
     awaitingFrame(currImg, urls[1]);
-    const { promise } = deferred<ExternalBlobResult>();
+    const { promise } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
     const { clone, img } = open(embed);
@@ -1085,22 +1053,22 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     expect(focusFrame).toHaveBeenLastCalledWith(state, urls[2], true);
   });
 
-  it("the awaited frame appears on its blob's load, in place, with gestures and no card-pose animation", async () => {
+  it('the awaited frame appears on its own load once a worker takes it, in place, with gestures and no card-pose animation', async () => {
     const { embed, currImg, urls } = buildFrameCard('awaited-arrives');
     awaitingFrame(currImg, urls[1]);
-    const { promise, resolve } = deferred<ExternalBlobResult>();
+    const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
     const { clone, img } = open(embed);
 
-    resolve({ kind: 'cached', blobUrl: BLOB_B });
+    resolve({ kind: 'native' });
     await flushMicrotasks();
 
-    expect(img.getAttribute('src')).toBe(BLOB_B);
+    expect(img.getAttribute('src')).toBe(urls[1]);
     // Assigned, with its file not yet complete
     expect(hiddenState(clone)).toEqual(PICTURE_HIDDEN);
     expect(gesturesAttached()).toBe(false);
 
-    loaded.add(BLOB_B);
+    loaded.add(urls[1]);
     img.dispatchEvent(new Event('load'));
 
     expect(hiddenState(clone)).toEqual(ALL_SHOWN);
@@ -1114,7 +1082,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
     // What a finished slide leaves on the element it hands the current role: emptied, then waiting on the frame the swipe brought in
     clearFrame(currImg);
     awaitingFrame(currImg, urls[1]);
-    const { promise } = deferred<ExternalBlobResult>();
+    const { promise } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
 
     const { clone, img } = open(embed);
@@ -1142,7 +1110,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
   it('an awaited frame proving broken retries onto the next frame without claiming, and that frame shows on its own load', async () => {
     const { embed, currImg, urls } = buildFrameCard('awaited-broken');
     awaitingFrame(currImg, urls[1]);
-    const { promise, resolve } = deferred<ExternalBlobResult>();
+    const { promise, resolve } = deferred<FrameResult>();
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
     const { clone, img } = open(embed);
     vi.mocked(focusFrame).mockClear();

@@ -125,7 +125,7 @@ declare module 'obsidian' {
       callback: (changedKeys: ReadonlySet<keyof PluginSettings>) => unknown,
       ctx?: unknown
     ): EventRef;
-    /** The plugin's own template broadcast, named by SETTINGS_TEMPLATE_CHANGE: PersistenceManager triggers it with the layout whose saved default settings were just saved or reset, once per layout on a reset. */
+    /** The plugin's own template broadcast, named by SETTINGS_TEMPLATE_CHANGE: PersistenceManager triggers it only once a save changed the stored template, with its layout on a save, and on a reset once per layout that held one. */
     on(
       name: typeof SETTINGS_TEMPLATE_CHANGE,
       callback: (kind: ViewKind) => unknown,

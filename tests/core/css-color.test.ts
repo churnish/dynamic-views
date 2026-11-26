@@ -1,7 +1,7 @@
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 
 /**
- * jsdom ships no colour parser, so `CSS.supports` is a stand-in allow-list.
+ * jsdom ships no color parser, so `CSS.supports` is a stand-in allow-list.
  * That makes the accept/reject cases assertions about delegation — the engine
  * decides, `isCssColor` only decides what reaches it. The CSS-wide keywords and
  * the length cap are in the list deliberately: they must be rejected before the

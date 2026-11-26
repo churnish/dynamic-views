@@ -158,7 +158,7 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   titleColorProperty: '',
   iconProperty: '',
   iconPosition: 'top',
-  // Matches titleColor: a deliberately coloured title no longer tints the icon
+  // Matches titleColor: a deliberately colored title no longer tints the icon
   // unless the icon is set to match.
   iconColor: 'normal',
   iconColorCustom: '',
@@ -276,7 +276,7 @@ export function effectiveViewDefaults(viewKind?: ViewKind): ViewDefaults {
 // setting through the full render path; the annotation keeps .has() taking the
 // plain strings Object.entries() hands the caller.
 //
-// Colour and shadow-depth keys are NOT spelled here — they never alter card
+// Color and shadow-depth keys are NOT spelled here — they never alter card
 // geometry or content either, but re-spelling the same ~30 keys view-colors.ts
 // already tables risked exactly the drift this comment used to warn about.
 // change-detection.ts derives them from VIEW_COLOR_SETTINGS / VIEW_BACKGROUND_SETTING

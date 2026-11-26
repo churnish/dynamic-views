@@ -31,11 +31,7 @@ import { DynamicViewsGridView } from './src/bases/grid-view';
 import { DynamicViewsMasonryView } from './src/bases/masonry-view';
 import { rebuildStaleCardViews } from './src/bases/stale-views';
 import { DynamicViewsSettingTab } from './src/plugin-settings';
-import {
-  initImageCaches,
-  cleanupImageCaches,
-  setDocumentProvider,
-} from './src/core/slideshow';
+import { initImageCaches, cleanupImageCaches } from './src/core/slideshow';
 import {
   publishColorScales,
   clearColorScales,
@@ -111,7 +107,6 @@ export default class DynamicViews extends Plugin {
       save: (data) =>
         this.app.saveLocalStorage('dynamic-views-aspect-ratios', data),
     });
-    setDocumentProvider(() => this.getAllDocuments());
     this.register(installDropTextPatch(this.app));
     this.persistenceManager = new PersistenceManager(this);
     await this.persistenceManager.load();

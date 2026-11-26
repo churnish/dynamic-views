@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, and the scroll pin that holds the view still while rows resize.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-27
 ---
 # Grid layout system
 
@@ -59,11 +59,13 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | -------------------------------- | ------------------------- | ----------------------------------------------------------- |
 | `version`                        | `number`                  | Incremented on each render; cancels stale async operations. |
 | `abortController`                | `AbortController \| null` | Cancels in-flight content loading on new render.            |
-| `lastRenderHash`                 | `string`                  | Hash of settings + sort + group order + display settings + Property color tokens + formulas + collapse + shuffle state. Carries no entry data. |
+| `lastRenderHash`                 | `string`                  | Hash of settings + sort + group order + display settings + Property color tokens + formulas + shuffle state. Carries no entry data or fold set. `''` forces a full render (`invalidateRender()`). |
 | `lastSettingsHash`               | `string \| null`          | Hash of resolved settings (detects settings changes).       |
 | `lastPropertySetHash`            | `string \| null`          | Sorted property names hash (detects property set changes).  |
-| `lastSettingsHashExcludingOrder` | `string \| null`          | Order-independent settings hash (gates the formula-result comparison). |
-| `lastRenderHashExcludingOrder`   | `string \| null`          | Render hash without the property order (detects reorder-only). |
+| `lastSettingsHashExcludingOrder` | `string \| null`          | Settings hash without the property list (gates the content cache drop, the batch reset and the formula-result comparison). |
+| `lastRenderHashExcludingOrder`   | `string \| null`          | Render hash without the property order (detects reorder-only). Null after `invalidateRender()`. |
+| `lastFormulasKey`                | `string \| null`          | Formula definitions of the last full render (a change drops the content caches and refuses the in-place and reorder paths). |
+| `lastCollapsedHash`              | `string \| null`          | The fold set the cards show, claimed by the full render, the reorder fast path, and a surgical collapse or finished expand (`claimDrawnFoldSet()`). A mismatch sends the update to the full render. |
 | `lastMtimes`                     | `Map<string, number>`     | File modification times (detects content-only changes).     |
 
 ### Shared state interfaces (`src/types.ts`)
@@ -78,7 +80,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 ### Key maps and collections on `DynamicViewsGridView`
 
 - **`collapsedGroups: Set<string>`** — Persisted group collapse state. Keyed by serialized group key (or `UNDEFINED_GROUP_KEY_SENTINEL` for ungrouped). Loaded once from the per-device group fold store ([group-fold-store.ts](../../src/core/group-fold-store.ts)) on first render; in-memory Set is authoritative thereafter.
-- **`contentCache: ContentCache`** — Shared text preview and image cache. Cleared on settings change; selectively cleared on content-only updates.
+- **`contentCache: ContentCache`** — Shared text preview and image cache. Cleared on a settings change beyond the property list; selectively cleared on content-only updates.
 
 ### Grid-specific state fields
 
@@ -138,11 +140,11 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 1. `applyCssOnlySettings()` — set CSS variables (`textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`) and CSS classes (`posterDisplayMode`, `imageFit`) directly on container. Bypasses throttle for instant feedback.
 2. Read settings with stale-config fallback (`lastRenderedSettings`), normalize property names. (For the full resolution chain, stale config guards, and sparse storage, see [settings-resolution.md](settings-resolution.md).)
 3. Apply per-view CSS classes and variables (`applyViewContainerStyles`).
-4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — settings + display settings + Property color tokens + sort + group order + formulas + shuffle + collapse + properties, no entry data. Entry churn is detected by `detectEntryChanges()` alone, and recorded by `commitMtimes()` (order or path set changed) or `applyMovedMtimes()` (only mtimes moved) in the same module. See [config-reactivity.md](config-reactivity.md).
-5. **Skip if hash unchanged** — restore column CSS variable (may be lost on tab switch), restore scroll position, return early. Schedule delayed re-checks at 100/250/500ms (`scheduleLateConfigRechecks()`) to catch late Obsidian config updates.
+4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — settings + display settings + Property color tokens + sort + group order + formulas + shuffle + properties, no entry data. The fold set comes back beside it as `collapsedHash`, compared against `lastCollapsedHash` rather than hashed, since a surgical fold is drawn without a full render. Entry churn is detected by `detectEntryChanges()` alone, and recorded by `commitMtimes()` (order or path set changed) or `applyMovedMtimes()` (only mtimes moved) in the same module. See [config-reactivity.md](config-reactivity.md).
+5. **Skip if hash unchanged and the fold set drawn** — restore column CSS variable (may be lost on tab switch), restore scroll position, return early. Schedule delayed re-checks at 100/250/500ms (`scheduleLateConfigRechecks()`) to catch late Obsidian config updates.
 6. Check fast paths (see §2, §3 below).
 7. **Full render**:
-   - Clear content cache if settings changed. Reset `virtualItemCount` if batches were appended.
+   - Clear content cache if a setting beyond the property list changed (`settingsHashExcludingOrder`). Reset `virtualItemCount` if batches were appended. A reorder or a property shown or hidden keeps both.
    - Calculate column count: `max(minColumns, floor((containerWidth + gap) / (cardSize + gap)))`. Set `--dynamic-views-grid-columns` CSS variable.
    - Process groups with shuffle logic. Collect visible entries up to `virtualItemCount`, skipping collapsed groups.
    - Load text previews and images (async, cancellable via `AbortController`).
@@ -161,9 +163,10 @@ Triggered when file **content** changed (mtime differs) but file paths and setti
 **Detection**:
 
 1. `changedPaths.size > 0` — at least one file has a new mtime.
-2. `renderHash === lastRenderHash` — no other change shares the update: a forced full render (`lastRenderHash = ''`), a shuffle, a display setting or a group order change takes the full render even with a note edit in it. `!settingsChanged` and `!formulasChanged` are checked too.
-3. `changedCardsKeepGroups()` — every changed card in the loaded window still belongs to the groups it is drawn in. The flat order follows the sort alone, so a note edited into another group under a sort that ignores the group-by property passes the order check below and would stay under its old heading.
-4. `orderUnchanged` — entry order matches previous render, which implies `pathsUnchanged`. Uses `lastMtimes` Map insertion order (preserved across renders) compared element-wise against current `allEntries`. When Bases re-sorts by any property, the order differs and the fast path is skipped, triggering a full re-render that places cards at their correct positions.
+2. `renderHash === lastRenderHash` — no other change shares the update: a forced full render (`invalidateRender()`), a shuffle, a display setting or a group order change takes the full render even with a note edit in it. `!settingsChanged` and `!formulasChanged` are checked too.
+3. `collapsedHash === lastCollapsedHash` — the fold set is the one drawn. A fold drawn surgically is claimed, so the edit after it stays on this path; one changed without being drawn takes the full render.
+4. `changedCardsKeepGroups()` — every changed card in the loaded window still belongs to the groups it is drawn in. The flat order follows the sort alone, so a note edited into another group under a sort that ignores the group-by property passes the order check below and would stay under its old heading.
+5. `orderUnchanged` — entry order matches previous render, which implies `pathsUnchanged`. Uses `lastMtimes` Map insertion order (preserved across renders) compared element-wise against current `allEntries`. When Bases re-sorts by any property, the order differs and the fast path is skipped, triggering a full re-render that places cards at their correct positions.
 
 **Execution**:
 
@@ -195,8 +198,9 @@ Triggered when only property **order** changed (not the set of properties, not a
 1. `settingsChanged` — settings hash differs from last render.
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
 3. `!settings.invertPropertyPairing` — pairing is position-dependent; reorder changes row count.
-4. `renderHashExcludingOrder === last` — every render hash input except the property order, `titleProperty` and `subtitleProperty` included. A display setting, Property color, shuffle or group order change processed in the same update as a reorder fails it and takes the full render, since this path redraws property rows alone and then claims `renderHash`.
-5. `pathsUnchanged && changedPaths.size === 0` — no file additions/removals/modifications.
+4. `renderHashExcludingOrder === last` — every render hash input except the property order, `titleProperty` and `subtitleProperty` included. A display setting, Property color, shuffle or group order change processed in the same update as a reorder fails it and takes the full render, since this path redraws property rows alone and then claims `renderHash`. So does a forced full render: `invalidateRender()` clears the stored value.
+5. `collapsedHash === lastCollapsedHash` — a fold set not drawn rides in no render hash, so it is compared on its own.
+6. `orderUnchanged && changedPaths.size === 0` — no file additions, removals, modifications or reorders. The order, not just the path set: this path keeps the cards where they are, and `commitMtimes()` has already recorded a new entry order.
 
 **Execution**:
 
@@ -219,7 +223,7 @@ Triggered when only property **order** changed (not the set of properties, not a
 6. Update `previousVirtualItemCount` to captured `currCount`.
 7. Post-insert measurement passes scoped to new cards only (see §Post-insert measurement passes).
 8. `rebuildGroupIndex()` to update indices. Measure new card positions. `updateCachedGroupOffsets()`. If virtual scrolling active (`hasUserScrolled`), cull items outside viewport. `isLayoutBusy` guard prevents `syncVirtualScroll` during append.
-9. Show end indicator if all items displayed.
+9. Show end indicator if all items displayed (`showEndIndicatorIfComplete()`).
 10. `finally` block: clear `isLoading`. Then, if render version unchanged (batch not aborted), chain `checkAndLoadMore(totalEntries)` to load subsequent batches if still near bottom.
 
 `checkAndLoadMore(totalEntries)` — viewport fill check with five entry points:
@@ -293,7 +297,7 @@ Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped 
 
 1. Scheduled via `requestAnimationFrame` (skip-if-pending debounce). Each sync calls `updateCachedGroupOffsets()` before the mount/unmount pass, but the method early-returns when `groupOffsetsDirty` is `false` — scroll-only frames reuse cached offsets without `getBoundingClientRect`. Layout-changing operations (resize, batch append, group collapse/expand, initial render) set `groupOffsetsDirty = true` before calling `updateCachedGroupOffsets()`, which clears the flag after reading geometry. A `force` parameter bypasses the dirty check (currently unused, exists as a safety valve).
 2. Calculates three-tier zone boundaries from `scrollTop` and `paneHeight` (see zone geometry diagram in content-hidden tier below).
-3. For each item: mount if in visible zone and unmounted, apply content-hidden if in hidden zone and mounted (non-WebKit only), unmount if beyond hidden zone.
+3. For each item: mount if in visible zone and unmounted, apply content-hidden if in hidden zone and mounted (desktop only), unmount if beyond hidden zone.
 4. Uses `estimateUnmountedHeight()` for unmounted items — split proportional scaling (cover scales linearly with width, text content scales as √(width ratio) to approximate text-wrapping). `fixedHeight` is width-dependent (text wraps less at wider widths) — scaled by `sqrt(measuredAtWidth / cardWidth)` to approximate text-wrapping behavior. The result is rounded to a whole pixel — see [Whole pixels](#whole-pixels).
 
 **Card resize handling**:
@@ -303,7 +307,7 @@ Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped 
 - After mount window completes, processes dirty flag with guaranteed remeasure.
 - Outside mount window: RAF-debounced `remeasureMountedCards()` updates stored heights and placeholder heights, recomputes y positions. Who corrects `scrollTop` for the resize depends on the engine and the path — see [Scroll pin](#6b-scroll-pin).
 
-**No content-visibility on WebKit**: WebKit skips the content-hidden tier entirely — IO-toggled `content-visibility: hidden` causes infinite reflow loops (see `ios-webkit-quirks.md`). WebKit relies on single-tier mount/unmount only, enforced by the `!Platform.isIosApp` guard in `syncVirtualScroll`. Non-WebKit platforms use `content-visibility: hidden` in the content-hidden tier (see below).
+**No content-visibility on mobile**: mobile skips the content-hidden tier, as Masonry does, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`. WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` (see `ios-webkit-quirks.md`), and on Android the tier added frames over 33ms during flicks with no visible gain (Pixel 8a, 2026-11-27). Desktop uses `content-visibility: hidden` in the content-hidden tier (see below).
 
 ### Content-hidden tier (non-WebKit)
 
@@ -347,7 +351,7 @@ Constants: `HIDDEN_BUFFER_MULTIPLIER = 2` (`src/core/constants.ts`), `CONTENT_HI
 
 - Shared desktop rule: `.dynamic-views .card.content-hidden { content-visibility: hidden; contain-intrinsic-height: auto 300px; }` — inline style overrides the fallback `300px`.
 
-WebKit skips the content-hidden tier entirely — it enters infinite reflow loops with IO-toggled `content-visibility: hidden` (see `ios-webkit-quirks.md`). WebKit uses the single-tier mount/unmount system, enforced by the `!Platform.isIosApp` guard in `syncVirtualScroll`. Android gets the full three-tier system.
+Mobile skips the content-hidden tier entirely, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`: WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` (see `ios-webkit-quirks.md`), and on Android the tier cost flick smoothness for no visible gain. Only desktop gets the full three-tier system.
 
 ### 6a. Mount ordering (committed-row lock)
 
@@ -585,21 +589,21 @@ Measured failures of the model correction alone, which the pin replaced:
 2. Update header DOM class (`is-collapsed`).
 3. Persist to the group fold store (in-memory Set stays authoritative).
 4. **Expanding**: call `expandGroup()` — surgically populate only this group's cards without full re-render.
-5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. Invalidate `lastRenderHash`. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
+5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. `claimDrawnFoldSet()`, so the next note edit keeps the in-place path. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
 
 **Expand** (`expandGroup`):
 
 1. Find matching group in data.
-2. Load content (cache-hit no-op for already-loaded entries).
+2. Load content (cache-hit no-op for already-loaded entries). Bail if the render version moved meanwhile, or a full render already in flight replaced `groupEl`.
 3. Create new VirtualItems for group's cards. Set group container and items-by-group. `rebuildVirtualItemsOrder()`. `rebuildGroupIndex()`.
 4. Post-insert measurement passes scoped to group (see §Post-insert measurement passes).
 5. Measure card positions. `updateCachedGroupOffsets()`. If `hasUserScrolled`, immediately cull items outside viewport.
-6. Invalidate `lastRenderHash` so next `onDataUpdated()` doesn't skip.
+6. `claimDrawnFoldSet()`, so the next note edit keeps the in-place path. Every bail above claims nothing, so the fold set stays mismatched and the next update takes the full render.
 
 **Fold/unfold all** (`foldAllGroups`, `unfoldAllGroups`):
 
-- Fold: add all group keys to `collapsedGroups`, persist to the group fold store, trigger re-render.
-- Unfold: clear `collapsedGroups`, persist to the group fold store, trigger re-render.
+- Fold: add all group keys to `collapsedGroups`, persist to the group fold store, `invalidateRender()`, trigger re-render. The invalidation covers an expand still loading: fold-all can restore the exact set last drawn.
+- Unfold: clear `collapsedGroups`, persist to the group fold store, trigger re-render. The undrawn fold set alone sends it to the full render.
 
 ## Post-insert measurement passes
 
@@ -660,7 +664,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 
 ### Popout lifecycle
 
-`handleDocumentChange` calls `teardownObservers()` — cancels all pending RAFs (`virtualScrollRafId`, `cardResizeRafId`, `resizeRafId`), clears `mountRemeasureTimeout`, disconnects `resizeObserver` and `cardResizeObserver`, and nullifies `observerWindow`. RAFs are canceled BEFORE nullifying `observerWindow` because RAF IDs are per-window (see `electron-popout-quirks.md`). After teardown, `renderState.lastRenderHash` is invalidated to force `processDataUpdate` past its hash-based early return. `setupCardResizeObserver` sets `observerWindow` before creating the new observer — ensures RAF callbacks target the correct window even if the observer fires before `setupGridLayout` runs. CSS Grid auto-reflows without JS, so grid views survive popout moves even without observer recreation — but observers are still needed for virtual scroll and card resize detection.
+`handleDocumentChange` calls `teardownObservers()` — cancels all pending RAFs (`virtualScrollRafId`, `cardResizeRafId`, `resizeRafId`), clears `mountRemeasureTimeout`, disconnects `resizeObserver` and `cardResizeObserver`, and nullifies `observerWindow`. RAFs are canceled BEFORE nullifying `observerWindow` because RAF IDs are per-window (see `electron-popout-quirks.md`). After teardown, `invalidateRender()` forces `processDataUpdate` past its hash-based early return. `setupCardResizeObserver` sets `observerWindow` before creating the new observer — ensures RAF callbacks target the correct window even if the observer fires before `setupGridLayout` runs. CSS Grid auto-reflows without JS, so grid views survive popout moves even without observer recreation — but observers are still needed for virtual scroll and card resize detection.
 
 ## Throttle and debounce patterns
 
@@ -711,7 +715,7 @@ Cards use CSS Grid for automatic flow-based positioning:
 | `dynamic-views-height-locked`        | Card            | During mount: explicit height + overflow hidden. Prevents row reflow until deferred passes complete.             |
 | `is-grouped`                         | View container  | Toggled when view has grouped data.                                                                              |
 | `dynamic-views-height-preserved`     | View container  | Temporary class during DOM wipe; sets `min-height` to prevent scroll reset.                                      |
-| `content-hidden`                     | Card            | Content-hidden tier: `content-visibility: hidden` + `contain-intrinsic-height` (inline). Non-WebKit only.        |
+| `content-hidden`                     | Card            | Content-hidden tier: `content-visibility: hidden` + `contain-intrinsic-height` (inline). Desktop only.            |
 
 **Card flex layout** (for the full card DOM hierarchy and backend divergences, see [card-dom-structure.md](card-dom-structure.md)):
 
@@ -813,12 +817,12 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 ## Key invariants
 
 1. **`--dynamic-views-grid-columns` is the layout source of truth.** CSS Grid handles all card positioning from this single variable. No JavaScript position calculation needed (unlike masonry's per-card `left`/`top`).
-2. **`renderHash` prevents redundant re-renders.** The hash includes settings, display settings, Property color tokens, sort, group order, formulas, shuffle, collapse state, and visible properties — no entry data, which `detectEntryChanges()` covers. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
+2. **`renderHash` prevents redundant re-renders.** The hash includes settings, display settings, Property color tokens, sort, group order, formulas, shuffle, and visible properties — no entry data, which `detectEntryChanges()` covers, and no fold set, which `lastCollapsedHash` covers. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
 3. **`isLoading` prevents concurrent renders during batch append.** `processDataUpdate()` returns early while a batch is in flight. The batch owns `renderState.version` to cancel stale operations.
 4. **`previousVirtualItemCount` ensures incremental append correctness.** Batch append renders only cards from `previousVirtualItemCount` to `virtualItemCount`, never re-rendering existing cards.
 5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to plugin-settings-triggered callbacks with stale persistence.
 6. **Container height is preserved during DOM wipe.** `--dynamic-views-preserve-height` sets `min-height` before clearing the container, preventing the scroll parent from resetting scroll position.
-7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on non-WebKit platforms. WebKit skips the content-hidden tier entirely (IO-toggled `content-visibility: hidden` causes infinite reflow loops — see `ios-webkit-quirks.md`), relying on single-tier mount/unmount only, enforced by the `!Platform.isIosApp` guard in `syncVirtualScroll`. The `content-hidden` class and `contain-intrinsic-height` inline style are removed from keyboard navigation targets before focusing.
+7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on desktop. Mobile skips the content-hidden tier entirely (WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` — see `ios-webkit-quirks.md` — and on Android it cost flick smoothness), relying on single-tier mount/unmount only, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`. The `content-hidden` class and `contain-intrinsic-height` inline style are removed from keyboard navigation targets before focusing.
 8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, and `imageFit` changes.
 9. **Viewport fill must be checked after any operation that changes content height.** Five call sites ensure `checkAndLoadMore` runs: scroll listener, post-batch chain (version-guarded — aborted batches must NOT chain), post-height-preservation removal, renderHash early-exit, and post-card-remeasure. Without these, a viewport that becomes underfilled (from settings change, batch chain killed by duplicate `onDataUpdated`, or CSS-only card shrinkage) stalls infinite scroll permanently.
 10. **`hasUserScrolled` gates virtual scroll activation.** Initial render mounts all cards for measurement. Virtual scrolling (unmounting far cards) activates only after first user scroll, matching the mount-all-then-cull pattern.

@@ -569,6 +569,18 @@ describe('PersistenceManager', () => {
 
       expect(manager.getSettingsTemplate('grid')).toEqual({ cardSize: 300 });
     });
+
+    // The rollback must not overwrite a newer template saved while the failing write was pending
+    it('keeps a later template when an earlier overlapping save fails', async () => {
+      const failure = deferSaveFailure(mockPlugin);
+      const first = manager.setSettingsTemplate('grid', { cardSize: 300 });
+
+      await manager.setSettingsTemplate('grid', { cardSize: 400 });
+      failure.reject(new Error('locked'));
+
+      await expect(first).rejects.toThrow('locked');
+      expect(manager.getSettingsTemplate('grid')).toEqual({ cardSize: 400 });
+    });
   });
 
   describe('cleanupTemplateSettings (via load)', () => {
@@ -861,6 +873,30 @@ describe('PersistenceManager', () => {
       expect(trigger).toHaveBeenCalledWith(SETTINGS_TEMPLATE_CHANGE, 'masonry');
     });
 
+    it('skips the save and the broadcast when neither kind holds a template', async () => {
+      const trigger = vi.mocked(mockPlugin.app.workspace.trigger);
+      vi.mocked(mockPlugin.saveData).mockClear();
+      trigger.mockClear();
+
+      await manager.clearSettingsTemplates();
+
+      expect(mockPlugin.saveData).not.toHaveBeenCalled();
+      expect(trigger).not.toHaveBeenCalled();
+    });
+
+    // The rollback must not overwrite a template saved while the failing clear was pending
+    it('keeps a template saved while a failing clear was pending', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      const failure = deferSaveFailure(mockPlugin);
+      const clearing = manager.clearSettingsTemplates();
+
+      await manager.setSettingsTemplate('grid', { cardSize: 400 });
+      failure.reject(new Error('locked'));
+
+      await expect(clearing).rejects.toThrow('locked');
+      expect(manager.getSettingsTemplate('grid')).toEqual({ cardSize: 400 });
+    });
+
     it('rejects, restores both templates and broadcasts nothing when the save fails', async () => {
       await manager.setSettingsTemplate('grid', { cardSize: 300 });
       await manager.setSettingsTemplate('masonry', { cardSize: 250 });
@@ -876,6 +912,20 @@ describe('PersistenceManager', () => {
     });
   });
 });
+
+/** Holds the plugin's next save open until `reject` fails it; every later save resolves as before. */
+function deferSaveFailure(plugin: { saveData: unknown }): {
+  reject: (error: Error) => void;
+} {
+  let reject: (error: Error) => void = () => {};
+  vi.mocked(plugin.saveData as Plugin['saveData']).mockImplementationOnce(
+    () =>
+      new Promise<void>((_resolve, rejectSave) => {
+        reject = rejectSave;
+      })
+  );
+  return { reject: (error) => reject(error) };
+}
 
 /** A manager over a plugin whose data.json holds `data`. */
 function managerLoading(data: unknown) {

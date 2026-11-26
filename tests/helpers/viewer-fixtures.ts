@@ -64,7 +64,7 @@ export function triggerClick(
 /** `.card > .card-cover > img` — the cover is the embed the trigger fires on. */
 export function buildCard(): { card: HTMLElement; embed: HTMLElement };
 /**
- * `.card > .dynamic-views-image-embed > img`, registered with a real `PreloadState` — the shape `renderSlideshow`/`renderImage` leave behind. `tag` keeps each test's entries in the shared, module-scope `brokenImageUrls` set from colliding with another test's. `vault` gives the card vault pictures: raw `app://` URLs the engine fetches, and can stream, itself — no blob stands between them and the image viewer, as one does for an external frame.
+ * `.card > .dynamic-views-image-embed > img`, registered with a real `PreloadState` — the shape `renderSlideshow`/`renderImage` leave behind. `tag` keeps each test's entries in the shared, module-scope `brokenImageUrls` set from colliding with another test's. `vault` gives the card vault pictures: raw `app://` URLs the engine fetches, and can stream, itself — always ready, where an external frame can wait on a worker.
  */
 export function buildCard(
   tag: string,

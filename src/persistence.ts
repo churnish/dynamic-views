@@ -300,17 +300,18 @@ export class PersistenceManager {
       }
       throw error;
     }
-    // Open views on Property colour settings paint their uncoloured cards from this template, and nothing else re-applies it when it changes.
+    // Open views on Property color settings paint their uncolored cards from this template, and nothing else re-applies it when it changes.
     this.plugin.app.workspace.trigger(SETTINGS_TEMPLATE_CHANGE, viewType);
   }
 
-  /** Deletes both view-type templates in a single save, so a failure cannot leave one cleared and the other stale. Rejects when the save fails, with both templates restored in memory to match disk. */
+  /** Deletes both view-type templates in a single save, so a failure cannot leave one cleared and the other stale. With neither stored it skips the write and the broadcast, as setSettingsTemplate() does for an unchanged template. Rejects when the save fails, with both templates restored in memory to match disk. */
   async clearSettingsTemplates(): Promise<void> {
     const previous = { ...this.data.templates };
     // Only a kind that held a template changes, so only its views hear about it
     const clearedKinds = VIEW_KINDS.filter(
       (kind) => previous[kind] !== undefined
     );
+    if (clearedKinds.length === 0) return;
     for (const kind of VIEW_KINDS) delete this.data.templates[kind];
     try {
       await this.save();

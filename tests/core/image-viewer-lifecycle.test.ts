@@ -28,7 +28,7 @@ import {
   resolveYouTubeThumbnail,
   type YouTubeThumbnailResult,
 } from '../../src/core/youtube-preview';
-import { deferred } from '../helpers/blob-cache-fixtures';
+import { deferred } from '../helpers/preload-fixtures';
 import {
   flushMicrotasks,
   mainWindowPreloadState,

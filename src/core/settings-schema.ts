@@ -57,14 +57,14 @@ import type { PersistenceManager } from '../persistence';
 type BasesConfig = Pick<BasesViewConfig, 'get' | 'getOrder'>;
 
 /**
- * Every example spells the SAME colour on purpose — three notations for red read
- * as "these are the accepted notations", where three different colours would read
+ * Every example spells the SAME color on purpose — three notations for red read
+ * as "these are the accepted notations", where three different colors would read
  * as "pick one of these".
  */
 const CUSTOM_COLOR_PLACEHOLDER = '#ff0000, rgb(255 0 0), red';
 
 /** Labels for THEME_COLOR_PRESETS (preset-values.ts), spread into every option
- *  map below at its own position — one source for the eight theme colour names. */
+ *  map below at its own position — one source for the eight theme color names. */
 const THEME_COLOR_LABELS = {
   red: 'Red',
   orange: 'Orange',
@@ -173,7 +173,7 @@ export function getBasesViewOptions(
 
   /**
    * Properties that can hold a free-text value — an image path, a URL or a CSS
-   * colour. Shared by Image property and every colour property picker, so
+   * color. Shared by Image property and every color property picker, so
    * a property offered for one is offered for all of them.
    */
   const freeTextPropertyFilter = (prop: BasesPropertyId): boolean => {
@@ -196,7 +196,7 @@ export function getBasesViewOptions(
    *
    * The order gate is about search, not rendering. Bases' search box matches only
    * the properties a view displays, so `party-popper` or `photo.jpg` held by a
-   * hidden property is a value on screen that nothing can find. The colour
+   * hidden property is a value on screen that nothing can find. The color
    * property pickers stay ungated for the same reason inverted — see colorPropertyRow.
    */
   const displayedFreeTextFilter = (prop: BasesPropertyId): boolean =>
@@ -273,8 +273,8 @@ export function getBasesViewOptions(
   };
 
   /**
-   * Gate shared by the three icon colour rows — an unset Icon property renders
-   * no custom icon, so its colour has nothing to tint.
+   * Gate shared by the three icon color rows — an unset Icon property renders
+   * no custom icon, so its color has nothing to tint.
    *
    * Deliberately NOT gated on `titleHidden()`, unlike the Title section's rows:
    * the Icon section stays visible with no title property set, so the rows can
@@ -296,7 +296,7 @@ export function getBasesViewOptions(
     config.set('iconPosition', null);
   }
 
-  /** Gate shared by the three border colour rows — a zero-thickness border draws nothing, so there is no colour to choose. */
+  /** Gate shared by the three border color rows — a zero-thickness border draws nothing, so there is no color to choose. */
   const borderHidden = (): boolean =>
     getNumber('cardBorderThickness', d.cardBorderThickness) === 0;
 
@@ -308,7 +308,7 @@ export function getBasesViewOptions(
    *  the rows. */
   const renderedInEmbed = (): boolean => isConfigEmbedded(config);
 
-  /** Gate shared by the three shadow colour rows — with no shadow at rest and none on hover there is nothing to colour. Both depths are tested because either alone still paints one. */
+  /** Gate shared by the three shadow color rows — with no shadow at rest and none on hover there is nothing to color. Both depths are tested because either alone still paints one. */
   const shadowHidden = (): boolean =>
     renderedInEmbed() ||
     (getString('cardShadowDepth', d.cardShadowDepth) === 'none' &&
@@ -330,7 +330,7 @@ export function getBasesViewOptions(
     return !resolves && !getBool('showNoteContent', d.showNoteContent);
   };
 
-  /** Gate shared by the property name rows — a hidden name has no colour to set. */
+  /** Gate shared by the property name rows — a hidden name has no color to set. */
   const namesHidden = (): boolean =>
     getString('propertyNamePosition', d.propertyNamePosition) === 'hide';
 
@@ -353,9 +353,9 @@ export function getBasesViewOptions(
     getString('showFileImages', d.showFileImages) === 'never';
 
   /**
-   * One custom-colour text field, shown only while its partner dropdown reads
+   * One custom-color text field, shown only while its partner dropdown reads
    * Custom — and, where the partner itself is conditional, only while `hidden`
-   * agrees. Every custom-colour row shares this shape, and a hand-written `shouldHide` that
+   * agrees. Every custom-color row shares this shape, and a hand-written `shouldHide` that
    * names the wrong partner leaves a field the view never reads.
    */
   const customColorRow = (
@@ -374,17 +374,17 @@ export function getBasesViewOptions(
   });
 
   /**
-   * One colour property picker, shown only while its partner dropdown reads
+   * One color property picker, shown only while its partner dropdown reads
    * Property — the same shape as customColorRow, and gated by the same `hidden`
    * closure where the partner itself is conditional.
    *
-   * The colour property pickers are the only property rows with no `orderSet`
+   * The color property pickers are the only property rows with no `orderSet`
    * gate — the four text roles, Image property and Icon property all require a
    * displayed property. The distinguishing test is searchability, not rendering:
    * those six put a readable value on the card (`photo.jpg`, `party-popper`, a
    * title, a URL), and Bases' search box matches only displayed properties, so a
    * hidden one makes that value unfindable. Nobody searches for `#e63946`.
-   * Gating a colour would also mean asking a user to keep a swatch property
+   * Gating a color would also mean asking a user to keep a swatch property
    * visible just to tint a card, for a setting whose failure mode is invisible.
    */
   const colorPropertyRow = (
@@ -591,7 +591,7 @@ export function getBasesViewOptions(
           'subtitleColor',
           subtitleHidden
         ),
-        // Last, after the colour cluster: Custom color and Color property are conditional children of Color, so nothing may sit between them.
+        // Last, after the color cluster: Custom color and Color property are conditional children of Color, so nothing may sit between them.
         {
           type: 'dropdown',
           displayName: 'Position',

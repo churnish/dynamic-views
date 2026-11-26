@@ -4,11 +4,11 @@
  * Which frames it warms, how many it warms at once, what an abort stops, and
  * what a preemption stops. The window matters on a phone: the whole set used
  * to start together, and the frame the user was about to reach competed with
- * every other frame for the same radio — a swipe landed before index 1 was
- * cached and showed a placeholder. A frame the user navigates to jumps that
+ * every other frame for the same radio — a swipe landed before index 1 had
+ * arrived and showed a placeholder. A frame the user navigates to jumps that
  * order: `focusFrame` makes it the demand the next free slot takes.
  *
- * A worker loads every frame through an `Image` built on the card's window, which `DeferredImage` stands in for: a load the test has not settled holds one slot open, which is what makes the concurrency window and the abort observable. `requestUrl` is the seam of the blob fallback behind a failed native load, reached through `getExternalBlobUrl`'s module-local binding, so a spy on that export never sees the call.
+ * A worker loads every frame through an `Image` built on the card's window, which `DeferredImage` stands in for: a load the test has not settled holds one slot open, which is what makes the concurrency window and the abort observable. `requestUrl` is the seam of the status probe behind a failed native load, reached through `probeExternalImageStatus`'s module-local binding, so a spy on that export never sees the call.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -20,18 +20,17 @@ vi.mock('obsidian', async (importOriginal) => ({
   requestUrl,
 }));
 
-import { Platform } from 'obsidian';
-import { brokenImageUrls, markImageBroken } from '../../src/core/image-loader';
+import {
+  brokenImageUrls,
+  forgetBrokenUrls,
+  markImageBroken,
+} from '../../src/core/image-loader';
 import {
   claimPreload,
-  cleanupImageCaches,
   createPreloadBrokenHandler,
   createPreloadState,
   createSlideshowNavigator,
   focusFrame,
-  getCachedBlobUrl,
-  getExternalBlobUrl,
-  initImageCaches,
   markShownNatively,
   outwardOrder,
   readyFrameSrc,
@@ -45,14 +44,14 @@ import type { OwnerWindow } from '../../src/utils/owner-window';
 import {
   DeferredImage,
   deferred,
-  frameResponse,
   HttpFailingImage,
-  mockFrame,
-  notFoundError,
+  LoadingImage,
+  mockStatus,
+  requestedUrls as requestedUrlsOf,
   timeoutError,
-  useBlobCacheStubs,
-  type FrameResponse,
-} from '../helpers/blob-cache-fixtures';
+  usePreloadStubs,
+  type StatusResponse,
+} from '../helpers/preload-fixtures';
 import {
   flushMicrotasks,
   mainWindowPreloadState,
@@ -63,7 +62,7 @@ import {
 // Fixtures
 // ---------------------------------------------------------------------------
 
-/** `app://` rather than `https://` — the internal arm is the one whose own bookkeeping is visible, with no blob fallback behind it. */
+/** `app://` rather than `https://` — the internal arm is the one whose own bookkeeping is visible, with no status probe behind it. */
 const INTERNAL = [
   'app://local/0.png',
   'app://local/1.png',
@@ -72,12 +71,11 @@ const INTERNAL = [
   'app://local/4.png',
 ];
 
-/** Hops that let the workers' await chain advance — the external arm goes through the blob cache's own chain and needs several. */
+/** Hops that let the workers' await chain advance — the external arm goes through the status probe's own chain and needs several. */
 const QUEUE_HOPS = 12;
 
-/** Every URL `requestUrl` has been asked for, in call order: the frames whose native load failed with no element to report it. */
-const requestedUrls = (): unknown[] =>
-  requestUrl.mock.calls.map(([url]) => url);
+/** Every URL `requestUrl` has been asked about, in call order: the frames whose native load failed with no element to report it. */
+const requestedUrls = (): string[] => requestedUrlsOf(requestUrl);
 
 /** A card whose first frame is a vault image and every later one a web image. */
 const webCard = (tag: string, count: number): string[] => [
@@ -345,12 +343,12 @@ describe('claimPreload', () => {
     controllerB.abort();
   });
 
-  // The external arm loads natively too, falling back to the blob cache only once that fails, and the same abort/report rules have to hold there.
+  // The external arm loads natively too, probing the frame's HTTP status only once that fails, and the same abort/report rules have to hold there.
   describe('external frames', () => {
     /**
-     * A URL set of its own per case. The blob cache deduplicates concurrent
-     * fetches for a URL at module scope, so a case reusing one another case left
-     * in flight is handed that first promise and never sees its own.
+     * A URL set of its own per case. The status probe deduplicates concurrent
+     * probes of a URL at module scope, and remembers the ones it found dead, so
+     * a case reusing one another case left behind never sees its own answer.
      */
     const external = (tag: string) => [
       'app://local/0.png',
@@ -369,12 +367,11 @@ describe('claimPreload', () => {
       expect(requestUrl).not.toHaveBeenCalled();
     });
 
-    // Obsidian's requestUrl throws a numeric `status` for every HTTP error
-    // response — that's the one rejection shape that means the image itself is
+    // An HTTP error status is the one answer that means the image itself is
     // unusable, so it is the only one that should drop the frame.
-    it('reports a frame whose native load fails and whose fallback fetch fails with an HTTP error status', async () => {
+    it('reports a frame whose native load fails and whose host answers with an HTTP error status', async () => {
       const urls = external('fails');
-      requestUrl.mockRejectedValueOnce(notFoundError());
+      mockStatus(requestUrl, 404);
       const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
@@ -387,9 +384,9 @@ describe('claimPreload', () => {
       expect(brokenImageUrls.has(urls[1])).toBe(true);
     });
 
-    it('stays silent about a frame its fallback finds broken after the abort', async () => {
+    it('stays silent about a frame its status probe finds broken after the abort', async () => {
       const urls = external('aborted');
-      requestUrl.mockRejectedValueOnce(notFoundError());
+      mockStatus(requestUrl, 404);
       const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
@@ -403,7 +400,7 @@ describe('claimPreload', () => {
     // A timeout, a dropped connection, or DNS failure rejects with no `status` —
     // the image itself may well be fine, so the frame stays queued instead of
     // being dropped, and the next claim gets another shot at it.
-    it('leaves a frame in place when its native load and its fallback fetch fail without an HTTP status, and retries it on the next claim', async () => {
+    it('leaves a frame in place when its native load and its status probe fail without an HTTP status, and retries it on the next claim', async () => {
       const urls = [
         'app://local/0.png',
         'https://example.com/transient-b.png',
@@ -435,7 +432,7 @@ describe('claimPreload', () => {
       const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
       claimPreload(state);
-      // b fails, natively and through its fallback, and another card takes the slot before b's worker can pull d
+      // b fails, natively and through its status probe, and another card takes the slot before b's worker can pull d
       DeferredImage.of(urls[1]).settle(false);
       const other = claimAnotherCard();
       await flushMicrotasks();
@@ -520,105 +517,67 @@ describe('createPreloadBrokenHandler', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Eviction and the per-claim snapshot bound — these exercise the external
-// blob cache's own byte ceiling, so they need its stubs (Blob, Image,
-// deterministic blob URLs) rather than DeferredImage. Every native load fails,
-// so every frame reaches the cache through its requestUrl fallback.
+// The status probe behind a failed native load, driven through real claims.
+// Every native load of a web frame fails, so every web frame reaches it.
 // ---------------------------------------------------------------------------
 
-describe('claimPreload against the external blob cache', () => {
-  const stubs = useBlobCacheStubs(requestUrl, HttpFailingImage);
+describe('claimPreload against the external image status probe', () => {
+  usePreloadStubs(requestUrl, HttpFailingImage);
   let controller: AbortController;
   let onBroken: Mock;
 
-  /** Let every URL's download cache — each link of its chain is a microtask under these stubs — check each is cached, then let the workers run out their loops. */
-  async function waitForCached(urls: string[]): Promise<void> {
-    await flushMicrotasks();
-    for (const url of urls) expect(getCachedBlobUrl(url)).not.toBe(url);
-    await flushMicrotasks(QUEUE_HOPS);
-  }
-
   beforeEach(() => {
-    Platform.isMobile = true;
     controller = new AbortController();
     onBroken = vi.fn();
+    brokenImageUrls.clear();
   });
 
   afterEach(() => {
     controller.abort();
-    Platform.isMobile = false;
+    brokenImageUrls.clear();
   });
 
-  it('re-fetches frames that were warmed, then cleared from the cache', async () => {
-    const urls = [
-      'app://local/0.png',
-      'https://host/warm-a.jpg',
-      'https://host/warm-b.jpg',
-      'https://host/warm-c.jpg',
-    ];
-    mockFrame(requestUrl, 1);
-    mockFrame(requestUrl, 1);
-    mockFrame(requestUrl, 1);
+  // The host serves the image, but the engine will not load it: nothing shows it from a copy, so each claim tries the frame natively again
+  it('loads a frame the host serves natively again on the next claim, and asks the host again', async () => {
+    const urls = ['app://local/0.png', 'https://host/served.jpg'];
+    mockStatus(requestUrl, 200, 200);
     const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
     claimPreload(state);
-    await waitForCached(urls.slice(1));
+    await flushMicrotasks();
+    expect(readyFrameSrc(state, urls[1])).toBeNull();
+    claimPreload(state);
+    await flushMicrotasks();
 
+    expect(LoadingImage.srcs).toEqual([urls[1], urls[1]]);
+    expect(requestedUrls()).toEqual([urls[1], urls[1]]);
     expect(onBroken).not.toHaveBeenCalled();
-
-    cleanupImageCaches();
-    initImageCaches();
-    mockFrame(requestUrl, 1);
-    mockFrame(requestUrl, 1);
-    mockFrame(requestUrl, 1);
-
-    claimPreload(state);
-    await waitForCached(urls.slice(1));
-
-    expect(requestUrl).toHaveBeenCalledTimes(6);
-    for (const url of urls.slice(1)) {
-      expect(requestUrl).toHaveBeenCalledWith(url);
-    }
+    expect(state.imageUrls).toEqual(urls);
   });
 
-  // Five 20MB frames against the 64MB mobile ceiling: the fourth insert reaches it and frees the cache down to its low-water mark, evicting the two oldest frames, and the fifth fits in the room that left. Each deferred is resolved and drained one at a time so the insertion order — and therefore which frames end up evicted — is deterministic rather than a race between two concurrent workers.
-  it('bounds a claim to the frames cold when it began, even once eviction makes room for more', async () => {
-    const urls = [
-      'app://local/0.png',
-      'https://host/bound-a.jpg',
-      'https://host/bound-b.jpg',
-      'https://host/bound-c.jpg',
-      'https://host/bound-d.jpg',
-      'https://host/bound-e.jpg',
-    ];
-    const frames = urls.slice(1).map(() => deferred<FrameResponse>());
-    frames.forEach((frame) => requestUrl.mockReturnValueOnce(frame.promise));
-    const state = mainWindowPreloadState(urls, controller.signal, onBroken);
+  // A later draw forgets the card's broken frames and tries each natively once more, while the host's answer holds for the plugin session
+  it('splices a frame found dead again on a later draw without asking the host a second time', async () => {
+    const urls = () => ['app://local/0.png', 'https://host/dead.jpg'];
+    mockStatus(requestUrl, 404);
+    const first = mainWindowPreloadState(urls(), controller.signal, onBroken);
 
-    claimPreload(state);
-    for (let i = 0; i < frames.length; i++) {
-      frames[i].resolve(frameResponse(20));
-      const url = urls[i + 1];
-      await flushMicrotasks();
-      expect(getCachedBlobUrl(url)).not.toBe(url);
-    }
-    await flushMicrotasks(QUEUE_HOPS);
+    claimPreload(first);
+    await flushMicrotasks();
+    expect(onBroken).toHaveBeenCalledExactlyOnceWith('https://host/dead.jpg');
 
-    expect(stubs.revoked.length).toBeGreaterThan(0);
-    expect(getCachedBlobUrl(urls[1])).toBe(urls[1]); // earliest queued — evicted
-    expect(getCachedBlobUrl(urls[5])).not.toBe(urls[5]); // latest — still warm
-    expect(requestUrl).toHaveBeenCalledTimes(5);
+    const redraw = new AbortController();
+    const second = mainWindowPreloadState(urls(), redraw.signal, onBroken);
+    forgetBrokenUrls(second.imageUrls);
+    claimPreload(second);
+    await flushMicrotasks();
 
-    // A second claim only re-requests the frame(s) cold at its own start — it
-    // must not chase further evictions caused within this same claim.
-    mockFrame(requestUrl, 20);
-    mockFrame(requestUrl, 20);
-    claimPreload(state);
-    await waitForCached(urls.slice(1, 3));
-
-    expect(requestUrl).toHaveBeenCalledTimes(7);
-    expect(requestUrl.mock.calls[5][0]).toBe(urls[1]);
-    expect(requestUrl.mock.calls[6][0]).toBe(urls[2]);
+    expect(LoadingImage.srcs).toEqual([
+      'https://host/dead.jpg',
+      'https://host/dead.jpg',
+    ]);
+    expect(onBroken).toHaveBeenCalledTimes(2);
+    expect(requestUrl).toHaveBeenCalledTimes(1);
+    redraw.abort();
   });
 });
 
@@ -650,25 +609,18 @@ describe('outwardOrder', () => {
 // The frame on screen — the demand every user-initiated frame change registers
 // ---------------------------------------------------------------------------
 
-/** Settle the load a worker started for `url`, then let the worker's chain, the blob fallback included, run on. */
+/** Settle the load a worker started for `url`, then let the worker's chain, the status probe included, run on. */
 async function settleLoad(url: string, loaded: boolean): Promise<void> {
   DeferredImage.of(url).settle(loaded);
   await flushMicrotasks();
 }
 
-/** Put a frame in the blob cache ahead of a case, through the fallback's own fetch, and forget that fetch. */
-async function cacheAsBlob(url: string): Promise<void> {
-  mockFrame(requestUrl, 1);
-  await getExternalBlobUrl(url);
-  requestUrl.mockClear();
-}
-
 describe('focusFrame', () => {
-  useBlobCacheStubs(requestUrl, DeferredImage);
+  usePreloadStubs(requestUrl, DeferredImage);
   let controller: AbortController;
 
   beforeEach(() => {
-    // A native load failing with no element to report it falls back here, and times out unless a case says otherwise
+    // A native load failing with no element to report it is probed here, and the probe times out unless a case says otherwise
     requestUrl.mockRejectedValue(timeoutError());
     controller = new AbortController();
   });
@@ -790,7 +742,7 @@ describe('focusFrame', () => {
     const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     await settleLoad(urls[2], true);
-    // No element holds frame 1, so its failed load falls back to requestUrl, which times out
+    // No element holds frame 1, so its failed load is probed through requestUrl, which times out
     await settleLoad(urls[1], false);
     expect(requestedUrls()).toEqual([urls[1]]);
     expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[3], urls[4]]);
@@ -867,11 +819,11 @@ describe('focusFrame', () => {
   it('returns a ready frame’s source at once, registering no demand', async () => {
     const urls = webCard('ready', 3);
     const state = mainWindowPreloadState(urls, controller.signal);
-    await cacheAsBlob(urls[2]);
+    markShownNatively(state, urls[2]);
 
     const request = focusFrame(state, urls[2], false);
 
-    expect(request).toEqual({ src: getCachedBlobUrl(urls[2]) });
+    expect(request).toEqual({ src: urls[2] });
     // Only the rest of the set is loaded, never the frame already in hand
     expect(DeferredImage.srcs).toEqual([urls[1]]);
   });
@@ -881,7 +833,7 @@ describe('focusFrame', () => {
   it('stops taking a left frame first once the focus lands on a ready one', async () => {
     const urls = webCard('left', 6);
     const state = mainWindowPreloadState(urls, controller.signal);
-    await cacheAsBlob(urls[3]);
+    markShownNatively(state, urls[3]);
     claimPreload(state);
     focusFrame(state, urls[5], false);
 
@@ -934,7 +886,7 @@ describe('focusFrame', () => {
 // ---------------------------------------------------------------------------
 
 describe('native frame prefetch', () => {
-  useBlobCacheStubs(requestUrl, DeferredImage);
+  usePreloadStubs(requestUrl, DeferredImage);
   let controller: AbortController;
 
   beforeEach(() => {
@@ -1017,8 +969,8 @@ describe('native frame prefetch', () => {
     other.abort();
   });
 
-  // The element reports the failure through its own error, which marks the frame broken, and a fallback fetch would only download it again
-  it('leaves a failed load to the element holding its frame: no fallback fetch, and a retry on the next claim', async () => {
+  // The element reports the failure through its own error, which marks the frame broken, so a status probe would only ask the host again
+  it('leaves a failed load to the element holding its frame: no status probe, and a retry on the next claim', async () => {
     const urls = webCard('held-by-element', 4);
     const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
@@ -1038,10 +990,10 @@ describe('native frame prefetch', () => {
   });
 
   describe('a failed load no element will report', () => {
-    it('marks the frame broken when its fallback fetch fails with an HTTP error status', async () => {
-      const urls = webCard('fallback-broken', 3);
+    it('marks the frame broken when its host answers with an HTTP error status', async () => {
+      const urls = webCard('probe-broken', 3);
       const onBroken = vi.fn();
-      requestUrl.mockRejectedValueOnce(notFoundError());
+      mockStatus(requestUrl, 404);
       const state = mainWindowPreloadState(urls, controller.signal, onBroken);
       claimPreload(state);
 
@@ -1052,20 +1004,10 @@ describe('native frame prefetch', () => {
       expect(onBroken).toHaveBeenCalledWith(urls[1]);
     });
 
-    it('warms the frame as a blob when its fallback fetch succeeds', async () => {
-      const urls = webCard('fallback-cached', 3);
-      mockFrame(requestUrl, 1);
-      const state = mainWindowPreloadState(urls, controller.signal);
-      claimPreload(state);
-
-      await settleLoad(urls[1], false);
-
-      expect(getCachedBlobUrl(urls[1])).toMatch(/^blob:/);
-      expect(readyFrameSrc(state, urls[1])).toBe(getCachedBlobUrl(urls[1]));
-    });
-
-    it('holds the frame back for the next claim when its fallback fetch fails without an HTTP status', async () => {
-      const urls = webCard('fallback-transient', 3);
+    // The host serves the image the engine would not load: the frame is never shown from a copy, and only a later native load can show it
+    it('holds the frame back for the next claim, never ready, when its host serves it', async () => {
+      const urls = webCard('probe-served', 3);
+      mockStatus(requestUrl, 200);
       const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
 
@@ -1078,24 +1020,41 @@ describe('native frame prefetch', () => {
       expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[1]]);
     });
 
-    // The user reaching the frame while its fallback fetch is out is the one time a demand waits past the start of its frame's load
-    it('hands a demand that arrives while the fallback runs the fallback’s outcome', async () => {
-      const urls = webCard('fallback-demand', 3);
-      const download = deferred<FrameResponse>();
-      requestUrl.mockReturnValueOnce(download.promise);
+    it('holds the frame back for the next claim when its status probe fails without an HTTP status', async () => {
+      const urls = webCard('probe-transient', 3);
       const state = mainWindowPreloadState(urls, controller.signal);
       claimPreload(state);
+
       await settleLoad(urls[1], false);
 
-      const request = focusFrame(state, urls[1], false);
-      download.resolve(frameResponse(1));
-      await flushMicrotasks();
-
-      await expect(pendingOf(request)).resolves.toEqual({
-        kind: 'cached',
-        blobUrl: getCachedBlobUrl(urls[1]),
-      });
+      expect(brokenImageUrls.has(urls[1])).toBe(false);
+      expect(readyFrameSrc(state, urls[1])).toBeNull();
+      expect(DeferredImage.srcs).toEqual([urls[1], urls[2]]);
+      claimPreload(state);
+      expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[1]]);
     });
+
+    // The user reaching the frame while its status probe is out is the one time a demand waits past the start of its frame's load
+    it.each([
+      [404, 'broken'],
+      [200, 'transient'],
+    ])(
+      'hands a demand that arrives while the probe runs the probe’s outcome: %i is %s',
+      async (status, kind) => {
+        const urls = webCard(`probe-demand-${status}`, 3);
+        const answer = deferred<StatusResponse>();
+        requestUrl.mockReturnValueOnce(answer.promise);
+        const state = mainWindowPreloadState(urls, controller.signal);
+        claimPreload(state);
+        await settleLoad(urls[1], false);
+
+        const request = focusFrame(state, urls[1], false);
+        answer.resolve({ status });
+        await flushMicrotasks();
+
+        await expect(pendingOf(request)).resolves.toEqual({ kind });
+      }
+    );
   });
 
   describe('what a card keeps', () => {
@@ -1165,7 +1124,7 @@ describe('native frame prefetch', () => {
 });
 
 describe('readyFrameSrc', () => {
-  useBlobCacheStubs(requestUrl);
+  usePreloadStubs(requestUrl);
   let controller: AbortController;
 
   beforeEach(() => {
@@ -1212,30 +1171,14 @@ describe('readyFrameSrc', () => {
     expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
   });
 
-  it('returns the blob URL of a cached frame', async () => {
-    const urls = [
-      'app://local/cached-0.png',
-      'https://example.com/cached-1.png',
-    ];
-    const state = mainWindowPreloadState(urls, controller.signal);
-    mockFrame(requestUrl, 1);
-
-    await getExternalBlobUrl(urls[1]);
-
-    const blobUrl = getCachedBlobUrl(urls[1]);
-    expect(blobUrl).toMatch(/^blob:/);
-    expect(readyFrameSrc(state, urls[1])).toBe(blobUrl);
-  });
-
-  it('returns null for a broken frame, whatever else holds for it', async () => {
+  it('returns null for a broken frame, whatever else holds for it', () => {
     const urls = [
       'https://example.com/broken-0.png',
       'app://local/broken-1.png',
       'https://example.com/broken-2.png',
     ];
     const state = mainWindowPreloadState(urls, controller.signal);
-    mockFrame(requestUrl, 1);
-    await getExternalBlobUrl(urls[2]);
+    claimPreload(state);
 
     urls.forEach(markImageBroken);
 

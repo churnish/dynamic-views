@@ -1,8 +1,8 @@
 /**
- * Multi-image covers and thumbnails: the Slide cover's navigator and its wheel and touch gestures, the frame steps and slide choreography the Scrub swipe shares with it, every card's preload scheduling and the display paths it feeds, the external blob cache, and cover hover zoom eligibility.
+ * Multi-image covers and thumbnails: the Slide cover's navigator and its wheel and touch gestures, the frame steps and slide choreography the Scrub swipe shares with it, every card's preload scheduling and the display paths it feeds, the external image status probe, and cover hover zoom eligibility.
  */
 
-import { Platform, requestUrl } from 'obsidian';
+import { requestUrl } from 'obsidian';
 import { SLIDESHOW_ANIMATION_MS } from './constants';
 import { isExternalUrl } from './image';
 import { isHoverPointer, setupHoverIntent } from './hover-and-touch';
@@ -20,65 +20,21 @@ import {
 import { firstUnbrokenIndex } from './viewer-navigation';
 import type { OwnerWindow } from '../utils/owner-window';
 
-// Blob URL cache for the external frames whose native load failed. The preload workers load every frame through an Image built on the card's own window, and only after that fails fetch it through requestUrl, whose bytes this serves back as a same-origin blob: URL.
+// Status probe for the external frames whose native load failed. The preload workers load every frame through an Image built on the card's own window, and only after that fails ask the host for the frame's HTTP status through requestUrl.
 //
-// The fallback answers what a native error cannot: requestUrl tells a broken image (an HTTP status) from a dropped connection, and it reaches hosts that refuse browser image requests, which send Sec-Fetch-Dest: image and Sec-Fetch-Site: cross-site where requestUrl sends Sec-Fetch-Dest: empty (measured).
+// The probe answers what a native error cannot: whether the image is dead (an HTTP error status) or the failure lies elsewhere — a dropped connection, or a host that answers requestUrl yet refuses browser image requests, which send Sec-Fetch-Dest: image and Sec-Fetch-Site: cross-site where requestUrl sends Sec-Fetch-Dest: empty (measured). Only a dead frame is spliced out of a card's set.
 //
-// Not a re-download guard either: a repeat <img> load of the same cross-origin URL completes in ~0ms and produces no network request at all (measured), so the engine's own cache already covers that.
-/** A cached blob URL alongside the byte count it retains, so eviction can bound the cache by memory rather than by entry count. */
-interface CachedBlob {
-  blobUrl: string;
-  bytes: number;
-}
-const externalBlobCache = new Map<string, CachedBlob>();
-/** Running sum of every entry's `bytes`. Kept in step with the Map on every set and delete, so eviction never has to walk the cache to learn its size. */
-let externalBlobBytes = 0;
-// A count alone does not bound memory: 150 entries is roughly 45MB of small posters but roughly 450MB of full-size photos, and the second figure is jetsam territory on an iPhone 13. Bytes are the bound that matters; the count stays as a secondary one so a vault of tiny images cannot grow the Map without end.
-const BLOB_CACHE_LIMIT = 150;
-const BLOB_CACHE_BYTE_LIMIT_MOBILE = 64 * 1024 * 1024;
-const BLOB_CACHE_BYTE_LIMIT_DESKTOP = 256 * 1024 * 1024;
-// The share of both ceilings eviction frees the cache down to once either is reached. Freeing only what the incoming blob needed left the cache at its ceiling, so every fetch after the first eviction walked every open document again.
-const BLOB_CACHE_LOW_WATER = 0.8;
-// Deduplicate concurrent fetch requests for the same URL
-const pendingFetches = new Map<string, Promise<ExternalBlobResult>>();
-// Track URLs that failed validation to prevent retrying broken images
-const failedValidationUrls = new Set<string>();
-// Prevent orphaned blob URLs from in-flight fetches during cleanup
+// It never shows a frame: a picture that will not load natively is not shown, as in Obsidian's own embeds. Serving the fetched bytes back as a blob: URL, as this once did, rescued no real image across 20 hosts measured on desktop and Android.
+/** What a status probe found. `broken` means the host answered with an HTTP error status, so the image itself is gone and is never retried; `transient` covers everything else — a 2xx or 3xx answer for an image the engine still would not load, a network failure with no status, or a probe cut short by unload — so the frame stays and the next claim retries it natively. */
+export type ExternalImageStatus = { kind: 'broken' } | { kind: 'transient' };
+// Deduplicate concurrent probes of the same URL
+const pendingProbes = new Map<string, Promise<ExternalImageStatus>>();
+// URLs a probe found dead, kept for the plugin session: an HTTP error status is the host's answer about the image itself, so asking again would only repeat it
+const brokenStatusUrls = new Set<string>();
+// Set on unload, so a worker still running in the unloaded module sends no further request and a probe in flight records nothing
 let isCleanedUp = false;
-
-/** Provider for all open documents (main + popouts). Set by plugin onload. */
-let getDocuments: () => Document[] = () => [document];
-
-export function setDocumentProvider(fn: () => Document[]): void {
-  getDocuments = fn;
-}
-
-/**
- * Validate blob URL loads as an image
- * Returns true if image loads successfully with valid dimensions
- */
-function validateBlobUrl(blobUrl: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    const cleanup = (result: boolean) => {
-      img.onload = null;
-      img.onerror = null;
-      img.src = '';
-      resolve(result);
-    };
-    img.onload = () => cleanup(img.naturalWidth > 0 && img.naturalHeight > 0);
-    img.onerror = () => cleanup(false);
-    img.src = blobUrl;
-  });
-}
-
-/**
- * Get cached blob URL for external image (sync)
- * Returns cached blob URL if available, otherwise original URL
- */
-export function getCachedBlobUrl(url: string): string {
-  return externalBlobCache.get(url)?.blobUrl ?? url;
-}
+// The statuses a host that does not support HEAD answers it with. Neither says anything about the image, so the probe asks once more with GET.
+const HEAD_UNSUPPORTED_STATUSES: ReadonlySet<number> = new Set([405, 501]);
 
 /**
  * Create the onBroken callback for a PreloadState: splices the broken URL out of the live set, calls onReduced once one frame or none is left, and marks the card no-valid-images once none is.
@@ -102,137 +58,64 @@ export function createPreloadBrokenHandler(
   };
 }
 
-/** Reset the module-level image state for a fresh plugin load: the blob cache's cleanup flag, the document provider, and the session's broken-URL set. Call on plugin load. */
+/** Reset the module-level image state for a fresh plugin load: the status probe's cleanup flag and the session's broken-URL set. Call on plugin load. */
 export function initImageCaches(): void {
   isCleanedUp = false;
-  getDocuments = () => [document];
   brokenImageUrls.clear();
 }
 
 /**
- * Tear down the module-level image state: revoke and drop every cached blob URL, reset the document provider, and clear the broken-URL set. Call on plugin unload.
+ * Tear down the module-level image state: drop the status probe's in-flight and broken records, and clear the broken-URL set. Call on plugin unload.
  *
- * Sets the cleanup flag first, so a fetch still in flight cannot leave an orphaned blob URL behind.
+ * Sets the cleanup flag first, so a probe still in flight records nothing once it answers.
  */
 export function cleanupImageCaches(): void {
   isCleanedUp = true;
-  getDocuments = () => [document];
-  externalBlobCache.forEach((entry) => URL.revokeObjectURL(entry.blobUrl));
-  externalBlobCache.clear();
-  externalBlobBytes = 0;
-  pendingFetches.clear();
-  failedValidationUrls.clear();
+  pendingProbes.clear();
+  brokenStatusUrls.clear();
   brokenImageUrls.clear();
 }
 
-/** Fetch outcome for an external image. `broken` means the image itself is unusable — failed decoding, or an HTTP error status — so it is never retried; `transient` covers a network failure with no status or a fetch cut short by unload, so the frame stays and the next claim retries it. */
-export type ExternalBlobResult =
-  | { kind: 'cached'; blobUrl: string }
-  | { kind: 'broken' }
-  | { kind: 'transient' };
-
-/** Every blob: src an <img> in any open document carries right now — the entries eviction must not revoke, since revoking one blanks the card showing it. */
-function collectDisplayedBlobUrls(docs: Document[]): Set<string> {
-  const displayed = new Set<string>();
-  for (const doc of docs) {
-    for (const img of doc.querySelectorAll('img[src^="blob:"]')) {
-      const src = img.getAttribute('src');
-      if (src) displayed.add(src);
-    }
-  }
-  return displayed;
+/** The HTTP status the host answers `url` with: HEAD first, so the image itself is not downloaded, and GET once, its body unread, when the host does not support HEAD. Rejects on a network failure. */
+async function requestImageStatus(url: string): Promise<number> {
+  const head = await requestUrl({ url, method: 'HEAD', throw: false });
+  if (!HEAD_UNSUPPORTED_STATUSES.has(head.status)) return head.status;
+  const get = await requestUrl({ url, method: 'GET', throw: false });
+  return get.status;
 }
 
-/** Whether admitting a blob of `incomingBytes` would take the cache past `entryLimit` entries or `byteLimit` bytes. */
-function wouldExceed(
-  incomingBytes: number,
-  entryLimit: number,
-  byteLimit: number
-): boolean {
-  return (
-    externalBlobCache.size >= entryLimit ||
-    externalBlobBytes + incomingBytes > byteLimit
-  );
-}
-
-/** Revoke cached blobs oldest-first, skipping any an <img> displays, until a blob of `incomingBytes` fits under both limits. One query per open document up front, then a single walk of the Map. */
-function evictUndisplayedUntilFits(
-  incomingBytes: number,
-  entryLimit: number,
-  byteLimit: number
-): void {
-  const displayed = collectDisplayedBlobUrls(getDocuments());
-  for (const [origUrl, entry] of externalBlobCache) {
-    if (!wouldExceed(incomingBytes, entryLimit, byteLimit)) break;
-    if (displayed.has(entry.blobUrl)) continue;
-    URL.revokeObjectURL(entry.blobUrl);
-    externalBlobCache.delete(origUrl);
-    externalBlobBytes -= entry.bytes;
-  }
-  // Anything still over is on screen, or the incoming blob alone exceeds the limit. Overshoot rather than revoke a URL an <img> is displaying, which would blank that card.
-}
-
-/** Get the blob URL for an external image, fetching and caching it if needed through requestUrl (bypasses CORS, deduplicates concurrent requests). A non-external URL comes back as `cached` unchanged. */
-export async function getExternalBlobUrl(
+/** Ask the host whether an external image whose native load failed is dead: `broken` for an HTTP error status, `transient` for anything else. Deduplicates concurrent probes of one URL, and answers a URL already found dead without a request. */
+export async function probeExternalImageStatus(
   url: string
-): Promise<ExternalBlobResult> {
+): Promise<ExternalImageStatus> {
   if (isCleanedUp) return { kind: 'transient' };
-  if (!isExternalUrl(url)) return { kind: 'cached', blobUrl: url };
-  const cached = externalBlobCache.get(url);
-  if (cached) return { kind: 'cached', blobUrl: cached.blobUrl };
-  if (failedValidationUrls.has(url)) return { kind: 'broken' };
+  // Only web frames are probed: a vault frame's native error is already final, and its worker reports it broken itself
+  if (!isExternalUrl(url)) return { kind: 'transient' };
+  if (brokenStatusUrls.has(url)) return { kind: 'broken' };
 
-  const pending = pendingFetches.get(url);
+  const pending = pendingProbes.get(url);
   if (pending) return pending;
 
-  const fetchPromise = (async (): Promise<ExternalBlobResult> => {
+  const probe = (async (): Promise<ExternalImageStatus> => {
+    let status: unknown;
     try {
-      const response = await requestUrl(url);
-      const contentType =
-        response.headers?.['content-type'] ?? 'application/octet-stream';
-      const blob = new Blob([response.arrayBuffer], { type: contentType });
-      const blobUrl = URL.createObjectURL(blob);
-
-      const isValid = await validateBlobUrl(blobUrl);
-      if (!isValid) {
-        URL.revokeObjectURL(blobUrl);
-        failedValidationUrls.add(url);
-        return { kind: 'broken' };
-      }
-
-      if (isCleanedUp) {
-        URL.revokeObjectURL(blobUrl);
-        return { kind: 'transient' };
-      }
-
-      // Safe eviction: only revoke blob URLs not currently displayed by any <img>
-      const byteLimit = Platform.isMobile
-        ? BLOB_CACHE_BYTE_LIMIT_MOBILE
-        : BLOB_CACHE_BYTE_LIMIT_DESKTOP;
-      if (wouldExceed(blob.size, BLOB_CACHE_LIMIT, byteLimit)) {
-        evictUndisplayedUntilFits(
-          blob.size,
-          Math.floor(BLOB_CACHE_LIMIT * BLOB_CACHE_LOW_WATER),
-          byteLimit * BLOB_CACHE_LOW_WATER
-        );
-      }
-
-      externalBlobCache.set(url, { blobUrl, bytes: blob.size });
-      externalBlobBytes += blob.size;
-      return { kind: 'cached', blobUrl };
+      status = await requestImageStatus(url);
     } catch (e) {
-      // Obsidian's requestUrl throws an Error carrying a numeric `status` for every HTTP status >= 400 (app.js HS/VS), while a network failure — timeout, dropped connection, DNS — rejects without one (desktop rejects with a bare string). Only a status means the image itself is unusable.
-      const status = (e as { status?: unknown })?.status;
-      return typeof status === 'number'
-        ? { kind: 'broken' }
-        : { kind: 'transient' };
+      // Obsidian's requestUrl throws an Error carrying a numeric `status` for every HTTP status >= 400 unless `throw: false` hands that status back on the response, as here (app.js "Request failed, status"), while a network failure — timeout, dropped connection, DNS — rejects without one (desktop rejects with a bare string). Only a status means the image itself is unusable.
+      status = (e as { status?: unknown })?.status;
     } finally {
-      pendingFetches.delete(url);
+      pendingProbes.delete(url);
     }
+    if (isCleanedUp) return { kind: 'transient' };
+    if (typeof status !== 'number' || status < 400) {
+      return { kind: 'transient' };
+    }
+    brokenStatusUrls.add(url);
+    return { kind: 'broken' };
   })();
 
-  pendingFetches.set(url, fetchPromise);
-  return fetchPromise;
+  pendingProbes.set(url, probe);
+  return probe;
 }
 
 // Time window to detect "undo" navigation (First→Last→First)
@@ -987,7 +870,7 @@ export interface PreloadState {
   readonly signal: AbortSignal;
 }
 
-/** A frame the user navigated to that is waiting on a worker. `promise` settles `native` the moment a worker starts loading the frame, or with the blob fallback's outcome for a demand that arrived while that fallback ran. */
+/** A frame the user navigated to that is waiting on a worker. `promise` settles `native` the moment a worker starts loading the frame, or with the status probe's outcome for a demand that arrived while that probe ran. */
 interface FrameDemand {
   promise: Promise<FrameResult>;
   resolve: (result: FrameResult) => void;
@@ -998,7 +881,7 @@ interface PreloadWork {
   onBroken?: (url: string) => void;
   /** The card's own window, whose `Image` every worker load is built on: a download is shared between clients of one document only, never across windows (measured), so a load built on another window would be a second download of the frame the card's element streams. */
   win: OwnerWindow;
-  /** Local frames whose load succeeded. External ones stay warm through `nativeLoads`, or once the blob fallback has cached them. */
+  /** Local frames whose load succeeded. External ones stay warm through `nativeLoads` alone. */
   loaded: Set<string>;
   /** Each external frame's worker `Image`, in flight or done, while this card holds the slot. Holding one keeps a finished frame in the document's memory cache, so a swap reads it complete at once, `no-store` hosts included (measured through forced GCs). The next claim by another card drops the complete ones, an entry still in flight goes as it settles, and abort drops them all — at most `MAX_MULTI_IMAGES - 1` encoded frames of one card, with no byte bound. */
   nativeLoads: Map<string, HTMLImageElement>;
@@ -1013,7 +896,7 @@ interface PreloadWork {
   native: Set<string>;
   /** Frames whose load outlived `PRELOAD_STALL_MS`. Their slot is free, but the load still runs, so they are not picked again until it settles. */
   stalled: Set<string>;
-  /** Preload frames that failed without an HTTP status, or natively while an element held them. Held back until the next claim, which retries them after its other frames, so one host that timed out cannot hold the nearest slots. */
+  /** Preload frames whose native load failed while an element held them, or whose status probe found no HTTP error. Held back until the next claim, which retries them after its other frames, so one host that timed out cannot hold the nearest slots. */
   deferred: Set<string>;
   /** Display requests waiting for a worker to take their frame, keyed by frame. */
   demands: Map<string, FrameDemand>;
@@ -1097,7 +980,7 @@ export function outwardOrder(
   return order;
 }
 
-/** Whether a frame is still worth a worker's time: not already claimed by an in-flight load of this state, not marked broken, not shown from its raw URL, not held as this card's own native load, not stalled or held back, and not already warm — cached as a blob by the fallback for an external URL, or previously loaded for a local one. */
+/** Whether a frame is still worth a worker's time: not already claimed by an in-flight load of this state, not marked broken, not shown from its raw URL, not held as this card's own native load, not stalled or held back, and — for a local frame — not previously loaded. */
 function isPreloadPickable(url: string, work: PreloadWork): boolean {
   if (work.inFlight.has(url)) return false;
   if (brokenImageUrls.has(url)) return false;
@@ -1108,10 +991,8 @@ function isPreloadPickable(url: string, work: PreloadWork): boolean {
     work.deferred.has(url)
   )
     return false;
-  const warm = isExternalUrl(url)
-    ? getCachedBlobUrl(url) !== url
-    : work.loaded.has(url);
-  return !warm;
+  // Only local frames are ever in `loaded`; an external one is warm exactly while `nativeLoads` holds it, checked above
+  return !work.loaded.has(url);
 }
 
 /** The next URL a worker should fetch: the waiting frame on screen first, whether or not this card still holds the slot, then — only while it does — the next fetchable entry of the claim's snapshot. A snapshot entry may have warmed, broken, stalled or been taken by another worker since it was built, so this skips forward rather than trusting the front entry blindly. */
@@ -1172,7 +1053,7 @@ export function claimPreload(
     return false;
   }
   if (focus) work.focus = focus;
-  // A snapshot, not a live scan: a frame the blob fallback cached can be evicted by this card's own later fallbacks, and picking until nothing is cold would re-download it on every claim.
+  // A snapshot, not a live scan: a claim makes one pass over the frames cold at its start, so nothing its own loads do can send it back over a frame it has already fetched.
   work.pending = collectPendingFrames(state, work);
   // Only the card holding the slot keeps its loads once they finish, so the finished frames pinned in memory are never more than one card's
   if (activePreload !== null && activePreload !== state) {
@@ -1195,7 +1076,7 @@ export function claimPreload(
 }
 
 // Order matters more than raw throughput — the frame on screen, then the ones nearest it, are what the gesture is racing. Workers pull from the front, so they are always taken first.
-// The slot check sits between dequeues, never mid-load: a load in flight runs to its end, since its result is still used. Each claim snapshots the frames cold at that moment and fetches each once; a frame that fails without an HTTP status, or natively while an element holds it, or whose fallback blob is evicted, during the claim waits for the next one.
+// The slot check sits between dequeues, never mid-load: a load in flight runs to its end, since its result is still used. Each claim snapshots the frames cold at that moment and fetches each once; a frame whose native load fails while an element holds it, or whose status probe finds no HTTP error, during the claim waits for the next one.
 async function runWorker(
   state: PreloadState,
   work: PreloadWork
@@ -1275,7 +1156,7 @@ function loadNatively(
   return { img, loaded };
 }
 
-/** One worker load. A frame loads natively on the card's own window, so an element shown it shares that one download; an external one falls back to `requestUrl` only after a native failure no element will report. */
+/** One worker load. A frame loads natively on the card's own window, so an element shown it shares that one download; an external one has its HTTP status probed only after a native failure no element will report. */
 async function loadPreloadUrl(
   url: string,
   state: PreloadState,
@@ -1307,22 +1188,20 @@ async function loadPreloadUrl(
     work.deferred.add(url);
     return;
   }
-  const result = await getExternalBlobUrl(url);
+  const result = await probeExternalImageStatus(url);
   if (result.kind === 'broken') {
     reportBroken(state, work, url);
-  } else if (result.kind === 'transient') {
+  } else {
     work.deferred.add(url);
   }
-  // A demand only waits here when the user reached the frame while its fallback ran; a cached result needs no bookkeeping, since readyFrameSrc returns the blob
+  // A demand only waits here when the user reached the frame while its probe ran
   settleDemand(work, url, result);
   if (work.demandUrl === url) work.demandUrl = null;
 }
 
-/** The source a frame can be shown from right now without waiting on a worker, or null when it has none: its blob URL once the fallback cached it, and its raw URL when it is a vault image, one an element was already given raw, or one a worker of this card is loading or has loaded natively — the element then fetches it itself, or shares that load's download in the same document. Never a broken frame. */
+/** The source a frame can be shown from right now without waiting on a worker, or null when it has none: its raw URL when it is a vault image, one an element was already given raw, or one a worker of this card is loading or has loaded natively — the element then fetches it itself, or shares that load's download in the same document. Never a broken frame. */
 export function readyFrameSrc(state: PreloadState, url: string): string | null {
   if (brokenImageUrls.has(url)) return null;
-  const cached = externalBlobCache.get(url);
-  if (cached) return cached.blobUrl;
   // isExternalUrl, not an http prefix: Android serves vault files from http://localhost/_capacitor_file_/, and a local frame never waits on a download
   if (!isExternalUrl(url)) return url;
   const work = preloadWork.get(state);
@@ -1330,13 +1209,13 @@ export function readyFrameSrc(state: PreloadState, url: string): string | null {
   return null;
 }
 
-/** Whether `src` is frame `raw`'s own external URL, rather than a blob or a vault path: the source an element fetches over the network itself, or streams a worker's load of. */
+/** Whether `src` is frame `raw`'s own external URL, rather than a vault path: the source an element fetches over the network itself, or streams a worker's load of. */
 function isExternalRaw(src: string, raw: string): boolean {
   return src === raw && isExternalUrl(raw);
 }
 
-/** How the wait of a frame the user navigated to ended: `native` once a worker has started loading it, so its element takes the raw URL and joins that download, or else the blob fallback's outcome — `transient` too for a card torn down first. */
-export type FrameResult = ExternalBlobResult | { kind: 'native' };
+/** How the wait of a frame the user navigated to ended: `native` once a worker has started loading it, so its element takes the raw URL and joins that download, or else the status probe's outcome — `transient` too for a card torn down first. */
+export type FrameResult = ExternalImageStatus | { kind: 'native' };
 
 /** What to show for a frame the user navigated to: its source now, or the outcome of the worker load it waits on. */
 export type FrameRequest = { src: string } | { pending: Promise<FrameResult> };
@@ -1422,7 +1301,7 @@ function streamFrame(el: HTMLImageElement, raw: string): void {
 /**
  * Show what `focusFrame` answered for a frame the user navigated to: its source at once when it had one, otherwise the loading placeholder until a worker takes the frame — then the frame, or `onBroken` for one that proved broken.
  *
- * An external frame given its raw URL, the source a worker's load or a transient failure leaves, streams into the emptied element with no placeholder. A blob arrives whole, so it keeps the placeholder until it has loaded and the element never paints the picture it held before. A late outcome applies only while the element still waits on this frame: any later assignment, reset or clear has moved its record on.
+ * An external frame given its raw URL — the source a worker's load or a transient failure leaves — streams into the emptied element with no placeholder. A late outcome applies only while the element still waits on this frame: any later assignment, reset or clear has moved its record on.
  */
 export function showRequestedFrame(
   state: PreloadState,
@@ -1444,23 +1323,9 @@ export function showRequestedFrame(
       onBroken(raw, el);
       return;
     }
-    const src =
-      result.kind === 'cached' ? result.blobUrl : unclaimedSrc(state, raw);
-    if (isExternalRaw(src, raw)) {
-      streamFrame(el, raw);
-      return;
-    }
-    assignFrame(el, raw, src, { keepLoading: true });
-    el.addEventListener(
-      'load',
-      () => {
-        const held = heldFrame(el);
-        if (held?.raw === raw && held.src === src) {
-          el.classList.remove('scrub-loading');
-        }
-      },
-      { once: true, signal: state.signal }
-    );
+    const src = unclaimedSrc(state, raw);
+    if (isExternalRaw(src, raw)) streamFrame(el, raw);
+    else assignFrame(el, raw, src);
   });
 }
 
@@ -1474,7 +1339,7 @@ export function releaseFocus(state: PreloadState): void {
 
 /**
  * Claim the preload slot on hover intent.
- * Every frame loads through an `Image` built on the card's window; an external one falls back to a requestUrl blob only after a native failure.
+ * Every frame loads through an `Image` built on the card's window; an external one has its HTTP status probed only after a native failure.
  *
  * `hoverCapable` is `canHoverInput()` for the card, which the renderer reads once per render rather than per card.
  */

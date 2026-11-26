@@ -28,16 +28,6 @@ describe('heldFrame', () => {
     }
   );
 
-  it('finds a frame shown from a blob URL by its raw entry', () => {
-    const img = document.createElement('img');
-    assignFrame(img, 'https://example.com/a.png', 'blob:dynamic-views/1');
-
-    expect(heldFrame(img)).toEqual({
-      raw: 'https://example.com/a.png',
-      src: 'blob:dynamic-views/1',
-    });
-  });
-
   // The record still names the entry, but the element no longer carries the source recorded for it
   it('holds nothing once the src has moved on from the recorded one', () => {
     const img = document.createElement('img');
@@ -65,7 +55,7 @@ describe('heldFrame', () => {
 describe('clearFrame', () => {
   it('empties an element holding a frame, forgetting it and ending its loading state', () => {
     const img = document.createElement('img');
-    assignFrame(img, 'a.png', 'a.png', { keepLoading: true });
+    assignFrame(img, 'a.png', 'a.png');
     img.classList.add('scrub-loading');
 
     clearFrame(img);

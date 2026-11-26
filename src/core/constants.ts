@@ -12,7 +12,7 @@ export const CARD_HEIGHT_DRIFT_TOLERANCE_PX = 1;
 export const PANE_MULTIPLIER = 3;
 
 /** Content-hidden zone multiplier — cards between 1× and this × paneHeight get
- *  content-visibility: hidden instead of full unmount (non-WebKit only). */
+ *  content-visibility: hidden instead of full unmount (desktop only, both views). */
 export const HIDDEN_BUFFER_MULTIPLIER = 2;
 
 /** Unmount zone multiplier on mobile, where there is no content-hidden buffer to

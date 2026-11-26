@@ -419,13 +419,13 @@ export function resolveCardTitle(
   return '';
 }
 
-/** One property the colour settings on Property read, with the per-card variable of every setting that reads it. */
+/** One property the color settings on Property read, with the per-card variable of every setting that reads it. */
 interface ColorPropertyRead {
   propertyName: string;
   variables: readonly string[];
 }
 
-/** The batch's colour property reads, grouped by property so settings sharing one read it once per card. Empty in the common case, where no setting reads `property`. */
+/** The batch's color property reads, grouped by property so settings sharing one read it once per card. Empty in the common case, where no setting reads `property`. */
 function groupColorPropertyReads(
   settings: ResolvedSettings
 ): ColorPropertyRead[] {
@@ -444,12 +444,12 @@ function groupColorPropertyReads(
 }
 
 /**
- * Per-card colour overrides for every dropdown currently reading `property`.
+ * Per-card color overrides for every dropdown currently reading `property`.
  *
  * Deliberately the same chain the image path runs — `getAllPropertyValueStrings`
  * for the raw values, `getFirstImageCandidate` for the one that decides, and
- * `isCssColor` to judge it — so a value that paints a colour cover cannot fail
- * to paint a colour title. A property holding anything else contributes nothing,
+ * `isCssColor` to judge it — so a value that paints a color cover cannot fail
+ * to paint a color title. A property holding anything else contributes nothing,
  * so the card gets no marker and the view's fallback preset paints it.
  *
  * Returns undefined rather than an empty object so the common case allocates
@@ -494,7 +494,7 @@ export interface CardDataContext {
   needsTags: boolean;
   /** The batch's backlink index: one vault walk for every card that shows `file.backlinks`, where `getBacklinksForFile` walked it once per card. */
   backlinks: BacklinkIndexSource;
-  /** Each property the colour settings on Property read, once, with every setting's variable it feeds. */
+  /** Each property the color settings on Property read, once, with every setting's variable it feeds. */
   colorPropertyReads: readonly ColorPropertyRead[];
 }
 
@@ -604,9 +604,9 @@ export function basesEntryToCardData(
     properties: [],
   };
 
-  // The same two-step the image and colour paths run, so a list yields its
+  // The same two-step the image and color paths run, so a list yields its
   // first non-empty entry and nothing else is tried — walking on to the first
-  // *valid* entry would make this disagree with the colour path on one value.
+  // *valid* entry would make this disagree with the color path on one value.
   if (settings.iconProperty) {
     const candidate = getFirstImageCandidate(
       getAllPropertyValueStrings(app, entry, settings.iconProperty)

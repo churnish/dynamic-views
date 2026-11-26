@@ -80,7 +80,6 @@ import {
   CARD_HEIGHT_DRIFT_TOLERANCE_PX,
 } from '../core/constants';
 import {
-  setupBasesSwipePrevention,
   setupIndicatorRestoreTriggers,
   getSortMethod,
   loadContentForEntries,
@@ -383,7 +382,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.groupOffsetsDirty = true;
       }
 
-      this.renderState.lastRenderHash = '';
+      // The fold is drawn, and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path
+      this.claimDrawnFoldSet();
       const headerTop = headerEl.getBoundingClientRect().top;
       const scrollTop = this.scrollEl.getBoundingClientRect().top;
       // Only scroll when the heading has been scrolled past — collapsing a group
@@ -435,8 +435,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.devicePixelRatio
     );
 
-    // Bail if a new render started during content loading
-    if (this.renderState.version !== currentVersion) return;
+    // Bail if a new render started during content loading. A full render already in flight when the heading was clicked bumps no version, but replaces groupEl once it draws: drawing into the detached element would splice its cards into that render's items.
+    if (this.renderState.version !== currentVersion || !groupEl.isConnected)
+      return;
 
     const cards = transformBasesEntries(
       this.app,
@@ -548,8 +549,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
       initializeTextPreviewClamp(groupEl);
     }
 
-    // Invalidate render hash so next onDataUpdated() doesn't skip
-    this.renderState.lastRenderHash = '';
+    // The group is drawn and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path. The bails above claim nothing, leaving the fold set mismatched so the next update takes the full render.
+    this.claimDrawnFoldSet();
   }
 
   /** Lay out one expanded group at the last layout's width, leaving every other group's positions alone. Returns false when the full layout must run instead: before any layout has run, where the remount-all path has to measure a width first — without it, cards expanded that early would sit unpositioned — and while a batch layout is pending, which the layout closure bails on as well. */
@@ -766,32 +767,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Get plugin settings for feature flags
     const pluginSettings = plugin.persistenceManager.getPluginSettings();
 
-    // Setup swipe prevention on mobile if enabled
-    setupBasesSwipePrevention(this.containerEl, this.app, pluginSettings);
-
-    // Setup full screen mobile scrolling (deferred — navbar may not exist yet on Android)
-    if (Platform.isPhone) this.initFullScreen();
-
-    // Theme and font changes move text metrics without resizing a card
-    this.bindFontChangeRemeasure();
-    this.bindDeletedPathTracking();
-
-    // Detect popout move: rebind observers to the new document
-    this.registerEvent(
-      this.app.workspace.on('layout-change', () => {
-        const ownerDoc = this.containerEl.ownerDocument;
-
-        if (ownerDoc !== this.currentDoc) {
-          this.currentDoc = ownerDoc;
-          this.handleDocumentChange();
-          // Re-render to recalculate positions with new window context
-          this.onDataUpdated();
-        }
-      })
-    );
-
-    this.bindPluginSettingsListener();
-    this.bindSettingsTemplateListener();
+    this.registerSharedListeners(pluginSettings);
 
     // Setup hover-to-start keyboard navigation
     this.keyboardNav = setupHoverKeyboardNavigation(
@@ -887,11 +863,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
     queueMicrotask(() => this.processDataUpdate());
   }
 
-  /** Replay a render skipped while the pane was hidden. The throttle stamp and render hash are both cleared, or the replay would be rejected as a duplicate of the update that bailed. */
+  /** Replay a render skipped while the pane was hidden. The throttle stamp and render hash are both cleared, or the replay would be rejected as a duplicate of the update that bailed. Any re-measure a CSS-only change left to the reveal goes too: the full render re-measures every card. */
   private replayHiddenRender(): void {
     this.pendingHiddenRender = false;
+    this.pendingRevealCssChanges = null;
     this.lastDataUpdateTime.value = 0;
-    this.renderState.lastRenderHash = '';
+    this.invalidateRender();
     this.onDataUpdated();
   }
   // #endregion Lifecycle
@@ -979,13 +956,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const visibleProperties = this.config.getOrder();
       const formulasKey = this.formulasKey();
 
-      const {
-        settingsHash,
-        propertySetHash,
-        settingsHashExcludingOrder,
-        renderHash,
-        renderHashExcludingOrder,
-      } = computeRenderHashes({
+      const renderHashes = computeRenderHashes({
         settings,
         visibleProperties,
         sortMethod,
@@ -1001,6 +972,16 @@ export class DynamicViewsMasonryView extends CardViewShared {
         ),
         formulasKey,
       });
+      const {
+        settingsHash,
+        propertySetHash,
+        settingsHashExcludingOrder,
+        renderHash,
+        renderHashExcludingOrder,
+        collapsedHash,
+      } = renderHashes;
+      // The fold set rides in no render hash, since a surgical collapse or expand draws it without a full render. Every path short of the full render keeps the drawn groups, so each requires it unchanged
+      const foldSetDrawn = collapsedHash === this.renderState.lastCollapsedHash;
 
       const { changedPaths, pathsUnchanged, orderUnchanged } =
         detectEntryChanges(allEntries, this.renderState.lastMtimes);
@@ -1008,6 +989,11 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const formulasChanged =
         this.renderState.lastFormulasKey !== null &&
         this.renderState.lastFormulasKey !== formulasKey;
+      // A settings change beyond the property list takes a full render that drops every cached text preview and image (the batch reset below) and rebuilds every card from the current entries, discarding whatever the formula comparison would find. Every other path keeps the caches and so needs the comparison's per-file drops: a pure reorder (updatePropertyOrder redraws from each card's drawn entry), and a full render for a property shown or hidden, a display setting or a Property color. Read off the settings hash, not renderHashExcludingOrder, for that reason
+      const settingsBeyondOrderChanged =
+        this.renderState.lastSettingsHashExcludingOrder !== null &&
+        this.renderState.lastSettingsHashExcludingOrder !==
+          settingsHashExcludingOrder;
       // Results that moved with no edit — now(), today(), this — reach only the cards showing a different value, through the in-place path like a note edit
       if (!formulasChanged) {
         this.addFormulaResultChanges(allEntries, changedPaths);
@@ -1042,6 +1028,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       if (
         renderHash === this.renderState.lastRenderHash &&
+        foldSetDrawn &&
         entriesUnchanged &&
         this.masonryContainer?.children.length
       ) {
@@ -1065,16 +1052,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
         // Viewport may be underfilled after CSS-only setting change or
         // duplicate onDataUpdated killing the batch chain mid-append.
-        // Deferred to next frame: restoreAfterRender writes scrollTop above,
-        // and checkAndLoadMore reads scrollHeight/clientHeight — same-frame
-        // read after write forces a synchronous reflow.
-        if (this.lastRenderedSettings) {
-          const settingsForCheck = this.lastRenderedSettings;
-          this.win.requestAnimationFrame(() => {
-            if (!this.containerEl?.isConnected || !settingsForCheck) return;
-            this.checkAndLoadMore(settingsForCheck);
-          });
-        }
+        // Deferred to next frame: restoreAfterRender writes scrollTop above.
+        this.scheduleUnderfillCheck();
         return;
       }
 
@@ -1089,6 +1068,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // If only content changed (not paths/settings/order), update in-place
       if (
         changedPaths.size > 0 &&
+        foldSetDrawn &&
         !settingsChanged &&
         !formulasChanged &&
         pathsUnchanged &&
@@ -1116,29 +1096,23 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const propertySetUnchanged =
         this.renderState.lastPropertySetHash !== null &&
         this.renderState.lastPropertySetHash === propertySetHash;
+      // orderUnchanged, not just the path set: updatePropertyOrder keeps the cards where they are, and commitMtimes has already recorded a new entry order. A forced full render (popout move, fold-all, hidden replay) needs no term of its own: invalidateRender() cleared lastRenderHashExcludingOrder, so the comparison fails. A fold set not drawn does, since collapsedHash rides in no render hash.
       const isPropertyReorderOnly =
         settingsChanged &&
         propertySetUnchanged &&
         !settings.invertPropertyPairing &&
-        pathsUnchanged &&
+        orderUnchanged &&
         changedPaths.size === 0 &&
         !formulasChanged &&
+        foldSetDrawn &&
         renderHashExcludingOrder ===
-          this.renderState.lastRenderHashExcludingOrder &&
-        // A cleared lastRenderHash is a forced full render (popout move, fold restore, hidden replay) that a reorder in the same update must not downgrade to a row rewrite
-        this.renderState.lastRenderHash !== '';
+          this.renderState.lastRenderHashExcludingOrder;
 
       if (isPropertyReorderOnly) {
         // Drop the shuffle target — no full render here to consume it.
         this.pendingShuffleScroll = null;
         this.updatePropertyOrder(visibleProperties, settings, sortMethod);
-        this.renderState.lastRenderHash = renderHash;
-        this.renderState.lastSettingsHash = settingsHash;
-        this.renderState.lastPropertySetHash = propertySetHash;
-        this.renderState.lastSettingsHashExcludingOrder =
-          settingsHashExcludingOrder;
-        this.renderState.lastRenderHashExcludingOrder =
-          renderHashExcludingOrder;
+        this.claimRenderHashes(renderHashes);
         return;
       }
 
@@ -1195,7 +1169,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       // Clear caches on settings change; reset scroll only if batches were appended
       // (avoids lag with many cards; skips scroll-to-top when only initial batch shown)
-      if (settingsChanged) {
+      // Settings beyond the property list only: neither cache depends on which properties are shown or in what order, so a reorder or a show/hide that reaches the full render keeps both, and the scroll. The image or text preview property leaving the order still lands here, since readBasesSettings blanks it and so moves the settings JSON.
+      if (settingsBeyondOrderChanged) {
         this.contentCache.textPreviews = new WeakMap();
         this.contentCache.images = new WeakMap();
         // A delete can still reach here when a view setting names a property by its
@@ -1218,13 +1193,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.contentCache.textPreviews = new WeakMap();
         this.contentCache.images = new WeakMap();
       }
-      this.renderState.lastSettingsHash = settingsHash;
+      this.claimRenderHashes(renderHashes);
       this.renderState.lastFormulasKey = formulasKey;
-      this.renderState.lastRenderHash = renderHash;
-      this.renderState.lastPropertySetHash = propertySetHash;
-      this.renderState.lastSettingsHashExcludingOrder =
-        settingsHashExcludingOrder;
-      this.renderState.lastRenderHashExcludingOrder = renderHashExcludingOrder;
 
       // Recompute anchor index against current entry set (order may have changed)
       if (configChangeAnchor) {
@@ -1416,7 +1386,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       ) {
         // An aborted render un-claims only its own hash — a superseding render has already written its own claim synchronously, and an unconditional reset would clobber it (tab-switch-flash rebuild).
         if (this.renderState.lastRenderHash === renderHash) {
-          this.renderState.lastRenderHash = '';
+          this.invalidateRender();
         }
         return;
       }
@@ -1659,13 +1629,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // Update total entries for end indicator (excludes collapsed groups)
       this.recalculateTotalEntries();
 
-      // Before the scroll restore below, not a frame later: the rebuild dropped the old indicator, and restoring at the bottom edge against content short by its height clamps scrollTop a line up for good. scheduleEndIndicatorCheck() still covers later layout passes and dedupes against this one.
-      if (
-        this.virtualItems.length >= this.totalEntries &&
-        this.totalEntries > 0
-      ) {
-        this.showEndIndicator();
-      }
+      // Before the scroll restore below, not a frame later — see showEndIndicatorIfComplete. scheduleEndIndicatorCheck() still covers later layout passes and dedupes against this one.
+      this.showEndIndicatorIfComplete(this.virtualItems.length);
 
       this.syncEmptyState(displayedSoFar === 0);
 
@@ -2207,6 +2172,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
       }
       // Also ahead of it: property images that loaded or failed while the tab was hidden left their rows unmeasured, and a same-width return runs no pass. A no-op with nothing recorded.
       if (newWidth > 0) this.cardRenderer.refreshImageChangesWhileHidden();
+      // Ahead of it too: CSS-only plugin setting changes made while hidden re-measure here, followed by the underfill check their no-op pass would have run, deferred past the re-measure's writes
+      if (newWidth > 0 && this.flushRevealCssChanges()) {
+        this.scheduleUnderfillCheck();
+      }
       if (newWidth === this.lastLayoutWidth) return;
 
       // Cache width for the layout function — avoids getBoundingClientRect reflow
@@ -2478,16 +2447,21 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }, INITIAL_REMEASURE_MS);
   }
 
+  /** Load more next frame if the pane is underfilled, with the last update's settings. A frame out because every caller has just written layout — a scrollTop restore, a re-measure — and checkAndLoadMore reads scrollHeight and clientHeight, which in the same frame forces a synchronous reflow. */
+  private scheduleUnderfillCheck(): void {
+    const settingsForCheck = this.lastRenderedSettings;
+    if (!settingsForCheck) return;
+    this.win.requestAnimationFrame(() => {
+      if (!this.containerEl?.isConnected) return;
+      this.checkAndLoadMore(settingsForCheck);
+    });
+  }
+
   /** Show the end indicator next frame if all items are displayed (skipped at 0 results). */
   private scheduleEndIndicatorCheck(): void {
     this.win.requestAnimationFrame(() => {
       if (!this.containerEl?.isConnected) return;
-      if (
-        this.virtualItems.length >= this.totalEntries &&
-        this.totalEntries > 0
-      ) {
-        this.showEndIndicator();
-      }
+      this.showEndIndicatorIfComplete(this.virtualItems.length);
     });
   }
 
@@ -2903,7 +2877,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       !isFixedHeightForMasonry(settings.trimLetterboxBars, settings.imageFit);
     if (!containOverride || !hasCardImage(card)) return 0;
     if (card.imageColor || card.imageIcon || card.imageEmoji) {
-      // A colour block, an icon block and an emoji block all have no shape of their own, so contain mode cannot shrink any of them below the slider ratio
+      // A color block, an icon block and an emoji block all have no shape of their own, so contain mode cannot shrink any of them below the slider ratio
       return settings.imageRatio;
     }
     const url = Array.isArray(card.imageUrl)
@@ -4170,9 +4144,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       // Abort if renderVersion changed during loading
       if (this.renderState.version !== currentVersion) {
-        this.containerEl
-          .querySelector('.dynamic-views-end-indicator')
-          ?.remove();
+        this.removeEndIndicator();
         return;
       }
 
@@ -4471,12 +4443,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
           if (this.renderState.version === currentVersion) {
             this.checkAndLoadMore(settings);
-            if (
-              this.virtualItems.length >= this.totalEntries &&
-              this.totalEntries > 0
-            ) {
-              this.showEndIndicator();
-            }
+            this.showEndIndicatorIfComplete(this.virtualItems.length);
           }
         };
 
@@ -4546,11 +4513,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
             });
           }
         }
-      } else if (
-        this.virtualItems.length >= this.totalEntries &&
-        this.totalEntries > 0
-      ) {
-        this.showEndIndicator();
+      } else {
+        this.showEndIndicatorIfComplete(this.virtualItems.length);
       }
     } finally {
       // Clear loading flag for synchronous paths (no-op).

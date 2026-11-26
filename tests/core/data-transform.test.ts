@@ -1449,7 +1449,7 @@ describe('basesEntryToCardData — colour overrides', () => {
 
   const app = new App();
 
-  /** Only the colour settings matter here; everything else stays inert. */
+  /** Only the color settings matter here; everything else stays inert. */
   const settings = (over: Record<string, unknown> = {}): any => ({
     titleProperty: '',
     subtitleProperty: '',
@@ -1654,7 +1654,7 @@ describe('basesEntryToCardData — icon property', () => {
     expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-mails');
   });
 
-  // Matches the colour path exactly — walking on to the first VALID entry would
+  // Matches the color path exactly — walking on to the first VALID entry would
   // make the two disagree on the same data.
   it('carries nothing when the first non-empty entry is prose', () => {
     vi.mocked(getAllPropertyValueStrings).mockReturnValue(['prose', 'mails']);

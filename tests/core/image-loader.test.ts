@@ -692,11 +692,11 @@ describe('image-loader', () => {
 
     const { runAllFrames } = useFrameQueue();
 
-    /** A connected cover card showing the first entry, falling back through the set; `toSrc` is the source `show` gives each entry. */
+    /** A connected cover card showing the first entry of `urls` — `URLS` unless given — falling back through the set. */
     function mountFallback(
       options: {
         signal?: AbortSignal;
-        toSrc?: (raw: string) => string;
+        urls?: readonly string[];
       } = {}
     ): {
       cardEl: HTMLElement;
@@ -710,12 +710,12 @@ describe('image-loader', () => {
         .createDiv('card-cover-wrapper')
         .createDiv('card-cover')
         .createEl('img');
-      img.setAttribute('src', URLS[0]);
+      const urls = options.urls ?? URLS;
+      img.setAttribute('src', urls[0]);
       document.body.appendChild(cardEl);
-      const toSrc = options.toSrc ?? ((raw: string) => raw);
       const onFailed = vi.fn();
-      const show = vi.fn((raw: string) => img.setAttribute('src', toSrc(raw)));
-      setupSequentialFallback(img, cardEl, URLS, {
+      const show = vi.fn((raw: string) => img.setAttribute('src', raw));
+      setupSequentialFallback(img, cardEl, urls, {
         signal: options.signal,
         onFailed,
         show,
@@ -744,18 +744,22 @@ describe('image-loader', () => {
       expect(brokenImageUrls.has(URLS[2])).toBe(false);
     });
 
-    // A frame served from a blob reads its blob URL back from src, a key no reader of the broken set looks up
-    it('marks a frame shown from a blob by its set entry', () => {
-      const blobFor = (raw: string) =>
-        `blob:app://obsidian.md/${URLS.indexOf(raw)}`;
-      const { img } = mountFallback({ toSrc: blobFor });
+    // The src getter reads an entry with a space back serialized, a key no reader of the broken set looks up
+    it('marks a frame by its set entry, never by the serialized src', () => {
+      const urls = [
+        'https://example.com/sequential a.png',
+        'https://example.com/sequential b.png',
+        'https://example.com/sequential c.png',
+      ];
+      const { img } = mountFallback({ urls });
 
       img.dispatchEvent(new Event('error'));
-      expect(img.getAttribute('src')).toBe(blobFor(URLS[1]));
+      const serialized = img.src;
+      expect(serialized).toBe('https://example.com/sequential%20b.png');
       img.dispatchEvent(new Event('error'));
 
-      expect(brokenImageUrls.has(URLS[1])).toBe(true);
-      expect(brokenImageUrls.has(blobFor(URLS[1]))).toBe(false);
+      expect(brokenImageUrls.has(urls[1])).toBe(true);
+      expect(brokenImageUrls.has(serialized)).toBe(false);
     });
 
     it('settles through the shared failure schedule once the last entry fails', () => {

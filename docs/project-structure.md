@@ -112,6 +112,7 @@ dynamic-views/
 │   │   ├── card-spacing.ts           # Card gap reads for the layout math, cached per view container
 │   │   ├── class-swap.ts             # Swap one class out of a mutually exclusive group, comparing first so unchanged updates leave the tree clean
 │   │   ├── css-time.ts               # CSS time value parsing: `300ms` or `0.3s` to milliseconds, null for anything else
+│   │   ├── editable-target.ts        # Whether a key event's target edits text (input, textarea, contenteditable, CodeMirror), shared by the key-scroll guard and the hover keyboard handler
 │   │   ├── emoji-value.ts            # Text opening with an emoji or a Unicode symbol: the whole value with VS16 presentation normalization and its first glyph (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
@@ -177,6 +178,7 @@ dynamic-views/
 │   ├── bases/
 │   │   ├── base-file.test.ts
 │   │   ├── batch-slicing.test.ts
+│   │   ├── card-keyboard.test.ts
 │   │   ├── card-view-shared.test.ts
 │   │   ├── change-detection.test.ts
 │   │   ├── correction-guards.test.ts
@@ -188,6 +190,7 @@ dynamic-views/
 │   │   ├── grid-scroll.test.ts
 │   │   ├── group-heading.test.ts
 │   │   ├── hidden-render-replay.test.ts
+│   │   ├── key-scroll-guard.test.ts
 │   │   ├── masonry-reveal.test.ts
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── pair-position-fast-path.test.ts
@@ -226,15 +229,19 @@ dynamic-views/
 │   │   ├── image.test.ts
 │   │   ├── inline-value-marker.test.ts
 │   │   ├── keyboard-nav-arrows.test.ts
+│   │   ├── keyboard-nav-container-focus.test.ts
 │   │   ├── keyboard-nav-cull-guard.test.ts
 │   │   ├── keyboard-nav-delete-focus.test.ts
+│   │   ├── keyboard-nav-delete-hold.test.ts
 │   │   ├── keyboard-nav-held-reveal.test.ts
 │   │   ├── keyboard-nav-hover-attach.test.ts
+│   │   ├── keyboard-nav-hover-guards.test.ts
 │   │   ├── keyboard-nav-hover-takeover.test.ts
 │   │   ├── keyboard-nav-masonry-groups.test.ts
 │   │   ├── keyboard-nav-reveal-plan.test.ts
 │   │   ├── keyboard-nav-ring.test.ts
 │   │   ├── keyboard-nav-scroll-cancel.test.ts
+│   │   ├── keyboard-nav-scroll-correction.test.ts
 │   │   ├── multi-image-icon.test.ts
 │   │   ├── multi-image-nav.test.ts
 │   │   ├── opaque-scan.test.ts
@@ -242,6 +249,7 @@ dynamic-views/
 │   │   ├── pane-target.test.ts
 │   │   ├── poster-paragraph-clamp.test.ts
 │   │   ├── poster.test.ts
+│   │   ├── preset-values.test.ts
 │   │   ├── property-display.test.ts
 │   │   ├── property-extraction.test.ts
 │   │   ├── property-helpers.test.ts
@@ -251,9 +259,9 @@ dynamic-views/
 │   │   ├── scroll-gradient.test.ts
 │   │   ├── scroll-preservation.test.ts
 │   │   ├── settings-schema.test.ts
-│   │   ├── slideshow-blob-cache.test.ts
 │   │   ├── slideshow-navigator.test.ts
 │   │   ├── slideshow-preload.test.ts
+│   │   ├── slideshow-status-probe.test.ts
 │   │   ├── slideshow-wheel-guard.test.ts
 │   │   ├── text-preview-dom.test.ts
 │   │   ├── text-preview.test.ts
@@ -267,17 +275,21 @@ dynamic-views/
 │   │   ├── visual-value.test.ts
 │   │   └── youtube-preview.test.ts
 │   ├── helpers/                      # Shared test fixture factories
+│   │   ├── async.ts                  # flushMicrotasks — drains microtasks, fake timers or not
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
-│   │   ├── blob-cache-fixtures.ts    # Preload worker and blob cache stubs: SizedBlob, the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), object-URL stubs, mockFrame, deferred
-│   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue the image viewer and image loader suites flush frame by frame
-│   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks, mountDualImageEmbed
+│   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue a suite flushes frame by frame
+│   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks (re-exported from async.ts), mountDualImageEmbed
+│   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred
+│   │   ├── scroll-port.ts            # rect, makeScrollPort, makeCard — a jsdom scroll port keyboard navigation's findScrollPort accepts, and stubbed-rect cards inside it
 │   │   ├── thumbnail-urls.ts         # youtubeThumbnailUrl — the YouTube rung URL written out independently, so suites pin its format
-│   │   └── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + finishAnimations, setup/teardown
+│   │   ├── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + finishAnimations, setup/teardown
+│   │   └── virtual-card-rects.ts     # makeGridRects, makeMasonryRects, buildCardsAndRects, pressArrow — mounted cards with the VirtualCardRects a view's getVirtualRects would hand over, and one arrow press through handleArrowNavigation
 │   ├── utils/
 │   │   ├── after-two-frames.test.ts
 │   │   ├── card-spacing.test.ts
 │   │   ├── class-swap.test.ts
 │   │   ├── css-time.test.ts
+│   │   ├── editable-target.test.ts
 │   │   ├── emoji-value.test.ts
 │   │   ├── file-extension.test.ts
 │   │   ├── icon-name.test.ts

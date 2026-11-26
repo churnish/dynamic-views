@@ -30,11 +30,14 @@ import {
   UNDEFINED_GROUP_KEY_SENTINEL,
 } from './utils';
 import {
+  allChangesCssOnlyOrRenderInert,
   allChangesRenderInert,
   anyChangeIsCssOnly,
   anyChangeIsRenderedDisplay,
   detectFormulaResultChanges,
   formulaDefinitionsKey,
+  serializeCollapsedGroups,
+  type RenderHashes,
 } from './change-detection';
 import { getConfigBaseFile, newViewOverridesFor } from './base-file';
 import { applyCssOnlySettings } from './shared-renderer';
@@ -104,6 +107,7 @@ import type {
   ContentCache,
   LegacyScrollState,
   PendingDeleteFocus,
+  PluginSettings,
   RenderState,
   ResolvedSettings,
   ScrollRestoreState,
@@ -208,6 +212,10 @@ export abstract class CardViewShared extends BasesView {
   private collapsedGroupsViewName: string | undefined = undefined;
   /** A render was skipped because the pane was collapsed; the reveal replays it. */
   protected pendingHiddenRender = false;
+  /** CSS-only plugin setting keys whose re-measure a hidden pane left to its reveal (see bindPluginSettingsListener), or null when none is waiting. A replayed render clears it, since it re-measures every card. */
+  protected pendingRevealCssChanges: Set<keyof PluginSettings> | null = null;
+  /** The end-of-view line once shown, so neither the dedupe nor the removal walks every card. A full render's empty() detaches it without clearing this, which is why the dedupe tests its parent. */
+  private endIndicatorEl: HTMLElement | null = null;
   /** One-shot reveal watch for a hidden render skipped before any container observer existed — see armHiddenRenderReveal. */
   private hiddenRenderRevealObserver: ResizeObserver | null = null;
   /** Config the last repairConfig() call ran against — a reload or view switch hands the view a new object, which repairConfig() then repairs again. */
@@ -227,8 +235,34 @@ export abstract class CardViewShared extends BasesView {
     lastSettingsHashExcludingOrder: null,
     lastRenderHashExcludingOrder: null,
     lastFormulasKey: null,
+    lastCollapsedHash: null,
     lastMtimes: new Map(),
   };
+
+  /** Record `hashes` as what the cards now show — the claim both views' full render and property reorder fast path make, and what the next update compares against. The full render records lastFormulasKey beside it. */
+  protected claimRenderHashes(hashes: RenderHashes): void {
+    this.renderState.lastRenderHash = hashes.renderHash;
+    this.renderState.lastSettingsHash = hashes.settingsHash;
+    this.renderState.lastPropertySetHash = hashes.propertySetHash;
+    this.renderState.lastSettingsHashExcludingOrder =
+      hashes.settingsHashExcludingOrder;
+    this.renderState.lastRenderHashExcludingOrder =
+      hashes.renderHashExcludingOrder;
+    this.renderState.lastCollapsedHash = hashes.collapsedHash;
+  }
+
+  /** Record the current fold set as the one the cards show — the claim a surgical collapse, and a surgical expand that finished drawing, make in place of a forced full render, so the next note edit keeps the in-place path. */
+  protected claimDrawnFoldSet(): void {
+    this.renderState.lastCollapsedHash = serializeCollapsedGroups(
+      this.collapsedGroups
+    );
+  }
+
+  /** Force the next update to a full render, the one way every invalidation site does it. Both render hashes go, so neither the early return and the in-place path (lastRenderHash) nor the reorder fast path (lastRenderHashExcludingOrder) can match; the settings hashes stay, so the forced render is not read as a settings change and keeps scroll and the content caches. */
+  protected invalidateRender(): void {
+    this.renderState.lastRenderHash = '';
+    this.renderState.lastRenderHashExcludingOrder = null;
+  }
 
   /** Declared here rather than per view: the plugin settings listener resets its text previews. */
   protected contentCache: ContentCache = {
@@ -1369,8 +1403,8 @@ export abstract class CardViewShared extends BasesView {
       this.collapsedGroups.add(this.getCollapseKey(groupKey));
     }
     this.persistGroupFolds();
-    // A group expand still loading has already reopened its heading, but clears the hash only once it finishes — and bails without clearing once this update bumps the version. When every group was folded before it, fold-all restores the exact set the last render hashed, so without this the update returns early and the heading stays open over an empty group. Unfold-all cannot land there: an expand only starts from a set holding its own group, never the empty set unfold-all produces.
-    this.renderState.lastRenderHash = '';
+    // A group expand still loading has already reopened its heading, but records its fold set as drawn only once it finishes — and bails without recording once this update bumps the version. When every group was folded before it, fold-all restores the exact set last drawn, so the fold set check alone lets the update return early and the heading stays open over an empty group. Unfold-all cannot land there: an expand only starts from a set holding its own group, never the empty set unfold-all produces.
+    this.invalidateRender();
     this.onDataUpdated();
   }
 
@@ -1449,6 +1483,14 @@ export abstract class CardViewShared extends BasesView {
         },
         (error: unknown) => {
           console.error('Dynamic Views: settings template save failed', error);
+          // A failed save leaves no snapshot a phantom re-fire could reproduce, so a retry inside the cooldown must save rather than pass for one. Only this save's own cooldown: a later toggle may have started another.
+          if (this.templateCooldownSnapshot === extracted) {
+            if (this.templateCooldownTimer !== null) {
+              window.clearTimeout(this.templateCooldownTimer);
+            }
+            this.templateCooldownTimer = null;
+            this.templateCooldownSnapshot = null;
+          }
           showNotice(`Failed to save default settings for new ${label} views.`);
         }
       );
@@ -1555,10 +1597,39 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Subscribe the cached card metrics and the poster re-clip to Obsidian-level CSS changes — fonts, themes and snippets.
+   * The setup and workspace listeners both views run identically, in this order, from the same point of each constructor: after the card renderer exists, before keyboard navigation is set up.
    *
-   * Registered once per view, from each constructor: a workspace event is document-independent, so a popout move must not re-register it.
+   * Called once per view: a workspace event is document-independent, so a popout move must not re-register one.
    */
+  protected registerSharedListeners(pluginSettings: PluginSettings): void {
+    // Setup swipe prevention on mobile if enabled
+    setupBasesSwipePrevention(this.containerEl, this.app, pluginSettings);
+
+    // Setup full screen mobile scrolling (deferred — navbar may not exist yet on Android)
+    if (Platform.isPhone) this.initFullScreen();
+
+    // Theme and font changes move text metrics without resizing a card
+    this.bindFontChangeRemeasure();
+    this.bindDeletedPathTracking();
+
+    // Detect popout move: rebind observers to the new document
+    this.registerEvent(
+      this.app.workspace.on('layout-change', () => {
+        const ownerDoc = this.containerEl.ownerDocument;
+        if (ownerDoc !== this.currentDoc) {
+          this.currentDoc = ownerDoc;
+          this.handleDocumentChange();
+          // Re-render to recalculate layout and positions with the new window context
+          this.onDataUpdated();
+        }
+      })
+    );
+
+    this.bindPluginSettingsListener();
+    this.bindSettingsTemplateListener();
+  }
+
+  /** Subscribe the cached card metrics and the poster re-clip to Obsidian-level CSS changes — fonts, themes and snippets. Registered by registerSharedListeners(). */
   protected bindFontChangeRemeasure(): void {
     // Unfiltered on purpose: a slider or text-input drag in another plugin's settings still arrives debounced (~250ms), so poster views re-clip at most that often during one — and a theme font change now re-clips too, which filtering by source used to swallow.
     this.registerEvent(
@@ -1580,9 +1651,9 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Re-apply the colour classes when this view's layout's saved default settings are saved or reset. Registered once per view, from each constructor.
+   * Re-apply the color classes when this view's layout's saved default settings are saved or reset. Registered by registerSharedListeners().
    *
-   * A template change matters only to a view with a colour setting on Property, whose uncoloured cards take the template's colour, and the CSS fast path is the one writer that reads it: no card data or render hash depends on the template, so a full `onDataUpdated()` would only rerun a no-op pass, and in a hidden view queue a full rebuild for its next reveal. The fast path also writes a hidden container, and does nothing in a view with no setting on Property.
+   * A template change matters only to a view with a color setting on Property, whose uncolored cards take the template's color, and the CSS fast path alone re-applies it: no card data or render hash depends on the template, so a full `onDataUpdated()` would only rerun a no-op pass, and in a hidden view queue a full rebuild for its next reveal. The fast path also writes a hidden container, and in a view with no setting on Property it re-applies every CSS-only setting to the values already there, changing nothing.
    */
   protected bindSettingsTemplateListener(): void {
     this.registerEvent(
@@ -1597,7 +1668,7 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
-  /** Re-render when plugin settings change from the settings tab. Registered once per view, from each constructor. */
+  /** Re-render when plugin settings change from the settings tab. Registered by registerSharedListeners(). */
   protected bindPluginSettingsListener(): void {
     this.registerEvent(
       this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, (changedKeys) => {
@@ -1615,7 +1686,16 @@ export abstract class CardViewShared extends BasesView {
         // Every changed key is render-inert — the swipe and full-screen sync
         // above already applied them, and nothing else needs redoing.
         if (allChangesRenderInert(changedKeys)) return;
-        // Cached previews carry formatted timestamps and the omit rule, and a rendered display key moves renderHash alone — never settingsHash, whose change is what otherwise drops them
+        // No hash can move, so onDataUpdated() would only reach the hidden bail, whose replay forces a full rebuild at the reveal, and a hidden pane measures nothing: the reveal runs the re-measure and the underfill check instead (flushRevealCssChanges)
+        if (
+          allChangesCssOnlyOrRenderInert(changedKeys) &&
+          this.isPaneHidden()
+        ) {
+          this.pendingRevealCssChanges ??= new Set();
+          for (const key of changedKeys) this.pendingRevealCssChanges.add(key);
+          return;
+        }
+        // Cached previews carry formatted timestamps and the omit rule, and a rendered display key moves renderHash alone — never a settings hash, whose change beyond the property list is what otherwise drops them
         if (anyChangeIsRenderedDisplay(changedKeys)) {
           this.contentCache.textPreviews = new WeakMap();
         }
@@ -1628,6 +1708,21 @@ export abstract class CardViewShared extends BasesView {
           initializeScrollGradients(this.containerEl);
       })
     );
+  }
+
+  /**
+   * Run the passes CSS-only plugin setting changes left to the reveal of a hidden pane — the ones bindPluginSettingsListener runs for a shown pane, in its order. Returns whether any change was waiting, so the view's reveal branch follows with the underfill check the change's no-op pass would have run.
+   *
+   * Called only where no full render replays at the reveal: a replay re-measures every card itself.
+   */
+  protected flushRevealCssChanges(): boolean {
+    const changedKeys = this.pendingRevealCssChanges;
+    if (!changedKeys) return false;
+    this.pendingRevealCssChanges = null;
+    if (anyChangeIsCssOnly(changedKeys)) this.remeasureTextMetrics();
+    if (changedKeys.has('truncatePropertyValues'))
+      initializeScrollGradients(this.containerEl);
+    return true;
   }
 
   /** Whether this render's only entry change is losing files the vault reported deleted, whatever deleted them — the card menu, the file explorer or sync. Such a render keeps the pane where it was, as a keyboard delete does, rather than returning to the top like a new search. Call before the render commits its mtimes; it consumes the paths it settles. */
@@ -1786,17 +1881,36 @@ export abstract class CardViewShared extends BasesView {
     // observers in the new window context. Without this the renderHash early
     // return prevents observer recreation — Grid loses infinite scroll and card
     // resize detection, Masonry keeps stale inline positions from the old width.
-    this.renderState.lastRenderHash = '';
+    this.invalidateRender();
   }
 
-  /** Show end-of-content indicator when all items are displayed (standalone .base files only) */
-  protected showEndIndicator(): void {
+  /**
+   * Show the end-of-view line once `displayedCount` — the view's own count of displayed cards — reaches every entry, never at 0 results. The one place both views test for it.
+   *
+   * A full render calls this before it restores scroll, not a frame later: the rebuild dropped the old line, and restoring at the bottom edge against content short by its height clamps scrollTop a line up for good.
+   */
+  protected showEndIndicatorIfComplete(displayedCount: number): void {
+    if (displayedCount >= this.totalEntries && this.totalEntries > 0) {
+      this.showEndIndicator();
+    }
+  }
+
+  /** Show end-of-content indicator (standalone .base files only) */
+  private showEndIndicator(): void {
     if (this.isEmbedded) return;
     // Guard against disconnected container (RAF callback after view destroyed)
     if (!this.containerEl?.isConnected) return;
-    // Avoid duplicates
-    if (this.containerEl.querySelector('.dynamic-views-end-indicator')) return;
-    this.containerEl.createDiv('dynamic-views-end-indicator');
+    // Avoid duplicates. The line is always the container's own child, so its parent says whether it is still shown.
+    if (this.endIndicatorEl?.parentElement === this.containerEl) return;
+    this.endIndicatorEl = this.containerEl.createDiv(
+      'dynamic-views-end-indicator'
+    );
+  }
+
+  /** Take the end-of-view line down — for a batch that finds a newer render began while it loaded. */
+  protected removeEndIndicator(): void {
+    this.endIndicatorEl?.remove();
+    this.endIndicatorEl = null;
   }
 
   /** Mark whether the render just completed displayed any card. Written by every full render, so the class also clears the moment results return. */
@@ -1838,7 +1952,7 @@ export abstract class CardViewShared extends BasesView {
     );
   }
 
-  /** This view's layout's saved default settings, which a colour setting on Property paints the cards its property leaves uncoloured with. One read for the fast path, the full render and the template listener, so they cannot paint different fallbacks. */
+  /** This view's layout's saved default settings, which a color setting on Property paints the cards its property leaves uncolored with. One read for the fast path, the full render and the template listener, so they cannot paint different fallbacks. */
   protected readSettingsTemplate(): SettingsTemplate | undefined {
     return this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind);
   }

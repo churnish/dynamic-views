@@ -73,7 +73,7 @@ function createCodeBlockConfig(
 const SECTION_ORDER = ['note.title', 'note.author'];
 
 /**
- * Open the section a colour row lives in by setting the property its gate reads.
+ * Open the section a color row lives in by setting the property its gate reads.
  * The subtitle section needs the title set too — `subtitleHidden()` tests both.
  * Pair with `SECTION_ORDER` as the mock's order.
  */
@@ -307,7 +307,7 @@ describe('readBasesSettings — comma-list reduction for imageProperty and iconP
   });
 });
 
-// Every colour property picker stays outside the order-set gate that titleProperty/imageProperty go through — see roleFilter's doc comment on colorPropertyRow — so an empty getOrder() must not blank them.
+// Every color property picker stays outside the order-set gate that titleProperty/imageProperty go through — see roleFilter's doc comment on colorPropertyRow — so an empty getOrder() must not blank them.
 describe('readBasesSettings — colour property keys', () => {
   it.each(COLOR_PROPERTY_KEYS)(
     'reads %s from config, ungated by getOrder()',
@@ -1178,7 +1178,7 @@ describe('readBasesSettings — embeddedHeight', () => {
 
 describe('getBasesViewOptions — custom colour row gates', () => {
   // Fourth element switches the row's section on where the row is itself gated:
-  // the shadow colour rows hide while both depths read none, so a depth has to
+  // the shadow color rows hide while both depths read none, so a depth has to
   // be set before the custom/property gate is the thing under test.
   const cases: Array<[string, string, string, Record<string, unknown>?]> = [
     ['titleColorCustom', 'titleColor', 'titleProperty'],
@@ -1341,7 +1341,7 @@ describe('getBasesViewOptions — icon rows', () => {
     }
   );
 
-  // The colour rows follow the icon property alone, never the title.
+  // The color rows follow the icon property alone, never the title.
   it('shows the icon colour rows with the title off but a property set', () => {
     const opts = options({
       titleProperty: '',
@@ -2167,7 +2167,7 @@ describe('getBasesViewOptions — view background embed gate', () => {
   });
 
   // The background paints `.bases-view`, which inside an embed the rule never
-  // reaches — the class is written and nothing changes colour.
+  // reaches — the class is written and nothing changes color.
   it('hides the preset and the custom field once a render reports an embed', () => {
     const config = bgConfig();
     recordConfigEmbedded(config, true);

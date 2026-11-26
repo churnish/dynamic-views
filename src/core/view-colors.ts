@@ -1,5 +1,5 @@
 /**
- * Per-view preset classes — the colour dropdowns and the two shadow depths.
+ * Per-view preset classes — the color dropdowns and the two shadow depths.
  *
  * Each class lands on the view's own element, so two views in one window can carry different values.
  */
@@ -15,19 +15,19 @@ import { isCssColor } from './css-color';
 import { VALID_VIEW_VALUES } from './view-validation';
 import { swapExclusiveClass } from '../utils/class-swap';
 
-/** One preset dropdown, plus the custom-colour text field it may pair with. */
+/** One preset dropdown, plus the custom-color text field it may pair with. */
 export interface ViewColorSetting {
   /** Applied class is `dynamic-views-{stem}-{value}` */
   readonly stem: string;
   /** ViewDefaults key holding the preset — also names its option list in VALID_VIEW_VALUES */
   readonly key: PresetSettingKey;
-  /** ViewDefaults key holding the custom colour; absent for dropdowns with no Custom option */
+  /** ViewDefaults key holding the custom color; absent for dropdowns with no Custom option */
   readonly customKey?: CustomColorSettingKey;
-  /** Custom colour variable. Stated rather than derived from the stem: cardBackgroundColor's stem is `card-background` but its variable is `--dynamic-views-card-background-color-custom`. */
+  /** Custom color variable. Stated rather than derived from the stem: cardBackgroundColor's stem is `card-background` but its variable is `--dynamic-views-card-background-color-custom`. */
   readonly customVar?: string;
-  /** ViewDefaults key naming the property a per-card colour is read from; absent for dropdowns with no Property option */
+  /** ViewDefaults key naming the property a per-card color is read from; absent for dropdowns with no Property option */
   readonly propertyKey?: ColorPropertySettingKey;
-  /** Class marking a view whose Custom field holds a usable colour, for arms that must not fire on an empty one. Custom is one value for the whole view, so the marker lands on the container, unlike the per-card `colorPropertyMarkerClass()`. */
+  /** Class marking a view whose Custom field holds a usable color, for arms that must not fire on an empty one. Custom is one value for the whole view, so the marker lands on the container, unlike the per-card `colorPropertyMarkerClass()`. */
   readonly customMarkerClass?: string;
 }
 
@@ -40,17 +40,17 @@ export function colorPropertyVar(setting: ViewColorSetting): string {
   return `--dynamic-views-${setting.stem}-property`;
 }
 
-/** The container class marking a view whose dropdown reads `property`. Not one of the exclusive preset classes: it sits beside the fallback preset's class, which paints every card the property leaves uncoloured, and the Property arms gate on it together with the card's own marker. */
+/** The container class marking a view whose dropdown reads `property`. Not one of the exclusive preset classes: it sits beside the fallback preset's class, which paints every card the property leaves uncolored, and the Property arms gate on it together with the card's own marker. */
 export function colorPropertyClass(setting: ViewColorSetting): string {
   return `dynamic-views-${setting.stem}-property`;
 }
 
-/** The class marking a card that resolved a Property colour; only a marked card leaves the fallback preset for the colour its note names. */
+/** The class marking a card that resolved a Property color; only a marked card leaves the fallback preset for the color its note names. */
 export function colorPropertyMarkerClass(setting: ViewColorSetting): string {
   return `has-${setting.stem}-property`;
 }
 
-/** The property this setting reads a per-card colour from: the picked name while its dropdown reads `property`, else `''`. One rule for the card data that resolves the colours and the render hash that must move exactly when they would change. `''` rather than undefined for an unpicked name too, since the hash serializes the result and JSON.stringify drops an undefined value outright. */
+/** The property this setting reads a per-card color from: the picked name while its dropdown reads `property`, else `''`. One rule for the card data that resolves the colors and the render hash that must move exactly when they would change. `''` rather than undefined for an unpicked name too, since the hash serializes the result and JSON.stringify drops an undefined value outright. */
 export function colorPropertyName(
   setting: ViewColorSetting,
   settings: ResolvedSettings
@@ -164,14 +164,14 @@ function classGroup(setting: ViewColorSetting): readonly string[] {
   return group;
 }
 
-/** The preset and custom colour a Property setting paints the cards its property leaves uncoloured with: the layout's saved default settings, else the built-in default. */
+/** The preset and custom color a Property setting paints the cards its property leaves uncolored with: the layout's saved default settings, else the built-in default. */
 export function resolvePropertyFallback(
   setting: ViewColorSetting,
   template: SettingsTemplate | undefined
 ): { value: string; custom: string } {
   const templateValue = template?.[setting.key];
   const allowed: readonly string[] = VALID_VIEW_VALUES[setting.key];
-  // Screened against the option list where the value becomes a class name, though load cleanup already resets an invalid stored enum: a string outside the list would stick as a class nothing removes, or throw out of classList.add. Screened against `property` itself because a fallback that reads the property again would leave those cards with no colour at all.
+  // Screened against the option list where the value becomes a class name, though load cleanup already resets an invalid stored enum: a string outside the list would stick as a class nothing removes, or throw out of classList.add. Screened against `property` itself because a fallback that reads the property again would leave those cards with no color at all.
   if (
     templateValue !== undefined &&
     templateValue !== 'property' &&
@@ -184,11 +184,11 @@ export function resolvePropertyFallback(
 }
 
 /**
- * Swap the `dynamic-views-{stem}-*` class on `el` and write the custom colour.
+ * Swap the `dynamic-views-{stem}-*` class on `el` and write the custom color.
  *
- * The trimmed colour is screened by isCssColor() (CSS.supports), and only a value that passes is written — hex, rgb(), hsl(), a named colour and var(--token) all do, var() unvalidated. An empty or unparseable value removes the variable instead, so the arm's declared fallback renders.
+ * The trimmed color is screened by isCssColor() (CSS.supports), and only a value that passes is written — hex, rgb(), hsl(), a named color and var(--token) all do, var() unvalidated. An empty or unparseable value removes the variable instead, so the arm's declared fallback renders.
  *
- * `property` writes the fallback's preset class and custom colour instead, read from `template` by resolvePropertyFallback(), plus the Property class beside them.
+ * `property` writes the fallback's preset class and custom color instead, read from `template` by resolvePropertyFallback(), plus the Property class beside them.
  */
 export function applyColorSetting(
   el: HTMLElement,
@@ -218,7 +218,7 @@ export function applyColorSetting(
   // custom property substitutes as nothing, which makes `var(--x, fallback)`
   // invalid rather than triggering the fallback. An unparseable one substitutes
   // fine and poisons the consumer at computed-value time instead — which for the
-  // shadow tiers means no shadow at all rather than a wrong colour. Screening
+  // shadow tiers means no shadow at all rather than a wrong color. Screening
   // both here lets every arm's declared fallback be what actually renders.
   const candidate = paintedValue === 'custom' ? paintedCustom.trim() : '';
   const usable = isCssColor(candidate) ? candidate : '';
@@ -248,14 +248,14 @@ const CARD_OVERRIDE_TARGETS: readonly {
 );
 
 /**
- * Write the per-card colour overrides `data-transform` resolved, clearing any
+ * Write the per-card color overrides `data-transform` resolved, clearing any
  * the card no longer carries.
  *
  * Every Property-capable setting is walked rather than only the keys present,
  * because a surgical update reuses the card element: a variable left behind
  * from the previous data would keep painting after the property lost its value.
  *
- * Every variable travels with its marker class: the Property arms are gated on the marker as well as on the container's Property class, so a card whose property holds no colour carries no marker and keeps the fallback preset the container paints every card with.
+ * Every variable travels with its marker class: the Property arms are gated on the marker as well as on the container's Property class, so a card whose property holds no color carries no marker and keeps the fallback preset the container paints every card with.
  */
 export function applyCardColorOverrides(
   cardEl: HTMLElement,

@@ -1,8 +1,8 @@
 ---
 title: Image navigation
-description: Card cover image slideshow — navigation, gesture detection, animation, the per-element frame record, native frame preloading with its blob fallback and the reasons behind its scheduling, failed image recovery, and visibility reset.
+description: Card cover image slideshow — navigation, gesture detection, animation, the per-element frame record, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-27
 ---
 # Image navigation
 
@@ -10,7 +10,7 @@ See also: [`odkb/webkit-compositor-constraints.md`](https://github.com/churnish/
 
 ## Overview
 
-The slideshow system enables multi-image navigation on card covers in Grid and Masonry views. All four cover positions are eligible — top, bottom, left and right. It supports arrow clicks, trackpad/wheel gestures, and touch swipes with animated transitions between images. The system spans two files: `src/core/slideshow.ts` (navigator, gesture detection, animation, preload, external blob cache) and `src/core/hover-and-touch.ts` (hover and touch interaction utilities). The renderer (`src/bases/shared-renderer.ts`) wires up the shared slideshow functions and registers each multi-image surface with the shared visibility reset IntersectionObserver in `src/core/multi-image-nav.ts`.
+The slideshow system enables multi-image navigation on card covers in Grid and Masonry views. All four cover positions are eligible — top, bottom, left and right. It supports arrow clicks, trackpad/wheel gestures, and touch swipes with animated transitions between images. The system spans two files: `src/core/slideshow.ts` (navigator, gesture detection, animation, preload, external image status probe) and `src/core/hover-and-touch.ts` (hover and touch interaction utilities). The renderer (`src/bases/shared-renderer.ts`) wires up the shared slideshow functions and registers each multi-image surface with the shared visibility reset IntersectionObserver in `src/core/multi-image-nav.ts`.
 
 ### Relationship to the image viewer
 
@@ -25,7 +25,7 @@ The two share the global `brokenImageUrls` skip set, the only record of failed f
 
 | File                             | Role                                                                  |
 | -------------------------------- | --------------------------------------------------------------------- |
-| `src/core/slideshow.ts`        | Navigator, gesture detection, animation, preload, external blob cache |
+| `src/core/slideshow.ts`        | Navigator, gesture detection, animation, preload, external image status probe |
 | `src/core/multi-image-nav.ts`  | Touch swipe-to-advance, hover scrub helpers, visibility reset IO |
 | `src/core/multi-image-icon.ts` | Corner icon hidden state: exclusivity slot, restore, shared scroll listener |
 | `src/core/frame-state.ts`      | Which frame each multi-image `<img>` shows or awaits; the one write path for scrub and Slide `src` — see [Frame record](#frame-record-frame-statets) |
@@ -125,18 +125,18 @@ Next image is `visibility: hidden` when not animating (empty `src` would show br
 
 ## Frame record (`frame-state.ts`)
 
-The Slide pair above, and a scrub surface's pair, reuse two `<img>` elements for every frame, so an element's `src` cannot say which entry of the image set it holds: a blob URL, a raw URL read back in its serialized form and a cleared `src` all differ from the entry itself. `src/core/frame-state.ts` keeps that answer in a module-scope `WeakMap` keyed by element, one `FrameEntry` per element:
+The Slide pair above, and a scrub surface's pair, reuse two `<img>` elements for every frame, so an element's `src` cannot say which entry of the image set it holds: a raw URL read back in its serialized form, a cleared `src`, and an element waiting on a download that still carries the previous frame's source all differ from the entry itself. `src/core/frame-state.ts` keeps that answer in a module-scope `WeakMap` keyed by element, one `FrameEntry` per element:
 
 | Field | Holds |
 |---|---|
 | `raw` | The image set's own entry — the frame the element shows or waits on |
-| `src` | Exactly what the element was given for it, a blob URL or the raw URL — or `null` while the frame waits on its download |
+| `src` | Exactly what the element was given for it — or `null` while the frame waits on its download |
 
 **The one write path for scrub and Slide `src`.** Every write to those elements' `src` goes through three writers, which keep the record in step with it:
 
 | Writer | Effect |
 |---|---|
-| `assignFrame(el, raw, src, { keepLoading })` | Sets `src` and records the frame, unhides the element, and ends `scrub-loading` unless `keepLoading` leaves it for the caller's own `load` listener |
+| `assignFrame(el, raw, src)` | Sets `src` and records the frame, unhides the element, and ends `scrub-loading` |
 | `awaitingFrame(el, raw)` | Records the frame with `src: null` and adds `scrub-loading`, leaving `src` alone |
 | `clearFrame(el)` | Empties `src`, forgets the frame and ends `scrub-loading`. An element already empty is left alone, since rewriting an empty `src` fires another `error` |
 
@@ -336,7 +336,7 @@ Each mounted multi-image card owns one `PreloadState` (`src/core/slideshow.ts`),
 Only one card's state may pull new downloads at a time, tracked by the module-scope `activePreload` reference. `claimPreload(state)` takes that slot unconditionally — even for a card with nothing left to fetch — because the interaction that calls it is itself the signal that the user has moved on to this card:
 
 - **Preemption.** A card that loses the slot is not interrupted mid-load — a load in flight runs to its end, since its result is still used — but each worker checks `activePreload === state` between dequeues, so it stops pulling the *next* URL once preempted. Its demand, the frame on screen, is still taken.
-- **Resume.** Each claim snapshots the frames cold at that moment — skipping warm, broken, in-flight, held and shown ones — and loads each once, nearest first. A frame that fails without an HTTP status, or natively while an element holds it, or whose fallback blob is evicted, during a claim is loaded on the next claim.
+- **Resume.** Each claim snapshots the frames cold at that moment — skipping warm, broken, in-flight, held and shown ones — and loads each once, nearest first. A frame whose native load fails while an element holds it, or whose status probe finds no HTTP error, during a claim is loaded on the next claim.
 - **Concurrency cap.** A card runs at most `PRELOAD_CONCURRENCY` (2) workers: `claimPreload` spawns at most `PRELOAD_CONCURRENCY - work.running` new ones, so a re-claim while a preempted worker is still finishing its current load never exceeds the cap. Two rather than the whole set, because starting every frame at once was measurably worse on a phone, where the frame the user is about to reach competes with all the others for the same radio: on an iPhone with an 8-image card, the swipe landed before index 1 had arrived and showed the placeholder.
 - **Idempotent.** `claimPreload` returns whether it actually started new work. Claiming an already-saturated active card, or a state with nothing left to load, returns `false` — but the claim still takes the slot, so it still bumps the previous holder.
 - **Stall release.** A load that outlives `PRELOAD_STALL_MS` (30s) frees its slot and keeps running, and a late result is still used. A popout closing mid-load leaves its `Image` unsettled, with neither `load` nor `error`: the stall frees that slot, while the card's `signal` aborts with the leaf.
@@ -347,7 +347,7 @@ Scheduling is **preemption**, chosen on purpose: only the card most recently int
 
 - **Motivation**: on a slow iPhone connection, a pair of workers per card split the bandwidth evenly, so the card on screen got half while the card the user had left kept fetching images they rarely return to.
 - **Rejected alternatives**: a three-tier priority queue (in flight, most recent, the rest) and a standalone global cap on loads in flight. The tiers collapse — a load in flight is never canceled, since its result is still used, so "started wins" holds on its own — and ordering a queue presupposes a cap to create one. Preemption bounds the fan-out without either.
-- **A snapshot, not a live scan**: each claim fetches the frames cold at that moment, once each. A frame the blob fallback cached can be evicted by the same card's later fallbacks, and picking until nothing is cold would download it again on every claim.
+- **A snapshot, not a live scan**: each claim fetches the frames cold at that moment, once each, so nothing its own loads do can send it back over a frame it has already fetched.
 - **Card-scoped, whole set**: `setupImagePreload()` takes the card element, so hovering anywhere on the card warms its set, and a claim warms the whole set rather than the next frame — two at a time, outward from the frame the user last navigated to (index 0 until then, and again after a reset), right then left at each distance (`outwardOrder()`), wrapping when that navigation wraps. Do not narrow it to the image, make it lazy, or drop hover intent's move requirement: entry alone is not intent, since a card scrolling under a stationary pointer fires `pointerenter` without the user aiming at anything (see [Hover intent integration](#hover-intent-integration)).
 
 Verified on desktop in a popout by counting requests per card, when workers still fetched through `requestUrl`: two cold cards claimed in the same tick sent exactly 2 requests for the first and every frame of the second; hovering the first again sent its remaining frames, none repeated; a bare pointer move inside an already armed card sent none; and opening the image viewer on a never-hovered card, in the same tick as another card's hover claim, cut that card off after its 2 requests in flight with 3 frames left, and fetched the viewed card's whole set.
@@ -377,7 +377,7 @@ Automatic recovery never claims. The Slide navigator's recovery — the first-im
 
 **Observed**: 2026-09-26, Electron 43; macOS Safari 27.
 
-A worker loads every frame, vault or web, through an `Image` built on the card's own window (`loadNatively`). `requestUrl` is only the fallback after a native failure — see [Failures](#failures).
+A worker loads every frame, vault or web, through an `Image` built on the card's own window (`loadNatively`). `requestUrl` only probes a frame's HTTP status after a native failure — see [Failures](#failures).
 
 - **Downloads are shared within one document only.** A detached `Image` and an attached `<img>` given the same URL share one request, and the `<img>` paints from it. Across windows they never share, even though every window runs in one renderer process: a main-window `Image` plus a popout `<img>` make two requests, while an `Image` built from the popout's own window makes one. Hence `win`.
 - **The element joins the load.** A frame the user navigated to with no ready source becomes the card's demand. The worker that takes it settles the demand `native` the moment its load starts, and the element is handed the raw URL to stream that same download, rather than waiting for the file to finish.
@@ -388,20 +388,20 @@ A worker loads every frame, vault or web, through an `Image` built on the card's
 
 **Observed**: 2026-09-26, Electron 43; macOS Safari 27.
 
-An `<img>` already showing a picture keeps painting it until the new `src` is complete, and never streams the new one, in Blink and WebKit alike. So `showRequestedFrame` empties the element before handing it an external raw URL — from `focusFrame`'s `{ src }`, or a `native` or `transient` outcome.
+An `<img>` already showing a picture keeps painting it until the new `src` is complete, and never streams the new one, in Blink and WebKit alike. So `showRequestedFrame` empties the element before handing it an external raw URL — from `focusFrame`'s `{ src }`, or a `native` or `transient` outcome, the only sources a frame can be shown from.
 
 - **Empty, then assign.** `el.removeAttribute('src')` just before `assignFrame` fires no `error`. The emptied element paints the new picture's rows as they arrive, and a memory-cached URL still reads `complete` true synchronously. The removal is the one `src` write outside `frame-state.ts`'s writers.
 - **No placeholder.** A streamed frame leaves `scrub-loading` off: its own first rows replace the previous picture.
-- **Blobs still wait.** A `cached` outcome arrives whole, so it keeps `scrub-loading` until its `load`, as before. Vault frames keep their own path.
+- **Vault frames never wait.** A vault frame is always ready, so it never becomes a demand, and it is assigned its raw URL as it is.
 - **Moving on cancels nothing the worker holds.** When an `<img>`'s `src` changes mid-download, Chromium aborts the old request unless another client in the document holds that URL — the worker's `Image` does — and WebKit never aborts it.
 
 ### Held loads
 
 **Observed**: 2026-09-26, Electron 43; macOS Safari 27.
 
-While an `Image` that loaded a URL is still referenced, an `<img>` in the same document given that URL reads `complete` true synchronously. Its first decode takes 15–33ms, the same as a blob, and there is no new request, even for a `no-store` response — through forced GCs too. Once nothing references it and a GC runs, a `no-store` URL is requested again, and a cacheable one comes from the HTTP cache, reading `complete` false synchronously.
+While an `Image` that loaded a URL is still referenced, an `<img>` in the same document given that URL reads `complete` true synchronously. Its first decode takes 15–33ms, the same as a `blob:` URL's, and there is no new request, even for a `no-store` response — through forced GCs too. Once nothing references it and a GC runs, a `no-store` URL is requested again, and a cacheable one comes from the HTTP cache, reading `complete` false synchronously.
 
-- **Only the slot holder pins.** The card holding the slot keeps its frames' `Image`s in `nativeLoads`, so its swaps read complete at once. That is up to 9 encoded frames of one card (`MAX_MULTI_IMAGES - 1`), with no byte bound — phone photos can run 5–10MB each. The blob cache had a 64MB mobile / 256MB desktop ceiling, but only one card is ever pinned.
+- **Only the slot holder pins.** The card holding the slot keeps its frames' `Image`s in `nativeLoads`, so its swaps read complete at once. That is up to 9 encoded frames of one card (`MAX_MULTI_IMAGES - 1`), with no byte bound — phone photos can run 5–10MB each — but only one card is ever pinned.
 - **Released on the next claim.** When another card claims, `claimPreload` drops the previous holder's entries whose `img.complete` is true: loaded, errored, or orphaned by a closed popout, which leaves the `Image` complete with `naturalWidth` 0 and no event. An entry still in flight, stalled ones included, is dropped as it settles. Abort drops them all.
 - **After a release.** A frame never shown is pickable again, and a worker re-warms it on the card's next claim — from the HTTP cache, or anew for a `no-store` host. A frame an element was shown stays in `native` and unpickable, and its element re-fetches it on its next show, through the emptied-element path.
 
@@ -412,10 +412,10 @@ A native `error` cannot tell a broken image from a dropped connection, so a work
 | The failed frame | What follows |
 |---|---|
 | Held by an element (`native`) | Deleted from `native` and deferred, with no fetch. An element that reported the failure put the frame in `brokenImageUrls`, which pick and ready check first; one that moved on leaves it to a background retry on the next claim. Neither depends on which `error` fires first |
-| Held by no element | `getExternalBlobUrl` fetches it through `requestUrl`: `broken` marks it broken and splices it through `onBroken`, `cached` warms the blob, `transient` defers it. A demand that arrived while the fallback ran takes its outcome |
+| Held by no element | `probeExternalImageStatus` asks the host for its HTTP status — see [External image status probe](#external-image-status-probe): `broken` marks it broken and splices it through `onBroken`, `transient` defers it. A demand that arrived while the probe ran takes its outcome, and its element streams the raw URL unless it is `broken` |
 
 - **Slide covers mark, they do not splice.** A frame given raw to a Slide cover's element that then fails is marked broken by the navigator (`moveOnFromIncoming`, `watchShownFrame`) and stays in the set.
-- **Where splices come from now.** Background-prefetch failures, through the fallback's `broken`, and scrub-surface frame recovery (`setupFrameRecovery`).
+- **Where splices come from now.** Background-prefetch failures, through the status probe's `broken`, and scrub-surface frame recovery (`setupFrameRecovery`).
 
 ## Navigation methods
 
@@ -453,34 +453,34 @@ The observer is built from `getOwnerWindow(el).IntersectionObserver`, so a popou
 
 `reset()` returns early if `isAnimating` is true. Otherwise it finds the first non-broken image index, sets `currentIndex`, clears `lastWrapFromFirstTimestamp` and updates the current image `src`. It also fires the `onSlideChange` callback via a `load` event listener on the current image after setting the new `src`.
 
-## External blob cache
+## External image status probe
 
-The blob cache holds only the frames whose native load failed and `requestUrl` (Obsidian API, bypasses CORS) then served, each as a same-origin `blob:` URL. The warm frames a swap reads at once are the [held loads](#held-loads) instead.
+A native image `error` cannot tell a dead image from a dropped connection. When a worker's native load of a frame no element holds fails, `probeExternalImageStatus` asks the host for the frame's HTTP status through `requestUrl` (Obsidian API, bypasses CORS), so background preloading can splice a dead frame out of the card's set.
 
-- **Why the fallback is `requestUrl`.** It answers what a native `error` cannot: it tells a broken image (an HTTP status) from a dropped connection, and it reaches hosts that refuse browser image requests. `requestUrl` sends `Sec-Fetch-Dest: empty`; browser image loads send `Sec-Fetch-Dest: image` and `Sec-Fetch-Site: cross-site`; neither sends `Referer` (measured).
-- **Not a re-download guard.** A repeat `<img>` load of the same cross-origin URL completes in ~0ms with no network request at all, so the browser already caches it; the once-claimed `Cache-Control: no-cache` behavior does not hold up under measurement.
+- **It never shows a frame.** A picture that will not load natively is not shown, as in Obsidian's own embeds. The probe once copied the image's bytes into a same-origin `blob:` URL instead; measured on desktop and Android across 20 hosts, that copy rescued no real image, and it was removed with its byte-capped cache.
+- **HEAD first.** `requestUrl({ url, method: 'HEAD', throw: false })` learns the status without downloading the image. A host that answers HEAD with 405 or 501 does not support the method, which says nothing about the image, so the probe asks once more with GET and leaves its body unread.
+- **`throw: false` returns the status.** Without it, Obsidian's `requestUrl` rejects every status of 400 or above with an Error carrying a numeric `status`; with it, the status comes back on the response. A network failure — timeout, dropped connection, DNS — rejects without a status either way (desktop rejects with a bare string). A rejection that does carry a status is still read as the host's answer.
+- **Why a 2xx answer is not a verdict.** Some hosts refuse browser image requests yet answer `requestUrl`: browser image loads send `Sec-Fetch-Dest: image` and `Sec-Fetch-Site: cross-site`, `requestUrl` sends `Sec-Fetch-Dest: empty`, and neither sends `Referer` (measured). The image exists, but the engine will not load it.
 
-| State                  | Type                                        | Purpose                                            |
-| ---------------------- | -------------------------------------------- | -------------------------------------------------- |
-| `externalBlobCache`    | `Map<string, CachedBlob>`                    | Original URL to blob URL mapping; entries carry byte size for eviction |
-| `pendingFetches`       | `Map<string, Promise<ExternalBlobResult>>`   | Deduplicates concurrent fetch requests             |
-| `failedValidationUrls` | `Set<string>`                                | URLs that failed image validation (no retry)       |
-| `isCleanedUp`          | `boolean`                                    | Prevents orphaned blob URLs from in-flight fetches |
+| Answer | Outcome | What follows |
+|---|---|---|
+| Status 400 or above (after the GET retry for 405 and 501) | `broken` | Marked broken and spliced through `onBroken`; remembered for the plugin session |
+| Status below 400 | `transient` | Deferred to the next claim, which loads it natively again and probes it again on another failure |
+| Rejection with no status | `transient` | Same as above |
+| Probe after unload, or answered after it | `transient` | Nothing recorded |
 
-`getExternalBlobUrl` returns a discriminated `ExternalBlobResult` rather than a bare blob URL: `{ kind: 'cached', blobUrl }` for a hit or a non-external URL, `{ kind: 'broken' }` when the image itself is unusable, and `{ kind: 'transient' }` for a failure worth retrying on the next preload claim.
+| State | Type | Purpose |
+|---|---|---|
+| `pendingProbes` | `Map<string, Promise<ExternalImageStatus>>` | Deduplicates concurrent probes of one URL |
+| `brokenStatusUrls` | `Set<string>` | URLs a probe found dead, answered `broken` for the plugin session without a request |
+| `isCleanedUp` | `boolean` | Set on unload, so a worker of the unloaded module sends no further request and a probe in flight records nothing |
 
-Only the workers' fallback fills the cache, so it holds frames 1 onward whose native load failed — never the image a card is already displaying. Copying that image too, on every card image load, was measured and removed:
+`brokenStatusUrls` outlives `brokenImageUrls`: a card's next draw clears its frames from `brokenImageUrls` and tries each natively again, and a frame the host already called dead is spliced again with no second request.
+
+Only the workers call the probe, so it runs only for frames 1 onward whose native load failed — never for the image a card is already displaying, whose failure its element reports. Copying that image on every card load, before the probe existed, was measured and removed:
 
 - **It duplicated what the engine already does.** Navigating back to the displayed image re-serves it from the engine's own cache: instant on iPhone, and on the Mac a scrub back to it cleared its loading state before the next painted frame.
 - **On iOS it was a second full download.** `requestUrl` is a native request outside WKWebView's HTTP cache. Opening a 40-card view queued 40 such downloads, served about one at a time, and a swipe's preload waited behind them — none of its frames arrived within 33s, and in an earlier run they hit the 60s request timeout. Without the copy, the same swipe warmed a 9-image card in 11s.
-
-The same second download no longer arises for preloads either: a worker's load is an ordinary image request in the card's own document, which the element shown the frame shares, and `requestUrl` runs only after it fails.
-
-Eviction runs when admitting a blob would take the cache past `BLOB_CACHE_LIMIT` (150) entries or its byte ceiling (64MB mobile, 256MB desktop), and frees it down to `BLOB_CACHE_LOW_WATER` (80%) of both — under 120 entries, with the incoming blob's bytes counted against 80% of the byte ceiling:
-
-- **Oldest first, displayed ones skipped.** One query per open document collects every `blob:` `src` an `<img>` carries, then a single walk of the cache, in insertion order, revokes each blob not among them until the incoming one fits.
-- **Why a low-water mark.** Freeing only what the incoming blob needed left the cache at its ceiling, so every fetch after the first eviction queried every open document again.
-- **Overshoot over blanking.** If what remains is all on screen, or the incoming blob alone exceeds the ceiling, the cache overshoots rather than revoke a URL a card is displaying.
 
 ## Cleanup
 
@@ -499,12 +499,10 @@ Abort behavior:
 
 `cleanupImageCaches()`:
 
-- Sets `isCleanedUp = true` (prevents orphaned blob URLs from in-flight fetches completing after cleanup)
-- Resets the document provider
-- Revokes all blob URLs via `URL.revokeObjectURL()`
-- Clears `externalBlobCache`, `pendingFetches`, `failedValidationUrls`, `brokenImageUrls`
+- Sets `isCleanedUp = true`, so a worker still running in the unloaded module sends no further request and a probe in flight records nothing
+- Clears `pendingProbes`, `brokenStatusUrls`, `brokenImageUrls`
 
-`initImageCaches()` on plugin load: resets the `isCleanedUp` flag and the document provider, and clears `brokenImageUrls`.
+`initImageCaches()` on plugin load: resets the `isCleanedUp` flag and clears `brokenImageUrls`.
 
 ## Constants
 
@@ -521,8 +519,7 @@ Abort behavior:
 | `WHEEL_DECAY_MIN_EVENTS` | 5     | Events before decay is confirmed                  |
 | `WHEEL_RESUME_RATIO`     | 3     | Acceleration ratio for new gesture detection      |
 | `WHEEL_RESUME_DELTA`     | 15    | Absolute acceleration threshold                   |
-| `BLOB_CACHE_LIMIT`       | 150   | Max external blob URL cache entries               |
-| `BLOB_CACHE_LOW_WATER`   | 0.8   | Share of both ceilings eviction frees the cache down to |
+| `HEAD_UNSUPPORTED_STATUSES` | 405, 501 | Statuses a host that does not support HEAD answers it with; the probe retries them with GET |
 | `PRELOAD_CONCURRENCY`    | 2     | Preload workers per card                          |
 | `PRELOAD_STALL_MS`       | 30000 | Time a preload may hold its slot without a result (ms) |
 | `SCROLL_THROTTLE_MS`     | 100   | Scroll event throttle for icon restore (ms)       |
@@ -532,11 +529,11 @@ Abort behavior:
 1. **Single animation at a time.** `isAnimating` is a boolean, not a counter. `finishAnimation()` is idempotent (returns early if `!isAnimating`).
 2. **Broken frames skipped before navigation.** `firstUnbrokenIndex()` reads `brokenImageUrls`, and gives up after checking every entry or on landing back on the frame on screen.
 3. **Undo window cleared on any non-wrap navigation.** `lastWrapFromFirstTimestamp` is set only on First-to-Last wrap, nulled on all other navigations.
-4. **A prefetch failure removes a frame only when its fallback finds the image unusable** — failed decoding or an HTTP error status. A timeout or dropped connection leaves it in place, and a failed load of a frame an element holds is that element's to report: the Slide navigator marks it broken without splicing, and a scrub surface's frame recovery splices it.
+4. **A prefetch failure removes a frame only when its status probe finds the image unusable** — an HTTP error status. A timeout or dropped connection leaves it in place, and a failed load of a frame an element holds is that element's to report: the Slide navigator marks it broken without splicing, and a scrub surface's frame recovery splices it.
 5. **Current image always has higher z-index.** Role classes (and thus z-index) are swapped only in `finishAnimation()`, never mid-animation.
 6. **Gesture accumulation reset on direction change.** `sign(deltaX)` change triggers immediate full reset — always intentional.
 7. **Decay phase recovery requires both 5+ events AND meaningful acceleration.** Both `WHEEL_DECAY_MIN_EVENTS` and `WHEEL_RESUME_RATIO`/`WHEEL_RESUME_DELTA` must be satisfied to detect a new gesture.
-8. **Blob URLs revoked and caches cleared on unload.** `isCleanedUp` flag prevents orphaned blob URLs from completing fetches after cleanup.
+8. **Probe state cleared on unload.** `isCleanedUp` turns away every probe after cleanup, and a probe in flight records nothing once it answers.
 9. **Touch direction mapping inverted vs trackpad.** Swipe right = previous (natural scrolling), positive deltaX = next (trackpad convention).
 10. **Visibility reset only on hidden-to-visible transition.** `wasHidden` flag prevents reset on initial intersection or repeated visible states.
 11. **On hover-capable devices the wheel listener lives only while the card holds hover intent.** `setupSwipeGestures` attaches it on its own hover intent's activate and removes it on deactivate; where `canHover()` is false it attaches for good.
@@ -545,5 +542,5 @@ Abort behavior:
 14. **One `activeIndicator` in the codebase.** It lives only in `multi-image-icon.ts`; only Scrub mutates it now that Slide is desktop-only. A second copy would silently break exclusivity across cards.
 15. **Worker loads are built on the card's own window.** `new work.win.Image()`, never the main window's: a download is shared between clients of one document only, so any other window's `Image` downloads the frame a second time.
 16. **Only the slot holder keeps its loads.** Another card's claim drops the previous holder's complete entries, an entry in flight goes as it settles, and abort drops them all, so the frames pinned in memory are never more than one card's.
-17. **An external raw URL handed to an element is always recorded in `native`.** `focusFrame` and `unclaimedSrc` both mark it, so no worker downloads the frame again and a worker's failure of it never reaches the fallback.
-18. **The blob cache holds fallback frames only.** `getExternalBlobUrl` runs only after a worker's native load of a frame no element holds has failed.
+17. **An external raw URL handed to an element is always recorded in `native`.** `focusFrame` and `unclaimedSrc` both mark it, so no worker downloads the frame again and a worker's failure of it never reaches the status probe.
+18. **The status probe never supplies a source.** `probeExternalImageStatus` runs only after a worker's native load of a frame no element holds has failed, and answers `broken` or `transient` alone: every frame an element shows is its raw URL.

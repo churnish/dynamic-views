@@ -1,4 +1,4 @@
-/** Fixtures the multi-image suites share: pointer dispatch, microtask draining, the dual-image embed every navigator and swipe runs on, and the card's preload state and broken handler. */
+/** Fixtures the multi-image suites share: pointer dispatch, microtask draining (re-exported from async.ts), the dual-image embed every navigator and swipe runs on, and the card's preload state and broken handler. */
 
 import { assignFrame } from '../../src/core/frame-state';
 import {
@@ -19,14 +19,8 @@ export function firePointer(
   );
 }
 
-/**
- * Let `hops` microtasks run, one per await. Microtasks only, so it also advances a promise chain under fake timers.
- *
- * The default is enough for a blob-cache download to resolve, validate and cache, and for the display path waiting on it to follow.
- */
-export async function flushMicrotasks(hops = 50): Promise<void> {
-  for (let i = 0; i < hops; i++) await Promise.resolve();
-}
+// Lives in the generic async helpers, re-exported for the multi-image suites that import it from here
+export { flushMicrotasks } from './async';
 
 /**
  * A `.dynamic-views-image-embed` holding the two frame elements by role, appended to `parent` in the shape renderSlideshow and renderImage build.

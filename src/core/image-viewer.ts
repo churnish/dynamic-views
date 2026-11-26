@@ -17,14 +17,9 @@ import {
 import { GESTURE_TIMEOUT_MS, VIEWER_DISMISS_SUPPRESS_MS } from './constants';
 import { awaitsFrame, frameRaw } from './frame-state';
 import { registerHistoryBack } from './history-back';
-import { getImageDisplayName, isExternalUrl } from './image';
+import { getImageDisplayName } from './image';
 import { brokenImageUrls, markImageBroken } from './image-loader';
-import {
-  focusFrame,
-  getCachedBlobUrl,
-  showFrameUnclaimed,
-  type PreloadState,
-} from './slideshow';
+import { focusFrame, showFrameUnclaimed, type PreloadState } from './slideshow';
 import {
   canHoverInput,
   isHoverPointer,
@@ -627,7 +622,7 @@ export function handleImageViewerTrigger(
 /**
  * Where the frame a card's image is on sits in the image set, and whether the image still waits on that frame rather than holding it. -1 when nothing names an entry of the set.
  *
- * The image's frame record names the entry whatever its `src` reads — a blob after a native failure, a raw URL in serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. Read from the card's own element, never the clone: the record is keyed by element. Only an image whose record names no entry of the set — it has none, or the frame it names was spliced out as broken, which leaves an image still waiting on it holding the frame before — falls back to matching its `src`, in the four forms an entry can take there.
+ * The image's frame record names the entry whatever its `src` reads — a raw URL in serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. Read from the card's own element, never the clone: the record is keyed by element. Only an image whose record names no entry of the set — it has none, or the frame it names was spliced out as broken, which leaves an image still waiting on it holding the frame before — falls back to matching its `src`, as the getter serializes it or as the attribute reads back.
  */
 function locateCardFrame(
   embedEl: HTMLElement,
@@ -642,13 +637,7 @@ function locateCardFrame(
   }
   const src = cardImg.src;
   const rawSrc = cardImg.getAttribute('src') ?? '';
-  const index = imageSet.findIndex(
-    (u) =>
-      u === src ||
-      u === rawSrc ||
-      getCachedBlobUrl(u) === src ||
-      getCachedBlobUrl(u) === rawSrc
-  );
+  const index = imageSet.findIndex((u) => u === src || u === rawSrc);
   return { index, awaited: false };
 }
 
@@ -720,20 +709,17 @@ function openImageViewer(
   const awaitedIndex = cardFrame.awaited ? foundIndex : -1;
   let currentIndex = foundIndex < 0 ? 0 : foundIndex;
 
-  // The original URL, kept across the blob swap below and across navigation. The titlebar and the YouTube upgrade need the durable address, and `imgEl.src` is not it: the card's own image usually holds its raw URL, and a blob only after a native failure. The located entry is that image's raw URL by construction; the fallback only serves cards with no navigable set, whose src is never swapped.
+  // The frame's set entry, kept across navigation. The titlebar and the YouTube upgrade need the entry itself, and `imgEl.src` is not it: the getter reads a raw URL back serialized, and an image waiting on a frame still carries the previous frame's source. The located entry is that image's raw URL by construction; the fallback only serves cards with no navigable set.
   let currentRawUrl =
     foundIndex >= 0 && imageSet ? imageSet[foundIndex] : imgEl.src;
 
-  // Resolve the titlebar name from the durable URL — blob: URLs have no basename
+  // Resolve the titlebar name from the set entry, since an image waiting on a frame still carries the previous frame's source
   const displayName =
     imgEl.title || imgEl.alt || getImageDisplayName(currentRawUrl);
 
   if (awaitedIndex >= 0) {
     // Emptied before the clone mounts: the frame the card left must never paint, and the image stays hidden until the awaited frame's own source, which the frame scheduler supplies once setup succeeds, has loaded. Removed rather than set empty, which fires an error of its own.
     imgEl.removeAttribute('src');
-  } else if (isExternalUrl(imgEl.src)) {
-    // Use cached blob URL for external images to avoid re-fetching
-    imgEl.src = getCachedBlobUrl(imgEl.src);
   }
 
   /**
@@ -754,7 +740,7 @@ function openImageViewer(
       if (!imgEl.isConnected || cloneEl.dataset.closing) return; // Closing, closed, or removed by cleanupAllViewers
       if (currentIndex !== indexAtStart) return; // Arrow-navigated away
       if (currentRawUrl !== rawUrl) return; // Superseded by a later swap
-      imgEl.src = getCachedBlobUrl(fullUrl);
+      imgEl.src = fullUrl;
       // Recorded so a later probe for this frame can tell it has been superseded. The titlebar deliberately keeps the name it opened with: it is a label, not an address, and rewriting it mid-view to a different rung is visible noise.
       currentRawUrl = fullUrl;
     });
@@ -1124,7 +1110,7 @@ function openImageViewer(
       const openingIndex = currentIndex;
 
       /**
-       * Shows the frame at `index` through the frame scheduler: `focusFrame` with the claim, then the frame's source at once, or once its download settles — its blob when cached, a retry past it when broken, its raw URL when a worker is fetching it or after a transient failure. Whichever source it gets, the picture shows only once its file is complete.
+       * Shows the frame at `index` through the frame scheduler: `focusFrame` with the claim, then the frame's source at once, or once its download settles — a retry past it when broken, its raw URL when a worker is fetching it or after a transient failure. Whichever source it gets, the picture shows only once its file is complete.
        *
        * `opening` marks the open's own fetch of the frame the card waits on, which is not a step: it keeps the name the open resolved for the titlebar. The picture otherwise shows exactly as a step's does, under the chrome the open has already revealed for it.
        */
@@ -1194,11 +1180,7 @@ function openImageViewer(
             void request.pending.then((result) => {
               // Applies only while this step is still live — a later step, the close's navStep?.abort(), and teardown all abort it
               if (step.signal.aborted || !imgEl.isConnected) return;
-              if (result.kind === 'cached') {
-                assignSource(() => {
-                  imgEl.src = result.blobUrl;
-                });
-              } else if (result.kind === 'broken') {
+              if (result.kind === 'broken') {
                 onNavError();
               } else {
                 assignSource(() =>

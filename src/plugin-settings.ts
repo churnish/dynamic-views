@@ -539,9 +539,6 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             [
               (button) =>
                 button.setButtonText('Reset').onClick(async () => {
-                  // Single save — clearSettingsTemplates() deletes both keys at
-                  // once, so a failure partway through cannot leave one view type
-                  // reset and the other holding its stale template.
                   try {
                     await this.plugin.persistenceManager.clearSettingsTemplates();
                   } catch (error) {

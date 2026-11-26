@@ -21,20 +21,20 @@
 .dynamic-views.dynamic-views-card-border-color-custom .card {
   --card-border-color: var(
     --dynamic-views-card-border-color-custom,
-    var(--dynamic-views-background-modifier-border)
+    #{$card-border-default}
   );
 }
-/* Property — gated, like every Property arm, on the card's marker, which only a card that resolved a colour carries; the rest keep the fallback preset's arm above, which the container carries beside the Property class. --card-border-color already declares on .card, so the per-card variable needs no relocation. The Faint fallback, the setting's default, covers a note value naming an unresolvable var(), which passes the renderer's colour screen: nothing above .card declares --card-border-color, so without it the border has no colour and disappears. */
+/* Property (gating rule in _color-presets.scss). --card-border-color already declares on .card, so the per-card variable needs no relocation. The default fallback covers a note value naming an unresolvable var(), which passes the renderer's color screen: this arm replaces the card's own default declaration, and without a fallback it leaves --card-border-color invalid at computed-value time, which does not fall back to that default, so the border disappears. */
 .dynamic-views.dynamic-views-card-border-color-property
   .card.has-card-border-color-property {
   --card-border-color: var(
     --dynamic-views-card-border-color-property,
-    var(--dynamic-views-background-modifier-border)
+    #{$card-border-default}
   );
 }
 
-/* Border hover — a fixed step on whatever colour is set, rather than a jump to a
-   named colour, so a red border hovers to a stronger red instead of to grey.
+/* Border hover — a fixed step on whatever color is set, rather than a jump to a
+   named color, so a red border hovers to a stronger red instead of to grey.
    Written to --card-border-color-rendered rather than back into
    --card-border-color: a custom property may not reference itself. Every
    consumer reads the -rendered variable, so each follows the hover.

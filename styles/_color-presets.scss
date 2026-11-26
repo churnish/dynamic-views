@@ -1,10 +1,14 @@
 @use 'sass:list';
 
-// Shared colour-preset list.
+// Shared color-preset list, card color defaults and the Property arms' gating rule.
 //
-// Consumed by the card background loop, the shadow colour preset loop and its gate (all three in card/_core.scss), the border hue arms (card/_border-colors.scss), both mixins in _property-colors.scss, and the view background preset loop and both of its gates (_grid-masonry-shared.scss). Every consumer must offer the same colours in the same order, so the list lives here rather than being repeated — adding a colour is then a one-line change that reaches all of them.
+// Consumed by the card background loop, the shadow color preset loop and its gate (all three in card/_core.scss), the border hue arms (card/_border-colors.scss), both mixins in _property-colors.scss, and the view background preset loop and both of its gates (_grid-masonry-shared.scss). Every consumer must offer the same colors in the same order, so the list lives here rather than being repeated — adding a color is then a one-line change that reaches all of them.
 //
-// Quoted because red/orange/green/etc. are CSS colour keywords: a bare list turns them into Sass colour values and interpolation warns. `custom` is not a member, since it reads a user-supplied variable rather than a theme colour: the view background gate appends it, and every other consumer gives it its own rule, the shadow tier rebuild gating it on `has-card-shadow-color-custom`.
+// Mirrors THEME_COLOR_PRESETS in src/core/preset-values.ts, with accent first. No compile step links the two, so a theme color added there needs its name added here too, or the setting offers it and paints nothing.
+//
+// Quoted because red/orange/green/etc. are CSS color keywords: a bare list turns them into Sass color values and interpolation warns. `custom` is not a member, since it reads a user-supplied variable rather than a theme color: the view background gate appends it, and every other consumer gives it its own rule, the shadow tier rebuild gating it on `has-card-shadow-color-custom`.
+//
+// The Property gating rule, which every Property arm follows (card/_core.scss, card/_border-colors.scss, _property-colors.scss): an arm applies only to a card carrying its setting's has-…-property marker, which only a card that resolved a color carries. Every other card keeps the fallback preset's arm, which the container carries beside the Property class.
 //
 // This module emits NO CSS, so `@use`-ing it from any partial cannot disturb the
 // cascade order main.scss establishes. A partial that `@use`d a rule-emitting
@@ -14,10 +18,14 @@
 $preset-colors:
   'accent', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink';
 
-// The list without accent, for consumers that give accent its own arm because it reads --dynamic-views-text-accent rather than --dynamic-views-color-accent. Dropped by name, not by position, so a reordering of $preset-colors cannot silently exclude the wrong colour.
+// The list without accent, for consumers that give accent its own arm because it reads --dynamic-views-text-accent rather than --dynamic-views-color-accent. Dropped by name, not by position, so a reordering of $preset-colors cannot silently exclude the wrong color.
 $hue-presets: ();
 @each $preset in $preset-colors {
   @if $preset != 'accent' {
     $hue-presets: list.append($hue-presets, $preset, comma);
   }
 }
+
+// The surface and border a card paints with its setting at the default — Flat and Faint, VIEW_DEFAULTS.cardBackgroundColor and cardBorderColor in src/constants.ts. Read at every default and fallback site, so changing either default is one edit here.
+$card-background-default: var(--dynamic-views-background-primary);
+$card-border-default: var(--dynamic-views-background-modifier-border);

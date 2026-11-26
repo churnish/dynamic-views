@@ -19,6 +19,7 @@ import {
   detectFormulaResultChanges,
   formulaDefinitionsKey,
   findMovedPaths,
+  serializeCollapsedGroups,
 } from '../../src/bases/change-detection';
 import { DISPLAY_SETTINGS, DISPLAY_SETTING_KEYS } from '../../src/constants';
 import {
@@ -84,16 +85,36 @@ describe('computeRenderHashes', () => {
     expect(after).toEqual(before);
   });
 
-  it('renaming a shown property moves both settings hashes', () => {
+  // Labels feed no cached text preview or image, so a rename must not drop them, but a reorder sharing its update must still miss the reorder fast path
+  it('renaming a shown property moves settingsHash and renderHashExcludingOrder, not settingsHashExcludingOrder', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
       makeParams({ propertyLabels: 'note.a\u0001Renamed\0note.b\u0001b' })
     );
     expect(after.settingsHash).not.toBe(before.settingsHash);
-    expect(after.settingsHashExcludingOrder).not.toBe(
+    expect(after.renderHashExcludingOrder).not.toBe(
+      before.renderHashExcludingOrder
+    );
+    expect(after.settingsHashExcludingOrder).toBe(
       before.settingsHashExcludingOrder
     );
     expect(after.propertySetHash).toBe(before.propertySetHash);
+  });
+
+  // What both views' cache drop and batch reset read: showing a property changes no cached content
+  it('showing a property leaves settingsHashExcludingOrder untouched', () => {
+    const before = computeRenderHashes(makeParams());
+    const after = computeRenderHashes(
+      makeParams({
+        visibleProperties: ['note.a', 'note.b', 'note.c'],
+        propertyLabels: 'note.a\u0001a\0note.b\u0001b\0note.c\u0001c',
+      })
+    );
+    expect(after.settingsHash).not.toBe(before.settingsHash);
+    expect(after.propertySetHash).not.toBe(before.propertySetHash);
+    expect(after.settingsHashExcludingOrder).toBe(
+      before.settingsHashExcludingOrder
+    );
   });
 
   it('changing a CSS-only settings key changes no hash', () => {
@@ -138,20 +159,26 @@ describe('computeRenderHashes', () => {
     );
   });
 
-  it('collapse-set changes affect only the render hashes', () => {
+  // A surgical fold is drawn without a full render and recorded on its own, so a fold in the render hashes would send the next note edit to the full render
+  it('a collapse-set change moves collapsedHash alone', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
       makeParams({ collapsedGroups: new Set(['Group A']) })
     );
-    expect(after.renderHash).not.toBe(before.renderHash);
-    expect(after.settingsHash).toBe(before.settingsHash);
-    expect(after.propertySetHash).toBe(before.propertySetHash);
-    expect(after.settingsHashExcludingOrder).toBe(
-      before.settingsHashExcludingOrder
-    );
-    // Any render input but the order must keep a reorder sharing its update off the reorder fast path
-    expect(after.renderHashExcludingOrder).not.toBe(
-      before.renderHashExcludingOrder
+    expect(after.collapsedHash).not.toBe(before.collapsedHash);
+    expect({ ...after, collapsedHash: '' }).toEqual({
+      ...before,
+      collapsedHash: '',
+    });
+  });
+
+  // The surgical collapse and expand record the fold set through serializeCollapsedGroups, so it must match what an update compares
+  it('collapsedHash is the fold set as serializeCollapsedGroups writes it, in any insertion order', () => {
+    const folds = new Set(['Group B', 'Group A']);
+    const hashes = computeRenderHashes(makeParams({ collapsedGroups: folds }));
+    expect(hashes.collapsedHash).toBe(serializeCollapsedGroups(folds));
+    expect(hashes.collapsedHash).toBe(
+      serializeCollapsedGroups(new Set(['Group A', 'Group B']))
     );
   });
 
@@ -916,7 +943,7 @@ describe('scheduleLateConfigRechecks', () => {
 });
 
 describe('CSS_ONLY_SETTINGS_KEYS — colour table coverage', () => {
-  // An omission here would silently route a colour setting through a full
+  // An omission here would silently route a color setting through a full
   // render instead of the CSS-only fast path.
   it('includes every key, customKey and propertyKey from the colour settings table', () => {
     for (const setting of [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING]) {

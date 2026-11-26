@@ -8,7 +8,7 @@
 // The preset class lives on the view container —
 // .dynamic-views.dynamic-views-{class-stem}-{variant}. The class is a per-view
 // setting written by applyColorSetting(), so two views in one window can carry
-// different colours.
+// different colors.
 //
 // The semantic arms deliberately emit `color` directly on the target element
 // rather than a container variable: they read var(--dynamic-views-text-*), which
@@ -51,7 +51,7 @@
   // Namespaced fallback variable (e.g. --text-faint -> --dynamic-views-text-faint)
   $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
 
-  // Property picker — a direct element override with no gate-level --...-value counterpart, since the renderer writes the override per card and a custom property substitutes its var() references at the element that declares it. Gated, like every Property arm, on the card's marker, which only a card that resolved a colour carries; the rest keep the fallback preset the container carries beside the Property class, painted by the arms above. No fallback is declared: a note value naming an unresolvable var() still leaves readable text: the inherited colour, or for the title and icon, whose arms write a variable, the fallback of the `color` rule that reads it.
+  // Property picker (gating rule in _color-presets.scss) — a direct element override with no gate-level --...-value counterpart, since the renderer writes the override per card and a custom property substitutes its var() references at the element that declares it. Unmarked cards are painted by the fallback preset's arms above. No fallback is declared: a note value naming an unresolvable var() still leaves readable text: the inherited color, or for the title and icon, whose arms write a variable, the fallback of the `color` rule that reads it.
   @if $selector {
     #{$gate}.dynamic-views-#{$class-stem}-property
       .card.has-#{$class-stem}-property {
@@ -138,7 +138,7 @@
     }
   }
 
-  // Named colors: 15% white mix. Literal colours, so the container is a safe
+  // Named colors: 15% white mix. Literal colors, so the container is a safe
   // declaration site — nothing in the mix resolves per card.
   $color-list: ();
   @each $c in $hue-presets {
@@ -168,7 +168,7 @@
     );
   }
 
-  // Property mirrors Custom — same mix, same card scope — but only a marked card takes it, the rest keeping the fallback preset's arm above, which the container carries beside the Property class; every value the setting can take must declare the hover variable, since the consuming rules carry no preset gate and a missing declaration resolves them to `inherit`, dropping the hover feedback. The marker sits in :where() to keep this at (0,3,0), so the over-image hover dim in card/_poster.scss, (0,4,0), still wins; it ties the fallback's card-scoped arms above and wins on source order, so it must stay last.
+  // Property mirrors Custom — same mix, same card scope — under the gating rule in _color-presets.scss, unmarked cards taking the fallback preset's arm above; every value the setting can take must declare the hover variable, since the consuming rules carry no preset gate and a missing declaration resolves them to `inherit`, dropping the hover feedback. The marker sits in :where() to keep this at (0,3,0), so the over-image hover dim in card/_poster.scss, (0,4,0), still wins; it ties the fallback's card-scoped arms above and wins on source order, so it must stay last.
   .dynamic-views.dynamic-views-#{$class-stem}-property
     .card:where(.has-#{$class-stem}-property) {
     --dynamic-views-#{$var-stem}-hover-color: color-mix(
@@ -179,7 +179,7 @@
   }
 }
 
-// No title-color include: the one title hover rule below fades the whole link and reads no colour, so the mixin's variables would have no consumer.
+// No title-color include: the one title hover rule below fades the whole link and reads no color, so the mixin's variables would have no consumer.
 @include hover-color-vars(
   'subtitle-color',
   $custom-fallback: --dynamic-views-text-faint
@@ -188,14 +188,14 @@
 
 /* Title hover, open-on-title: fade the whole link to 50%.
    `opacity` on the anchor, not alpha on `color`: everything the link contains has
-   to fade together — the text, the Lucide glyph whatever colour it carries, the
+   to fade together — the text, the Lucide glyph whatever color it carries, the
    extension badge, and an emoji, which ignores `color` outright and would otherwise
    sit at full strength beside faded text. It is also the property the touch
    press already uses on this same element (`a:active` in card/_title-area.scss), so
    hover and press speak the same language and the transition declared there
    covers both.
-   One rule for every colour the setting can take, neutral presets included, and
-   no resolved-colour branch — fading is uniform where a lightening step was not:
+   One rule for every color the setting can take, neutral presets included, and
+   no resolved-color branch — fading is uniform where a lightening step was not:
    that step was multiplicative and moved a Normal title about 5/255 while moving
    Accent 94/255.
    .interact-hover, not .interact: .interact is set by a touch press too, while
@@ -216,7 +216,7 @@
 /* Subtitle path segment hover — the only bare elements left in .card-subtitle
    now that tag lists are plain text; internal and external links keep their
    own default hover.
-   No preset gate: the container always carries a colour class and every value
+   No preset gate: the container always carries a color class and every value
    declares the hover variable (normal maps to itself), so IACVT cannot occur. */
 /* The segment arms stay bare, unlike the property rule's below: at (0,6,0) they still lose to the over-image dim rule in card/_poster.scss (0,7,0), where a .path-wrapper would tie it and hand the winner to source order. */
 .dynamic-views .card.interact .card-subtitle {

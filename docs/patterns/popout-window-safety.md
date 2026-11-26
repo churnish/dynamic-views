@@ -1,8 +1,8 @@
 ---
 title: Popout window safety
-description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and the setDocumentProvider pattern for module-level code.
+description: When and why to use getOwnerWindow(el) instead of bare window/document — covers cross-window pitfalls in Electron popout windows, the safe exceptions, and passing every open document to work that has no element to derive from.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-27
 ---
 # Popout window safety
 
@@ -93,27 +93,15 @@ const active = scrollEl.ownerDocument.activeElement;
 
 When you need both `Document` and `Window`, use `ownerDocument` for document operations and `getOwnerWindow` for window operations — don't chain `ownerDocument.defaultView` manually (the utility handles the null fallback).
 
-## `setDocumentProvider` — module-level code
+## `getAllDocuments()` — work spanning every window
 
-Some module-level code needs to iterate over all open documents (main + popouts) but has no DOM element in scope to derive from. The `setDocumentProvider` pattern solves this: a module-level setter is registered from `main.ts` onload.
-
-In `src/core/slideshow.ts`:
+Some work must reach every open document (main + popouts) but has no DOM element in scope to derive from. `main.ts` collects the documents and passes them in as an argument — `applyDisplayStyles()`, `publishColorScales()` and their unload counterparts each take a `Document[]`:
 
 ```ts
-let getDocuments: () => Document[] = () => [document];
-
-export function setDocumentProvider(fn: () => Document[]): void {
-  getDocuments = fn;
-}
+publishColorScales(this.getAllDocuments());
 ```
 
-In `main.ts`:
-
-```ts
-setDocumentProvider(() => this.getAllDocuments());
-```
-
-`getAllDocuments()` is a private wrapper, `[document, ...this.getAllPopoutDocuments()]`, which `main.ts` also hands to `applyDisplayStyles()`, `publishColorScales()` and their unload counterparts. `getAllPopoutDocuments()` walks Obsidian's undocumented `floatingSplit`, typed through the module augmentation in `src/obsidian-augments.d.ts`, to collect all popout documents:
+`getAllDocuments()` is a private wrapper, `[document, ...this.getAllPopoutDocuments()]`. `getAllPopoutDocuments()` walks Obsidian's undocumented `floatingSplit`, typed through the module augmentation in `src/obsidian-augments.d.ts`, to collect all popout documents:
 
 ```ts
 getAllPopoutDocuments(): Document[] {
@@ -124,9 +112,8 @@ getAllPopoutDocuments(): Document[] {
 }
 ```
 
-The default `() => [document]` provides a safe fallback before plugin initialization. After `onload`, the provider returns all documents — enabling operations like cleaning up slideshow blob URLs across every open window.
-
-Use this pattern only when there is genuinely no DOM element available. If you have any element, prefer `getOwnerWindow(el)` or `el.ownerDocument`.
+- **Read at each call.** The list is collected when the work runs, so a popout opened since is included and a closed one is not.
+- **Only without an element.** If you have any element, prefer `getOwnerWindow(el)` or `el.ownerDocument`.
 
 ## Safe exceptions
 
@@ -136,7 +123,7 @@ These bare global usages are safe and do not need the DOM-derived pattern:
 |---|---|
 | `document.body.classList` reads for config classes | Obsidian mirrors the main window's body classes and inline styles into popouts (at the next microtask); the plugin's own `applyDisplayStyles()` (`display-styles.ts`) also writes them directly to every open document, main and popouts alike, rather than waiting on that mirror. The main `document.body` is the canonical source — always available, no popout lifecycle dependency. |
 | `window.setTimeout` / `window.setInterval` / `requestIdleCallback` | Process-level timers, not window-scoped. Fire regardless of which window scheduled them. |
-| `new Image()` for blob validation (`validateBlobUrl`) only | Never inserted into DOM, and shares a download with no element — used only to test whether a fetched blob decodes, so no document context matters. A prefetch that must share its download with a card's element is **not** this case: build it on that element's window (`new win.Image()`, `win` from `getOwnerWindow`), because a download is shared only between clients of one document, never across windows (measured, Electron 43). |
+| `new Image()` for YouTube thumbnail validation (`validateYouTubeThumbnail`) only | Never inserted into DOM — used only to read whether a thumbnail rung decodes and how wide it is, so no document context matters. A prefetch that must share its download with a card's element is **not** this case: build it on that element's window (`new win.Image()`, `win` from `getOwnerWindow`), because a download is shared only between clients of one document, never across windows (measured, Electron 43). |
 | Offscreen `document.createElement('canvas')` for measurement | Would be safe if used (never inserted into a visible document), but the codebase currently uses the popout-safe `ownerDoc.createElement('canvas')` pattern instead. |
 | `window.activeWindow = window` around `registerHistoryBack()`'s `entry.open()` call (`src/core/history-back.ts`) | The one place in the codebase that deliberately overrides `activeWindow` rather than deriving from a DOM element. The Obsidian API it wraps — a `PopoverSuggest`-based history-stack push — reads `activeWindow` internally to decide which window's stack to push onto, and every image viewer, wherever it opened, is meant to register on the **main** window's stack specifically: every back feeder reachable while it is open (mouse back button, Android back gesture, Electron `swipe`/`app-command`, and a leaf popout's own back gestures, which Obsidian forwards to the main window) reads that one stack. The write is synchronous, immediately followed by the single call that reads it, and unconditionally restored in a `finally` block even if that call throws — a narrow save-restore bracket, not a standing override. See [image-viewer.md](../arch/image-viewer.md#history-back). |
 

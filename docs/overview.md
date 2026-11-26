@@ -65,7 +65,7 @@ updated: 2026-11-23
 
 - **Grid**: CSS Grid with responsive column counts ([grid-view.ts](../src/bases/grid-view.ts)). Cards mount into per-item slots. After the first user scroll, far-off cards unmount and their slots become sized placeholders (`placeholderEls`), and a card is drawn afresh when it scrolls back. See [grid-layout.md](arch/grid-layout.md). Infinite scroll appends cards in batches.
 - **Masonry**: Absolute positioning with a column-balancing algorithm ([masonry-layout.ts](../src/utils/masonry-layout.ts)). Only cards near the pane stay mounted; the view's scroll sync mounts and unmounts them as the user scrolls. Infinite scroll loads additional batches on demand.
-- **Both views** track every card as a `VirtualItem` ([virtual-scroll.ts](../src/core/virtual-scroll.ts), the records and shared helpers), mounted or not (`virtualItems`), and hide a card scrolling away with `content-visibility: hidden` before unmounting it — Grid everywhere but WebKit, Masonry on desktop only.
+- **Both views** track every card as a `VirtualItem` ([virtual-scroll.ts](../src/core/virtual-scroll.ts), the records and shared helpers), mounted or not (`virtualItems`), and hide a card scrolling away with `content-visibility: hidden` before unmounting it — on desktop only in both views.
 
 ## Major systems
 
@@ -76,7 +76,7 @@ updated: 2026-11-23
 | Virtual scroll | [virtual-scroll.ts](../src/core/virtual-scroll.ts) | `VirtualItem` records and the helpers both views' scroll syncs use to mount and unmount cards by position. Grid keeps an unmounted card's slot as a sized placeholder. |
 | Content visibility | [content-visibility.ts](../src/core/content-visibility.ts) | The `content-hidden` class (`CONTENT_HIDDEN_CLASS`) each view's scroll sync gives a card scrolling away, before it unmounts. |
 | Image viewer | [image-viewer.ts](../src/core/image-viewer.ts)<br>[image-viewer-gestures.ts](../src/core/image-viewer-gestures.ts) | Full screen zoom/pan image viewer, with one gesture backend routed by pointer type. |
-| Slideshow | [slideshow.ts](../src/core/slideshow.ts) | Multi-image card navigation, gesture detection, external blob cache. |
+| Slideshow | [slideshow.ts](../src/core/slideshow.ts) | Multi-image card navigation, gesture detection, preloading and its external image status probe. |
 | Property layout | [property-helpers.ts](../src/core/property-helpers.ts)<br>[scroll-gradient.ts](../src/core/scroll-gradient.ts)<br>[truncation-cut.ts](../src/core/truncation-cut.ts) | Property pairing, the CSS-only paired layout, horizontal scroll gradients, truncated value ellipsis color. |
 | Context menus | [context-menu.ts](../src/core/context-menu.ts) | Right-click menus for cards and links. |
 | Settings resolution | [persistence.ts](../src/persistence.ts)<br>[settings-schema.ts](../src/core/settings-schema.ts) | Three-layer merge: defaults, template, per-view runtime config. |

@@ -21,10 +21,10 @@ import { serializeGroupKey } from './utils';
 /**
  * Settings that only change CSS custom properties — applied instantly via
  * applyCssOnlySettings() and excluded from the render hash so they never force
- * a full DOM rebuild. Colour and shadow-depth keys are derived from
+ * a full DOM rebuild. Color and shadow-depth keys are derived from
  * VIEW_COLOR_SETTINGS / VIEW_BACKGROUND_SETTING (key, customKey, propertyKey)
  * rather than re-spelled here, so an omission there cannot silently route a
- * colour setting through a full render.
+ * color setting through a full render.
  */
 export const CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<string>([
   ...NON_COLOR_CSS_ONLY_SETTINGS_KEYS,
@@ -111,6 +111,18 @@ export function allChangesRenderInert(
   return true;
 }
 
+/** Whether every key in `changedKeys` is a CSS-only display setting or render-inert, so no render hash can move — the plugin-settings change handler then leaves a hidden view's re-measure to its reveal rather than queueing a full rebuild there. */
+export function allChangesCssOnlyOrRenderInert(
+  changedKeys: ReadonlySet<keyof PluginSettings>
+): boolean {
+  // An every-key test, as in allChangesRenderInert
+  for (const key of changedKeys) {
+    if (!CSS_ONLY_PLUGIN_KEYS.has(key) && !RENDER_INERT_PLUGIN_KEYS.has(key))
+      return false;
+  }
+  return true;
+}
+
 /** Whether any key in `changedKeys` is a CSS-only display setting — the plugin-settings change handler then re-measures the text metrics the new styles moved, since no render follows. */
 export function anyChangeIsCssOnly(
   changedKeys: ReadonlySet<keyof PluginSettings>
@@ -168,10 +180,20 @@ export function detectFormulaResultChanges(
 export interface RenderHashes {
   settingsHash: string;
   propertySetHash: string;
+  /** settingsHash without the property list — neither its order nor its labels, which name the shown set — so a reorder or a property shown or hidden leaves it unchanged. */
   settingsHashExcludingOrder: string;
   renderHash: string;
   /** renderHash without the property order: unchanged across a pure property reorder, moved by any other render input sharing its update. */
   renderHashExcludingOrder: string;
+  /** The fold set as serializeCollapsedGroups() writes it. In no render hash: the surgical collapse and expand draw a fold without a full render and record it in lastCollapsedHash, which both views compare beside renderHash, so the next note edit keeps the in-place path. */
+  collapsedHash: string;
+}
+
+/** The fold set as one order-independent string — what computeRenderHashes() returns as collapsedHash and what the surgical collapse and expand record as drawn, so the two always compare like with like. */
+export function serializeCollapsedGroups(
+  collapsedGroups: ReadonlySet<string>
+): string {
+  return Array.from(collapsedGroups).sort().join('\0');
 }
 
 // Use null byte delimiter (cannot appear in file paths) to avoid hash collisions
@@ -223,40 +245,30 @@ export function computeRenderHashes(params: {
     )
   );
   const hashableSettingsJson = JSON.stringify(hashableSettings);
+  // Every settingsHash input but the property list, shared by both settings hashes so a new input cannot reach one and miss the other
+  const settingsInputsBeyondProperties =
+    sortMethod + '\0\0' + (groupByProperty ?? '') + '\0\0' + orderingKey;
   const settingsHash =
     hashableSettingsJson +
     '\0\0' +
     JSON.stringify(visibleProperties) +
     '\0\0' +
-    sortMethod +
+    propertyLabels +
     '\0\0' +
-    (groupByProperty ?? '') +
-    '\0\0' +
-    orderingKey +
-    '\0\0' +
-    propertyLabels;
+    settingsInputsBeyondProperties;
   const propertySetHash = [...visibleProperties].sort().join('\0');
-  // No settings key is order-derived any more — title and subtitle are stored property names, not positions — so this differs from settingsHash only in omitting visibleProperties; renderHashExcludingOrder below is built on it.
+  // What both views' cache drop and batch reset read: neither cached text previews nor images depend on which properties are shown, so the labels stay out with the order. No settings key is order-derived any more — title and subtitle are stored property names, not positions — and the image and text preview properties a hidden property blanks move the settings JSON itself.
   const settingsHashExcludingOrder =
-    hashableSettingsJson +
-    '\0\0' +
-    sortMethod +
-    '\0\0' +
-    (groupByProperty ?? '') +
-    '\0\0' +
-    orderingKey +
-    '\0\0' +
-    propertyLabels;
+    hashableSettingsJson + '\0\0' + settingsInputsBeyondProperties;
 
   // Include sortMethod and group order in hash so sort/group changes trigger updates
-  const collapsedHash = Array.from(collapsedGroups).sort().join('\0');
   const groupOrderHash = groupedData
     .map((g) => (g.hasKey() ? (serializeGroupKey(g.key) ?? '') : ''))
     .join('\0');
   const displayHash = JSON.stringify(
     RENDERED_DISPLAY_KEY_LIST.map((key) => settings[key])
   );
-  // Color dropdowns and their property keys are CSS-only, but the per-card colors a Property dropdown produces are resolved in data-transform, which only the full render runs: one colorPropertyName() token per setting, the rule resolveColorOverrides() reads by, moves renderHash on entering, leaving or re-pointing property mode, while a color edit that changes neither still moves nothing.
+  // Color dropdowns and their property keys are CSS-only, but the per-card colors a Property dropdown produces are resolved in data-transform, which only the full render runs: one colorPropertyName() token per setting, the rule groupColorPropertyReads() builds the card data's reads from, moves renderHash on entering, leaving or re-pointing property mode, while a color edit that changes neither still moves nothing.
   // Kept out of settingsHash like displayHash: a settings change drops the text preview and image caches and, past the first batch, resets virtualItemCount and scrollTop, and a card's color depends on none of them.
   const colorPropertyHash = JSON.stringify(
     VIEW_COLOR_SETTINGS.map((setting) => colorPropertyName(setting, settings))
@@ -271,8 +283,6 @@ export function computeRenderHashes(params: {
     '\0\0' +
     formulasKey +
     '\0\0' +
-    collapsedHash +
-    '\0\0' +
     String(isShuffled) +
     '\0\0' +
     // Mapped to paths explicitly. TAbstractFile.toString() also returns the
@@ -284,9 +294,13 @@ export function computeRenderHashes(params: {
   // authority on entry churn, and building an O(n) string here every update cycle
   // duplicated that work for nothing.
   const renderHash = settingsHash + '\0\0' + renderInputsBeyondSettings;
-  // What both views' property reorder fast path compares: updatePropertyOrder redraws only property rows, so it may run only when the order is the one render input that moved.
+  // What both views' property reorder fast path compares: updatePropertyOrder redraws only property rows, so it may run only when the order is the one render input that moved. The labels ride here though settingsHashExcludingOrder leaves them out: a rename sharing an update with a reorder must keep it off that path.
   const renderHashExcludingOrder =
-    settingsHashExcludingOrder + '\0\0' + renderInputsBeyondSettings;
+    settingsHashExcludingOrder +
+    '\0\0' +
+    propertyLabels +
+    '\0\0' +
+    renderInputsBeyondSettings;
 
   return {
     settingsHash,
@@ -294,6 +308,7 @@ export function computeRenderHashes(params: {
     settingsHashExcludingOrder,
     renderHash,
     renderHashExcludingOrder,
+    collapsedHash: serializeCollapsedGroups(collapsedGroups),
   };
 }
 

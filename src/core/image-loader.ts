@@ -750,14 +750,14 @@ export function setupImageLoadHandler(
 
 /** Options for {@link setupSequentialFallback}. */
 interface SequentialFallbackOptions extends CardImageOptions {
-  /** Gives the element the set entry it falls back to — raw, or from a source the caller already holds for it. */
+  /** Gives the element the set entry it falls back to. */
   show: (raw: string) => void;
 }
 
 /**
  * Falls back through a card's image set on one element, one entry per `error`, starting from entry 0, which the caller has already shown, and settles the card once the last entry has failed.
  *
- * A failure is marked by its set entry, the key every reader of `brokenImageUrls` looks up, never by the element's `src`: that reads back as a blob URL wherever `show` served the frame from one.
+ * A failure is marked by its set entry, the key every reader of `brokenImageUrls` looks up, never by the element's `src`: the getter reads it back in serialized form, which an entry with a space or non-ASCII need not match.
  */
 export function setupSequentialFallback(
   imgEl: HTMLImageElement,

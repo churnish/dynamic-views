@@ -1,12 +1,14 @@
 /**
  * Preset option lists — the single source for every string-preset view setting.
  *
- * Each family is spelled once here and reaches its three consumers by derivation:
- * types.ts builds the union from it, view-validation.ts uses the array itself as
- * the allowed-values list, and settings-schema.ts types its options map as
- * Record<union, string>. A value added here therefore fails to compile until
- * every consumer accounts for it, where three hand-maintained copies let one
- * drift silently.
+ * Each family is spelled once here and reaches its three TypeScript consumers
+ * by derivation: types.ts builds the union from it, view-validation.ts uses the
+ * array itself as the allowed-values list, and settings-schema.ts types its
+ * options map as Record<union, string>. A value added here therefore fails to
+ * compile until every TypeScript consumer accounts for it, where three
+ * hand-maintained copies let one drift silently.
+ *
+ * The stylesheet is a consumer no compile step reaches — see THEME_COLOR_PRESETS.
  *
  * Order is the order the dropdowns present, and nothing else reads it.
  *
@@ -15,9 +17,14 @@
  */
 
 /**
- * The eight theme colour names, spelled once and spread into every family
+ * The eight theme color names, spelled once and spread into every family
  * below at its own position. Order and values must stay identical across
  * families — this is what enforces that.
+ *
+ * Mirrored by $preset-colors in styles/_color-presets.scss, with accent added,
+ * which every preset rule the stylesheet emits loops over. A name added here
+ * and not there compiles and appears in every dropdown, but paints nothing;
+ * tests/core/preset-values.test.ts holds the two lists together.
  */
 export const THEME_COLOR_PRESETS = [
   'red',

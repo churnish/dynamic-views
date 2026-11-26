@@ -31,9 +31,9 @@ vi.mock('../../src/core/image-loader', () => {
     forgetBrokenUrls: (urls: readonly string[]) => {
       for (const url of urls) brokenImageUrls.delete(url);
     },
-    // Reimplemented rather than stubbed: the colour-card suite asserts on the
+    // Reimplemented rather than stubbed: the color-card suite asserts on the
     // class and variable this writes, and importing the real module would pull in
-    // slideshow.ts and the whole blob cache with it.
+    // slideshow.ts and its status probe with it.
     setKnownAspectRatio: (cardEl: HTMLElement, ratio: number | string) => {
       cardEl.style.setProperty('--actual-aspect-ratio', String(ratio));
       cardEl.classList.add('image-ratio-known');
@@ -100,7 +100,6 @@ vi.mock('../../src/core/slideshow', () => ({
   })),
   createSlideshowNavigator: vi.fn(),
   focusFrame: vi.fn(),
-  getCachedBlobUrl: vi.fn(),
   markShownNatively: vi.fn(),
   readyFrameSrc: vi.fn(),
   releaseFocus: vi.fn(),
@@ -174,7 +173,6 @@ import {
   createPreloadState,
   createSlideshowNavigator,
   focusFrame,
-  getCachedBlobUrl,
   setupHoverZoomEligibility,
   setupSwipeGestures,
 } from '../../src/core/slideshow';
@@ -384,7 +382,7 @@ describe('SharedCardRenderer.hasImageChanged', () => {
     });
 
     // The surgical path never touches the cover, so a missed change here leaves
-    // the old colour on screen
+    // the old color on screen
     it('returns true when the colour changes', () => {
       expect(
         SharedCardRenderer.hasImageChanged(colorCard('red'), colorCard('blue'))
@@ -2579,7 +2577,7 @@ describe('applyViewContainerStyles — colour settings', () => {
 });
 
 describe('applyCssOnlySettings — colour fast path', () => {
-  /** Colour reads bail unless the paired custom key is a string too, so every `*Custom` answers ''. */
+  /** Color reads bail unless the paired custom key is a string too, so every `*Custom` answers ''. */
   function mockConfig(overrides: Record<string, unknown>) {
     return {
       get: (key: string) =>
@@ -3856,7 +3854,6 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       unobserve(): void {}
       disconnect(): void {}
     };
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
     navigateMock = vi.fn();
     vi.mocked(createSlideshowNavigator).mockReturnValue({
       navigate: navigateMock,
@@ -4138,7 +4135,6 @@ describe('renderCard — sequential image fallback', () => {
     ).el;
 
   beforeEach(() => {
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
     vi.mocked(setupSequentialFallback).mockClear();
   });
 
@@ -4167,19 +4163,15 @@ describe('renderCard — sequential image fallback', () => {
     }
   );
 
-  // The shown source may be the blob fallback's, but the frame record keeps the set entry every broken-image reader looks up
-  it('shows the next frame from its cached blob, recording the set entry', () => {
-    const blobUrl = 'blob:app://obsidian.md/fallback-b';
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) =>
-      url === IMAGE_URLS[1] ? blobUrl : url
-    );
+  // The image viewer finds the frame a card is on through its record, never through the element's src
+  it('shows the next frame from its raw URL, recording the set entry', () => {
     const img =
       render('cover').querySelector<HTMLImageElement>('.card-cover img')!;
     const { show } = vi.mocked(setupSequentialFallback).mock.calls[0][3];
 
     show(IMAGE_URLS[1]);
 
-    expect(img.getAttribute('src')).toBe(blobUrl);
+    expect(img.getAttribute('src')).toBe(IMAGE_URLS[1]);
     expect(frameRaw(img)).toBe(IMAGE_URLS[1]);
   });
 });
@@ -5548,7 +5540,6 @@ describe('renderCard — image viewer trigger press', () => {
       unobserve(): void {}
       disconnect(): void {}
     };
-    vi.mocked(getCachedBlobUrl).mockImplementation((url) => url);
     vi.mocked(createSlideshowNavigator).mockReturnValue({
       navigate: vi.fn(),
       reset: vi.fn(),

@@ -1,8 +1,8 @@
 ---
 title: Config reactivity
-description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, and the rebuild of views a plugin reload leaves stale.
+description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-26
+updated: 2026-11-27
 ---
 # Config reactivity
 
@@ -24,13 +24,13 @@ Obsidian fires onDataUpdated()
        ├─ guards: !data, isLoading   ← bail if no data yet
        ├─ repairConfig()             ← first visible render of each config object
        ├─ readBasesSettings()        ← 3-layer merge + stale guards
-       ├─ build renderHash           ← 10-component config composite
+       ├─ build renderHash           ← 9-component config composite
        ├─ detectEntryChanges()       ← entry adds/removes/reorders/edits
        │
-       ├─ renderHash unchanged + entries unchanged + cards exist?
+       ├─ renderHash unchanged + fold set drawn + entries unchanged + cards exist?
        │    └─ EARLY RETURN (skip re-render)
        │
-       ├─ changedPaths > 0 + renderHash unchanged + order unchanged + groups kept?
+       ├─ changedPaths > 0 + renderHash unchanged + fold set drawn + order unchanged + groups kept?
        │    └─ updateCardsInPlace()  ← incremental content update
        │
        ├─ only the property order moved?
@@ -97,7 +97,7 @@ The caller passes `this.lastRenderedSettings` as the fallback source, which stor
 
 ## Render hash
 
-The render hash is a 10-component string built from the **config-level** inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, `settingsHashExcludingOrder` and `renderHashExcludingOrder`). If the hash is unchanged AND the entry set is unchanged AND cards are already rendered, the view skips re-rendering entirely.
+The render hash is a 9-component string built from the **config-level** inputs that affect card DOM structure, computed by `computeRenderHashes()` in `change-detection.ts` (which also returns `settingsHash`, `propertySetHash`, `settingsHashExcludingOrder`, `renderHashExcludingOrder` and `collapsedHash`). If the hash is unchanged AND the fold set is the one drawn AND the entry set is unchanged AND cards are already rendered, the view skips re-rendering entirely.
 
 ### Hash components
 
@@ -110,11 +110,10 @@ The render hash is a 10-component string built from the **config-level** inputs 
 | 5 | `displayHash` | A change to a rendered display setting (`RENDERED_DISPLAY_KEYS`) |
 | 6 | `colorPropertyHash` | A color setting entering, leaving or re-pointing Property mode — see below |
 | 7 | `formulasKey` | An edit to any of the base's formulas — see below |
-| 8 | `collapsedHash` | Group collapse/expand state |
-| 9 | `isShuffled` flag | Shuffle toggle |
-| 10 | `shuffleGeneration` | A reshuffle — a count of shuffle-order writes, never the order itself, which would build a string of every path on every update |
+| 8 | `isShuffled` flag | Shuffle toggle |
+| 9 | `shuffleGeneration` | A reshuffle — a count of shuffle-order writes, never the order itself, which would build a string of every path on every update |
 
-`visibleProperties` is folded into `settingsHash` rather than appended separately, as are `sortMethod` and `groupByProperty`.
+`visibleProperties` is folded into `settingsHash` rather than appended separately, as are `sortMethod` and `groupByProperty`. The fold set is in no hash — see [The drawn fold set](#the-drawn-fold-set-collapsedhash).
 
 ### Entries are NOT in the hash
 
@@ -123,29 +122,42 @@ The hash carries **no entry data** — no paths, no mtimes. Entry churn (additio
 Two consequences worth knowing:
 
 - **The early-return guard must test entry state itself** — the hash no longer implies it. See below.
-- **The hash can never be the empty string.** It always contains `settingsHash` (minimally `{}`) plus seven literal `\0\0` separators, so every `lastRenderHash = ''` invalidation site across the views remains an effective sentinel.
+- **The hash can never be the empty string.** It always contains `settingsHash` (minimally `{}`) and the literal `\0\0` separators between its components, so the `lastRenderHash = ''` that `CardViewShared.invalidateRender()` writes remains an effective sentinel. Every forced full render goes through that method — a popout move, a hidden-view replay, fold-all, and an aborted render un-claiming its own hash — which also clears `lastRenderHashExcludingOrder`, so the reorder fast path cannot match either. It leaves the settings hashes alone, so a forced render is not read as a settings change and keeps scroll and the content caches. A fold set changed without being drawn needs no forcing: `lastCollapsedHash` catches it (see [The drawn fold set](#the-drawn-fold-set-collapsedhash)).
 
 ### `settingsHash` internals
 
 Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS`, `RENDER_INERT_PLUGIN_KEYS`, and every `DisplaySettings` key — both the CSS-only ones and the rendered ones, the latter reaching `renderHash` through `displayHash` instead. Also includes `visibleProperties`, `sortMethod`, and `groupByProperty` for redundancy (these affect both hash and settings).
 
-`_displayNameMap` is excluded as well. It names every property present in the view's notes, so hashing it made a property appearing on or vanishing from any note pass for a settings change, which restarted a deep scroll from the first batch. The labels a render actually prints ride in `propertyLabels` instead: `propertyLabelsKey()` reads each shown property's display name, plus the group-by property's, from the base's config, sorted so a pure reorder still reaches the reorder fast path. Only a rename moves it.
+`_displayNameMap` is excluded as well. It names every property present in the view's notes, so hashing it made a property appearing on or vanishing from any note pass for a settings change, which restarted a deep scroll from the first batch. The labels a render actually prints ride in `propertyLabels` instead: `propertyLabelsKey()` reads each shown property's display name, plus the group-by property's, from the base's config, sorted so a pure reorder still reaches the reorder fast path. A rename moves it, and so does a property shown or hidden, since it lists the shown set. It rides in `settingsHash` and `renderHashExcludingOrder`, never `settingsHashExcludingOrder`.
 
 ### `settingsHashExcludingOrder`
 
-`settingsHash` without `visibleProperties`: the same filtered settings, `sortMethod`, `groupByProperty`, ordering key and `propertyLabels`, minus the property order. No setting is derived from property positions any more — `titleProperty` and `subtitleProperty` are stored property names — so nothing else needs leaving out. Its own reader is the gate on the formula-result comparison (see [Formula results that change with no edit](#formula-results-that-change-with-no-edit)); the reorder fast path reads `renderHashExcludingOrder`, which is built on it.
+`settingsHash` without the property list — `visibleProperties` and `propertyLabels`: the same filtered settings, `sortMethod`, `groupByProperty` and ordering key. A reorder, a property shown or hidden, or a rename leaves it unchanged. No setting is derived from property positions any more — `titleProperty` and `subtitleProperty` are stored property names — so nothing else needs leaving out.
+
+It decides whether a full render drops the text preview and image caches and, past the first batch, resets `virtualItemCount` and `scrollTop` to 0 (see [Full re-render](#full-re-render)), and so gates the formula-result comparison, whose per-file drops that supersedes (see [Formula results that change with no edit](#formula-results-that-change-with-no-edit)). Neither cache depends on which properties are shown, so the property list stays out. A property the order no longer holds still drops them when it was the image or text preview property: `readBasesSettings()` blanks that setting, which moves the settings JSON. The reorder fast path reads `renderHashExcludingOrder`, which is built on it.
 
 ### `renderHashExcludingOrder`
 
-`settingsHashExcludingOrder` plus components 4–10 above: every render hash input except the property order. A pure reorder moves `renderHash` but not this hash, which is how both views detect a reorder-only change (`renderState.lastRenderHashExcludingOrder`, recorded beside `lastSettingsHashExcludingOrder`).
+`settingsHashExcludingOrder` plus `propertyLabels` and components 4–9 above: every render hash input except the property order. A pure reorder moves `renderHash` but not this hash, which is how both views detect a reorder-only change (`renderState.lastRenderHashExcludingOrder`, recorded beside `lastSettingsHashExcludingOrder`). The labels ride here although `settingsHashExcludingOrder` leaves them out, so a rename sharing an update with a reorder keeps it off the reorder path.
 
-It replaced `settingsHashExcludingOrder` in that gate because `updatePropertyOrder()` redraws only the property rows of mounted cards and then claims `renderHash`. Gated on the settings hash alone, a reorder processed in the same update as a display setting, a Property color, a shuffle or a group order change — a throttle trailing call, a hidden-view or `isLoading` replay, a batched `.base` edit — took the reorder path, and the other change was lost. The gate also requires `lastRenderHash` to be non-empty: a cleared hash is a forced full render (a popout move recreating observers, a fold restore, a hidden-view replay), and a reorder processed in the same update must not downgrade it to a row rewrite.
+It replaced `settingsHashExcludingOrder` in that gate because `updatePropertyOrder()` redraws only the property rows of mounted cards and then claims `renderHash`. Gated on the settings hash alone, a reorder processed in the same update as a display setting, a Property color, a shuffle or a group order change — a throttle trailing call, a hidden-view or `isLoading` replay, a batched `.base` edit — took the reorder path, and the other change was lost. A forced full render (a popout move recreating observers, fold-all, a hidden-view replay) fails the gate too: `invalidateRender()` clears `lastRenderHashExcludingOrder`, so a reorder processed in the same update cannot downgrade it to a row rewrite. A fold set not drawn rides in no render hash, so the gate compares it on its own.
+
+Both paths that draw — the full render and the reorder fast path — record all five hashes and the fold set (`lastCollapsedHash`) through `CardViewShared.claimRenderHashes()`, the full render recording `lastFormulasKey` beside it.
+
+### The drawn fold set (`collapsedHash`)
+
+`serializeCollapsedGroups()` (`change-detection.ts`): the collapse keys in `collapsedGroups`, sorted and joined, so the order groups were folded in moves nothing. It is returned as `collapsedHash` beside the render hashes but is part of none of them, and is compared against `renderState.lastCollapsedHash`, the fold set the cards show.
+
+- **Why not in `renderHash`**: a group heading click draws the fold surgically — `toggleGroupCollapse()` empties the group and rebuilds `virtualItems`, the group index, the totals, `virtualItemCount`, `previousVirtualItemCount` and the offsets; `expandGroup()` builds and measures the group's cards — with no full render. In the hash, a surgical fold left `renderHash` apart from what the last full render claimed, so the next update after any fold or unfold — typically the user's next note edit — rebuilt every card instead of taking the in-place path, repairing nothing.
+- **Who records it**: the full render and the reorder fast path through `claimRenderHashes()`; a surgical collapse, and a surgical expand that finished drawing, through `CardViewShared.claimDrawnFoldSet()`, which serializes the current set the same way.
+- **What a mismatch does**: the early return, the in-place path and the reorder fast path each require `collapsedHash === lastCollapsedHash`, so a fold set changed without being drawn reaches the full render — unfold-all, a fold restore when a view switch loads the other view's folds, and an `expandGroup()` that returned before drawing (no matching group, no entries, the render version moved during its content load, or a full render already in flight replaced its group container). The formula-result comparison and the cache drop do not read it: a fold changes no card's content.
+- **Fold-all still invalidates**: an expand still loading has already reopened its heading but has not recorded its fold set, and fold-all can restore the exact set last drawn, which the comparison alone would pass.
 
 ### `colorPropertyHash`
 
 A JSON array of `colorPropertyName()` (`view-colors.ts`) for every color setting: the picked property while the setting's dropdown reads `property`, else `''`. The dropdowns and their property keys are CSS-only, but the per-card colors a Property dropdown produces are resolved in `data-transform.ts`, which only the full render runs. The token moves on entering, leaving or re-pointing Property mode, and a color edit that changes neither moves nothing.
 
-It is kept out of `settingsHash`, like `displayHash`: a settings change drops the text preview and image caches and, in a view scrolled past its first batch, resets `virtualItemCount` and `scrollTop` to 0, and no card color depends on either cache.
+It is kept out of `settingsHash`, like `displayHash`: a settings change beyond the property list drops the text preview and image caches and, in a view scrolled past its first batch, resets `virtualItemCount` and `scrollTop` to 0, and no card color depends on either cache.
 
 ### `displayHash`
 
@@ -172,7 +184,7 @@ What a change of the key does:
 
 ### Formula results that change with no edit
 
-A formula reading `now()`, `today()` or `this` changes its result with no edit to the formula and no note's mtime moving, so neither `formulasKey` nor `detectEntryChanges()` sees it. Native views redraw from the current entries on every update; the card views match that with `detectFormulaResultChanges()` (`change-detection.ts`), run through `CardViewShared.addFormulaResultChanges()` before the early-return guard whenever `formulasChanged` is false and `settingsHashExcludingOrder` has not moved. A settings change beyond a property reorder takes a full render that rebuilds every card from the current entries, so the comparison would be discarded; a pure reorder still runs it, since `updatePropertyOrder()` redraws from each card's drawn entry. The gate reads the settings hash, not `renderHashExcludingOrder`: only a settings change also drops every cached text preview and image, so a full render that keeps them — a display setting, a Property color — still needs the comparison's per-file cache drops.
+A formula reading `now()`, `today()` or `this` changes its result with no edit to the formula and no note's mtime moving, so neither `formulasKey` nor `detectEntryChanges()` sees it. Native views redraw from the current entries on every update; the card views match that with `detectFormulaResultChanges()` (`change-detection.ts`), run through `CardViewShared.addFormulaResultChanges()` before the early-return guard whenever `formulasChanged` is false and `settingsHashExcludingOrder` has not moved. A settings change beyond the property list takes a full render that drops every cached text preview and image and rebuilds every card from the current entries, so the comparison would be discarded. Every other path keeps the caches and still runs it: a pure reorder, since `updatePropertyOrder()` redraws from each card's drawn entry, and a full render for a property shown or hidden, a display setting or a Property color, which needs the comparison's per-file cache drops. The gate reads the settings hash, not `renderHashExcludingOrder`, for that reason.
 
 - **Why entry identity is the signal**: Bases caches each formula's result on the entry object, and builds new entry objects only when it re-runs the query — a filter edit, or the current file changing for `this`, which an unpinned standalone base does on every file open — or when the note itself changes. An unchanged entry object cannot have changed results, so it is skipped without evaluating anything.
 - **What is compared**: for each loaded card (`virtualItems`) whose entry Bases replaced, the formulas the view reads (`shownFormulaIds()`: the shown properties, the properties the picker settings name, and the group-by property), between the entry the card was drawn from and the new one, with `Value.equals()`, which compares lists, objects, dates and links deeply. Bases evaluates a formula on its first read, so comparing an unshown one evaluated it for nothing — and a `now()` formula only another view of the base reads differed on every re-run, redrawing every loaded card.
@@ -184,6 +196,7 @@ A formula reading `now()`, `today()` or `this` changes its result with no edit t
 
 ```
 renderHash === lastRenderHash
+  && collapsedHash === lastCollapsedHash
   && orderUnchanged && changedPaths.size === 0
   && card container has children
 → SKIP re-render
@@ -223,6 +236,10 @@ Triggered when settings changed, a formula changed, files were added/removed, or
 
 A re-render over cards already drawn skips the image fade-in (`skipImageFadeForRedraw()`), so pictures already on screen stay visible through the rebuild — see [image-loading.md](image-loading.md#handleimageload).
 
+The content caches and the batch reset follow `settingsHashExcludingOrder`, not `settingsHash`: only a settings change beyond the property list drops `contentCache.textPreviews` and `.images` and, in a view scrolled past its first batch, resets `virtualItemCount` and `scrollTop` to 0 (skipped for a delete). A reorder that reaches the full render — forced, or sharing its update with another change — and a property shown or hidden rebuild the cards with both caches and the scroll kept. A formula change drops the caches alone.
+
+The end-of-view line goes in before the render restores scroll (`showEndIndicatorIfComplete()`): the rebuild dropped the old line, and a restore at the bottom edge against content short by its height clamps `scrollTop` a line up for good.
+
 The pane returns to the top only when the user changed what the view shows:
 
 - **Sort or grouping**: `orderingChanged`.
@@ -239,9 +256,10 @@ A change the notes alone made — a note created, deleted, edited into or out of
 
 ### Incremental content update (`updateCardsInPlace`)
 
-**Conditions**: `changedPaths > 0` AND `renderHash === lastRenderHash` AND `!settingsChanged` AND `!formulasChanged` AND `orderUnchanged` AND `changedCardsKeepGroups()`.
+**Conditions**: `changedPaths > 0` AND `renderHash === lastRenderHash` AND `collapsedHash === lastCollapsedHash` AND `!settingsChanged` AND `!formulasChanged` AND `orderUnchanged` AND `changedCardsKeepGroups()`.
 
-- **Hash**: any other hash movement — a forced full render (`lastRenderHash = ''`), a shuffle, a display setting, a group order change — takes the full render even when a note edit shares its update. The path claims no hash: the gate required it unchanged.
+- **Hash**: any other hash movement — a forced full render (`invalidateRender()`), a shuffle, a display setting, a group order change — takes the full render even when a note edit shares its update. The path claims no hash: the gate required it unchanged.
+- **Fold set**: a fold set not drawn takes the full render too. A fold drawn surgically has been claimed, so the edit after it stays here.
 - **Groups**: the flat order follows the sort alone, so a note edited into another group under a sort that ignores the group-by property keeps `orderUnchanged`. `changedCardsKeepGroups()` refuses it when a changed card left a group it is drawn in or joined a group with cards loaded.
 
 Surgically updates only the changed cards:
@@ -253,9 +271,11 @@ Surgically updates only the changed cards:
 
 ### Property reorder (`updatePropertyOrder`)
 
-**Conditions**: `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPropertyPairing` AND `pathsUnchanged` AND `changedPaths.size === 0` AND `!formulasChanged` AND `renderHashExcludingOrder` unchanged.
+**Conditions**: `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPropertyPairing` AND `orderUnchanged` AND `changedPaths.size === 0` AND `!formulasChanged` AND `collapsedHash === lastCollapsedHash` AND `renderHashExcludingOrder` unchanged.
 
-The last condition keeps every other render input that shares the update — a display setting, a Property color, a shuffle, a group order change — on the full render, since this path redraws property rows alone and then claims `renderHash`. See [`renderHashExcludingOrder`](#renderhashexcludingorder).
+The last two conditions keep every other render input that shares the update — a display setting, a Property color, a shuffle, a group order change, a fold set not drawn, a forced full render — on the full render, since this path redraws property rows alone and then claims `renderHash`. See [`renderHashExcludingOrder`](#renderhashexcludingorder).
+
+`orderUnchanged`, not just the path set: the same notes in a new order with no mtime moved (a sort on a `this` or `now()` formula) would otherwise keep the cards where they are, and `commitMtimes()` has already recorded the new order, so no later update would see it.
 
 The `invertPropertyPairing` guard is necessary because pairing inversion is position-dependent — reordering properties changes which pairs get inverted, affecting card height.
 
@@ -266,15 +286,17 @@ Rebuilds `CardData` for every loaded card and re-renders the property rows of mo
 Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `types.ts`) reach the page and card rendering through two listeners on the same `PLUGIN_SETTINGS_CHANGE` workspace event, which `PersistenceManager.setPluginSettings()` fires after every sparse save. There are no `MutationObserver`s in this path — the plugin writes its own settings directly, through an event it controls, so there is nothing to observe for out-of-band DOM changes.
 
 1. **Page-level (`main.ts`)**: registers its `PLUGIN_SETTINGS_CHANGE` listener before any Bases view type is registered, so `Events.trigger`'s registration-order dispatch (1.14.2 `app.js`) always calls it before a view's own listener — a view's synchronous re-clip would otherwise measure the previous styles. On load and on every change, it calls `applyDisplayStyles()` (`display-styles.ts`) against every open document (main window and popouts) — never just the main window, because Obsidian mirrors main-body classes and inline styles into popouts only at the next microtask, which would leave an already-open popout measuring stale styles for one task.
-2. **Render-level (`card-view-shared.ts`)**: `bindPluginSettingsListener()`, registered once per view from each constructor, reacts to the same event:
+2. **Render-level (`card-view-shared.ts`)**: `bindPluginSettingsListener()`, registered by `registerSharedListeners()`, which both constructors call at the same point, reacts to the same event:
    - Every changed key in `RENDER_INERT_PLUGIN_KEYS` (`allChangesRenderInert()`) → returns early, once the swipe-prevention and full-screen mount/unmount sync above it have run.
-   - A key in `RENDERED_DISPLAY_KEYS` (`anyChangeIsRenderedDisplay()`) → drops the cached text previews (`contentCache.textPreviews`), since a rendered display key moves `renderHash` via `displayHash` alone, never `settingsHash`, which is what the cache wipe normally rides on.
+   - Every changed key CSS-only or render-inert (`allChangesCssOnlyOrRenderInert()`) in a hidden pane (`isPaneHidden()`) → records the keys in `pendingRevealCssChanges` and returns. No hash can move, so `onDataUpdated()` would only reach the hidden bail, whose replay rebuilds every card at the reveal, and a hidden pane measures nothing. Each view's container observer runs `flushRevealCssChanges()` at the reveal when no hidden render replays — the re-measure and the truncation gradient pass below — then its underfill check (Masonry's a frame later). A replayed render clears the record, since it re-measures every card.
+   - A key in `RENDERED_DISPLAY_KEYS` (`anyChangeIsRenderedDisplay()`) → drops the cached text previews (`contentCache.textPreviews`), since a rendered display key moves `renderHash` via `displayHash` alone, never a settings hash, whose change beyond the property list is what the cache wipe normally rides on.
    - A key in `CSS_ONLY_PLUGIN_KEYS` (`anyChangeIsCssOnly()`) → `remeasureTextMetrics()` (re-clamps text previews, then re-clips poster cards), since the page-level listener above has already written the new styles and no render will follow to pick up the moved metrics.
-   - `onDataUpdated()` runs unconditionally afterward — even for a CSS-only change, since that is what runs Masonry's underfill check (its scroll resize observer ignores height decreases).
+   - `onDataUpdated()` runs afterward in a shown pane — even for a CSS-only change, since that is what runs Masonry's underfill check (its scroll resize observer ignores height decreases).
+   - `truncatePropertyValues` → the gradient pass over the container, after the update.
 
 ### Template changes
 
-A color setting on Property paints the cards its property leaves uncolored with the preset the layout's saved default settings give it (see [view-configuration.md](../patterns/view-configuration.md#colour-settings)), read live from `getSettingsTemplate(viewKind)` by both `applyCssOnlySettings()` and `applyViewContainerStyles()`. Both views read it through `CardViewShared.readSettingsTemplate()`, so the two cannot paint different fallbacks. Nothing else re-runs either when a template changes, so `PersistenceManager` fires `SETTINGS_TEMPLATE_CHANGE` after every save that changed something: `setSettingsTemplate()` with its kind, skipping the save and the event when the new template equals the stored one, and `clearSettingsTemplates()` once per kind that held a template. A failed save fires nothing. `bindSettingsTemplateListener()`, registered once per view from each constructor beside `bindPluginSettingsListener()`, calls `applyCssOnlySettings()` with the fresh template when the kind is the view's own — not `onDataUpdated()`. The fast path is the one writer that reads the template: no card data or render hash depends on it, so a full update would only run a no-op pass, and in a hidden view it would set `pendingHiddenRender` and rebuild every card on reveal. The fast path writes a hidden container too, and does nothing in a view with no color setting on Property.
+A color setting on Property paints the cards its property leaves uncolored with the preset the layout's saved default settings give it (see [view-configuration.md](../patterns/view-configuration.md#colour-settings)), read live from `getSettingsTemplate(viewKind)` by both `applyCssOnlySettings()` and `applyViewContainerStyles()`. Both views read it through `CardViewShared.readSettingsTemplate()`, so the two cannot paint different fallbacks. Nothing else re-runs either when a template changes, so `PersistenceManager` fires `SETTINGS_TEMPLATE_CHANGE` after every save that changed something: `setSettingsTemplate()` with its kind, skipping the save and the event when the new template equals the stored one, and `clearSettingsTemplates()` once per kind that held a template. A failed save fires nothing. `bindSettingsTemplateListener()`, registered by `registerSharedListeners()` beside `bindPluginSettingsListener()`, calls `applyCssOnlySettings()` with the fresh template when the kind is the view's own — not `onDataUpdated()`. The fast path alone re-applies the template: no card data or render hash depends on it, so a full update would only run a no-op pass, and in a hidden view it would set `pendingHiddenRender` and rebuild every card on reveal. The fast path writes a hidden container too, and in a view with no color setting on Property it re-applies the values already there, changing nothing.
 
 `bindFontChangeRemeasure()` is unrelated to `PLUGIN_SETTINGS_CHANGE` — it listens for the workspace's own `css-change` event (font and theme changes) unfiltered, and re-clips posters on every firing. Another plugin's or a theme's own option change is still capable of firing `css-change`, which this listener still reacts to.
 

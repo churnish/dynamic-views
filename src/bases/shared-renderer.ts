@@ -110,7 +110,6 @@ import {
   createPreloadBrokenHandler,
   createPreloadState,
   createSlideshowNavigator,
-  getCachedBlobUrl,
   setupHoverZoomEligibility,
   setupImagePreload,
   setupSwipeGestures,
@@ -539,15 +538,13 @@ export function readPairedPropertyPosition(el: HTMLElement): string {
   const index = PAIRED_PROPERTY_POSITION_CLASSES.findIndex((cls) =>
     el.classList.contains(cls)
   );
-  return index === -1
-    ? ''
-    : VALID_VIEW_VALUES.rightSidePropertyPosition[index];
+  return index === -1 ? '' : VALID_VIEW_VALUES.rightSidePropertyPosition[index];
 }
 
 /**
  * Apply per-view CSS classes and variables from settings to the view container, so two views in one window can carry different values.
  *
- * `template` is the view's layout's saved default settings, which a colour setting on Property paints the cards its property leaves uncoloured with.
+ * `template` is the view's layout's saved default settings, which a color setting on Property paints the cards its property leaves uncolored with.
  */
 export function applyViewContainerStyles(
   container: HTMLElement,
@@ -589,7 +586,7 @@ export function applyViewContainerStyles(
     settings.openOnTitle && !!settings.titleProperty
   );
 
-  // Declared here rather than in the edge-inset block below: the colour, chrome
+  // Declared here rather than in the edge-inset block below: the color, chrome
   // and inset writes all need them, and the first two run before that block.
   const scrollEl = container.closest<HTMLElement>('.bases-view');
   const embedEl = getBasesEmbedWrapper(container);
@@ -2313,7 +2310,7 @@ export class SharedCardRenderer {
       applyCardColorOverrides(cardEl, card.colorOverrides);
     }
 
-    // A colour, icon or emoji poster is a poster: it hides its content behind
+    // A color, icon or emoji poster is a poster: it hides its content behind
     // the same reveal an image poster does.
     // hasCardImage is the one definition of a card having an image, so an empty URL list counts as none here as it does everywhere else
     const isPosterClickReveal =
@@ -3060,7 +3057,7 @@ export class SharedCardRenderer {
     // The image box holds something: an image or a stand-in
     const hasImageSurface = hasImage || standIn !== null;
 
-    // A colour, icon or emoji block reserves exactly the box an image would, but
+    // A color, icon or emoji block reserves exactly the box an image would, but
     // nothing ever loads to measure, so the ratio has to be declared up front or
     // the two dynamic-height rules — Grid cover-bottom and Masonry contain —
     // collapse the card to zero. Written as a var() reference rather than a
@@ -3913,8 +3910,8 @@ export class SharedCardRenderer {
         signal,
         onLayoutUpdate,
         onFailed: onImagesFailed,
-        // A frame the blob fallback already fetched shows from its blob, while the frame record keeps the set entry
-        show: (raw) => assignFrame(imgEl, raw, getCachedBlobUrl(raw)),
+        // Through the frame record, which the image viewer reads its opening index from
+        show: (raw) => assignFrame(imgEl, raw, raw),
       });
     }
 
@@ -4311,9 +4308,9 @@ export class SharedCardRenderer {
     oldCard: CardData | undefined,
     newCard: CardData
   ): boolean {
-    // A colour occupies the same slot as an image, so editing `red` to `blue`
+    // A color occupies the same slot as an image, so editing `red` to `blue`
     // is an image change — without this it would take the surgical path, which
-    // never touches the cover, and the card would keep the old colour.
+    // never touches the cover, and the card would keep the old color.
     if (oldCard?.imageColor !== newCard.imageColor) return true;
     // Same slot again: editing `mails` to `star` changes no URL, so without this
     // the patch path would leave the old glyph in place.

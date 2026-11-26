@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
-// The seam under the blob fallback, which a navigator handed a preload state reaches only once a frame's native load fails
+// The seam under the status probe, which a navigator handed a preload state reaches only once a frame's native load fails
 const requestUrl = vi.hoisted(() => vi.fn());
 vi.mock('obsidian', async (importOriginal) => ({
   ...(await importOriginal<typeof import('obsidian')>()),
@@ -47,9 +47,8 @@ import {
   DeferredImage,
   HttpFailingImage,
   LoadingImage,
-  notFoundError,
-  useBlobCacheStubs,
-} from '../helpers/blob-cache-fixtures';
+  usePreloadStubs,
+} from '../helpers/preload-fixtures';
 import {
   detachedBrokenHandler,
   drainedPreloadState,
@@ -680,7 +679,7 @@ describe('createSlideshowNavigator', () => {
   // the moves recovery makes on its own, which must not take the slot from
   // the card the user is working.
   describe('preload claims', () => {
-    useBlobCacheStubs(requestUrl);
+    usePreloadStubs(requestUrl);
 
     beforeEach(() => {
       requestUrl.mockReturnValue(new Promise(() => {}));
@@ -888,7 +887,7 @@ describe('createSlideshowNavigator', () => {
       expect(onAllFailed).not.toHaveBeenCalled();
     });
 
-    // The reported cover: a step back from the first frame wraps to the last, whose download fails, and the one before it is never shown and comes back 404 through its fallback. The stored index still pointed past the splice and landed the move-on on the first frame.
+    // The reported cover: a step back from the first frame wraps to the last, whose download fails, and the one before it is never shown and comes back 404 from its status probe. The stored index still pointed past the splice and landed the move-on on the first frame.
     it.each([
       ['the frame before it fails first', [2, 3]],
       ['the frame itself fails first', [3, 2]],
@@ -904,8 +903,8 @@ describe('createSlideshowNavigator', () => {
           'https://example.com/neighbor-d.png',
         ];
         const frames = [...urls];
-        // No element ever holds c, so its failed load falls back to a fetch, which finds it broken
-        requestUrl.mockRejectedValue(notFoundError());
+        // No element ever holds c, so its failed load is probed, and its host answers 404
+        requestUrl.mockResolvedValue({ status: 404 });
         const state = mainWindowPreloadState(
           urls,
           controller.signal,

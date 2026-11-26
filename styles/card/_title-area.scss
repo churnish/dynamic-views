@@ -243,7 +243,7 @@
        putting it AT the cap top is what guarantees no glyph's ink rises above
        cap height, whatever the glyph draws — and it needs no per-glyph
        measurement. Aligning ink instead is not possible: canvas reports an
-       identical ink box for every colour emoji, because those are bitmap/COLR
+       identical ink box for every color emoji, because those are bitmap/COLR
        glyphs whose metrics describe the em box rather than the pixels.
        The half-leading term is what (1lh - 1cap) / 2 names. It drops the
        (ascent - descent - cap height) / 2 remainder, so it resolves to 4.46px
@@ -326,7 +326,7 @@
        `calc(Npx * var(--preferred-text-scale))` arm, so this glyph alone does
        not follow the mobile text-scale slider.
        (0,3,1) beats .dynamic-views .card-title-icon :is(svg, img) at (0,2,1).
-       Declares no colour on purpose — the glyph keeps `color: inherit` from that
+       Declares no color on purpose — the glyph keeps `color: inherit` from that
        rule, so the Icon section's Color setting still reaches a Lucide glyph.
        The width multiplier widens an emoji cell a gap follows, exactly as in the
        title. */
@@ -489,9 +489,9 @@
     object-fit: contain;
   }
 
-  /* An emoji font paints its glyph in its own colours and ignores this; a glyph
-     the colour font lacks falls back to a text font, and takes the slot's
-     colour — the Icon colour — rather than the svg default of black. */
+  /* An emoji font paints its glyph in its own colors and ignores this; a glyph
+     the color font lacks falls back to a text font, and takes the slot's
+     color — the Icon color — rather than the svg default of black. */
   .dynamic-views-emoji-glyph {
     fill: currentColor;
   }
@@ -528,9 +528,9 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext::before {
 }
 
 /* Badge on a normal title — subtler tint */
-/* The container always carries a title-colour class, so `normal` alone covers the
+/* The container always carries a title-color class, so `normal` alone covers the
    untinted case and no :not([class*=...]) arm is needed. */
-/* On Property with a Normal fallback the container carries `normal` too, so a card whose title took its note's colour is excluded by its marker. A marker left for the frames before the re-render that follows leaving Property is transient. */
+/* On Property with a Normal fallback the container carries `normal` too, so a card whose title took its note's color is excluded by its marker. A marker left for the frames before the re-render that follows leaving Property is transient. */
 /* At (0,6,2) this ties the poster badge rule below: it must stay above it, so the poster's transparent badge wins on source order. */
 body.dynamic-views-show-file-type-badge
   .dynamic-views.dynamic-views-title-color-normal
@@ -554,7 +554,7 @@ body.dynamic-views-show-file-type-badge
 }
 
 /* Poster badge: stronger border for colored title */
-/* The second arm covers a title on Property whose fallback is Muted or Normal: the first arm reads the container's fallback class, so a card whose title took its note's colour needs its own. */
+/* The second arm covers a title on Property whose fallback is Muted or Normal: the first arm reads the container's fallback class, so a card whose title took its note's color needs its own. */
 body.dynamic-views-show-file-type-badge
   .dynamic-views:not(
     .dynamic-views-title-color-muted,
@@ -576,7 +576,7 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext-suffix {
 
 /* app.css underlines and re-tints `.markdown-rendered .internal-link:hover` at
    (0,3,0), and `.markdown-rendered` exists only inside embeds — so without this
-   an embedded card title gains an underline and the link colour on hover that
+   an embedded card title gains an underline and the link color on hover that
    the same view never shows in a full tab. (0,3,1) takes it back. */
 .dynamic-views .card-title a.internal-link:hover {
   text-decoration-line: none;

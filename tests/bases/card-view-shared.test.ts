@@ -32,6 +32,7 @@ import {
   SETTINGS_TEMPLATE_CHANGE,
 } from '../../src/constants';
 import { createBasesConfigStub } from '../helpers/bases-config';
+import { flushMicrotasks } from '../helpers/async';
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
 import { installFakeRaf } from '../helpers/frame-queue';
 import {
@@ -239,7 +240,7 @@ describe('fold and unfold commands', () => {
       'Grid',
       ['Alpha', 'Beta']
     );
-    // A group expand still loading has reopened its heading without clearing the hash, and fold-all can restore the exact set the last render hashed — only the clear forces the render that folds that heading again
+    // A group expand still loading has reopened its heading without recording its fold set as drawn, and fold-all can restore the exact set last drawn — only the clear forces the render that folds that heading again
     expect(view.renderState.lastRenderHash).toBe('');
     expect(view.onDataUpdated).toHaveBeenCalled();
   });
@@ -467,11 +468,6 @@ describe('handleTemplateToggle', () => {
     };
   }
 
-  /** Settles the save promise the toggle chains its notice on; fake timers leave microtasks alone. */
-  async function flushMicrotasks(): Promise<void> {
-    for (let i = 0; i < 3; i++) await Promise.resolve();
-  }
-
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -593,6 +589,31 @@ describe('handleTemplateToggle', () => {
           'Failed to save default settings for new Grid views.',
         ]);
         expect(consoleError).toHaveBeenCalledTimes(1);
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+
+    // A failed save leaves nothing a phantom re-fire could reproduce, so the retry the failure notice invites must not be swallowed by the cooldown
+    it('saves a retry inside the cooldown after a failed save', async () => {
+      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      view.plugin.persistenceManager.setSettingsTemplate.mockRejectedValueOnce(
+        new Error('disk full')
+      );
+      const consoleError = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+
+      try {
+        handleTemplateToggle.call(view);
+        await flushMicrotasks();
+
+        view.config.set('isTemplate', true);
+        handleTemplateToggle.call(view);
+
+        expect(
+          view.plugin.persistenceManager.setSettingsTemplate
+        ).toHaveBeenCalledTimes(2);
       } finally {
         consoleError.mockRestore();
       }
@@ -2732,9 +2753,10 @@ describe('restoreFocusAfterDelete', () => {
 describe('bindPluginSettingsListener', () => {
   type SettingsListener = (changedKeys?: ReadonlySet<string>) => void;
 
-  /** Real prototype, so the listener resolves the plugin through the registry as a view does. */
-  function listenerStub(): {
+  /** Real prototype, so the listener resolves the plugin through the registry as a view does. `hidden` is the pane the view sits in. */
+  function listenerStub(hidden = false): {
     fire: SettingsListener;
+    flushRevealCssChanges: () => boolean;
     containerEl: HTMLElement;
     onDataUpdated: Mock;
     remeasureTextMetrics: Mock;
@@ -2779,10 +2801,15 @@ describe('bindPluginSettingsListener', () => {
       contentCache,
       onDataUpdated,
       remeasureTextMetrics,
-    }) as { bindPluginSettingsListener: () => void };
+      isPaneHidden: () => hidden,
+    }) as {
+      bindPluginSettingsListener: () => void;
+      flushRevealCssChanges: () => boolean;
+    };
     view.bindPluginSettingsListener();
     return {
       fire: (changedKeys) => listener?.(changedKeys),
+      flushRevealCssChanges: () => view.flushRevealCssChanges(),
       containerEl,
       onDataUpdated,
       remeasureTextMetrics,
@@ -2869,6 +2896,52 @@ describe('bindPluginSettingsListener', () => {
     expect(initializeScrollGradients).not.toHaveBeenCalled();
   });
 
+  // No hash can move, and the update would only reach the hidden bail, whose replay rebuilds every card at the reveal
+  it('leaves a hidden view to re-measure at its reveal for a CSS-only key', () => {
+    const { fire, flushRevealCssChanges, onDataUpdated, remeasureTextMetrics } =
+      listenerStub(true);
+
+    fire(new Set(['showFileTypeBadge']));
+
+    expect(onDataUpdated).not.toHaveBeenCalled();
+    expect(remeasureTextMetrics).not.toHaveBeenCalled();
+
+    expect(flushRevealCssChanges()).toBe(true);
+    expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
+    // Nothing left for a second reveal
+    expect(flushRevealCssChanges()).toBe(false);
+    expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the truncation gradient pass at the reveal of a hidden view', () => {
+    const { fire, flushRevealCssChanges, containerEl } = listenerStub(true);
+
+    fire(new Set(['truncatePropertyValues']));
+    expect(initializeScrollGradients).not.toHaveBeenCalled();
+
+    flushRevealCssChanges();
+    expect(initializeScrollGradients).toHaveBeenCalledWith(containerEl);
+  });
+
+  it('still updates a hidden view for a key a render reads', () => {
+    const { fire, flushRevealCssChanges, onDataUpdated } = listenerStub(true);
+
+    fire(new Set(['showFileTypeBadge', 'omitFirstLine']));
+
+    expect(onDataUpdated).toHaveBeenCalledTimes(1);
+    expect(flushRevealCssChanges()).toBe(false);
+  });
+
+  it('has nothing to run at the reveal of a view that was shown', () => {
+    const { fire, flushRevealCssChanges, remeasureTextMetrics } =
+      listenerStub();
+
+    fire(new Set(['showFileTypeBadge']));
+
+    expect(remeasureTextMetrics).toHaveBeenCalledTimes(1);
+    expect(flushRevealCssChanges()).toBe(false);
+  });
+
   it('registers no template listener', () => {
     const on = vi.fn(() => ({}));
     const view = Object.assign(Object.create(CardViewShared.prototype), {
@@ -2891,7 +2964,7 @@ describe('bindPluginSettingsListener', () => {
 describe('bindSettingsTemplateListener', () => {
   type TemplateListener = (kind: ViewKind) => void;
 
-  /** A Grid view on the real prototype, its title colour on Property, whose layout's default settings `template` returns. The plugin resolves through the registry as a view's does. */
+  /** A Grid view on the real prototype, its title color on Property, whose layout's default settings `template` returns. The plugin resolves through the registry as a view's does. */
   function templateListenerStub(template: () => SettingsTemplate | undefined): {
     fireTemplate: TemplateListener;
     containerEl: HTMLElement;
@@ -2931,7 +3004,7 @@ describe('bindSettingsTemplateListener', () => {
     };
   }
 
-  // A Property colour setting paints its uncoloured cards from the layout's template, and nothing else re-applies it
+  // A Property color setting paints its uncolored cards from the layout's template, and nothing else re-applies it
   it("repaints the Property fallback from its own layout's new default settings", () => {
     let template: SettingsTemplate | undefined = { titleColor: 'red' };
     const { fireTemplate, containerEl, getSettingsTemplate } =
@@ -2975,6 +3048,100 @@ describe('bindSettingsTemplateListener', () => {
 
     expect(getSettingsTemplate).not.toHaveBeenCalled();
     expect(containerEl.className).toBe('');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// End-of-view line — showEndIndicatorIfComplete and removeEndIndicator
+// ---------------------------------------------------------------------------
+
+describe('end-of-view line', () => {
+  interface EndLineView {
+    containerEl: HTMLElement;
+    isEmbedded: boolean;
+    totalEntries: number;
+    showEndIndicatorIfComplete(displayedCount: number): void;
+    removeEndIndicator(): void;
+  }
+
+  /** On the real prototype, its container connected unless `connected` is false. */
+  function endLineView(
+    options: { embedded?: boolean; connected?: boolean } = {}
+  ): EndLineView {
+    const containerEl = document.createElement('div');
+    if (options.connected !== false) document.body.appendChild(containerEl);
+    return Object.assign(Object.create(CardViewShared.prototype), {
+      containerEl,
+      isEmbedded: options.embedded ?? false,
+      totalEntries: 3,
+      endIndicatorEl: null,
+    }) as EndLineView;
+  }
+
+  const lines = (view: EndLineView) =>
+    view.containerEl.querySelectorAll('.dynamic-views-end-indicator').length;
+
+  afterEach(() => {
+    document.body.empty();
+  });
+
+  it('shows once every entry is displayed, and only once', () => {
+    const view = endLineView();
+
+    view.showEndIndicatorIfComplete(2);
+    expect(lines(view)).toBe(0);
+
+    view.showEndIndicatorIfComplete(3);
+    view.showEndIndicatorIfComplete(3);
+    expect(lines(view)).toBe(1);
+  });
+
+  it('shows nothing at 0 results', () => {
+    const view = endLineView();
+    view.totalEntries = 0;
+
+    view.showEndIndicatorIfComplete(0);
+
+    expect(lines(view)).toBe(0);
+  });
+
+  it('shows nothing in an embed', () => {
+    const view = endLineView({ embedded: true });
+
+    view.showEndIndicatorIfComplete(3);
+
+    expect(lines(view)).toBe(0);
+  });
+
+  // A frame callback can land after the view is destroyed
+  it('shows nothing in a disconnected container', () => {
+    const view = endLineView({ connected: false });
+
+    view.showEndIndicatorIfComplete(3);
+
+    expect(lines(view)).toBe(0);
+  });
+
+  // A full render empties the container without telling the cached line
+  it('shows again after a full render emptied the container', () => {
+    const view = endLineView();
+    view.showEndIndicatorIfComplete(3);
+
+    view.containerEl.empty();
+    view.showEndIndicatorIfComplete(3);
+
+    expect(lines(view)).toBe(1);
+  });
+
+  it('takes the line down, and can show it again after', () => {
+    const view = endLineView();
+    view.showEndIndicatorIfComplete(3);
+
+    view.removeEndIndicator();
+    expect(lines(view)).toBe(0);
+
+    view.showEndIndicatorIfComplete(3);
+    expect(lines(view)).toBe(1);
   });
 });
 

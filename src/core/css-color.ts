@@ -1,10 +1,10 @@
 /**
- * CSS colour detection for property values that may hold a colour rather than
+ * CSS color detection for property values that may hold a color rather than
  * a path or a name. One detector, shared by every feature that lets a property
- * stand in for a colour.
+ * stand in for a color.
  */
 
-/** Parse as colours but mean nothing as one — a card painted `inherit` is a bug, not a feature. */
+/** Parse as colors but mean nothing as one — a card painted `inherit` is a bug, not a feature. */
 const CSS_WIDE_KEYWORDS = new Set([
   'inherit',
   'initial',
@@ -14,7 +14,7 @@ const CSS_WIDE_KEYWORDS = new Set([
   'currentcolor',
 ]);
 
-/** Past this a value is prose, not a colour. Generous rather than tight: `color-mix()` nests. */
+/** Past this a value is prose, not a color. Generous rather than tight: `color-mix()` nests. */
 const MAX_COLOR_LENGTH = 200;
 
 // Property values repeat across every card in a view and CSS.supports() reparses
@@ -25,9 +25,9 @@ const supportedColors = new Map<string, boolean>();
 export const MAX_COLOR_MEMO_ENTRIES = 1000;
 
 /**
- * True when the value is a string the browser accepts as a colour.
+ * True when the value is a string the browser accepts as a color.
  *
- * `var()` is accepted unvalidated — CSS.supports() returns true for anything containing one, `var(--nope)` included. Such a value is invalid at computed-value time: the card background, border and shadow Property arms declare a fallback colour for it, and text takes a readable one by inheritance.
+ * `var()` is accepted unvalidated — CSS.supports() returns true for anything containing one, `var(--nope)` included. Such a value is invalid at computed-value time: the card background, border and shadow Property arms declare a fallback color for it, and text takes a readable one by inheritance.
  */
 export function isCssColor(value: unknown): value is string {
   if (typeof value !== 'string') return false;

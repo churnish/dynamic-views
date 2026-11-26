@@ -2,7 +2,7 @@
 title: Image loading and caching pipeline
 description: Image URL resolution, two-tier dedup cache, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-24
+updated: 2026-11-27
 ---
 # Image loading and caching pipeline
 
@@ -217,19 +217,19 @@ Each embed the loop reaches whose result is `transient` reports its video ID in 
 - `markImageBroken(url)`: Called on any load error
 - `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — which then tries each URL again. Native Cards view retries only when recycling redraws a card, see [Native comparison](#native-comparison)
 - **Skip set within a draw**: scrub, Slide, preload and the image viewer read it. An `img` `error` cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw
-- Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [slideshow.ts](../../src/core/slideshow.ts) (see [image-navigation.md](image-navigation.md) for the external blob cache lifecycle)
+- Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [slideshow.ts](../../src/core/slideshow.ts) (see [image-navigation.md](image-navigation.md#external-image-status-probe) for the external image status probe's lifecycle)
 
 Accepted outcomes:
 
 - **Retry points**: A failed picture retries when the base is reopened, the view redraws, the note's image changes, or its card scrolls back into view from beyond the mounted zone. A card that stays inside the mounted zone keeps its placeholder until one of those.
 - **Broken pictures are retried**: A genuinely broken picture (HTTP error, bad file) is requested again on each draw of its card and shows the empty cover until its `error`. The cover then takes the placeholder's size, moving the cards below. On a scroll-back remount that move waits until scrolling settles, since a remounted card's height stays locked until then (`mountVirtualItem` in both views).
-- **Shared addresses**: A card forgetting a URL also clears it for another card showing the same URL; that card's next Slide or image viewer step onto it tries it again. A card that spliced the URL out of its own frames (scrub frame recovery, the preload fallback's `broken`) keeps it out until its own next draw.
+- **Shared addresses**: A card forgetting a URL also clears it for another card showing the same URL; that card's next Slide or image viewer step onto it tries it again. A card that spliced the URL out of its own frames (scrub frame recovery, the preload status probe's `broken`) keeps it out until its own next draw.
 
 Rejected: retrying only on a full redraw, and retrying when the device comes back online — nothing listens for `online`. Both views draw a card afresh when it scrolls back from beyond the mounted zone, so the per-draw retry needs no mechanism of its own.
 
 Two failure memories live outside this set:
 
-- **`failedValidationUrls`** in [slideshow.ts](../../src/core/slideshow.ts): a `requestUrl` fallback whose bytes failed validation answers `broken` for the plugin session.
+- **`brokenStatusUrls`** in [slideshow.ts](../../src/core/slideshow.ts): a URL whose host answered the preload status probe with an HTTP error status answers `broken` for the plugin session, with no second request.
 - **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts): a definitive miss, meaning every rung answered the placeholder, is memoised for the plugin session; a network failure is not (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
 
 ### Icon property images
@@ -351,7 +351,7 @@ Executed after successful image load.
 6. Guard `isConnected` during both rAF callbacks
 7. Call optional `onLayoutUpdate` callback (masonry reflow)
 
-The loaded image is deliberately NOT copied into the external blob cache — see [image-navigation.md](image-navigation.md#external-blob-cache) for why.
+The loaded image is deliberately NOT copied anywhere — see [image-navigation.md](image-navigation.md#external-image-status-probe) for why.
 
 ### Double-rAF fade pattern
 
@@ -378,8 +378,8 @@ Poster and backdrop images both load through `setupBackdropImageLoader()`, which
 Shared by the backdrop loader and by a cover or thumbnail with several images and no scrub surface (`renderImage`). It walks the set on one element, one entry per `error`, from entry 0, which the caller has already shown:
 
 - **A cleared `src` is no failure.** An `error` on an img whose `src` attribute is empty or missing (`isClearedImageSrc()`) is ignored, since clearing a `src` fires `error` too.
-- **Marked by set entry, not by `src`.** The failed entry goes into `brokenImageUrls`, the key every reader looks up. The element's `src` can read back as a blob URL wherever `show` served the frame from one.
-- **The next entry goes through `show`.** The caller's `show(raw)` gives the element the next entry: the raw URL, unhidden, for the backdrop loader, and a cached blob where one exists for `renderImage`. Nothing is shown for an aborted signal or a disconnected element.
+- **Marked by set entry, not by `src`.** The failed entry goes into `brokenImageUrls`, the key every reader looks up. The element's `src` getter reads an entry back in serialized form, which one with a space or non-ASCII need not match.
+- **The next entry goes through `show`.** The caller's `show(raw)` gives the element the next entry's raw URL: unhidden, for the backdrop loader, and through the frame record (`assignFrame`), which the image viewer reads its opening index from, for `renderImage`. Nothing is shown for an aborted signal or a disconnected element.
 - **The last failure settles the card.** `scheduleAllImagesFailed()` then runs `handleAllImagesFailed()` two frames out, so a failed poster or backdrop loses its element like any other format (see below).
 
 ## Placeholder injection (`handleAllImagesFailed()`)
@@ -457,4 +457,4 @@ A view opens with one batch — its column count × `ROWS_PER_COLUMN` (10), capp
 
 - **Every card in those batches loads its image at open.** Card images carry no `loading="lazy"`.
 - **Measured** on the Mac with the pane at iPhone width: a two-column Masonry view of 226px thumbnail cards opened with 40 cards and 40 image loads, since its first 20 cards ended only about two panes down; a Grid of 555px cover cards stopped at 20.
-- **No second download per card.** The render-time copy of each loaded image into the external blob cache is gone (see [image-navigation.md](image-navigation.md#external-blob-cache)), so opening no longer starts a second, `requestUrl` download of each card's picture.
+- **No second download per card.** The render-time `requestUrl` copy of each loaded image is gone (see [image-navigation.md](image-navigation.md#external-image-status-probe)), so opening no longer starts a second download of each card's picture.

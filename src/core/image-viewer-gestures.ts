@@ -525,7 +525,7 @@ export function setupImageViewerGestures(
       }
     };
 
-    // A new `src` (arrow navigation, blob swap) can lay out at a different size, so the pan must be re-clamped against the new bounds. Scale is deliberately preserved — `resetZoom` is what drops it.
+    // A new `src` (arrow navigation, the YouTube full-resolution swap) can lay out at a different size, so the pan must be re-clamped against the new bounds. Scale is deliberately preserved — `resetZoom` is what drops it.
     const onImageLoad = () => {
       if (isDestroying) return;
       clampPan();
