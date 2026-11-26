@@ -173,7 +173,7 @@ export function getBasesViewOptions(
 
   /**
    * Properties that can hold a free-text value — an image path, a URL or a CSS
-   * colour. Shared by Image property and the eight colour property pickers, so
+   * colour. Shared by Image property and every colour property picker, so
    * a property offered for one is offered for all of them.
    */
   const freeTextPropertyFilter = (prop: BasesPropertyId): boolean => {
@@ -196,8 +196,8 @@ export function getBasesViewOptions(
    *
    * The order gate is about search, not rendering. Bases' search box matches only
    * the properties a view displays, so `party-popper` or `photo.jpg` held by a
-   * hidden property is a value on screen that nothing can find. The eight colour
-   * pickers stay ungated for the same reason inverted — see colorPropertyRow.
+   * hidden property is a value on screen that nothing can find. The colour
+   * property pickers stay ungated for the same reason inverted — see colorPropertyRow.
    */
   const displayedFreeTextFilter = (prop: BasesPropertyId): boolean =>
     freeTextPropertyFilter(prop) && inViewOrder(prop);
@@ -355,7 +355,7 @@ export function getBasesViewOptions(
   /**
    * One custom-colour text field, shown only while its partner dropdown reads
    * Custom — and, where the partner itself is conditional, only while `hidden`
-   * agrees. Nine rows share this shape, and a hand-written `shouldHide` that
+   * agrees. Every custom-colour row shares this shape, and a hand-written `shouldHide` that
    * names the wrong partner leaves a field the view never reads.
    */
   const customColorRow = (
@@ -378,7 +378,7 @@ export function getBasesViewOptions(
    * Property — the same shape as customColorRow, and gated by the same `hidden`
    * closure where the partner itself is conditional.
    *
-   * The eight colour pickers are now the only property rows with no `orderSet`
+   * The colour property pickers are the only property rows with no `orderSet`
    * gate — the four text roles, Image property and Icon property all require a
    * displayed property. The distinguishing test is searchability, not rendering:
    * those six put a readable value on the card (`photo.jpg`, `party-popper`, a

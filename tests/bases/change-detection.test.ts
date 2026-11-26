@@ -116,23 +116,29 @@ describe('computeRenderHashes', () => {
     expect(after.settingsHashExcludingOrder).not.toBe(
       before.settingsHashExcludingOrder
     );
+    expect(after.renderHashExcludingOrder).not.toBe(
+      before.renderHashExcludingOrder
+    );
     expect(after.propertySetHash).toBe(before.propertySetHash);
   });
 
-  // The one thing settingsHashExcludingOrder still omits: a pure reorder must
-  // leave it untouched or updatePropertyOrder never runs.
-  it('a property reorder leaves settingsHashExcludingOrder untouched', () => {
+  // The one thing both order-excluding hashes omit: a pure reorder must leave renderHashExcludingOrder untouched or updatePropertyOrder never runs.
+  it('a property reorder leaves both order-excluding hashes untouched', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
       makeParams({ visibleProperties: ['note.b', 'note.a'] })
     );
     expect(after.settingsHash).not.toBe(before.settingsHash);
+    expect(after.renderHash).not.toBe(before.renderHash);
     expect(after.settingsHashExcludingOrder).toBe(
       before.settingsHashExcludingOrder
     );
+    expect(after.renderHashExcludingOrder).toBe(
+      before.renderHashExcludingOrder
+    );
   });
 
-  it('collapse-set changes affect only renderHash', () => {
+  it('collapse-set changes affect only the render hashes', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
       makeParams({ collapsedGroups: new Set(['Group A']) })
@@ -142,6 +148,10 @@ describe('computeRenderHashes', () => {
     expect(after.propertySetHash).toBe(before.propertySetHash);
     expect(after.settingsHashExcludingOrder).toBe(
       before.settingsHashExcludingOrder
+    );
+    // Any render input but the order must keep a reorder sharing its update off the reorder fast path
+    expect(after.renderHashExcludingOrder).not.toBe(
+      before.renderHashExcludingOrder
     );
   });
 
@@ -158,6 +168,10 @@ describe('computeRenderHashes', () => {
     expect(after.propertySetHash).toBe(before.propertySetHash);
     expect(after.settingsHashExcludingOrder).toBe(
       before.settingsHashExcludingOrder
+    );
+    // Any render input but the order must keep a reorder sharing its update off the reorder fast path
+    expect(after.renderHashExcludingOrder).not.toBe(
+      before.renderHashExcludingOrder
     );
   });
 
@@ -179,7 +193,7 @@ describe('computeRenderHashes', () => {
     expect(after.settingsHash).not.toBe(before.settingsHash);
   });
 
-  it('group order changes vary renderHash but no other hash', () => {
+  it('group order changes vary the render hashes but no other hash', () => {
     const before = computeRenderHashes(makeParams());
     const after = computeRenderHashes(
       makeParams({
@@ -191,6 +205,10 @@ describe('computeRenderHashes', () => {
     expect(after.propertySetHash).toBe(before.propertySetHash);
     expect(after.settingsHashExcludingOrder).toBe(
       before.settingsHashExcludingOrder
+    );
+    // Any render input but the order must keep a reorder sharing its update off the reorder fast path
+    expect(after.renderHashExcludingOrder).not.toBe(
+      before.renderHashExcludingOrder
     );
   });
 
@@ -211,7 +229,7 @@ describe('computeRenderHashes', () => {
   });
 
   // A formula edit changes card values but no file's mtime, so renderHash is the only thing that can see it — and it must stay out of settingsHash, whose change resets a deep scroll to the first batch.
-  it('a formula edit moves renderHash and no settings hash', () => {
+  it('a formula edit moves the render hashes and no settings hash', () => {
     const before = computeRenderHashes(
       makeParams({
         formulasKey: formulaDefinitionsKey({ icon: { text: '"🖼️"' } }),
@@ -227,6 +245,10 @@ describe('computeRenderHashes', () => {
     expect(after.propertySetHash).toBe(before.propertySetHash);
     expect(after.settingsHashExcludingOrder).toBe(
       before.settingsHashExcludingOrder
+    );
+    // Any render input but the order must keep a reorder sharing its update off the reorder fast path
+    expect(after.renderHashExcludingOrder).not.toBe(
+      before.renderHashExcludingOrder
     );
   });
 });
@@ -395,7 +417,7 @@ describe('computeRenderHashes — display settings', () => {
 
   // settingsHash must not move: a settings change drops every image outcome and restarts a deep scroll from the first batch
   it.each(displayKeysIn(RENDERED_DISPLAY_KEYS))(
-    'a %s change moves renderHash and leaves settingsHash equal',
+    'a %s change moves both render hashes and leaves settingsHash equal',
     (key) => {
       const before = computeRenderHashes(
         makeParams({ settings: displaySettings() })
@@ -404,6 +426,9 @@ describe('computeRenderHashes — display settings', () => {
         makeParams({ settings: displaySettings({ [key]: changedValue(key) }) })
       );
       expect(after.renderHash).not.toBe(before.renderHash);
+      expect(after.renderHashExcludingOrder).not.toBe(
+        before.renderHashExcludingOrder
+      );
       expect(after.settingsHash).toBe(before.settingsHash);
       expect(after.settingsHashExcludingOrder).toBe(
         before.settingsHashExcludingOrder
@@ -424,8 +449,8 @@ describe('computeRenderHashes — display settings', () => {
 });
 
 describe('computeRenderHashes — colour property mode', () => {
-  /** Both hashes must move: the views gate isPropertyReorderOnly on the second. */
-  function expectBothHashesDiffer(
+  /** Both render hashes move — the views gate isPropertyReorderOnly on the second — and neither settings hash, whose change drops the content caches and resets a deep scroll to the first batch. */
+  function expectRenderHashesAloneDiffer(
     before: Record<string, unknown>,
     after: Record<string, unknown>
   ): void {
@@ -435,26 +460,28 @@ describe('computeRenderHashes — colour property mode', () => {
     const b = computeRenderHashes(
       makeParams({ settings: makeSettings(after) })
     );
-    expect(b.settingsHash).not.toBe(a.settingsHash);
-    expect(b.settingsHashExcludingOrder).not.toBe(a.settingsHashExcludingOrder);
+    expect(b.renderHash).not.toBe(a.renderHash);
+    expect(b.renderHashExcludingOrder).not.toBe(a.renderHashExcludingOrder);
+    expect(b.settingsHash).toBe(a.settingsHash);
+    expect(b.settingsHashExcludingOrder).toBe(a.settingsHashExcludingOrder);
   }
 
-  it('entering property mode moves both hashes', () => {
-    expectBothHashesDiffer(
+  it('entering property mode moves the render hashes alone', () => {
+    expectRenderHashesAloneDiffer(
       { titleColor: 'accent', titleColorProperty: 'note.swatch' },
       { titleColor: 'property', titleColorProperty: 'note.swatch' }
     );
   });
 
-  it('leaving property mode moves both hashes', () => {
-    expectBothHashesDiffer(
+  it('leaving property mode moves the render hashes alone', () => {
+    expectRenderHashesAloneDiffer(
       { titleColor: 'property', titleColorProperty: 'note.swatch' },
       { titleColor: 'accent', titleColorProperty: 'note.swatch' }
     );
   });
 
-  it('re-pointing the property moves both hashes', () => {
-    expectBothHashesDiffer(
+  it('re-pointing the property moves the render hashes alone', () => {
+    expectRenderHashesAloneDiffer(
       {
         cardBackgroundColor: 'property',
         cardBackgroundColorProperty: 'note.swatch',
@@ -466,8 +493,8 @@ describe('computeRenderHashes — colour property mode', () => {
     );
   });
 
-  it('clearing the property moves both hashes', () => {
-    expectBothHashesDiffer(
+  it('clearing the property moves the render hashes alone', () => {
+    expectRenderHashesAloneDiffer(
       { cardShadowColor: 'property', cardShadowColorProperty: 'note.swatch' },
       { cardShadowColor: 'property', cardShadowColorProperty: '' }
     );

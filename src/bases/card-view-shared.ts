@@ -37,6 +37,7 @@ import {
   formulaDefinitionsKey,
 } from './change-detection';
 import { getConfigBaseFile, newViewOverridesFor } from './base-file';
+import { applyCssOnlySettings } from './shared-renderer';
 import {
   planViewConfigRepair,
   readViewConfigRecord,
@@ -224,6 +225,7 @@ export abstract class CardViewShared extends BasesView {
     lastSettingsHash: null,
     lastPropertySetHash: null,
     lastSettingsHashExcludingOrder: null,
+    lastRenderHashExcludingOrder: null,
     lastFormulasKey: null,
     lastMtimes: new Map(),
   };
@@ -1435,14 +1437,21 @@ export abstract class CardViewShared extends BasesView {
       this.templateCooldownSnapshot = null;
     }, TEMPLATE_TOGGLE_COOLDOWN_MS);
 
+    const label = CARD_VIEWS[this.viewKind].label;
+    // The notice waits on the save, so a failed write never reads as saved
     void plugin.persistenceManager
       .setSettingsTemplate(this.viewKind, extracted)
-      .catch((error) =>
-        console.error('Dynamic Views: settings template save failed', error)
+      .then(
+        () => {
+          showNotice(
+            `Saved as default settings for new ${label} views. Enable again to update.`
+          );
+        },
+        (error: unknown) => {
+          console.error('Dynamic Views: settings template save failed', error);
+          showNotice(`Failed to save default settings for new ${label} views.`);
+        }
       );
-    showNotice(
-      `Saved as default settings for new ${CARD_VIEWS[this.viewKind].label} views. Enable again to update.`
-    );
   }
 
   /** Cancel a pending template cooldown, so its timer cannot outlive the view. Called from each view's onunload. */
@@ -1571,16 +1580,25 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Re-render when plugin settings change from the settings tab, or when this view's layout's saved default settings are saved or reset. Registered once per view, from each constructor.
+   * Re-apply the colour classes when this view's layout's saved default settings are saved or reset. Registered once per view, from each constructor.
    *
-   * A template change matters only to a view with a colour setting on Property, whose uncoloured cards take the template's colour, and the CSS fast path is what re-applies those classes. The full `onDataUpdated()` runs anyway, for parity with the settings listener: a hidden view replays a full render on reveal, and template saves are rare.
+   * A template change matters only to a view with a colour setting on Property, whose uncoloured cards take the template's colour, and the CSS fast path is the one writer that reads it: no card data or render hash depends on the template, so a full `onDataUpdated()` would only rerun a no-op pass, and in a hidden view queue a full rebuild for its next reveal. The fast path also writes a hidden container, and does nothing in a view with no setting on Property.
    */
-  protected bindPluginSettingsListener(): void {
+  protected bindSettingsTemplateListener(): void {
     this.registerEvent(
       this.app.workspace.on(SETTINGS_TEMPLATE_CHANGE, (kind) => {
-        if (kind === this.viewKind) this.onDataUpdated();
+        if (kind !== this.viewKind) return;
+        applyCssOnlySettings(
+          this.config,
+          this.containerEl,
+          this.readSettingsTemplate()
+        );
       })
     );
+  }
+
+  /** Re-render when plugin settings change from the settings tab. Registered once per view, from each constructor. */
+  protected bindPluginSettingsListener(): void {
     this.registerEvent(
       this.app.workspace.on(PLUGIN_SETTINGS_CHANGE, (changedKeys) => {
         const plugin = this.plugin;
@@ -1818,6 +1836,11 @@ export abstract class CardViewShared extends BasesView {
       this.viewKind,
       this.plugin?.persistenceManager
     );
+  }
+
+  /** This view's layout's saved default settings, which a colour setting on Property paints the cards its property leaves uncoloured with. One read for the fast path, the full render and the template listener, so they cannot paint different fallbacks. */
+  protected readSettingsTemplate(): SettingsTemplate | undefined {
+    return this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind);
   }
 
   /** Settings for the current render — the render path's ordinary way to read settings, with new-view template overrides applied and property names normalized in place, since downstream code uses pre-normalized values. */

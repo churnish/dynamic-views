@@ -101,20 +101,17 @@ $shadow-reach: 37px;
 .dynamic-views.dynamic-views-card-background-custom {
   --card-bg: var(
     --dynamic-views-card-background-color-custom,
-    var(--dynamic-views-background-primary-alt)
+    var(--dynamic-views-background-primary)
   );
 }
 
-/* Property — declared on .card, NOT on the container like the arms above: the
-   colour is an inline variable the renderer writes per card, and a container
-   declaration would substitute it there, where it does not exist, leaving no
-   card with its colour. Every --card-bg consumer reads it at the card, the
-   dimmed-placeholder derivation and the .interact hover strengthen included, so
-   moving the declaration down costs nothing. */
-/* Only a card that resolved a colour carries the marker; the rest keep the fallback preset's arm above, which the container carries beside the Property class. */
+/* Property — gated, like every Property arm, on the card's marker, which only a card that resolved a colour carries; the rest keep the fallback preset's arm above, which the container carries beside the Property class. Declared on .card, NOT on the container like the arms above: the colour is an inline variable the renderer writes per card, and a container declaration would substitute it where it does not exist; every --card-bg consumer reads it at the card, the dimmed-placeholder derivation and the .interact hover strengthen included. The Flat fallback, the setting's default, covers a note value naming an unresolvable var(), which passes the renderer's colour screen: without it --card-bg is invalid at computed-value time and the card loses its surface. */
 .dynamic-views.dynamic-views-card-background-property
   .card.has-card-background-property {
-  --card-bg: var(--dynamic-views-card-background-property);
+  --card-bg: var(
+    --dynamic-views-card-background-property,
+    var(--dynamic-views-background-primary)
+  );
 }
 
 /* Card shadow presets — scoped to Bases files only (embed overflow: hidden clips shadow) */
@@ -184,14 +181,7 @@ $shadow-reach: 37px;
     var(--dynamic-views-color-accent)
   );
 }
-/* Property is gated per card rather than per view, because the tier rebuild
-   below replaces the shadow geometry instead of recolouring it.
-   Gated on the container alone, every card in the view would be rebuilt, and a
-   card whose property holds no colour would leave --card-shadow-color undeclared,
-   computing the tiers to empty and dropping the shadow outright (measured:
-   box-shadow: none). The accent fallback is a desync guard, unreachable while the
-   class and the variable are written together. */
-/* The renderer writes has-card-shadow-color-property only on cards that resolved a colour; the rest keep the fallback preset the container carries beside the Property class, as every other colour setting's Property arm does — the theme's own shadow when that fallback is Default. */
+/* Property — gated, like every Property arm, on the card's marker, which only a card that resolved a colour carries; the rest keep the fallback preset the container carries beside the Property class, the theme's own shadow when that fallback is Default. The gate matters most here, because the tier rebuild below replaces the shadow geometry instead of recolouring it: a card with no colour declared would compute every tier to empty and drop its shadow outright (measured: box-shadow: none). The accent fallback covers the same failure on a marked card, whose note value names an unresolvable var() that passes the renderer's colour screen. */
 #{$bases-leaf}
   .dynamic-views.dynamic-views-card-shadow-color-property
   .card.has-card-shadow-color-property {

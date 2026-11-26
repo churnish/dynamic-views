@@ -531,7 +531,7 @@ body.dynamic-views-show-file-type-badge .dynamic-views .card-title-ext::before {
 /* The container always carries a title-colour class, so `normal` alone covers the
    untinted case and no :not([class*=...]) arm is needed. */
 /* On Property with a Normal fallback the container carries `normal` too, so a card whose title took its note's colour is excluded by its marker. A marker left for the frames before the re-render that follows leaving Property is transient. */
-/* Now (0,6,2), which ties the poster badge rule below: this rule must stay above it, so the poster's transparent badge wins on source order. */
+/* At (0,6,2) this ties the poster badge rule below: it must stay above it, so the poster's transparent badge wins on source order. */
 body.dynamic-views-show-file-type-badge
   .dynamic-views.dynamic-views-title-color-normal
   .card:not(.has-title-color-property)

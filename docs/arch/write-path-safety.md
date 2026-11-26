@@ -67,7 +67,7 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 - **Location**: [src/persistence.ts](../../src/persistence.ts), `PersistenceManager.save()`
 - **Trigger**: Any plugin settings or template change
 - **Scope**: Writes sparse plugin config to `data.json` — `pluginSettings` and `templates` only. Per-view UI state moved out to localStorage (path 6)
-- **Guards**: Input sanitization via `sanitizeObject`; `searchQuery` truncated to 500 chars
+- **Guards**: Input sanitization via `sanitizeObject`; `searchQuery` truncated to 500 chars. An unchanged plugin settings or template write is skipped, and a failed template save restores the in-memory templates it replaced before rejecting, so memory matches `data.json`
 
 ### 4. New file creation — `vault.create()`
 

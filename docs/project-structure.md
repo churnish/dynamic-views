@@ -26,7 +26,7 @@ dynamic-views/
 │   │   ├── language-switcher/        # Local Quartz component plugin: Obsidian Help's language menu (English only), hand-written dist/index.js
 │   │   ├── not-found/                # Local Quartz component plugin: the 404 page's message as Obsidian Help shows it (a Lucide page drawing with "404", "Not found", "This page does not exist"), rendered on the 404 page only
 │   │   ├── outline-current/          # Local Quartz component plugin: marks the outline entry for the section being read and flashes the heading an entry jumps to
-│   │   └── search-preview-callouts/  # Local Quartz component plugin: a folded callout in the search window's page preview opens and closes on its title, which Quartz's per-page fold listeners miss on the preview's cloned nodes
+│   │   └── search-dropdown/          # Local Quartz component plugin: closes the search results card on a click outside it, and gives each result Obsidian Help's excerpts (up to three around the matched words) and folder
 │   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
 │   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by prepare-quartz.sh
 │   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, draws the tab icon
@@ -90,7 +90,7 @@ dynamic-views/
 │   │   ├── randomize.ts              # Randomization, shuffle, active/visible Bases view lookup
 │   │   ├── render-utils.ts           # Date/timestamp/property rendering functions
 │   │   ├── scroll-gradient.ts        # Horizontal scroll gradients for properties
-│   │   ├── scroll-preservation.ts    # Scroll position save/restore
+│   │   ├── scroll-preservation.ts    # Per-view scroll position save/restore (tab switch, unchanged render)
 │   │   ├── settings-schema.ts        # Universal settings schema parser
 │   │   ├── slideshow.ts              # Card image slideshow (animation + swipe)
 │   │   ├── text-preview-dom.ts       # DOM updates for card text previews
@@ -144,7 +144,7 @@ dynamic-views/
 │   │   ├── _cover.scss               # Cover flexbox system, wrapper positioning, masonry cover height overrides
 │   │   ├── _title-area.scss          # Title, subtitle, Icon property glyph, extension badge
 │   │   ├── _image-color.scss         # Colour-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph colour, one absolute layout rule
-│   │   ├── _image.scss               # Shared image styles across all formats (skip-cover-fade, fullbleed img)
+│   │   ├── _image.scss               # Shared image styles across all formats (redraw no-fade, fullbleed img)
 │   │   ├── _poster.scss              # Poster image format
 │   │   ├── _previews.scss            # Thumbnail sizing, text preview, position layouts
 │   │   ├── _slideshow.scss           # Slideshow animations
@@ -192,6 +192,7 @@ dynamic-views/
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── pair-position-fast-path.test.ts
 │   │   ├── proportional-layout.test.ts
+│   │   ├── render-path-choice.test.ts
 │   │   ├── scroll-pin.test.ts
 │   │   ├── shared-renderer.test.ts
 │   │   ├── stale-views.test.ts
@@ -227,6 +228,7 @@ dynamic-views/
 │   │   ├── keyboard-nav-arrows.test.ts
 │   │   ├── keyboard-nav-cull-guard.test.ts
 │   │   ├── keyboard-nav-delete-focus.test.ts
+│   │   ├── keyboard-nav-held-reveal.test.ts
 │   │   ├── keyboard-nav-hover-attach.test.ts
 │   │   ├── keyboard-nav-masonry-groups.test.ts
 │   │   ├── keyboard-nav-reveal-plan.test.ts
@@ -246,6 +248,7 @@ dynamic-views/
 │   │   ├── randomize.test.ts
 │   │   ├── render-utils.test.ts
 │   │   ├── scroll-gradient.test.ts
+│   │   ├── scroll-preservation.test.ts
 │   │   ├── settings-schema.test.ts
 │   │   ├── slideshow-blob-cache.test.ts
 │   │   ├── slideshow-navigator.test.ts

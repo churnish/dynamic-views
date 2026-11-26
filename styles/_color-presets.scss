@@ -1,15 +1,10 @@
+@use 'sass:list';
+
 // Shared colour-preset list.
 //
-// Consumed by the card background loop, the shadow colour preset loop and its
-// gate (all three in card/_core.scss) and the view background loop
-// (_grid-masonry-shared.scss). Every consumer must offer the same nine colours in
-// the same order, so the list lives here rather than being repeated — adding a
-// colour is then a one-line change that reaches all of them.
+// Consumed by the card background loop, the shadow colour preset loop and its gate (all three in card/_core.scss), the border hue arms (card/_border-colors.scss), both mixins in _property-colors.scss, and the view background preset loop and both of its gates (_grid-masonry-shared.scss). Every consumer must offer the same colours in the same order, so the list lives here rather than being repeated — adding a colour is then a one-line change that reaches all of them.
 //
-// Quoted because red/orange/green/etc. are CSS colour keywords: a bare list turns
-// them into Sass colour values and interpolation warns. `custom` is not a member —
-// shadow-color-gate() appends it, and every other consumer gives it its own rule,
-// since it reads a user-supplied variable rather than a theme colour.
+// Quoted because red/orange/green/etc. are CSS colour keywords: a bare list turns them into Sass colour values and interpolation warns. `custom` is not a member, since it reads a user-supplied variable rather than a theme colour: the view background gate appends it, and every other consumer gives it its own rule, the shadow tier rebuild gating it on `has-card-shadow-color-custom`.
 //
 // This module emits NO CSS, so `@use`-ing it from any partial cannot disturb the
 // cascade order main.scss establishes. A partial that `@use`d a rule-emitting
@@ -18,3 +13,11 @@
 // order.
 $preset-colors:
   'accent', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink';
+
+// The list without accent, for consumers that give accent its own arm because it reads --dynamic-views-text-accent rather than --dynamic-views-color-accent. Dropped by name, not by position, so a reordering of $preset-colors cannot silently exclude the wrong colour.
+$hue-presets: ();
+@each $preset in $preset-colors {
+  @if $preset != 'accent' {
+    $hue-presets: list.append($hue-presets, $preset, comma);
+  }
+}

@@ -1,3 +1,5 @@
+@use '../color-presets' as *;
+
 /* Card border color presets — set shared variable, consumed by ::after */
 /* Gated on the view container, not body: the preset is a per-view setting written
    by applyColorSetting(), so two views in one window can differ. */
@@ -11,29 +13,10 @@
 .dynamic-views.dynamic-views-card-border-color-accent .card {
   --card-border-color: var(--dynamic-views-text-accent);
 }
-.dynamic-views.dynamic-views-card-border-color-red .card {
-  --card-border-color: var(--dynamic-views-color-red);
-}
-.dynamic-views.dynamic-views-card-border-color-orange .card {
-  --card-border-color: var(--dynamic-views-color-orange);
-}
-.dynamic-views.dynamic-views-card-border-color-yellow .card {
-  --card-border-color: var(--dynamic-views-color-yellow);
-}
-.dynamic-views.dynamic-views-card-border-color-green .card {
-  --card-border-color: var(--dynamic-views-color-green);
-}
-.dynamic-views.dynamic-views-card-border-color-cyan .card {
-  --card-border-color: var(--dynamic-views-color-cyan);
-}
-.dynamic-views.dynamic-views-card-border-color-blue .card {
-  --card-border-color: var(--dynamic-views-color-blue);
-}
-.dynamic-views.dynamic-views-card-border-color-purple .card {
-  --card-border-color: var(--dynamic-views-color-purple);
-}
-.dynamic-views.dynamic-views-card-border-color-pink .card {
-  --card-border-color: var(--dynamic-views-color-pink);
+@each $color in $hue-presets {
+  .dynamic-views.dynamic-views-card-border-color-#{$color} .card {
+    --card-border-color: var(--dynamic-views-color-#{$color});
+  }
 }
 .dynamic-views.dynamic-views-card-border-color-custom .card {
   --card-border-color: var(
@@ -41,12 +24,13 @@
     var(--dynamic-views-background-modifier-border)
   );
 }
-/* Property reads the per-card variable the renderer writes; --card-border-color
-   already declares on .card, so no relocation is needed. */
-/* Only a card that resolved a colour carries the marker; the rest keep the fallback preset's arm above, which the container carries beside the Property class. */
+/* Property — gated, like every Property arm, on the card's marker, which only a card that resolved a colour carries; the rest keep the fallback preset's arm above, which the container carries beside the Property class. --card-border-color already declares on .card, so the per-card variable needs no relocation. The Faint fallback, the setting's default, covers a note value naming an unresolvable var(), which passes the renderer's colour screen: nothing above .card declares --card-border-color, so without it the border has no colour and disappears. */
 .dynamic-views.dynamic-views-card-border-color-property
   .card.has-card-border-color-property {
-  --card-border-color: var(--dynamic-views-card-border-color-property);
+  --card-border-color: var(
+    --dynamic-views-card-border-color-property,
+    var(--dynamic-views-background-modifier-border)
+  );
 }
 
 /* Border hover — a fixed step on whatever colour is set, rather than a jump to a

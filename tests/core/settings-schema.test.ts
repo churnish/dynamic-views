@@ -307,10 +307,7 @@ describe('readBasesSettings — comma-list reduction for imageProperty and iconP
   });
 });
 
-// The eight colour property pickers (nine keys, iconColorProperty included)
-// stay outside the order-set gate that titleProperty/imageProperty go through
-// — see roleFilter's doc comment on colorPropertyRow — so an empty getOrder()
-// must not blank them.
+// Every colour property picker stays outside the order-set gate that titleProperty/imageProperty go through — see roleFilter's doc comment on colorPropertyRow — so an empty getOrder() must not blank them.
 describe('readBasesSettings — colour property keys', () => {
   it.each(COLOR_PROPERTY_KEYS)(
     'reads %s from config, ungated by getOrder()',

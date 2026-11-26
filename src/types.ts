@@ -269,7 +269,10 @@ export interface RenderState {
   lastRenderHash: string;
   lastSettingsHash: string | null;
   lastPropertySetHash: string | null;
+  /** settingsHashExcludingOrder of the last full render or property reorder, null before the first — a change skips the formula-result comparison, since the full render it brings drops every cached text preview and image. */
   lastSettingsHashExcludingOrder: string | null;
+  /** renderHashExcludingOrder of the last full render or property reorder, null before the first — the property reorder fast path runs only while it is unchanged. */
+  lastRenderHashExcludingOrder: string | null;
   /** formulaDefinitionsKey() of the last full render, null before the first — a change drops the content caches, which hold formula results by file. */
   lastFormulasKey: string | null;
   lastMtimes: Map<string, number>;

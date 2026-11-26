@@ -59,10 +59,11 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | -------------------------------- | ------------------------- | ----------------------------------------------------------- |
 | `version`                        | `number`                  | Incremented on each render; cancels stale async operations. |
 | `abortController`                | `AbortController \| null` | Cancels in-flight content loading on new render.            |
-| `lastRenderHash`                 | `string`                  | Hash of data + settings + mtimes + sort + collapse state.   |
+| `lastRenderHash`                 | `string`                  | Hash of settings + sort + group order + display settings + Property color tokens + formulas + collapse + shuffle state. Carries no entry data. |
 | `lastSettingsHash`               | `string \| null`          | Hash of resolved settings (detects settings changes).       |
 | `lastPropertySetHash`            | `string \| null`          | Sorted property names hash (detects property set changes).  |
-| `lastSettingsHashExcludingOrder` | `string \| null`          | Order-independent settings hash (detects reorder-only).     |
+| `lastSettingsHashExcludingOrder` | `string \| null`          | Order-independent settings hash (gates the formula-result comparison). |
+| `lastRenderHashExcludingOrder`   | `string \| null`          | Render hash without the property order (detects reorder-only). |
 | `lastMtimes`                     | `Map<string, number>`     | File modification times (detects content-only changes).     |
 
 ### Shared state interfaces (`src/types.ts`)
@@ -71,12 +72,11 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | ---------------------- | ---------------------------------------------------- | --------------------------------------------------------- |
 | `LastGroupState`       | `key: string \| undefined`, `container: HTMLElement \| null` | Tracks last-used group container for batch append.        |
 | `ScrollThrottleState`  | `listener: (() => void) \| null`, `timeoutId: number \| null` | Infinite scroll throttle bookkeeping.                    |
-| `SortState`            | `isShuffled: boolean`, `order: string[]`, `lastMethod: string \| null` | Shuffle/sort persistence state.                |
+| `SortState`            | `isShuffled: boolean`, `order: TFile[]`, `lastMethod: string \| null` | Shuffle/sort persistence state, held by `CardViewShared` for both views. `order` is written only through the `shuffledOrder` setter, which bumps `shuffleGeneration` for the render hash. |
 | `FocusState`           | `cardIndex: number`, `hoveredEl: HTMLElement \| null` | Keyboard navigation focus tracking.                       |
 
 ### Key maps and collections on `DynamicViewsGridView`
 
-- **`cardDataByPath: Map<string, { cardData: CardData; entry: BasesEntry }>`** — Per-card cache for surgical property reorder. Stores the last `CardData` and source `BasesEntry` per file path. Updated on full render and batch append.
 - **`collapsedGroups: Set<string>`** — Persisted group collapse state. Keyed by serialized group key (or `UNDEFINED_GROUP_KEY_SENTINEL` for ungrouped). Loaded once from the per-device group fold store ([group-fold-store.ts](../../src/core/group-fold-store.ts)) on first render; in-memory Set is authoritative thereafter.
 - **`contentCache: ContentCache`** — Shared text preview and image cache. Cleared on settings change; selectively cleared on content-only updates.
 
@@ -138,7 +138,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 1. `applyCssOnlySettings()` — set CSS variables (`textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`) and CSS classes (`posterDisplayMode`, `imageFit`) directly on container. Bypasses throttle for instant feedback.
 2. Read settings with stale-config fallback (`lastRenderedSettings`), normalize property names. (For the full resolution chain, stale config guards, and sparse storage, see [settings-resolution.md](settings-resolution.md).)
 3. Apply per-view CSS classes and variables (`applyViewContainerStyles`).
-4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — data paths + mtimes + settings + display settings + sort + shuffle + collapse + properties. Entry mtime diffing runs through `detectEntryChanges()` + `commitMtimes()` in the same module.
+4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — settings + display settings + Property color tokens + sort + group order + formulas + shuffle + collapse + properties, no entry data. Entry churn is detected by `detectEntryChanges()` alone, and recorded by `commitMtimes()` (order or path set changed) or `applyMovedMtimes()` (only mtimes moved) in the same module. See [config-reactivity.md](config-reactivity.md).
 5. **Skip if hash unchanged** — restore column CSS variable (may be lost on tab switch), restore scroll position, return early. Schedule delayed re-checks at 100/250/500ms (`scheduleLateConfigRechecks()`) to catch late Obsidian config updates.
 6. Check fast paths (see §2, §3 below).
 7. **Full render**:
@@ -161,15 +161,15 @@ Triggered when file **content** changed (mtime differs) but file paths and setti
 **Detection**:
 
 1. `changedPaths.size > 0` — at least one file has a new mtime.
-2. `!settingsChanged` — settings hash unchanged.
-3. `pathsUnchanged` — sorted file paths match previous render (set membership, not order).
-4. `orderUnchanged` — entry order matches previous render. Uses `lastMtimes` Map insertion order (preserved across renders) compared element-wise against current `allEntries`. When Bases re-sorts by any property, the order differs and the fast path is skipped, triggering a full re-render that places cards at their correct positions.
+2. `renderHash === lastRenderHash` — no other change shares the update: a forced full render (`lastRenderHash = ''`), a shuffle, a display setting or a group order change takes the full render even with a note edit in it. `!settingsChanged` and `!formulasChanged` are checked too.
+3. `changedCardsKeepGroups()` — every changed card in the loaded window still belongs to the groups it is drawn in. The flat order follows the sort alone, so a note edited into another group under a sort that ignores the group-by property passes the order check below and would stay under its old heading.
+4. `orderUnchanged` — entry order matches previous render, which implies `pathsUnchanged`. Uses `lastMtimes` Map insertion order (preserved across renders) compared element-wise against current `allEntries`. When Bases re-sorts by any property, the order differs and the fast path is skipped, triggering a full re-render that places cards at their correct positions.
 
 **Execution**:
 
-1. Clear content cache for changed paths only.
+1. The changed files' cached text previews and images were already dropped by `processDataUpdate()` (`dropCachedContentFor()`), before any render path, since a full render reads the same caches.
 2. Load fresh text previews and images for changed entries.
-3. For each changed path: find fresh `BasesEntry` from `changedEntries` (pre-filtered to changed paths), rebuild `CardData` via `basesEntryToCardData()`, update `cardDataByPath` with fresh entry and cardData.
+3. For each changed path: find fresh `BasesEntry` from `changedEntries` (pre-filtered to changed paths), rebuild `CardData` via `basesEntryToCardData()`, and write the fresh entry and `CardData` onto every `VirtualItem` of the path, mounted or not.
 4. Call `updateCardContent()` on each card element — updates title, subtitle, properties, text preview and URL button DOM in-place, then re-derives the structural classes.
 5. **No relayout needed** — CSS Grid auto-adjusts row heights when content changes.
 
@@ -188,14 +188,14 @@ When image is unchanged, `updateCardContent()` handles title, subtitle, properti
 
 ### 3. Property reorder fast path (`updatePropertyOrder`)
 
-Triggered when only property **order** changed (not the set of properties, not other settings).
+Triggered when only property **order** changed (not the set of properties, not any other render input).
 
 **Detection** (`isPropertyReorderOnly`):
 
 1. `settingsChanged` — settings hash differs from last render.
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
 3. `!settings.invertPropertyPairing` — pairing is position-dependent; reorder changes row count.
-4. `settingsHashExcludingOrder === last` — order-independent settings hash (excludes `titleProperty`, `subtitleProperty`, `_skipLeadingProperties` which are position-derived, plus CSS-only fields).
+4. `renderHashExcludingOrder === last` — every render hash input except the property order, `titleProperty` and `subtitleProperty` included. A display setting, Property color, shuffle or group order change processed in the same update as a reorder fails it and takes the full render, since this path redraws property rows alone and then claims `renderHash`.
 5. `pathsUnchanged && changedPaths.size === 0` — no file additions/removals/modifications.
 
 **Execution**:
@@ -682,7 +682,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 > For the full image loading pipeline, dedup caching, and fade-in pattern, see [image-loading.md](image-loading.md).
 
 - **No coalescing needed** — grid cards have natural height (`height: auto`). When images load, CSS Grid auto-reflows rows without JavaScript intervention.
-- **Cover fade-in**: a full render over cards already on screen marks the container `skip-cover-fade` (`skipImageFadeForRedraw()`) so cached pictures show at once; it lifts the class two frames later. See `image-loading.md`.
+- **Cover fade-in**: a full render over cards already on screen marks the container `dynamic-views-redraw-no-fade` (`REDRAW_NO_FADE_CLASS`, set by `skipImageFadeForRedraw()`) so cached pictures show at once; it lifts the class two frames later. See `image-loading.md`.
 
 ## CSS positioning model
 
@@ -813,7 +813,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 ## Key invariants
 
 1. **`--dynamic-views-grid-columns` is the layout source of truth.** CSS Grid handles all card positioning from this single variable. No JavaScript position calculation needed (unlike masonry's per-card `left`/`top`).
-2. **`renderHash` prevents redundant re-renders.** The hash includes data paths, mtimes, settings, display settings, sort, shuffle, collapse state, and visible properties. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
+2. **`renderHash` prevents redundant re-renders.** The hash includes settings, display settings, Property color tokens, sort, group order, formulas, shuffle, collapse state, and visible properties — no entry data, which `detectEntryChanges()` covers. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
 3. **`isLoading` prevents concurrent renders during batch append.** `processDataUpdate()` returns early while a batch is in flight. The batch owns `renderState.version` to cancel stale operations.
 4. **`previousVirtualItemCount` ensures incremental append correctness.** Batch append renders only cards from `previousVirtualItemCount` to `virtualItemCount`, never re-rendering existing cards.
 5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to plugin-settings-triggered callbacks with stale persistence.
@@ -844,7 +844,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 | **Image load handling**  | CSS Grid auto-reflows rows (no JS needed)                        | Coalesced RAF relayout per image batch                     |
 | **Group structure**      | CSS subgrid (cards aligned with parent columns)                  | Block containers with `position: relative`                 |
 | **Properties alignment** | `margin-top: auto` (works with `stretch`)                        | `margin-top: auto` (limited — no fixed card height)        |
-| **Reorder fast path**    | Updates title + subtitle + properties                            | Updates properties only (title/subtitle guarded)           |
+| **Reorder fast path**    | Updates properties only (title/subtitle unchanged)               | Updates properties only (title/subtitle unchanged)         |
 | **Content fast path**    | Full in-place update (title, subtitle, properties, text preview) | In-place update + height-change relayout (`updateCardsInPlace`) |
 | **Render complexity**    | Simpler (CSS handles positioning)                                | Complex (5-guard layout system, proportional scaling)      |
 | **Performance ceiling**  | Lower control (CSS Grid limits)                                  | Higher control (per-card positioning, arbitrary layouts)    |

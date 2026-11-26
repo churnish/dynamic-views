@@ -6,6 +6,7 @@ import {
   clearColorSetting,
   colorPropertyClass,
   colorPropertyMarkerClass,
+  colorPropertyName,
   colorPropertyVar,
   resolvePropertyFallback,
   VIEW_BACKGROUND_SETTING,
@@ -14,7 +15,7 @@ import {
 } from '../../src/core/view-colors';
 import { VALID_VIEW_VALUES } from '../../src/core/view-validation';
 import { VIEW_DEFAULTS } from '../../src/constants';
-import type { SettingsTemplate } from '../../src/types';
+import type { ResolvedSettings, SettingsTemplate } from '../../src/types';
 
 // applyColorSetting screens custom values through isCssColor, and the shared
 // setup stub rejects everything. Recognise the shapes these tests use so the
@@ -219,6 +220,45 @@ describe('applyColorSetting — icon colour', () => {
   });
 });
 
+describe('colorPropertyName', () => {
+  const settingsWith = (over: Record<string, unknown>): ResolvedSettings =>
+    over as unknown as ResolvedSettings;
+
+  it('names the picked property while the dropdown reads property', () => {
+    expect(
+      colorPropertyName(
+        titleColor,
+        settingsWith({ titleColor: 'property', titleColorProperty: 'swatch' })
+      )
+    ).toBe('swatch');
+  });
+
+  it('is empty while the dropdown reads a preset, property picked or not', () => {
+    expect(
+      colorPropertyName(
+        titleColor,
+        settingsWith({ titleColor: 'accent', titleColorProperty: 'swatch' })
+      )
+    ).toBe('');
+  });
+
+  // The render hash serializes the result, and JSON.stringify drops an undefined value outright
+  it('is empty, not undefined, with no property picked', () => {
+    expect(
+      colorPropertyName(titleColor, settingsWith({ titleColor: 'property' }))
+    ).toBe('');
+  });
+
+  it('is empty for a setting with no Property option', () => {
+    expect(
+      colorPropertyName(
+        shadowDepth,
+        settingsWith({ cardShadowDepth: 'property' })
+      )
+    ).toBe('');
+  });
+});
+
 describe('resolvePropertyFallback', () => {
   it("takes the template's preset", () => {
     expect(
@@ -340,47 +380,30 @@ describe('applyColorSetting — Property', () => {
 });
 
 describe('applyCardColorOverrides', () => {
-  it('writes the per-card variable and marker class for a resolved Property colour', () => {
-    const el = makeEl();
-    applyCardColorOverrides(el, {
-      [colorPropertyVar(shadowColor)]: '#ff0000',
-    });
-    expect(el.style.getPropertyValue(colorPropertyVar(shadowColor))).toBe(
-      '#ff0000'
-    );
-    expect(el.classList.contains('has-card-shadow-color-property')).toBe(true);
-  });
-
-  it.each(propertyCapable.map((setting) => [setting.key, setting] as const))(
-    'toggles the %s marker class with its variable',
-    (_key, setting) => {
+  // Cleared both ways a card can lose its overrides: no overrides at all, and an empty object
+  it.each(
+    propertyCapable.flatMap((setting) => [
+      [setting.key, 'undefined', setting, undefined] as const,
+      [setting.key, 'an empty object', setting, {}] as const,
+    ])
+  )(
+    'toggles the %s marker class with its variable, clearing on %s',
+    (_key, _clearedBy, setting, cleared) => {
       const el = makeEl();
       applyCardColorOverrides(el, { [colorPropertyVar(setting)]: '#ff0000' });
+      expect(el.style.getPropertyValue(colorPropertyVar(setting))).toBe(
+        '#ff0000'
+      );
       expect(el.classList.contains(colorPropertyMarkerClass(setting))).toBe(
         true
       );
-      applyCardColorOverrides(el, undefined);
+      applyCardColorOverrides(el, cleared);
+      expect(el.style.getPropertyValue(colorPropertyVar(setting))).toBe('');
       expect(el.classList.contains(colorPropertyMarkerClass(setting))).toBe(
         false
       );
     }
   );
-
-  it('clears every Property-capable variable a card no longer carries', () => {
-    const el = makeEl();
-    applyCardColorOverrides(el, { [colorPropertyVar(titleColor)]: 'red' });
-    applyCardColorOverrides(el, undefined);
-    expect(el.style.getPropertyValue(colorPropertyVar(titleColor))).toBe('');
-  });
-
-  it('clears the shadow marker class once its override is gone', () => {
-    const el = makeEl();
-    applyCardColorOverrides(el, {
-      [colorPropertyVar(shadowColor)]: '#ff0000',
-    });
-    applyCardColorOverrides(el, {});
-    expect(el.classList.contains('has-card-shadow-color-property')).toBe(false);
-  });
 
   it('never writes a variable for a setting with no propertyKey', () => {
     const el = makeEl();
@@ -434,10 +457,7 @@ describe('VIEW_COLOR_SETTINGS table', () => {
     }
   });
 
-  // Without an entry the dropdown silently disables itself: getValidEnum returns
-  // the default for every stored value, classGroup returns [] so the swap
-  // accumulates classes instead of replacing them, and repairEnumValue stops
-  // repairing.
+  // The type check catches a missing entry at compile time, since PresetSettingKey is a subset of VALID_VIEW_VALUES's keys; this guards the runtime table against a cast or an `as const` regression, which would leave the dropdown validating against nothing and classGroup throwing.
   it('gives every setting an option list to validate against', () => {
     for (const setting of [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING]) {
       expect(VALID_VIEW_VALUES[setting.key]).toBeDefined();

@@ -667,6 +667,7 @@ export class DynamicViewsGridView extends CardViewShared {
     );
 
     this.bindPluginSettingsListener();
+    this.bindSettingsTemplateListener();
 
     // Setup hover-to-start keyboard navigation
     this.keyboardNav = setupHoverKeyboardNavigation(
@@ -764,7 +765,7 @@ export class DynamicViewsGridView extends CardViewShared {
     applyCssOnlySettings(
       this.config,
       this.containerEl,
-      this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+      this.readSettingsTemplate()
     );
     // A RAISED image ratio changes no layout by itself, so nothing would schedule
     // the equalize pass that the new ratio needs. equalizeRowHeights writes
@@ -946,7 +947,7 @@ export class DynamicViewsGridView extends CardViewShared {
       applyViewContainerStyles(
         this.containerEl,
         settings,
-        this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+        this.readSettingsTemplate()
       );
 
       // Apply custom CSS classes from settings (mimics cssclasses frontmatter)
@@ -966,6 +967,7 @@ export class DynamicViewsGridView extends CardViewShared {
         propertySetHash,
         settingsHashExcludingOrder,
         renderHash,
+        renderHashExcludingOrder,
       } = computeRenderHashes({
         settings,
         visibleProperties,
@@ -1094,8 +1096,8 @@ export class DynamicViewsGridView extends CardViewShared {
         return;
       }
 
-      // Property reorder only: settings changed but only property ORDER differs.
-      // Card heights are invariant under reorder — skip full re-render.
+      // Property reorder only: the property order is the one render input that moved. Card heights are invariant under reorder — skip full re-render.
+      // Compared on renderHashExcludingOrder, not the order-excluding settings hash: updatePropertyOrder redraws only the property rows of mounted cards and then claims renderHash, so any other input sharing the update — a display setting, a Property color, a shuffle, a group order change — would be lost.
       // Guard: invertPropertyPairing makes pairing position-dependent.
       const propertySetUnchanged =
         this.renderState.lastPropertySetHash !== null &&
@@ -1107,8 +1109,10 @@ export class DynamicViewsGridView extends CardViewShared {
         pathsUnchanged &&
         changedPaths.size === 0 &&
         !formulasChanged &&
-        settingsHashExcludingOrder ===
-          this.renderState.lastSettingsHashExcludingOrder;
+        renderHashExcludingOrder ===
+          this.renderState.lastRenderHashExcludingOrder &&
+        // A cleared lastRenderHash is a forced full render (popout move, fold restore, hidden replay) that a reorder in the same update must not downgrade to a row rewrite
+        this.renderState.lastRenderHash !== '';
 
       if (isPropertyReorderOnly) {
         // Drop the shuffle target — no full render here to consume it.
@@ -1119,6 +1123,8 @@ export class DynamicViewsGridView extends CardViewShared {
         this.renderState.lastPropertySetHash = propertySetHash;
         this.renderState.lastSettingsHashExcludingOrder =
           settingsHashExcludingOrder;
+        this.renderState.lastRenderHashExcludingOrder =
+          renderHashExcludingOrder;
         return;
       }
 
@@ -2031,7 +2037,7 @@ export class DynamicViewsGridView extends CardViewShared {
         item.cardData.imageEmoji
       );
 
-      // Only update DOM for mounted cards. Title and subtitle are left alone: the caller takes this path only while the order-excluding settings hash, which carries titleProperty and subtitleProperty, is unchanged, and neither resolves from the order.
+      // Only update DOM for mounted cards. Title and subtitle are left alone: the caller takes this path only while the order-excluding render hash, which carries titleProperty and subtitleProperty, is unchanged, and neither resolves from the order.
       if (item.el) {
         this.cardRenderer.rerenderProperties(item.el, item.cardData, settings);
         rebuiltPropertyCardEls.push(item.el);

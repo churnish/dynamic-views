@@ -542,7 +542,18 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   // Single save — clearSettingsTemplates() deletes both keys at
                   // once, so a failure partway through cannot leave one view type
                   // reset and the other holding its stale template.
-                  await this.plugin.persistenceManager.clearSettingsTemplates();
+                  try {
+                    await this.plugin.persistenceManager.clearSettingsTemplates();
+                  } catch (error) {
+                    console.error(
+                      'Dynamic Views: default settings reset failed',
+                      error
+                    );
+                    showNotice(
+                      'Failed to clear the saved defaults for new plugin views.'
+                    );
+                    return;
+                  }
                   // The action leaves nothing on screen to confirm it, and it is
                   // user-initiated, so a notice is the only feedback available.
                   showNotice(

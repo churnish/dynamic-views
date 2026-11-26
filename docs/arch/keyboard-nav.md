@@ -2,7 +2,7 @@
 title: Keyboard navigation
 description: Spatial arrow-key navigation across card views — activation modes, focus state flags, virtual rect navigation, and popout rebinding.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-27
+updated: 2026-11-26
 ---
 # Keyboard navigation
 
@@ -71,7 +71,7 @@ One card has `tabindex="0"` (the "focusable" card), all others have `tabindex="-
    - ArrowDown/ArrowUp: candidate must be below/above AND in same column (within 5px tolerance)
    - ArrowLeft/ArrowRight: candidate must be to left/right (no column constraint)
 3. Score by weighted distance: `primaryAxisDist + crossAxisDist * 0.5`
-4. Focus nearest valid candidate, scroll into view
+4. Focus nearest valid candidate, scroll into view (see [Reveal](#reveal))
 
 ### Vertical bypass cap
 
@@ -80,6 +80,23 @@ A strict same-column match with no cap on distance can sit several rows below th
 So Up/Down in `findNavigationTarget()` always run both passes — the strict same-column one and a relaxed any-column one (weighted so row order dominates column alignment, via `ROW_PRIORITY` in `findBestTargetIndex()`) — rather than only falling back to the relaxed pass when the strict one finds nothing. The strict candidate wins only when its `reachFrom()` distance (how far past the current card it starts, clamped to zero so an overlapping neighbour never outranks a genuine candidate) does not exceed the relaxed candidate's by more than `gapBelow()`'s tolerance.
 
 That tolerance is derived, not tuned: the smallest positive reach among all candidates IS the gap to the nearest row, so the same formula holds at any card gap and any row heights. A fixed fraction of card height was rejected — a 200px card with the Card gap slider at its 64px maximum would give a tolerance of 50, below the actual gap, and bypass the very next row on a straight-down press.
+
+### Reveal
+
+`planCardReveal()` picks where the target lands (`nearest`, `start` or `end`), and `revealCard()` runs the scroll through `alignCardForReveal()`.
+
+| Press | Scroll | When |
+|---|---|---|
+| **First press, `nearest`** | Smooth | At once |
+| **First press, `start` / `end`** | Smooth | Two frames out, after the target's mount layout lands |
+| **Key repeat (`e.repeat`)** | Instant | At once, in the same task as the focus, then re-asserted instantly two frames out |
+
+- **Why repeats jump**: A held key repeats every 30–80ms, and each repeat restarted the smooth scroll from rest before it gathered speed. Measured at the 75ms macOS repeat: the pane gained ~35px per repeat against a ~140px row, so after 30 repeats the ring sat 2310px below the pane in Grid and 201px in Masonry, and caught up only on release.
+- **Why the jump is synchronous**: Focus moves at keydown. A scroll deferred by even two frames paints those frames with the ring outside the pane. Scrolling in the same task means the next paint shows both.
+- **The two-frame re-assert** covers the mount layout work that the synchronous jump cannot see, the same reason the smooth path waits.
+- **A superseded reveal stands down**: `revealGeneration` counts reveals, and each pending two-frame reveal checks it. Without the check, a fast repeat rate let the previous card's re-assert fire after the next repeat's jump and pull the pane back a row.
+
+**Observed**: 2026-11-26, Obsidian 1.15.1. Measured with trusted CDP key repeats at 75ms and 30ms: no frame put the focused card outside the pane in either view, holding Up or Down.
 
 ### Two paths
 
@@ -226,3 +243,4 @@ Grid's column-change remount-and-cull loop (`updateColumns()`) additionally stri
 10. **A delete's successor is focused without animation, and activation precedes focus.** `setKeyboardNavActive(..., { animate: false })` runs before `el.focus()`; the reverse order lets `handleFocusin` activate on the animated path first. See [Delete restore](#delete-restore).
 11. **A delete never moves the pane.** Both scroll resets in `processDataUpdate` are gated on `deleteRenderPending`, and the restore re-asserts the pre-delete `scrollTop`.
 12. **Vertical bypass is capped, not unconditional.** For Up/Down, the relaxed any-column pass always runs alongside the strict same-column pass — see [Vertical bypass cap](#vertical-bypass-cap). The strict candidate wins only when its reach past the current card does not exceed the relaxed candidate's by more than the gap to that row, computed by `gapBelow()` rather than fixed or derived from card height.
+13. **A held key's reveal never lags the focus.** A repeat press scrolls instantly in the same task as its `focus()`, and a two-frame reveal that a newer reveal has superseded stands down. See [Reveal](#reveal).

@@ -22,7 +22,11 @@ import { getFirstImageCandidate } from './content-loader';
 import { toInlineImageReference } from './image';
 import { toInlineValueMarker } from './inline-value-marker';
 import { isCssColor } from './css-color';
-import { colorPropertyVar, VIEW_COLOR_SETTINGS } from './view-colors';
+import {
+  colorPropertyName,
+  colorPropertyVar,
+  VIEW_COLOR_SETTINGS,
+} from './view-colors';
 import {
   isCheckboxProperty,
   splitPropertyNames,
@@ -415,6 +419,30 @@ export function resolveCardTitle(
   return '';
 }
 
+/** One property the colour settings on Property read, with the per-card variable of every setting that reads it. */
+interface ColorPropertyRead {
+  propertyName: string;
+  variables: readonly string[];
+}
+
+/** The batch's colour property reads, grouped by property so settings sharing one read it once per card. Empty in the common case, where no setting reads `property`. */
+function groupColorPropertyReads(
+  settings: ResolvedSettings
+): ColorPropertyRead[] {
+  const variablesByProperty = new Map<string, string[]>();
+  for (const setting of VIEW_COLOR_SETTINGS) {
+    const propertyName = colorPropertyName(setting, settings);
+    if (!propertyName) continue;
+    const variables = variablesByProperty.get(propertyName);
+    if (variables) variables.push(colorPropertyVar(setting));
+    else variablesByProperty.set(propertyName, [colorPropertyVar(setting)]);
+  }
+  return Array.from(variablesByProperty, ([propertyName, variables]) => ({
+    propertyName,
+    variables,
+  }));
+}
+
 /**
  * Per-card colour overrides for every dropdown currently reading `property`.
  *
@@ -430,23 +458,18 @@ export function resolveCardTitle(
 function resolveColorOverrides(
   app: App,
   entry: BasesEntry,
-  settings: ResolvedSettings
+  reads: readonly ColorPropertyRead[]
 ): Record<string, string> | undefined {
   let overrides: Record<string, string> | undefined;
 
-  for (const setting of VIEW_COLOR_SETTINGS) {
-    if (!setting.propertyKey) continue;
-    if (settings[setting.key] !== 'property') continue;
-    const propertyName = settings[setting.propertyKey];
-    if (!propertyName) continue;
-
+  for (const { propertyName, variables } of reads) {
     const candidate = getFirstImageCandidate(
       getAllPropertyValueStrings(app, entry, propertyName)
     );
     if (!isCssColor(candidate)) continue;
 
     overrides ??= {};
-    overrides[colorPropertyVar(setting)] = candidate;
+    for (const variable of variables) overrides[variable] = candidate;
   }
 
   return overrides;
@@ -471,6 +494,8 @@ export interface CardDataContext {
   needsTags: boolean;
   /** The batch's backlink index: one vault walk for every card that shows `file.backlinks`, where `getBacklinksForFile` walked it once per card. */
   backlinks: BacklinkIndexSource;
+  /** Each property the colour settings on Property read, once, with every setting's variable it feeds. */
+  colorPropertyReads: readonly ColorPropertyRead[];
 }
 
 /** Derive a batch's `CardDataContext` — every list split and the smart timestamp swap resolved once, not once per card. */
@@ -516,6 +541,7 @@ export function createCardDataContext(
       visibleProperties.some(isTagProperty) ||
       isTagProperty(settings.subtitleProperty),
     backlinks: createBacklinkIndexSource(),
+    colorPropertyReads: groupColorPropertyReads(settings),
   };
 }
 
@@ -603,7 +629,11 @@ export function basesEntryToCardData(
     }
   }
 
-  const colorOverrides = resolveColorOverrides(app, entry, settings);
+  const colorOverrides = resolveColorOverrides(
+    app,
+    entry,
+    context.colorPropertyReads
+  );
   if (colorOverrides) cardData.colorOverrides = colorOverrides;
 
   cardData.properties = context.rowProperties.map((prop) => {

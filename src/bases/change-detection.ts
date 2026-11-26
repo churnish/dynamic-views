@@ -12,6 +12,7 @@ import {
   NON_COLOR_CSS_ONLY_SETTINGS_KEYS,
 } from '../constants';
 import {
+  colorPropertyName,
   VIEW_BACKGROUND_SETTING,
   VIEW_COLOR_SETTINGS,
 } from '../core/view-colors';
@@ -169,6 +170,8 @@ export interface RenderHashes {
   propertySetHash: string;
   settingsHashExcludingOrder: string;
   renderHash: string;
+  /** renderHash without the property order: unchanged across a pure property reorder, moved by any other render input sharing its update. */
+  renderHashExcludingOrder: string;
 }
 
 // Use null byte delimiter (cannot appear in file paths) to avoid hash collisions
@@ -219,29 +222,6 @@ export function computeRenderHashes(params: {
         k !== '_displayNameMap'
     )
   );
-  // Colour dropdowns and their property keys are CSS-only, but the per-card
-  // overrides a Property dropdown produces are computed in data-transform, which
-  // only the full render path runs. Re-add one derived token per setting —
-  // the property name while that dropdown reads `property`, empty otherwise — so
-  // entering, leaving and re-pointing property mode each move a hash, and a
-  // colour edit that changes neither still moves none.
-  //
-  // Injected here, before settingsHash is built and before
-  // orderIndependentSettings is derived from this same object, so BOTH hashes
-  // carry the token. settingsHash alone would not do: both views gate
-  // isPropertyReorderOnly on settingsHashExcludingOrder being unchanged, and a
-  // property transition would then satisfy every condition and take
-  // updatePropertyOrder, which calls neither renderCard nor updateCardContent.
-  for (const setting of VIEW_COLOR_SETTINGS) {
-    if (!setting.propertyKey) continue;
-    // `?? ''` rather than the bare read: JSON.stringify drops an undefined
-    // value outright, so an absent key would hash differently from a cleared
-    // one even though both mean "no property chosen".
-    hashableSettings[setting.propertyKey] =
-      settings[setting.key] === 'property'
-        ? (settings[setting.propertyKey] ?? '')
-        : '';
-  }
   const hashableSettingsJson = JSON.stringify(hashableSettings);
   const settingsHash =
     hashableSettingsJson +
@@ -256,9 +236,7 @@ export function computeRenderHashes(params: {
     '\0\0' +
     propertyLabels;
   const propertySetHash = [...visibleProperties].sort().join('\0');
-  // No settings key is order-derived any more — title and subtitle are stored
-  // property names, not positions — so this differs from settingsHash only in
-  // omitting visibleProperties, which is what makes a pure reorder detectable.
+  // No settings key is order-derived any more — title and subtitle are stored property names, not positions — so this differs from settingsHash only in omitting visibleProperties; renderHashExcludingOrder below is built on it.
   const settingsHashExcludingOrder =
     hashableSettingsJson +
     '\0\0' +
@@ -278,16 +256,18 @@ export function computeRenderHashes(params: {
   const displayHash = JSON.stringify(
     RENDERED_DISPLAY_KEY_LIST.map((key) => settings[key])
   );
-  // groupByProperty, sortMethod, and visibleProperties are already inside settingsHash — not re-appended.
-  // Entry paths/mtimes are deliberately absent: detectEntryChanges() is the sole
-  // authority on entry churn, and building an O(n) string here every update cycle
-  // duplicated that work for nothing.
-  const renderHash =
-    settingsHash +
-    '\0\0' +
+  // Color dropdowns and their property keys are CSS-only, but the per-card colors a Property dropdown produces are resolved in data-transform, which only the full render runs: one colorPropertyName() token per setting, the rule resolveColorOverrides() reads by, moves renderHash on entering, leaving or re-pointing property mode, while a color edit that changes neither still moves nothing.
+  // Kept out of settingsHash like displayHash: a settings change drops the text preview and image caches and, past the first batch, resets virtualItemCount and scrollTop, and a card's color depends on none of them.
+  const colorPropertyHash = JSON.stringify(
+    VIEW_COLOR_SETTINGS.map((setting) => colorPropertyName(setting, settings))
+  );
+  // Every renderHash input settingsHash does not already carry. None is the property order, so it is shared by renderHash and renderHashExcludingOrder alike.
+  const renderInputsBeyondSettings =
     groupOrderHash +
     '\0\0' +
     displayHash +
+    '\0\0' +
+    colorPropertyHash +
     '\0\0' +
     formulasKey +
     '\0\0' +
@@ -299,12 +279,21 @@ export function computeRenderHashes(params: {
     // path, so a bare join would work by accident and break silently the day
     // that changes.
     shuffleOrder.map((file) => file.path).join('\0');
+  // groupByProperty, sortMethod, and visibleProperties are already inside settingsHash — not re-appended.
+  // Entry paths/mtimes are deliberately absent: detectEntryChanges() is the sole
+  // authority on entry churn, and building an O(n) string here every update cycle
+  // duplicated that work for nothing.
+  const renderHash = settingsHash + '\0\0' + renderInputsBeyondSettings;
+  // What both views' property reorder fast path compares: updatePropertyOrder redraws only property rows, so it may run only when the order is the one render input that moved.
+  const renderHashExcludingOrder =
+    settingsHashExcludingOrder + '\0\0' + renderInputsBeyondSettings;
 
   return {
     settingsHash,
     propertySetHash,
     settingsHashExcludingOrder,
     renderHash,
+    renderHashExcludingOrder,
   };
 }
 

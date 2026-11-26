@@ -791,6 +791,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     );
 
     this.bindPluginSettingsListener();
+    this.bindSettingsTemplateListener();
 
     // Setup hover-to-start keyboard navigation
     this.keyboardNav = setupHoverKeyboardNavigation(
@@ -874,7 +875,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     applyCssOnlySettings(
       this.config,
       this.containerEl,
-      this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+      this.readSettingsTemplate()
     );
     // Re-measure per-paragraph clamps after a CSS-only line count change (previews split into paragraphs only) — the one write on this fast path they read, so any other update skips the walk over every text preview.
     if (this.readTextPreviewLines() !== textPreviewLinesBefore) {
@@ -963,7 +964,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       applyViewContainerStyles(
         this.containerEl,
         settings,
-        this.plugin?.persistenceManager.getSettingsTemplate(this.viewKind)
+        this.readSettingsTemplate()
       );
 
       // Apply custom CSS classes from settings (mimics cssclasses frontmatter)
@@ -983,6 +984,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         propertySetHash,
         settingsHashExcludingOrder,
         renderHash,
+        renderHashExcludingOrder,
       } = computeRenderHashes({
         settings,
         visibleProperties,
@@ -1107,10 +1109,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
         return;
       }
 
-      // Property reorder only: settings changed but only property ORDER differs.
-      // Card heights are invariant under reorder — skip masonry layout.
+      // Property reorder only: the property order is the one render input that moved. Card heights are invariant under reorder — skip masonry layout.
+      // Compared on renderHashExcludingOrder, not the order-excluding settings hash: updatePropertyOrder redraws only the property rows of mounted cards and then claims renderHash, so any other input sharing the update — a display setting, a Property color, a shuffle, a group order change — would be lost.
       // Guard: invertPropertyPairing makes pairing position-dependent.
-      // A title or subtitle property change needs no guard of its own: both ride in settingsHashExcludingOrder.
+      // A title or subtitle property change needs no guard of its own: both ride in renderHashExcludingOrder.
       const propertySetUnchanged =
         this.renderState.lastPropertySetHash !== null &&
         this.renderState.lastPropertySetHash === propertySetHash;
@@ -1121,8 +1123,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
         pathsUnchanged &&
         changedPaths.size === 0 &&
         !formulasChanged &&
-        settingsHashExcludingOrder ===
-          this.renderState.lastSettingsHashExcludingOrder;
+        renderHashExcludingOrder ===
+          this.renderState.lastRenderHashExcludingOrder &&
+        // A cleared lastRenderHash is a forced full render (popout move, fold restore, hidden replay) that a reorder in the same update must not downgrade to a row rewrite
+        this.renderState.lastRenderHash !== '';
 
       if (isPropertyReorderOnly) {
         // Drop the shuffle target — no full render here to consume it.
@@ -1133,6 +1137,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.renderState.lastPropertySetHash = propertySetHash;
         this.renderState.lastSettingsHashExcludingOrder =
           settingsHashExcludingOrder;
+        this.renderState.lastRenderHashExcludingOrder =
+          renderHashExcludingOrder;
         return;
       }
 
@@ -1218,6 +1224,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.renderState.lastPropertySetHash = propertySetHash;
       this.renderState.lastSettingsHashExcludingOrder =
         settingsHashExcludingOrder;
+      this.renderState.lastRenderHashExcludingOrder = renderHashExcludingOrder;
 
       // Recompute anchor index against current entry set (order may have changed)
       if (configChangeAnchor) {
@@ -1651,6 +1658,14 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
       // Update total entries for end indicator (excludes collapsed groups)
       this.recalculateTotalEntries();
+
+      // Before the scroll restore below, not a frame later: the rebuild dropped the old indicator, and restoring at the bottom edge against content short by its height clamps scrollTop a line up for good. scheduleEndIndicatorCheck() still covers later layout passes and dedupes against this one.
+      if (
+        this.virtualItems.length >= this.totalEntries &&
+        this.totalEntries > 0
+      ) {
+        this.showEndIndicator();
+      }
 
       this.syncEmptyState(displayedSoFar === 0);
 

@@ -545,8 +545,7 @@ export function readPairedPropertyPosition(el: HTMLElement): string {
 }
 
 /**
- * Apply per-view CSS classes and variables from settings to the view container
- * Replaces another plugin's body-level classes with view-scoped equivalents
+ * Apply per-view CSS classes and variables from settings to the view container, so two views in one window can carry different values.
  *
  * `template` is the view's layout's saved default settings, which a colour setting on Property paints the cards its property leaves uncoloured with.
  */
@@ -786,8 +785,7 @@ export function applyCssOnlySettings(
   // calls whose config reads come back empty (see staleConfigFallback).
   const applyColorFromConfig = (
     el: HTMLElement,
-    setting: ViewColorSetting,
-    fallbackTemplate?: SettingsTemplate
+    setting: ViewColorSetting
   ): void => {
     const value = getString(setting.key);
     if (value === undefined) return;
@@ -808,11 +806,11 @@ export function applyCssOnlySettings(
     // loop, which walks that same enum, can never reach.
     const allowed: readonly string[] = VALID_VIEW_VALUES[setting.key];
     if (!allowed.includes(value)) return;
-    applyColorSetting(el, setting, value, custom, fallbackTemplate);
+    applyColorSetting(el, setting, value, custom, template);
   };
 
   for (const setting of VIEW_COLOR_SETTINGS) {
-    applyColorFromConfig(containerEl, setting, template);
+    applyColorFromConfig(containerEl, setting);
   }
 
   const bgScrollEl = containerEl.closest<HTMLElement>('.bases-view');

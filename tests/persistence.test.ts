@@ -455,6 +455,7 @@ describe('PersistenceManager', () => {
     });
 
     it('stores no template and writes none to data.json when the template is empty', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
       await manager.setSettingsTemplate('grid', {});
 
       expect(manager.getSettingsTemplate('grid')).toBeUndefined();
@@ -502,12 +503,71 @@ describe('PersistenceManager', () => {
     });
 
     it('broadcasts a cleared template too', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      vi.mocked(mockPlugin.app.workspace.trigger).mockClear();
+
       await manager.setSettingsTemplate('grid', null);
 
       expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
         SETTINGS_TEMPLATE_CHANGE,
         'grid'
       );
+    });
+
+    // Every open view of the kind answers the broadcast, so an unchanged template sends none
+    it('skips the save and the broadcast for a template equal to the stored one', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      vi.mocked(mockPlugin.saveData).mockClear();
+      vi.mocked(mockPlugin.app.workspace.trigger).mockClear();
+
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+
+      expect(mockPlugin.saveData).not.toHaveBeenCalled();
+      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
+    });
+
+    it('skips the save and the broadcast for clearing a slot that holds nothing', async () => {
+      await manager.setSettingsTemplate('grid', null);
+      await manager.setSettingsTemplate('grid', {});
+
+      expect(mockPlugin.saveData).not.toHaveBeenCalled();
+      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
+    });
+
+    // A failed write leaves data.json on the old template, so new views must keep taking it
+    it('rejects and restores the previous template when the save fails', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      vi.mocked(mockPlugin.app.workspace.trigger).mockClear();
+      const failure = new Error('disk full');
+      vi.mocked(mockPlugin.saveData).mockRejectedValueOnce(failure);
+
+      await expect(
+        manager.setSettingsTemplate('grid', { cardSize: 400 })
+      ).rejects.toBe(failure);
+
+      expect(manager.getSettingsTemplate('grid')).toEqual({ cardSize: 300 });
+      expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
+    });
+
+    it('rejects and leaves the slot empty when a first save fails', async () => {
+      vi.mocked(mockPlugin.saveData).mockRejectedValueOnce(new Error('locked'));
+
+      await expect(
+        manager.setSettingsTemplate('masonry', { cardSize: 250 })
+      ).rejects.toThrow('locked');
+
+      expect(manager.getSettingsTemplate('masonry')).toBeUndefined();
+    });
+
+    it('rejects and restores the template a failed clear removed', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      vi.mocked(mockPlugin.saveData).mockRejectedValueOnce(new Error('locked'));
+
+      await expect(manager.setSettingsTemplate('grid', null)).rejects.toThrow(
+        'locked'
+      );
+
+      expect(manager.getSettingsTemplate('grid')).toEqual({ cardSize: 300 });
     });
   });
 
@@ -777,13 +837,42 @@ describe('PersistenceManager', () => {
       expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
     });
 
-    it('broadcasts the change once for each kind', async () => {
+    it('broadcasts the change once for each kind that held a template', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      await manager.setSettingsTemplate('masonry', { cardSize: 250 });
+      const trigger = vi.mocked(mockPlugin.app.workspace.trigger);
+      trigger.mockClear();
+
       await manager.clearSettingsTemplates();
 
-      const trigger = vi.mocked(mockPlugin.app.workspace.trigger);
       expect(trigger).toHaveBeenCalledTimes(2);
       expect(trigger).toHaveBeenCalledWith(SETTINGS_TEMPLATE_CHANGE, 'grid');
       expect(trigger).toHaveBeenCalledWith(SETTINGS_TEMPLATE_CHANGE, 'masonry');
+    });
+
+    it('broadcasts nothing for a kind that held no template', async () => {
+      await manager.setSettingsTemplate('masonry', { cardSize: 250 });
+      const trigger = vi.mocked(mockPlugin.app.workspace.trigger);
+      trigger.mockClear();
+
+      await manager.clearSettingsTemplates();
+
+      expect(trigger).toHaveBeenCalledTimes(1);
+      expect(trigger).toHaveBeenCalledWith(SETTINGS_TEMPLATE_CHANGE, 'masonry');
+    });
+
+    it('rejects, restores both templates and broadcasts nothing when the save fails', async () => {
+      await manager.setSettingsTemplate('grid', { cardSize: 300 });
+      await manager.setSettingsTemplate('masonry', { cardSize: 250 });
+      const trigger = vi.mocked(mockPlugin.app.workspace.trigger);
+      trigger.mockClear();
+      vi.mocked(mockPlugin.saveData).mockRejectedValueOnce(new Error('locked'));
+
+      await expect(manager.clearSettingsTemplates()).rejects.toThrow('locked');
+
+      expect(manager.getSettingsTemplate('grid')).toEqual({ cardSize: 300 });
+      expect(manager.getSettingsTemplate('masonry')).toEqual({ cardSize: 250 });
+      expect(trigger).not.toHaveBeenCalled();
     });
   });
 });

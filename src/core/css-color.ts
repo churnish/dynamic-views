@@ -21,12 +21,13 @@ const MAX_COLOR_LENGTH = 200;
 // on every call, so the same handful of strings would be parsed hundreds of times.
 const supportedColors = new Map<string, boolean>();
 
+/** Memo size at which it starts over. Every image and Icon property value passes through here too, and those are mostly unique per note, so an uncapped memo would keep every one drawn this session; a full clear is enough, since only repeated values pay off. */
+export const MAX_COLOR_MEMO_ENTRIES = 1000;
+
 /**
  * True when the value is a string the browser accepts as a colour.
  *
- * `var()` is accepted unvalidated — CSS.supports() returns true for anything
- * containing one, `var(--nope)` included. Such a value is invalid at
- * computed-value time and paints nothing, which is the author's own doing.
+ * `var()` is accepted unvalidated — CSS.supports() returns true for anything containing one, `var(--nope)` included. Such a value is invalid at computed-value time: the card background, border and shadow Property arms declare a fallback colour for it, and text takes a readable one by inheritance.
  */
 export function isCssColor(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -42,6 +43,7 @@ export function isCssColor(value: unknown): value is string {
   if (cached !== undefined) return cached;
 
   const supported = CSS.supports('color', trimmed);
+  if (supportedColors.size >= MAX_COLOR_MEMO_ENTRIES) supportedColors.clear();
   supportedColors.set(trimmed, supported);
   return supported;
 }

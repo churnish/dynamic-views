@@ -35,6 +35,7 @@ const RECOGNISED = new Set([
 
 let supports: ReturnType<typeof vi.fn>;
 let isCssColor: (value: unknown) => boolean;
+let MAX_COLOR_MEMO_ENTRIES: number;
 
 beforeEach(async () => {
   // Drops the module-level memo, so each case starts with a cold cache
@@ -44,7 +45,8 @@ beforeEach(async () => {
       property === 'color' && RECOGNISED.has(value)
   );
   (globalThis as any).CSS = { supports };
-  ({ isCssColor } = await import('../../src/core/css-color'));
+  ({ isCssColor, MAX_COLOR_MEMO_ENTRIES } =
+    await import('../../src/core/css-color'));
 });
 
 describe('isCssColor', () => {
@@ -151,6 +153,23 @@ describe('isCssColor', () => {
       expect(isCssColor('red')).toBe(true);
       expect(isCssColor('not-a-colour')).toBe(false);
       expect(supports).toHaveBeenCalledTimes(2);
+    });
+
+    // Image and Icon property values pass through too, mostly unique per note
+    it('starts over once the memo is full, rather than growing without bound', () => {
+      isCssColor('red');
+      for (let i = 1; i < MAX_COLOR_MEMO_ENTRIES; i++)
+        isCssColor(`cover-${i}.png`);
+      expect(supports).toHaveBeenCalledTimes(MAX_COLOR_MEMO_ENTRIES);
+
+      // Still memoised at the cap
+      isCssColor('red');
+      expect(supports).toHaveBeenCalledTimes(MAX_COLOR_MEMO_ENTRIES);
+
+      // One more distinct value clears it, so the first one is asked again
+      isCssColor('cover-overflow.png');
+      isCssColor('red');
+      expect(supports).toHaveBeenCalledTimes(MAX_COLOR_MEMO_ENTRIES + 2);
     });
   });
 

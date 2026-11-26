@@ -431,8 +431,8 @@ $embed-fade-distance: 28px;
 }
 
 .dynamic-views {
-  /* Default card background — inherited by .card, overridden by background presets on body */
-  --card-bg: var(--dynamic-views-background-primary-alt);
+  /* Default card background — inherited by .card, overridden by the background presets on the container. Flat, matching the setting's default, for the first paint before any preset class lands. */
+  --card-bg: var(--dynamic-views-background-primary);
 
   /* Universal content wrapper: contains header + body */
   .card .card-content {

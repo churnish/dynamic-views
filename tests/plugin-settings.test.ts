@@ -1,7 +1,7 @@
 import { vi, describe, it, expect, afterEach, beforeAll } from 'vitest';
 import { DynamicViewsSettingTab } from '../src/plugin-settings';
 import { PLUGIN_SETTINGS } from '../src/constants';
-import { Platform } from './__mocks__/obsidian';
+import { Platform, noticeLog, resetNoticeLog } from './__mocks__/obsidian';
 
 // Obsidian injects `createFragment` at runtime and jsdom has no equivalent, so
 // definitions whose `desc` is a fragment cannot be read at all without it.

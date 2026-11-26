@@ -1,9 +1,7 @@
 /**
  * Per-view preset classes — the colour dropdowns and the two shadow depths.
  *
- * These presets used to be another plugin's body classes. They are per-view
- * settings now, so the class lands on the view's own element and two views in
- * one window can carry different values.
+ * Each class lands on the view's own element, so two views in one window can carry different values.
  */
 
 import type {
@@ -11,7 +9,7 @@ import type {
   CustomColorSettingKey,
   PresetSettingKey,
 } from './preset-values';
-import type { SettingsTemplate } from '../types';
+import type { ResolvedSettings, SettingsTemplate } from '../types';
 import { VIEW_DEFAULTS } from '../constants';
 import { isCssColor } from './css-color';
 import { VALID_VIEW_VALUES } from './view-validation';
@@ -36,9 +34,7 @@ export interface ViewColorSetting {
 /**
  * The per-card variable this setting's Property option writes.
  *
- * Derived rather than stated, unlike `customVar`: these names are new, so they
- * were coined to follow the stem, and one derivation site keeps the writer, the
- * clearer and the SCSS arms from disagreeing.
+ * Derived rather than stated, unlike `customVar`: every name here follows the stem, and one derivation site keeps the writer, the clearer and the SCSS arms from disagreeing.
  */
 export function colorPropertyVar(setting: ViewColorSetting): string {
   return `--dynamic-views-${setting.stem}-property`;
@@ -52,6 +48,15 @@ export function colorPropertyClass(setting: ViewColorSetting): string {
 /** The class marking a card that resolved a Property colour; only a marked card leaves the fallback preset for the colour its note names. */
 export function colorPropertyMarkerClass(setting: ViewColorSetting): string {
   return `has-${setting.stem}-property`;
+}
+
+/** The property this setting reads a per-card colour from: the picked name while its dropdown reads `property`, else `''`. One rule for the card data that resolves the colours and the render hash that must move exactly when they would change. `''` rather than undefined for an unpicked name too, since the hash serializes the result and JSON.stringify drops an undefined value outright. */
+export function colorPropertyName(
+  setting: ViewColorSetting,
+  settings: ResolvedSettings
+): string {
+  if (!setting.propertyKey || settings[setting.key] !== 'property') return '';
+  return settings[setting.propertyKey] ?? '';
 }
 
 /** Preset settings that live on the `.dynamic-views` container. */
@@ -149,8 +154,7 @@ const classGroups = new Map<ViewColorSetting, readonly string[]>();
 function classGroup(setting: ViewColorSetting): readonly string[] {
   let group = classGroups.get(setting);
   if (!group) {
-    // No ?? [] fallback needed: PresetSettingKey is now a subset of
-    // VALID_VIEW_VALUES's own key type, so every setting.key indexes a real entry.
+    // No ?? [] fallback needed: PresetSettingKey is a subset of VALID_VIEW_VALUES's own key type, so every setting.key indexes a real entry.
     // `property` is left out: its class rides beside the fallback preset's rather than replacing it, so applyColorSetting() toggles it on its own.
     group = VALID_VIEW_VALUES[setting.key]
       .filter((option) => option !== 'property')
@@ -167,7 +171,7 @@ export function resolvePropertyFallback(
 ): { value: string; custom: string } {
   const templateValue = template?.[setting.key];
   const allowed: readonly string[] = VALID_VIEW_VALUES[setting.key];
-  // Screened against the option list because data.json can be hand-edited, and against `property` itself because a fallback that reads the property again would leave those cards with no colour at all.
+  // Screened against the option list where the value becomes a class name, though load cleanup already resets an invalid stored enum: a string outside the list would stick as a class nothing removes, or throw out of classList.add. Screened against `property` itself because a fallback that reads the property again would leave those cards with no colour at all.
   if (
     templateValue !== undefined &&
     templateValue !== 'property' &&
@@ -182,9 +186,7 @@ export function resolvePropertyFallback(
 /**
  * Swap the `dynamic-views-{stem}-*` class on `el` and write the custom colour.
  *
- * The colour string reaches CSS untouched — hex, rgb(), hsl(), a named colour
- * and var(--token) all work, and CSS is the only validator. An unparseable
- * value is invalid at computed-value time, so the element simply inherits.
+ * The trimmed colour is screened by isCssColor() (CSS.supports), and only a value that passes is written — hex, rgb(), hsl(), a named colour and var(--token) all do, var() unvalidated. An empty or unparseable value removes the variable instead, so the arm's declared fallback renders.
  *
  * `property` writes the fallback's preset class and custom colour instead, read from `template` by resolvePropertyFallback(), plus the Property class beside them.
  */

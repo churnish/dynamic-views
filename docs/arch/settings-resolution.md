@@ -341,6 +341,9 @@ Bases YAML stores dropdown values as strings (`"one"`, `"two"`), but `ViewDefaul
 
 `CardViewShared.handleTemplateToggle()`, run from every `onDataUpdated()`, carries out steps 2 and 3. The toggle is one-shot: it resets `isTemplate` (`config.set('isTemplate', null)`) in the same call that saves.
 
+- **The notice follows the save.** "Saved as default settings" shows once `setSettingsTemplate()` resolves, and a rejected save shows a failure notice instead, since the toggle is user-initiated. The Reset button (`clearSettingsTemplates()`) does the same.
+- **A failed save leaves memory matching disk.** `setSettingsTemplate()` and `clearSettingsTemplates()` restore the templates they replaced when `save()` throws, then reject, so new views keep taking what `data.json` holds. An unchanged template skips the save altogether.
+
 - **A 3s cooldown follows each save** (`TEMPLATE_TOGGLE_COOLDOWN_MS`). Bases' debounced config write racing a file-watcher reload can fire the toggle again with the settings just saved, so a toggle inside the cooldown saves only when the extracted settings differ from the snapshot the cooldown began with — a real "Enable again to update". A save starts a fresh cooldown.
 - **The first call resets a stale toggle without saving.** A toggle left ON by an earlier run of the app, or carried in by a duplicated file, is cleared on the view's first visible update, and that reset's cooldown carries no snapshot, so it suppresses every toggle until it ends.
 - **No write from a hidden pane or a code block.** With the toggle ON, a hidden pane returns before any write, since an embed's hidden Live Preview instance holds its own copy of the query and a write would flush it. A ` ```base ` code block returns first of all — its settings panel hides the toggle, and it has no `.base` file for the write to land in.
@@ -391,7 +394,7 @@ All three use the same new-view detection (`isUninitializedViewRecord()`, throug
 
 ### Property color fallback
 
-A fourth reader sits outside the resolution chain and ignores new-view detection: a color setting on `property` paints the cards its property leaves uncolored with that setting's value in the layout's template (`resolvePropertyFallback()` in [view-colors.ts](../../src/core/view-colors.ts)), falling back to `VIEW_DEFAULTS` when the template omits the key, holds a value outside the option list, or holds `property` itself. Both `applyCssOnlySettings()` and `applyViewContainerStyles()` read `getSettingsTemplate(viewKind)` live on every pass, so it reaches initialized views and ` ```base ` code blocks alike, and follows a layout switch to the new layout's template. `SETTINGS_TEMPLATE_CHANGE` re-runs both on a save or reset — see [config-reactivity.md](config-reactivity.md#template-changes).
+A fourth reader sits outside the resolution chain and ignores new-view detection: a color setting on `property` paints the cards its property leaves uncolored with that setting's value in the layout's template (`resolvePropertyFallback()` in [view-colors.ts](../../src/core/view-colors.ts)), falling back to `VIEW_DEFAULTS` when the template omits the key, holds a value outside the option list, or holds `property` itself. Both `applyCssOnlySettings()` and `applyViewContainerStyles()` read `getSettingsTemplate(viewKind)` live on every pass, so it reaches initialized views and ` ```base ` code blocks alike, and follows a layout switch to the new layout's template. On a save or reset, `SETTINGS_TEMPLATE_CHANGE` re-runs `applyCssOnlySettings()`, which repaints the fallback; the next full render's `applyViewContainerStyles()` reads the same template — see [config-reactivity.md](config-reactivity.md#template-changes).
 
 ### New view detection
 

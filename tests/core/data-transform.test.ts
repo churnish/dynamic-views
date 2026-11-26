@@ -1449,7 +1449,7 @@ describe('basesEntryToCardData — colour overrides', () => {
 
   const app = new App();
 
-  /** Only the eight colour keys matter here; everything else stays inert. */
+  /** Only the colour settings matter here; everything else stays inert. */
   const settings = (over: Record<string, unknown> = {}): any => ({
     titleProperty: '',
     subtitleProperty: '',
@@ -1564,6 +1564,29 @@ describe('basesEntryToCardData — colour overrides', () => {
       '--dynamic-views-title-color-property': '#333333',
       '--dynamic-views-card-background-property': '#444444',
     });
+  });
+
+  it('reads a property two settings share once, writing it to both', () => {
+    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#555555']);
+
+    const card = cardDataFor(
+      app,
+      entry,
+      settings({
+        titleColor: 'property',
+        titleColorProperty: 'note.swatch',
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.swatch',
+      }),
+      '',
+      []
+    );
+
+    expect(card.colorOverrides).toEqual({
+      '--dynamic-views-title-color-property': '#555555',
+      '--dynamic-views-card-background-property': '#555555',
+    });
+    expect(getAllPropertyValueStrings).toHaveBeenCalledTimes(1);
   });
 });
 

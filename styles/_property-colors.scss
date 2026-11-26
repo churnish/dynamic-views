@@ -2,16 +2,6 @@
 @use 'sass:string';
 @use 'color-presets' as *;
 
-// Both mixins give accent its own arm, so they reuse $preset-colors without it
-// rather than restating the eight names. Dropped by name, not by position, so a
-// reordering of $preset-colors cannot silently exclude the wrong colour.
-$hue-presets: ();
-@each $preset in $preset-colors {
-  @if $preset != 'accent' {
-    $hue-presets: list.append($hue-presets, $preset, comma);
-  }
-}
-
 // Color setting mixin — generates semantic, preset, and custom color rules.
 // CSS variable for preset/custom values: --dynamic-views-{var-stem}-value.
 //
@@ -61,12 +51,7 @@ $hue-presets: ();
   // Namespaced fallback variable (e.g. --text-faint -> --dynamic-views-text-faint)
   $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
 
-  // Property picker — direct element override, no gate-level --...-value
-  // counterpart. The override is written per card by the renderer, so a
-  // declaration on the container could never see it: a custom property
-  // substitutes its var() references at the element that declares it, and the
-  // card sits below the gate.
-  // Gated on the card's marker, which only a card that resolved a colour carries, so no fallback is declared: the rest keep the fallback preset the container carries beside the Property class, painted by the arms above.
+  // Property picker — a direct element override with no gate-level --...-value counterpart, since the renderer writes the override per card and a custom property substitutes its var() references at the element that declares it. Gated, like every Property arm, on the card's marker, which only a card that resolved a colour carries; the rest keep the fallback preset the container carries beside the Property class, painted by the arms above. No fallback is declared: a note value naming an unresolvable var() still leaves readable text: the inherited colour, or for the title and icon, whose arms write a variable, the fallback of the `color` rule that reads it.
   @if $selector {
     #{$gate}.dynamic-views-#{$class-stem}-property
       .card.has-#{$class-stem}-property {
@@ -99,9 +84,7 @@ $hue-presets: ();
   'property-name-color',
   $selector: '.property-name, .property-name-inline'
 );
-// One setting for every property row: has-name/has-name-inline is set uniformly
-// from settings.propertyNamePosition, so the old with-names/without-names split was
-// ever a proxy for a setting the view now owns.
+// One setting for every property row: has-name/has-name-inline is set uniformly from settings.propertyNamePosition, so a split by whether a row shows its name would only restate that view setting.
 @include color-setting(
   'property-value-color',
   $selector: '.property',
@@ -119,14 +102,8 @@ $hue-presets: ();
   $property: --dynamic-views-title-color,
   $fallback: --text-normal
 );
-// Routed through a variable rather than a bare `color`, exactly like the title:
-// the icon's hover arm lightens the resting colour in place, and only a single
-// variable every arm writes gives it one thing to read. `color` on the span
-// reaches the glyph because `.card-title-icon :is(svg, img)` declares `color: inherit`
-// and Lucide paints with currentColor.
-// `title-icon`, not `icon`: --dynamic-views-icon-color is already taken, by the
-// body-level wrapper for Obsidian's --icon-color that the image viewer's close
-// button reads.
+// Every arm writes a variable, as the title's do, which the icon application rule below turns into `color`. `color` on the span reaches the glyph because `.card-title-icon :is(svg, img)` declares `color: inherit` and Lucide paints with currentColor.
+// `title-icon`, not `icon`: --dynamic-views-icon-color is already taken, by the body-level wrapper for Obsidian's --icon-color that the image viewer's close button reads.
 @include color-setting(
   'icon-color',
   $selector: '.card-title-icon',
@@ -191,12 +168,7 @@ $hue-presets: ();
     );
   }
 
-  // Property mirrors Custom — same mix, same card scope. Every value this
-  // setting can take MUST declare the hover variable: the consuming rules
-  // carry no preset gate, so a missing declaration resolves them to `inherit`
-  // and the hover feedback disappears.
-  // Only a marked card takes it; the rest keep the fallback preset's arm above, which the container carries beside the Property class.
-  // The marker sits in :where() to keep this at (0,3,0), so the over-image hover dim in card/_poster.scss, (0,4,0), still wins; it ties the fallback's card-scoped arms above and wins on source order, so it must stay last.
+  // Property mirrors Custom — same mix, same card scope — but only a marked card takes it, the rest keeping the fallback preset's arm above, which the container carries beside the Property class; every value the setting can take must declare the hover variable, since the consuming rules carry no preset gate and a missing declaration resolves them to `inherit`, dropping the hover feedback. The marker sits in :where() to keep this at (0,3,0), so the over-image hover dim in card/_poster.scss, (0,4,0), still wins; it ties the fallback's card-scoped arms above and wins on source order, so it must stay last.
   .dynamic-views.dynamic-views-#{$class-stem}-property
     .card:where(.has-#{$class-stem}-property) {
     --dynamic-views-#{$var-stem}-hover-color: color-mix(
@@ -207,10 +179,7 @@ $hue-presets: ();
   }
 }
 
-// No title-color include: the two rules below derive the title hover colour from
-// the title preset themselves — the neutral presets go to a flat accent, every
-// other one lightens its own colour in place — so the mixin's variables would
-// have no consumer. The open-on-card title hover was removed with its setting.
+// No title-color include: the one title hover rule below fades the whole link and reads no colour, so the mixin's variables would have no consumer.
 @include hover-color-vars(
   'subtitle-color',
   $custom-fallback: --dynamic-views-text-faint
@@ -223,7 +192,7 @@ $hue-presets: ();
    extension badge, and an emoji, which ignores `color` outright and would otherwise
    sit at full strength beside faded text. It is also the property the touch
    press already uses on this same element (`a:active` in card/_title-area.scss), so
-   hover and press now speak the same language and the transition declared there
+   hover and press speak the same language and the transition declared there
    covers both.
    One rule for every colour the setting can take, neutral presets included, and
    no resolved-colour branch — fading is uniform where a lightening step was not:
@@ -233,7 +202,7 @@ $hue-presets: ();
    .interact-hover is published by setupHoverIntent only after isHoverPointer()
    accepts the pointer type.
    The gate is a compound on the view container rather than a body class, so this
-   rule now carries `.dynamic-views` as well — it stays three classes clear of the
+   rule carries `.dynamic-views` as well — it stays three classes clear of the
    `a:active` press rule it must outrank. The one rule at the same class count,
    `.interact .card-title a.precise-hover:active:not(.is-title-hover-hit)`, can
    never match at the same time as this one. */
@@ -348,9 +317,8 @@ $hue-presets: ();
    boost compresses the whole ladder.
    Reading the body-level tokens escapes both, because a custom property
    substitutes at the element that declares it — see _variables.scss.
-   Same specificity as the mixin's own semantic arms and declared after them,
-   which is what makes these win. Writes the variable rather than `color`, so the
-   hover arm still lightens the resting colour in place. */
+   Same specificity as the mixin's own semantic arms, which write the same
+   variable, and declared after them, which is what makes these win. */
 @each $variant in normal, muted, faint {
   .dynamic-views.dynamic-views-icon-color-#{$variant} .card-title-icon {
     --dynamic-views-title-icon-color: var(--dynamic-views-icon-#{$variant});
