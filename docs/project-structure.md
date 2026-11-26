@@ -230,6 +230,7 @@ dynamic-views/
 │   │   ├── keyboard-nav-delete-focus.test.ts
 │   │   ├── keyboard-nav-held-reveal.test.ts
 │   │   ├── keyboard-nav-hover-attach.test.ts
+│   │   ├── keyboard-nav-hover-takeover.test.ts
 │   │   ├── keyboard-nav-masonry-groups.test.ts
 │   │   ├── keyboard-nav-reveal-plan.test.ts
 │   │   ├── keyboard-nav-ring.test.ts

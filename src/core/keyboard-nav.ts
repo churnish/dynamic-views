@@ -202,7 +202,7 @@ export function handleArrowNavigation(
     }
     onNavigate?.(targetCard, targetIdx);
     targetCard.focus({ preventScroll: true });
-    revealCard(targetCard, block);
+    revealCard(targetCard, block, e.repeat);
   }
 }
 
@@ -290,22 +290,6 @@ export function planCardReveal(
   return cardRect.top < portRect.top ? 'start' : 'nearest';
 }
 
-/** Run the planned scroll.
- *
- *  `start` differs from `nearest` twice over, both because its target starts
- *  outside the port.
- *
- *  It waits two frames: reaching an off-screen card on the virtualised path
- *  mounts it first, and the mount's own layout work — placeholder heights, row
- *  recomputation, the scroll compensation that keeps the anchor still — lands
- *  after this call and overrode an immediate scroll.
- *
- *  And it jumps rather than animating. A smooth scroll crossing thousands of
- *  pixels mounts every card it passes, which grows the content above the target
- *  and moves it while the animation is still running: measured, the card ended
- *  895px short with the mounted count up from 36 to 65. An instant scroll never
- *  traverses that region, so nothing mounts and the target cannot drift.
- *  `nearest` keeps its smooth scroll — its target is already in the port. */
 /** What to align to the top of the port.
  *
  *  Normally the card. But a card that starts its group has a group heading just
@@ -359,6 +343,15 @@ function isInViewTopRow(card: HTMLElement): boolean {
     if (previous.matches('.dynamic-views-group-section')) return false;
   }
   return isInFirstRowOf(card, section);
+}
+
+/** Whether no part of the card lies inside its scroll port, so its ring cannot be seen at all. */
+function isOutsideScrollPort(card: HTMLElement): boolean {
+  const port = findScrollPort(card);
+  if (!port) return false;
+  const portRect = port.getBoundingClientRect();
+  const cardRect = card.getBoundingClientRect();
+  return cardRect.bottom <= portRect.top || cardRect.top >= portRect.bottom;
 }
 
 /** Whether any part of the card lies outside its scroll port. */
@@ -510,10 +503,34 @@ export function revealIfClipped(card: HTMLElement): void {
   if (block) revealCard(card, block);
 }
 
-function revealCard(card: HTMLElement, block: ScrollLogicalPosition): void {
-  cancelPendingCorrection();
-  const port = findScrollPort(card);
+/** Counts reveals, so a reveal still waiting out its two frames stands down once a newer one has taken over instead of pulling the pane back to a card focus has left. */
+let revealGeneration = 0;
 
+/** Run the planned scroll. `held` marks a key-repeat press — see the held branch. */
+function revealCard(
+  card: HTMLElement,
+  block: ScrollLogicalPosition,
+  held = false
+): void {
+  cancelPendingCorrection();
+  const generation = ++revealGeneration;
+  const port = findScrollPort(card);
+  const isStale = () => !card.isConnected || generation !== revealGeneration;
+
+  if (held) {
+    // A held key repeats every 30-80ms, and each repeat restarted the smooth scroll from rest before it gathered speed: measured at the 75ms macOS repeat, the pane gained ~35px per repeat against a ~140px row, leaving the ring 2310px below the pane in Grid and 201px in Masonry. Jumping in the same task as the focus lands every repeat before the next paint, so the ring never leaves the pane.
+    alignCardForReveal(card, port, block, 'instant');
+    // Re-asserted after two frames, for the mount layout work that lands after this call — see the `start` notes on alignCardForReveal
+    afterTwoFrames(
+      getOwnerWindow(card),
+      () => {
+        const anchor = alignCardForReveal(card, port, block, 'instant');
+        if (port && anchor) correctAfterScroll(anchor, port, block);
+      },
+      { isStale }
+    );
+    return;
+  }
   if (block === 'nearest') {
     card.scrollIntoView({ block, behavior: 'smooth' });
     if (port) correctAfterScroll(card, port, 'nearest');
@@ -522,31 +539,36 @@ function revealCard(card: HTMLElement, block: ScrollLogicalPosition): void {
   afterTwoFrames(
     getOwnerWindow(card),
     () => {
-      // The top row goes to the very top rather than to the scroll padding: only
-      // the view's inset lies above it, and the padding would leave a sliver of
-      // it hidden. No correction — mounts during the scroll land below the top,
-      // so nothing can move a scrollTop of zero.
-      if (block === 'start' && port && isInViewTopRow(card)) {
-        port.scrollTo({ top: 0, behavior: 'smooth' });
-        return;
-      }
-      // The group-section anchor exists to pull a heading into view ABOVE the
-      // card, which only means anything when the card is going to the top. A
-      // bottom-aligned card leaves its heading on screen anyway, one card height
-      // up, so anchoring the section there would scroll well past the target.
-      const anchor = block === 'start' ? findRevealAnchor(card) : card;
-      // Always animated. A wholly-off-screen target used to jump instantly, on
-      // the theory that a smooth scroll would crawl across the distance, but the
-      // branch keyed off whether the PREVIOUS card happened to leave the target a
-      // pixel inside the pane or a pixel outside it — measured flipping between a
-      // 32-frame animation and a 2-frame jump over a 4px difference, which reads
-      // as random. Chromium caps smooth-scroll duration rather than scaling it
-      // with distance, so the long case it protected costs little.
-      anchor.scrollIntoView({ block, behavior: 'smooth' });
-      if (port) correctAfterScroll(anchor, port, block);
+      // Always animated. A wholly-off-screen target used to jump instantly, on the theory that a smooth scroll would crawl across the distance, but the branch keyed off whether the PREVIOUS card happened to leave the target a pixel inside the pane or a pixel outside it — measured flipping between a 32-frame animation and a 2-frame jump over a 4px difference, which reads as random. Chromium caps smooth-scroll duration rather than scaling it with distance, so the long case it protected costs little.
+      const anchor = alignCardForReveal(card, port, block, 'smooth');
+      if (port && anchor) correctAfterScroll(anchor, port, block);
     },
-    { isStale: () => !card.isConnected }
+    { isStale }
   );
+}
+
+/** Scroll the pane so `card` sits at `block`. Returns the element the scroll aligned, which the drift correction then watches, or null when the view's top row went to the very top.
+ *
+ *  `start` and `end` run two frames after the focus on the smooth path: reaching an off-screen card on the virtualised path mounts it first, and the mount's own layout work — placeholder heights, row recomputation, the scroll compensation that keeps the anchor still — lands after the call and overrode an immediate scroll. */
+function alignCardForReveal(
+  card: HTMLElement,
+  port: HTMLElement | null,
+  block: ScrollLogicalPosition,
+  behavior: ScrollBehavior
+): HTMLElement | null {
+  if (block === 'nearest') {
+    card.scrollIntoView({ block, behavior });
+    return card;
+  }
+  // The top row goes to the very top rather than to the scroll padding: only the view's inset lies above it, and the padding would leave a sliver of it hidden. No correction — mounts during the scroll land below the top, so nothing can move a scrollTop of zero.
+  if (block === 'start' && port && isInViewTopRow(card)) {
+    port.scrollTo({ top: 0, behavior });
+    return null;
+  }
+  // The group-section anchor exists to pull a heading into view ABOVE the card, which only means anything when the card is going to the top. A bottom-aligned card leaves its heading on screen anyway, one card height up, so anchoring the section there would scroll well past the target.
+  const anchor = block === 'start' ? findRevealAnchor(card) : card;
+  anchor.scrollIntoView({ block, behavior });
+  return anchor;
 }
 
 /** Find index of best navigation target from a list of positional rects.
@@ -989,7 +1011,7 @@ function handleVirtualArrowNavigation(
   }
   onNavigate?.(targetEl, targetVirt.index);
   targetEl.focus({ preventScroll: true });
-  revealCard(targetEl, block);
+  revealCard(targetEl, block, e.repeat);
 }
 
 /**
@@ -1365,7 +1387,17 @@ export function setupHoverKeyboardNavigation(
     // Case 1: Any card is visibly focused → let card's keydown handler navigate
     // Return early so the card's handler (in card-renderer/shared-renderer)
     // can call handleArrowNavigation() to move focus to an adjacent card
-    if (isVisiblyFocused) return;
+    // Except when the ring has left the pane and a card here holds hover intent: the pointer then marks where the user is, and navigating from the unseen card scrolled the pane away from it — measured, from 3000 back to 266. A ring still partly in view keeps navigating.
+    if (
+      isVisiblyFocused &&
+      !(
+        activeEl &&
+        hoveredCard?.isConnected &&
+        hoveredCard !== activeEl &&
+        isOutsideScrollPort(activeEl)
+      )
+    )
+      return;
 
     // Case 2: Hovering over a card → visibly focus that card
     // Hover takes priority because user's cursor indicates intent

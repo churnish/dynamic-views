@@ -111,11 +111,19 @@ That tolerance is derived, not tuned: the smallest positive reach among all cand
 1. User hovers card, presses arrow key
 2. Capture-phase keydown on `ownerDocument` fires (before card handlers)
 3. Four-case priority check:
-   - **Case 1**: Card visibly focused — return early (let card's handler navigate)
+   - **Case 1**: Card visibly focused — return early (let card's handler navigate). Skipped when no part of the focused card is inside its scroll pane and another card holds hover intent, so Case 2 takes the press — see [Hover takes over an unseen ring](#hover-takes-over-an-unseen-ring)
    - **Case 2**: Hovering card — set `_intentionalFocus=true`, `_keyboardNavActive=true`, focus hovered card, update focusable index, clear `_intentionalFocus` via RAF
    - **Case 3**: Card has DOM focus but not visible — activate `_keyboardNavActive`, let event propagate to card handler
    - **Case 4**: Nothing — do nothing
 4. Subsequent arrows handled by card's own keydown handler calling `handleArrowNavigation()`
+
+### Hover takes over an unseen ring
+
+Once the ring has scrolled wholly out of the pane, as after a wheel or trackpad scroll, the pointer marks where the user is. An arrow press then focuses the card holding hover intent instead of navigating from the unseen card, which scrolled the pane back to it: measured, from `scrollTop` 3000 back to 266.
+
+- **Hover intent, not entry**: `getHoveredCard()` returns a card only after a pointer move inside it (`setupHoverIntent`), so cards scrolling under a still pointer, as during held-key navigation, never take over.
+- **Wholly outside only**: `isOutsideScrollPort()` requires no overlap with the scroll pane. A ring still partly in view keeps navigating.
+- **The press only moves the ring**: like any hover-to-start press, it focuses the hovered card and navigates nowhere. The next press navigates from that card.
 
 ### Flow 2: Tab-to-start
 
