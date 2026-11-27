@@ -20,7 +20,7 @@
 - Show text previews from note content
 - Wrap long titles
 - Scroll long properties sideways
-- `image()` and `icon()` formula values show as images and icons in properties, and `html()` values as formatted text
+- Display icons from property
 - Hide menus when scrolling on a phone
 - Extensive customization options
 
@@ -33,10 +33,9 @@
 - Configure default settings for new views
 - Select card text
 - Toggle checkbox properties
-- Apply [CSS snippets](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian) to individual views
-- Open URL card button
+- Apply CSS snippets to individual views
+- Open URLs from a card button
 - **Open random file from base** and **Shuffle base** ribbon buttons
-- Customize typography, images, cards, dates, and more from the plugin's own settings tab
 
 And numerous other quality‑of‑life improvements over the default Bases Cards view.
 
@@ -65,8 +64,7 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 Dynamic Views can load external images from your notes to show them on cards:
 
-- Images at URLs embedded in a note, or in a note's image or icon property.
-- Images in properties shown on cards.
+- Images at URLs embedded in a note, or in a note's properties.
 - Thumbnails of embedded videos from YouTube, if enabled in plugin settings.
 - [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images, if enabled in plugin settings.
 
