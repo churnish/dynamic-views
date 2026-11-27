@@ -1056,7 +1056,7 @@ On each scroll start in Grid (not Masonry), the header and status bar bg briefly
 
 ### Root cause reframing
 
-The bug is "right element missed its paint slot because Grid stole the frame" (compositor starvation), not "wrong element painted transparent." Grid-specific concurrent work during scroll (content-visibility IO toggling, CSS Grid relayout, container-type evaluation on every card) starves the single-threaded Android compositor, causing the `::before` scrim to miss its paint slot. Masonry avoids this by disabling content-hidden on mobile (`!Platform.isMobile` vs Grid's `!Platform.isIosApp`).
+The bug is "right element missed its paint slot because Grid stole the frame" (compositor starvation), not "wrong element painted transparent." Grid-specific concurrent work during scroll (CSS Grid relayout, container-type evaluation on every card) starves the single-threaded Android compositor, causing the `::before` scrim to miss its paint slot. The content-hidden tier plays no part: it is desktop only in both views, and toggling it had no effect on the flash (ruled-out cause 5 below).
 
 ### Root cause confirmed: CSS Grid paint invalidation propagates to `::before` scrim
 
@@ -1089,9 +1089,9 @@ This is NOT a timing/JS issue — it's a CSS compositor behavior where Grid rela
 7. **`mask-image` swap**
 8. **`body`/`.app-container`/`.workspace` bg**
 
-### Grid-vs-Masonry content-hidden asymmetry
+### Content-hidden tier and the show flash
 
-`content-hidden` toggling is active on Android Grid (`!Platform.isIosApp`) but disabled on Android Masonry (`!Platform.isMobile`). Grid's `syncVirtualScroll` rAF fires in the SAME frame as the show rAF, toggling `content-visibility: hidden` on cards which forces expensive CSS Grid row recalculation. Amplifies compositor cost but isn't the direct root cause.
+Both views give a card scrolling away `content-visibility: hidden` on desktop only, so neither toggles it on Android. When Grid still toggled it on Android, measured on a Pixel 8a with the `contain: paint` fix in place: no show flash with the tier on or off. The tier is not a cause of the flash; `contain: paint` on `.bases-view` is the fix.
 
 ### Show flash in `showBarsUI`
 
@@ -1288,9 +1288,9 @@ On Android WebView's single-threaded compositor, WAAPI animations and scroll pro
 - **Android**: `scrollTop` writes during active Chromium fling cancel the fling (Chrome/146 finding)
 - **Both platforms**: `scrollTop` writes at true scroll-idle (150ms debounce, no scroll events) are safe
 
-### Content-hidden asymmetry
+### Content-hidden tier
 
-Grid enables content-visibility IO on Android (`!Platform.isIosApp`) but Masonry disables it on all mobile (`!Platform.isMobile`). This asymmetry is the reason Grid triggers the show flash and Masonry doesn't.
+Both views hide cards scrolling away with `content-visibility: hidden` on desktop only. The tier does not explain Grid's show flash and Masonry's lack of one: on a Pixel 8a, Grid showed no flash with the tier on or off. The difference is CSS Grid paint invalidation reaching the scrim, which `contain: paint` on `.bases-view` breaks (see "Root cause confirmed").
 
 ### iOS show path findings
 
