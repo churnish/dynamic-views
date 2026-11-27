@@ -14,15 +14,15 @@
 
 ## Features
 
+- Wrap long titles
+- Show text previews from note content
+- Scroll long properties sideways
 - Display note images as thumbnails, covers, posters, or card backdrops
 - Slide through images
-- Open images in full screen
-- Show text previews from note content
-- Wrap long titles
-- Scroll long properties sideways
-- Display icons from property
+- View images in full screen
+- Display icons from a property
+- Color cards, card text, and the view background
 - Hide menus when scrolling on a phone
-- Extensive customization options
 
 ### Extras
 
@@ -33,9 +33,9 @@
 - Configure default settings for new views
 - Select card text
 - Toggle checkbox properties
-- Apply CSS snippets to individual views
 - Open URLs from a card button
 - **Open random file from base** and **Shuffle base** ribbon buttons
+- Apply CSS snippets to individual views
 
 And numerous other quality‑of‑life improvements over the default Bases Cards view.
 
