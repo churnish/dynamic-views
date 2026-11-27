@@ -395,32 +395,6 @@ export function nextVersionsJson(versions, version, minAppVersion) {
   return { ...versions, [version]: minAppVersion };
 }
 
-/**
- * Owner and repo of a GitHub remote in either of the forms `git clone` writes, or null for any other host.
- *
- * @param {string} url
- * @returns {{owner: string, repo: string}|null}
- */
-export function parseGitHubRemote(url) {
-  const match =
-    /^(?:https:\/\/github\.com\/|git@github\.com:)([^/\s]+)\/([^/\s]+?)(?:\.git)?$/.exec(
-      url
-    );
-  return match ? { owner: match[1], repo: match[2] } : null;
-}
-
-function originRemoteUrl() {
-  try {
-    return execFileSync('git', ['remote', 'get-url', 'origin'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch {
-    // No origin remote reads like a non-GitHub one: the DeepWiki reminder is a convenience, never a reason to fail a release.
-    return null;
-  }
-}
-
 // Runs only after npm has rewritten package.json's version field.
 function runVersionPhase() {
   if (!targetVersion) {
@@ -461,15 +435,6 @@ function runVersionPhase() {
     writeJson('versions.json', nextVersions, versionsIndent);
     gitAdd('versions.json');
     console.log(`Updated versions.json for ${targetVersion}`);
-  }
-
-  // Opt-in per plugin: only some repos have a DeepWiki page worth refreshing.
-  const remoteUrl = pkg.deepwiki === true ? originRemoteUrl() : null;
-  const github = remoteUrl ? parseGitHubRemote(remoteUrl) : null;
-  if (github) {
-    console.log(
-      `\n🔄 After release, refresh the wiki: https://deepwiki.com/${github.owner}/${github.repo}\n`
-    );
   }
 }
 

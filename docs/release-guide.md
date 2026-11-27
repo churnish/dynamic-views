@@ -63,7 +63,6 @@ npm updates the `version` field in `package.json` (only runs if preversion succe
 - **Syncs version to `manifest.json`** to match `package.json`.
 - **Updates `versions.json`** when `manifest.json`'s `minAppVersion` no longer matches the last recorded entry — writes a `new plugin version → manifest minAppVersion` row, overwriting any entry already present for that version. `versions.json` is what lets Obsidian offer a user on an older app version the newest plugin release their installed Obsidian still supports. Raise the minimum supported Obsidian version by editing `manifest.json`'s `minAppVersion` directly — never by hand-editing `versions.json`, which this step will overwrite anyway.
 - **Keeps each file's indentation**: `manifest.json` and `versions.json` are written back with the indent they already use (tabs or spaces), so the version commit changes only values. A new `versions.json` gets two spaces.
-- **Reminds you to refresh DeepWiki** in plugins whose `package.json` sets `"deepwiki": true`, with the link built from the `origin` GitHub remote. No reminder without the field, or when `origin` is missing or not on GitHub.
 
 Then `manifest.json` — and `versions.json`, when it changed — are staged alongside `package.json`, so the version commit includes every file this step touched.
 

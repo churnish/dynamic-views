@@ -41,7 +41,6 @@
   "keywords": [],
   "author": "churnish",
   "license": "GPL-3.0-or-later",
-  "deepwiki": true,
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "^4.7.1",
     "@eslint/css": "^2.0.1",

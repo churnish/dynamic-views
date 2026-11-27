@@ -10,7 +10,6 @@ import {
   installedVersion,
   nextDeclaredRange,
   nextVersionsJson,
-  parseGitHubRemote,
   readOutdated,
 } from '../version-bump.mjs';
 
@@ -256,53 +255,6 @@ describe('installedVersion', () => {
   it('returns null when no directory up to the root has the package', () => {
     expect(
       installedVersion('zz-absent-probe', join(root, 'plugin'))
-    ).toBeNull();
-  });
-});
-
-describe('parseGitHubRemote', () => {
-  const EXPECTED = { owner: 'churnish', repo: 'dynamic-views' };
-
-  it('parses an HTTPS remote without .git', () => {
-    expect(
-      parseGitHubRemote('https://github.com/churnish/dynamic-views')
-    ).toEqual(EXPECTED);
-  });
-
-  it('parses an HTTPS remote with .git', () => {
-    expect(
-      parseGitHubRemote('https://github.com/churnish/dynamic-views.git')
-    ).toEqual(EXPECTED);
-  });
-
-  it('parses an SSH remote', () => {
-    expect(
-      parseGitHubRemote('git@github.com:churnish/dynamic-views.git')
-    ).toEqual(EXPECTED);
-  });
-
-  it('keeps a dot that is part of the repo name', () => {
-    expect(parseGitHubRemote('https://github.com/churnish/my.repo')).toEqual({
-      owner: 'churnish',
-      repo: 'my.repo',
-    });
-  });
-
-  it('rejects another host', () => {
-    expect(
-      parseGitHubRemote('https://gitlab.com/churnish/dynamic-views.git')
-    ).toBeNull();
-  });
-
-  it('rejects a host that only starts with github.com', () => {
-    expect(
-      parseGitHubRemote('https://github.com.example.org/churnish/dynamic-views')
-    ).toBeNull();
-  });
-
-  it('rejects a path deeper than owner/repo', () => {
-    expect(
-      parseGitHubRemote('https://github.com/churnish/dynamic-views/tree/main')
     ).toBeNull();
   });
 });
