@@ -20,8 +20,8 @@
 - Display note images as thumbnails, covers, posters, or card backdrops
 - Slide through images
 - View images in full screen
+- Color cards, card text, card shadow, and the view background
 - Display icons from a property
-- Color cards, card text, and the view background
 - Hide menus when scrolling on a phone
 
 ### Extras
