@@ -7,6 +7,7 @@
 ## Terminology
 
 - **Plugin name**: NEVER abbreviate the plugin name to 'DV' in the codebase, stylesheet, or any user-facing text. ALWAYS use the full name 'Dynamic Views'. The 'DV' shorthand is acceptable in fleeting chat contexts ONLY.
+- **Docs vs help pages**: 'Docs' means the developer documentation in `docs/`. Dynamic Views Help (`help/content/`) is 'help pages' or 'help docs' — NEVER bare 'docs'.
 - **Prefix**: NEVER use the `dv-` prefix as a shorthand for Dynamic Views. ONLY use the full `dynamic-views-` prefix in ALL contexts.
 - **View names**: ALWAYS capitalize plugin view names: 'Grid', 'Masonry' NOT 'grid', 'masonry'. Do NOT capitalize when referring to the layout itself rather than the view as a whole.
 - **Card views**: NEVER use the term 'card view' (singular). Use 'Grid' or 'Masonry' instead. To refer to both collectively, use 'card views' (plural).
