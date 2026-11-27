@@ -63,7 +63,7 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 ## Network use
 
-Dynamic Views downloads external images from your notes to show them on cards:
+Dynamic Views loads external images from your notes to show them on cards:
 
 - Images at URLs in a note's image or icon property, or embedded in a note.
 - `image()` values from the web in properties shown on cards.
