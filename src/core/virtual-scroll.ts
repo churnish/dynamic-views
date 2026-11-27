@@ -136,6 +136,17 @@ export function anchorRestoreScrollTop(
   return columnsUnchanged ? anchorTop + offset : anchorTop - gap;
 }
 
+/** The card count a redraw the notes alone caused collects when it carries the previous render's count: grown to every entry when that count already covered every entry. Notes only: a search widened from ten results to thousands would collect all of them. Otherwise a note landing above pushes the last card past the window, and with it the end-of-view line, so at the bottom edge the scroll restore writes against content short by both and clamps for good: the batch append that brings them back restores nothing. A count of 0 is a fresh start, which keeps its own initial batch, and a previous total of 0 covered nothing: a view whose filter goes from no results to thousands would otherwise collect all of them. */
+export function windowCountKeepingEnd(
+  carriedCount: number,
+  previousTotal: number,
+  total: number
+): number {
+  if (carriedCount === 0 || previousTotal === 0 || carriedCount < previousTotal)
+    return carriedCount;
+  return Math.max(carriedCount, total);
+}
+
 // Find anchor card's current absolute Y by path
 export function getAnchorTop(
   anchorPath: string,

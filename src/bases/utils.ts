@@ -606,6 +606,8 @@ export async function loadContentForEntries(
   images: WeakMap<TFile, ImageOutcome>,
   devicePixelRatio: number
 ): Promise<void> {
+  // The two passes run together, not one after the other: on a phone's cold start the text previews wait about 100ms on disk, which the image pass's own waits (YouTube thumbnail checks, network-bound) overlap. readNote() gives both passes one read per note.
+  let textPass: Promise<void> = Promise.resolve();
   // Load text previews
   if (settings.textPreviewProperty || settings.showNoteContent) {
     // Split once for the batch — every entry walks the same two lists
@@ -706,7 +708,7 @@ export async function loadContentForEntries(
       })
       .filter((e): e is NonNullable<typeof e> => e !== null);
 
-    await loadTextPreviewsForEntries(
+    textPass = loadTextPreviewsForEntries(
       textPreviewEntries,
       app,
       {
@@ -717,6 +719,7 @@ export async function loadContentForEntries(
     );
   }
 
+  let imagePass: Promise<void>;
   // Load images for thumbnails
   {
     const imageEntries = entries
@@ -744,7 +747,7 @@ export async function loadContentForEntries(
       })
       .filter((e): e is NonNullable<typeof e> => e !== null);
 
-    await loadImagesForEntries(
+    imagePass = loadImagesForEntries(
       imageEntries,
       app,
       settings.showFileImages,
@@ -760,6 +763,7 @@ export async function loadContentForEntries(
       }
     );
   }
+  await Promise.all([textPass, imagePass]);
 }
 
 /**

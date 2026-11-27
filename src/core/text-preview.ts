@@ -5,6 +5,7 @@
 
 import { App, TFile } from 'obsidian';
 import { scanOpaque, INLINE_CODE_REGEX } from './opaque-scan';
+import { readNote } from '../utils/note-read';
 import {
   stripFrontmatter,
   truncateAtLineBoundary,
@@ -532,7 +533,7 @@ export async function loadNotePreview(
 
   // Fallback to content if enabled
   if (settings.showNoteContent) {
-    const content = await app.vault.cachedRead(file);
+    const content = await readNote(app, file);
     return sanitizeForTextPreview(
       content,
       settings.omitFirstLine,

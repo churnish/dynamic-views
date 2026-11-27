@@ -119,6 +119,7 @@ import {
   getScrollAnchor,
   getAnchorTop,
   anchorRestoreScrollTop,
+  windowCountKeepingEnd,
   buildMountEstimateProfile,
   estimateCardHeight,
   hasCardImage,
@@ -844,6 +845,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const groupedData = this.data.groupedData;
       const allEntries = this.data.data;
 
+      // Read before the recalculation below: the count rule compares the previous render's window with the previous total
+      const previousTotalEntries = this.totalEntries;
       // Track total entries for end indicator (excludes collapsed groups)
       this.recalculateTotalEntries();
 
@@ -1172,6 +1175,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
         } else {
           this.virtualItemCount = initialCount;
         }
+      } else if (cardSetChangedByNotes) {
+        this.virtualItemCount = windowCountKeepingEnd(
+          this.virtualItemCount,
+          previousTotalEntries,
+          this.totalEntries
+        );
       }
 
       // Expand virtualItemCount to include the anchor card

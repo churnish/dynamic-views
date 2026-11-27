@@ -4,6 +4,7 @@ import {
   getScrollAnchor,
   getAnchorTop,
   anchorRestoreScrollTop,
+  windowCountKeepingEnd,
   buildMountEstimateProfile,
   estimateCardHeight,
   hasCardImage,
@@ -1194,5 +1195,27 @@ describe('medianMeasuredHeight', () => {
   // median() alone returns 0 here, a height mountDeferredCards skips as never measured
   it('falls back to UNMEASURED_CARD_HEIGHT when nothing has a height', () => {
     expect(medianMeasuredHeight(new Map())).toBe(UNMEASURED_CARD_HEIGHT);
+  });
+});
+
+describe('windowCountKeepingEnd', () => {
+  it('grows a window that covered every entry to the new total', () => {
+    expect(windowCountKeepingEnd(45, 45, 46)).toBe(46);
+  });
+
+  it('keeps a window that ended short of the previous total', () => {
+    expect(windowCountKeepingEnd(40, 45, 46)).toBe(40);
+  });
+
+  it('keeps a count larger than the new total', () => {
+    expect(windowCountKeepingEnd(46, 45, 44)).toBe(46);
+  });
+
+  it('leaves a fresh start to its own initial batch', () => {
+    expect(windowCountKeepingEnd(0, 45, 46)).toBe(0);
+  });
+
+  it('collects nothing extra after a render with no results', () => {
+    expect(windowCountKeepingEnd(50, 0, 3000)).toBe(50);
   });
 });

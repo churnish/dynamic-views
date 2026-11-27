@@ -6,6 +6,7 @@
 import { App, TFile } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
 import { MAX_MULTI_IMAGES } from './constants';
+import { readNote } from '../utils/note-read';
 import {
   getYouTubeVideoId,
   resolveYouTubeThumbnail,
@@ -152,7 +153,7 @@ export async function extractImageEmbeds(
   // Truncated at a line boundary to avoid splitting wikilinks
   const content = stripFrontmatter(
     truncateAtLineBoundary(
-      await app.vault.cachedRead(file),
+      await readNote(app, file),
       MAX_IMAGE_EXTRACTION_CONTENT_SIZE
     )
   );

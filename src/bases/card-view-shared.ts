@@ -1639,6 +1639,12 @@ export abstract class CardViewShared extends BasesView {
    *  indicator and infinite scroll in sync with visible card count. */
   protected recalculateTotalEntries(): void {
     if (!this.data) return;
+    this.totalEntries = this.countShownEntries();
+  }
+
+  /** Entries in the current result outside collapsed groups — the count a window covers when it shows every card. */
+  protected countShownEntries(): number {
+    if (!this.data) return 0;
     const isGrouped = hasGroupBy(this.config);
     let total = 0;
     for (const group of this.data.groupedData) {
@@ -1647,7 +1653,7 @@ export abstract class CardViewShared extends BasesView {
         total += group.entries.length;
       }
     }
-    this.totalEntries = total;
+    return total;
   }
 
   /** Flip one group's collapsed state, sync the heading, and persist. Returns

@@ -22,6 +22,7 @@ import {
 } from './text-preview';
 import { youtubeRungKey } from './youtube-preview';
 import { MAX_MULTI_IMAGES } from './constants';
+import { forgetNoteRead } from '../utils/note-read';
 import type { ImageOutcome, ViewDefaults } from '../types';
 
 /** An image result beside what an image file event is matched against — the decoded paths of the resource URLs it holds, and the names its unresolved links point at — both derived once when its load settles, so an invalidation scan never re-derives the cache. */
@@ -345,6 +346,8 @@ export function clearContentCaches(): void {
  * served, and because a strong Map holds a deleted file alive otherwise.
  */
 export function invalidateContentCacheForFile(file: TFile): void {
+  // A read in flight began before the change, so a load starting now must read afresh rather than join it
+  forgetNoteRead(file);
   invalidateChannelForFile(textPreviewChannel, file);
   invalidateChannelForFile(imageChannel, file);
 }

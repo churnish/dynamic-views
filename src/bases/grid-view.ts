@@ -104,6 +104,7 @@ import {
   getScrollAnchor,
   getAnchorTop,
   anchorRestoreScrollTop,
+  windowCountKeepingEnd,
   nextScrollDirection,
   type ScrollAnchor,
 } from '../core/virtual-scroll';
@@ -1192,6 +1193,13 @@ export class DynamicViewsGridView extends CardViewShared {
         } else {
           this.virtualItemCount = initialCount;
         }
+      } else if (cardSetChangedByNotes) {
+        // totalEntries is still the previous render's: this render recalculates it after drawing
+        this.virtualItemCount = windowCountKeepingEnd(
+          this.virtualItemCount,
+          this.totalEntries,
+          this.countShownEntries()
+        );
       }
 
       // Expand virtualItemCount to include the anchor card
