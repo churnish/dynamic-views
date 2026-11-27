@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-11-24
+updated: 2026-11-27
 ---
 # Hover and touch interactions
 
@@ -162,7 +162,7 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **File path segment hover color** (subtitle + property values)             | CSS `.interact` scoped                            | Same                                                 | `.interact`                          |
 | **Card background hover** (hardcoded strengthen)                           | CSS `.interact`                                    | Same                                                 | `.interact`                          |
 | **Card elevation + enlarge** (scale/translate)                             | CSS `.interact`                                    | Same                                                 | `.interact`                          |
-| **Card border/shadow hover**                                               | CSS `.interact` scoped                            | Same                                                 | `.interact`                          |
+| **Card border hover**; **Show shadow on hover only** (`dynamic-views-card-shadow-hover-only` drops the resting shadow on `.card:not(.interact)`) | CSS `.interact` scoped                            | Same                                                 | `.interact` (the shadow shows while a card is pressed or its poster revealed) |
 | **Cover hover zoom**                                                       | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | --                                   |
 | **Poster image zoom**                                                      | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | -- (tap-to-reveal uses `.poster-revealed`) |
 | **Tag hover colors** (property-row tags only; subtitle tags are plain text and have no hover) | CSS `.interact .card-properties .tag:is(:hover, :active)` | Same                                         | `.interact` + `:active`             |
@@ -220,7 +220,7 @@ A theme's own image dimming is suppressed separately and unconditionally — not
 | `_tags.scss`                  | List tag hover (card tag hover unwrapped)                        |
 | `_properties.scss`            | List/heading segment hover (card hover unwrapped)                |
 | `_utilities.scss`             | Embed block hover (suppresses box-shadow + edit button) |
-| `card/_core.scss`             | (Card border/shadow hover unwrapped)                             |
+| `card/_core.scss`             | (Card border hover and the hover-only shadow rule unwrapped)     |
 | `card/_url-button.scss`       | URL button pointer-events gating, drag suppression (the hover background is unwrapped, keyed on `.interact-hover`) |
 | `card/_cover-elements.scss`   | Cover hover zoom transition (trigger unwrapped)                  |
 | `card/_previews.scss`         | Scrub indicator hide                                             |

@@ -20,7 +20,7 @@
 - Show text previews from note content
 - Wrap long titles
 - Scroll long properties sideways
-- `image()` and `icon()` formula values show as images and icons in properties
+- `image()` and `icon()` formula values show as images and icons in properties, and `html()` values as formatted text
 - Hide menus when scrolling on a phone
 - Extensive customization options
 

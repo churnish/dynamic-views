@@ -233,6 +233,10 @@ export abstract class CardViewShared extends BasesView {
   protected pendingHiddenRender = false;
   /** CSS-only plugin setting keys whose re-measure a hidden pane left to its reveal (see bindPluginSettingsListener), or null when none is waiting. A replayed render clears it, since it re-measures every card. */
   protected pendingRevealCssChanges: Set<keyof PluginSettings> | null = null;
+  /** Ref box shouldProcessDataUpdate keeps the throttle stamp in. Every replay zeroes it, or the replay would be rejected as a duplicate of the update it stands in for. */
+  protected lastDataUpdateTime = { value: 0 };
+  /** A data update arrived while a batch held isLoading or a full render was pending — replayed by consumePendingDataUpdate() when the batch settles or bails, or once the render has drawn. */
+  protected pendingDataUpdate = false;
   /** The end-of-view line once shown, so neither the dedupe nor the removal walks every card. A full render's empty() detaches it without clearing this, which is why the dedupe tests its parent. */
   private endIndicatorEl: HTMLElement | null = null;
   /** One-shot reveal watch for a hidden render skipped before any container observer existed — see armHiddenRenderReveal. */
@@ -248,6 +252,7 @@ export abstract class CardViewShared extends BasesView {
   protected renderState: RenderState = {
     version: 0,
     abortController: null,
+    fullRenderPending: false,
     lastRenderHash: '',
     lastSettingsHash: null,
     lastPropertySetHash: null,
@@ -2176,6 +2181,25 @@ export abstract class CardViewShared extends BasesView {
   protected teardownHiddenRenderReveal(): void {
     this.hiddenRenderRevealObserver?.disconnect();
     this.hiddenRenderRevealObserver = null;
+  }
+
+  /** Replay a render skipped while the pane was hidden. The throttle stamp and render hash are both cleared, or the replay would be rejected as a duplicate of the update that bailed. Any re-measure a CSS-only change left to the reveal goes too: the full render re-measures every card. */
+  protected replayHiddenRender(): void {
+    this.pendingHiddenRender = false;
+    this.pendingRevealCssChanges = null;
+    this.lastDataUpdateTime.value = 0;
+    this.invalidateRender();
+    this.onDataUpdated();
+  }
+
+  /** Replay a data update that waited — on a batch holding isLoading, which calls this when it settles or bails, or on a pending full render, which calls it once it has drawn or stopped. */
+  protected consumePendingDataUpdate(): void {
+    if (this.pendingDataUpdate) {
+      this.pendingDataUpdate = false;
+      // Reset the throttle so the replay is not rejected as a duplicate
+      this.lastDataUpdateTime.value = 0;
+      this.onDataUpdated();
+    }
   }
 
   /** Handle view moving to a different document (popout window) */

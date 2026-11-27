@@ -135,6 +135,11 @@ export class ScrollPreservation {
     this.restore();
   }
 
+  /** Save where the pane is now — for a full render that has just placed it. The scroll handler saves only a frame after a scroll event, so an update replayed in the same task would otherwise restore the position from before the render. */
+  recordCurrentPosition(): void {
+    this.savedScrollTop = this.scrollEl.scrollTop;
+  }
+
   /** Clear saved scroll position (for intentional scroll-to-top) */
   clearSavedPosition(): void {
     this.savedScrollTop = 0;

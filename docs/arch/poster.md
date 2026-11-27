@@ -2,7 +2,7 @@
 title: Poster image format
 description: Poster image format architecture — static content clipping, scroll reset, tap-to-reveal, hover intent, display mode switching, and the CSS-only vs full-render setting boundary.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-27
 ---
 # Poster image format
 
@@ -130,7 +130,7 @@ All three clampable text elements (title, subtitle, text preview) use CSS variab
 
 All three elements carry their own clamp in base CSS, so poster only overwrites the variable. The subtitle's clamp lives on its `.property-content-wrapper` rather than on `.card-subtitle` itself, since the subtitle is a flex item and cannot host a `-webkit-box`. The variable is written on `.card-subtitle` and inherits down.
 
-The **title** clamp variable goes on `.card-title`, but the rect it is fitted against comes from `.card-title-text`.
+The **title** clamp sits on `.card-title` itself, where the variable goes, with `.card-title-text` a plain block inside it; the rect it is fitted against comes from `.card-title-text`, which WebKit and Chromium both give the clamped height. The clamp moved up from `.card-title-text` because WebKit made the floated title icon, a direct child of the `-webkit-box`, an item on its own row (see [card-dom-structure.md](card-dom-structure.md)).
 
 `clampToFit()` never raises a line count: it caps its result at the container's value for that variable, read once per container during the measure phase. Poster reduces to fit, it does not override the per-view setting.
 
@@ -142,7 +142,7 @@ It returns **the applied line count**, or `0` when not even one line fits. The t
 |---|---|---|---|
 | Grid initial render | `clipPosterCards` | Batch | Last in Grid's post-insert pass, over the clippable cards. Masonry defers to the card RO — cards have no final size at render time |
 | Card ResizeObserver | `shared-renderer.ts` | Batch | Clippable cards (`isClippablePosterCard`). Size-guarded (`lastClipWidth`/`lastClipHeight`); a content-hidden card whose width changed joins the batch only to be recorded |
-| Reveal | Both views' scroll sync, `keyboard-nav.ts` | Batch | Recorded cards still clippable, after the gradient catch-up |
+| Reveal | Both views' scroll sync, `keyboard-nav/index.ts` | Batch | Recorded cards still clippable, after the gradient catch-up |
 | `textPreviewLines` change | `applyCssOnlySettings` | Batch | Gated by `lastClippedTextPreviewLines` so an unchanged value fires nothing. Imageless Grid cards are included regardless of static mode |
 | Static mode toggled ON | `applyCssOnlySettings` | Batch | Cards with an image only — static mode does not change the imageless content area |
 | Display mode changed | `applyCssOnlySettings` | Batch | Deferred via `requestAnimationFrame` (CSS needs one frame to recalculate layout after class swap) |

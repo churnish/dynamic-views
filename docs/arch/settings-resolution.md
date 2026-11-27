@@ -2,7 +2,7 @@
 title: Settings resolution pipeline
 description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, the template toggle's cooldown, and the new-view gate — including why it needs a marker and why replacing one is hazardous.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-27
 ---
 # Settings resolution pipeline
 
@@ -66,7 +66,7 @@ Per-view visual settings. 50 fields covering card size, title, text preview, ima
 | `cardBackgroundColor`               | enum                            | `'flat'`        | CSS-only                                                                            |
 | `cardBorderColor`         | enum                            | `'faint'`       | CSS-only                                                                            |
 | `cardShadowDepth`         | enum                            | `'none'`        | CSS-only                                                                            |
-| `cardShadowDepthHover`    | enum                            | `'none'`        | CSS-only                                                                            |
+| `cardShadowHoverOnly`     | `boolean`                       | `false`         | CSS-only: toggles `dynamic-views-card-shadow-hover-only` on the container             |
 | `cardShadowColor`         | enum                            | `'default'`     | CSS-only                                                                            |
 | `viewBackgroundColor`          | enum                            | `'default'`     | Preset class on `.bases-view`, not the container; CSS-only                          |
 | `*Custom` (×9)            | `string`                        | `''`            | Free-form CSS colour, written inline as `--dynamic-views-{stem}-custom`; CSS-only   |
@@ -125,7 +125,7 @@ Steps 1–2 here and in the Bases path above are the same `effectiveViewDefaults
 
 ## Resolution algorithm
 
-`readBasesSettings()` is the single entry point for resolving per-view settings — it has exactly one caller in the codebase. That caller is `CardViewShared.readCurrentSettings()`, the render path's own way to read settings: it calls `readBasesSettings()`, then normalizes property names, de-duplicates the four text roles (`claimTextRoles()`), and applies the smart-timestamp title/subtitle swap, all before the result is used. `readBasesSettings()` itself runs on every `onDataUpdated()` call, by way of that wrapper (see [config-reactivity.md](config-reactivity.md) for the full trigger pipeline).
+`readBasesSettings()` is the single entry point for resolving per-view settings — it has exactly one caller in the codebase. That caller is `CardViewShared.readCurrentSettings()`, the render path's own way to read settings: it calls `readBasesSettings()`, then normalizes property names, de-duplicates the three text roles (`claimTextRoles()`), and applies the smart-timestamp title/subtitle swap, all before the result is used. `readBasesSettings()` itself runs on every `onDataUpdated()` call, by way of that wrapper (see [config-reactivity.md](config-reactivity.md) for the full trigger pipeline).
 
 ### Merge sequence
 
@@ -143,10 +143,9 @@ Steps 1–2 here and in the Bases path above are the same `effectiveViewDefaults
  │                                                             │
  │  3. Filter hidden properties against getOrder()             │
  │     (titleProperty / subtitleProperty /                     │
- │      textPreviewProperty / urlProperty cleared if not in    │
- │      the visible order set; imageProperty / iconProperty    │
- │      reduced to their first name, then cleared the same     │
- │      way)                                                   │
+ │      textPreviewProperty cleared if not in the visible      │
+ │      order set; imageProperty / iconProperty /              │
+ │      urlProperty reduced to their first name, not cleared)  │
  │                                                             │
  │  4. Blank subtitleProperty when titleProperty is empty      │
  │     (after step 3, so a hidden title takes its subtitle)    │
@@ -156,8 +155,8 @@ Steps 1–2 here and in the Bases path above are the same `effectiveViewDefaults
  │  readCurrentSettings(), on that result                      │
  │  6. Normalize property names (toBasesPropertyId)            │
  │                                                             │
- │  7. De-duplicate the four text roles, in the precedence     │
- │     title → subtitle → textPreview → url                    │
+ │  7. De-duplicate the three text roles, in the precedence    │
+ │     title → subtitle → textPreview                          │
  │     (a later role holding a claimed id resolves to '')      │
  │                                                             │
  │  8. Smart-timestamp swap of the title/subtitle pair         │
@@ -270,7 +269,9 @@ An empty template — emptied by this cleanup, or saved empty from all-default s
 
 ## Order-set blanking
 
-Four settings name a property whose **text** the card renders somewhere: `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty`. All four are blanked when the property they name is absent from `config.getOrder()` — hiding a property from the view is therefore a second route to a titleless card, alongside clearing the picker.
+Three settings name a property whose **text** the card renders in place of its row: `titleProperty`, `subtitleProperty` and `textPreviewProperty`, the text roles. All three are blanked when the property they name is absent from `config.getOrder()` — hiding a property from the view is therefore a second route to a titleless card, alongside clearing the picker.
+
+Only the text roles are gated on the displayed set. `imageProperty`, `iconProperty` and `urlProperty` accept any property, displayed or not: `readBasesSettings()` reduces each to its first name and never blanks it, and the card keeps that property's row whenever the order holds it, so one property both shows as a row and drives the image, glyph or URL button. Bases' search box matches only displayed properties, so it does not find a value an undisplayed one supplies — accepted. Their values resolve through the same readers as before: `entry.getValue()` returns note properties and formulas absent from `config.getOrder()` (measured, Obsidian 1.15.1).
 
 The membership test, `isDisplayedProperty()` (`settings-schema.ts`), reads a bare stored name the way Obsidian's own `getAsPropertyId` reads one: a value carrying a Bases prefix (`note.`, `file.`, `formula.`) as is, a bare `file` as the file itself, and any other bare name as the note property of that name — never a file or formula property that happens to share it. A hand-edited `url` therefore tests against the displayed `note.url` entry rather than failing a raw string compare against `getOrder()`'s qualified spelling.
 
@@ -280,18 +281,18 @@ The membership test, `isDisplayedProperty()` (`settings-schema.ts`), reads a bar
 
 ### Role de-duplication
 
-The pickers cannot prevent every collision, so `readBasesSettings()` de-duplicates as well, immediately after the subtitle gate. Two paths reach a collision no filter sees:
+The pickers cannot prevent every collision, so `readCurrentSettings()` de-duplicates as well, through `claimTextRoles()`, after property names are normalized — a bare and a qualified spelling of one property compare unequal before that. Two paths reach a collision no filter sees:
 
 - **An inert subtitle reserves nothing**, so while the title is empty the title picker offers a property the subtitle already stores. Set it there and restore the title, and both roles hold the same id.
 - **A hand-edited `.base`** never passes through a picker at all.
 
-The first role to claim an id keeps it; any later role holding the same id resolves to `''`. Precedence is fixed — `titleProperty`, `subtitleProperty`, `textPreviewProperty`, `urlProperty`, the order the rows are declared in the schema — because `readBasesSettings()` sees only stored values, never the order they were set in, so there is no "most recently chosen" to prefer.
+The first role to claim an id keeps it; any later role holding the same id resolves to `''`. Precedence is fixed — `titleProperty`, `subtitleProperty`, `textPreviewProperty`, the order the rows are declared in the schema — because `claimTextRoles()` sees only stored values, never the order they were set in, so there is no "most recently chosen" to prefer.
 
 **Resolution-time only.** The correction is never written back with `config.set()`: that would be a write to a user's file from a render path.
 
 ### Mutual exclusivity
 
-The four roles are mutually exclusive — one property can fill only one of them. `getBasesViewOptions()` enforces this with a single filter factory, `roleFilter(self)`, shared by all four pickers. It applies three rules:
+The three roles are mutually exclusive — one property can fill only one of them. `getBasesViewOptions()` enforces this with a single filter factory, `roleFilter(self)`, shared by all three pickers. It applies three rules:
 
 | Rule | Why |
 |---|---|
@@ -299,11 +300,11 @@ The four roles are mutually exclusive — one property can fill only one of them
 | Reject a property held by another **live** role | One property, one role |
 | Never reject `self`'s own current value | Obsidian seeds each control from `config.get(key) ?? default` and then runs that control's filter over the value; a rejected value drops out of the filtered candidate list, and the picker shows it as an unknown property — the raw stored name beside a question-mark icon — rather than blank |
 
-`isRoleInert(key)` decides "live": only `subtitleProperty` can be inert, and only while the title is empty. An inert role reserves nothing — a subtitle that cannot render must not lock its property away from the other three, nor out of the property rows.
+`isRoleInert(key)` decides "live": only `subtitleProperty` can be inert, and only while the title is empty. An inert role reserves nothing — a subtitle that cannot render must not lock its property away from the other two, nor out of the property rows.
 
 `getDisplayablePropertyCount()` excludes the same set (`getTextRoleProps()` with no `self`) under the same inertness rule, or the pairing gates open one property too early.
 
-`imageProperty`, `iconProperty` and the colour properties stay out of this: they take `freeTextPropertyFilter`, none renders the property's text, and the image property is deliberately outside the row-suppression set (#437).
+`imageProperty`, `iconProperty`, `urlProperty` and the colour properties stay out of this, and out of the row-suppression set: none renders the property's text in place of its row. The colour properties and `urlProperty` take `freeTextPropertyFilter` (text, list and formula properties, looked up in the property registry by the lowercased name); `imageProperty` and `iconProperty` take `drawableAnyFilter`, which rejects only `file.file` and `file.backlinks`, the two that never draw. Because `urlProperty` is no text role, `getDisplayablePropertyCount()` counts its property as a row.
 
 ## Stale config guards
 
@@ -445,7 +446,7 @@ Invalid enum values are reset directly to `VIEW_DEFAULTS[key]` — the field's o
 
 1. **Template is read-only until explicitly toggled.** The `isTemplate` toggle is the only way to snapshot current settings as a template. Templates are never auto-updated.
 2. **New view detection is one predicate, read three times.** `isUninitializedViewRecord()` answers for the record `planViewConfigRepair()` computes against; `isUninitializedViewConfig()` answers for a live config in both `CardViewShared` and `getBasesViewOptions()`, adding the fileless guard. Config fallbacks in `readBasesSettings()` follow from that same config-shaped check, not from a value `planViewConfigRepair()` returns — its return is a patch `Map`, not an `isNew` flag.
-3. **One property, one text role.** `titleProperty`, `subtitleProperty`, `textPreviewProperty` and `urlProperty` are de-duplicated in that fixed precedence at resolution, so no id is ever held by two roles — `getPropertiesRenderedElsewhere()` would otherwise suppress one row against two claims.
+3. **One property, one text role.** `titleProperty`, `subtitleProperty` and `textPreviewProperty` are de-duplicated in that fixed precedence at resolution, so no id is ever held by two roles — `getPropertiesRenderedElsewhere()` would otherwise suppress one row against two claims.
 4. **A subtitle never renders without a title.** `readBasesSettings()` blanks `subtitleProperty` whenever `titleProperty` is empty, as the last step after order-set blanking, so `hasTitle === false` implies `hasSubtitle === false`.
 5. **A title is seeded only where there is no `titleProperty` key at all.** `planViewConfigRepair()`'s patch stamps `newView: false` on first render, so an initialized view is never revisited; and within the uninitialized branch the seed tests key presence, so a title cleared before the first repair — a picker assigns `undefined`, which still counts as present — is not re-seeded either.
 6. **Stale config guards prevent reverts from duplicate callbacks.** `imageFormat` and `propertyNamePosition` fall back to `previousSettings` when config returns invalid values.

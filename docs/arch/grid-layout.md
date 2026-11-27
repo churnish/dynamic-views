@@ -19,7 +19,7 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | `src/bases/shared-renderer.ts`   | Shared card rendering (normalized `CardData`), used by both backends.                                        |
 | `src/bases/change-detection.ts`  | Shared render-pipeline change detection (`computeRenderHashes`, `detectEntryChanges`, `commitMtimes`, `scheduleLateConfigRechecks`, `applyCustomClasses`). |
 | `src/core/constants.ts`        | Tuning constants (`MAX_BATCH_SIZE`, `PANE_MULTIPLIER`, `ROWS_PER_COLUMN`, throttle intervals).               |
-| `src/core/keyboard-nav.ts`     | DOM-based arrow navigation and hover-to-keyboard focus transfer.                                             |
+| `src/core/keyboard-nav/`       | DOM-based arrow navigation and hover-to-keyboard focus transfer.                                             |
 | `src/core/scroll-gradient.ts`  | Horizontal scroll gradients for property rows.                                                               |
 | `src/core/virtual-scroll.ts`   | `VirtualItem` interface, `measureScalableHeight()`, `estimateUnmountedHeight()`, and the direction and fill-order helpers shared with Masonry (`nextScrollDirection()`, `isEdgeJumpScroll()`, `orderFillCandidates()`). |
 | `src/core/data-transform.ts` | Normalizes Bases entries → `CardData` (`basesEntryToCardData`, `transformBasesEntries`).                      |
@@ -57,8 +57,9 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 
 | Field                            | Type                      | Purpose                                                     |
 | -------------------------------- | ------------------------- | ----------------------------------------------------------- |
-| `version`                        | `number`                  | Incremented on each render; cancels stale async operations. |
-| `abortController`                | `AbortController \| null` | Cancels in-flight content loading on new render.            |
+| `version`                        | `number`                  | Incremented by every update past the guards and by every batch. A surgical expand still loading bails when it moved. The full render's post-await check reads it too, but nothing can move it then: updates wait and no batch starts. |
+| `abortController`                | `AbortController \| null` | A fresh one per update. Nothing cancels a content load: the signal only tells a full render at its post-await check that it was stopped, which only unload does. |
+| `fullRenderPending`              | `boolean`                 | Up from a full render's hash claim until its content load returns and the tail begins drawing, or the render stops. An update arriving meanwhile waits (`pendingDataUpdate`), and `checkAndLoadMore()` starts no batch. See [Render guard system](#render-guard-system). |
 | `lastRenderHash`                 | `string`                  | Hash of settings + sort + group order + display settings + Property color tokens + formulas + shuffle state. Carries no entry data or fold set. `''` forces a full render (`invalidateRender()`). |
 | `lastSettingsHash`               | `string \| null`          | Hash of resolved settings (detects settings changes).       |
 | `lastPropertySetHash`            | `string \| null`          | Sorted property names hash (detects property set changes).  |
@@ -119,8 +120,9 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `scrollPreservation`     | `ScrollPreservation \| null`              | Scroll position save/restore manager.                                                                         |
 | `currentDoc`             | `Document`                                | Current document reference for popout-safe DOM operations.                                                    |
 | `updateLayoutRef`        | `{ current: (() => void) \| null }`       | Ref box for layout update callback.                                                                           |
-| `lastDataUpdateTime`     | `{ value: number }`                       | Ref box for throttle timestamp tracking.                                                                      |
-| `trailingUpdate`         | `{ timeoutId, callback, isTrailing? }`    | Trailing edge throttle state for data updates.                                                                |
+| `lastDataUpdateTime`     | `{ value: number }`                       | Ref box for throttle timestamp tracking. On `CardViewShared`, shared with Masonry. Zeroed by every replay. |
+| `pendingDataUpdate`      | `boolean`                                 | An update arrived while a batch held `isLoading` or a full render was pending; `consumePendingDataUpdate()` replays it. On `CardViewShared`, shared with Masonry. |
+| `trailingUpdate`         | `{ timeoutId, callback }`                 | Trailing edge throttle state for data updates.                                                                |
 | `committedRow`           | `{ groupKey, rowStart, reverse } \| null` | Currently locked row for Phase 1 committed-row lock. Cleared on completion, column change, or jump. |
 | `hasCommittedAnyRow`     | `boolean`                                 | First row commit flag — distinguishes cold start from continuous scroll in Step 3.                   |
 | `jumpPending`            | `boolean`                                 | Active during jump cold fill. Cleared when all visible rows mounted — transitions to directional.    |
@@ -142,25 +144,26 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 3. Apply per-view CSS classes and variables (`applyViewContainerStyles`).
 4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — settings + display settings + Property color tokens + sort + group order + formulas + shuffle + properties, no entry data. The fold set comes back beside it as `collapsedHash`, compared against `lastCollapsedHash` rather than hashed, since a surgical fold is drawn without a full render. Entry churn is detected by `detectEntryChanges()` alone, and recorded by `commitMtimes()` (order or path set changed) or `applyMovedMtimes()` (only mtimes moved) in the same module. See [config-reactivity.md](config-reactivity.md).
 5. **Skip if hash unchanged and the fold set drawn** — restore column CSS variable (may be lost on tab switch), restore scroll position, return early. Schedule delayed re-checks at 100/250/500ms (`scheduleLateConfigRechecks()`) to catch late Obsidian config updates.
-6. Check fast paths (see §2, §3 below).
+6. Check fast paths (see §2, §3 below). Steps 5 and 6 are one decision, `chooseRenderPath()` (`change-detection.ts`), which returns `skip`, `in-place`, `reorder` or `full`; each path's body stays in the view.
 7. **Full render**:
    - Clear content cache if a setting beyond the property list changed (`settingsHashExcludingOrder`). Reset `virtualItemCount` if batches were appended. A reorder or a property shown or hidden keeps both.
    - Calculate column count: `max(minColumns, floor((containerWidth + gap) / (cardSize + gap)))`. Set `--dynamic-views-grid-columns` CSS variable.
    - Process groups with shuffle logic. Collect visible entries up to `virtualItemCount`, skipping collapsed groups.
-   - Load text previews and images (async, cancellable via `AbortController`).
+   - Load text previews and images (async). `renderState.fullRenderPending` is up from the hash claim before the load until the tail begins drawing, so an update arriving during the load waits for this render (see [Render guard system](#render-guard-system)). Nothing cancels the load: the render stops after it only when unload aborted `abortController`.
    - Preserve container height (`--dynamic-views-preserve-height`) to prevent scroll reset during DOM wipe.
    - Clear container, render group sections with headers and cards.
    - Post-insert measurement passes (see §Post-insert measurement passes).
    - Setup virtual scrolling: create `VirtualItem` for each card, `rebuildGroupIndex()`, `measureAllCardPositions()`, `updateCachedGroupOffsets()`, `setupCardResizeObserver()`. Cards start fully mounted; `syncVirtualScroll` activates on first user scroll.
    - Setup infinite scroll (scroll listener).
    - Setup ResizeObserver (double-RAF debounce for column recalculation).
-   - Restore scroll position, remove height preservation.
+   - Restore scroll position, remove height preservation, then record where the pane landed (`ScrollPreservation.recordCurrentPosition()`): the saved position otherwise follows a scroll a frame later, and an update replayed in the same task that takes the early return or the reorder fast path would restore the pre-render position.
+   - `finally`: lower `fullRenderPending` (an abort or a throw leaves before the tail does) and, unless unload aborted the render, replay an update that waited (`consumePendingDataUpdate()`). A render that throws past its claim un-claims its own hash first, so the replay renders in full.
 
 ### 2. Content update fast path (`updateCardsInPlace`)
 
 Triggered when file **content** changed (mtime differs) but file paths and settings are unchanged.
 
-**Detection**:
+**Detection** (`chooseRenderPath()` returns `in-place`):
 
 1. `changedPaths.size > 0` — at least one file has a new mtime.
 2. `renderHash === lastRenderHash` — no other change shares the update: a forced full render (`invalidateRender()`), a shuffle, a display setting or a group order change takes the full render even with a note edit in it. `!settingsChanged` and `!formulasChanged` are checked too.
@@ -193,7 +196,7 @@ When image is unchanged, `updateCardContent()` handles title, subtitle, properti
 
 Triggered when only property **order** changed (not the set of properties, not any other render input).
 
-**Detection** (`isPropertyReorderOnly`):
+**Detection** (`chooseRenderPath()` returns `reorder`):
 
 1. `settingsChanged` — settings hash differs from last render.
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
@@ -231,15 +234,16 @@ Triggered when only property **order** changed (not the set of properties, not a
 1. **Scroll listener** — throttled, leading + trailing.
 2. **Post-batch chain** — at end of `appendBatch`, version-guarded.
 3. **Post-height-preservation removal** — after `dynamic-views-height-preserved` class is removed. The preserved height inflates `scrollHeight`, masking underfill from the initial `setupInfiniteScroll` call.
-4. **renderHash early-exit** — when `processDataUpdate` exits early (no data/settings change). Catches CSS-only setting changes and duplicate `onDataUpdated` calls that kill in-flight batch chains via `renderState.version` mismatch.
+4. **renderHash early-exit** — when `processDataUpdate` exits early (no data/settings change). Catches CSS-only setting changes. No update can cut a batch chain short: one arriving while a batch holds `isLoading` or a full render is pending sets `pendingDataUpdate` and replays after, and no batch starts while a full render is pending.
 5. **Post-card-remeasure** — at end of `remeasureMountedCards()`. Catches CSS-only setting changes (e.g., `textPreviewLines`) that shrink cards without triggering a full re-render.
 
 Guards:
 
 1. Reads `lastRenderedSettings` — returns early if unavailable.
 2. Skip if `isLoading` or `virtualItemCount >= totalEntries`.
-3. Calculates `distanceFromBottom`; skips if `>= clientHeight × PANE_MULTIPLIER`.
-4. When both `scrollHeight` and `clientHeight` are 0 (hidden tab): `0 < 0` is false — safe no-op.
+3. Skip while `renderState.fullRenderPending`: a batch bumps the version the pending full render checks after its load, so that render would never draw. Every entry point above is gated by it; the render's own tail lowers the flag before entry point 3, so its fill check runs.
+4. Calculates `distanceFromBottom`; skips if `>= clientHeight × PANE_MULTIPLIER`.
+5. When both `scrollHeight` and `clientHeight` are 0 (hidden tab): `0 < 0` is false — safe no-op.
 
 Calls `getBatchSize(settings)` — returns `columns × ROWS_PER_COLUMN`, capped at `MAX_BATCH_SIZE`. Returns `MAX_BATCH_SIZE` as fallback when container width is 0. Advances `virtualItemCount` and calls `appendBatch`.
 
@@ -345,7 +349,7 @@ Constants: `HIDDEN_BUFFER_MULTIPLIER = 2` (`src/core/constants.ts`), `CONTENT_HI
 
 - Content-hidden cards get `content-hidden` CSS class + `contain-intrinsic-height: ${item.height}px` inline style. `contain-intrinsic-height` uses `item.height` (stretched row height from `recomputeYPositions`). With CSS Grid's `align-items: stretch`, all cards in a row share the same `item.height`, so `contain-intrinsic-height` preserves row geometry when rendering is suppressed.
 - **Column count change**: content-hidden cards are unmounted before Phase 1 measurement in `updateColumns` — their suppressed rendering prevents accurate height measurement at the new width. Cheaper than stripping the class (which forces synchronous render).
-- **Keyboard navigation**: `keyboard-nav.ts` removes the `content-hidden` class + `contain-intrinsic-height` inline style before focusing a target card.
+- **Keyboard navigation**: `keyboard-nav/index.ts` removes the `content-hidden` class, not the inline `contain-intrinsic-height`, before focusing a target card.
 
 **CSS**:
 
@@ -559,7 +563,7 @@ Measured failures of the model correction alone, which the pin replaced:
 `isKeyScrollRunning()` (`CardViewShared`, shared with Masonry) holds back every compensating `scrollTop` write while a keyboard smooth scroll may still be animating the pane.
 
 - **The failure**: A `scrollTop` write cancels a running smooth scroll. A smooth `scrollTo` from 6000 to 1000 stopped at 6003 after one +5 write, against a control that landed at 1000, and Home stopped at 3392 after compensating writes.
-- **Keys that animate**: Home, End, Page Up/Down, Space, and the arrow-key card reveals, which run through `keyboard-nav.ts`'s smooth `scrollIntoView` — Left and Right included.
+- **Keys that animate**: Home, End, Page Up/Down, Space, and the arrow-key card reveals, which run through `keyboard-nav/card-reveal.ts`'s smooth `scrollIntoView` — Left and Right included.
 - **Stamp**: `onScrollKey` sets `keyScrollAt` for edge keys, `SCROLL_KEYS`, `ArrowLeft` and `ArrowRight`. Left and Right stamp nothing else: they start no scroll session and are no edge key. A key whose target sits in an `input`, `textarea`, `[contenteditable]` or `.cm-editor` does not stamp it, since typing in an editor would otherwise hold off every card view's corrections in the window.
 - **Close**: The pane's `scrollend` sets `scrollEndAt`. A key scroll counts as running while `keyScrollAt > scrollEndAt` and less than `KEY_SCROLL_MAX_MS` has passed since the key — a key that scrolls nothing fires no `scrollend`. Home, End and Page Up/Down take 140–200ms in Chromium.
 - **What it holds back**: The pin, Grid's model correction, and Masonry's `remeasureAndReposition()` write.
@@ -644,15 +648,19 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 
 ## Render guard system
 
-`processDataUpdate()` has 5 sequential guards:
+`processDataUpdate()` has 7 sequential guards:
 
-| #   | Guard                        | Behavior                                                                                                         |
-| --- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| 1   | `shouldProcessDataUpdate()`  | Hybrid throttle — leading + trailing edge. Suppresses calls during cooldown (see §Data update throttle below).   |
-| 2   | `!this.data`                 | Return early — data not yet initialized (race with MutationObserver).                                            |
-| 3   | `isLoading`                  | Return early — batch append in progress, full re-render would corrupt state.                                     |
-| 4   | `renderHash === lastHash`    | Return early — nothing changed. Schedule delayed re-checks (100/250/500ms) for late Obsidian config updates.     |
-| 5   | `renderState.version`        | Incremented on each render. Stale async operations (content loading) bail when version mismatches on completion. |
+| #   | Guard                            | Behavior |
+| --- | -------------------------------- | -------- |
+| 1   | `shouldProcessDataUpdate()`      | Hybrid throttle — leading + trailing edge. Suppresses calls during cooldown (see §Data update throttle below). |
+| 2   | `!this.data`                     | Return early — data not yet initialized (race with MutationObserver). |
+| 3   | `isLoading`                      | Wait — sets `pendingDataUpdate`, and the batch replays the update when it settles or bails. A full re-render would corrupt the batch's state. |
+| 4   | `renderState.fullRenderPending`  | Wait — sets `pendingDataUpdate`, and the full render's `finally` replays the update once its tail has drawn. Run now, the update would bump the version that render checks after its load, then match the hashes it claimed over cards it never rebuilt. |
+| 5   | `isPaneHidden()`                 | Return early — nothing measured in a collapsed pane means anything. Sets `pendingHiddenRender`, which the reveal replays (`replayHiddenRender()`, on `CardViewShared`). |
+| 6   | `chooseRenderPath()` → `skip`    | Return early — nothing changed. Schedule delayed re-checks (100/250/500ms) for late Obsidian config updates. |
+| 7   | `renderState.version`            | Incremented by each update past guards 1-5 and by each batch. A surgical expand still loading bails when it moved. The full render checks it after its load too, but with updates waiting and batches gated nothing moves it, so only unload's abort stops a pending full render. |
+
+Guards 3 and 4 are the wait rule: `consumePendingDataUpdate()` (`CardViewShared`) zeroes the throttle stamp and calls `onDataUpdated()`. The replay reads the current data against the claims of the render that just drew, so any number of waiting updates collapse into one. `loadCollapsedGroupsForView()` still runs ahead of both.
 
 ### Data update throttle
 
@@ -791,7 +799,7 @@ See [keyboard-nav.md](keyboard-nav.md) for the full architecture. Summary of gri
 Arrow keys navigate spatially across all virtual items using absolute coordinates.
 
 1. `setupHoverKeyboardNavigation()` — hover transfers focus target from mouse to keyboard. First arrow key activates visible focus ring.
-2. `initializeContainerFocus()` — initializes keyboard nav state (`_keyboardNavActive`, `_intentionalFocus`) and `focusout` handler on feed container.
+2. `initializeContainerFocus()` — switches the feed container's keyboard nav state off and adds its `focusin` and `focusout` handlers.
 3. `getVirtualRects()` — returns `VirtualCardRect[]` with absolute coordinates. Adds `cachedGroupOffsets` to each item's group-local `y` position for cross-group navigation.
 4. `handleArrowNavigation()` — batch coordinate lookup, calculate cardinal directions using weighted cross-axis distance (`primaryDist + crossAxisDist × 0.5`).
 5. Up/Down restricted to same column (within 5px tolerance). Left/Right unrestricted.
@@ -818,13 +826,13 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 
 1. **`--dynamic-views-grid-columns` is the layout source of truth.** CSS Grid handles all card positioning from this single variable. No JavaScript position calculation needed (unlike masonry's per-card `left`/`top`).
 2. **`renderHash` prevents redundant re-renders.** The hash includes settings, display settings, Property color tokens, sort, group order, formulas, shuffle, and visible properties — no entry data, which `detectEntryChanges()` covers, and no fold set, which `lastCollapsedHash` covers. Delayed re-checks (100/250/500ms) catch Obsidian's late config updates.
-3. **`isLoading` prevents concurrent renders during batch append.** `processDataUpdate()` returns early while a batch is in flight. The batch owns `renderState.version` to cancel stale operations.
+3. **No update runs inside a render in progress.** `processDataUpdate()` sets `pendingDataUpdate` and returns while a batch holds `isLoading` or a full render is pending (`fullRenderPending`), and the batch or the render replays it once done. No batch starts while a full render is pending, so nothing moves `renderState.version` under one: only unload stops it.
 4. **`previousVirtualItemCount` ensures incremental append correctness.** Batch append renders only cards from `previousVirtualItemCount` to `virtualItemCount`, never re-rendering existing cards.
 5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to plugin-settings-triggered callbacks with stale persistence.
 6. **Container height is preserved during DOM wipe.** `--dynamic-views-preserve-height` sets `min-height` before clearing the container, preventing the scroll parent from resetting scroll position.
 7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on desktop. Mobile skips the content-hidden tier entirely (WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` — see `ios-webkit-quirks.md` — and on Android it cost flick smoothness), relying on single-tier mount/unmount only, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`. The `content-hidden` class and `contain-intrinsic-height` inline style are removed from keyboard navigation targets before focusing.
 8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, and `imageFit` changes.
-9. **Viewport fill must be checked after any operation that changes content height.** Five call sites ensure `checkAndLoadMore` runs: scroll listener, post-batch chain (version-guarded — aborted batches must NOT chain), post-height-preservation removal, renderHash early-exit, and post-card-remeasure. Without these, a viewport that becomes underfilled (from settings change, batch chain killed by duplicate `onDataUpdated`, or CSS-only card shrinkage) stalls infinite scroll permanently.
+9. **Viewport fill must be checked after any operation that changes content height.** Five call sites ensure `checkAndLoadMore` runs: scroll listener, post-batch chain (version-guarded — aborted batches must NOT chain), post-height-preservation removal, renderHash early-exit, and post-card-remeasure. Without these, a viewport that becomes underfilled (from a settings change or CSS-only card shrinkage) stalls infinite scroll permanently. No update cuts a batch chain short: one arriving while a batch holds `isLoading` or a full render is pending waits and replays after, and no batch starts while a full render is pending.
 10. **`hasUserScrolled` gates virtual scroll activation.** Initial render mounts all cards for measurement. Virtual scrolling (unmounting far cards) activates only after first user scroll, matching the mount-all-then-cull pattern.
 11. **`isLayoutBusy` prevents concurrent layout operations.** Set during batch append, column-change reflow, and group expand. `syncVirtualScroll` skips when busy; `cardResizeObserver` defers via `cardResizeDirty` flag.
 12. **Height-locked mount prevents row reflow.** Cards mount with explicit `style.height` matching placeholder + `.dynamic-views-height-locked` class (overflow hidden). Released after deferred passes complete (`MOUNT_REMEASURE_MS`).
@@ -832,7 +840,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 14. **Content-hidden tier preserves grid row geometry.** `contain-intrinsic-height` is set from `item.height` (stretched row height from `recomputeYPositions`). All cards in a row share the same `item.height`, so the grid auto row height is unchanged when cards transition to content-hidden. Unmounted items in the hidden zone stay unmounted — mounting just to apply content-hidden would waste the mount cost. Non-WebKit only (`!Platform.isIosApp`).
 15. **Committed-row lock guarantees row atomicity.** Phase 1 locks to a row until all items mount before advancing. Prevents blank cells in CSS Grid rows during virtual scroll.
 16. **Frame mount cap prevents recursive cascade.** `frameMountCount` shared across recursive `syncVirtualScroll` calls bounds total mounts per top-level sync to `GRID_ROW_BUDGET × columns`.
-17. **A focused card is never unmounted.** `unmountVirtualItem` returns immediately when `holdsFocus()` (`keyboard-nav.ts`) is true, before any other side effect — including the column-change remount-and-cull loop in `updateColumns()`. See [keyboard-nav.md](keyboard-nav.md#virtual-scroll-cull-guard).
+17. **A focused card is never unmounted while the ring shows.** `unmountVirtualItem` returns immediately when `isCullExempt()` holds — `isKeyboardNavVisible() && holdsFocus()` (`keyboard-nav/focus-state.ts`), or a resize anchor — before any other side effect — including the column-change remount-and-cull loop in `updateColumns()`. See [keyboard-nav.md](keyboard-nav.md#virtual-scroll-cull-guard).
 18. **One scroll correction per layout change.** A pinned pass writes `scrollTop` once, from measured drift. `remeasureMountedCards()`'s model correction stands down inside a pin, and on Chromium outside the column-change path, where the browser's own anchoring has already moved `scrollTop`. No compensating write runs while a key scroll may still be animating. See [Scroll pin](#6b-scroll-pin).
 
 ## Grid vs. masonry comparison

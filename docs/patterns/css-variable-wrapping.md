@@ -2,7 +2,7 @@
 title: CSS variable wrapping
 description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, resolution semantics, and default-class selector techniques.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-27
 ---
 # CSS variable wrapping
 
@@ -80,7 +80,7 @@ Defined in `shared-renderer.ts`. Called on every `onDataUpdated()` callback, out
 |---|---|---|
 | `--dynamic-views-card-spacing-desktop` / `-phone` | `settings.cardGap` / the fixed `PHONE_CARD_GAP` constant | Only the current platform's variable is written (`Platform.isPhone`). Feeds both the `gap` rules in `_grid-view.scss` and `getCardSpacing()`. Written only when the value changes, because each write must be followed by `clearCardSpacingCache()` |
 
-These are per-view — each Bases leaf's container gets its own values. `textPreviewLines`, `imageRatio`, and `thumbnailSize` are in `CSS_ONLY_SETTINGS_KEYS` (excluded from the render hash — CSS-only changes skip full DOM rebuild). `titleLines` and `subtitleLines` are NOT in that set — they also trigger a full re-render because they toggle the `title-single-line` and `subtitle-scroll` classes, which affect card layout and, for the subtitle, which scroll gradients get wired up at render time. The function also toggles classes for `posterDisplayMode` (`poster-mode-fade`/`poster-mode-overlay`), `imageFit` (`image-fit-crop`/`image-fit-contain`) `subtitlePosition` (`dynamic-views-subtitle-position-above`/`-below`) and `rightSidePropertyPosition` (`dynamic-views-paired-property-left`/`-column`/`-right`), which are in `CSS_ONLY_SETTINGS_KEYS` despite being class toggles rather than CSS variables.
+These are per-view — each Bases leaf's container gets its own values. `textPreviewLines`, `imageRatio`, and `thumbnailSize` are in `CSS_ONLY_SETTINGS_KEYS` (excluded from the render hash — CSS-only changes skip full DOM rebuild). `titleLines` and `subtitleLines` are NOT in that set — they also trigger a full re-render because they toggle the `title-single-line` and `subtitle-scroll` classes, which affect card layout and, for the subtitle, which scroll gradients get wired up at render time. The function also toggles classes for `posterDisplayMode` (`poster-mode-fade`/`poster-mode-overlay`), `imageFit` (`image-fit-crop`/`image-fit-contain`) `subtitlePosition` (`dynamic-views-subtitle-position-above`/`-below`), `rightSidePropertyPosition` (`dynamic-views-paired-property-left`/`-column`/`-right`) and `cardShadowHoverOnly` (`dynamic-views-card-shadow-hover-only`), which are in `CSS_ONLY_SETTINGS_KEYS` despite being class toggles rather than CSS variables.
 
 ### `card-spacing.ts` (body/container-level read)
 

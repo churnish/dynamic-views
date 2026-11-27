@@ -18,6 +18,7 @@ import {
   commitMtimes,
   applyMovedMtimes,
   findMovedPaths,
+  chooseRenderPath,
   scheduleLateConfigRechecks,
   cancelLateConfigRechecks,
   applyCustomClasses,
@@ -180,8 +181,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private virtualItemCount = 0;
   private isLoading: boolean = false;
   private batchLayoutPending: boolean = false;
-  /** Data update arrived while a batch held isLoading — replayed when the batch settles or bails. */
-  private pendingDataUpdate = false;
   private pendingImageRelayout: boolean = false;
   /** Blocks synchronous onMountRemeasure while unmounted post-resize cards remain.
    *  Cleared when all items are measured at the current width. Prevents cascade
@@ -240,11 +239,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private newlyMountedEls: HTMLElement[] = [];
   /** Set while a windowed re-render or a large group expansion mounts its window. mountVirtualItem fades every mount in from transparent, and those cards must paint at once, as a full render's do; back/forward restore keeps the fade. */
   private suppressMountFadeIn = false;
-  private lastDataUpdateTime = { value: 0 };
   private trailingUpdate: {
     timeoutId: number | null;
     callback: (() => void) | null;
-    isTrailing?: boolean;
   } = {
     timeoutId: null,
     callback: null,
@@ -630,6 +627,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private checkAndLoadMore(settings: ResolvedSettings): void {
     // Skip if already loading or all items displayed
     if (this.isLoading || this.virtualItemCount >= this.totalEntries) return;
+    // A batch would bump the version a pending full render checks after its load, so that render would never draw. Its own setupInfiniteScroll() runs this check once it draws.
+    if (this.renderState.fullRenderPending) return;
 
     const scrollContainer = this.scrollEl;
     if (!scrollContainer?.isConnected) return;
@@ -776,21 +775,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Using queueMicrotask gives Obsidian time to finish updating config state.
     queueMicrotask(() => this.processDataUpdate());
   }
-
-  /** Replay a render skipped while the pane was hidden. The throttle stamp and render hash are both cleared, or the replay would be rejected as a duplicate of the update that bailed. Any re-measure a CSS-only change left to the reveal goes too: the full render re-measures every card. */
-  private replayHiddenRender(): void {
-    this.pendingHiddenRender = false;
-    this.pendingRevealCssChanges = null;
-    this.lastDataUpdateTime.value = 0;
-    this.invalidateRender();
-    this.onDataUpdated();
-  }
   // #endregion Lifecycle
   // #region Data processing
   /** Internal handler after config has settled */
   private processDataUpdate(): void {
-    this.trailingUpdate.isTrailing = false;
-
     // Set callback for trailing calls (hybrid throttle)
     // Must call onDataUpdated (not processDataUpdate) to include CSS fast-path
     this.trailingUpdate.callback = () => this.onDataUpdated();
@@ -819,6 +807,12 @@ export class DynamicViewsMasonryView extends CardViewShared {
         return;
       }
 
+      // Guard: wait out a full render still loading, as a batch is waited out — it replays the update once it has drawn. Run now, this update would bump the version that render checks after its load, then match the hashes it claimed over cards it never rebuilt
+      if (this.renderState.fullRenderPending) {
+        this.pendingDataUpdate = true;
+        return;
+      }
+
       // Nothing measured here is meaningful while the pane is collapsed: every offsetHeight reads 0, so the seeding loop writes height 0 onto every item and the column count collapses to the minimum. When the revealed pane's column count happens to equal that minimum — any single-column pane, so every phone — the container observer's mismatch branch never fires and the poisoned geometry survives the return. Replay from the reveal instead.
       if (this.isPaneHidden()) {
         this.pendingHiddenRender = true;
@@ -832,11 +826,11 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.teardownHiddenRenderReveal();
       this.repairConfig();
 
-      // Increment render version to cancel any in-flight stale renders
+      // Increment render version. No full render can be loading here — the guard above waits one out — so the bump stops only a surgical expand still loading
       this.renderState.version++;
       const currentVersion = this.renderState.version;
 
-      // Abort any previous async content loading
+      // A fresh controller per update. Its signal is read only at the full render's post-await check, and no full render can be loading when the previous one is aborted here, so only unload's abort ever reaches one
       if (this.renderState.abortController) {
         this.renderState.abortController.abort();
       }
@@ -896,7 +890,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         renderHashExcludingOrder,
         collapsedHash,
       } = renderHashes;
-      // The fold set rides in no render hash, since a surgical collapse or expand draws it without a full render. Every path short of the full render keeps the drawn groups, so each requires it unchanged
       const foldSetDrawn = collapsedHash === this.renderState.lastCollapsedHash;
 
       const { changedPaths, movedMtimes, pathsUnchanged, orderUnchanged } =
@@ -942,9 +935,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         !this.pendingShuffleScroll
           ? findMovedPaths(this.renderState.lastMtimes.keys(), allEntries)
           : undefined;
-      // Entry churn no longer feeds renderHash, so the early-exit has to test it
-      // directly — detectEntryChanges is now the only thing that sees it.
-      const entriesUnchanged = orderUnchanged && changedPaths.size === 0;
       // An unchanged order keeps every key in place, so only the moved mtimes need writing; a formula-result path joins changedPaths with its mtime unmoved
       if (orderUnchanged) {
         applyMovedMtimes(movedMtimes, this.renderState.lastMtimes);
@@ -952,95 +942,84 @@ export class DynamicViewsMasonryView extends CardViewShared {
         commitMtimes(allEntries, this.renderState.lastMtimes);
       }
 
-      if (
-        renderHash === this.renderState.lastRenderHash &&
-        foldSetDrawn &&
-        entriesUnchanged &&
-        this.masonryContainer?.children.length
-      ) {
-        // Drop the shuffle target — no full render here to consume it.
-        this.pendingShuffleScroll = null;
-        const propsSnapshot = JSON.stringify(visibleProperties);
-        scheduleLateConfigRechecks(
-          this,
-          () => this.config?.getOrder?.() ?? [],
-          propsSnapshot,
-          () => {
-            this.lastDataUpdateTime.value = 0;
-            this.processDataUpdate();
-          }
-        );
-        if (!this.restoreEphemeralScroll()) {
-          this.scrollPreservation?.restoreAfterRender();
-        }
-        // This restore is complete too — see the clear at the end of a full render
-        this.deferredMountState = null;
+      // Read only by the in-place and reorder terms of the path choice
+      const settingsChanged =
+        this.renderState.lastSettingsHash !== null &&
+        this.renderState.lastSettingsHash !== settingsHash;
+      const propertySetUnchanged =
+        this.renderState.lastPropertySetHash !== null &&
+        this.renderState.lastPropertySetHash === propertySetHash;
 
-        // Viewport may be underfilled after CSS-only setting change or
-        // duplicate onDataUpdated killing the batch chain mid-append.
-        // Deferred to next frame: restoreAfterRender writes scrollTop above.
-        this.scheduleUnderfillCheck();
-        return;
+      const renderPath = chooseRenderPath({
+        hashUnchanged: renderHash === this.renderState.lastRenderHash,
+        hashExcludingOrderUnchanged:
+          renderHashExcludingOrder ===
+          this.renderState.lastRenderHashExcludingOrder,
+        foldSetDrawn,
+        hasChangedPaths: changedPaths.size > 0,
+        orderUnchanged,
+        containerHasChildren: !!this.masonryContainer?.children.length,
+        settingsChanged,
+        propertySetUnchanged,
+        invertPropertyPairing: !!settings.invertPropertyPairing,
+        formulasChanged,
+        changedCardsKeepGroups: () =>
+          this.changedCardsKeepGroups(changedPaths, groupedData),
+      });
+      switch (renderPath) {
+        case 'skip': {
+          // Drop the shuffle target — no full render here to consume it.
+          this.pendingShuffleScroll = null;
+          const propsSnapshot = JSON.stringify(visibleProperties);
+          scheduleLateConfigRechecks(
+            this,
+            () => this.config?.getOrder?.() ?? [],
+            propsSnapshot,
+            () => {
+              this.lastDataUpdateTime.value = 0;
+              this.processDataUpdate();
+            }
+          );
+          if (!this.restoreEphemeralScroll()) {
+            this.scrollPreservation?.restoreAfterRender();
+          }
+          // This restore is complete too — see the clear at the end of a full render
+          this.deferredMountState = null;
+
+          // Viewport may be underfilled after a CSS-only setting change.
+          // Deferred to next frame: restoreAfterRender writes scrollTop above.
+          this.scheduleUnderfillCheck();
+          return;
+        }
+        case 'in-place':
+          // Cleared before the await: the version bail below can return without
+          // reaching the full-render consumption site.
+          this.pendingShuffleScroll = null;
+          await this.updateCardsInPlace(
+            changedPaths,
+            allEntries,
+            settings,
+            sortMethod,
+            visibleProperties
+          );
+          // No hash to claim: the gate required it unchanged, and writing it back would undo an invalidation made during the await
+          return;
+        case 'reorder':
+          // Drop the shuffle target — no full render here to consume it.
+          this.pendingShuffleScroll = null;
+          this.updatePropertyOrder(visibleProperties, settings, sortMethod);
+          this.claimRenderHashes(renderHashes);
+          return;
+        case 'full':
+          break;
       }
 
       // Calculate initial count for comparison and first render
       const initialCount = this.calculateInitialCount(settings);
 
-      // Check if settings changed (for cache clearing and in-place update logic)
-      const settingsChanged =
-        this.renderState.lastSettingsHash !== null &&
-        this.renderState.lastSettingsHash !== settingsHash;
-
-      // If only content changed (not paths/settings/order), update in-place. Any other render hash movement — a forced full render, a shuffle, a display setting — needs the full render even when a note edit shares its update, and so do a fold set not drawn and a card whose group the edit changed.
-      if (
-        changedPaths.size > 0 &&
-        renderHash === this.renderState.lastRenderHash &&
-        foldSetDrawn &&
-        !settingsChanged &&
-        !formulasChanged &&
-        orderUnchanged &&
-        this.changedCardsKeepGroups(changedPaths, groupedData)
-      ) {
-        // Cleared before the await: the version bail below can return without
-        // reaching the full-render consumption site.
-        this.pendingShuffleScroll = null;
-        await this.updateCardsInPlace(
-          changedPaths,
-          allEntries,
-          settings,
-          sortMethod,
-          visibleProperties
-        );
-        // No hash to claim: the gate required it unchanged, and writing it back would undo an invalidation made during the await
-        return;
-      }
-
-      // Property reorder only: the property order is the one render input that moved. Card heights are invariant under reorder — skip masonry layout.
-      // Compared on renderHashExcludingOrder, not the order-excluding settings hash: updatePropertyOrder redraws only the property rows of mounted cards and then claims renderHash, so any other input sharing the update — a display setting, a Property color, a shuffle, a group order change — would be lost.
-      // Guard: invertPropertyPairing makes pairing position-dependent.
-      // A title or subtitle property change needs no guard of its own: both ride in renderHashExcludingOrder.
-      const propertySetUnchanged =
-        this.renderState.lastPropertySetHash !== null &&
-        this.renderState.lastPropertySetHash === propertySetHash;
-      // orderUnchanged, not just the path set: updatePropertyOrder keeps the cards where they are, and commitMtimes has already recorded a new entry order. A forced full render (popout move, fold-all, hidden replay) needs no term of its own: invalidateRender() cleared lastRenderHashExcludingOrder, so the comparison fails. A fold set not drawn does, since collapsedHash rides in no render hash.
-      const isPropertyReorderOnly =
-        settingsChanged &&
-        propertySetUnchanged &&
-        !settings.invertPropertyPairing &&
-        orderUnchanged &&
-        changedPaths.size === 0 &&
-        !formulasChanged &&
-        foldSetDrawn &&
-        renderHashExcludingOrder ===
-          this.renderState.lastRenderHashExcludingOrder;
-
-      if (isPropertyReorderOnly) {
-        // Drop the shuffle target — no full render here to consume it.
-        this.pendingShuffleScroll = null;
-        this.updatePropertyOrder(visibleProperties, settings, sortMethod);
-        this.claimRenderHashes(renderHashes);
-        return;
-      }
+      // Taken before the load, as pending and deleteRenderPending are: this render's tail and anchor read only the local, so a shuffle made while it loads leaves its target on the field for the replay
+      const shuffleScroll = this.pendingShuffleScroll;
+      this.pendingShuffleScroll = null;
 
       // Save scroll anchor before rebuild.
       // Skip on a sort or group change (orderingChanged) — anchor would land at the card's new position, flinging the user to an unexpected location.
@@ -1052,7 +1031,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.virtualItems.length > 0 &&
         (orderUnchanged || cardSetChangedByNotes) &&
         !orderingChanged &&
-        !this.pendingShuffleScroll
+        !shuffleScroll
       ) {
         this.updateCachedGroupOffsets(true);
         redrawAnchor = getScrollAnchor(
@@ -1109,511 +1088,543 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.contentCache.textPreviews = new WeakMap();
         this.contentCache.images = new WeakMap();
       }
-      this.claimRenderHashes(renderHashes);
-      this.renderState.lastFormulasKey = formulasKey;
+      try {
+        // Up from the claim until the tail begins drawing: an update arriving meanwhile waits on it rather than matching these claims over cards this render has not yet rebuilt
+        this.renderState.fullRenderPending = true;
+        this.claimRenderHashes(renderHashes);
+        this.renderState.lastFormulasKey = formulasKey;
 
-      // Reset shuffle state if sort method changed
-      if (
-        this.sortState.lastMethod !== null &&
-        this.sortState.lastMethod !== sortMethod
-      ) {
-        this.isShuffled = false;
-        this.shuffledOrder = [];
-      }
-      this.sortState.lastMethod = sortMethod;
+        // Reset shuffle state if sort method changed
+        if (
+          this.sortState.lastMethod !== null &&
+          this.sortState.lastMethod !== sortMethod
+        ) {
+          this.isShuffled = false;
+          this.shuffledOrder = [];
+        }
+        this.sortState.lastMethod = sortMethod;
 
-      // Process groups and apply shuffle within groups if enabled. Ahead of the count expansion below, which counts the anchor's position in this display order.
-      const processedGroups = processGroups(
-        groupedData,
-        this.sortState.isShuffled,
-        this.sortState.order
-      );
-
-      // Determine grouping state early — collapse state only applies when grouped
-      const isGrouped = !!groupByProperty;
-
-      // Recompute anchor index in the display order this render collects (order may have changed)
-      if (redrawAnchor) {
-        const displayIndex = this.displayIndexOf(
-          redrawAnchor.path,
-          processedGroups,
-          isGrouped
+        // Process groups and apply shuffle within groups if enabled. Ahead of the count expansion below, which counts the anchor's position in this display order.
+        const processedGroups = processGroups(
+          groupedData,
+          this.sortState.isShuffled,
+          this.sortState.order
         );
-        redrawAnchor =
-          displayIndex >= 0 ? { ...redrawAnchor, index: displayIndex } : null;
-      }
 
-      // Set virtualItemCount when starting fresh (first render or after reset).
-      // Ephemeral scroll (back/forward nav) loads only enough cards to cover
-      // the saved scrollTop + one pane height — not the full saved count.
-      if (this.virtualItemCount === 0) {
-        if (this.scrollRestoreState) {
-          const s = this.scrollRestoreState;
-          const paneHeight = this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
-          if ('anchorIndex' in s) {
-            const paneItems = Math.ceil(
-              (s.count * paneHeight) / (s.height || 1)
-            );
-            this.virtualItemCount = Math.min(
-              s.count,
-              s.anchorIndex + 2 * paneItems
+        // Determine grouping state early — collapse state only applies when grouped
+        const isGrouped = !!groupByProperty;
+
+        // Recompute anchor index in the display order this render collects (order may have changed)
+        if (redrawAnchor) {
+          const displayIndex = this.displayIndexOf(
+            redrawAnchor.path,
+            processedGroups,
+            isGrouped
+          );
+          redrawAnchor =
+            displayIndex >= 0 ? { ...redrawAnchor, index: displayIndex } : null;
+        }
+
+        // Set virtualItemCount when starting fresh (first render or after reset).
+        // Ephemeral scroll (back/forward nav) loads only enough cards to cover
+        // the saved scrollTop + one pane height — not the full saved count.
+        if (this.virtualItemCount === 0) {
+          if (this.scrollRestoreState) {
+            const s = this.scrollRestoreState;
+            const paneHeight =
+              this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
+            if ('anchorIndex' in s) {
+              const paneItems = Math.ceil(
+                (s.count * paneHeight) / (s.height || 1)
+              );
+              this.virtualItemCount = Math.min(
+                s.count,
+                s.anchorIndex + 2 * paneItems
+              );
+            } else {
+              const neededFraction = Math.min(
+                (s.top + paneHeight) / (s.height || 1),
+                1
+              );
+              this.virtualItemCount = Math.ceil(
+                s.count * neededFraction * EPHEMERAL_OVERFETCH
+              );
+            }
+            const total = this.totalEntries || this.scrollRestoreState.count;
+            this.virtualItemCount = Math.max(
+              initialCount,
+              Math.min(this.virtualItemCount, total)
             );
           } else {
-            const neededFraction = Math.min(
-              (s.top + paneHeight) / (s.height || 1),
-              1
-            );
-            this.virtualItemCount = Math.ceil(
-              s.count * neededFraction * EPHEMERAL_OVERFETCH
-            );
+            this.virtualItemCount = initialCount;
           }
-          const total = this.totalEntries || this.scrollRestoreState.count;
-          this.virtualItemCount = Math.max(
-            initialCount,
-            Math.min(this.virtualItemCount, total)
+        } else if (cardSetChangedByNotes) {
+          this.virtualItemCount = windowCountKeepingEnd(
+            this.virtualItemCount,
+            previousTotalEntries,
+            this.totalEntries
           );
-        } else {
-          this.virtualItemCount = initialCount;
         }
-      } else if (cardSetChangedByNotes) {
-        this.virtualItemCount = windowCountKeepingEnd(
-          this.virtualItemCount,
-          previousTotalEntries,
-          this.totalEntries
-        );
-      }
 
-      // Expand virtualItemCount to include the anchor card
-      if (redrawAnchor && this.virtualItemCount < redrawAnchor.index + 1) {
-        const paneHeight = this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
-        const totalItems = Math.max(
-          1,
-          this.virtualItems.length || redrawAnchor.index
-        );
-        const scrollHeight = this.scrollEl.scrollHeight || 1;
-        const paneItems = Math.ceil(paneHeight / (scrollHeight / totalItems));
-        this.virtualItemCount = Math.min(
-          allEntries.length,
-          redrawAnchor.index + 2 * paneItems
-        );
-      }
-
-      // Widening or clearing the search can push the target group's first card past the loaded count; narrowing never does.
-      if (searchGroupTarget) {
-        const searchTargetGroups = groupedData.map((g) => {
-          const key = g.hasKey() ? serializeGroupKey(g.key) : undefined;
-          const collapsed = this.collapsedGroups.has(this.getCollapseKey(key));
-          return { key, count: collapsed ? 0 : g.entries.length };
-        });
-        const searchTargetIndex = findGroupFirstIndex(
-          searchTargetGroups,
-          searchGroupTarget.key
-        );
-        if (
-          searchTargetIndex >= 0 &&
-          this.virtualItemCount < searchTargetIndex + 1
-        ) {
+        // Expand virtualItemCount to include the anchor card
+        if (redrawAnchor && this.virtualItemCount < redrawAnchor.index + 1) {
           const paneHeight = this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
           const totalItems = Math.max(
             1,
-            this.virtualItems.length || searchTargetIndex
+            this.virtualItems.length || redrawAnchor.index
           );
           const scrollHeight = this.scrollEl.scrollHeight || 1;
           const paneItems = Math.ceil(paneHeight / (scrollHeight / totalItems));
           this.virtualItemCount = Math.min(
             allEntries.length,
-            searchTargetIndex + 2 * paneItems
+            redrawAnchor.index + 2 * paneItems
           );
         }
-      }
 
-      // Read while the previous render's items are still in place
-      const previousHeights = measuredHeightsByPath(this.virtualItems);
-      const useDeferredMount =
-        !!this.deferredMountState &&
-        this.virtualItemCount > DEFERRED_MOUNT_THRESHOLD;
-      // A large re-render mounts only the window too: rendering every card cost 571ms of long tasks at 985 cards, nearly all of it layout and measurement of the mounted cards
-      const windowedRender =
-        useDeferredMount ||
-        (previousHeights.size > 0 &&
-          this.virtualItemCount > DEFERRED_MOUNT_THRESHOLD);
-      // Before containerEl.empty() detaches the previous cards: measureMountedCoverWidth() reads 0 from detached cards, which disables the per-card cover-ratio estimate
-      const previousProfile =
-        windowedRender && !useDeferredMount
-          ? buildMountEstimateProfile(
-              this.virtualItems,
-              this.lastLayoutCardWidth,
-              this.measureMountedCoverWidth()
-            )
-          : null;
-      if (useDeferredMount) {
-        // The saved height is the scroll height of a COLUMN, not the sum of every
-        // card — with C columns the cards stack C-deep, so the per-card average is
-        // height * C / count. Dividing by count alone underestimated every card by
-        // a factor of C, and masonry writes item.height straight onto the card at
-        // mount, flex-compressing the cover wrapper until remeasure (#417 sibling).
-        // Legacy saved state predates the columns field; fall back to 1.
-        const saved = this.deferredMountState!;
-        const savedColumns = 'columns' in saved ? saved.columns : 1;
-        this.ephemeralEstimatedHeight =
-          (saved.height * Math.max(1, savedColumns)) / saved.count;
-        // Per-card profile supersedes the flat average when present
-        this.ephemeralEstimate =
-          'estimate' in saved ? (saved.estimate ?? null) : null;
-      }
-      // Local capture survives resetVirtualState's null-and-restore of the field below
-      const deferredHeight = this.ephemeralEstimatedHeight;
+        // Widening or clearing the search can push the target group's first card past the loaded count; narrowing never does.
+        if (searchGroupTarget) {
+          const searchTargetGroups = groupedData.map((g) => {
+            const key = g.hasKey() ? serializeGroupKey(g.key) : undefined;
+            const collapsed = this.collapsedGroups.has(
+              this.getCollapseKey(key)
+            );
+            return { key, count: collapsed ? 0 : g.entries.length };
+          });
+          const searchTargetIndex = findGroupFirstIndex(
+            searchTargetGroups,
+            searchGroupTarget.key
+          );
+          if (
+            searchTargetIndex >= 0 &&
+            this.virtualItemCount < searchTargetIndex + 1
+          ) {
+            const paneHeight =
+              this.scrollEl.clientHeight || FALLBACK_PANE_HEIGHT;
+            const totalItems = Math.max(
+              1,
+              this.virtualItems.length || searchTargetIndex
+            );
+            const scrollHeight = this.scrollEl.scrollHeight || 1;
+            const paneItems = Math.ceil(
+              paneHeight / (scrollHeight / totalItems)
+            );
+            this.virtualItemCount = Math.min(
+              allEntries.length,
+              searchTargetIndex + 2 * paneItems
+            );
+          }
+        }
 
-      // Collect visible entries across all groups (up to virtualItemCount), skipping collapsed
-      const visibleEntries: BasesEntry[] = [];
-      let remainingCount = this.virtualItemCount;
+        // Read while the previous render's items are still in place
+        const previousHeights = measuredHeightsByPath(this.virtualItems);
+        const useDeferredMount =
+          !!this.deferredMountState &&
+          this.virtualItemCount > DEFERRED_MOUNT_THRESHOLD;
+        // A large re-render mounts only the window too: rendering every card cost 571ms of long tasks at 985 cards, nearly all of it layout and measurement of the mounted cards
+        const windowedRender =
+          useDeferredMount ||
+          (previousHeights.size > 0 &&
+            this.virtualItemCount > DEFERRED_MOUNT_THRESHOLD);
+        // Before containerEl.empty() detaches the previous cards: measureMountedCoverWidth() reads 0 from detached cards, which disables the per-card cover-ratio estimate
+        const previousProfile =
+          windowedRender && !useDeferredMount
+            ? buildMountEstimateProfile(
+                this.virtualItems,
+                this.lastLayoutCardWidth,
+                this.measureMountedCoverWidth()
+              )
+            : null;
+        if (useDeferredMount) {
+          // The saved height is the scroll height of a COLUMN, not the sum of every
+          // card — with C columns the cards stack C-deep, so the per-card average is
+          // height * C / count. Dividing by count alone underestimated every card by
+          // a factor of C, and masonry writes item.height straight onto the card at
+          // mount, flex-compressing the cover wrapper until remeasure (#417 sibling).
+          // Legacy saved state predates the columns field; fall back to 1.
+          const saved = this.deferredMountState!;
+          const savedColumns = 'columns' in saved ? saved.columns : 1;
+          this.ephemeralEstimatedHeight =
+            (saved.height * Math.max(1, savedColumns)) / saved.count;
+          // Per-card profile supersedes the flat average when present
+          this.ephemeralEstimate =
+            'estimate' in saved ? (saved.estimate ?? null) : null;
+        }
+        // Local capture survives resetVirtualState's null-and-restore of the field below
+        const deferredHeight = this.ephemeralEstimatedHeight;
 
-      for (const processedGroup of processedGroups) {
-        if (remainingCount <= 0) break;
-        const groupKey = processedGroup.group.hasKey()
-          ? serializeGroupKey(processedGroup.group.key)
-          : undefined;
-        if (
-          isGrouped &&
-          this.collapsedGroups.has(this.getCollapseKey(groupKey))
-        )
-          continue;
-        const entriesToTake = Math.min(
-          processedGroup.entries.length,
-          remainingCount
+        // Collect visible entries across all groups (up to virtualItemCount), skipping collapsed
+        const visibleEntries: BasesEntry[] = [];
+        let remainingCount = this.virtualItemCount;
+
+        for (const processedGroup of processedGroups) {
+          if (remainingCount <= 0) break;
+          const groupKey = processedGroup.group.hasKey()
+            ? serializeGroupKey(processedGroup.group.key)
+            : undefined;
+          if (
+            isGrouped &&
+            this.collapsedGroups.has(this.getCollapseKey(groupKey))
+          )
+            continue;
+          const entriesToTake = Math.min(
+            processedGroup.entries.length,
+            remainingCount
+          );
+          visibleEntries.push(
+            ...processedGroup.entries.slice(0, entriesToTake)
+          );
+          remainingCount -= entriesToTake;
+        }
+
+        // Load text previews and images for all displayed entries.
+        // Instance cache makes back-nav loads near-instant (all cache hits).
+        await loadContentForEntries(
+          visibleEntries,
+          settings,
+          this.app,
+          this.contentCache.textPreviews,
+          this.contentCache.images,
+          this.devicePixelRatio
         );
-        visibleEntries.push(...processedGroup.entries.slice(0, entriesToTake));
-        remainingCount -= entriesToTake;
-      }
 
-      // Load text previews and images for all displayed entries.
-      // Instance cache makes back-nav loads near-instant (all cache hits).
-      await loadContentForEntries(
-        visibleEntries,
-        settings,
-        this.app,
-        this.contentCache.textPreviews,
-        this.contentCache.images,
-        this.devicePixelRatio
-      );
+        // Bail if stopped while loading. With updates waiting and batches gated, only unload aborts a pending full render
+        if (
+          this.renderState.version !== currentVersion ||
+          this.renderState.abortController?.signal.aborted
+        ) {
+          // Un-claims only its own hash, as a throw does below, so nothing can match the claims over cards this render never drew
+          if (this.renderState.lastRenderHash === renderHash) {
+            this.invalidateRender();
+          }
+          return;
+        }
+        // First in the tail, as in Grid: the tail runs synchronously to the end of this arm, so no update can land before the cards are drawn
+        this.renderState.fullRenderPending = false;
 
-      // Abort if a newer render started or if aborted while we were loading
-      if (
-        this.renderState.version !== currentVersion ||
-        this.renderState.abortController?.signal.aborted
-      ) {
-        // An aborted render un-claims only its own hash — a superseding render has already written its own claim synchronously, and an unconditional reset would clobber it (tab-switch-flash rebuild).
+        // Preserve height during clear to prevent parent scroll reset
+        const currentHeight = this.containerEl.scrollHeight;
+        this.containerEl.setCssProps({
+          '--dynamic-views-preserve-height': `${currentHeight}px`,
+        });
+        this.containerEl.addClass('dynamic-views-height-preserved');
+
+        // Reset focusable card index only when a rebuild is certain — resetting
+        // before the early returns above would desync the roving tabindex on
+        // skipped renders (prevents out-of-bounds when card count changes)
+        this.focusState.cardIndex = 0;
+
+        // Clear and re-render
+        // Before empty(): it reads the cards about to be removed
+        this.skipImageFadeForRedraw();
+        // Released ahead of empty(), which leaves the old cards out of reach; deferred so the redraw's cards can join downloads still in flight
+        releaseDiscardedCardImages(this.containerEl);
+        this.containerEl.empty();
+
+        // Reset batch append state for full re-render — preserve the ephemeral
+        // estimates (set above, needed in the card loop below)
+        const savedEstimatedHeight = this.ephemeralEstimatedHeight;
+        const savedEstimate = this.ephemeralEstimate;
+        this.resetVirtualState();
+        this.ephemeralEstimatedHeight = savedEstimatedHeight;
+        this.ephemeralEstimate = savedEstimate;
+
+        // Cleanup card renderer observers before re-rendering
+        this.cardRenderer.cleanup();
+
+        this.containerEl.toggleClass('is-grouped', isGrouped);
+
+        // Create masonry container
+        // Ungrouped: needs masonry-container for CSS height:auto rule
+        // Grouped: individual group containers get masonry-container class
+        this.masonryContainer = this.containerEl.createDiv(
+          `dynamic-views-masonry${isGrouped ? ' bases-cards-container' : ' masonry-container'}`
+        );
+        this.bindKeyboardNavContainer(this.containerRef, this.masonryContainer);
+
+        // Setup masonry layout
+
+        this.setupMasonryLayout(settings);
+
+        // A windowed render sizes its cards before runDeferredLayout runs, and back-nav builds a fresh view instance where lastLayoutCardWidth is still 0 — so the dimensions have to be derived here and handed down.
+        const deferredDims = windowedRender
+          ? this.computeDeferredDimensions(settings)
+          : null;
+        // For a card with no previous height: restore estimates from the saved scroll state, a re-render from the previous render's cards. Never null.
+        const estimateProfile = useDeferredMount
+          ? this.ephemeralEstimate
+          : previousProfile;
+        const estimateFallbackHeight = useDeferredMount
+          ? deferredHeight!
+          : medianMeasuredHeight(previousHeights);
+
+        // One context for every group this render transforms, so a grouped view resolves its property lists and backlink index once rather than once per group
+        const cardDataContext = createCardDataContext(
+          settings,
+          sortMethod,
+          visibleProperties
+        );
+
+        // Render groups with headers (or ungrouped cards directly)
+        let displayedSoFar = 0;
+        for (const processedGroup of processedGroups) {
+          // Determine card container: group div (grouped) or masonry container (ungrouped)
+          let cardContainer: HTMLElement;
+          let groupKey: string | undefined;
+
+          if (isGrouped) {
+            groupKey = processedGroup.group.hasKey()
+              ? serializeGroupKey(processedGroup.group.key)
+              : undefined;
+            const collapseKey = this.getCollapseKey(groupKey);
+            const isCollapsed = this.collapsedGroups.has(collapseKey);
+
+            // Budget check: stop rendering cards once limit reached,
+            // but always render collapsed group headers (they cost 0 cards)
+            if (displayedSoFar >= this.virtualItemCount && !isCollapsed) break;
+
+            // Wrap header + group in a section, which keeps each heading adjacent to its own group
+            const sectionEl = this.masonryContainer.createDiv(
+              'dynamic-views-group-section'
+            );
+
+            // Render group header (always visible, with chevron)
+            const headerEl = renderGroupHeader(
+              sectionEl,
+              processedGroup.group,
+              this.config,
+              this.app,
+              isCollapsed,
+              () => {
+                if (headerEl) this.toggleGroupCollapse(collapseKey, headerEl);
+              }
+            );
+
+            // Create group container for cards (empty if collapsed, for DOM sibling structure)
+            cardContainer = sectionEl.createDiv(
+              'dynamic-views-group bases-cards-group masonry-container'
+            );
+            setGroupKeyDataset(cardContainer, groupKey);
+            this.groupContainers.set(groupKey, cardContainer);
+
+            // Skip card rendering for collapsed groups
+            if (isCollapsed) continue;
+          } else {
+            // Ungrouped: no collapse, budget check applies normally
+            if (displayedSoFar >= this.virtualItemCount) break;
+            // Render directly to masonry container
+            cardContainer = this.masonryContainer;
+            groupKey = undefined;
+            this.groupContainers.set(undefined, cardContainer);
+          }
+
+          const entriesToDisplay = Math.min(
+            processedGroup.entries.length,
+            this.virtualItemCount - displayedSoFar
+          );
+          if (entriesToDisplay === 0) continue;
+
+          const groupEntries = processedGroup.entries.slice(
+            0,
+            entriesToDisplay
+          );
+
+          // Render cards in this group
+          const cards = transformBasesEntries(
+            this.app,
+            groupEntries,
+            cardDataContext,
+            this.contentCache.textPreviews,
+            this.contentCache.images
+          );
+
+          for (let i = 0; i < cards.length; i++) {
+            const card = cards[i];
+            const entry = groupEntries[i];
+            if (windowedRender) {
+              // Previous heights reproduce the arrangement whenever it is a greedy layout of them; columns kept stable through late contain-cover resizes re-greedy, as a normal re-render does
+              const height =
+                previousHeights.get(card.path) ??
+                (estimateProfile && deferredDims
+                  ? estimateCardHeight(
+                      estimateProfile,
+                      hasCardImage(card),
+                      deferredDims.cardWidth,
+                      this.estimateCoverRatio(card, settings)
+                    )
+                  : estimateFallbackHeight);
+              this.virtualItems.push(
+                this.createUnmountedItem(
+                  displayedSoFar + i,
+                  card,
+                  entry,
+                  groupKey,
+                  height
+                )
+              );
+            } else {
+              const slot = this.createCardSlot(cardContainer);
+              const handle = this.renderCard(
+                slot,
+                card,
+                entry,
+                displayedSoFar + i,
+                settings
+              );
+              this.virtualItems.push(
+                this.createVirtualItem(
+                  displayedSoFar + i,
+                  card,
+                  entry,
+                  groupKey,
+                  handle,
+                  slot
+                )
+              );
+            }
+          }
+
+          displayedSoFar += entriesToDisplay;
+
+          // Track last group for batch append
+          this.lastGroup.key = groupKey;
+          this.lastGroup.container = cardContainer;
+        }
+
+        // Track state for batch append and end indicator
+        this.previousVirtualItemCount = displayedSoFar;
+        this.rebuildGroupIndex();
+
+        // Initial layout — a windowed render (restore or large re-render) uses DOM-free layout with estimated heights
+        if (windowedRender) {
+          this.runDeferredLayout(settings, deferredDims);
+        } else if (this.updateLayoutRef.current) {
+          this.updateLayoutRef.current('initial-render');
+        }
+
+        // Responsive classes handled inside updateLayoutRef Phase 1.5
+        if (this.masonryContainer) {
+          if (!windowedRender) {
+            // initializeTextPreviewClamp must stay synchronous — writes
+            // -webkit-line-clamp / display:none on previews split into
+            // paragraphs, which changes card heights. No-op without one.
+            initializeTextPreviewClamp(this.masonryContainer);
+
+            // Defer cosmetic reads to RAF — avoids forcing a reflow after
+            // Phase 4 position writes. One-frame delay is invisible.
+            const mc = this.masonryContainer;
+            this.win.requestAnimationFrame(() => {
+              if (!mc?.isConnected) return;
+              initializeScrollGradients(mc);
+            });
+          }
+
+          // Cancel spurious cardResizeObserver RAF from initial card creation —
+          // layout just measured all cards, no drift possible yet
+          if (this.cardResizeRafId !== null) {
+            this.win.cancelAnimationFrame(this.cardResizeRafId);
+            this.cardResizeRafId = null;
+          }
+        }
+
+        if (!windowedRender) {
+          // Safety net: delayed remeasure catches slow async height changes
+          // (uncached images, text layout) that the double-rAF deferred remeasure misses.
+          // Cancelled if remeasureAndReposition runs from RO or image-load before this fires.
+          this.scheduleInitialRemeasure();
+        }
+
+        // Update total entries for end indicator (excludes collapsed groups)
+        this.recalculateTotalEntries();
+
+        // Before the scroll restore below, not a frame later — see showEndIndicatorIfComplete. scheduleEndIndicatorCheck() still covers later layout passes and dedupes against this one.
+        this.showEndIndicatorIfComplete(this.virtualItems.length);
+
+        this.syncEmptyState(displayedSoFar === 0);
+
+        // Setup infinite scroll
+        this.setupInfiniteScroll(settings);
+
+        // Restore scroll position after render
+        if (shuffleScroll) {
+          const { groupIndex } = shuffleScroll;
+          this.scrollPreservation?.clearSavedPosition();
+          // restoreEphemeralScroll() is skipped on this path, and it is what normally
+          // consumes this state — clear it here or the next render restores a stale
+          // position and yanks the view off the shuffle target.
+          this.scrollRestoreState = null;
+          // groupIndex 0 collapses to scrollTop 0: the first section's absolute top is
+          // the container's padding inset, so aligning to it would jump a user who is
+          // already at the top.
+          if (groupIndex === null || groupIndex === 0) {
+            this.scrollEl.scrollTop = 0;
+          } else {
+            scrollToGroupIndex(this.scrollEl, this.containerEl, groupIndex);
+          }
+        } else if (!this.restoreEphemeralScroll()) {
+          if (redrawAnchor) {
+            this.updateCachedGroupOffsets(true);
+            const anchorTop = getAnchorTop(
+              redrawAnchor.path,
+              this.virtualItems,
+              this.cachedGroupOffsets
+            );
+            if (anchorTop !== null) {
+              this.scrollEl.scrollTop = anchorRestoreScrollTop(
+                anchorTop,
+                redrawAnchor.offset,
+                this.lastLayoutColumnCount === redrawAnchorColumns,
+                getCardSpacing(this.containerEl)
+              );
+            }
+          } else {
+            this.scrollPreservation?.restoreAfterRender();
+          }
+        }
+
+        // After the scroll restore above, so nothing overwrites it. Section tops are final here: this render's initial layout pass already sized the groups, which the shuffle target above relies on too.
+        if (searchGroupTarget)
+          this.scrollToSearchGroupTarget(searchGroupTarget);
+
+        if (windowedRender) {
+          // Windowed render (restore or large re-render): enable virtual scroll and mount pane cards
+          this.hasUserScrolled = true;
+          this.updateCachedGroupOffsets(true);
+          this.suppressMountFadeIn = !useDeferredMount;
+          try {
+            this.mountDeferredCards();
+          } finally {
+            this.suppressMountFadeIn = false;
+          }
+        }
+        // Every completed full render retires the restore copy: a restore that stayed at or under DEFERRED_MOUNT_THRESHOLD left it set, and a later render above the threshold would size its cards from the stale count and height
+        this.deferredMountState = null;
+
+        // Remove height preservation now that scroll is restored
+        this.containerEl.removeClass('dynamic-views-height-preserved');
+        // Refreshed here too, not only at scroll-idle — a render can land the pane somewhere the user never scrolled to.
+        this.recordIdleTopLeft();
+
+        // Both values are the gate's, never re-read here: an unconditional clear
+        // would discard a record whose own render has not happened yet, and running
+        // this without deleteRenderPending would move focus and pin the scroll on a
+        // render that removed nothing.
+        if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
+        // The last scroll step: the saved position is updated only a frame after a scroll event, so an update replayed in this task would otherwise restore the position from before this render
+        this.scrollPreservation?.recordCurrentPosition();
+      } catch (e) {
+        // A render that throws past its claim un-claims its own hash, so the replay below cannot match claims over cards it never drew
         if (this.renderState.lastRenderHash === renderHash) {
           this.invalidateRender();
         }
-        return;
-      }
-
-      // Preserve height during clear to prevent parent scroll reset
-      const currentHeight = this.containerEl.scrollHeight;
-      this.containerEl.setCssProps({
-        '--dynamic-views-preserve-height': `${currentHeight}px`,
-      });
-      this.containerEl.addClass('dynamic-views-height-preserved');
-
-      // Reset focusable card index only when a rebuild is certain — resetting
-      // before the early returns above would desync the roving tabindex on
-      // skipped renders (prevents out-of-bounds when card count changes)
-      this.focusState.cardIndex = 0;
-
-      // Clear and re-render
-      // Before empty(): it reads the cards about to be removed
-      this.skipImageFadeForRedraw();
-      // Released ahead of empty(), which leaves the old cards out of reach; deferred so the redraw's cards can join downloads still in flight
-      releaseDiscardedCardImages(this.containerEl);
-      this.containerEl.empty();
-
-      // Reset batch append state for full re-render — preserve the ephemeral
-      // estimates (set above, needed in the card loop below)
-      const savedEstimatedHeight = this.ephemeralEstimatedHeight;
-      const savedEstimate = this.ephemeralEstimate;
-      this.resetVirtualState();
-      this.ephemeralEstimatedHeight = savedEstimatedHeight;
-      this.ephemeralEstimate = savedEstimate;
-
-      // Cleanup card renderer observers before re-rendering
-      this.cardRenderer.cleanup();
-
-      this.containerEl.toggleClass('is-grouped', isGrouped);
-
-      // Create masonry container
-      // Ungrouped: needs masonry-container for CSS height:auto rule
-      // Grouped: individual group containers get masonry-container class
-      this.masonryContainer = this.containerEl.createDiv(
-        `dynamic-views-masonry${isGrouped ? ' bases-cards-container' : ' masonry-container'}`
-      );
-      this.bindKeyboardNavContainer(this.containerRef, this.masonryContainer);
-
-      // Setup masonry layout
-
-      this.setupMasonryLayout(settings);
-
-      // A windowed render sizes its cards before runDeferredLayout runs, and back-nav builds a fresh view instance where lastLayoutCardWidth is still 0 — so the dimensions have to be derived here and handed down.
-      const deferredDims = windowedRender
-        ? this.computeDeferredDimensions(settings)
-        : null;
-      // For a card with no previous height: restore estimates from the saved scroll state, a re-render from the previous render's cards. Never null.
-      const estimateProfile = useDeferredMount
-        ? this.ephemeralEstimate
-        : previousProfile;
-      const estimateFallbackHeight = useDeferredMount
-        ? deferredHeight!
-        : medianMeasuredHeight(previousHeights);
-
-      // One context for every group this render transforms, so a grouped view resolves its property lists and backlink index once rather than once per group
-      const cardDataContext = createCardDataContext(
-        settings,
-        sortMethod,
-        visibleProperties
-      );
-
-      // Render groups with headers (or ungrouped cards directly)
-      let displayedSoFar = 0;
-      for (const processedGroup of processedGroups) {
-        // Determine card container: group div (grouped) or masonry container (ungrouped)
-        let cardContainer: HTMLElement;
-        let groupKey: string | undefined;
-
-        if (isGrouped) {
-          groupKey = processedGroup.group.hasKey()
-            ? serializeGroupKey(processedGroup.group.key)
-            : undefined;
-          const collapseKey = this.getCollapseKey(groupKey);
-          const isCollapsed = this.collapsedGroups.has(collapseKey);
-
-          // Budget check: stop rendering cards once limit reached,
-          // but always render collapsed group headers (they cost 0 cards)
-          if (displayedSoFar >= this.virtualItemCount && !isCollapsed) break;
-
-          // Wrap header + group in a section, which keeps each heading adjacent to its own group
-          const sectionEl = this.masonryContainer.createDiv(
-            'dynamic-views-group-section'
-          );
-
-          // Render group header (always visible, with chevron)
-          const headerEl = renderGroupHeader(
-            sectionEl,
-            processedGroup.group,
-            this.config,
-            this.app,
-            isCollapsed,
-            () => {
-              if (headerEl) this.toggleGroupCollapse(collapseKey, headerEl);
-            }
-          );
-
-          // Create group container for cards (empty if collapsed, for DOM sibling structure)
-          cardContainer = sectionEl.createDiv(
-            'dynamic-views-group bases-cards-group masonry-container'
-          );
-          setGroupKeyDataset(cardContainer, groupKey);
-          this.groupContainers.set(groupKey, cardContainer);
-
-          // Skip card rendering for collapsed groups
-          if (isCollapsed) continue;
-        } else {
-          // Ungrouped: no collapse, budget check applies normally
-          if (displayedSoFar >= this.virtualItemCount) break;
-          // Render directly to masonry container
-          cardContainer = this.masonryContainer;
-          groupKey = undefined;
-          this.groupContainers.set(undefined, cardContainer);
-        }
-
-        const entriesToDisplay = Math.min(
-          processedGroup.entries.length,
-          this.virtualItemCount - displayedSoFar
-        );
-        if (entriesToDisplay === 0) continue;
-
-        const groupEntries = processedGroup.entries.slice(0, entriesToDisplay);
-
-        // Render cards in this group
-        const cards = transformBasesEntries(
-          this.app,
-          groupEntries,
-          cardDataContext,
-          this.contentCache.textPreviews,
-          this.contentCache.images
-        );
-
-        for (let i = 0; i < cards.length; i++) {
-          const card = cards[i];
-          const entry = groupEntries[i];
-          if (windowedRender) {
-            // Previous heights reproduce the arrangement whenever it is a greedy layout of them; columns kept stable through late contain-cover resizes re-greedy, as a normal re-render does
-            const height =
-              previousHeights.get(card.path) ??
-              (estimateProfile && deferredDims
-                ? estimateCardHeight(
-                    estimateProfile,
-                    hasCardImage(card),
-                    deferredDims.cardWidth,
-                    this.estimateCoverRatio(card, settings)
-                  )
-                : estimateFallbackHeight);
-            this.virtualItems.push(
-              this.createUnmountedItem(
-                displayedSoFar + i,
-                card,
-                entry,
-                groupKey,
-                height
-              )
-            );
-          } else {
-            const slot = this.createCardSlot(cardContainer);
-            const handle = this.renderCard(
-              slot,
-              card,
-              entry,
-              displayedSoFar + i,
-              settings
-            );
-            this.virtualItems.push(
-              this.createVirtualItem(
-                displayedSoFar + i,
-                card,
-                entry,
-                groupKey,
-                handle,
-                slot
-              )
-            );
-          }
-        }
-
-        displayedSoFar += entriesToDisplay;
-
-        // Track last group for batch append
-        this.lastGroup.key = groupKey;
-        this.lastGroup.container = cardContainer;
-      }
-
-      // Track state for batch append and end indicator
-      this.previousVirtualItemCount = displayedSoFar;
-      this.rebuildGroupIndex();
-
-      // Initial layout — a windowed render (restore or large re-render) uses DOM-free layout with estimated heights
-      if (windowedRender) {
-        this.runDeferredLayout(settings, deferredDims);
-      } else if (this.updateLayoutRef.current) {
-        this.updateLayoutRef.current('initial-render');
-      }
-
-      // Responsive classes handled inside updateLayoutRef Phase 1.5
-      if (this.masonryContainer) {
-        if (!windowedRender) {
-          // initializeTextPreviewClamp must stay synchronous — writes
-          // -webkit-line-clamp / display:none on previews split into
-          // paragraphs, which changes card heights. No-op without one.
-          initializeTextPreviewClamp(this.masonryContainer);
-
-          // Defer cosmetic reads to RAF — avoids forcing a reflow after
-          // Phase 4 position writes. One-frame delay is invisible.
-          const mc = this.masonryContainer;
-          this.win.requestAnimationFrame(() => {
-            if (!mc?.isConnected) return;
-            initializeScrollGradients(mc);
-          });
-        }
-
-        // Cancel spurious cardResizeObserver RAF from initial card creation —
-        // layout just measured all cards, no drift possible yet
-        if (this.cardResizeRafId !== null) {
-          this.win.cancelAnimationFrame(this.cardResizeRafId);
-          this.cardResizeRafId = null;
+        throw e;
+      } finally {
+        // The abort and a throw leave the arm before the tail lowers it
+        this.renderState.fullRenderPending = false;
+        // After the tail has drawn, against the claims of this render, and reading the current data, so any number of waiting updates collapse into one replay of the latest state. None after unload
+        if (!this.renderState.abortController?.signal.aborted) {
+          this.consumePendingDataUpdate();
         }
       }
-
-      if (!windowedRender) {
-        // Safety net: delayed remeasure catches slow async height changes
-        // (uncached images, text layout) that the double-rAF deferred remeasure misses.
-        // Cancelled if remeasureAndReposition runs from RO or image-load before this fires.
-        this.scheduleInitialRemeasure();
-      }
-
-      // Update total entries for end indicator (excludes collapsed groups)
-      this.recalculateTotalEntries();
-
-      // Before the scroll restore below, not a frame later — see showEndIndicatorIfComplete. scheduleEndIndicatorCheck() still covers later layout passes and dedupes against this one.
-      this.showEndIndicatorIfComplete(this.virtualItems.length);
-
-      this.syncEmptyState(displayedSoFar === 0);
-
-      // Setup infinite scroll
-      this.setupInfiniteScroll(settings);
-
-      // Restore scroll position after render
-      if (this.pendingShuffleScroll) {
-        const { groupIndex } = this.pendingShuffleScroll;
-        this.pendingShuffleScroll = null;
-        this.scrollPreservation?.clearSavedPosition();
-        // restoreEphemeralScroll() is skipped on this path, and it is what normally
-        // consumes this state — clear it here or the next render restores a stale
-        // position and yanks the view off the shuffle target.
-        this.scrollRestoreState = null;
-        // groupIndex 0 collapses to scrollTop 0: the first section's absolute top is
-        // the container's padding inset, so aligning to it would jump a user who is
-        // already at the top.
-        if (groupIndex === null || groupIndex === 0) {
-          this.scrollEl.scrollTop = 0;
-        } else {
-          scrollToGroupIndex(this.scrollEl, this.containerEl, groupIndex);
-        }
-      } else if (!this.restoreEphemeralScroll()) {
-        if (redrawAnchor) {
-          this.updateCachedGroupOffsets(true);
-          const anchorTop = getAnchorTop(
-            redrawAnchor.path,
-            this.virtualItems,
-            this.cachedGroupOffsets
-          );
-          if (anchorTop !== null) {
-            this.scrollEl.scrollTop = anchorRestoreScrollTop(
-              anchorTop,
-              redrawAnchor.offset,
-              this.lastLayoutColumnCount === redrawAnchorColumns,
-              getCardSpacing(this.containerEl)
-            );
-          }
-        } else {
-          this.scrollPreservation?.restoreAfterRender();
-        }
-      }
-
-      // After the scroll restore above, so nothing overwrites it. Section tops are final here: this render's initial layout pass already sized the groups, which the shuffle target above relies on too.
-      if (searchGroupTarget) this.scrollToSearchGroupTarget(searchGroupTarget);
-
-      if (windowedRender) {
-        // Windowed render (restore or large re-render): enable virtual scroll and mount pane cards
-        this.hasUserScrolled = true;
-        this.updateCachedGroupOffsets(true);
-        this.suppressMountFadeIn = !useDeferredMount;
-        try {
-          this.mountDeferredCards();
-        } finally {
-          this.suppressMountFadeIn = false;
-        }
-      }
-      // Every completed full render retires the restore copy: a restore that stayed at or under DEFERRED_MOUNT_THRESHOLD left it set, and a later render above the threshold would size its cards from the stale count and height
-      this.deferredMountState = null;
-
-      // Remove height preservation now that scroll is restored
-      this.containerEl.removeClass('dynamic-views-height-preserved');
-      // Refreshed here too, not only at scroll-idle — a render can land the pane somewhere the user never scrolled to.
-      this.recordIdleTopLeft();
-
-      // Both values are the gate's, never re-read here: an unconditional clear
-      // would discard a record whose own render has not happened yet, and running
-      // this without deleteRenderPending would move focus and pin the scroll on a
-      // render that removed nothing.
-      if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
     })().catch((e) => console.error('Dynamic Views: render failed', e));
   }
   // #endregion Data processing
@@ -3942,16 +3953,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
   }
   // #endregion Card rendering
   // #region Infinite scroll
-  /** Replay a data update that arrived while a batch held isLoading. */
-  private consumePendingDataUpdate(): void {
-    if (this.pendingDataUpdate) {
-      this.pendingDataUpdate = false;
-      // Reset the throttle so the replay is not rejected as a duplicate
-      this.lastDataUpdateTime.value = 0;
-      this.onDataUpdated();
-    }
-  }
-
   /** Bail out of a batch: clear both flags, then replay any update the batch blocked. */
   private abandonBatch(): void {
     this.batchLayoutPending = false;
@@ -3968,7 +3969,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }
 
     try {
-      // Increment render version to cancel any stale onDataUpdated renders
+      // Increment render version, which a surgical expand still loading bails on. It cancels no full render: none can be pending when a batch starts, since checkAndLoadMore starts no batch under one.
       this.renderState.version++;
       const currentVersion = this.renderState.version;
 

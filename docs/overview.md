@@ -81,7 +81,7 @@ updated: 2026-11-23
 | Context menus | [context-menu.ts](../src/core/context-menu.ts) | Right-click menus for cards and links. |
 | Settings resolution | [persistence.ts](../src/persistence.ts)<br>[settings-schema.ts](../src/core/settings-schema.ts) | Three-layer merge: defaults, template, per-view runtime config. |
 | Text previews | [text-preview-dom.ts](../src/core/text-preview-dom.ts)<br>[text-preview.ts](../src/core/text-preview.ts) | Markdown stripping and DOM mutation for card text. |
-| Keyboard navigation | [keyboard-nav.ts](../src/core/keyboard-nav.ts) | Arrow key focus management across card grid. See [arch/keyboard-nav.md](arch/keyboard-nav.md). |
+| Keyboard navigation | [keyboard-nav/](../src/core/keyboard-nav/) | Arrow key focus management across card grid. See [arch/keyboard-nav.md](arch/keyboard-nav.md). |
 
 ## Styles
 

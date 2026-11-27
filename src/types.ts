@@ -266,6 +266,8 @@ export interface ContentCache {
 export interface RenderState {
   version: number;
   abortController: AbortController | null;
+  /** True from a full render's hash claim until its content load has returned and it begins drawing, or it stops. An update arriving meanwhile sets pendingDataUpdate and waits, replayed once the render has drawn, and no batch starts — either would let a later update match claims over cards the render never rebuilt. */
+  fullRenderPending: boolean;
   /** renderHash of the last full render or property reorder. '' forces the next update to a full render (see invalidateRender()), since computeRenderHashes() never produces it; the early return and the in-place path run only while it is unchanged. */
   lastRenderHash: string;
   /** settingsHash of the last full render or property reorder, null before the first — a change keeps a note edit off the in-place path, and the reorder fast path runs only on one. */

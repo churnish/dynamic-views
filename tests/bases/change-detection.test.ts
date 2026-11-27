@@ -21,6 +21,9 @@ import {
   formulaDefinitionsKey,
   findMovedPaths,
   serializeCollapsedGroups,
+  chooseRenderPath,
+  type RenderPath,
+  type RenderPathInputs,
 } from '../../src/bases/change-detection';
 import { DISPLAY_SETTINGS, DISPLAY_SETTING_KEYS } from '../../src/constants';
 import {
@@ -709,6 +712,111 @@ describe('findMovedPaths', () => {
     expect(findMovedPaths(['a', 'b', 'c'], entries('c', 'b', 'a')).size).toBe(
       2
     );
+  });
+});
+
+describe('chooseRenderPath', () => {
+  type Terms = Omit<RenderPathInputs, 'changedCardsKeepGroups'> & {
+    keepGroups: boolean;
+  };
+
+  /** The inputs from plain terms, with changedCardsKeepGroups a spy answering `keepGroups`. */
+  function inputs(terms: Terms): {
+    inputs: RenderPathInputs;
+    keepGroups: ReturnType<typeof vi.fn>;
+  } {
+    const { keepGroups: answer, ...rest } = terms;
+    const keepGroups = vi.fn(() => answer);
+    return {
+      inputs: { ...rest, changedCardsKeepGroups: keepGroups },
+      keepGroups,
+    };
+  }
+
+  /** Every term a pass would leave alone, as an update that changed nothing finds them. */
+  const UNCHANGED: Terms = {
+    hashUnchanged: true,
+    hashExcludingOrderUnchanged: true,
+    foldSetDrawn: true,
+    hasChangedPaths: false,
+    orderUnchanged: true,
+    containerHasChildren: true,
+    settingsChanged: false,
+    propertySetUnchanged: true,
+    invertPropertyPairing: false,
+    formulasChanged: false,
+    keepGroups: true,
+  };
+  // A note edit, with no cards on screen so a term it loses cannot land on the early return instead
+  const NOTE_EDIT: Terms = {
+    ...UNCHANGED,
+    hasChangedPaths: true,
+    containerHasChildren: false,
+  };
+  // A pure reorder moves renderHash and settingsHash, never the order-excluding render hash
+  const REORDER: Terms = {
+    ...UNCHANGED,
+    hashUnchanged: false,
+    settingsChanged: true,
+  };
+
+  it.each([
+    ['skip', UNCHANGED],
+    ['in-place', NOTE_EDIT],
+    ['reorder', REORDER],
+    ['full', { ...REORDER, hashExcludingOrderUnchanged: false }],
+  ] as const)('takes %s', (path, terms) => {
+    expect(chooseRenderPath(inputs(terms).inputs)).toBe(path);
+  });
+
+  // Each row flips one term of its arm, which must then fall through to the path named
+  it.each<[string, Terms, Partial<Terms>, RenderPath]>([
+    ['skip', UNCHANGED, { hashUnchanged: false }, 'full'],
+    ['skip', UNCHANGED, { foldSetDrawn: false }, 'full'],
+    ['skip', UNCHANGED, { orderUnchanged: false }, 'full'],
+    ['skip', UNCHANGED, { hasChangedPaths: true }, 'in-place'],
+    ['skip', UNCHANGED, { containerHasChildren: false }, 'full'],
+    ['in-place', NOTE_EDIT, { hasChangedPaths: false }, 'full'],
+    ['in-place', NOTE_EDIT, { hashUnchanged: false }, 'full'],
+    ['in-place', NOTE_EDIT, { foldSetDrawn: false }, 'full'],
+    ['in-place', NOTE_EDIT, { settingsChanged: true }, 'full'],
+    ['in-place', NOTE_EDIT, { formulasChanged: true }, 'full'],
+    ['in-place', NOTE_EDIT, { orderUnchanged: false }, 'full'],
+    ['in-place', NOTE_EDIT, { keepGroups: false }, 'full'],
+    ['reorder', REORDER, { settingsChanged: false }, 'full'],
+    ['reorder', REORDER, { propertySetUnchanged: false }, 'full'],
+    ['reorder', REORDER, { invertPropertyPairing: true }, 'full'],
+    ['reorder', REORDER, { orderUnchanged: false }, 'full'],
+    ['reorder', REORDER, { hasChangedPaths: true }, 'full'],
+    ['reorder', REORDER, { formulasChanged: true }, 'full'],
+    ['reorder', REORDER, { foldSetDrawn: false }, 'full'],
+    ['reorder', REORDER, { hashExcludingOrderUnchanged: false }, 'full'],
+  ])('leaves %s for %o, taking %s', (_arm, terms, flip, path) => {
+    expect(chooseRenderPath(inputs({ ...terms, ...flip }).inputs)).toBe(path);
+  });
+
+  it('asks whether the changed cards keep their groups only once every other in-place term holds', () => {
+    const chosen = inputs(NOTE_EDIT);
+    expect(chooseRenderPath(chosen.inputs)).toBe('in-place');
+    expect(chosen.keepGroups).toHaveBeenCalledTimes(1);
+
+    for (const flip of [
+      { hasChangedPaths: false },
+      { hashUnchanged: false },
+      { foldSetDrawn: false },
+      { settingsChanged: true },
+      { formulasChanged: true },
+      { orderUnchanged: false },
+    ]) {
+      const refused = inputs({ ...NOTE_EDIT, ...flip });
+      chooseRenderPath(refused.inputs);
+      expect(refused.keepGroups).not.toHaveBeenCalled();
+    }
+
+    // The early return is decided first, and needs no group walk
+    const skipped = inputs(UNCHANGED);
+    expect(chooseRenderPath(skipped.inputs)).toBe('skip');
+    expect(skipped.keepGroups).not.toHaveBeenCalled();
   });
 });
 

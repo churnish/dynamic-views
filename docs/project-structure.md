@@ -19,8 +19,8 @@ dynamic-views/
 │   ├── plugins/
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
 │   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
-│   │   ├── graph-look/               # Local Quartz component plugin: draws the local and global graphs as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
-│   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global graph, when its box changes width, as after widening a window that loaded with the graph hidden
+│   │   ├── graph-look/               # Local Quartz component plugin: draws the local graph (in the sidebar or enlarged) and the global graph as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
+│   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global or enlarged local graph, when its box changes width, as after widening a window that loaded with the graph hidden
 │   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
 │   │   ├── image-viewer/             # Local Quartz component plugin: Obsidian Help's image viewer for pictures in the page text (grows out of the picture, steps through the page's pictures, zoom, pan, touch gestures), its styles in the component's own CSS
 │   │   ├── language-switcher/        # Local Quartz component plugin: Obsidian Help's language menu (English only), hand-written dist/index.js
@@ -29,14 +29,14 @@ dynamic-views/
 │   │   └── search-dropdown/          # Local Quartz component plugin: closes the search results card on a click outside it, and gives each result Obsidian Help's excerpts (up to three around the matched words) and folder
 │   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
 │   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by prepare-quartz.sh
-│   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, draws the tab icon
+│   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon
 │   └── quartz.config.yaml            # Quartz site settings
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
-│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record
-│   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, custom classes, config rechecks
+│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record, the replay of an update that waited (consumePendingDataUpdate) and of a render the hidden pane skipped (replayHiddenRender)
+│   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, the render-path decision (chooseRenderPath), custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-equalize.ts          # Grid row height equalization for contain-fit covers/posters: every card in a row takes the tallest image ratio in the row
 │   │   ├── grid-view.ts              # Grid layout view
@@ -61,11 +61,12 @@ dynamic-views/
 │   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes the stylesheet already reads, per-document (main + popouts)
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
-│   │   ├── emoji-glyph.ts            # The title icon slot's emoji (a calibrated svg glyph: per-session canvas measurement of the reference square) and symbol (text in the title font), the Icon property's whole text at Top as one run in the calibrated font, and the canvas width of the image area's text in that font
+│   │   ├── emoji-glyph.ts            # The title icon slot's emoji (a calibrated svg glyph: per-session canvas measurement of the reference square) and symbol (text in the title font), the Icon property's whole text or html value at Top and Title as one run in the calibrated font, and the canvas width of the image area's text in that font
 │   │   ├── file.ts                   # File timestamps + path resolution
 │   │   ├── frame-state.ts            # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
 │   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
 │   │   ├── history-back.ts           # Registers a PopoverSuggest-based entry on the main window's history stack so a back press closes the image viewer
+│   │   ├── html-value.ts             # html() values: cleaning before the sanitizer (dropped elements, media, word breaks), memoized text and media analysis, and the cached sanitized render into span.dynamic-views-html-value
 │   │   ├── hover-and-touch.ts        # Shared hover and touch interaction utilities
 │   │   ├── icon-alignment.ts         # Timestamp icon optical vertical alignment (live DOM measurement + boost ratio)
 │   │   ├── image.ts                  # Image path processing, wikilink stripping, URL validation
@@ -73,7 +74,7 @@ dynamic-views/
 │   │   ├── image-loader.ts           # Image aspect ratio caching + fallbacks
 │   │   ├── image-viewer.ts           # Image viewer clone lifecycle, open/close FLIP animation, keyboard scope, history-back wiring
 │   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
-│   │   ├── inline-value-marker.ts    # JSON markers for Bases image() and icon() values, which property rows, list items and the subtitle draw as an image or a Lucide icon
+│   │   ├── inline-value-marker.ts    # Sentinel-prefixed JSON markers for Bases image(), icon() and html() values, which property rows, list items and the subtitle draw as an image, a Lucide icon or formatted text
 │   │   ├── keyboard-nav/             # Keyboard focus management for cards
 │   │   │   ├── card-reveal.ts        # Brings a navigation target into view: landing edge, scroll, drift correction, the in-flight reveal token
 │   │   │   ├── delete-successor.ts   # Pure resolvers for the card that takes a deleted card's place
@@ -108,7 +109,7 @@ dynamic-views/
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
 │   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
-│   │   ├── visual-value.ts           # The resolver the Icon property and the image property share: color, Lucide icon, image reference, or text opening with an emoji or symbol
+│   │   ├── visual-value.ts           # The resolver the Icon property and the image property share: the value's function first (icon(), image(), html(), link), then color, Lucide icon, image reference, emoji or symbol, or any text that is not a link or URL; plus each text's lead glyph
 │   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
 │   │
 │   ├── utils/                        # Pure utility functions
@@ -119,7 +120,7 @@ dynamic-views/
 │   │   ├── class-swap.ts             # Swap one class out of a mutually exclusive group, comparing first so unchanged updates leave the tree clean
 │   │   ├── css-time.ts               # CSS time value parsing: `300ms` or `0.3s` to milliseconds, null for anything else
 │   │   ├── editable-target.ts        # Whether a key event's target edits text (input, textarea, contenteditable, CodeMirror), shared by the key-scroll guard and the hover keyboard handler
-│   │   ├── emoji-value.ts            # Text opening with an emoji or a Unicode symbol: the whole value with VS16 presentation normalization and its first glyph (v-flag, feature-detected once)
+│   │   ├── emoji-value.ts            # Text opening with an emoji or a Unicode symbol: the whole value with VS16 added only to glyphs glued to a ZWJ, and its first glyph (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
 │   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards so their successors can join downloads in flight
@@ -224,6 +225,7 @@ dynamic-views/
 │   │   ├── frame-state.test.ts
 │   │   ├── group-fold-store.test.ts
 │   │   ├── history-back.test.ts
+│   │   ├── html-value.test.ts
 │   │   ├── hover-and-touch.test.ts
 │   │   ├── hover-zoom-eligibility.test.ts
 │   │   ├── image-extraction.test.ts

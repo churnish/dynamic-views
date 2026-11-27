@@ -513,7 +513,7 @@ One mutation happens *before* the try block — `viewer-active` on the source ca
 ### Module-scope maps
 
 - **`viewerListenerCleanups`**: Keyboard/click/touch listener cleanup. Pruned per clone by `cleanupAllViewers()`.
-- **`openViewerClosers`**: One closer per open image viewer, keyed by clone. Backs the exported `closeAllViewers()`, which `main.ts` calls instead of stripping `is-zoomed`. Also backs `hasOpenViewer()`, which lets `keyboard-nav.ts` skip a document-wide `.is-zoomed` query on every arrow keypress — sound because the clone is the only element that ever carries that class, so an empty map means the query would have found nothing in any document.
+- **`openViewerClosers`**: One closer per open image viewer, keyed by clone. Backs the exported `closeAllViewers()`, which `main.ts` calls instead of stripping `is-zoomed`. Also backs `hasOpenViewer()`, which lets `keyboard-nav/index.ts` skip a document-wide `.is-zoomed` query on every arrow keypress — sound because the clone is the only element that ever carries that class, so an empty map means the query would have found nothing in any document.
 - **`viewerCursorPositions`**: Last pointer position over each overlay, `WeakMap`-keyed by the source embed. Read on close to decide hover-intent restore and scrub resume.
 - **`triggerPressFromHoverPointer`**: Whether the press that began the next click on each source embed came from a hover pointer, `WeakMap`-keyed by the embed. Written by `noteImageViewerTriggerPress()`, read and deleted by that click; only a `true` entry lets the click seed `viewerCursorPositions`.
 

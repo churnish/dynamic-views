@@ -2,7 +2,7 @@
 title: Property layout system
 description: Property pairing, the CSS-only paired layout, placement above and below the text preview, compact stacking, truncated values, and scroll gradients inside cards for both views.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-27
 ---
 # Property layout system
 
@@ -66,21 +66,24 @@ Called only when `showPropertiesSideBySide=false`. Scans the full property array
 ```ts
 function computeInvertPairs(
   props: Array<{ name: string }>,
-  invertPairingSet: Set<string>
+  invertPairingSet: Set<string>,
+  boundaryIndex = -1
 ): Map<number, number>;
 ```
 
-For each unclaimed property `i` whose name is in `invertPairingSet`:
+`boundaryIndex` is the text preview property's index (`textPreviewIndex`), or `-1`. It pairs with nothing and splits the list into two runs — the properties before it and the properties after it — each paired as if it were the whole list (see [Pairing runs](#pairing-runs)).
 
-1. **First property** (`i === 0`): partner is always index 1.
-2. **Otherwise**: if the next property (`i + 1`) is also in `invertPairingSet`, partner is `i + 1`. Otherwise partner is `i - 1`.
-3. Both indices must be in bounds and unclaimed. The lower index becomes left, the higher becomes right. Both are marked claimed.
+For each unclaimed property `i` whose name is in `invertPairingSet`, other than the boundary:
 
-`invertPairsFor()` caches the result on the render context with the property names it was computed for, and reuses it while a card's property names match — every card in a render normally carries the same list.
+1. **First property of its run** (`i === 0`, or `i` just after the boundary): partner is always `i + 1`.
+2. **Otherwise**: if the next property (`i + 1`) is in the same run and in `invertPairingSet`, partner is `i + 1`. Otherwise partner is `i - 1`.
+3. Both indices must be in the same run and unclaimed. The lower index becomes left, the higher becomes right. Both are marked claimed.
+
+`invertPairsFor()` caches the result on the render context with the property names and boundary it was computed for, and reuses it while a card's property names match — every card in a render normally carries the same list.
 
 ### The pairing walk
 
-`renderProperties()` first filters the card's properties into `visibleProps`, dropping padding slots (empty names), properties rendered elsewhere on the card (the title, subtitle, text preview, URL, image and icon properties, from `getPropertiesRenderedElsewhere()`), and fields `shouldCollapseField()` hides. It then walks `visibleProps` in order and groups them into sets:
+`renderProperties()` first filters the card's properties into `visibleProps`, dropping padding slots (empty names), properties rendered elsewhere on the card (the title, subtitle and text preview properties, from `getPropertiesRenderedElsewhere()`; the image, icon and URL properties keep their rows), and fields `shouldCollapseField()` hides. It then walks `visibleProps` in order and groups them into sets:
 
 ```ts
 {
@@ -89,16 +92,20 @@ For each unclaimed property `i` whose name is in `invertPairingSet`:
 }
 ```
 
-- **Side by side on**: `current` and `next` pair when neither name is in `invertPairingSet`. Because the walk runs over visible properties, a hidden property never blocks its neighbors from pairing.
+- **Side by side on**: `current` and `next` pair when neither name is in `invertPairingSet` and they are on the same side of the text preview property. Because the walk runs over visible properties, a hidden property never blocks its neighbors from pairing — but the text preview property, though hidden from the rows, does.
 - **Side by side off**: they pair only when `invertPairs.get(current.fieldIndex - 1) === next.fieldIndex - 1` (`fieldIndex` is 1-based, so `fieldIndex - 1` recovers the 0-based index `computeInvertPairs()` used). Since the map covers the full property list, a listed property whose computed partner is hidden stays unpaired.
 - **`paired=true`**: Two `.property` fields inside a `.property-pair`, with `.pair-left` and `.pair-right`.
 - **`paired=false`**: One `.property` as a direct child of `.card-properties`.
+
+### Pairing runs
+
+The text preview property ends one pairing run and starts the next, in both modes: the properties before it in the Properties menu and the properties after it pair only among themselves. The property just above it never pairs with the one just below it, so a pair never has to choose between the two containers; to pair them, the user moves one of them across it in the menu. With no text preview property, or one the card's list does not hold, there is one run, as before.
 
 ### Top/bottom split
 
 Sets are split between `.card-properties-top` (above the text preview and thumbnail) and `.card-properties-bottom` (below).
 
-- **Rule**: a set goes to the top only when every item's `originalIndex` is below `textPreviewIndex`, the text preview property's index in the full property list. A pair straddling the text preview property therefore goes to the bottom.
+- **Rule**: a set goes to the top only when every item's `originalIndex` is below `textPreviewIndex`, the text preview property's index in the full property list. No pair straddles the text preview property (see [Pairing runs](#pairing-runs)), so every set lies wholly above or below it.
 - **No text preview property**: `textPreviewIndex` is `-1`, so every set goes to the bottom. The same holds when the named property is not in the card's list.
 - **Container classes**: Containers are created only when they receive a set, and removed again if they end up empty. Both get `.names-above` when `propertyNamePosition` is `'above'`, which widens the row gap from `--size-4-2` to `--size-4-3`.
 - **DOM order on re-render**: `rerenderProperties()` removes both containers and re-runs `renderProperties()`, which appends them at the end of `.card-body`; it then moves `.card-properties-top` back before `.card-previews`.
@@ -178,7 +185,7 @@ Edge state compares `scrollLeft` against `SCROLL_TOLERANCE = 1` (px). `setGradie
 | Reveal of a recorded card | Both views' `syncVirtualScroll()` and keyboard navigation — see the invariants. |
 | `truncatePropertyValues` toggle | `initializeScrollGradients()` on the view container, since truncation changes no card width and no other pass would re-read which rows overflow. |
 | `rightSidePropertyPosition` change | Both views' `onDataUpdated()` diff `readPairedPropertyPosition()` across `applyCssOnlySettings()` and run `initializeScrollGradients()` on the view container when it moved. The change is CSS-only, so no render follows to re-read which rows overflow; the pass runs in the same task as the class swap, whose new field widths its layout read already sees. |
-| Property image load or failure | `flushImageChanges()`: one `initializeScrollGradientsForCards()` a frame later over every card whose row image loaded after render or failed and became text. A card in a hidden tab is held for `refreshImageChangesWhileHidden()`, which both views call when the pane returns from zero width. See [image-loading.md](image-loading.md#property-images). |
+| Property image load or failure | `flushImageChanges()`: one `initializeScrollGradientsForCards()` a frame later over every card whose row image loaded after render or failed and became text, an `img` inside an `html()` value included (its `load` queues the card the same way). A card in a hidden tab is held for `refreshImageChangesWhileHidden()`, which both views call when the pane returns from zero width. See [image-loading.md](image-loading.md#property-images). |
 
 ## Truncated values
 
@@ -201,6 +208,7 @@ The `truncatePropertyValues` plugin setting (**Truncate long properties**) write
 | `.compact-mode` | Card | `syncResponsiveClasses()`, card size observer | Card narrower than `COMPACT_BREAKPOINT`; pairs stack. |
 | `.scroll-gradient-*` | Wrapper | Gradient passes | Which edge fades. |
 | `.cut-in-*-link` | `.property-content` | Batch gradient passes | Under truncation, the link kind the ellipsis cuts. |
+| `.has-html-value` | `.property-content` | Renderer (`appendInlineValue()`) | The row or a list item draws an `html()` value; holds the row to one property line (`overflow-y: clip`, not `hidden`, which would make a scroll container). The value's own span is exempt from the `.cut-in-*` link fill, so a cut in one of its links colors only the ellipsis. |
 | `.content-hidden` | Card | Views' scroll syncs | Off-screen card with `content-visibility: hidden`; gradient passes skip it. |
 
 ## Settings reference

@@ -93,6 +93,7 @@ describe('checkAndLoadMore guards', () => {
   /** Simulates the guard checks in checkAndLoadMore */
   function shouldLoad(opts: {
     isLoading: boolean;
+    fullRenderPending: boolean;
     virtualItemCount: number;
     totalEntries: number;
     scrollTop: number;
@@ -101,6 +102,7 @@ describe('checkAndLoadMore guards', () => {
   }): boolean {
     const {
       isLoading,
+      fullRenderPending,
       virtualItemCount,
       totalEntries,
       scrollTop,
@@ -110,16 +112,19 @@ describe('checkAndLoadMore guards', () => {
 
     // Guard 1: already loading or all items displayed
     if (isLoading || virtualItemCount >= totalEntries) return false;
+    // Guard 2: a full render still loading, whose version a batch would bump
+    if (fullRenderPending) return false;
 
     const distanceFromBottom = scrollHeight - (scrollTop + clientHeight);
     const threshold = clientHeight * PANE_MULTIPLIER;
 
-    // Guard 2: not near enough to the bottom
+    // Guard 3: not near enough to the bottom
     return distanceFromBottom < threshold;
   }
 
   const BASE = {
     isLoading: false,
+    fullRenderPending: false,
     virtualItemCount: 10,
     totalEntries: 100,
     scrollTop: 900,
@@ -129,6 +134,10 @@ describe('checkAndLoadMore guards', () => {
 
   it('does not advance virtualItemCount when isLoading is true', () => {
     expect(shouldLoad({ ...BASE, isLoading: true })).toBe(false);
+  });
+
+  it('does not advance virtualItemCount while a full render is pending', () => {
+    expect(shouldLoad({ ...BASE, fullRenderPending: true })).toBe(false);
   });
 
   it('does not advance virtualItemCount when virtualItemCount >= totalEntries', () => {

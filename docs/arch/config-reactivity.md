@@ -1,6 +1,6 @@
 ---
 title: Config reactivity
-description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, and the rebuild of views a plugin reload leaves stale.
+description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, the updates that wait for a batch or a pending full render, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
 updated: 2026-11-27
 ---
@@ -8,7 +8,7 @@ updated: 2026-11-27
 
 See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/blob/main/electron-popout-quirks.md)
 
-The plugin's reactivity pipeline decides what to re-render when a config value, file content, or plugin setting changes. It separates instant CSS updates from expensive DOM rebuilds and uses a composite render hash to skip redundant work. Both Grid and Masonry views share the same pipeline structure — file paths below reference `grid-view.ts` but the Masonry equivalents are structurally identical. The pure computation steps (render hashes, entry mtime diffing, custom-class application, late-config rechecks) live in `change-detection.ts`; dispatch decisions stay in the views.
+The plugin's reactivity pipeline decides what to re-render when a config value, file content, or plugin setting changes. It separates instant CSS updates from expensive DOM rebuilds and uses a composite render hash to skip redundant work. Both Grid and Masonry views share the same pipeline structure — file paths below reference `grid-view.ts` but the Masonry equivalents are structurally identical. The pure computation steps (render hashes, entry mtime diffing, custom-class application, late-config rechecks) and the choice of render path (`chooseRenderPath()`) live in `change-detection.ts`; each path's body stays in the views.
 
 ## Pipeline overview
 
@@ -21,24 +21,42 @@ Obsidian fires onDataUpdated()
   └─ queueMicrotask → processDataUpdate()
        │
        ├─ shouldProcessDataUpdate()  ← hybrid throttle (may reject)
-       ├─ guards: !data, isLoading   ← bail if no data yet
+       ├─ guards: !data              ← bail if no data yet
+       ├─ guards: isLoading, fullRenderPending
+       │                             ← wait: replayed once the batch or full render is done
        ├─ repairConfig()             ← first visible render of each config object
        ├─ readBasesSettings()        ← 3-layer merge + stale guards
        ├─ build renderHash           ← 9-component config composite
        ├─ detectEntryChanges()       ← entry adds/removes/reorders/edits
        │
-       ├─ renderHash unchanged + fold set drawn + entries unchanged + cards exist?
-       │    └─ EARLY RETURN (skip re-render)
-       │
-       ├─ changedPaths > 0 + renderHash unchanged + fold set drawn + order unchanged + groups kept?
-       │    └─ updateCardsInPlace()  ← incremental content update
-       │
-       ├─ only the property order moved?
-       │    └─ updatePropertyOrder() ← surgical property reorder
-       │
-       └─ otherwise
-            └─ FULL RE-RENDER
+       └─ chooseRenderPath()         ← change-detection.ts, first match wins
+            │
+            ├─ skip: renderHash unchanged + fold set drawn + entries unchanged + cards exist
+            │    └─ EARLY RETURN (skip re-render)
+            │
+            ├─ in-place: changedPaths > 0 + renderHash unchanged + fold set drawn + order unchanged + groups kept
+            │    └─ updateCardsInPlace()  ← incremental content update
+            │
+            ├─ reorder: only the property order moved
+            │    └─ updatePropertyOrder() ← surgical property reorder
+            │
+            └─ full: otherwise
+                 └─ FULL RE-RENDER
 ```
+
+## Updates that wait
+
+An update that reaches `processDataUpdate()` while a render is under way does not run: it sets `pendingDataUpdate` and returns, ahead of the hidden-pane check, the version bump and the abort. `consumePendingDataUpdate()` (`CardViewShared`) replays it through `onDataUpdated()`, with the throttle stamp zeroed so the replay is not rejected as a duplicate.
+
+- **While a batch holds `isLoading`**: the batch replays the update when it settles or bails. A full render under it would corrupt the batch's state.
+- **While a full render is pending (`renderState.fullRenderPending`)**: up from the render's hash claim until its content load returns and its tail begins drawing. The render's `finally` replays the update after the tail has drawn, or after a throw or the abort, unless unload aborted it.
+- **Why the full render waits too**: it claims its hashes before `await loadContentForEntries()`. An update that ran during the load bumped `renderState.version`, which stopped the render at its post-await check, then matched the stopped render's claims and took the early return or the reorder fast path over cards that render never rebuilt, so its change was never drawn.
+- **One replay**: the replay reads the current `this.data` against the claims of the render that just drew, so any number of waiting updates collapse into one replay of the latest state.
+- **No claim over undrawn cards**: a render that throws past its claim un-claims its own hash (`invalidateRender()`), as the abort branch does, so the replay renders in full.
+- **No batch under a pending full render**: `checkAndLoadMore()` returns while the flag is up, since a batch bumps the version too. Grid's tail lowers the flag first, so the fill check at its end runs; Masonry's runs a frame later, from `setupInfiniteScroll()`.
+- **Scroll**: the tail records where it left the pane (`ScrollPreservation.recordCurrentPosition()`) as its last scroll step. The saved position otherwise follows a scroll a frame later, and a replay in the same task taking the early return or the reorder fast path, both of which restore the saved position, would put back the position from before the render.
+- **Shuffle target**: the full render takes `pendingShuffleScroll` into a local before its load, so a shuffle made while it loads keeps its target for the replay.
+- **Cost, accepted**: an update that needs a full render of its own no longer cuts a pending one short. It waits out that render's content load, the pending render draws its now-stale state, and the replay draws again — one extra full render per wait, however many updates waited. On a phone the wait is the cold load: about 9-11 ms per note not yet read this app session (344 ms for 40 notes, 2-3 s for 250).
 
 ## Trigger: `onDataUpdated()`
 
@@ -71,6 +89,7 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 | `imageFit` | `.image-fit-crop` / `.image-fit-contain` class toggle |
 | `subtitlePosition` | `.dynamic-views-subtitle-position-above` / `-below` class toggle, which flips flex `order` inside `.card-title-block` |
 | `rightSidePropertyPosition` | `.dynamic-views-paired-property-left` / `-column` / `-right` class toggle, which re-lays out every pair. Both views diff it across `applyCssOnlySettings()` and run a gradient pass when it moved, since no render follows to re-read which rows overflow |
+| `cardShadowHoverOnly` | `.dynamic-views-card-shadow-hover-only` class toggle, which drops the resting shadow from every card not interacting. The fast path tests the raw value against `true`, so an absent key writes the class off, the default |
 
 These are excluded from the settings hash so they don't trigger a full DOM rebuild.
 
@@ -122,7 +141,7 @@ The hash carries **no entry data** — no paths, no mtimes. Entry churn (additio
 Two consequences worth knowing:
 
 - **The early-return guard must test entry state itself** — the hash no longer implies it. See below.
-- **The hash can never be the empty string.** It always contains `settingsHash` (minimally `{}`) and the literal `\0\0` separators between its components, so the `lastRenderHash = ''` that `CardViewShared.invalidateRender()` writes remains an effective sentinel. Every forced full render goes through that method — a popout move, a hidden-view replay, fold-all, and an aborted render un-claiming its own hash — which also clears `lastRenderHashExcludingOrder`, so the reorder fast path cannot match either. It leaves the settings hashes alone, so a forced render is not read as a settings change and keeps scroll and the content caches. A fold set changed without being drawn needs no forcing: `lastCollapsedHash` catches it (see [The drawn fold set](#the-drawn-fold-set-collapsedhash)).
+- **The hash can never be the empty string.** It always contains `settingsHash` (minimally `{}`) and the literal `\0\0` separators between its components, so the `lastRenderHash = ''` that `CardViewShared.invalidateRender()` writes remains an effective sentinel. Every forced full render goes through that method — a popout move, a hidden-view replay, fold-all, and an aborted or thrown render un-claiming its own hash — which also clears `lastRenderHashExcludingOrder`, so the reorder fast path cannot match either. It leaves the settings hashes alone, so a forced render is not read as a settings change and keeps scroll and the content caches. A fold set changed without being drawn needs no forcing: `lastCollapsedHash` catches it (see [The drawn fold set](#the-drawn-fold-set-collapsedhash)).
 
 ### `settingsHash` internals
 
@@ -134,7 +153,7 @@ Built from all settings EXCEPT `CSS_ONLY_SETTINGS_KEYS`, `RENDER_INERT_PLUGIN_KE
 
 `settingsHash` without the property list — `visibleProperties` and `propertyLabels`: the same filtered settings, `sortMethod`, `groupByProperty` and ordering key. A reorder, a property shown or hidden, or a rename leaves it unchanged. No setting is derived from property positions any more — `titleProperty` and `subtitleProperty` are stored property names — so nothing else needs leaving out.
 
-It decides whether a full render drops the text preview and image caches and, past the first batch, resets `virtualItemCount` and `scrollTop` to 0 (see [Full re-render](#full-re-render)), and so gates the formula-result comparison, whose per-file drops that supersedes (see [Formula results that change with no edit](#formula-results-that-change-with-no-edit)). Neither cache depends on which properties are shown, so the property list stays out. A property the order no longer holds still drops them when it was the image or text preview property: `readBasesSettings()` blanks that setting, which moves the settings JSON. The reorder fast path reads `renderHashExcludingOrder`, which is built on it.
+It decides whether a full render drops the text preview and image caches and, past the first batch, resets `virtualItemCount` and `scrollTop` to 0 (see [Full re-render](#full-re-render)), and so gates the formula-result comparison, whose per-file drops that supersedes (see [Formula results that change with no edit](#formula-results-that-change-with-no-edit)). Neither cache depends on which properties are shown, so the property list stays out. A property the order no longer holds still drops them when it was the text preview property: `readBasesSettings()` blanks that setting, which moves the settings JSON. The image property is never blanked, so hiding it from the order keeps both caches. The reorder fast path reads `renderHashExcludingOrder`, which is built on it.
 
 ### `renderHashExcludingOrder`
 
@@ -193,6 +212,8 @@ A formula reading `now()`, `today()` or `this` changes its result with no edit t
 - **Cards past the window**: not compared. They are built from the current entry when a batch reaches them.
 
 ## Dirty-checking: early-return guard
+
+The first arm of `chooseRenderPath()`:
 
 ```
 renderHash === lastRenderHash
@@ -253,10 +274,11 @@ A change the notes alone made — a note created, deleted, edited into or out of
 - **Why not the pixel position**: a full render rebuilds the rows above at new heights. Measured in Grid before this anchor: an edit lifting a note from below the pane to the front of a modified-time sort kept `scrollTop` but landed 30 cards (6 rows) earlier.
 - **Measured with it**: a note created above the pane, a note moving from below the pane to the front, and the top card itself moving to the front each kept the anchored card at its offset in both layouts (Grid 3000 → 3376 and 3000 → 3426, Masonry within 25px). In Grid the anchored card can move a column sideways, since every later card shifts a slot.
 - **Keyboard delete**: keeps its own successor-focus restore (`deleteRenderPending`), and any delete skips the batch reset through `takeDeletionOnlyChange()`.
+- **Focus**: any other anchored render, this one or a config change's, puts back the focus its rebuild dropped — the card, its ring, or the control focused inside it — through `captureCardFocus()` and `restoreCardFocus()`, without scrolling. A render with no anchor moves the pane itself and restores nothing. See [keyboard-nav.md](keyboard-nav.md#focus-restore-after-a-redraw).
 
 ### Incremental content update (`updateCardsInPlace`)
 
-**Conditions**: `changedPaths > 0` AND `renderHash === lastRenderHash` AND `collapsedHash === lastCollapsedHash` AND `!settingsChanged` AND `!formulasChanged` AND `orderUnchanged` AND `changedCardsKeepGroups()`.
+**Conditions** (the second arm of `chooseRenderPath()`, which asks `changedCardsKeepGroups()` last, only once every other term holds): `changedPaths > 0` AND `renderHash === lastRenderHash` AND `collapsedHash === lastCollapsedHash` AND `!settingsChanged` AND `!formulasChanged` AND `orderUnchanged` AND `changedCardsKeepGroups()`.
 
 - **Hash**: any other hash movement — a forced full render (`invalidateRender()`), a shuffle, a display setting, a group order change — takes the full render even when a note edit shares its update. The path claims no hash: the gate required it unchanged.
 - **Fold set**: a fold set not drawn takes the full render too. A fold drawn surgically has been claimed, so the edit after it stays here.
@@ -268,10 +290,11 @@ Surgically updates only the changed cards:
 3. Rebuild `CardData` for each changed file in the window; an unmounted card keeps it for its next mount
 4. If image changed → full card re-render (image layout affects card height)
 5. If only text/properties changed → update title/subtitle/properties inline
+6. Put back the focus steps 4 and 5 dropped by removing a focused card or property control, read after the load in step 2 (`captureCardFocus()`/`restoreCardFocus()`, see [keyboard-nav.md](keyboard-nav.md#focus-restore-after-a-redraw))
 
 ### Property reorder (`updatePropertyOrder`)
 
-**Conditions**: `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPropertyPairing` AND `orderUnchanged` AND `changedPaths.size === 0` AND `!formulasChanged` AND `collapsedHash === lastCollapsedHash` AND `renderHashExcludingOrder` unchanged.
+**Conditions** (the third arm of `chooseRenderPath()`): `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPropertyPairing` AND `orderUnchanged` AND `changedPaths.size === 0` AND `!formulasChanged` AND `collapsedHash === lastCollapsedHash` AND `renderHashExcludingOrder` unchanged.
 
 The last two conditions keep every other render input that shares the update — a display setting, a Property color, a shuffle, a group order change, a fold set not drawn, a forced full render — on the full render, since this path redraws property rows alone and then claims `renderHash`. See [`renderHashExcludingOrder`](#renderhashexcludingorder).
 
@@ -319,6 +342,8 @@ An in-place reload of the plugin — an update, its settings toggle, the CLI's `
 
 - CSS-only settings NEVER trigger a full re-render — they're applied synchronously and excluded from the render hash.
 - `queueMicrotask` delay between `onDataUpdated()` and `processDataUpdate()` is mandatory — `config.getOrder()` may return stale values without it.
+- No update runs inside a render in progress: while a batch holds `isLoading` or a full render is pending, an update sets `pendingDataUpdate` and is replayed once the batch or the render is done, and no batch starts while a full render is pending. So nothing moves `renderState.version` under a pending full render, and only unload stops one.
+- Which path an update takes is decided in one place, `chooseRenderPath()`. A new path condition goes there, never into one view's `processDataUpdate()`.
 - `lastMtimes` insertion order MUST match `allEntries` order for `orderUnchanged` to work — `detectEntryChanges()` now reads that order directly from the map's key iterator.
 - The render hash carries NO entry data. Any new early-exit condition MUST consult `detectEntryChanges()` output, never the hash, to learn about entry churn.
 - A formula edit reaches `renderHash` through `formulasKey` only, never `settingsHash`, and drops the content caches without resetting the batch or scroll.

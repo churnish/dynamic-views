@@ -1,6 +1,7 @@
 /** Shared render-pipeline logic for Grid and Masonry views: render-hash and
- *  entry-diff computation, plus the DOM-mutating custom-class helpers and the
- *  late-config-recheck timer scheduling. Fast-path dispatch stays in the views. */
+ *  entry-diff computation, the choice of render path an update takes, plus the
+ *  DOM-mutating custom-class helpers and the late-config-recheck timer
+ *  scheduling. Each path's body stays in the views. */
 import { Value, type BasesEntry, type BasesPropertyId } from 'obsidian';
 import type {
   DisplaySettings,
@@ -439,6 +440,78 @@ export function findMovedPaths(
     if (!survived[r]) movedPaths.add(previousPaths[r]);
   }
   return movedPaths;
+}
+
+/** The path an update takes, in the order chooseRenderPath tests them: the early return, the in-place content update, the property reorder fast path, or the full render. */
+export type RenderPath = 'skip' | 'in-place' | 'reorder' | 'full';
+
+/** What chooseRenderPath reads — comparisons each view has already made against the claims of its last full render or property reorder (`renderState.last*`). */
+export interface RenderPathInputs {
+  /** renderHash equals lastRenderHash. */
+  hashUnchanged: boolean;
+  /** renderHashExcludingOrder equals lastRenderHashExcludingOrder, which invalidateRender() clears. */
+  hashExcludingOrderUnchanged: boolean;
+  /** collapsedHash equals lastCollapsedHash. The fold set rides in no render hash, since a surgical collapse or expand draws it without a full render, and every path short of the full render keeps the drawn groups, so each requires it. */
+  foldSetDrawn: boolean;
+  /** changedPaths is non-empty, read after addFormulaResultChanges so a formula result that moved with no edit counts. */
+  hasChangedPaths: boolean;
+  /** detectEntryChanges' orderUnchanged: the same path at every index, which implies the same path set. */
+  orderUnchanged: boolean;
+  /** The view's card container holds drawn children. */
+  containerHasChildren: boolean;
+  /** settingsHash moved from lastSettingsHash; false before the first claim. */
+  settingsChanged: boolean;
+  /** propertySetHash equals lastPropertySetHash; false before the first claim. */
+  propertySetUnchanged: boolean;
+  /** The resolved invertPropertyPairing setting names a property, so pairing depends on position. */
+  invertPropertyPairing: boolean;
+  /** formulaDefinitionsKey() moved from lastFormulasKey; false before the first full render. */
+  formulasChanged: boolean;
+  /** The view's changedCardsKeepGroups() for this update. Called only once every other in-place term holds, since it walks the loaded cards. */
+  changedCardsKeepGroups: () => boolean;
+}
+
+/** Which path an update takes — the one decision both views' processDataUpdate switch on, with each path's body left in the view. */
+export function chooseRenderPath(i: RenderPathInputs): RenderPath {
+  // Nothing the cards show moved. Entry churn feeds no render hash, so the entry terms are tested directly — detectEntryChanges is the only thing that sees it.
+  if (
+    i.hashUnchanged &&
+    i.foldSetDrawn &&
+    i.orderUnchanged &&
+    !i.hasChangedPaths &&
+    i.containerHasChildren
+  ) {
+    return 'skip';
+  }
+  // Only content moved, not paths, settings or order: redraw the changed cards in place. Any other render hash movement — a forced full render, a shuffle, a display setting — needs the full render even when a note edit shares its update, and so do a fold set not drawn and a card whose group the edit changed.
+  if (
+    i.hasChangedPaths &&
+    i.hashUnchanged &&
+    i.foldSetDrawn &&
+    !i.settingsChanged &&
+    !i.formulasChanged &&
+    i.orderUnchanged &&
+    i.changedCardsKeepGroups()
+  ) {
+    return 'in-place';
+  }
+  // The property order is the one render input that moved. Card heights are invariant under a reorder, so neither a full render nor a layout pass is needed.
+  // Compared on renderHashExcludingOrder, not the order-excluding settings hash: updatePropertyOrder redraws only the property rows of mounted cards and then claims renderHash, so any other input sharing the update — a display setting, a Property color, a shuffle, a group order change — would be lost. A title or subtitle property change needs no term of its own: both ride in renderHashExcludingOrder.
+  // invertPropertyPairing makes pairing position-dependent.
+  // orderUnchanged, not just the path set: updatePropertyOrder keeps the cards where they are, and commitMtimes has already recorded a new entry order. A forced full render (popout move, fold-all, hidden replay) needs no term of its own: invalidateRender() cleared lastRenderHashExcludingOrder, so the comparison fails. A fold set not drawn does, since collapsedHash rides in no render hash.
+  if (
+    i.settingsChanged &&
+    i.propertySetUnchanged &&
+    !i.invertPropertyPairing &&
+    i.orderUnchanged &&
+    !i.hasChangedPaths &&
+    !i.formulasChanged &&
+    i.foldSetDrawn &&
+    i.hashExcludingOrderUnchanged
+  ) {
+    return 'reorder';
+  }
+  return 'full';
 }
 
 /** Pending recheck timer ids per caller. Scoped by owner so a burst of no-op

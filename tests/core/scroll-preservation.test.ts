@@ -185,6 +185,21 @@ describe('ScrollPreservation', () => {
     expect(el.scrollTop).toBe(0);
   });
 
+  // A full render places the pane in the task an update replayed after it runs, before any scroll event's frame can save the new place
+  it('makes the next restore write the position recordCurrentPosition saw, with no scroll frame between', () => {
+    raf = installFakeRaf();
+    const harness = makeHarness([leafA]);
+    const el = makeScroller(2000, 300);
+    const preservation = preserve(harness, el);
+    scrollTo(raf, el, 640);
+
+    el.scrollTop = 296;
+    preservation.recordCurrentPosition();
+    el.scrollTop = 0;
+    preservation.restoreAfterRender();
+    expect(el.scrollTop).toBe(296);
+  });
+
   it('stops listening for scrolls once its view unregisters', () => {
     raf = installFakeRaf();
     const harness = makeHarness([leafA]);
