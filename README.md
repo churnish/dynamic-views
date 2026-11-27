@@ -65,8 +65,8 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 Dynamic Views loads external images from your notes to show them on cards:
 
-- Images at URLs in a note's image or icon property, or embedded in a note.
-- `image()` values from the web in properties shown on cards.
+- Images at URLs embedded in a note, or in a note's image or icon property.
+- `image()` or `icon()` values from the web in formula properties shown on cards.
 - Thumbnails of embedded videos from YouTube, if enabled in plugin settings.
 - [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images from the web, if enabled in plugin settings.
 
