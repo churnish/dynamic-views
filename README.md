@@ -55,22 +55,20 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 - [Web Clipper](https://obsidian.md/clipper)
 - [Web viewer](https://obsidian.md/help/plugins/web-viewer)
 
-## Network use
-
-Dynamic Views downloads images from the web only to show them on cards:
-
-- Images at URLs in a note's image or icon property, or embedded in a note.
-- `image()` values from the web in properties shown on cards.
-- [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images from the web.
-- Thumbnails of embedded YouTube videos, from YouTube.
-
-To stop the last two, turn off **Show card link images** or **Show YouTube thumbnails** in **Settings → Dynamic Views → Other**. Nothing else leaves your device.
-
 ## Support
 
 - If you have a question, [start a discussion](https://github.com/churnish/dynamic-views/discussions).
 - To request a feature or report a bug, [open an issue](https://github.com/churnish/dynamic-views/issues).
 - [Contributors are welcome](https://github.com/churnish/dynamic-views#contributing-ov-file).
+
+## Network use
+
+Dynamic Views downloads external images from your notes to show them on cards:
+
+- Images at URLs in a note's image or icon property, or embedded in a note.
+- `image()` values from the web in properties shown on cards.
+- Thumbnails of embedded videos from YouTube, if enabled in plugin settings.
+- [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images from the web, if enabled in plugin settings.
 
 ## Credits
 
