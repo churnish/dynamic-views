@@ -2,16 +2,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   holdKeyboardNavAcrossDelete,
   initializeContainerFocus,
+  isKeyboardNavActive,
   setKeyboardNavActive,
-  type FocusManagedContainer,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/focus-state';
 
 /**
  * initializeContainerFocus owns the two focus events that switch the ring on and off without an arrow key: a Tab into a card turns it on, and focus leaving the view's cards turns it off. Events are dispatched by hand, since jsdom neither sets `relatedTarget` reliably nor matches `:focus-visible`.
  */
 
-function makeView(): FocusManagedContainer {
-  const container: FocusManagedContainer = document.createElement('div');
+function makeView(): HTMLElement {
+  const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
   document.body.appendChild(container);
   return container;
@@ -43,7 +43,7 @@ function focusOut(from: HTMLElement, to: EventTarget | null): void {
 describe('initializeContainerFocus', () => {
   const cleanups: (() => void)[] = [];
 
-  function init(container: FocusManagedContainer): void {
+  function init(container: HTMLElement): void {
     cleanups.push(initializeContainerFocus(container));
   }
 
@@ -59,14 +59,14 @@ describe('initializeContainerFocus', () => {
       const card = makeCard(container);
       matchFocusVisible(card);
       focusIn(card);
-      expect(container._keyboardNavActive).toBe(true);
+      expect(isKeyboardNavActive(container)).toBe(true);
     });
 
     it('leaves the ring off for a focus that is not keyboard-visible, as a click gives', () => {
       const container = makeView();
       init(container);
       focusIn(makeCard(container));
-      expect(container._keyboardNavActive).toBe(false);
+      expect(isKeyboardNavActive(container)).toBe(false);
     });
 
     it('leaves the ring off for the focus an image viewer hands back as it closes', () => {
@@ -76,7 +76,7 @@ describe('initializeContainerFocus', () => {
       matchFocusVisible(card);
       card.dataset.viewerDismissing = 'true';
       focusIn(card);
-      expect(container._keyboardNavActive).toBe(false);
+      expect(isKeyboardNavActive(container)).toBe(false);
     });
 
     it('switches the ring on for a keyboard focus inside a card', () => {
@@ -85,13 +85,13 @@ describe('initializeContainerFocus', () => {
       const card = makeCard(container);
       matchFocusVisible(card);
       focusIn(card.createEl('a'));
-      expect(container._keyboardNavActive).toBe(true);
+      expect(isKeyboardNavActive(container)).toBe(true);
     });
   });
 
   describe('focusout', () => {
     function activeView(): {
-      container: FocusManagedContainer;
+      container: HTMLElement;
       card: HTMLElement;
     } {
       const container = makeView();
@@ -103,7 +103,7 @@ describe('initializeContainerFocus', () => {
     it('keeps the ring on when focus moves to another card in the same view', () => {
       const { container, card } = activeView();
       focusOut(card, makeCard(container));
-      expect(container._keyboardNavActive).toBe(true);
+      expect(isKeyboardNavActive(container)).toBe(true);
     });
 
     it('switches the ring off when focus moves to a card in another view', () => {
@@ -111,26 +111,26 @@ describe('initializeContainerFocus', () => {
       const otherView = makeView();
       init(otherView);
       focusOut(card, makeCard(otherView));
-      expect(container._keyboardNavActive).toBe(false);
+      expect(isKeyboardNavActive(container)).toBe(false);
     });
 
     it('switches the ring off when focus moves to something that is not a card', () => {
       const { container, card } = activeView();
       focusOut(card, document.body.createEl('input'));
-      expect(container._keyboardNavActive).toBe(false);
+      expect(isKeyboardNavActive(container)).toBe(false);
     });
 
     it('switches the ring off when focus leaves for nothing at all', () => {
       const { container, card } = activeView();
       focusOut(card, null);
-      expect(container._keyboardNavActive).toBe(false);
+      expect(isKeyboardNavActive(container)).toBe(false);
     });
 
     it("keeps the ring on while a delete's prompt holds focus", () => {
       const { container, card } = activeView();
       holdKeyboardNavAcrossDelete(container);
       focusOut(card, null);
-      expect(container._keyboardNavActive).toBe(true);
+      expect(isKeyboardNavActive(container)).toBe(true);
     });
   });
 
@@ -147,6 +147,6 @@ describe('initializeContainerFocus', () => {
     const card = makeCard(container);
     matchFocusVisible(card);
     focusIn(card);
-    expect(container._keyboardNavActive).toBe(false);
+    expect(isKeyboardNavActive(container)).toBe(false);
   });
 });

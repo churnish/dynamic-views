@@ -1,10 +1,10 @@
 /** Card fixtures for keyboard navigation: mounted `.card` elements with the `VirtualCardRect`s a view's `getVirtualRects` would hand over for them, and a press helper that runs one arrow key through `handleArrowNavigation`. */
 
+import { handleArrowNavigation } from '../../src/core/keyboard-nav';
 import {
-  handleArrowNavigation,
   toVirtualCardRect,
   type VirtualCardRect,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/nav-target';
 import { makeCard, rect } from './scroll-port';
 
 /** Where a card sits, in the coordinates both its navigation rect and its on-screen rect use. `h` overrides the shared height — rows or columns of differing height need it, since equal heights give equal centerY, which the candidate filter drops before anything can overlap. */

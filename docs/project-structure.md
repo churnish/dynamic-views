@@ -74,7 +74,13 @@ dynamic-views/
 │   │   ├── image-viewer.ts           # Image viewer clone lifecycle, open/close FLIP animation, keyboard scope, history-back wiring
 │   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
 │   │   ├── inline-value-marker.ts    # JSON markers for Bases image() and icon() values, which property rows, list items and the subtitle draw as an image or a Lucide icon
-│   │   ├── keyboard-nav.ts           # Keyboard focus management for cards
+│   │   ├── keyboard-nav/             # Keyboard focus management for cards
+│   │   │   ├── card-reveal.ts        # Brings a navigation target into view: landing edge, scroll, drift correction, the in-flight reveal token
+│   │   │   ├── delete-successor.ts   # Pure resolvers for the card that takes a deleted card's place
+│   │   │   ├── focus-state.ts        # Per-container keyboard-nav state (ring, fade, delete hold) in a WeakMap, held ring, focus listeners, focus-holding test
+│   │   │   ├── index.ts              # Arrow navigation, hover-to-start, modal and image viewer guards; re-exports what the views and the card renderer use
+│   │   │   ├── nav-target.ts         # Pure target maths: navigation rects, which card an arrow key moves to, arrow key test
+│   │   │   └── selectors.ts          # Card selectors more than one module above matches against
 │   │   ├── multi-image-icon.ts       # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
 │   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery) + shared visibility reset IO for multi-image covers and thumbnails
 │   │   ├── notebook-navigator.ts     # Notebook Navigator plugin integration

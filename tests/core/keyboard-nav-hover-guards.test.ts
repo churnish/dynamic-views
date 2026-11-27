@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasOpenViewer } from '../../src/core/image-viewer';
-import {
-  setupHoverKeyboardNavigation,
-  type FocusManagedContainer,
-} from '../../src/core/keyboard-nav';
+import { setupHoverKeyboardNavigation } from '../../src/core/keyboard-nav';
+import { isKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
 import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
 
 // The registry of open image viewers is module state the viewer itself fills, so the guard's cheap check is stubbed here and each test opens or closes it
@@ -15,15 +13,15 @@ vi.mock('../../src/core/image-viewer', () => ({
  * The hover handler listens on the whole document, once per open view, so it sees every arrow typed anywhere in the window. These pin what it leaves alone — editors, modals, an open image viewer, presses with no card in play — and that a DOM-focused card is activated only by its own view's handler.
  */
 
-function makeView(): FocusManagedContainer {
-  const container: FocusManagedContainer = document.createElement('div');
+function makeView(): HTMLElement {
+  const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
   makeScrollPort().appendChild(container);
   return container;
 }
 
 /** The hover handler for `container`, with `hovered` holding hover intent. */
-function attach(container: FocusManagedContainer, hovered: HTMLElement | null) {
+function attach(container: HTMLElement, hovered: HTMLElement | null) {
   const onNavigationStart = vi.fn();
   const handle = setupHoverKeyboardNavigation(
     () => hovered,
@@ -143,7 +141,7 @@ describe('hover keyboard navigation guards', () => {
 
     const e = pressArrowDown();
 
-    expect(container._keyboardNavActive).toBe(true);
+    expect(isKeyboardNavActive(container)).toBe(true);
     expect(e.defaultPrevented).toBe(false);
   });
 
@@ -157,7 +155,7 @@ describe('hover keyboard navigation guards', () => {
 
     pressArrowDown();
 
-    expect(focusedView._keyboardNavActive).toBeUndefined();
-    expect(otherView._keyboardNavActive).toBeUndefined();
+    expect(isKeyboardNavActive(focusedView)).toBe(false);
+    expect(isKeyboardNavActive(otherView)).toBe(false);
   });
 });

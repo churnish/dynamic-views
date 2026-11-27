@@ -16,6 +16,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { TFile } from 'obsidian';
+import { CardViewShared } from '../../src/bases/card-view-shared';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import {
@@ -56,7 +57,20 @@ const proto = DynamicViewsMasonryView.prototype as unknown as {
 const mountVirtualItem = proto.mountVirtualItem;
 const unmountVirtualItem = proto.unmountVirtualItem;
 
-interface MountStub {
+type CullGuardMethods = {
+  isCullExempt: (el: HTMLElement) => boolean;
+  forgetHovered: (el: HTMLElement) => void;
+};
+
+/** The shipped cull guard and hover reset both views' unmountVirtualItem call, for stubs to carry, so the guard under test is the real one. */
+const cullGuardMethods: CullGuardMethods = {
+  isCullExempt: (CardViewShared.prototype as unknown as CullGuardMethods)
+    .isCullExempt,
+  forgetHovered: (CardViewShared.prototype as unknown as CullGuardMethods)
+    .forgetHovered,
+};
+
+interface MountStub extends CullGuardMethods {
   contentCache: {
     textPreviews: WeakMap<TFile, string>;
     images: WeakMap<TFile, ImageOutcome>;
@@ -89,6 +103,7 @@ interface MountStub {
 /** `cardClasses` go on every card the render stub builds, standing in for the format and image-state classes the real renderCard sets. */
 function makeStub(cardClasses: readonly string[] = []): MountStub {
   const stub: MountStub = {
+    ...cullGuardMethods,
     contentCache: {
       textPreviews: new WeakMap(),
       images: new WeakMap(),
@@ -437,6 +452,7 @@ describe('settle anchor cull guard', () => {
   /** Only the fields Grid's unmount reads. */
   function gridStub(settleAnchorPath: string | null) {
     return {
+      ...cullGuardMethods,
       settleAnchorPath,
       isKeyboardNavVisible: () => false,
       focusState: { cardIndex: 0, hoveredEl: null },
@@ -586,7 +602,7 @@ describe('settle anchor cull guard', () => {
 // ---------------------------------------------------------------------------
 
 describe('Grid mountVirtualItem', () => {
-  interface GridMountStub {
+  interface GridMountStub extends CullGuardMethods {
     placeholderEls: Map<VirtualItem, HTMLElement>;
     cardSlots: WeakMap<VirtualItem, HTMLElement>;
     contentCache: {
@@ -646,6 +662,7 @@ describe('Grid mountVirtualItem', () => {
 
   function makeGridMountStub(): GridMountStub {
     return {
+      ...cullGuardMethods,
       placeholderEls: new Map(),
       cardSlots: new WeakMap(),
       contentCache: { textPreviews: new WeakMap(), images: new WeakMap() },

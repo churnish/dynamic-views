@@ -143,7 +143,6 @@ import {
   releaseKeyboardNavHold,
   setCardRingHeld,
   setKeyboardNavActive,
-  type FocusManagedContainer,
   type VirtualCardRect,
 } from '../core/keyboard-nav';
 import {
@@ -1763,7 +1762,7 @@ export class SharedCardRenderer {
 
   /** What an arrow press does to a live page preview, for EVERY path that starts
    *  or continues keyboard navigation. Public because the hover-to-start handler in
-   *  `keyboard-nav.ts` calls `stopImmediatePropagation()` before focusing the hovered
+   *  `keyboard-nav/index.ts` calls `stopImmediatePropagation()` before focusing the hovered
    *  card, so the card's own keydown branch never runs on that press and cannot do
    *  this itself. */
   public handleNavKeyPreview(e: KeyboardEvent, el: HTMLElement): void {
@@ -2359,7 +2358,7 @@ export class SharedCardRenderer {
     keyboardNav?: {
       index: number;
       focusableCardIndex: number;
-      containerRef: { current: FocusManagedContainer | null };
+      containerRef: { current: HTMLElement | null };
       /** A card took focus. Hands over the element with the index it rendered at, because a group collapse renumbers items after a card's closure captured `index`, so the view reads the current index off its own item. */
       onFocusChange?: (cardEl: HTMLElement, renderedIndex: number) => void;
       onHoverStart?: (el: HTMLElement) => void;

@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { TFile, BasesEntry } from 'obsidian';
+import { CardViewShared } from '../../src/bases/card-view-shared';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { SharedCardRenderer } from '../../src/bases/shared-renderer';
@@ -60,6 +61,7 @@ interface UpdateStub {
   devicePixelRatio: number;
   containerEl: HTMLElement;
   focusState: { hoveredEl: HTMLElement | null };
+  forgetHovered: (el: HTMLElement) => void;
   cardRenderer: {
     updateCardContent: ReturnType<typeof vi.fn>;
     abortCardRerenderControllers: ReturnType<typeof vi.fn>;
@@ -90,6 +92,10 @@ function makeStub(): UpdateStub {
     devicePixelRatio: 1,
     containerEl: document.createElement('div'),
     focusState: { hoveredEl: null },
+    // The shipped hover reset Masonry runs on a card it replaces
+    forgetHovered: (
+      CardViewShared.prototype as unknown as Pick<UpdateStub, 'forgetHovered'>
+    ).forgetHovered,
     cardRenderer: {
       updateCardContent: vi.fn(),
       abortCardRerenderControllers: vi.fn(),

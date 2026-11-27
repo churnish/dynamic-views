@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cancelPendingReveal } from '../../src/core/keyboard-nav';
+import { cancelPendingReveal } from '../../src/core/keyboard-nav/card-reveal';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import { makeScrollPort, rect } from '../helpers/scroll-port';
 import {

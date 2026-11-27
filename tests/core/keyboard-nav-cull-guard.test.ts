@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { holdsFocus } from '../../src/core/keyboard-nav';
+import { holdsFocus } from '../../src/core/keyboard-nav/focus-state';
 
 /**
  * Virtual scroll must not cull a card that holds DOM focus — unmounting it

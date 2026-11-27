@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cancelPendingReveal,
   revealIfClipped,
-  setKeyboardNavActive,
-  type FocusManagedContainer,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/card-reveal';
+import { setKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
 import { makeGridRects, pressArrow } from '../helpers/virtual-card-rects';
@@ -22,14 +21,14 @@ const CARD_HEIGHT = 100;
 
 interface Fixture {
   port: HTMLElement;
-  container: FocusManagedContainer;
+  container: HTMLElement;
   card: HTMLElement;
 }
 
 /** A 400px port, and a card `contentTop` down its content whose on-screen top follows the port's scrollTop. */
 function setup(contentTop: number, scrollTop = 0): Fixture {
   const port = makeScrollPort({ rect: rect(0, 0, 80, 400), scrollTop });
-  const container: FocusManagedContainer = document.createElement('div');
+  const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
   port.appendChild(container);
   setKeyboardNavActive(container, true, { animate: false });

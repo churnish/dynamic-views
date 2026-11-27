@@ -54,7 +54,6 @@ import {
   applyCssOnlySettings,
   IMAGE_ASPECT_RATIO_VAR,
   type CardHandle,
-  type CardKeyboardNavHooks,
 } from './shared-renderer';
 import {
   PANE_MULTIPLIER,
@@ -85,21 +84,13 @@ import {
   shouldProcessDataUpdate,
   scrollToGroupIndex,
 } from './utils';
-import {
-  holdsFocus,
-  initializeContainerFocus,
-  resolveSuccessorIndex,
-  setupHoverKeyboardNavigation,
-  toVirtualCardRect,
-  type VirtualCardRect,
-} from '../core/keyboard-nav';
+import { resolveSuccessorIndex } from '../core/keyboard-nav';
 import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
 import type {
   ResolvedSettings,
   LastGroupState,
   ScrollThrottleState,
-  FocusState,
   AnchorScrollState,
   PendingDeleteFocus,
 } from '../types';
@@ -166,8 +157,6 @@ export class DynamicViewsGridView extends CardViewShared {
     listener: null,
     timeoutId: null,
   };
-  private focusState: FocusState = { cardIndex: 0, hoveredEl: null };
-  private focusCleanup: (() => void) | null = null;
 
   // Grid-specific state
   private updateLayoutRef: { current: (() => void) | null } = { current: null };
@@ -182,23 +171,9 @@ export class DynamicViewsGridView extends CardViewShared {
   }
   private feedContainerRef: { current: HTMLElement | null } = { current: null };
   /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the two indices. Declared after the ref it captures, which is never reassigned. */
-  private readonly keyboardNavHooks: CardKeyboardNavHooks = {
-    containerRef: this.feedContainerRef,
-    onFocusChange: (el, renderedIndex) => {
-      this.focusState.cardIndex =
-        this.currentIndexOf(el, renderedIndex) ?? renderedIndex;
-    },
-    onHoverStart: (el) => {
-      this.focusState.hoveredEl = el;
-    },
-    onHoverEnd: () => {
-      this.focusState.hoveredEl = null;
-    },
-    getVirtualRects: () => this.getVirtualRects(),
-    onMountItem: (idx) => this.mountVirtualItemByIndex(idx),
-    onCardDeleteRequested: (path) => this.recordPendingDeleteFocus(path),
-    onCardDeleteSettled: (path) => this.expirePendingDeleteFocus(path),
-  };
+  private readonly keyboardNavHooks = this.createKeyboardNavHooks(
+    this.feedContainerRef
+  );
   private previousVirtualItemCount: number = 0;
   private isUpdatingColumns: boolean = false;
   private lastColumnCount: number = 0;
@@ -220,7 +195,6 @@ export class DynamicViewsGridView extends CardViewShared {
   // Virtual scroll state
   private groupContainers = new Map<string | undefined, HTMLElement>();
   private placeholderEls = new Map<VirtualItem, HTMLElement>();
-  private cachedGroupOffsets = new Map<string | undefined, number>();
   private groupOffsetsDirty = true;
   private hasUserScrolled = false;
   /** How many withScrollPin passes are running — a pass nested in another neither captures nor corrects, since the outer pin measures the whole of it. */
@@ -314,8 +288,7 @@ export class DynamicViewsGridView extends CardViewShared {
           if (item.el) {
             item.handle?.cleanup();
             this.cardResizeObserver?.unobserve(item.el);
-            if (this.focusState.hoveredEl === item.el)
-              this.focusState.hoveredEl = null;
+            this.forgetHovered(item.el);
           }
           const placeholder = this.placeholderEls.get(item);
           if (placeholder) {
@@ -529,11 +502,6 @@ export class DynamicViewsGridView extends CardViewShared {
     this.claimDrawnFoldSet();
   }
 
-  /** Whether this view has grouped data */
-  public get isGrouped(): boolean {
-    return hasGroupBy(this.config) && (this.data?.groupedData?.length ?? 0) > 0;
-  }
-
   // #endregion Group collapse/expand
   // #region Batch sizing
   /** Calculate batch size based on current column count */
@@ -623,13 +591,9 @@ export class DynamicViewsGridView extends CardViewShared {
 
     this.registerSharedListeners(pluginSettings);
 
-    // Setup hover-to-start keyboard navigation
-    this.keyboardNav = setupHoverKeyboardNavigation(
-      () => this.focusState.hoveredEl,
-      () => this.feedContainerRef.current,
-      (e, cardEl) => this.cardRenderer.handleNavigationStart(e, cardEl)
+    this.registerKeyboardNavigation((e, cardEl) =>
+      this.cardRenderer.handleNavigationStart(e, cardEl)
     );
-    this.register(this.keyboardNav.cleanup);
 
     // Confine drag text selection to the card it started in
     this.selectionScoping = setupSelectionScoping(() => this.containerEl);
@@ -969,13 +933,9 @@ export class DynamicViewsGridView extends CardViewShared {
       const queryScopeChanged = this.consumeQueryScopeChange();
       const userChangedQuery = searchChanged || queryScopeChanged;
 
-      // Whether THIS render is the one a delete is waiting for. Resolved here,
-      // from the full result: virtualItems holds only the rendered window — 40 of
-      // 3808 entries, measured — so it would report the deleted card as still
-      // present on nearly every delete.
+      // Whether THIS render is the one a delete is waiting for, resolved here from the full result
       const pending = this.pendingDeleteFocus;
-      const deleteRenderPending =
-        !!pending && !allEntries.some((e) => e.file.path === pending.path);
+      const deleteRenderPending = this.isDeleteRender(allEntries);
       // A delete made anywhere else — the card menu, the file explorer, sync — must not move the pane either. Read before commitMtimes, which forgets the previous path set.
       const deletionOnly = this.takeDeletionOnlyChange(allEntries);
       // A change the notes alone made — a note created, deleted or edited into or out of the filters, or edited so the sort moves it — anchors too, on the topmost card the change left in place (not one whose content changed: a `this` formula changes every card), so the cards on screen stay put even when a note lands above them or leaves for the front. Native views keep only the pixel position, and a full render rebuilds the rows above at new heights, so the pixel position alone can land rows away. A keyboard delete keeps its own successor-focus restore.
@@ -1416,9 +1376,7 @@ export class DynamicViewsGridView extends CardViewShared {
       const feedEl = this.containerEl.createDiv(
         `dynamic-views-grid${isGrouped ? ' bases-cards-container' : ''}`
       );
-      this.feedContainerRef.current = feedEl;
-      // Hover-to-start binds here, the first point its container exists; later renders make this a no-op.
-      this.keyboardNav?.reattach();
+      this.bindKeyboardNavContainer(this.feedContainerRef, feedEl);
 
       // Set min-height to match saved scroll height so scrollTop isn't clamped.
       // Grid has no explicit container height (unlike Masonry's --masonry-height).
@@ -1426,10 +1384,6 @@ export class DynamicViewsGridView extends CardViewShared {
       if (useDeferredMount) {
         feedEl.style.minHeight = `${this.deferredMountState!.height}px`;
       }
-
-      // Initialize focus management on container (cleanup previous first)
-      this.focusCleanup?.();
-      this.focusCleanup = initializeContainerFocus(feedEl);
 
       // One context for every group this render transforms, so a grouped view resolves its property lists and backlink index once rather than once per group
       const cardDataContext = createCardDataContext(
@@ -1920,10 +1874,7 @@ export class DynamicViewsGridView extends CardViewShared {
       // this without deleteRenderPending would move focus and pin the scroll on a
       // render that removed nothing. Ahead of checkAndLoadMore, which can start a
       // batch append and renumber the group index this reads.
-      if (deleteRenderPending && pending) {
-        this.restoreFocusAfterDelete(pending);
-        if (this.pendingDeleteFocus === pending) this.clearPendingDeleteFocus();
-      }
+      if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
 
       // Re-check pane fill — preserved height inflates scrollHeight,
       // masking underfill from the initial checkAndLoadMore in setupInfiniteScroll
@@ -2798,23 +2749,8 @@ export class DynamicViewsGridView extends CardViewShared {
 
   private unmountVirtualItem(item: VirtualItem): void {
     if (!item.el) return;
-    // A card that holds focus while the ring shows must survive the cull: unmounting it drops focus to body, and the focusout handler then clears the ring. One extra mounted card is far cheaper than the state a post-hoc focus restore would need.
-    // A card holding focus with no ring — focused by a click, or handed focus by the image viewer's close — culls normally: there is no ring to lose, and keeping it left it mounted indefinitely, ahead of its row on the way back.
-    // holdsFocus covers a focused link inside the card, not just the card.
-    // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
-    if (
-      (this.isKeyboardNavVisible() && holdsFocus(item.el)) ||
-      (this.settleAnchorPath != null &&
-        item.el.dataset.path === this.settleAnchorPath) ||
-      (this.idleTopLeftPath != null &&
-        item.el.dataset.path === this.idleTopLeftPath) ||
-      (this.motionTopLeftPath != null &&
-        item.el.dataset.path === this.motionTopLeftPath)
-    )
-      return;
-    if (this.focusState.hoveredEl === item.el) {
-      this.focusState.hoveredEl = null;
-    }
+    if (this.isCullExempt(item.el)) return;
+    this.forgetHovered(item.el);
 
     // What the card knew about its shape, kept for the remount's row seed. Inline reads only: no layout mid-scroll.
     const remembered = rememberedRatiosOf(item.el);
@@ -3931,17 +3867,6 @@ export class DynamicViewsGridView extends CardViewShared {
   /** The container `setKeyboardNavActive` and the roving-tabindex system key off. */
   protected getKeyboardNavContainer(): HTMLElement | null {
     return this.feedContainerRef.current;
-  }
-
-  private getVirtualRects(): VirtualCardRect[] {
-    return this.virtualItems.map((item, arrayIndex) =>
-      // x is already absolute (groups span full width via subgrid). The group offset converts the group-local y to absolute; without it, all groups overlap near y=0.
-      toVirtualCardRect(
-        item,
-        arrayIndex,
-        this.cachedGroupOffsets.get(item.groupKey) ?? 0
-      )
-    );
   }
 
   protected mountVirtualItemByIndex(arrayIndex: number): HTMLElement | null {

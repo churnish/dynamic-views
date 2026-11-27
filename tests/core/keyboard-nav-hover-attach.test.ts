@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  setupHoverKeyboardNavigation,
-  type FocusManagedContainer,
-} from '../../src/core/keyboard-nav';
+import { setupHoverKeyboardNavigation } from '../../src/core/keyboard-nav';
 
 /**
  * setupHoverKeyboardNavigation used to poll for its container ref via a
@@ -11,8 +8,8 @@ import {
  * forever. It now binds only once the view calls reattach() after creating
  * its container, and never polls.
  */
-function buildGridContainer(): FocusManagedContainer {
-  const container: FocusManagedContainer = document.createElement('div');
+function buildGridContainer(): HTMLElement {
+  const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
   document.body.appendChild(container);
   return container;
@@ -66,7 +63,7 @@ describe('setupHoverKeyboardNavigation container attach', () => {
 
   it('binds once the container exists and reattach() runs, focusing the hovered card', () => {
     const onNavigationStart = vi.fn();
-    let container: FocusManagedContainer | null = null;
+    let container: HTMLElement | null = null;
     let hoveredCard: HTMLElement | null = null;
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
@@ -88,7 +85,7 @@ describe('setupHoverKeyboardNavigation container attach', () => {
 
   it('reattaching more than once still yields exactly one call per keydown', () => {
     const onNavigationStart = vi.fn();
-    let container: FocusManagedContainer | null = null;
+    let container: HTMLElement | null = null;
     let hoveredCard: HTMLElement | null = null;
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,
@@ -115,7 +112,7 @@ describe('setupHoverKeyboardNavigation container attach', () => {
 
   it('stops responding to keydown after cleanup', () => {
     const onNavigationStart = vi.fn();
-    let container: FocusManagedContainer | null = null;
+    let container: HTMLElement | null = null;
     let hoveredCard: HTMLElement | null = null;
     handle = setupHoverKeyboardNavigation(
       () => hoveredCard,

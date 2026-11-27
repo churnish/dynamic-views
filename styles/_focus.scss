@@ -56,9 +56,9 @@
    the browser decides and we cannot correct: WebKit does not carry it across a
    script-driven focus(), so arrow navigation drew no ring on iPadOS, and it
    fires for the focus that lands on a card when an image viewer is dismissed
-   with Escape, ringing a card the user never navigated to. keyboard-nav.ts
+   with Escape, ringing a card the user never navigated to. keyboard-nav/focus-state.ts
    owns the state instead and still consults :focus-visible to catch Tab. */
-// `.dynamic-views-ring-held` keeps the ring on a card whose delete confirmation has taken focus off it — see setCardRingHeld in keyboard-nav.ts.
+// `.dynamic-views-ring-held` keeps the ring on a card whose delete confirmation has taken focus off it — see setCardRingHeld in keyboard-nav/focus-state.ts.
 body
   .dynamic-views-keyboard-nav
   .card:is(:focus, .dynamic-views-ring-held)::after {
@@ -89,7 +89,7 @@ body
    key rather than following it.
    The ring and the card border are one box-shadow on a shared `.card::after`,
    so they cannot carry separate transitions — the shared one is killed for as
-   long as navigation is running, and keyboard-nav.ts lifts the suppression with
+   long as navigation is running, and keyboard-nav/focus-state.ts lifts the suppression with
    `.dynamic-views-keyboard-nav-fading` for the length of the fade in.
    The fade out needs no counterpart: deactivation removes the container class,
    so this rule stops matching and the base transition on `.card::after` runs. */

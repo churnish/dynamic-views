@@ -55,7 +55,6 @@ import {
   clearViewContainerStyles,
   applyCssOnlySettings,
   type CardHandle,
-  type CardKeyboardNavHooks,
 } from './shared-renderer';
 import { getCachedAspectRatio } from '../core/image-loader';
 import {
@@ -93,13 +92,7 @@ import {
   shouldProcessDataUpdate,
   scrollToGroupIndex,
 } from './utils';
-import {
-  findNearestIndex,
-  holdsFocus,
-  initializeContainerFocus,
-  setupHoverKeyboardNavigation,
-  toVirtualCardRect,
-} from '../core/keyboard-nav';
+import { findNearestIndex } from '../core/keyboard-nav';
 import { setupSelectionScoping } from '../core/text-selection';
 import { ScrollPreservation, getLeafProps } from '../core/scroll-preservation';
 import type {
@@ -107,7 +100,6 @@ import type {
   LayoutSource,
   LastGroupState,
   ScrollThrottleState,
-  FocusState,
   AnchorScrollState,
   MountEstimateProfile,
   PendingDeleteFocus,
@@ -172,8 +164,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     listener: null,
     timeoutId: null,
   };
-  private focusState: FocusState = { cardIndex: 0, hoveredEl: null };
-  private focusCleanup: (() => void) | null = null;
 
   // Masonry-specific state
   private updateLayoutRef: {
@@ -202,45 +192,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private scrollResizeObserver: ResizeObserver | null = null;
   private containerRef: { current: HTMLElement | null } = { current: null };
   /** The keyboard navigation hooks every card shares, built once per view rather than once per card per mount — renderCard adds only the two indices. Declared after the ref it captures, which is never reassigned. */
-  private readonly keyboardNavHooks: CardKeyboardNavHooks = {
-    containerRef: this.containerRef,
-    onFocusChange: (el, renderedIndex) => {
-      this.focusState.cardIndex =
-        this.currentIndexOf(el, renderedIndex) ?? renderedIndex;
-    },
-    onHoverStart: (el) => {
-      this.focusState.hoveredEl = el;
-    },
-    onHoverEnd: () => {
-      this.focusState.hoveredEl = null;
-    },
-    getVirtualRects: () => {
-      // Group ordinals are display-order positions among distinct group
-      // keys — including the "no value" group's own key — so a grouped
-      // view's boundary walk (findColumnOnlyVerticalTarget /
-      // findColumnOnlyHorizontalTarget) never conflates that group with an
-      // actually ungrouped view, which has nothing to walk into.
-      const groupOrdinals = this.isGrouped
-        ? new Map<string | undefined, number>()
-        : null;
-      return this.virtualItems.map((v) => {
-        let group: number | undefined;
-        if (groupOrdinals) {
-          group = groupOrdinals.get(v.groupKey) ?? groupOrdinals.size;
-          groupOrdinals.set(v.groupKey, group);
-        }
-        return toVirtualCardRect(
-          v,
-          v.index,
-          this.cachedGroupOffsets.get(v.groupKey) ?? 0,
-          group
-        );
-      });
-    },
-    onMountItem: (idx) => this.mountVirtualItemByIndex(idx),
-    onCardDeleteRequested: (path) => this.recordPendingDeleteFocus(path),
-    onCardDeleteSettled: (path) => this.expirePendingDeleteFocus(path),
-  };
+  private readonly keyboardNavHooks = this.createKeyboardNavHooks(
+    this.containerRef
+  );
   private previousVirtualItemCount: number = 0;
   private layoutResizeObserver: ResizeObserver | null = null;
   private cardResizeObserver: ResizeObserver | null = null;
@@ -277,7 +231,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
    *  at scroll-idle reads the most recent value, which is always the correct
    *  target width regardless of when the deferral was scheduled. */
   private pendingResizeWidth: number | null = null;
-  private cachedGroupOffsets: Map<string | undefined, number> = new Map();
   private groupOffsetsDirty = true;
   private lastLayoutCardWidth: number = 0;
   private lastLayoutColumnCount: number = 0;
@@ -338,9 +291,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
           item.handle?.cleanup();
           if (item.el) {
             this.cardResizeObserver?.unobserve(item.el);
-            if (this.focusState.hoveredEl === item.el) {
-              this.focusState.hoveredEl = null;
-            }
+            this.forgetHovered(item.el);
           }
         }
         this.virtualItems = this.virtualItems.filter(
@@ -599,11 +550,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     return true;
   }
 
-  /** Whether this view has grouped data */
-  public get isGrouped(): boolean {
-    return hasGroupBy(this.config) && (this.data?.groupedData?.length ?? 0) > 0;
-  }
-
   // #endregion Group collapse/expand
   // #region WebKit momentum guard
   private isWebKitCoasting(): boolean {
@@ -743,13 +689,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     this.registerSharedListeners(pluginSettings);
 
-    // Setup hover-to-start keyboard navigation
-    this.keyboardNav = setupHoverKeyboardNavigation(
-      () => this.focusState.hoveredEl,
-      () => this.containerRef.current,
-      (e, cardEl) => this.cardRenderer.handleNavigationStart(e, cardEl)
+    this.registerKeyboardNavigation((e, cardEl) =>
+      this.cardRenderer.handleNavigationStart(e, cardEl)
     );
-    this.register(this.keyboardNav.cleanup);
 
     // Confine drag text selection to the card it started in
     this.selectionScoping = setupSelectionScoping(() => this.containerEl);
@@ -982,13 +924,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
       const queryScopeChanged = this.consumeQueryScopeChange();
       const userChangedQuery = searchChanged || queryScopeChanged;
 
-      // Whether THIS render is the one a delete is waiting for. Resolved here,
-      // from the full result: virtualItems holds only the rendered window — 40 of
-      // 3808 entries, measured — so it would report the deleted card as still
-      // present on nearly every delete.
+      // Whether THIS render is the one a delete is waiting for, resolved here from the full result
       const pending = this.pendingDeleteFocus;
-      const deleteRenderPending =
-        !!pending && !allEntries.some((e) => e.file.path === pending.path);
+      const deleteRenderPending = this.isDeleteRender(allEntries);
       // A delete made anywhere else — the card menu, the file explorer, sync — must not move the pane either. Read before commitMtimes, which forgets the previous path set.
       const deletionOnly = this.takeDeletionOnlyChange(allEntries);
       // A change the notes alone made — a note created, deleted or edited into or out of the filters, or edited so the sort moves it — anchors too, on the topmost card the change left in place (not one whose content changed: a `this` formula changes every card), so the cards on screen stay put even when a note lands above them or leaves for the front. Native views keep only the pixel position, and a full render rebuilds the rows above at new heights, so the pixel position alone can land rows away. A keyboard delete keeps its own successor-focus restore.
@@ -1400,13 +1338,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.masonryContainer = this.containerEl.createDiv(
         `dynamic-views-masonry${isGrouped ? ' bases-cards-container' : ' masonry-container'}`
       );
-      this.containerRef.current = this.masonryContainer;
-      // Hover-to-start binds here, the first point its container exists; later renders make this a no-op.
-      this.keyboardNav?.reattach();
-
-      // Initialize focus management on container (cleanup previous first)
-      this.focusCleanup?.();
-      this.focusCleanup = initializeContainerFocus(this.masonryContainer);
+      this.bindKeyboardNavContainer(this.containerRef, this.masonryContainer);
 
       // Setup masonry layout
 
@@ -1672,10 +1604,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       // would discard a record whose own render has not happened yet, and running
       // this without deleteRenderPending would move focus and pin the scroll on a
       // render that removed nothing.
-      if (deleteRenderPending && pending) {
-        this.restoreFocusAfterDelete(pending);
-        if (this.pendingDeleteFocus === pending) this.clearPendingDeleteFocus();
-      }
+      if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
     })().catch((e) => console.error('Dynamic Views: render failed', e));
   }
   // #endregion Data processing
@@ -3288,21 +3217,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private unmountVirtualItem(item: VirtualItem): void {
     const el = item.el;
     if (!el) return;
-    // A card holding focus survives the cull only while the ring shows, since unmounting it drops focus to body and the focusout handler clears the ring; one focused by a click, or handed focus by the image viewer's close, has no ring to lose, and keeping it left it mounted indefinitely, ahead of its row on the way back.
-    // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
-    if (
-      (this.isKeyboardNavVisible() && holdsFocus(el)) ||
-      (this.settleAnchorPath != null &&
-        el.dataset.path === this.settleAnchorPath) ||
-      (this.idleTopLeftPath != null &&
-        el.dataset.path === this.idleTopLeftPath) ||
-      (this.motionTopLeftPath != null &&
-        el.dataset.path === this.motionTopLeftPath)
-    )
-      return;
-    if (this.focusState.hoveredEl === el) {
-      this.focusState.hoveredEl = null;
-    }
+    if (this.isCullExempt(el)) return;
+    this.forgetHovered(el);
     item.handle?.cleanup();
     this.cardRenderer.abortCardRerenderControllers(el);
     if (el.classList.contains(CONTENT_HIDDEN_CLASS)) {
@@ -3930,9 +3846,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         item.entry = freshEntry;
 
         if (item.el && SharedCardRenderer.hasImageChanged(oldCard, newCard)) {
-          if (this.focusState.hoveredEl === item.el) {
-            this.focusState.hoveredEl = null;
-          }
+          this.forgetHovered(item.el);
           item.handle?.cleanup();
           this.cardRenderer.abortCardRerenderControllers(item.el);
           this.cardResizeObserver?.unobserve(item.el);

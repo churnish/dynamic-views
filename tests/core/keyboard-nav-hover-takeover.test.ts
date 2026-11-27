@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setupHoverKeyboardNavigation } from '../../src/core/keyboard-nav';
 import {
   cancelPendingReveal,
   revealIfClipped,
-  setupHoverKeyboardNavigation,
-  type FocusManagedContainer,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/card-reveal';
+import {
+  isKeyboardNavActive,
+  setKeyboardNavActive,
+} from '../../src/core/keyboard-nav/focus-state';
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
 
@@ -13,8 +16,8 @@ import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
  */
 
 /** A Grid container in a 400px port, or loose in the document when `port` is false, so no ancestor scrolls. */
-function makeView(port = true): FocusManagedContainer {
-  const container: FocusManagedContainer = document.createElement('div');
+function makeView(port = true): HTMLElement {
+  const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
   (port ? makeScrollPort() : document.body).appendChild(container);
   return container;
@@ -23,13 +26,13 @@ function makeView(port = true): FocusManagedContainer {
 /** A view whose ring shows on a card at `focusedTop`, and the hover handler for the view `hoverView` names — this one when omitted — with that view's card at 200 holding hover intent. */
 function setup(
   focusedTop: number,
-  options: { port?: boolean; hoverView?: FocusManagedContainer } = {}
+  options: { port?: boolean; hoverView?: HTMLElement } = {}
 ) {
   const container = makeView(options.port);
   const focused = makeCard(container, rect(0, focusedTop, 80, 60));
   const hoverView = options.hoverView ?? container;
   const hovered = makeCard(hoverView, rect(0, 200, 80, 60));
-  container._keyboardNavActive = true;
+  setKeyboardNavActive(container, true);
   focused.focus();
   const onNavigationStart = vi.fn();
   let hoveredCard: HTMLElement | null = hovered;
@@ -133,7 +136,7 @@ describe('hovered card takes an arrow press from a ring off the pane', () => {
     cleanup = handle.cleanup;
     pressArrowDown();
     expect(document.activeElement).toBe(hovered);
-    expect(hoverView._keyboardNavActive).toBe(true);
+    expect(isKeyboardNavActive(hoverView)).toBe(true);
   });
 
   it("leaves another view's ring its press while any of it is in view", () => {
@@ -143,7 +146,7 @@ describe('hovered card takes an arrow press from a ring off the pane', () => {
     pressArrowDown();
     expect(document.activeElement).toBe(focused);
     expect(onNavigationStart).not.toHaveBeenCalled();
-    expect(hoverView._keyboardNavActive).toBeUndefined();
+    expect(isKeyboardNavActive(hoverView)).toBe(false);
   });
 
   it('keeps the press with a ring whose reveal is still bringing it in, until that reveal ends', () => {

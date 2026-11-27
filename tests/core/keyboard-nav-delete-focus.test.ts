@@ -3,7 +3,7 @@ import {
   findNearestIndex,
   resolveEmptiedGroupSuccessor,
   resolveSuccessorIndex,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/delete-successor';
 
 /**
  * Deleting a card moves the ring to whichever card takes its place, inside the

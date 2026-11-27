@@ -43,6 +43,7 @@ import { createBasesConfigStub } from '../helpers/bases-config';
 import { flushMicrotasks } from '../helpers/async';
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
 import { REDRAW_NO_FADE_CLASS } from '../../src/core/image-loader';
+import { setKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
 import { installFakeRaf } from '../helpers/frame-queue';
 import {
   lastRenderedKind,
@@ -2092,9 +2093,7 @@ describe('scheduleResizeSettle', () => {
       });
       card.tabIndex = -1;
       card.focus();
-      (
-        view.containerEl as HTMLElement & { _keyboardNavActive?: boolean }
-      )._keyboardNavActive = true;
+      setKeyboardNavActive(view.containerEl, true);
       view.getKeyboardNavContainer = () => view.containerEl;
 
       expect(view.resizeRestoreAnchorPath()).toBe('focused.md');
@@ -2120,7 +2119,7 @@ describe('visiblyFocusedCardPath', () => {
     visiblyFocusedCardPath(): string | null;
   }
 
-  /** A DOM-focused card inside a container carrying `_keyboardNavActive` as given — the same flag setKeyboardNavActive toggles. */
+  /** A DOM-focused card inside a container whose keyboard nav is active as given. */
   function focusView(navActive: boolean): {
     view: FocusView;
     card: HTMLElement;
@@ -2133,9 +2132,7 @@ describe('visiblyFocusedCardPath', () => {
     card.dataset.path = 'a.md';
     containerEl.appendChild(card);
     card.focus();
-    (
-      containerEl as HTMLElement & { _keyboardNavActive?: boolean }
-    )._keyboardNavActive = navActive;
+    setKeyboardNavActive(containerEl, navActive);
     const view = Object.assign(Object.create(CardViewShared.prototype), {
       containerEl,
       getKeyboardNavContainer: () => containerEl,
@@ -2156,6 +2153,82 @@ describe('visiblyFocusedCardPath', () => {
     const { view, card } = focusView(true);
     expect(document.activeElement).toBe(card);
     expect(view.visiblyFocusedCardPath()).toBe('a.md');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// isCullExempt — the cull guard both views' unmountVirtualItem ask first
+// ---------------------------------------------------------------------------
+
+describe('isCullExempt', () => {
+  interface CullView {
+    settleAnchorPath: string | null;
+    idleTopLeftPath: string | null;
+    motionTopLeftPath: string | null;
+    getKeyboardNavContainer(): HTMLElement | null;
+    isCullExempt(el: HTMLElement): boolean;
+  }
+
+  /** A view whose keyboard-nav container holds one card at `a.md`, with nothing recorded and the ring off. */
+  function cullView(): {
+    view: CullView;
+    container: HTMLElement;
+    card: HTMLElement;
+  } {
+    const container = document.body.appendChild(document.createElement('div'));
+    const card = container.appendChild(document.createElement('div'));
+    card.className = 'card';
+    card.tabIndex = -1;
+    card.dataset.path = 'a.md';
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      settleAnchorPath: null,
+      idleTopLeftPath: null,
+      motionTopLeftPath: null,
+      getKeyboardNavContainer: () => container,
+    }) as CullView;
+    return { view, container, card };
+  }
+
+  afterEach(() => document.body.replaceChildren());
+
+  it('spares the focused card while the ring shows', () => {
+    const { view, container, card } = cullView();
+    card.focus();
+    setKeyboardNavActive(container, true);
+    expect(view.isCullExempt(card)).toBe(true);
+  });
+
+  // A card focused by a click, or handed focus by the image viewer's close, has no ring to lose
+  it('culls the focused card while the ring is off', () => {
+    const { view, card } = cullView();
+    card.focus();
+    expect(view.isCullExempt(card)).toBe(false);
+  });
+
+  it('culls an unfocused card while the ring shows', () => {
+    const { view, container, card } = cullView();
+    setKeyboardNavActive(container, true);
+    expect(view.isCullExempt(card)).toBe(false);
+  });
+
+  it.each([
+    'settleAnchorPath',
+    'idleTopLeftPath',
+    'motionTopLeftPath',
+  ] as const)('spares the unfocused card %s names, ring off', (anchor) => {
+    const { view, card } = cullView();
+    view[anchor] = 'a.md';
+    expect(view.isCullExempt(card)).toBe(true);
+  });
+
+  it.each([
+    'settleAnchorPath',
+    'idleTopLeftPath',
+    'motionTopLeftPath',
+  ] as const)('culls a card %s does not name', (anchor) => {
+    const { view, card } = cullView();
+    view[anchor] = 'other.md';
+    expect(view.isCullExempt(card)).toBe(false);
   });
 });
 

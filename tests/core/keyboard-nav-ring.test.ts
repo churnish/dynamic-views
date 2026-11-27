@@ -1,26 +1,26 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  isKeyboardNavActive,
   setKeyboardNavActive,
-  type FocusManagedContainer,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/focus-state';
 
 /**
  * The focus ring cannot rely on `:focus-visible` — WebKit does not carry that
  * state across a script-driven `focus()`, which is all arrow navigation does.
  * The container class is what the ring keys on instead, so it must track the
- * property exactly.
+ * container's state exactly.
  */
 describe('setKeyboardNavActive', () => {
-  let container: FocusManagedContainer;
+  let container: HTMLElement;
 
   beforeEach(() => {
     container = document.createElement('div');
     container.className = 'dynamic-views-grid';
   });
 
-  it('sets both the property and the class the ring keys on', () => {
+  it('sets both the state and the class the ring keys on', () => {
     setKeyboardNavActive(container, true);
-    expect(container._keyboardNavActive).toBe(true);
+    expect(isKeyboardNavActive(container)).toBe(true);
     expect(container.classList.contains('dynamic-views-keyboard-nav')).toBe(
       true
     );
@@ -29,7 +29,7 @@ describe('setKeyboardNavActive', () => {
   it('clears both together', () => {
     setKeyboardNavActive(container, true);
     setKeyboardNavActive(container, false);
-    expect(container._keyboardNavActive).toBe(false);
+    expect(isKeyboardNavActive(container)).toBe(false);
     expect(container.classList.contains('dynamic-views-keyboard-nav')).toBe(
       false
     );

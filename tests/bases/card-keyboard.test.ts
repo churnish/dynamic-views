@@ -10,11 +10,14 @@ import type { BasesEntry } from 'obsidian';
 import { SharedCardRenderer } from '../../src/bases/shared-renderer';
 import type { CardData, CardHandle } from '../../src/core/card-data';
 import {
+  isKeyboardNavActive,
+  readKeyboardNavHold,
   setKeyboardNavActive,
+} from '../../src/core/keyboard-nav/focus-state';
+import {
   toVirtualCardRect,
-  type FocusManagedContainer,
   type VirtualCardRect,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/nav-target';
 import { VIEW_DEFAULTS } from '../../src/constants';
 import type { ResolvedSettings } from '../../src/types';
 import { flushMicrotasks } from '../helpers/async';
@@ -95,7 +98,7 @@ type TestApp = ReturnType<typeof makeApp>;
 interface Fixture {
   app: TestApp;
   renderer: SharedCardRenderer;
-  container: FocusManagedContainer;
+  container: HTMLElement;
   handles: CardHandle[];
   cards: HTMLElement[];
   hooks: {
@@ -117,7 +120,7 @@ function renderRow(
   const renderer = new SharedCardRenderer(app as never, {} as never, {
     current: null,
   });
-  const container = document.createElement('div') as FocusManagedContainer;
+  const container = document.createElement('div');
   container.className = 'dynamic-views-grid';
   document.body.appendChild(container);
   const containerRef = { current: container };
@@ -260,7 +263,7 @@ describe('card keydown: Escape', () => {
 
     press(cards[0], 'Escape');
 
-    expect(container._keyboardNavActive).toBe(false);
+    expect(isKeyboardNavActive(container)).toBe(false);
     expect(container.classList.contains('dynamic-views-keyboard-nav')).toBe(
       false
     );
@@ -278,7 +281,7 @@ describe('card keydown: arrows', () => {
 
     expect(event.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(cards[1]);
-    expect(container._keyboardNavActive).toBe(true);
+    expect(isKeyboardNavActive(container)).toBe(true);
     // The target's own focus listener is the one report; the navigate callback no longer makes a second
     expect(hooks.onFocusChange).toHaveBeenCalledTimes(1);
     expect(hooks.onFocusChange).toHaveBeenCalledWith(cards[1], 1);
@@ -408,10 +411,10 @@ describe('card delete key', () => {
 
     expect(handled).toBe(false);
     expect(hooks.onCardDeleteRequested).toHaveBeenCalledWith('Note 0.md');
-    expect(container._navDeleteHold).toBe(true);
+    expect(readKeyboardNavHold(container).held).toBe(true);
     expect(cards[0].classList.contains(RING_HELD_CLASS)).toBe(true);
     // The modal's focusout from the card left the ring on
-    expect(container._keyboardNavActive).toBe(true);
+    expect(isKeyboardNavActive(container)).toBe(true);
   });
 
   it('settles a confirmed delete: drops the held ring, keeps the hold to its ceiling and reports the settle', async () => {
@@ -421,8 +424,8 @@ describe('card delete key', () => {
     await flushMicrotasks();
 
     expect(cards[0].classList.contains(RING_HELD_CLASS)).toBe(false);
-    expect(container._navDeleteHold).toBe(true);
-    expect(container._navDeleteHoldTimer).toBeDefined();
+    expect(readKeyboardNavHold(container).held).toBe(true);
+    expect(readKeyboardNavHold(container).ceilingArmed).toBe(true);
     expect(hooks.onCardDeleteSettled).toHaveBeenCalledWith('Note 0.md');
     expect(hooks.onCardDeleteRequested).not.toHaveBeenCalledWith(null);
   });
@@ -434,7 +437,7 @@ describe('card delete key', () => {
     await flushMicrotasks();
 
     expect(hooks.onCardDeleteRequested).toHaveBeenLastCalledWith(null);
-    expect(container._navDeleteHold).toBe(false);
+    expect(readKeyboardNavHold(container).held).toBe(false);
     expect(cards[0].classList.contains(RING_HELD_CLASS)).toBe(false);
     expect(document.activeElement).toBe(cards[0]);
     expect(hooks.onCardDeleteSettled).not.toHaveBeenCalled();
@@ -448,7 +451,7 @@ describe('card delete key', () => {
     await flushMicrotasks();
 
     expect(hooks.onCardDeleteRequested).toHaveBeenLastCalledWith(null);
-    expect(container._navDeleteHold).toBe(false);
+    expect(readKeyboardNavHold(container).held).toBe(false);
     expect(cards[0].classList.contains(RING_HELD_CLASS)).toBe(false);
     expect(document.activeElement).toBe(cards[0]);
     expect(hooks.onCardDeleteSettled).not.toHaveBeenCalled();

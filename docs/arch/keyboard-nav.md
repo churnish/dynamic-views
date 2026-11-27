@@ -14,7 +14,12 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 
 | File | Role |
 |---|---|
-| [keyboard-nav.ts](../../src/core/keyboard-nav.ts) | Core module: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `initializeContainerFocus()` (focusout handler), `isArrowKey()`, `isImageViewerBlockingNav()`, `holdsFocus()` (virtual-scroll cull guard), `holdKeyboardNavAcrossDelete()`/`lapseKeyboardNavHold()`/`releaseKeyboardNavHold()` (delete hold), `setCardRingHeld()` (ring without focus), `resolveSuccessorIndex()`/`findNearestIndex()` (delete successor resolvers). |
+| [keyboard-nav/index.ts](../../src/core/keyboard-nav/index.ts) | Entry point the views and the card renderer import from: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `isImageViewerBlockingNav()`, the modal guard, and re-exports of the folder's public API. |
+| [keyboard-nav/nav-target.ts](../../src/core/keyboard-nav/nav-target.ts) | Pure target maths: `VirtualCardRect`, `toVirtualCardRect()`, `findNavigationTarget()` and its row and column-only walkers, `reachFrom()`/`gapBelow()` (vertical bypass cap), `isArrowKey()`. |
+| [keyboard-nav/card-reveal.ts](../../src/core/keyboard-nav/card-reveal.ts) | Reveal: `planCardReveal()`, `verticalRevealBlock()`, `revealCard()`, `revealIfClipped()`, the drift correction, and the in-flight reveal token (`cancelPendingReveal()`). |
+| [keyboard-nav/focus-state.ts](../../src/core/keyboard-nav/focus-state.ts) | Per-container state in a module-private `WeakMap`: `setKeyboardNavActive()`/`isKeyboardNavActive()`, ring fade, `holdKeyboardNavAcrossDelete()`/`lapseKeyboardNavHold()`/`releaseKeyboardNavHold()` (delete hold), `setCardRingHeld()` (ring without focus), `holdsFocus()` (virtual-scroll cull guard), `initializeContainerFocus()` (focusin/focusout handlers). |
+| [keyboard-nav/delete-successor.ts](../../src/core/keyboard-nav/delete-successor.ts) | Pure delete successor resolvers: `resolveSuccessorIndex()`, `resolveEmptiedGroupSuccessor()`, `findNearestIndex()`. |
+| [keyboard-nav/selectors.ts](../../src/core/keyboard-nav/selectors.ts) | Card selectors shared by `focus-state.ts` and `index.ts`. |
 | [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS` removed from focus targets before `.focus()`. |
 | [styles/_focus.scss](../../styles/_focus.scss) | Card focus ring via `:focus-visible::after` box-shadow. |
 | [styles/_image-viewer.scss](../../styles/_image-viewer.scss) | Suppresses the focus ring on the card the open image viewer came from. |

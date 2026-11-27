@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cancelPendingReveal } from '../../src/core/keyboard-nav';
+import { cancelPendingReveal } from '../../src/core/keyboard-nav/card-reveal';
 import { makeScrollPort } from '../helpers/scroll-port';
 import { makeGridRects, pressArrow } from '../helpers/virtual-card-rects';
 

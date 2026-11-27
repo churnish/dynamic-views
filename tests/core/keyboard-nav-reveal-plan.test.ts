@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   planCardReveal,
   verticalRevealBlock,
-} from '../../src/core/keyboard-nav';
+} from '../../src/core/keyboard-nav/card-reveal';
 import { makeCard, makeScrollPort, rect } from '../helpers/scroll-port';
 
 /**

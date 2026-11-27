@@ -1,7 +1,7 @@
 /**
  * Behavior the Grid and Masonry card views share.
  *
- * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, and ephemeral scroll intake.
+ * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, ephemeral scroll intake, the delete restore, and the keyboard navigation wiring: card hooks, container binding, navigation rects and the cull guard.
  *
  * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
@@ -40,7 +40,10 @@ import {
   type RenderHashes,
 } from './change-detection';
 import { getConfigBaseFile, newViewOverridesFor } from './base-file';
-import { applyCssOnlySettings } from './shared-renderer';
+import {
+  applyCssOnlySettings,
+  type CardKeyboardNavHooks,
+} from './shared-renderer';
 import {
   planViewConfigRepair,
   readViewConfigRecord,
@@ -101,15 +104,21 @@ import {
 import { CONTENT_HIDDEN_CLASS } from '../core/content-visibility';
 import { REDRAW_NO_FADE_CLASS } from '../core/image-loader';
 import {
+  holdsFocus,
+  initializeContainerFocus,
+  isKeyboardNavActive,
   resolveEmptiedGroupSuccessor,
   revealIfClipped,
   setCardRingHeld,
   setKeyboardNavActive,
-  type FocusManagedContainer,
+  setupHoverKeyboardNavigation,
+  toVirtualCardRect,
+  type VirtualCardRect,
 } from '../core/keyboard-nav';
 import type {
   AnchorScrollState,
   ContentCache,
+  FocusState,
   LegacyScrollState,
   PendingDeleteFocus,
   PluginSettings,
@@ -574,7 +583,114 @@ export abstract class CardViewShared extends BasesView {
     if (el.isConnected) el.focus({ preventScroll: true });
     setCardRingHeld(el, false);
   }
+
+  /** Whether the render reading `allEntries` is the one a delete is waiting for: the deleted path has left the result. */
+  protected isDeleteRender(allEntries: readonly BasesEntry[]): boolean {
+    const pending = this.pendingDeleteFocus;
+    // The full result, never virtualItems: that holds only the rendered window — 40 of 3808 entries, measured — so it would report the deleted card as still present on nearly every delete.
+    return !!pending && !allEntries.some((e) => e.file.path === pending.path);
+  }
+
+  /** Move the ring for the delete whose render this is, then retire its record — only that one: a record replaced since belongs to a later delete's render. */
+  protected consumeDeleteRender(pending: PendingDeleteFocus): void {
+    this.restoreFocusAfterDelete(pending);
+    if (this.pendingDeleteFocus === pending) this.clearPendingDeleteFocus();
+  }
   // #endregion Delete restore
+
+  // #region Keyboard navigation
+  /** The roving tab stop's card index and the card holding hover intent, which every card's keyboard hooks read and write. */
+  protected focusState: FocusState = { cardIndex: 0, hoveredEl: null };
+  /** Removes focus management from the current keyboard-nav container, or null before the first render. */
+  protected focusCleanup: (() => void) | null = null;
+  /** Each group's offset from the top of the view, which lifts an item's group-local `y` into view coordinates. */
+  protected cachedGroupOffsets = new Map<string | undefined, number>();
+
+  /** Whether this view has grouped data */
+  public get isGrouped(): boolean {
+    return hasGroupBy(this.config) && (this.data?.groupedData?.length ?? 0) > 0;
+  }
+
+  /** The hooks every card shares, built once per view: renderCard adds only the two indices. */
+  protected createKeyboardNavHooks(containerRef: {
+    current: HTMLElement | null;
+  }): CardKeyboardNavHooks {
+    return {
+      containerRef,
+      onFocusChange: (el, renderedIndex) => {
+        this.focusState.cardIndex =
+          this.currentIndexOf(el, renderedIndex) ?? renderedIndex;
+      },
+      onHoverStart: (el) => {
+        this.focusState.hoveredEl = el;
+      },
+      onHoverEnd: () => {
+        this.focusState.hoveredEl = null;
+      },
+      getVirtualRects: () => this.getVirtualRects(),
+      onMountItem: (idx) => this.mountVirtualItemByIndex(idx),
+      onCardDeleteRequested: (path) => this.recordPendingDeleteFocus(path),
+      onCardDeleteSettled: (path) => this.expirePendingDeleteFocus(path),
+    };
+  }
+
+  /** Set up hover-to-start keyboard navigation, unbound until the view's container exists — see bindKeyboardNavContainer. */
+  protected registerKeyboardNavigation(
+    onNavigationStart: (e: KeyboardEvent, cardEl: HTMLElement) => void
+  ): void {
+    this.keyboardNav = setupHoverKeyboardNavigation(
+      () => this.focusState.hoveredEl,
+      () => this.getKeyboardNavContainer(),
+      onNavigationStart
+    );
+    this.register(this.keyboardNav.cleanup);
+  }
+
+  /** Make a full render's new container the keyboard-nav container, moving focus management off the one it replaced. */
+  protected bindKeyboardNavContainer(
+    containerRef: { current: HTMLElement | null },
+    el: HTMLElement
+  ): void {
+    containerRef.current = el;
+    // Hover-to-start binds here, the first point its container exists; later renders make this a no-op.
+    this.keyboardNav?.reattach();
+    this.focusCleanup?.();
+    this.focusCleanup = initializeContainerFocus(el);
+  }
+
+  /** Every item's navigation rect, mounted or not, in view coordinates. */
+  protected getVirtualRects(): VirtualCardRect[] {
+    // Group ordinals are display-order positions among distinct group
+    // keys — including the "no value" group's own key — so a grouped
+    // view's boundary walk (findColumnOnlyVerticalTarget /
+    // findColumnOnlyHorizontalTarget) never conflates that group with an
+    // actually ungrouped view, which has nothing to walk into.
+    // Grid gets them too, harmlessly: its row search never reads a rect's group.
+    const groupOrdinals = this.isGrouped
+      ? new Map<string | undefined, number>()
+      : null;
+    return this.virtualItems.map((item) => {
+      let group: number | undefined;
+      if (groupOrdinals) {
+        group = groupOrdinals.get(item.groupKey) ?? groupOrdinals.size;
+        groupOrdinals.set(item.groupKey, group);
+      }
+      // The item's own index equals its array position, since both views' rebuildGroupIndex renumbers every item, and mountVirtualItemByIndex reads it back as one.
+      // Grid's x is already absolute (groups span full width via subgrid). The group offset converts the group-local y to absolute; without it, all groups overlap near y=0.
+      return toVirtualCardRect(
+        item,
+        item.index,
+        this.cachedGroupOffsets.get(item.groupKey) ?? 0,
+        group
+      );
+    });
+  }
+
+  /** Forget `el` as the card holding hover intent once it leaves the DOM, so the record never holds a detached card. */
+  protected forgetHovered(el: HTMLElement): void {
+    if (this.focusState.hoveredEl === el) this.focusState.hoveredEl = null;
+  }
+  // #endregion Keyboard navigation
 
   /** The index of the item `el` renders, read off the item because a group collapse renumbers items after a card's closure captured the index it rendered at. That index is tried first, since it holds until a collapse. */
   protected currentIndexOf(
@@ -597,16 +713,30 @@ export abstract class CardViewShared extends BasesView {
 
   /** Whether this view's keyboard focus ring is showing. */
   protected isKeyboardNavVisible(): boolean {
-    // An annotation, not an `as` cast: typescript-eslint flags the cast as unnecessary, yet removing it leaves `_keyboardNavActive` unknown on HTMLElement.
-    const container: FocusManagedContainer | null =
-      this.getKeyboardNavContainer();
-    return container?._keyboardNavActive === true;
+    return isKeyboardNavActive(this.getKeyboardNavContainer());
   }
 
   /** focusedCardPath(), but only while this view's keyboard navigation is visibly active — a card that merely holds DOM focus after a tap, with no ring showing, must not count. */
   protected visiblyFocusedCardPath(): string | null {
     if (!this.isKeyboardNavVisible()) return null;
     return this.focusedCardPath();
+  }
+
+  /** Whether virtual scroll must leave `el` mounted rather than cull it. Both views' unmountVirtualItem ask this before any other side effect. */
+  protected isCullExempt(el: HTMLElement): boolean {
+    // A card that holds focus while the ring shows must survive the cull: unmounting it drops focus to body, and the focusout handler then clears the ring. One extra mounted card is far cheaper than the state a post-hoc focus restore would need.
+    // A card holding focus with no ring — focused by a click, or handed focus by the image viewer's close — culls normally: there is no ring to lose, and keeping it left it mounted indefinitely, ahead of its row on the way back.
+    // holdsFocus covers a focused link inside the card, not just the card.
+    // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
+    return (
+      (this.isKeyboardNavVisible() && holdsFocus(el)) ||
+      (this.settleAnchorPath != null &&
+        el.dataset.path === this.settleAnchorPath) ||
+      (this.idleTopLeftPath != null &&
+        el.dataset.path === this.idleTopLeftPath) ||
+      (this.motionTopLeftPath != null &&
+        el.dataset.path === this.motionTopLeftPath)
+    );
   }
 
   private resizeSettleRafId: number | null = null;
@@ -872,17 +1002,17 @@ export abstract class CardViewShared extends BasesView {
   }
 
   /**
-   * Anchor of a resize settle currently in flight, read by both views' cull
-   * guards.
+   * Anchor of a resize settle currently in flight, read by the cull guard
+   * (isCullExempt).
    *
    * Culling the anchor strands the settle pass: it measures the card rather than
    * predicting it, and a culled card never remounts on its own once the view has
    * scrolled away. The focused card is already spared for that reason — this
    * covers the unfocused case, which has nothing else holding it in the DOM.
    *
-   * A field rather than a method because both `unmountVirtualItem`s are invoked
-   * with synthetic `this` in tests, where a missing method throws and a missing
-   * field is merely undefined.
+   * A field rather than a method because the cull guard runs with synthetic
+   * `this` in tests, where a missing method throws and a missing field is
+   * merely undefined.
    */
   protected settleAnchorPath: string | null = null;
 
