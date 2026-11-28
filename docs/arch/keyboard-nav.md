@@ -2,7 +2,7 @@
 title: Keyboard navigation
 description: Spatial arrow-key navigation across card views — activation modes, per-container focus state, virtual rect navigation, the delete and redraw focus restores, and popout rebinding.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # Keyboard navigation
 
@@ -20,7 +20,7 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 | [keyboard-nav/focus-state.ts](../../src/core/keyboard-nav/focus-state.ts) | Per-container state in a module-private `WeakMap`: `setKeyboardNavActive()`/`isKeyboardNavActive()`, ring fade, `holdKeyboardNavAcrossDelete()`/`lapseKeyboardNavHold()`/`releaseKeyboardNavHold()` (delete hold), `setCardRingHeld()` (ring without focus), `holdsFocus()` (virtual-scroll cull guard), `initializeContainerFocus()` (focusin/focusout handlers). |
 | [keyboard-nav/delete-successor.ts](../../src/core/keyboard-nav/delete-successor.ts) | Pure delete successor resolvers: `resolveSuccessorIndex()`, `resolveEmptiedGroupSuccessor()`, `findNearestIndex()`. |
 | [keyboard-nav/selectors.ts](../../src/core/keyboard-nav/selectors.ts) | Card selectors shared by `focus-state.ts` and `index.ts`. |
-| [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS` removed from focus targets before `.focus()`. |
+| [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS` removed from focus targets before `.focus()`, through `unhideFocusTarget()`. |
 | [styles/_focus.scss](../../styles/_focus.scss) | Card focus ring via `.dynamic-views-keyboard-nav .card:is(:focus, .dynamic-views-ring-held)::after` box-shadow. |
 | [styles/_image-viewer.scss](../../styles/_image-viewer.scss) | Suppresses the focus ring on the card the open image viewer came from. |
 
@@ -186,7 +186,7 @@ promptForDeletion()
 
 **Expiry is a timer, never a render decision.** `promptForDeletion` resolves `true` roughly 50ms before the view's `data` loses the path, so a render landing in that window sees "settled, path present" and would discard the record the delete's own render needs. The 250ms trailing update puts a render in that window on every chained delete.
 
-**The restore runs at the render tail**, immediately after `dynamic-views-height-preserved` is removed and — in Grid — before `checkAndLoadMore()`, whose batch append would renumber the group index it reads. At that point every item is mounted, nothing is content-hidden, and Masonry's positions are already written synchronously, so `x`/`y` are valid.
+**The restore runs at the render tail**, immediately after `dynamic-views-height-preserved` is removed and — in Grid — before `checkAndLoadMore()`, whose batch append would renumber the group index it reads. At that point every item is mounted, nothing is content-hidden, and Masonry's positions are already written synchronously, so `x`/`y` are valid. Where this write sits among the render's other scroll restores is in [scroll-position.md](scroll-position.md#precedence-within-one-render).
 
 ### Choosing the successor
 
@@ -245,7 +245,7 @@ Nothing between capture and restore awaits.
 
 ### Restore
 
-Nothing happens when focus is anywhere but `body` (it moved on its own, to a modal or another view), when the note is gone from `virtualItems`, or when the note lost the captured control. Otherwise the note's item is found by path, mounted through `mountVirtualItemByIndex()` when the rebuild left it unmounted, and stripped of `content-hidden` before focus (invariant 8).
+Nothing happens when focus is anywhere but `body` (it moved on its own, to a modal or another view), when the note is gone from `virtualItems`, or when the note lost the captured control. Otherwise the note's item is found by path, mounted through `mountVirtualItemByIndex()` when the rebuild left it unmounted, and un-hidden through `unhideFocusTarget()` before focus (invariant 8).
 
 | Captured | Restore |
 |---|---|
@@ -297,7 +297,7 @@ Grid's column-change remount-and-cull loop (`updateColumns()`) additionally stri
 5. **Virtual rects include unmounted items.** In Bases, `getVirtualRects()` returns positions for ALL items (mounted and unmounted). `handleVirtualArrowNavigation` calls `onMountItem()` to mount the target before focusing.
 6. **Image viewer blocks arrow navigation.** When an image viewer is active, `isImageViewerBlockingNav()` prevents arrow keys from moving card focus.
 7. **One visible-focus container at a time.** Case 3 in `setupHoverKeyboardNavigation` only switches nav on when the focused card is in THIS container (`focusedCardContainer === getContainerRef()`), preventing cross-view focus activation when multiple views exist.
-8. **`content-hidden` is removed before focus.** `CONTENT_HIDDEN_CLASS` is removed from target cards before `.focus()` to ensure the focus target is visible (prevents focusing an invisible element in virtual-scrolled views).
+8. **`content-hidden` is removed before focus.** Every path that moves focus onto a card — arrow navigation, the delete restore and the redraw restore — calls `unhideFocusTarget()` before `.focus()`. It removes `CONTENT_HIDDEN_CLASS`, so the focus target is visible, and redoes the scroll gradients and poster clip a pass skipped while the card was hidden (`hasStaleScrollGradients()`, `hasStalePosterClip()`), so the card does not show stale row fades or an unclipped poster.
 9. **A focused card is never culled by virtual scroll while the ring shows.** `unmountVirtualItem` asks `isCullExempt()` (`isKeyboardNavVisible() && holdsFocus(el)`, among the resize anchors it also spares) immediately after its null-`el` guard, in both grid-view.ts and masonry-view.ts, and returns before any other side effect when the card (or a focusable descendant) holds DOM focus and the ring is showing. A ring-less focused card culls normally — see [Virtual scroll cull guard](#virtual-scroll-cull-guard).
 10. **A delete's successor is focused without animation, and activation precedes focus.** `setKeyboardNavActive(..., { animate: false })` runs before `el.focus()`; the reverse order lets `handleFocusin` activate on the animated path first. See [Delete restore](#delete-restore).
 11. **A delete never moves the pane.** Both scroll resets in `processDataUpdate` are gated on `deleteRenderPending`, and the restore re-asserts the pre-delete `scrollTop`.

@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, and the scroll pin that holds the view still while rows resize.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # Grid layout system
 
@@ -36,7 +36,7 @@ The grid layout system renders cards in a CSS Grid-based equal-height column lay
 | File                           | Role                                                                            |
 | ------------------------------ | ------------------------------------------------------------------------------- |
 | `src/bases/grid-view.ts`       | View class — orchestrates rendering, resize, infinite scroll, group collapse.   |
-| `src/bases/scroll-pin.ts`      | `captureScrollPin()`, `scrollPinDrift()` and the `NATIVE_SCROLL_ANCHORING` feature test behind the [scroll pin](#6b-scroll-pin). |
+| `src/bases/scroll-pin.ts`      | `captureScrollPin()`, `scrollPinDrift()` and `scrollerAnchors()`, the native scroll anchoring test behind the [scroll pin](#6b-scroll-pin). |
 | `src/bases/shared-renderer.ts` | `CardHandle` interface, `renderCard()` method, image-load callback integration. |
 | `src/bases/utils.ts`           | Sort, group processing, content loading, context menus. |
 
@@ -507,6 +507,8 @@ Masonry later dropped the frozen anchor for directional fill (#384): filling out
 
 Fill passes, lock releases and mount remeasures resize rows on screen, and every row below a resized one moves with it. The scroll pin holds the view still across such a pass by measuring where an on-screen card went, rather than predicting its move from the layout model. The helpers live in `src/bases/scroll-pin.ts`; `withScrollPin()`, `pinCandidates()` and `applyScrollPin()` in `grid-view.ts` wire them in.
 
+For every other scroll write and restore, and which one wins in a render, see [scroll-position.md](scroll-position.md).
+
 #### How a pass is pinned
 
 ```
@@ -550,7 +552,7 @@ withScrollPin(work)
 | Card observer remeasures on WebKit | The model correction in `remeasureMountedCards()`: the first visible mounted card's recorded top, before and after. |
 | Column-change resize (`updateColumns()`) | The model correction, unchanged. `withScrollPin()` runs its work bare while `isUpdatingColumns` holds. |
 
-`remeasureMountedCards()` applies its model correction only when `scrollPinDepth === 0 && (isUpdatingColumns || !NATIVE_SCROLL_ANCHORING) && !isKeyScrollRunning()`. `NATIVE_SCROLL_ANCHORING` is `CSS.supports('overflow-anchor', 'auto')`: true in Chromium, false in WebKit through Safari 27.2. Under Vitest it is false, since `tests/setup.ts` stubs `CSS.supports`, so the Grid tests run the WebKit branch.
+`remeasureMountedCards()` applies its model correction only when `scrollPinDepth === 0 && (isUpdatingColumns || !scrollerAnchors(scrollEl)) && !isKeyScrollRunning()`. `scrollerAnchors()` holds when the browser anchors this scroller itself: `CSS.supports('overflow-anchor', 'auto')` (Chromium, and WebKit from Safari 27), and the scroller's computed `overflow-anchor` is not `none`. The iOS full screen lift sets it to `none`, since WebKit counts the lift's slide as the anchor moving, so Grid's model correction runs there. Under Vitest the support test is false, since `tests/setup.ts` stubs `CSS.supports`, so the Grid tests run the no-anchoring branch.
 
 Measured failures of the model correction alone, which the pin replaced:
 
@@ -656,7 +658,7 @@ Step 7 runs last because every class it derives depends on the DOM the six steps
 | 2   | `!this.data`                     | Return early — data not yet initialized (race with MutationObserver). |
 | 3   | `isLoading`                      | Wait — sets `pendingDataUpdate`, and the batch replays the update when it settles or bails. A full re-render would corrupt the batch's state. |
 | 4   | `renderState.fullRenderPending`  | Wait — sets `pendingDataUpdate`, and the full render's `finally` replays the update once its tail has drawn. Run now, the update would bump the version that render checks after its load, then match the hashes it claimed over cards it never rebuilt. |
-| 5   | `isPaneHidden()`                 | Return early — nothing measured in a collapsed pane means anything. Sets `pendingHiddenRender`, which the reveal replays (`replayHiddenRender()`, on `CardViewShared`). |
+| 5   | `isPaneHidden()`                 | Return early — nothing measured in a collapsed pane means anything. Sets `pendingHiddenRender`, which the reveal replays (`replayHiddenRender()`, on `CardViewShared`): as a full render when the pane has no cards yet or reopens at another width than the cards were laid out at, otherwise as an ordinary update that chooses its own path, so an update that changed nothing while hidden rebuilds nothing. |
 | 6   | `chooseRenderPath()` → `skip`    | Return early — nothing changed. Schedule delayed re-checks (100/250/500ms) for late Obsidian config updates. |
 | 7   | `renderState.version`            | Incremented by each update past guards 1-5 and by each batch. A surgical expand still loading bails when it moved. The full render checks it after its load too, but with updates waiting and batches gated nothing moves it, so only unload's abort stops a pending full render. |
 

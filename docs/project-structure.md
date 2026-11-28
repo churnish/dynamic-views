@@ -253,6 +253,7 @@ dynamic-views/
 │   │   ├── keyboard-nav-ring.test.ts
 │   │   ├── keyboard-nav-scroll-cancel.test.ts
 │   │   ├── keyboard-nav-scroll-correction.test.ts
+│   │   ├── keyboard-nav-unhide.test.ts
 │   │   ├── multi-image/
 │   │   │   ├── frame-state.test.ts
 │   │   │   ├── hover-zoom.test.ts

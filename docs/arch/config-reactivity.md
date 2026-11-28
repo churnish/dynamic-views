@@ -2,7 +2,7 @@
 title: Config reactivity
 description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, the updates that wait for a batch or a pending full render, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # Config reactivity
 
@@ -262,7 +262,7 @@ The content caches and the batch reset follow `settingsHashExcludingOrder`, not 
 
 The end-of-view line goes in before the render restores scroll (`showEndIndicatorIfComplete()`): the rebuild dropped the old line, and a restore at the bottom edge against content short by its height clamps `scrollTop` a line up for good.
 
-The pane returns to the top only when the user changed what the view shows:
+The pane returns to the top only when the user changed what the view shows (every other scroll restore, and their precedence in one render, is in [scroll-position.md](scroll-position.md)):
 
 - **Sort or grouping**: `orderingChanged`.
 - **The card set, through the query**: a search box change (`consumeSearchChange()`), or a filter edit or view switch (`consumeQueryScopeChange()`, keyed on the config object and both filter trees).
@@ -312,7 +312,7 @@ Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `t
 1. **Page-level (`main.ts`)**: registers its `PLUGIN_SETTINGS_CHANGE` listener before any Bases view type is registered, so `Events.trigger`'s registration-order dispatch (1.14.2 `app.js`) always calls it before a view's own listener — a view's synchronous re-clip would otherwise measure the previous styles. On load and on every change, it calls `applyDisplayStyles()` (`display-styles.ts`) against every open document (main window and popouts) — never just the main window, because Obsidian mirrors main-body classes and inline styles into popouts only at the next microtask, which would leave an already-open popout measuring stale styles for one task.
 2. **Render-level (`card-view-shared.ts`)**: `bindPluginSettingsListener()`, registered by `registerSharedListeners()`, which both constructors call at the same point, reacts to the same event:
    - Every changed key in `RENDER_INERT_PLUGIN_KEYS` (`allChangesRenderInert()`) → returns early, once the swipe-prevention and full-screen mount/unmount sync above it have run.
-   - Every changed key CSS-only or render-inert (`allChangesCssOnlyOrRenderInert()`) in a hidden pane (`isPaneHidden()`) → records the keys in `pendingRevealCssChanges` and returns. No hash can move, so `onDataUpdated()` would only reach the hidden bail, whose replay rebuilds every card at the reveal, and a hidden pane measures nothing. Each view's container observer runs `flushRevealCssChanges()` at the reveal when no hidden render replays — the re-measure and the truncation gradient pass below — then its underfill check (Masonry's a frame later). A replayed render clears the record, since it re-measures every card.
+   - Every changed key CSS-only or render-inert (`allChangesCssOnlyOrRenderInert()`) in a hidden pane (`isPaneHidden()`) → records the keys in `pendingRevealCssChanges` and returns. No hash can move, so `onDataUpdated()` would only reach the hidden bail, whose replay runs a whole update pass at the reveal, and a hidden pane measures nothing. Each view's container observer runs `flushRevealCssChanges()` at the reveal when no hidden render replays — the re-measure and the truncation gradient pass below — then its underfill check (Masonry's a frame later). A replay forced to a full render clears the record, since it re-measures every card; a replay that keeps the cards runs `flushRevealCssChanges()` itself before its update (see `replayHiddenRender()` below).
    - A key in `RENDERED_DISPLAY_KEYS` (`anyChangeIsRenderedDisplay()`) → drops the cached text previews (`contentCache.textPreviews`), which carry formatted timestamps, the omit rule and the List separator a list text preview was joined with, since a rendered display key moves `renderHash` via `displayHash` alone, never a settings hash, whose change beyond the property list is what the cache wipe normally rides on.
    - A key in `CSS_ONLY_PLUGIN_KEYS` (`anyChangeIsCssOnly()`) → `remeasureTextMetrics()` (re-clamps text previews, then re-clips poster cards), since the page-level listener above has already written the new styles and no render will follow to pick up the moved metrics.
    - `onDataUpdated()` runs afterward in a shown pane — even for a CSS-only change, since that is what runs Masonry's underfill check (its scroll resize observer ignores height decreases).

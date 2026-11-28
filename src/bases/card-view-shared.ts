@@ -113,6 +113,7 @@ import {
   setKeyboardNavActive,
   setupHoverKeyboardNavigation,
   toVirtualCardRect,
+  unhideFocusTarget,
   type VirtualCardRect,
 } from '../core/keyboard-nav';
 import type {
@@ -571,10 +572,10 @@ export abstract class CardViewShared extends BasesView {
           pending.groupsAbove.map(groupIndices)
         );
     if (successor === null) return;
-    // A delete render over DEFERRED_MOUNT_THRESHOLD mounts only the window, so the successor can still be unmounted, and this mounts it. The class removal is a cheap defense against a content-hidden successor.
+    // A delete render over DEFERRED_MOUNT_THRESHOLD mounts only the window, so the successor can still be unmounted, and this mounts it. The un-hide is a cheap defense against a content-hidden successor.
     const el = this.mountVirtualItemByIndex(successor);
     if (!el) return;
-    el.classList.remove(CONTENT_HIDDEN_CLASS);
+    unhideFocusTarget(el);
     // Activate BEFORE focusing. After keyboard input, which every delete restore follows, a script focus() matches :focus-visible, so handleFocusin would otherwise activate first — on the animated path — and this call would then early-return on active === wasActive with the fade already running.
     setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
       animate: false,
@@ -810,8 +811,8 @@ export abstract class CardViewShared extends BasesView {
       : el;
     // The note lost that control in the redraw: focus stays on body, as it did before this restore existed
     if (!target) return;
-    // Only once something will take focus, so a card nothing focuses keeps the state virtual scroll gave it
-    el.classList.remove(CONTENT_HIDDEN_CLASS);
+    // Only once something will take focus, so a card nothing focuses keeps the state virtual scroll gave it. A control's card can be one virtual scroll hid and kept (a ringless focused card is not cull-exempt, so it hides before it unmounts), so the passes skipped while hidden are caught up too.
+    unhideFocusTarget(el);
     if (control) {
       // handleFocusin tests the card, never the control, so this cannot switch card navigation on. Obsidian's own focus save and restore reads and passes focusVisible the same way.
       target.focus({ preventScroll: true, focusVisible: control.focusVisible });
