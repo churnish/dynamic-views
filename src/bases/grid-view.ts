@@ -1318,6 +1318,9 @@ export class DynamicViewsGridView extends CardViewShared {
         }
         // First in the tail: it runs synchronously to the end of this arm, so no update can land before the cards are drawn, and the fill check at its end needs the flag down
         this.renderState.fullRenderPending = false;
+        // Read before the rebuild drops focus to body. A delete render keeps its own successor restore, and a render with no anchor (an ordering change, a query the user changed, a shuffle) moves the pane itself, so a restored ring could land off screen
+        const focusBeforeRedraw =
+          deleteRenderPending || !redrawAnchor ? null : this.captureCardFocus();
 
         // Preserve height during clear to prevent parent scroll reset
         const currentHeight = this.containerEl.scrollHeight;
@@ -1894,6 +1897,8 @@ export class DynamicViewsGridView extends CardViewShared {
         // render that removed nothing. Ahead of checkAndLoadMore, which can start a
         // batch append and renumber the group index this reads.
         if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
+        // After the scroll restore and the deferred mount, so the note's new card is in place, and ahead of checkAndLoadMore, whose batch append renumbers the items
+        this.restoreCardFocus(focusBeforeRedraw);
         // The last scroll step: the saved position is updated only a frame after a scroll event, so an update replayed in this task would otherwise restore the position from before this render
         this.scrollPreservation?.recordCurrentPosition();
 
@@ -2007,7 +2012,7 @@ export class DynamicViewsGridView extends CardViewShared {
     sortMethod: string,
     visibleProperties: string[]
   ): Promise<void> {
-    // Multi-value: a multi-value groupBy renders the same file in several groups
+    // A list per path, defensively: Bases puts each file in exactly one group, even under a list-valued groupBy, so a path has one item in practice
     const itemsByPath = new Map<string, VirtualItem[]>();
     for (const item of this.virtualItems) {
       const existing = itemsByPath.get(item.cardData.path);
@@ -2035,6 +2040,8 @@ export class DynamicViewsGridView extends CardViewShared {
       this.contentCache.images,
       this.devicePixelRatio
     );
+    // After the load, which focus can leave the card during, and before the rebuilds below, which can remove a focused card or property control
+    const focusBeforeUpdate = this.captureCardFocus();
 
     // Rebuild CardData and update DOM for each changed card
     const contentUpdatedCardEls: HTMLElement[] = [];
@@ -2131,6 +2138,7 @@ export class DynamicViewsGridView extends CardViewShared {
 
     // Re-initialize scroll gradients (property widths may have changed) on the rebuilt cards alone — no other card's rows changed. Replaced cards get theirs from the deferred mount pass. A content-hidden card is skipped inside, its rows having no layout to read, and marked for its reveal to refresh.
     initializeScrollGradientsForCards(contentUpdatedCardEls);
+    this.restoreCardFocus(focusBeforeUpdate);
   }
   // #endregion Card rendering
   // #region Infinite scroll

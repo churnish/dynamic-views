@@ -70,6 +70,11 @@
     display: none;
   }
 
+  /* A checkbox value is one 14px box that never needs to scroll, and the scroll container clipped its focus ring, which app.css draws 2px outside the box, at the wrapper's left edge in every name position (measured) */
+  .property-content-wrapper.has-checkbox {
+    overflow: visible;
+  }
+
   /* For inline names: wrapper takes remaining space after name */
   .property.has-name-inline .property-content-wrapper {
     flex: 1 1 0;
@@ -142,7 +147,12 @@
     line-height: var(--dynamic-views-line-height-tight);
     white-space: nowrap;
     min-width: 0;
-    overflow: hidden;
+    /* clip, not hidden: nothing scrolls this box, and only clip takes overflow-clip-margin, which leaves room on every side for a checkbox's focus ring where the engine supports it (Chromium 90+; Safari ignores it, hence the inline padding below) */
+    overflow: clip;
+    overflow-clip-margin: var(--size-2-1);
+    /* Room for a checkbox's focus ring, which app.css draws 2px outside the box (box-shadow 0 0 0 2px): this box clips, and a checkbox at its left edge lost the ring's outer strip (measured, names above or hidden). The negative margin cancels the padding, so nothing moves. Inline only: the bottom block's margin-top: auto (card views' bottom alignment) overrides a block margin, so vertical padding moved every row down 2px (measured). */
+    padding-inline: var(--size-2-1);
+    margin-inline: calc(var(--size-2-1) * -1);
     display: flex;
     flex-direction: column;
     gap: var(--size-4-2);
@@ -410,6 +420,11 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
     overflow: hidden;
     text-overflow: ellipsis;
     align-content: center;
+  }
+
+  /* A checkbox has no text to cut, and this clip would take its focus ring's outer strip */
+  .has-checkbox > .property-content {
+    overflow: visible;
   }
 
   /* The ellipsis paints with the block's text fill, so the block takes the color of the link the cut lands in and the value's wrappers reset theirs. color stays untouched, so every Property value color option holds. */
