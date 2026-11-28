@@ -1,10 +1,18 @@
 /**
  * Which path both views' processDataUpdate takes for a config change: a Property color transition, a property shown or hidden, or a reorder forced through the full render takes the full render with the deep scroll and content caches kept, and a property reorder takes updatePropertyOrder only when the order is the one render input that moved. A fold drawn surgically leaves the next update on the early return or the in-place path, and a fold set changed without being drawn takes the full render, even after a later surgical toggle of another group. An update arriving while a full render loads waits for it and replays once it has drawn. A last suite runs Masonry's full render to its scroll restore, for where the end-of-view line lands.
  *
- * Driven off the prototype with a minimal stub as `this`, the pattern hidden-render-replay.test.ts uses, with the content load and the card data mocked and every tail step that measures or observes a spy, so a full render draws in jsdom. A case's first update draws in full, leaving claims for the next to compare against. Once `haltAtSort` is set, the stub's sortState throws on the first read past the batch reset, so the update under test stops there, into the render's own catch. updatePropertyOrder, updateCardsInPlace and consumeOrderingChange are spies: the first marks the reorder fast path, the second the in-place path, the third the full render. The waiting-update cases hold the content load instead, and read each update's path off chooseRenderPath.
+ * Driven off the prototype with createViewStub as `this`, as hidden-render-replay.test.ts is, with the content load and the card data mocked and every tail step that measures or observes a spy, so a full render draws in jsdom. A case's first update draws in full, leaving claims for the next to compare against. Once `haltAtSort` is set, createViewStub's sortState throws on the first read past the batch reset, so the update under test stops there, into the render's own catch. updatePropertyOrder, updateCardsInPlace and consumeOrderingChange are spies: the first marks the reorder fast path, the second the in-place path, the third the full render. The waiting-update cases hold the content load instead, and read each update's path off chooseRenderPath.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  type Mock,
+} from 'vitest';
 import type { App, BasesEntry, TFile } from 'obsidian';
 import {
   cancelLateConfigRechecks,
@@ -16,6 +24,13 @@ import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
 import { PLUGIN_SETTINGS, VIEW_DEFAULTS } from '../../src/constants';
 import { ScrollPreservation } from '../../src/core/scroll-preservation';
 import type { ResolvedSettings, ViewKind } from '../../src/types';
+import {
+  createViewStub,
+  INITIAL_COUNT,
+  RENDER_HALT,
+  type StubGroup,
+  type ViewStub,
+} from '../helpers/view-stub';
 
 /** Every full render's content load: settled at once, unless `hold` is set, which keeps each one waiting until the test settles it. */
 const contentLoads = vi.hoisted(() => ({
@@ -49,16 +64,9 @@ vi.mock('../../src/bases/change-detection', async (importOriginal) => {
   return { ...actual, chooseRenderPath: vi.fn(actual.chooseRenderPath) };
 });
 
-const RENDER_HALT = new Error('render halted past the batch reset');
-const INITIAL_COUNT = 10;
-const DEEP_ITEM_COUNT = 50;
+// Past the stub's first batch, so a settings change resets it
+const DEEP_ITEM_COUNT = INITIAL_COUNT * 5;
 const DEEP_SCROLL_TOP = 1200;
-
-interface StubGroup {
-  hasKey(): boolean;
-  key?: string;
-  entries: BasesEntry[];
-}
 
 interface StubItem {
   cardData: { path: string };
@@ -66,35 +74,14 @@ interface StubItem {
   height: number;
 }
 
-interface RenderPathStub {
-  settings: ResolvedSettings;
+interface RenderPathStub extends ViewStub {
   order: string[];
-  shuffleGeneration: number;
   virtualItemCount: number;
   totalEntries: number;
-  isLoading: boolean;
-  scrollEl: HTMLElement;
-  containerEl: HTMLElement;
-  config: {
-    query: { formulas?: Record<string, { text: string }> };
-    groupBy?: { property: string };
-  };
-  data: { groupedData: StubGroup[]; data: BasesEntry[] };
-  collapsedGroups: Set<string>;
   contentCache: {
     textPreviews: WeakMap<object, string>;
     images: WeakMap<object, unknown>;
   };
-  lastDataUpdateTime: { value: number };
-  renderState: {
-    version: number;
-    lastRenderHash: string;
-    lastCollapsedHash: string | null;
-    fullRenderPending: boolean;
-    abortController: AbortController | null;
-  };
-  haltAtSort: boolean;
-  pendingDataUpdate: boolean;
   pendingShuffleScroll: { groupIndex: number | null } | null;
   virtualItems: StubItem[];
   scrollPreservation: ScrollPreservation | null;
@@ -105,10 +92,9 @@ interface RenderPathStub {
   restoreEphemeralScroll: ReturnType<typeof vi.fn>;
   recordIdleTopLeft: ReturnType<typeof vi.fn>;
   appendBatch: ReturnType<typeof vi.fn>;
-  onDataUpdated: ReturnType<typeof vi.fn>;
+  onDataUpdated: Mock<() => void>;
   invalidateRender(): void;
   claimDrawnFoldSet(collapseKey: string, folded: boolean): void;
-  processDataUpdate(): void;
   checkAndLoadMore(settings: ResolvedSettings): void;
   shuffle(files: TFile[]): void;
 }
@@ -117,117 +103,42 @@ function makeEntry(path: string): BasesEntry {
   return { file: { path, stat: { mtime: 1 } } } as unknown as BasesEntry;
 }
 
-/** What processDataUpdate reads, through the full render's tail. `settings`, `order` and `shuffleGeneration` are read live, so a test changes them between updates. */
+/** createViewStub's view over two notes, with what the full render's tail reads. `settings`, `order` and `shuffleGeneration` are read live, so a test changes them between updates. */
 function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
-  const scrollEl = document.createElement('div');
-  const containerEl = document.createElement('div');
-  scrollEl.appendChild(containerEl);
+  const view = createViewStub(proto, { viewKind });
   // jsdom lays nothing out, so scrollTop needs a backing value of its own to show whether the render reset it
   let scrollTop = 0;
-  Object.defineProperty(scrollEl, 'scrollTop', {
+  Object.defineProperty(view.scrollEl, 'scrollTop', {
     get: () => scrollTop,
     set: (value: number) => {
       scrollTop = value;
     },
   });
   // Obsidian's DOM helper, which tests/setup.ts does not polyfill
-  Object.assign(containerEl, {
+  Object.assign(view.containerEl, {
     setCssProps: (props: Record<string, string>) => {
       for (const [name, value] of Object.entries(props)) {
-        containerEl.style.setProperty(name, value);
+        view.containerEl.style.setProperty(name, value);
       }
     },
   });
   const entries = [makeEntry('a.md'), makeEntry('b.md')];
-  let lastMethod: string | null = null;
-  const stub: RenderPathStub = Object.assign(Object.create(proto), {
-    settings: {
-      ...PLUGIN_SETTINGS,
-      ...VIEW_DEFAULTS,
-    } as unknown as ResolvedSettings,
+  const stub: RenderPathStub = Object.assign(view, {
     order: ['note.a', 'note.b'],
-    shuffleGeneration: 0,
     virtualItemCount: 0,
     totalEntries: entries.length,
-    app: {
-      plugins: {
-        plugins: {
-          'dynamic-views': {
-            persistenceManager: { getSettingsTemplate: () => undefined },
-          },
-        },
-      },
-    },
-    viewKind,
-    scrollEl,
-    containerEl,
-    config: {
-      name: undefined,
-      query: {},
-      get: () => undefined,
-      getSort: () => [],
-      getOrder: () => stub.order,
-      getDisplayName: (id: string) => id,
-    },
     data: {
       groupedData: [{ hasKey: () => false, entries }],
       data: entries,
     },
-    isLoading: false,
-    pendingDataUpdate: false,
-    collapsedGroups: new Set<string>(),
-    trailingUpdate: { timeoutId: null, callback: null },
-    lastDataUpdateTime: { value: 0 },
-    renderState: {
-      version: 0,
-      abortController: null,
-      fullRenderPending: false,
-      lastRenderHash: '',
-      lastSettingsHash: null,
-      lastPropertySetHash: null,
-      lastSettingsHashExcludingOrder: null,
-      lastRenderHashExcludingOrder: null,
-      lastFormulasKey: null,
-      lastCollapsedHash: null,
-      lastMtimes: new Map(),
-    },
-    contentCache: { textPreviews: new WeakMap(), images: new WeakMap() },
-    haltAtSort: false,
-    sortState: {
-      isShuffled: false,
-      order: [],
-      get lastMethod(): string | null {
-        if (stub.haltAtSort) throw RENDER_HALT;
-        return lastMethod;
-      },
-      set lastMethod(value: string | null) {
-        lastMethod = value;
-      },
-    },
-    virtualItems: [],
-    pendingShuffleScroll: null,
-    pendingDeleteFocus: null,
-    scrollPreservation: null,
     scrollRestoreState: null,
     deferredMountState: null,
-    feedContainerRef: { current: null },
     containerRef: { current: null },
-    masonryContainer: null,
     lastColumnCount: 0,
     lastLayoutColumnCount: 0,
-    loadCollapsedGroupsForView: vi.fn(),
-    isPaneHidden: () => false,
-    teardownHiddenRenderReveal: vi.fn(),
-    repairConfig: vi.fn(),
-    recalculateTotalEntries: vi.fn(),
-    readCurrentSettings: () => stub.settings,
     orderingKey: () => 'file.name:ASC',
     shownFormulaIds: () => [],
     addFormulaResultChanges: vi.fn(),
-    consumeSearchChange: () => false,
-    consumeQueryScopeChange: () => false,
-    takeDeletionOnlyChange: () => false,
-    calculateInitialCount: () => INITIAL_COUNT,
     updatePropertyOrder: vi.fn(),
     updateCardsInPlace: vi.fn(() => Promise.resolve()),
     consumeOrderingChange: vi.fn(() => false),
@@ -268,7 +179,8 @@ function renderPathStub(proto: object, viewKind: ViewKind): RenderPathStub {
     appendBatch: vi.fn(() => Promise.resolve()),
     // As the views' own does, past the CSS fast path
     onDataUpdated: vi.fn(() => queueMicrotask(() => stub.processDataUpdate())),
-  }) as RenderPathStub;
+  }) as unknown as RenderPathStub;
+  stub.config.getOrder = () => stub.order;
   return stub;
 }
 

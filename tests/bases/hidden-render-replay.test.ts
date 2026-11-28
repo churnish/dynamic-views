@@ -4,14 +4,15 @@
  *
  * The bail sets pendingHiddenRender, and the only thing that used to read it was
  * the container observer — which the skipped full render is what creates. Both
- * views' processDataUpdate are driven off the prototype with a minimal stub as
+ * views' processDataUpdate are driven off the prototype with createViewStub as
  * `this`, up to and including the bail: every read before it is synchronous, so
  * the async wrapper has done its work by the time the call returns.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
 import { DynamicViewsMasonryView } from '../../src/bases/masonry-view';
+import { createViewStub, type ViewStub } from '../helpers/view-stub';
 
 /** jsdom has no ResizeObserver; this one records its callback so tests deliver entries by hand. */
 class StubResizeObserver {
@@ -35,48 +36,23 @@ class StubResizeObserver {
   }
 }
 
-interface HiddenStub {
-  scrollEl: HTMLElement;
-  pendingHiddenRender: boolean;
-  lastDataUpdateTime: { value: number };
-  renderState: { lastRenderHash: string; version: number };
-  onDataUpdated: ReturnType<typeof vi.fn>;
-  processDataUpdate(): void;
+interface HiddenStub extends ViewStub {
+  onDataUpdated: Mock<() => void>;
 }
 
-/**
- * Only what processDataUpdate reads before its hidden-pane bail. A nameless,
- * fileless config keeps the cleanup pass and the fold store out of the way:
- * both return before touching anything the stub lacks. `containerObserver` is
- * the field each view keeps its container observer in.
- */
+/** createViewStub's view with its own pane check, which reads jsdom's unlaid-out 0x0 pane exactly as a collapsed callout. `containerObserver` is the field each view keeps its container observer in. */
 function hiddenStub(
   proto: object,
   containerObserver: 'resizeObserver' | 'layoutResizeObserver',
   observerExists: boolean
 ): HiddenStub {
-  const scrollEl = document.createElement('div');
-  const containerEl = document.createElement('div');
-  scrollEl.appendChild(containerEl);
-  // jsdom lays nothing out, so the pane measures 0x0 — exactly the collapsed callout
-  return Object.assign(Object.create(proto), {
-    scrollEl,
-    containerEl,
-    app: {},
-    config: { name: undefined, query: {}, get: () => undefined },
-    data: { groupedData: [], data: [] },
-    isLoading: false,
-    collapsedGroups: new Set<string>(),
-    collapsedGroupsLoaded: false,
-    collapsedGroupsViewName: null,
-    trailingUpdate: { timeoutId: null, callback: null },
-    lastDataUpdateTime: { value: 0 },
-    renderState: { lastRenderHash: 'stale', version: 0 },
-    pendingHiddenRender: false,
-    hiddenRenderRevealObserver: null,
+  const view = createViewStub(proto, { hiddenPane: true });
+  // A claimed hash, not the initializer's '', so the replay's invalidation shows
+  view.renderState.lastRenderHash = 'stale';
+  return Object.assign(view, {
     [containerObserver]: observerExists ? {} : null,
-    onDataUpdated: vi.fn(),
-  }) as HiddenStub;
+    onDataUpdated: vi.fn<() => void>(),
+  });
 }
 
 describe.each([

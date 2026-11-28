@@ -297,6 +297,7 @@ dynamic-views/
 │   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred
 │   │   ├── scroll-port.ts            # rect, makeScrollPort, makeCard — a jsdom scroll port keyboard navigation's findScrollPort accepts, and stubbed-rect cards inside it
 │   │   ├── thumbnail-urls.ts         # youtubeThumbnailUrl — the YouTube rung URL written out independently, so suites pin its format
+│   │   ├── view-stub.ts              # createViewStub — a Grid or Masonry view off its prototype for driving processDataUpdate and onDataUpdated, its render state from CardViewShared's own initializer, and haltAtSort, which stops a full render at RENDER_HALT
 │   │   ├── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + finishAnimations, setup/teardown
 │   │   └── virtual-card-rects.ts     # makeGridRects, makeMasonryRects, buildCardsAndRects, pressArrow — mounted cards with the VirtualCardRects a view's getVirtualRects would hand over, and one arrow press through handleArrowNavigation
 │   ├── utils/
