@@ -8,7 +8,7 @@ import {
 } from './text-preview-dom';
 import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
 import { CONTENT_HIDDEN_CLASS } from './content-visibility';
-import { SLIDESHOW_ANIMATION_MS, URL_ICON_SELECTOR } from './constants';
+import { FRAME_STEP_ANIMATION_MS, URL_ICON_SELECTOR } from './constants';
 import { setInteractSource } from './hover-and-touch';
 
 const CLIP_HIDDEN_CLASS = 'poster-clip-hidden';
@@ -518,10 +518,10 @@ export function resetPosterScroll(cardEl: HTMLElement): void {
   // Defer until the exit transition (opacity + transform) completes.
   // Timeout fallback in case transitionend doesn't fire (element removed, display: none, etc.)
   const win = getOwnerWindow(contentEl);
-  // An unreadable duration falls back to the default of the moderate animation duration the content transition runs at, which SLIDESHOW_ANIMATION_MS holds too
+  // An unreadable duration falls back to the default of the moderate animation duration the content transition runs at, which FRAME_STEP_ANIMATION_MS holds too
   const duration =
     parseFloat(win.getComputedStyle(contentEl).transitionDuration) * 1000 ||
-    SLIDESHOW_ANIMATION_MS;
+    FRAME_STEP_ANIMATION_MS;
   let settled = false;
   const fallback = window.setTimeout(() => {
     if (!settled) {

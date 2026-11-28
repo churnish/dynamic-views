@@ -53,7 +53,7 @@ $glyph-dir: 'clamp(-1, (0.5001 - l) * 10000000, 1)';
      computed against it and have to be recomputed together if it changes: the
      12.578px --dynamic-views-multi-image-icon-size in _variables.scss, and the
      1.458px rendered pen weight and 1.4 mobile scale the arithmetic in
-     card/_slideshow.scss works from. Equal boxes do NOT draw equal glyphs —
+     card/_multi-image.scss works from. Equal boxes do NOT draw equal glyphs —
      Lucide's copy fills far more of its viewBox than arrow-up-right does, which
      is why that arithmetic exists at all. */
   .card-title-url-icon svg {
@@ -321,7 +321,7 @@ body.theme-light
   z-index: 4;
 }
 
-/* The desktop box × 1.4. That same 1.4 is the factor card/_slideshow.scss scales
+/* The desktop box × 1.4. That same 1.4 is the factor card/_multi-image.scss scales
    the multi-image cover icon's mobile box and inset by, so the two glyphs hold
    their desktop relationship on both platforms — change this box and those
    follow. */

@@ -191,15 +191,31 @@ export interface RenderHashes {
   renderHash: string;
   /** renderHash without the property order: unchanged across a pure property reorder, moved by any other render input sharing its update. */
   renderHashExcludingOrder: string;
-  /** The fold set as serializeCollapsedGroups() writes it. In no render hash: the surgical collapse and expand draw a fold without a full render and record it in lastCollapsedHash, which both views compare beside renderHash, so the next note edit keeps the in-place path. */
+  /** The fold set as serializeCollapsedGroups() writes it. In no render hash: the surgical collapse and expand draw one group's fold without a full render and record that group alone in lastCollapsedHash, which both views compare beside renderHash, so the next note edit keeps the in-place path. */
   collapsedHash: string;
 }
 
-/** The fold set as one order-independent string — what computeRenderHashes() returns as collapsedHash and what the surgical collapse and expand record as drawn, so the two always compare like with like. */
+/** The fold set as one order-independent string — what computeRenderHashes() returns as collapsedHash and what toggleSerializedFold() writes back for a surgical collapse or expand, so the two always compare like with like. Each key is ended by a null byte rather than joined by one: getCollapseKey() sanitizes control characters out of every key, so the string parses back unambiguously, and a set holding only the empty-string key differs from the empty set. */
 export function serializeCollapsedGroups(
   collapsedGroups: ReadonlySet<string>
 ): string {
-  return Array.from(collapsedGroups).sort().join('\0');
+  return Array.from(collapsedGroups)
+    .sort()
+    .map((key) => `${key}\0`)
+    .join('');
+}
+
+/** `drawn`, a fold set as serializeCollapsedGroups() wrote it, with the one group `collapseKey` folded or unfolded — what a surgical collapse or expand claims. Applied to the claimed set rather than serializing collapsedGroups afresh, so a fold another toggle changed without drawing stays unclaimed. */
+export function toggleSerializedFold(
+  drawn: string,
+  collapseKey: string,
+  folded: boolean
+): string {
+  // Every key ends in a null byte, so the last piece is the empty tail — the only piece when the set is empty
+  const keys = new Set(drawn.split('\0').slice(0, -1));
+  if (folded) keys.add(collapseKey);
+  else keys.delete(collapseKey);
+  return serializeCollapsedGroups(keys);
 }
 
 // Use null byte delimiter (cannot appear in file paths) to avoid hash collisions

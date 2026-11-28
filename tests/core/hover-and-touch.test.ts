@@ -418,9 +418,7 @@ describe('canPointerSwipe', () => {
  * walk. A flat fixture of bare divs matches no swipe-surface selector, which
  * leaves the whole defer path dead while every assertion still passes.
  */
-function buildPressCard(
-  swipeSurfaceClasses = 'card-cover card-cover-slideshow'
-): {
+function buildPressCard(swipeSurfaceClasses = 'card-cover card-cover-slide'): {
   cardEl: HTMLElement;
   bodyEl: HTMLElement;
   swipeEl: HTMLElement;
@@ -604,13 +602,11 @@ describe('setupTouchPress', () => {
     expect(onActivate).toHaveBeenCalledOnce();
   });
 
-  // The Slide-mode cover carries `card-cover-slideshow` and no `multi-image`
+  // The Slide-mode cover carries `card-cover-slide` and no `multi-image`
   // class. A selector listing only `multi-image` matched nothing here, so a
   // Slide swipe activated at pointerdown and held the highlight all gesture.
   it('defers on a Slide cover, which carries no multi-image class', () => {
-    ({ cardEl: el, swipeEl } = buildPressCard(
-      'card-cover card-cover-slideshow'
-    ));
+    ({ cardEl: el, swipeEl } = buildPressCard('card-cover card-cover-slide'));
     expect(swipeEl.classList.contains('multi-image')).toBe(false);
     setupTouchPress(el, onActivate, onDeactivate, controller.signal);
 
@@ -620,7 +616,7 @@ describe('setupTouchPress', () => {
   });
 
   it.each([
-    'card-cover card-cover-slideshow',
+    'card-cover card-cover-slide',
     'card-cover multi-image',
     'card-thumbnail multi-image',
   ])('defers on a "%s" surface', (classes) => {
@@ -634,9 +630,9 @@ describe('setupTouchPress', () => {
     expect(onActivate).toHaveBeenCalledOnce();
   });
 
-  // `card-cover-slideshow` is matched as a whole class token, so a
+  // `card-cover-slide` is matched as a whole class token, so a
   // longer-named sibling class must not be mistaken for it.
-  it.each(['card-cover', 'card-thumbnail', 'card-cover-slideshow-overlay'])(
+  it.each(['card-cover', 'card-thumbnail', 'card-cover-slide-overlay'])(
     'does not defer on a non-swipe "%s" surface',
     (classes) => {
       ({ cardEl: el, swipeEl } = buildPressCard(classes));

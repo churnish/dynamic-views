@@ -21,7 +21,7 @@
   opacity: 1 !important;
 }
 
-/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the slideshow frame swap and the !important skip-fade states; a colour, icon or emoji surface (.image-color, .image-icon, .image-emoji) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
+/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the multi-image frame swap and the !important skip-fade states; a colour, icon or emoji surface (.image-color, .image-icon, .image-emoji) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
 body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
   &.image-format-poster
@@ -40,22 +40,22 @@ body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
     }
   }
 
-  // A cover or thumbnail a touch swipe navigated stays at full strength until its multi-image icon returns — the same triggers, via multi-image-icon.ts
+  // A cover or thumbnail a touch swipe navigated stays at full strength until its multi-image icon returns — the same triggers, via multi-image/icon.ts
   :is(.card-thumbnail, .card-cover).dynamic-views-swiped
     .dynamic-views-image-embed {
     opacity: 1;
   }
 }
 
-/* A theme's image dimming never reaches a loaded card image, so Dim images in dark mode above, which dims the wrapper, is the one control. !important because a theme's selector can outrank any specificity. Slideshow frames mid-animation are excluded because an !important value also outranks their enter and exit keyframes, and the waiting frame hides through visibility, not opacity. Any other opacity change on a loaded card image belongs on its wrapper. */
+/* A theme's image dimming never reaches a loaded card image, so Dim images in dark mode above, which dims the wrapper, is the one control. !important because a theme's selector can outrank any specificity. Multi-image frames mid-animation are excluded because an !important value also outranks their enter and exit keyframes, and the waiting frame hides through visibility, not opacity. Any other opacity change on a loaded card image belongs on its wrapper. */
 .dynamic-views
   .card:is(.image-ready, .image-has-pixels)
   :is(.card-thumbnail, .card-cover, .card-poster, .card-backdrop)
   img:not(
-    .slideshow-exit-left,
-    .slideshow-exit-right,
-    .slideshow-enter-left,
-    .slideshow-enter-right
+    .multi-image-exit-left,
+    .multi-image-exit-right,
+    .multi-image-enter-left,
+    .multi-image-enter-right
   ) {
   opacity: 1 !important;
 }

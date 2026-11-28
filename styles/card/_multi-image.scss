@@ -1,10 +1,10 @@
 .dynamic-views {
-  .card-cover-slideshow {
+  .card-cover-slide {
     touch-action: pan-y;
   }
 
-  /* Dual stacked images for slideshow */
-  .slideshow-img {
+  /* Dual stacked images for multi-image navigation */
+  .multi-image-frame {
     /* !important beats `position: relative` on `.dynamic-views.image-fit-contain .card.image-format-cover .card-cover img` (card/_cover-elements.scss), whose (0,5,1) outranks this rule's (0,2,0). Without it, Contain fit puts both frames back in flow and they stack vertically, leaving slides blank. */
     position: absolute !important;
     top: 0;
@@ -14,26 +14,28 @@
     object-fit: cover;
   }
 
-  .card.image-format-cover .card-cover .slideshow-img-current {
+  .card.image-format-cover .card-cover .multi-image-frame-current {
     /* No !important needed: the one competing declaration is `z-index: 1` on `.dynamic-views .card.image-format-cover .card-cover img` (card/_cover-elements.scss) at (0,4,1), and this selector's own (0,5,0) already beats it. */
     z-index: 2;
   }
 
-  .card.image-format-cover .card-cover .slideshow-img-next {
+  .card.image-format-cover .card-cover .multi-image-frame-next {
     z-index: 1;
   }
 
   /* Multi-image cover/thumbnail z-index (analogous to cover rules above) */
-  :is(.card-thumbnail, .card-cover).multi-image .slideshow-img-current {
+  :is(.card-thumbnail, .card-cover).multi-image .multi-image-frame-current {
     z-index: 2;
   }
 
-  :is(.card-thumbnail, .card-cover).multi-image .slideshow-img-next {
+  :is(.card-thumbnail, .card-cover).multi-image .multi-image-frame-next {
     z-index: 1;
   }
 
   /* Hide next image when not animating (empty src shows broken icon) */
-  .slideshow-img-next:not(.slideshow-enter-left):not(.slideshow-enter-right) {
+  .multi-image-frame-next:not(.multi-image-enter-left):not(
+      .multi-image-enter-right
+    ) {
     visibility: hidden;
   }
 
@@ -43,8 +45,8 @@
   }
 }
 
-/* Slideshow animations - dual image choreography */
-@keyframes slideshow-exit-left {
+/* Frame step animations - dual image choreography */
+@keyframes multi-image-exit-left {
   from {
     transform: translateX(0);
     opacity: 1;
@@ -55,7 +57,7 @@
   }
 }
 
-@keyframes slideshow-exit-right {
+@keyframes multi-image-exit-right {
   from {
     transform: translateX(0);
     opacity: 1;
@@ -66,7 +68,7 @@
   }
 }
 
-@keyframes slideshow-enter-left {
+@keyframes multi-image-enter-left {
   from {
     transform: translateX(100%);
     opacity: 0;
@@ -77,7 +79,7 @@
   }
 }
 
-@keyframes slideshow-enter-right {
+@keyframes multi-image-enter-right {
   from {
     transform: translateX(-100%);
     opacity: 0;
@@ -89,31 +91,31 @@
 }
 
 .dynamic-views {
-  .slideshow-exit-left {
-    animation: slideshow-exit-left var(--dynamic-views-anim-duration-moderate)
+  .multi-image-exit-left {
+    animation: multi-image-exit-left var(--dynamic-views-anim-duration-moderate)
       ease forwards;
   }
 
-  .slideshow-exit-right {
-    animation: slideshow-exit-right var(--dynamic-views-anim-duration-moderate)
-      ease forwards;
+  .multi-image-exit-right {
+    animation: multi-image-exit-right
+      var(--dynamic-views-anim-duration-moderate) ease forwards;
   }
 
-  .slideshow-enter-left {
-    animation: slideshow-enter-left var(--dynamic-views-anim-duration-moderate)
-      ease forwards;
+  .multi-image-enter-left {
+    animation: multi-image-enter-left
+      var(--dynamic-views-anim-duration-moderate) ease forwards;
   }
 
-  .slideshow-enter-right {
-    animation: slideshow-enter-right var(--dynamic-views-anim-duration-moderate)
-      ease forwards;
+  .multi-image-enter-right {
+    animation: multi-image-enter-right
+      var(--dynamic-views-anim-duration-moderate) ease forwards;
   }
 }
 
 /* Navigation arrows */
 .dynamic-views {
-  .slideshow-nav-left,
-  .slideshow-nav-right {
+  .slide-nav-left,
+  .slide-nav-right {
     position: absolute;
     top: 50%;
     transform: translateY(-50%);
@@ -129,11 +131,11 @@
     transition: opacity var(--dynamic-views-anim-duration-fast) ease;
   }
 
-  .slideshow-nav-left {
+  .slide-nav-left {
     left: var(--size-2-2);
   }
 
-  .slideshow-nav-right {
+  .slide-nav-right {
     right: var(--size-2-2);
   }
 }
@@ -141,14 +143,14 @@
 /* Show arrows on hover (hover-capable input only) */
 @media (any-hover: hover) {
   .dynamic-views {
-    .card.interact .card-cover-slideshow .slideshow-nav-left,
-    .card.interact .card-cover-slideshow .slideshow-nav-right {
+    .card.interact .card-cover-slide .slide-nav-left,
+    .card.interact .card-cover-slide .slide-nav-right {
       opacity: 1;
     }
 
-    /* Slideshow cover transition — uses scale (not transform) to avoid conflicting with slide animations */
+    /* Multi-image cover transition — uses scale (not transform) to avoid conflicting with slide animations */
     .card.image-format-cover
-      :is(.card-cover-slideshow, .card-cover.multi-image)
+      :is(.card-cover-slide, .card-cover.multi-image)
       .dynamic-views-image-embed
       img {
       transition:
@@ -159,20 +161,20 @@
 }
 
 /* Frame changes cancel the zoom outright rather than easing out of it — see
-   cancelHoverZoom() in core/slideshow.ts. Omitting scale/transform is what does
+   cancelHoverZoom() in core/multi-image/hover-zoom.ts. Omitting scale/transform is what does
    the cancelling; opacity is restated because this also fires from the broken-
    image fallback before any hover, where blanking it would kill the load fade.
    Hover-gated because the scale transitions it overrides only exist there, and
    touch has no mouseenter to clear the class again.
 
-   The specificity floor is the hover-gated Slideshow cover transition rule
+   The specificity floor is the hover-gated multi-image cover transition rule
    above, at (0,6,1) — it lists scale, so anything below it cancels nothing.
    Do not drop a class from this selector. */
 @media (any-hover: hover) {
   .workspace-leaf-content[data-type]
     .dynamic-views
     .card.image-format-cover
-    :is(.card-cover-slideshow, .card-cover.multi-image)
+    :is(.card-cover-slide, .card-cover.multi-image)
     .dynamic-views-image-embed
     img.zoom-cancel {
     transition: opacity var(--dynamic-views-anim-duration-fast) ease;
@@ -181,8 +183,8 @@
 
 /* Arrow icons */
 .dynamic-views {
-  .slideshow-nav-left svg,
-  .slideshow-nav-right svg {
+  .slide-nav-left svg,
+  .slide-nav-right svg {
     width: var(--size-4-6);
     height: var(--size-4-6);
     filter: var(--dynamic-views-icon-shadow);
@@ -193,9 +195,9 @@
 .theme-light
   .dynamic-views
   :is(
-    .slideshow-nav-left,
-    .slideshow-nav-right,
-    .slideshow-icon,
+    .slide-nav-left,
+    .slide-nav-right,
+    .multi-image-icon,
     .thumbnail-indicator
   )
   svg {
@@ -205,9 +207,9 @@
 .theme-dark
   .dynamic-views
   :is(
-    .slideshow-nav-left,
-    .slideshow-nav-right,
-    .slideshow-icon,
+    .slide-nav-left,
+    .slide-nav-right,
+    .multi-image-icon,
     .thumbnail-indicator
   )
   svg {
@@ -215,8 +217,8 @@
 }
 
 .dynamic-views {
-  /* Slideshow icon */
-  .slideshow-icon {
+  /* Multi-image icon */
+  .multi-image-icon {
     position: absolute;
     /* Positioned so the drawn glyph aligns with the URL button's, NOT so the svg
        boxes align. Lucide leaves 7 of 24 units empty around arrow-up-right but
@@ -244,7 +246,7 @@
   }
 
   /* The multi-image glyph, drawn identically by the cover icon and the thumbnail indicator. A selector list rather than one :is(), so each keeps its own specificity: :is() would lift the cover's to the thumbnail's (0,4,1), above the mobile cover size below. */
-  .slideshow-icon svg,
+  .multi-image-icon svg,
   .card-thumbnail.multi-image .thumbnail-indicator svg {
     /* Drawn glyph height is locked equal to the URL button's, with pen weight as
        the only free knob. Sizing the svg box does NOT size the glyph: Lucide's
@@ -272,7 +274,7 @@
    URL button is, so the pair reads identically on both platforms rather than the gap
    shrinking in relative terms. Pen carries over unchanged; only box and inset are
    restated. */
-.is-mobile .dynamic-views .slideshow-icon {
+.is-mobile .dynamic-views .multi-image-icon {
   left: calc(var(--dynamic-views-card-padding, 8px) + 6.596px);
   /* Mirrored to the bottom edge unchanged, for the same reason as desktop. */
   bottom: calc(var(--dynamic-views-card-padding, 8px) + 5.196px);
@@ -282,7 +284,7 @@
    The thumbnail indicator shares the desktop tokens on every platform because its
    thumbnail does not grow on mobile — scaling it here would leave it oversized
    inside an unchanged box. */
-.is-mobile .dynamic-views .slideshow-icon svg {
+.is-mobile .dynamic-views .multi-image-icon svg {
   width: 17.609px;
   height: 17.609px;
 }
@@ -293,28 +295,28 @@
    need it: .scrub-hover is added by the touch swipe path too, so it was never the
    pointer-only guard it reads as. No media query needed: interact-hover is only ever set by a hover pointer,
    which states the condition directly. */
-.dynamic-views .card.interact-hover .card-cover-slideshow .slideshow-icon,
+.dynamic-views .card.interact-hover .card-cover-slide .multi-image-icon,
 .dynamic-views
   .card.interact-hover
   .card-cover.multi-image.scrub-hover
-  .slideshow-icon {
+  .multi-image-icon {
   opacity: 0;
 }
 
-/* Touch path: hidden after a swipe, for the cover icon and the thumbnail indicator alike. Restored by scroll, a tap elsewhere, pane focus loss, or another surface claiming the slot — see multi-image-icon.ts. The JS-applied utility class is a single class and loses to each indicator's own `opacity: 1`, so it needs this reinforcement. At (0,4,0) it ties the thumbnail's and wins on source order: card/previews is @use'd before this file. */
+/* Touch path: hidden after a swipe, for the cover icon and the thumbnail indicator alike. Restored by scroll, a tap elsewhere, pane focus loss, or another surface claiming the slot — see multi-image/icon.ts. The JS-applied utility class is a single class and loses to each indicator's own `opacity: 1`, so it needs this reinforcement. At (0,4,0) it ties the thumbnail's and wins on source order: card/previews is @use'd before this file. */
 .dynamic-views
   :is(
-    .card-cover .slideshow-icon,
+    .card-cover .multi-image-icon,
     .card-thumbnail .thumbnail-indicator
   ).dynamic-views-icon-hidden {
   opacity: 0;
 }
 
-/* Hide slideshow controls when only one valid image remains (broken images discovered at runtime) */
-.dynamic-views .slideshow-single {
-  .slideshow-icon,
-  .slideshow-nav-left,
-  .slideshow-nav-right {
+/* Hide multi-image controls when only one valid image remains (broken images discovered at runtime) */
+.dynamic-views .multi-image-single {
+  .multi-image-icon,
+  .slide-nav-left,
+  .slide-nav-right {
     display: none;
   }
 }

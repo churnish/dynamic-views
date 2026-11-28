@@ -21,10 +21,12 @@ import {
   formulaDefinitionsKey,
   findMovedPaths,
   serializeCollapsedGroups,
+  toggleSerializedFold,
   chooseRenderPath,
   type RenderPath,
   type RenderPathInputs,
 } from '../../src/bases/change-detection';
+import { UNDEFINED_GROUP_KEY_SENTINEL } from '../../src/bases/utils';
 import { DISPLAY_SETTINGS, DISPLAY_SETTING_KEYS } from '../../src/constants';
 import {
   VIEW_BACKGROUND_SETTING,
@@ -275,6 +277,52 @@ describe('computeRenderHashes', () => {
       before.renderHashExcludingOrder
     );
   });
+});
+
+describe('serializeCollapsedGroups', () => {
+  // Group values can serialize to '' (a string key, a Value whose data is ''), and a joined encoding wrote that set as the empty set's string
+  it('tells a set holding only the empty-string key from the empty set', () => {
+    expect(serializeCollapsedGroups(new Set(['']))).not.toBe(
+      serializeCollapsedGroups(new Set())
+    );
+  });
+});
+
+describe('toggleSerializedFold', () => {
+  const serialized = (keys: string[]) =>
+    serializeCollapsedGroups(new Set(keys));
+
+  it.each([
+    ['folds a group into the empty set', [], 'A', true, ['A']],
+    ['unfolds the last group to the empty set', ['A'], 'A', false, []],
+    ['folds a group among others', ['C', 'B'], 'A', true, ['A', 'B', 'C']],
+    ['unfolds one group of several', ['A', 'B', 'C'], 'B', false, ['A', 'C']],
+    ['leaves a group already folded folded', ['A', 'B'], 'A', true, ['A', 'B']],
+    ['leaves a group already unfolded unfolded', ['A'], 'B', false, ['A']],
+    ['folds the empty-string key into the empty set', [], '', true, ['']],
+    ['unfolds the empty-string key', ['', 'A'], '', false, ['A']],
+    [
+      'keeps the empty-string key when unfolding another',
+      ['', 'A'],
+      'A',
+      false,
+      [''],
+    ],
+    [
+      'folds the undefined-group sentinel',
+      ['A'],
+      UNDEFINED_GROUP_KEY_SENTINEL,
+      true,
+      ['A', UNDEFINED_GROUP_KEY_SENTINEL],
+    ],
+  ])(
+    '%s, as serializeCollapsedGroups writes the result',
+    (_case, drawn, collapseKey, folded, expected) => {
+      expect(toggleSerializedFold(serialized(drawn), collapseKey, folded)).toBe(
+        serialized(expected)
+      );
+    }
+  );
 });
 
 describe('detectFormulaResultChanges', () => {

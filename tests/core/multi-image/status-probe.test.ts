@@ -1,7 +1,7 @@
 /**
  * The external image status probe.
  *
- * A native image `error` cannot tell a dead image from a dropped connection, so a worker whose load of a frame fails asks the host for its HTTP status instead. Only an HTTP error status splices the frame out of its card's set; anything else leaves it for the next claim. These drive the probe through `probeExternalImageStatus`, whose `requestUrl` seam is the only place a test can decide what the host answers.
+ * A native image `error` cannot tell a dead image from a dropped connection, so a worker whose load of a frame fails asks the host for its HTTP status instead. Only an HTTP error status splices the frame out of its card's set; anything else leaves it for the next claim. Any status the host answers is remembered for the plugin session, and a failure with no status is not. These drive the probe through `probeExternalImageStatus`, whose `requestUrl` seam is the only place a test can decide what the host answers.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -16,7 +16,7 @@ import {
   cleanupImageCaches,
   initImageCaches,
   probeExternalImageStatus,
-} from '../../src/core/slideshow';
+} from '../../../src/core/multi-image/preload';
 import {
   deferred,
   mockStatus,
@@ -24,7 +24,7 @@ import {
   timeoutError,
   usePreloadStubs,
   type StatusResponse,
-} from '../helpers/preload-fixtures';
+} from '../../helpers/preload-fixtures';
 
 usePreloadStubs(requestUrl);
 
@@ -157,27 +157,54 @@ describe('probeExternalImageStatus', () => {
     expect(requestUrl).toHaveBeenCalledTimes(1);
   });
 
-  // A transient answer may change, so the next claim's probe asks again
-  it('asks again about a URL it last found transient', async () => {
-    mockStatus(requestUrl, 200, 404);
-    await probeExternalImageStatus('https://host/flaky.jpg');
+  // A status below 400 is the host's answer too: the image exists, so each claim retrying the frame natively asks the host nothing new
+  it.each([200, 304])(
+    'answers a URL the host answered with %i transient without a second request',
+    async (status) => {
+      mockStatus(requestUrl, status, 404);
+      await probeExternalImageStatus('https://host/refused.jpg');
 
-    expect(await probeExternalImageStatus('https://host/flaky.jpg')).toEqual({
-      kind: 'broken',
-    });
-    expect(requestUrl).toHaveBeenCalledTimes(2);
-  });
+      for (let i = 0; i < 3; i++) {
+        expect(
+          await probeExternalImageStatus('https://host/refused.jpg')
+        ).toEqual({ kind: 'transient' });
+      }
+      expect(requestUrl).toHaveBeenCalledTimes(1);
+    }
+  );
 
-  it('forgets the URLs it found dead once the plugin unloads and loads again', async () => {
-    mockStatus(requestUrl, 404, 200);
+  // A failure with no status is no answer from the host, so a later probe may still reach one
+  it.each([
+    ['a timeout', timeoutError()],
+    ['a bare string', 'net::ERR_CONNECTION_RESET'],
+  ])(
+    'asks again about a URL whose last probe failed with %s',
+    async (_, failure) => {
+      requestUrl.mockRejectedValueOnce(failure);
+      mockStatus(requestUrl, 404);
+      await probeExternalImageStatus('https://host/flaky.jpg');
+
+      expect(await probeExternalImageStatus('https://host/flaky.jpg')).toEqual({
+        kind: 'broken',
+      });
+      expect(requestUrl).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('forgets every answer it remembered once the plugin unloads and loads again', async () => {
+    mockStatus(requestUrl, 404, 200, 200, 404);
     await probeExternalImageStatus('https://host/revived.jpg');
+    await probeExternalImageStatus('https://host/answered.jpg');
     cleanupImageCaches();
     initImageCaches();
 
     expect(await probeExternalImageStatus('https://host/revived.jpg')).toEqual({
       kind: 'transient',
     });
-    expect(requestUrl).toHaveBeenCalledTimes(2);
+    expect(await probeExternalImageStatus('https://host/answered.jpg')).toEqual(
+      { kind: 'broken' }
+    );
+    expect(requestUrl).toHaveBeenCalledTimes(4);
   });
 
   // Unload lands while the request is out: the answer arrives for a module nothing reads any more

@@ -587,7 +587,7 @@ image: https://example.com/cover.png
       });
     });
 
-    // Probes are pre-started concurrently, bounded by the slideshow image cap,
+    // Probes are pre-started concurrently, bounded by the multi-image cap,
     // and fall back to a lazy call for embeds the cap did not cover
     describe('YouTube thumbnail resolution', () => {
       const VIDEO_A = 'AAAAAAAAAAA';

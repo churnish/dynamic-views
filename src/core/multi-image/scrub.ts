@@ -1,6 +1,5 @@
 /**
- * Touch swipe navigation + shared visibility reset IO for multi-image covers
- * and thumbnails.
+ * Scrub mode's machinery, for multi-image thumbnails and Scrub covers: the touch swipe that commits one frame per swipe, the hover scrub helpers, and the one frame recovery path both share.
  *
  * Touch and hover are different interactions here: touch commits one image per
  * swipe (this file), while positional scrubbing is hover-only and lives in the
@@ -14,31 +13,28 @@ import {
   releaseFocus,
   showFrameUnclaimed,
   showRequestedFrame,
-  slideClassesFor,
-  stepFromShownFrame,
-  swapSlideshowRoles,
   type PreloadState,
-} from './slideshow';
-import { canPointerSwipe } from './hover-and-touch';
-import { getOwnerWindow, type OwnerWindow } from '../utils/owner-window';
-import { hasBodyClass } from '../utils/body-class';
+} from './preload';
+import { stepClassesFor, stepFromShownFrame, swapFrameRoles } from './steps';
+import { canPointerSwipe } from '../hover-and-touch';
+import { hasBodyClass } from '../../utils/body-class';
 import {
   brokenImageUrls,
   handleImageLoad,
   markImageBroken,
-} from './image-loader';
-import { firstUnbrokenIndex } from './viewer-navigation';
-import { isClearedImageSrc } from './image';
+} from '../image-loader';
+import { firstUnbrokenIndex } from '../viewer-navigation';
+import { isClearedImageSrc } from '../image';
 import {
   addScrollIndicatorRestore,
   claimIndicator,
   releaseIndicator,
-} from './multi-image-icon';
+} from './icon';
 import {
   SCRUB_DIRECTION_THRESHOLD,
-  SLIDESHOW_ANIMATION_MS,
+  FRAME_STEP_ANIMATION_MS,
   SWIPE_CLICK_SUPPRESS_MS,
-} from './constants';
+} from '../constants';
 import { clearFrame, frameRaw, heldFrame, roleElements } from './frame-state';
 
 // ── Pure helpers ──────────────────────────────────────────────────────────
@@ -99,7 +95,7 @@ function finishSwipeAnimation(
     return;
   }
 
-  swapSlideshowRoles(
+  swapFrameRoles(
     roles.currImg,
     roles.nextImg,
     state.exitClass,
@@ -188,7 +184,7 @@ export function setupTouchSwipeNavigation(
   let indicator: HTMLElement | null = null;
   const scrollContainer = scrubEl.closest<HTMLElement>('.bases-view');
 
-  const animationDuration = opts.animationDuration ?? SLIDESHOW_ANIMATION_MS;
+  const animationDuration = opts.animationDuration ?? FRAME_STEP_ANIMATION_MS;
 
   const animState: SwipeAnimState = {
     isAnimating: false,
@@ -276,7 +272,7 @@ export function setupTouchSwipeNavigation(
     // Hide multi-image indicator during the swipe (lazy query — indicator created after setup).
     // claimIndicator hides it, marks this surface swiped, and restores the previously hidden indicator (exclusivity).
     indicator ??= scrubEl.querySelector<HTMLElement>(
-      '.thumbnail-indicator, .slideshow-icon'
+      '.thumbnail-indicator, .multi-image-icon'
     );
     if (indicator) claimIndicator(indicator);
 
@@ -317,7 +313,7 @@ export function setupTouchSwipeNavigation(
 
     // Content follows finger: right swipe → exit-right + enter-right
     //                         left swipe  → exit-left + enter-left
-    const { exitClass, enterClass } = slideClassesFor(deltaX < 0);
+    const { exitClass, enterClass } = stepClassesFor(deltaX < 0);
     animState.exitClass = exitClass;
     animState.enterClass = enterClass;
     animState.targetUrl = incomingUrl;
@@ -432,7 +428,7 @@ export function setupTouchSwipeNavigation(
     currentIndex = firstIndex;
     const firstUrl = imageUrls[firstIndex];
     // Left alone when already held, loaded or still loading: writing the same source again would restart its load for nothing
-    if (heldFrame(roles.currImg)?.raw !== firstUrl) {
+    if (heldFrame(roles.currImg) !== firstUrl) {
       showFrameUnclaimed(opts.preloadState, roles.currImg, firstUrl);
     }
   };
@@ -444,7 +440,7 @@ export function setupTouchSwipeNavigation(
       return;
     }
     const roles = roleElements(scrubEl);
-    if (el.classList.contains('slideshow-img-next') && roles) {
+    if (el.classList.contains('multi-image-frame-next') && roles) {
       // Still incoming, so the frame on screen never changed. Finishing the slide would hand the broken frame the current role; abandoning it keeps the shown frame, and the next swipe steps on from it to the next valid one.
       abandonSwipeAnimation(animState, roles.currImg, el);
       currentIndex = Math.max(
@@ -520,63 +516,10 @@ export function setupFrameRecovery(
         // Clearing an element fires an error of its own
         if (isClearedImageSrc(el)) return;
         // A src the record does not describe is the frame the element is moving off, reported by its own URL
-        onFrameBroken(heldFrame(el)?.raw ?? el.src, el);
+        onFrameBroken(heldFrame(el) ?? el.src, el);
       },
       { signal: opts.signal }
     );
   }
   return onFrameBroken;
-}
-
-// ── Shared IntersectionObserver for visibility reset ─────────────
-
-const resetObservers = new WeakMap<Window, IntersectionObserver>();
-const resetState = new WeakMap<
-  HTMLElement,
-  {
-    wasHidden: boolean;
-    onReset: () => void;
-  }
->();
-
-/** Get or create a shared per-window IO for visibility reset. */
-function getResetObserver(win: OwnerWindow): IntersectionObserver {
-  let observer = resetObservers.get(win);
-  if (observer) return observer;
-
-  observer = new win.IntersectionObserver(
-    (entries) => {
-      // Shared IO fires with batched entries — iterate ALL, not just [0]
-      for (const entry of entries) {
-        const state = resetState.get(entry.target as HTMLElement);
-        if (!state) continue;
-        if (!entry.isIntersecting) {
-          state.wasHidden = true;
-        } else if (state.wasHidden) {
-          state.wasHidden = false;
-          state.onReset();
-        }
-      }
-    },
-    { threshold: 0 }
-  );
-  resetObservers.set(win, observer);
-  return observer;
-}
-
-/** Start observing a multi-image cover or thumbnail, running `onReset` each time it comes back into view after leaving it — never on the first intersection. Serves Scrub surfaces and Slide covers alike. */
-export function observeVisibilityReset(
-  el: HTMLElement,
-  onReset: () => void
-): void {
-  resetState.set(el, { wasHidden: false, onReset });
-  getResetObserver(getOwnerWindow(el)).observe(el);
-}
-
-/** Stop observing an element registered with `observeVisibilityReset`. */
-export function unobserveVisibilityReset(el: HTMLElement): void {
-  const win = getOwnerWindow(el);
-  const observer = resetObservers.get(win);
-  if (observer) observer.unobserve(el);
-  resetState.delete(el);
 }

@@ -5,9 +5,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { App } from 'obsidian';
 
-vi.mock('../../src/core/slideshow', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/core/slideshow')>()),
-  focusFrame: vi.fn((_state: unknown, url: string) => ({ src: url })),
+vi.mock('../../src/core/multi-image/preload', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../src/core/multi-image/preload')
+  >()),
+  focusFrame: vi.fn(() => ({ ready: true })),
 }));
 
 // Never answers unless a test hands it a probe of its own
@@ -23,7 +25,7 @@ import {
   hasOpenViewer,
   setViewerImageSet,
 } from '../../src/core/image-viewer';
-import { focusFrame } from '../../src/core/slideshow';
+import { focusFrame } from '../../src/core/multi-image/preload';
 import {
   resolveYouTubeThumbnail,
   type YouTubeThumbnailResult,
@@ -273,7 +275,7 @@ describe('a setup that fails after the frame claim', () => {
 });
 
 describe('the YouTube full-resolution upgrade', () => {
-  /** A card on YouTube thumbnails, the shape a slideshow over video links leaves — each rung-sized, as a card fetches them. `videos` names the video behind each frame, `${tag}1` to `${tag}3` by default. */
+  /** A card on YouTube thumbnails, the shape a multi-image cover over video links leaves — each rung-sized, as a card fetches them. `videos` names the video behind each frame, `${tag}1` to `${tag}3` by default. */
   function buildYouTubeCard(
     tag: string,
     videos = [1, 2, 3].map((n) => `${tag}${n}`)

@@ -464,7 +464,7 @@ export function handleImageLoad(
   // Cache for future re-renders
   if (aspectRatio !== undefined) {
     cacheMeasuredAspectRatio(imgEl.src, aspectRatio);
-    // Lock aspect ratio to first successful image (for slideshow contain mode)
+    // Lock aspect ratio to first successful image (for a multi-image cover in contain mode)
     cardEl.dataset.aspectRatioSet = '1';
   }
 
@@ -734,7 +734,7 @@ export function setupImageLoadHandler(
     markImageBroken(failedSrc);
     // The surface's own recovery settles the placeholder once its last frame fails
     if (framesSettleOwnFailure) return;
-    // failedSrc: another handler (e.g. the Slide navigator's first-frame watch in slideshow.ts) may already have advanced to the next image
+    // failedSrc: another handler (e.g. the Slide navigator's first-frame watch in multi-image/slide.ts) may already have advanced to the next image
     scheduleAllImagesFailed(imgEl, cardEl, {
       signal,
       onLayoutUpdate,

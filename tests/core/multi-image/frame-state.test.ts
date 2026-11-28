@@ -10,7 +10,7 @@ import {
   frameRaw,
   heldFrame,
   roleElements,
-} from '../../src/core/frame-state';
+} from '../../../src/core/multi-image/frame-state';
 
 describe('heldFrame', () => {
   // The src getter reports the serialized URL, so only the attribute reads back what was assigned
@@ -21,17 +21,17 @@ describe('heldFrame', () => {
     'finds a frame whose raw URL held %s, which the src getter reports serialized',
     (_, raw) => {
       const img = document.createElement('img');
-      assignFrame(img, raw, raw);
+      assignFrame(img, raw);
 
       expect(img.src).not.toBe(raw);
-      expect(heldFrame(img)).toEqual({ raw, src: raw });
+      expect(heldFrame(img)).toBe(raw);
     }
   );
 
   // The record still names the entry, but the element no longer carries the source recorded for it
   it('holds nothing once the src has moved on from the recorded one', () => {
     const img = document.createElement('img');
-    assignFrame(img, 'a.png', 'a.png');
+    assignFrame(img, 'a.png');
 
     img.setAttribute('src', 'b.png');
 
@@ -55,7 +55,7 @@ describe('heldFrame', () => {
 describe('clearFrame', () => {
   it('empties an element holding a frame, forgetting it and ending its loading state', () => {
     const img = document.createElement('img');
-    assignFrame(img, 'a.png', 'a.png');
+    assignFrame(img, 'a.png');
     img.classList.add('scrub-loading');
 
     clearFrame(img);
@@ -110,22 +110,25 @@ describe('roleElements', () => {
     const surface = document.createElement('div');
     for (const role of roles) {
       const img = document.createElement('img');
-      img.className = `slideshow-img ${role}`;
+      img.className = `multi-image-frame ${role}`;
       surface.appendChild(img);
     }
     return surface;
   }
 
   it('finds the element on screen and the incoming one by role', () => {
-    const surface = surfaceWith('slideshow-img-next', 'slideshow-img-current');
+    const surface = surfaceWith(
+      'multi-image-frame-next',
+      'multi-image-frame-current'
+    );
     const [next, current] = surface.children;
 
     expect(roleElements(surface)).toEqual({ currImg: current, nextImg: next });
   });
 
   it.each([
-    ['the element on screen', 'slideshow-img-next'],
-    ['the incoming element', 'slideshow-img-current'],
+    ['the element on screen', 'multi-image-frame-next'],
+    ['the incoming element', 'multi-image-frame-current'],
   ])('is null with %s missing', (_, present) => {
     expect(roleElements(surfaceWith(present))).toBeNull();
   });

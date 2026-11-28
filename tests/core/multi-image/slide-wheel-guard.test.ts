@@ -11,9 +11,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
-import { setupSwipeGestures } from '../../src/core/slideshow';
-import { setInteractSource } from '../../src/core/hover-and-touch';
-import { firePointer } from '../helpers/multi-image-fixtures';
+import { setupSwipeGestures } from '../../../src/core/multi-image/slide';
+import { setInteractSource } from '../../../src/core/hover-and-touch';
+import { firePointer } from '../../helpers/multi-image-fixtures';
 
 /** Past WHEEL_SWIPE_THRESHOLD (5) in one event, and horizontal-dominant. */
 function wheelRight(el: HTMLElement): void {

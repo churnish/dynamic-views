@@ -24,23 +24,25 @@ import {
   brokenImageUrls,
   forgetBrokenUrls,
   markImageBroken,
-} from '../../src/core/image-loader';
+} from '../../../src/core/image-loader';
 import {
   claimPreload,
   createPreloadBrokenHandler,
   createPreloadState,
-  createSlideshowNavigator,
   focusFrame,
+  isFrameReady,
   markShownNatively,
   outwardOrder,
-  readyFrameSrc,
   releaseFocus,
-  setupSwipeGestures,
   showFrameUnclaimed,
   type FrameRequest,
   type FrameResult,
-} from '../../src/core/slideshow';
-import type { OwnerWindow } from '../../src/utils/owner-window';
+} from '../../../src/core/multi-image/preload';
+import {
+  createSlideNavigator,
+  setupSwipeGestures,
+} from '../../../src/core/multi-image/slide';
+import type { OwnerWindow } from '../../../src/utils/owner-window';
 import {
   DeferredImage,
   deferred,
@@ -51,12 +53,12 @@ import {
   timeoutError,
   usePreloadStubs,
   type StatusResponse,
-} from '../helpers/preload-fixtures';
+} from '../../helpers/preload-fixtures';
 import {
   flushMicrotasks,
   mainWindowPreloadState,
   mountDualImageEmbed,
-} from '../helpers/multi-image-fixtures';
+} from '../../helpers/multi-image-fixtures';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -537,20 +539,20 @@ describe('claimPreload against the external image status probe', () => {
     brokenImageUrls.clear();
   });
 
-  // The host serves the image, but the engine will not load it: nothing shows it from a copy, so each claim tries the frame natively again
-  it('loads a frame the host serves natively again on the next claim, and asks the host again', async () => {
+  // The host serves the image, but the engine will not load it: nothing shows it from a copy, so each claim tries the frame natively again, while the host's answer holds for the plugin session
+  it('loads a frame the host serves natively again on the next claim, without asking the host again', async () => {
     const urls = ['app://local/0.png', 'https://host/served.jpg'];
     mockStatus(requestUrl, 200, 200);
     const state = mainWindowPreloadState(urls, controller.signal, onBroken);
 
     claimPreload(state);
     await flushMicrotasks();
-    expect(readyFrameSrc(state, urls[1])).toBeNull();
+    expect(isFrameReady(state, urls[1])).toBe(false);
     claimPreload(state);
     await flushMicrotasks();
 
     expect(LoadingImage.srcs).toEqual([urls[1], urls[1]]);
-    expect(requestedUrls()).toEqual([urls[1], urls[1]]);
+    expect(requestedUrls()).toEqual([urls[1]]);
     expect(onBroken).not.toHaveBeenCalled();
     expect(state.imageUrls).toEqual(urls);
   });
@@ -650,7 +652,7 @@ describe('focusFrame', () => {
 
     expect(DeferredImage.of(urls[1]).complete).toBe(false);
     await expect(pendingOf(request)).resolves.toEqual({ kind: 'native' });
-    expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
+    expect(isFrameReady(state, urls[1])).toBe(true);
   });
 
   it('makes the demand the next load when both slots are busy', async () => {
@@ -686,14 +688,14 @@ describe('focusFrame', () => {
     expect(DeferredImage.peak).toBe(2);
   });
 
-  it('answers a frame a worker is already loading with its raw URL, starting no second load', () => {
+  it('answers a frame a worker is already loading as ready, starting no second load', () => {
     const urls = webCard('inflight', 4);
     const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
 
     const request = focusFrame(state, urls[2], false);
 
-    expect(request).toEqual({ src: urls[2] });
+    expect(request).toEqual({ ready: true });
     expect(DeferredImage.srcs.filter((url) => url === urls[2])).toHaveLength(1);
   });
 
@@ -717,7 +719,7 @@ describe('focusFrame', () => {
     await settleLoad(urls[1], true);
 
     // Held warm for the next visit, and loaded no second time
-    expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
+    expect(isFrameReady(state, urls[1])).toBe(true);
     claimPreload(state);
     expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[3]]);
   });
@@ -816,14 +818,14 @@ describe('focusFrame', () => {
     ]);
   });
 
-  it('returns a ready frame’s source at once, registering no demand', async () => {
+  it('answers a ready frame at once, registering no demand', async () => {
     const urls = webCard('ready', 3);
     const state = mainWindowPreloadState(urls, controller.signal);
     markShownNatively(state, urls[2]);
 
     const request = focusFrame(state, urls[2], false);
 
-    expect(request).toEqual({ src: urls[2] });
+    expect(request).toEqual({ ready: true });
     // Only the rest of the set is loaded, never the frame already in hand
     expect(DeferredImage.srcs).toEqual([urls[1]]);
   });
@@ -934,23 +936,23 @@ describe('native frame prefetch', () => {
     await settleLoad(urls[2], true);
 
     expect(claimPreload(state)).toBe(false);
-    expect(focusFrame(state, urls[2], false)).toEqual({ src: urls[2] });
+    expect(focusFrame(state, urls[2], false)).toEqual({ ready: true });
     expect(DeferredImage.srcs).toEqual([urls[1], urls[2]]);
   });
 
-  it('records a frame focusFrame answers with its raw URL as shown natively', async () => {
+  it('records a frame focusFrame answers as ready as shown natively', async () => {
     const urls = webCard('marks', 4);
     const state = mainWindowPreloadState(urls, controller.signal);
     claimPreload(state);
     await settleLoad(urls[1], true);
     await settleLoad(urls[2], true);
 
-    expect(focusFrame(state, urls[2], false)).toEqual({ src: urls[2] });
+    expect(focusFrame(state, urls[2], false)).toEqual({ ready: true });
     // Another card's claim drops both finished loads, and only the frame an element was given stays ready
     const other = claimAnotherCard();
 
-    expect(readyFrameSrc(state, urls[2])).toBe(urls[2]);
-    expect(readyFrameSrc(state, urls[1])).toBeNull();
+    expect(isFrameReady(state, urls[2])).toBe(true);
+    expect(isFrameReady(state, urls[1])).toBe(false);
     other.abort();
   });
 
@@ -965,7 +967,7 @@ describe('native frame prefetch', () => {
 
     expect(img.getAttribute('src')).toBe(urls[1]);
     const other = claimAnotherCard();
-    expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
+    expect(isFrameReady(state, urls[1])).toBe(true);
     other.abort();
   });
 
@@ -981,7 +983,7 @@ describe('native frame prefetch', () => {
     expect(requestUrl).not.toHaveBeenCalled();
     expect(brokenImageUrls.has(urls[1])).toBe(false);
     // No longer counted as shown, so nothing answers for it at once
-    expect(readyFrameSrc(state, urls[1])).toBeNull();
+    expect(isFrameReady(state, urls[1])).toBe(false);
     // Held back: this claim's worker moves on, and the next claim retries it after the frames still loading
     expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[3]]);
     claimPreload(state);
@@ -1014,7 +1016,7 @@ describe('native frame prefetch', () => {
       await settleLoad(urls[1], false);
 
       expect(brokenImageUrls.has(urls[1])).toBe(false);
-      expect(readyFrameSrc(state, urls[1])).toBeNull();
+      expect(isFrameReady(state, urls[1])).toBe(false);
       expect(DeferredImage.srcs).toEqual([urls[1], urls[2]]);
       claimPreload(state);
       expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[1]]);
@@ -1028,7 +1030,7 @@ describe('native frame prefetch', () => {
       await settleLoad(urls[1], false);
 
       expect(brokenImageUrls.has(urls[1])).toBe(false);
-      expect(readyFrameSrc(state, urls[1])).toBeNull();
+      expect(isFrameReady(state, urls[1])).toBe(false);
       expect(DeferredImage.srcs).toEqual([urls[1], urls[2]]);
       claimPreload(state);
       expect(DeferredImage.srcs).toEqual([urls[1], urls[2], urls[1]]);
@@ -1067,10 +1069,10 @@ describe('native frame prefetch', () => {
 
       const other = claimAnotherCard();
 
-      expect(readyFrameSrc(state, urls[1])).toBeNull();
-      expect(readyFrameSrc(state, urls[2])).toBe(urls[2]);
+      expect(isFrameReady(state, urls[1])).toBe(false);
+      expect(isFrameReady(state, urls[2])).toBe(true);
       await settleLoad(urls[2], true);
-      expect(readyFrameSrc(state, urls[2])).toBeNull();
+      expect(isFrameReady(state, urls[2])).toBe(false);
       other.abort();
     });
 
@@ -1083,7 +1085,7 @@ describe('native frame prefetch', () => {
 
       const other = claimAnotherCard();
 
-      expect(readyFrameSrc(state, urls[1])).toBeNull();
+      expect(isFrameReady(state, urls[1])).toBe(false);
       other.abort();
     });
 
@@ -1118,12 +1120,12 @@ describe('native frame prefetch', () => {
 
       controller.abort();
 
-      expect(readyFrameSrc(state, urls[1])).toBeNull();
+      expect(isFrameReady(state, urls[1])).toBe(false);
     });
   });
 });
 
-describe('readyFrameSrc', () => {
+describe('isFrameReady', () => {
   usePreloadStubs(requestUrl);
   let controller: AbortController;
 
@@ -1135,14 +1137,14 @@ describe('readyFrameSrc', () => {
     controller.abort();
   });
 
-  it('returns a vault image as it is', () => {
+  it('holds for a vault image', () => {
     const urls = ['app://local/vault-0.png', 'app://local/vault-1.png'];
     const state = mainWindowPreloadState(urls, controller.signal);
 
-    expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
+    expect(isFrameReady(state, urls[1])).toBe(true);
   });
 
-  it('returns a web frame raw once an element was given it raw, and not before', () => {
+  it('holds for a web frame once an element was given it raw, and not before', () => {
     const urls = [
       'https://example.com/native-0.png',
       'https://example.com/native-1.png',
@@ -1150,28 +1152,28 @@ describe('readyFrameSrc', () => {
     const state = mainWindowPreloadState(urls, controller.signal);
 
     // The first frame is rendered raw, so it starts out shown natively
-    expect(readyFrameSrc(state, urls[0])).toBe(urls[0]);
-    expect(readyFrameSrc(state, urls[1])).toBeNull();
+    expect(isFrameReady(state, urls[0])).toBe(true);
+    expect(isFrameReady(state, urls[1])).toBe(false);
 
     markShownNatively(state, urls[1]);
 
-    expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
+    expect(isFrameReady(state, urls[1])).toBe(true);
   });
 
-  it('returns a web frame raw while a worker of its card holds a load of it', () => {
+  it('holds for a web frame while a worker of its card holds a load of it', () => {
     const urls = [
       'app://local/loading-0.png',
       'https://example.com/loading-1.png',
     ];
     const state = mainWindowPreloadState(urls, controller.signal);
-    expect(readyFrameSrc(state, urls[1])).toBeNull();
+    expect(isFrameReady(state, urls[1])).toBe(false);
 
     claimPreload(state);
 
-    expect(readyFrameSrc(state, urls[1])).toBe(urls[1]);
+    expect(isFrameReady(state, urls[1])).toBe(true);
   });
 
-  it('returns null for a broken frame, whatever else holds for it', () => {
+  it('fails for a broken frame, whatever else holds for it', () => {
     const urls = [
       'https://example.com/broken-0.png',
       'app://local/broken-1.png',
@@ -1182,9 +1184,9 @@ describe('readyFrameSrc', () => {
 
     urls.forEach(markImageBroken);
 
-    expect(readyFrameSrc(state, urls[0])).toBeNull();
-    expect(readyFrameSrc(state, urls[1])).toBeNull();
-    expect(readyFrameSrc(state, urls[2])).toBeNull();
+    expect(isFrameReady(state, urls[0])).toBe(false);
+    expect(isFrameReady(state, urls[1])).toBe(false);
+    expect(isFrameReady(state, urls[2])).toBe(false);
   });
 });
 
@@ -1193,7 +1195,7 @@ describe('readyFrameSrc', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * `createSlideshowNavigator` claims the preload slot for its user navigations, through `focusFrame`, and slideshow-navigator.test.ts covers those claims. This suite wires the navigator and swipe gestures together as the renderer does, so the touch trigger shows end to end: a finger landing on the cover warms nothing, and only the navigation a swipe commits does.
+ * `createSlideNavigator` claims the preload slot for its user navigations, through `focusFrame`, and slide-navigator.test.ts covers those claims. This suite wires the navigator and swipe gestures together as the renderer does, so the touch trigger shows end to end: a finger landing on the cover warms nothing, and only the navigation a swipe commits does.
  */
 describe('slide-mode preload trigger', () => {
   const SLIDE = [
@@ -1219,12 +1221,12 @@ describe('slide-mode preload trigger', () => {
     const card = document.createElement('div');
     card.className = 'card';
     cover = document.createElement('div');
-    cover.className = 'card-cover card-cover-slideshow';
+    cover.className = 'card-cover card-cover-slide';
     const { embed } = mountDualImageEmbed(cover, SLIDE[0]);
     card.appendChild(cover);
     document.body.appendChild(card);
 
-    const { navigate } = createSlideshowNavigator({
+    const { navigate } = createSlideNavigator({
       imageUrls: SLIDE,
       imageEmbed: embed,
       signal: controller.signal,

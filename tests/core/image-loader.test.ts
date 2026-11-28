@@ -35,11 +35,11 @@ function useFrameQueue(): { runFrame: () => void; runAllFrames: () => void } {
 
 describe('image-loader', () => {
   describe('markImageBroken and forgetBrokenUrls', () => {
-    // The set is module-scoped and shared with the slideshow and the image viewer, so each test starts and ends with it empty.
+    // The set is module-scoped and shared with multi-image navigation and the image viewer, so each test starts and ends with it empty.
     beforeEach(() => brokenImageUrls.clear());
     afterEach(() => brokenImageUrls.clear());
 
-    it('records the URL in the set the slideshow and the image viewer read', () => {
+    it('records the URL in the set multi-image navigation and the image viewer read', () => {
       markImageBroken('app://x/a.png?1');
 
       expect(brokenImageUrls.has('app://x/a.png?1')).toBe(true);

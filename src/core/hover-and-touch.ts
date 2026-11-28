@@ -29,18 +29,18 @@ export function applyHoverScale(
   el.style.setProperty('--hover-scale-y', computeHoverScale(height));
 }
 
-/** Multi-image covers and thumbnails: the surfaces a hover scrubs and a touch swipes through their images. Here rather than in multi-image-nav.ts, which imports this module, so composing the selector below from it creates no import cycle. */
+/** Multi-image covers and thumbnails: the surfaces a hover scrubs and a touch swipes through their images. Here rather than in multi-image/scrub.ts, which imports this module, so composing the selector below from it creates no import cycle. */
 export const SCRUB_SURFACE_SELECTOR =
   '.card-thumbnail.multi-image, .card-cover.multi-image';
 
 /**
  * Surfaces where touch navigates images instead of pressing the card.
  *
- * Slide-mode covers carry `card-cover-slideshow` rather than `multi-image`, so
+ * Slide-mode covers carry `card-cover-slide` rather than `multi-image`, so
  * both spellings belong here — listing only the latter let a Slide swipe hold
  * the press highlight for the whole gesture.
  */
-const SWIPE_SURFACE_SELECTOR = `${SCRUB_SURFACE_SELECTOR}, .card-cover-slideshow`;
+const SWIPE_SURFACE_SELECTOR = `${SCRUB_SURFACE_SELECTOR}, .card-cover-slide`;
 
 /** Whether any connected pointer supports hover, as `(any-hover: hover)` reports it. Popout-safe when element provided. An iPad with only an Apple Pencil reports this FALSE even though the Pencil hovers — measured on-device — so gate hover wiring that must reach the Pencil on canHoverInput() instead. */
 export function canHover(el?: Element | null): boolean {

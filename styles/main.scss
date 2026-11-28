@@ -32,7 +32,7 @@
 // After poster: the colour-fill rule only ties with the poster background
 // variants on specificity, so source order is what decides it.
 @use 'card/image-color';
-@use 'card/slideshow';
+@use 'card/multi-image';
 
 // Data display
 @use 'properties';

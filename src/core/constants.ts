@@ -96,13 +96,13 @@ export const BATCH_IMAGE_WAIT_MS = 2000;
  * Catches slow async height changes that the double-rAF deferred remeasure misses. */
 export const INITIAL_REMEASURE_MS = 500;
 
-/** Slideshow animation duration in milliseconds (must match CSS) */
-export const SLIDESHOW_ANIMATION_MS = 300;
+/** Duration in milliseconds of the frame step animation the Slide navigator and the Scrub swipe share (must match CSS) */
+export const FRAME_STEP_ANIMATION_MS = 300;
 
 /** Cap on images per multi-image card — shared by cover navigation and thumbnail scrubbing. */
 export const MAX_MULTI_IMAGES = 10;
 
-/** Minimum movement in pixels to lock touch scrub gesture direction (tighter than the Slide swipe's SWIPE_DETECT_THRESHOLD in slideshow.ts, for snappier response) */
+/** Minimum movement in pixels to lock touch scrub gesture direction (tighter than the Slide swipe's SWIPE_DETECT_THRESHOLD in multi-image/slide.ts, for snappier response) */
 export const SCRUB_DIRECTION_THRESHOLD = 10;
 
 /** How long (ms) a touch swipe's click suppressor waits for the click the lift synthesizes. A swipe does not always produce one on WebKit, and a suppressor left armed would eat the next deliberate tap. */

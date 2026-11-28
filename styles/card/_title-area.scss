@@ -396,10 +396,10 @@
     position: absolute;
     top: 0;
     right: 0;
-    /* Above .slideshow-img-current (2) and .slideshow-icon (3), below the card
+    /* Above .multi-image-frame-current (2) and .multi-image-icon (3), below the card
        border ::after (5). The card is an isolation: isolate stacking context, so
        this is card-scoped. Shrink-wraps to the URL button, leaving the rest of the
-       cover free for scrub and slideshow pointer events. */
+       cover free for scrub and Slide pointer events. */
     z-index: 4;
   }
 }

@@ -14,7 +14,7 @@ import {
 import {
   claimIndicator,
   restoreActiveIndicator,
-} from '../../src/core/multi-image-icon';
+} from '../../src/core/multi-image/icon';
 import { resolveCardTitle } from '../../src/core/data-transform';
 import { getBasesPropertyValue } from '../../src/core/property-extraction';
 import { loadTextPreviewsForEntries } from '../../src/core/content-loader';

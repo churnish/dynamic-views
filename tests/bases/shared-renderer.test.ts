@@ -33,7 +33,7 @@ vi.mock('../../src/core/image-loader', () => {
     },
     // Reimplemented rather than stubbed: the color-card suite asserts on the
     // class and variable this writes, and importing the real module would pull in
-    // slideshow.ts and its status probe with it.
+    // multi-image/preload.ts and its status probe with it.
     setKnownAspectRatio: (cardEl: HTMLElement, ratio: number | string) => {
       cardEl.style.setProperty('--actual-aspect-ratio', String(ratio));
       cardEl.classList.add('image-ratio-known');
@@ -80,8 +80,7 @@ vi.mock('../../src/core/image-viewer', () => ({
 vi.mock('../../src/utils/file-extension', () => ({
   getFileExtInfo: vi.fn(),
 }));
-vi.mock('../../src/core/slideshow', () => ({
-  cancelHoverZoom: vi.fn(),
+vi.mock('../../src/core/multi-image/preload', () => ({
   // Reimplemented rather than stubbed: a scrub surface splices a broken frame
   // through this handler alone, and the degrade case asserts on what its
   // onReduced does. The real one also reconciles against image-loader's broken
@@ -98,16 +97,20 @@ vi.mock('../../src/core/slideshow', () => ({
     imageUrls,
     signal: new AbortController().signal,
   })),
-  createSlideshowNavigator: vi.fn(),
   focusFrame: vi.fn(),
   markShownNatively: vi.fn(),
-  readyFrameSrc: vi.fn(),
   releaseFocus: vi.fn(),
-  setupHoverZoomEligibility: vi.fn(),
   setupImagePreload: vi.fn(),
-  setupSwipeGestures: vi.fn(),
   showFrameUnclaimed: vi.fn(),
   showRequestedFrame: vi.fn(),
+}));
+vi.mock('../../src/core/multi-image/slide', () => ({
+  createSlideNavigator: vi.fn(),
+  setupSwipeGestures: vi.fn(),
+}));
+vi.mock('../../src/core/multi-image/hover-zoom', () => ({
+  cancelHoverZoom: vi.fn(),
+  setupHoverZoomEligibility: vi.fn(),
 }));
 vi.mock('../../src/core/hover-and-touch', () => ({
   canHover: vi.fn(),
@@ -171,19 +174,21 @@ import { getOwnerWindow } from '../../src/utils/owner-window';
 import { clearCardSpacingCache } from '../../src/utils/card-spacing';
 import {
   createPreloadState,
-  createSlideshowNavigator,
   focusFrame,
-  setupHoverZoomEligibility,
+} from '../../src/core/multi-image/preload';
+import {
+  createSlideNavigator,
   setupSwipeGestures,
-} from '../../src/core/slideshow';
+} from '../../src/core/multi-image/slide';
+import { setupHoverZoomEligibility } from '../../src/core/multi-image/hover-zoom';
 import {
   brokenImageUrls,
   scheduleAllImagesFailed,
   setupSequentialFallback,
 } from '../../src/core/image-loader';
-import { frameRaw } from '../../src/core/frame-state';
+import { frameRaw } from '../../src/core/multi-image/frame-state';
 import { findLinksInText } from '../../src/utils/link-parser';
-import { createPreloadBrokenHandler } from '../../src/core/slideshow';
+import { createPreloadBrokenHandler } from '../../src/core/multi-image/preload';
 import { setViewerImageSet } from '../../src/core/image-viewer';
 import { getFileExtInfo } from '../../src/utils/file-extension';
 import { clipPosterStaticOverflowBatch } from '../../src/core/poster';
@@ -3855,7 +3860,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       disconnect(): void {}
     };
     navigateMock = vi.fn();
-    vi.mocked(createSlideshowNavigator).mockReturnValue({
+    vi.mocked(createSlideNavigator).mockReturnValue({
       navigate: navigateMock,
       reset: vi.fn(),
     });
@@ -3916,14 +3921,13 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   it('leaves a slide-mode cover unmarked', () => {
     coverNavigation = 'slide';
 
-    const slideshowEl = render('cover').querySelector<HTMLElement>(
-      '.card-cover-slideshow'
-    );
+    const slideCoverEl =
+      render('cover').querySelector<HTMLElement>('.card-cover-slide');
 
-    expect(slideshowEl).not.toBeNull();
-    expect(slideshowEl!.dataset.ignoreSwipe).toBeUndefined();
+    expect(slideCoverEl).not.toBeNull();
+    expect(slideCoverEl!.dataset.ignoreSwipe).toBeUndefined();
     expect(setViewerImageSet).toHaveBeenCalledWith(
-      slideshowEl!.querySelector('.dynamic-views-image-embed'),
+      slideCoverEl!.querySelector('.dynamic-views-image-embed'),
       expect.objectContaining({ imageUrls: IMAGE_URLS })
     );
   });
@@ -3937,7 +3941,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
 
     expect(coverEl!.classList.contains('multi-image')).toBe(true);
-    expect(cardEl.querySelector('.card-cover-slideshow')).toBeNull();
+    expect(cardEl.querySelector('.card-cover-slide')).toBeNull();
   });
 
   // Regression guard for the new isMobile branch below — proves the desktop
@@ -3959,14 +3963,14 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     expect(setupHoverZoomEligibility).not.toHaveBeenCalled();
   });
 
-  // Slide is desktop-only now, so renderSlideshow wires hover-zoom eligibility
+  // Slide is desktop-only now, so renderSlideCover wires hover-zoom eligibility
   // unconditionally — there is no longer a mobile branch to skip it.
   it('wires hover-zoom eligibility on the slide path', () => {
     coverNavigation = 'slide';
 
     const cardEl = render('cover');
 
-    expect(cardEl.querySelector('.card-cover-slideshow')).not.toBeNull();
+    expect(cardEl.querySelector('.card-cover-slide')).not.toBeNull();
     expect(setupHoverZoomEligibility).toHaveBeenCalled();
   });
 
@@ -3986,26 +3990,25 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     const cardEl = render('cover');
     const coverEl = cardEl.querySelector<HTMLElement>('.card-cover')!;
     const imgEl = coverEl.querySelector<HTMLImageElement>(
-      '.slideshow-img-current'
+      '.multi-image-frame-current'
     )!;
 
     imgEl.dispatchEvent(new Event('error'));
 
     expect(coverEl.dataset.ignoreSwipe).toBeUndefined();
     expect(coverEl.classList.contains('multi-image')).toBe(false);
-    expect(coverEl.classList.contains('slideshow-single')).toBe(true);
+    expect(coverEl.classList.contains('multi-image-single')).toBe(true);
   });
 
   // Driven through the callback `createPreloadBrokenHandler` is handed, because
-  // `slideshow.ts` is mocked here — the navigator's own degrade branch is
+  // `multi-image/slide.ts` is mocked here — the navigator's own degrade branch is
   // unreachable from this file and belongs with the navigator's tests.
   it('marks a slide cover single when the set degrades to one image', () => {
     coverNavigation = 'slide';
 
     const cardEl = render('cover');
-    const slideshowEl = cardEl.querySelector<HTMLElement>(
-      '.card-cover-slideshow'
-    )!;
+    const slideCoverEl =
+      cardEl.querySelector<HTMLElement>('.card-cover-slide')!;
 
     const onReduced = vi
       .mocked(createPreloadBrokenHandler)
@@ -4013,14 +4016,14 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     expect(onReduced).toBeTypeOf('function');
     onReduced!();
 
-    expect(slideshowEl.classList.contains('slideshow-single')).toBe(true);
+    expect(slideCoverEl.classList.contains('multi-image-single')).toBe(true);
   });
 
   // The user triggers a preload claim; automatic recovery does not — a card
   // whose first image fails at render time must not take the link from the
   // card the user is actively navigating. The navigator itself claims, for
   // its user navigations only, and owns the first frame's recovery too
-  // (slideshow-navigator.test.ts); what the renderer owes it is the card's
+  // (slide-navigator.test.ts); what the renderer owes it is the card's
   // preload state.
   describe('slide cover preload claim', () => {
     beforeEach(() => {
@@ -4031,7 +4034,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       render('cover');
 
       expect(
-        vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[0].preloadState
+        vi.mocked(createSlideNavigator).mock.calls.at(-1)?.[0].preloadState
       ).toBe(vi.mocked(createPreloadState).mock.results[0].value);
     });
 
@@ -4047,9 +4050,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
 
     it('navigates on an arrow click', () => {
       const cardEl = render('cover');
-      const rightArrow = cardEl.querySelector<HTMLElement>(
-        '.slideshow-nav-right'
-      )!;
+      const rightArrow = cardEl.querySelector<HTMLElement>('.slide-nav-right')!;
 
       rightArrow.dispatchEvent(
         new MouseEvent('click', { bubbles: true, cancelable: true })
@@ -4062,7 +4063,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     it('leaves a first image that fails at render time to the navigator', () => {
       const cardEl = render('cover');
       const currentImg = cardEl.querySelector<HTMLImageElement>(
-        '.slideshow-img-current'
+        '.multi-image-frame-current'
       )!;
 
       currentImg.dispatchEvent(new Event('error'));
@@ -4081,12 +4082,12 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
 
     const cardEl = render('cover');
     const { onAllFailed } =
-      vi.mocked(createSlideshowNavigator).mock.calls.at(-1)?.[0] ?? {};
+      vi.mocked(createSlideNavigator).mock.calls.at(-1)?.[0] ?? {};
     expect(onAllFailed).toBeTypeOf('function');
     onAllFailed!();
 
     expect(scheduleAllImagesFailed).toHaveBeenCalledWith(
-      cardEl.querySelector('.slideshow-img-current'),
+      cardEl.querySelector('.multi-image-frame-current'),
       cardEl,
       expect.objectContaining({
         signal: expect.any(AbortSignal),
@@ -4284,7 +4285,7 @@ describe('SharedCardRenderer — per-card cleanup', () => {
     expect(heldControllers(renderer).size).toBe(1);
   });
 
-  // A Slide cover runs on its card's signal, so no per-slideshow closure outlives the card
+  // A Slide cover runs on its card's signal, so no per-cover closure outlives the card
   it('takes a Slide cover down with its card', () => {
     // The Slide cover registers with the per-window observer that resets it when the view reappears
     (
@@ -4294,7 +4295,7 @@ describe('SharedCardRenderer — per-card cleanup', () => {
       unobserve(): void {}
       disconnect(): void {}
     };
-    vi.mocked(createSlideshowNavigator).mockReturnValue({
+    vi.mocked(createSlideNavigator).mockReturnValue({
       navigate: vi.fn(),
       reset: vi.fn(),
     });
@@ -4314,10 +4315,8 @@ describe('SharedCardRenderer — per-card cleanup', () => {
         coverNavigation: 'slide',
       })
     );
-    expect(handle.el.querySelector('.card-cover-slideshow')).not.toBeNull();
-    const { signal } = vi
-      .mocked(createSlideshowNavigator)
-      .mock.calls.at(-1)![0];
+    expect(handle.el.querySelector('.card-cover-slide')).not.toBeNull();
+    const { signal } = vi.mocked(createSlideNavigator).mock.calls.at(-1)![0];
 
     handle.cleanup();
 
@@ -5552,7 +5551,7 @@ describe('renderCard — image viewer trigger press', () => {
       unobserve(): void {}
       disconnect(): void {}
     };
-    vi.mocked(createSlideshowNavigator).mockReturnValue({
+    vi.mocked(createSlideNavigator).mockReturnValue({
       navigate: vi.fn(),
       reset: vi.fn(),
     });

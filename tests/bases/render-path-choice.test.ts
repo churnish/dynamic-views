@@ -1,5 +1,5 @@
 /**
- * Which path both views' processDataUpdate takes for a config change: a Property color transition, a property shown or hidden, or a reorder forced through the full render takes the full render with the deep scroll and content caches kept, and a property reorder takes updatePropertyOrder only when the order is the one render input that moved. A fold drawn surgically leaves the next update on the early return or the in-place path, and a fold set changed without being drawn takes the full render. An update arriving while a full render loads waits for it and replays once it has drawn. A last suite runs Masonry's full render to its scroll restore, for where the end-of-view line lands.
+ * Which path both views' processDataUpdate takes for a config change: a Property color transition, a property shown or hidden, or a reorder forced through the full render takes the full render with the deep scroll and content caches kept, and a property reorder takes updatePropertyOrder only when the order is the one render input that moved. A fold drawn surgically leaves the next update on the early return or the in-place path, and a fold set changed without being drawn takes the full render, even after a later surgical toggle of another group. An update arriving while a full render loads waits for it and replays once it has drawn. A last suite runs Masonry's full render to its scroll restore, for where the end-of-view line lands.
  *
  * Driven off the prototype with a minimal stub as `this`, the pattern hidden-render-replay.test.ts uses, with the content load and the card data mocked and every tail step that measures or observes a spy, so a full render draws in jsdom. A case's first update draws in full, leaving claims for the next to compare against. Once `haltAtSort` is set, the stub's sortState throws on the first read past the batch reset, so the update under test stops there, into the render's own catch. updatePropertyOrder, updateCardsInPlace and consumeOrderingChange are spies: the first marks the reorder fast path, the second the in-place path, the third the full render. The waiting-update cases hold the content load instead, and read each update's path off chooseRenderPath.
  */
@@ -89,6 +89,7 @@ interface RenderPathStub {
   renderState: {
     version: number;
     lastRenderHash: string;
+    lastCollapsedHash: string | null;
     fullRenderPending: boolean;
     abortController: AbortController | null;
   };
@@ -106,7 +107,7 @@ interface RenderPathStub {
   appendBatch: ReturnType<typeof vi.fn>;
   onDataUpdated: ReturnType<typeof vi.fn>;
   invalidateRender(): void;
-  claimDrawnFoldSet(): void;
+  claimDrawnFoldSet(collapseKey: string, folded: boolean): void;
   processDataUpdate(): void;
   checkAndLoadMore(settings: ResolvedSettings): void;
   shuffle(files: TFile[]): void;
@@ -555,7 +556,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
     await settledDeepView(view);
 
     view.collapsedGroups.add('A');
-    view.claimDrawnFoldSet();
+    view.claimDrawnFoldSet('A', true);
     await update(view);
 
     expect(earlyReturnRestore).toHaveBeenCalledTimes(1);
@@ -569,7 +570,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
     await settledDeepView(view);
 
     view.collapsedGroups.add('A');
-    view.claimDrawnFoldSet();
+    view.claimDrawnFoldSet('A', true);
     editNote(view, 'b.md');
     await update(view);
 
@@ -583,7 +584,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
     await settledDeepView(view);
 
     view.collapsedGroups.add('A');
-    view.claimDrawnFoldSet();
+    view.claimDrawnFoldSet('A', true);
     view.order = ['note.b', 'note.a'];
     await update(view);
 
@@ -616,6 +617,65 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
       cancelLateConfigRechecks(view);
     }
   );
+
+  // A toggle that took an early exit leaves its fold to the next full render. A later surgical toggle of another group claims that group alone, so the earlier fold stays undrawn rather than riding along in a snapshot of the current set.
+  it.each([
+    [
+      'a collapse left undrawn, then a collapse',
+      [],
+      (view: RenderPathStub) => view.collapsedGroups.add('A'),
+      (view: RenderPathStub) => {
+        view.collapsedGroups.add('B');
+        view.claimDrawnFoldSet('B', true);
+      },
+    ],
+    [
+      'an expand that bailed, then a collapse',
+      ['A'],
+      (view: RenderPathStub) => view.collapsedGroups.delete('A'),
+      (view: RenderPathStub) => {
+        view.collapsedGroups.add('B');
+        view.claimDrawnFoldSet('B', true);
+      },
+    ],
+    [
+      'a collapse left undrawn, then an expand',
+      ['B'],
+      (view: RenderPathStub) => view.collapsedGroups.add('A'),
+      (view: RenderPathStub) => {
+        view.collapsedGroups.delete('B');
+        view.claimDrawnFoldSet('B', false);
+      },
+    ],
+  ])(
+    'takes the full render after %s of another group drawn surgically',
+    async (_toggles, initialFolds, undrawnToggle, drawnToggle) => {
+      const view = renderPathStub(proto, viewKind);
+      inGroups(view, 'A');
+      for (const key of initialFolds) view.collapsedGroups.add(key);
+      const earlyReturnRestore = withDrawnCards(view);
+      await settledDeepView(view);
+
+      undrawnToggle(view);
+      drawnToggle(view);
+      await update(view);
+
+      expect(
+        vi.mocked(chooseRenderPath).mock.calls.at(-1)?.[0].foldSetDrawn
+      ).toBe(false);
+      expect(view.consumeOrderingChange).toHaveBeenCalledTimes(1);
+      expect(earlyReturnRestore).not.toHaveBeenCalled();
+      cancelLateConfigRechecks(view);
+    }
+  );
+
+  it('claims no fold before a render has claimed a fold set', () => {
+    const view = renderPathStub(proto, viewKind);
+
+    view.claimDrawnFoldSet('A', true);
+
+    expect(view.renderState.lastCollapsedHash).toBeNull();
+  });
 });
 
 /** Each update's path since the last clear, in order. */

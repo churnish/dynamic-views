@@ -10,7 +10,7 @@
  * of those functions do internally, which their own suites cover.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { TFile, BasesEntry } from 'obsidian';
 import { CardViewShared } from '../../src/bases/card-view-shared';
 import { DynamicViewsGridView } from '../../src/bases/grid-view';
@@ -21,7 +21,6 @@ import {
   type VirtualItem,
 } from '../../src/core/virtual-scroll';
 import type { ResolvedSettings } from '../../src/types';
-import { isKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
 
 const loadContentForEntries = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/bases/utils', async (importOriginal) => ({
@@ -63,13 +62,6 @@ interface UpdateStub {
   containerEl: HTMLElement;
   focusState: { hoveredEl: HTMLElement | null };
   forgetHovered: (el: HTMLElement) => void;
-  captureCardFocus: () => unknown;
-  restoreCardFocus: (snapshot: unknown) => void;
-  focusedCardIn: () => unknown;
-  sameControls: () => HTMLElement[];
-  isKeyboardNavVisible: () => boolean;
-  getKeyboardNavContainer: () => HTMLElement | null;
-  mountVirtualItemByIndex: ReturnType<typeof vi.fn>;
   cardRenderer: {
     updateCardContent: ReturnType<typeof vi.fn>;
     abortCardRerenderControllers: ReturnType<typeof vi.fn>;
@@ -92,36 +84,18 @@ type UpdateCardsInPlace = (
   visibleProperties: string[]
 ) => Promise<void>;
 
-/** The shipped focus capture and restore, with the helpers they call, so a replaced card's focus is restored for real. */
-const focusRestore = CardViewShared.prototype as unknown as Pick<
-  UpdateStub,
-  | 'captureCardFocus'
-  | 'restoreCardFocus'
-  | 'focusedCardIn'
-  | 'sameControls'
-  | 'isKeyboardNavVisible'
->;
-
 function makeStub(): UpdateStub {
-  const containerEl = document.createElement('div');
   return {
     virtualItems: [],
     contentCache: { textPreviews: new WeakMap(), images: new WeakMap() },
     app: {},
     devicePixelRatio: 1,
-    containerEl,
+    containerEl: document.createElement('div'),
     focusState: { hoveredEl: null },
     // The shipped hover reset Masonry runs on a card it replaces
     forgetHovered: (
       CardViewShared.prototype as unknown as Pick<UpdateStub, 'forgetHovered'>
     ).forgetHovered,
-    captureCardFocus: focusRestore.captureCardFocus,
-    restoreCardFocus: focusRestore.restoreCardFocus,
-    focusedCardIn: focusRestore.focusedCardIn,
-    sameControls: focusRestore.sameControls,
-    isKeyboardNavVisible: focusRestore.isKeyboardNavVisible,
-    getKeyboardNavContainer: () => containerEl,
-    mountVirtualItemByIndex: vi.fn(() => null),
     cardRenderer: {
       updateCardContent: vi.fn(),
       abortCardRerenderControllers: vi.fn(),
@@ -180,7 +154,6 @@ describe.each([
     basesEntryToCardData.mockClear();
     vi.spyOn(SharedCardRenderer, 'hasImageChanged').mockReturnValue(false);
   });
-  afterEach(() => document.body.replaceChildren());
 
   it('reloads content and updates the card for a changed file mounted in the loaded window', async () => {
     const stub = makeStub();
@@ -268,41 +241,5 @@ describe.each([
     const item = stub.virtualItems[0];
     expect(item.el!.parentElement).toBe(slot);
     expect(slot.children.length).toBe(1);
-  });
-
-  // Removing the focused card drops focus to body; the restore puts it on the card that replaced it
-  it('puts focus back on a focused card the image change replaced', async () => {
-    vi.spyOn(SharedCardRenderer, 'hasImageChanged').mockReturnValue(true);
-    const stub = makeStub();
-    document.body.appendChild(stub.containerEl);
-    const slot = stub.containerEl.appendChild(document.createElement('div'));
-    slot.className = CARD_SLOT_CLASS;
-    const el = slot.appendChild(document.createElement('div'));
-    el.className = 'card';
-    el.tabIndex = -1;
-    el.dataset.path = 'note.md';
-    el.focus();
-    stub.virtualItems = [makeItem('note.md', el)];
-    stub.renderCard.mockImplementation((container: HTMLElement) => {
-      const newEl = container.appendChild(document.createElement('div'));
-      newEl.className = 'card';
-      newEl.tabIndex = -1;
-      newEl.dataset.path = 'note.md';
-      return { el: newEl, cleanup: vi.fn() };
-    });
-
-    await updateCardsInPlace.call(
-      stub,
-      new Set(['note.md']),
-      [makeEntry('note.md')],
-      SETTINGS,
-      '',
-      []
-    );
-
-    const fresh = stub.virtualItems[0].el;
-    expect(fresh).not.toBe(el);
-    expect(document.activeElement).toBe(fresh);
-    expect(isKeyboardNavActive(stub.containerEl)).toBe(false);
   });
 });

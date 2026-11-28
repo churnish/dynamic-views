@@ -58,7 +58,7 @@ body {
 
   /* Plugin-owned: the multi-image glyph, shared by the cover icon and the
      thumbnail indicator so the two cannot drift apart again. Both values are
-     derived against the URL button's glyph — see card/_slideshow.scss for the
+     derived against the URL button's glyph — see card/_multi-image.scss for the
      arithmetic. The stroke is an explicit override of --icon-stroke, which
      renders too thin at this size to hold up over arbitrary photography.
      Positioning is deliberately NOT shared: the cover icon is inset against the

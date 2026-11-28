@@ -22,19 +22,21 @@ vi.mock('obsidian', async (importOriginal) => ({
   requestUrl,
 }));
 
-import { processImagePaths } from '../../src/core/image';
+import { processImagePaths } from '../../../src/core/image';
 import {
   brokenImageUrls,
   markImageBroken,
   setupImageLoadHandler,
-} from '../../src/core/image-loader';
+} from '../../../src/core/image-loader';
 import {
   claimPreload,
-  createSlideshowNavigator,
-  stepFromShownFrame,
   type PreloadState,
-  type SlideshowNavigatorOptions,
-} from '../../src/core/slideshow';
+} from '../../../src/core/multi-image/preload';
+import {
+  createSlideNavigator,
+  type SlideNavigatorOptions,
+} from '../../../src/core/multi-image/slide';
+import { stepFromShownFrame } from '../../../src/core/multi-image/steps';
 import {
   assignFrame,
   awaitingFrame,
@@ -42,35 +44,35 @@ import {
   frameRaw,
   heldFrame,
   roleElements,
-} from '../../src/core/frame-state';
+} from '../../../src/core/multi-image/frame-state';
 import {
   DeferredImage,
   HttpFailingImage,
   LoadingImage,
   usePreloadStubs,
-} from '../helpers/preload-fixtures';
+} from '../../helpers/preload-fixtures';
 import {
   detachedBrokenHandler,
   drainedPreloadState,
   flushMicrotasks,
   mainWindowPreloadState,
   mountDualImageEmbed,
-} from '../helpers/multi-image-fixtures';
+} from '../../helpers/multi-image-fixtures';
 
-/** An embed built the way renderSlideshow builds one, with a navigator over it. A case that hands it no preload state gets a drained one, so each step shows its frame at once and warms nothing: the navigation, not the preload, is what those cases pin. */
+/** An embed built the way renderSlideCover builds one, with a navigator over it. A case that hands it no preload state gets a drained one, so each step shows its frame at once and warms nothing: the navigation, not the preload, is what those cases pin. */
 function mountNavigator(
   urls: string[],
   options: Omit<
-    SlideshowNavigatorOptions,
+    SlideNavigatorOptions,
     'imageUrls' | 'imageEmbed' | 'preloadState'
   > & { preloadState?: PreloadState }
 ) {
   const cover = document.createElement('div');
-  cover.className = 'card-cover card-cover-slideshow';
+  cover.className = 'card-cover card-cover-slide';
   document.body.appendChild(cover);
   const { embed, currImg, nextImg } = mountDualImageEmbed(cover, urls[0]);
 
-  const { navigate, reset } = createSlideshowNavigator({
+  const { navigate, reset } = createSlideNavigator({
     ...options,
     imageUrls: urls,
     imageEmbed: embed,
@@ -87,7 +89,7 @@ describe('stepFromShownFrame', () => {
   /** An element showing `raw`, recorded as every display path records it. */
   function showing(raw: string): HTMLImageElement {
     const img = document.createElement('img');
-    assignFrame(img, raw, raw);
+    assignFrame(img, raw);
     return img;
   }
 
@@ -190,7 +192,7 @@ describe('stepFromShownFrame', () => {
   });
 });
 
-describe('createSlideshowNavigator', () => {
+describe('createSlideNavigator', () => {
   let controller: AbortController;
   let onAllFailed: Mock;
 
@@ -429,14 +431,14 @@ describe('createSlideshowNavigator', () => {
       vi.advanceTimersByTime(200);
 
       expect(roleElements(embed)!.currImg).toBe(nextImg);
-      expect(heldFrame(nextImg)?.raw).toBe(urls[1]);
+      expect(heldFrame(nextImg)).toBe(urls[1]);
       expect(frameRaw(currImg)).toBeUndefined();
       expect(currImg.classList.contains('dynamic-views-hidden')).toBe(false);
       expect(onAllFailed).not.toHaveBeenCalled();
     });
   });
 
-  // renderSlideshow wires the card's own load handler to the first frame's element as well, and that handler settling the failure itself took the cover off while the incoming frame still showed
+  // renderSlideCover wires the card's own load handler to the first frame's element as well, and that handler settling the failure itself took the cover off while the incoming frame still showed
   describe('beside the card load handler', () => {
     it('keeps the cover when the frame shown in place fails while sliding out', () => {
       vi.useFakeTimers();
@@ -449,16 +451,16 @@ describe('createSlideshowNavigator', () => {
       cardEl.className = 'card image-format-cover has-cover';
       const cover = cardEl
         .createDiv('card-cover-wrapper')
-        .createDiv('card-cover card-cover-slideshow');
+        .createDiv('card-cover card-cover-slide');
       document.body.appendChild(cardEl);
       const { embed, currImg, nextImg } = mountDualImageEmbed(cover, urls[0]);
       const onFailed = vi.fn();
-      // Wired ahead of the navigator, in renderSlideshow's order
+      // Wired ahead of the navigator, in renderSlideCover's order
       setupImageLoadHandler(currImg, cardEl, {
         onFailed,
         framesSettleOwnFailure: true,
       });
-      const { navigate } = createSlideshowNavigator({
+      const { navigate } = createSlideNavigator({
         imageUrls: urls,
         imageEmbed: embed,
         signal: controller.signal,
@@ -481,7 +483,7 @@ describe('createSlideshowNavigator', () => {
 
       // The navigator's own recovery decides, and keeps the frame the user stepped to
       expect(roleElements(embed)!.currImg).toBe(nextImg);
-      expect(heldFrame(nextImg)?.raw).toBe(urls[1]);
+      expect(heldFrame(nextImg)).toBe(urls[1]);
       expect(cardEl.querySelector('.card-cover')).not.toBeNull();
       expect(cardEl.classList.contains('no-valid-images')).toBe(false);
       expect(onFailed).not.toHaveBeenCalled();
@@ -569,7 +571,7 @@ describe('createSlideshowNavigator', () => {
 
       vi.advanceTimersByTime(1);
       expect(roleElements(embed)!.currImg).toBe(nextImg);
-      expect(nextImg.className).not.toContain('slideshow-enter');
+      expect(nextImg.className).not.toContain('multi-image-enter');
       expect(currImg.getAttribute('src')).toBe('');
     });
 
@@ -668,7 +670,7 @@ describe('createSlideshowNavigator', () => {
       vi.runAllTimers();
 
       expect(cover.outerHTML).toBe(before);
-      expect(heldFrame(currImg)).toEqual({ raw: urls[0], src: urls[0] });
+      expect(heldFrame(currImg)).toBe(urls[0]);
       expect(frameRaw(nextImg)).toBeUndefined();
       expect(onAllFailed).not.toHaveBeenCalled();
     });
@@ -865,7 +867,7 @@ describe('createSlideshowNavigator', () => {
       vi.advanceTimersByTime(300);
 
       // The slide is over, and the frame it brought in is still downloading
-      expect(heldFrame(current())?.raw).toBe(broken);
+      expect(heldFrame(current())).toBe(broken);
 
       // The shared download fails: the worker's load and the element both report it
       DeferredImage.of(broken).settle(false);
@@ -881,9 +883,9 @@ describe('createSlideshowNavigator', () => {
 
       expect(current().getAttribute('src')).toBe(kept);
       expect(current().classList.contains('scrub-loading')).toBe(false);
-      expect(embed.parentElement!.classList.contains('slideshow-single')).toBe(
-        true
-      );
+      expect(
+        embed.parentElement!.classList.contains('multi-image-single')
+      ).toBe(true);
       expect(onAllFailed).not.toHaveBeenCalled();
     });
 
@@ -988,7 +990,7 @@ describe('createSlideshowNavigator', () => {
             DeferredImage.of(frames[1]).settle(false);
             const { currImg, nextImg } = roleElements(embed)!;
             const holder = [currImg, nextImg].find(
-              (el) => heldFrame(el)?.raw === frames[1]
+              (el) => heldFrame(el) === frames[1]
             );
             holder?.dispatchEvent(new Event('error'));
             await flushMicrotasks();
@@ -997,7 +999,7 @@ describe('createSlideshowNavigator', () => {
       }
 
       const isSliding = (el: HTMLImageElement): boolean =>
-        /\bslideshow-(enter|exit)-/.test(el.className);
+        /\bmulti-image-(enter|exit)-/.test(el.className);
 
       // A duration other than the default, so the due time is pinned to the one handed in
       it('moves on by itself a slide duration plus 50ms after the failure when no step follows it', async () => {

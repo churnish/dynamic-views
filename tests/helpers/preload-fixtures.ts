@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, vi, type Mock } from 'vitest';
-import { cleanupImageCaches, initImageCaches } from '../../src/core/slideshow';
+import {
+  cleanupImageCaches,
+  initImageCaches,
+} from '../../src/core/multi-image/preload';
 
 // Stubs for driving the preload workers and the external image status probe under jsdom, shared by the status probe and preload suites. A worker loads every frame through the `Image` stub, and `requestUrl` is the seam of the status probe behind a failed one: each suite hoists its own mock and hands it to `usePreloadStubs` and the response helpers below.
 

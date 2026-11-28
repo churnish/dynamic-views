@@ -15,11 +15,15 @@ import {
 } from 'obsidian';
 
 import { GESTURE_TIMEOUT_MS, VIEWER_DISMISS_SUPPRESS_MS } from './constants';
-import { awaitsFrame, frameRaw } from './frame-state';
+import { awaitsFrame, frameRaw } from './multi-image/frame-state';
 import { registerHistoryBack } from './history-back';
 import { getImageDisplayName } from './image';
 import { brokenImageUrls, markImageBroken } from './image-loader';
-import { focusFrame, showFrameUnclaimed, type PreloadState } from './slideshow';
+import {
+  focusFrame,
+  showFrameUnclaimed,
+  type PreloadState,
+} from './multi-image/preload';
 import {
   canHoverInput,
   isHoverPointer,
@@ -197,10 +201,10 @@ function abandonViewerOpen(embedEl: HTMLElement): void {
 /** Extended clone element type with original embed reference */
 type CloneElement = HTMLElement & { __originalEmbed?: HTMLElement };
 
-/** The image an embed shows — a card's or its clone's: a slideshow's current image, or the embed's only one. A slideshow swaps the current/next classes rather than the elements, so DOM order alone can name the hidden one. */
+/** The image an embed shows — a card's or its clone's: a multi-image surface's current frame, or the embed's only one. A multi-image surface swaps the current/next classes rather than the elements, so DOM order alone can name the hidden one. */
 function currentEmbedImage(el: HTMLElement): HTMLImageElement | null {
   return (
-    el.querySelector<HTMLImageElement>('img.slideshow-img-current') ??
+    el.querySelector<HTMLImageElement>('img.multi-image-frame-current') ??
     el.querySelector<HTMLImageElement>('img')
   );
 }
@@ -227,7 +231,7 @@ function restoreViewerSource(
       setInteractSource(cardEl, 'hover', true);
       void cardEl.offsetHeight;
       cardEl.classList.remove('interact-restore');
-      // Removing the overlay makes Chromium fire a genuine mouseenter on the card under the stationary cursor, which the hover zoom would read as a fresh hover and animate in again. Covers only — nothing else arms that zoom. Consumed by the enter handler in core/slideshow.ts rather than timed out, because the enter waits on the user's next physical mouse move and may arrive long after any timeout would have lapsed.
+      // Removing the overlay makes Chromium fire a genuine mouseenter on the card under the stationary cursor, which the hover zoom would read as a fresh hover and animate in again. Covers only — nothing else arms that zoom. Consumed by the enter handler in core/multi-image/hover-zoom.ts rather than timed out, because the enter waits on the user's next physical mouse move and may arrive long after any timeout would have lapsed.
       if (original.closest('.card-cover')) cardEl.dataset.zoomResume = '1';
     } else {
       // Cursor outside card — release the hover source that was preserved during image viewer open (pointerleave was suppressed by viewer-active). This close is the hover source's missing exit: the real pointerleave already fired under the overlay and will not fire again, so without it the image zoom stays on for good.
@@ -683,9 +687,9 @@ function openImageViewer(
     return;
   }
 
-  // Remove non-current slideshow image from clone (prevents duplicate display)
+  // Remove the non-current multi-image frame from clone (prevents duplicate display)
   const nextImg = cloneEl.querySelector<HTMLImageElement>(
-    'img.slideshow-img-next'
+    'img.multi-image-frame-next'
   );
   if (nextImg) {
     nextImg.remove();
@@ -1110,7 +1114,7 @@ function openImageViewer(
       const openingIndex = currentIndex;
 
       /**
-       * Shows the frame at `index` through the frame scheduler: `focusFrame` with the claim, then the frame's source at once, or once its download settles — a retry past it when broken, its raw URL when a worker is fetching it or after a transient failure. Whichever source it gets, the picture shows only once its file is complete.
+       * Shows the frame at `index` through the frame scheduler: `focusFrame` with the claim, then the frame's raw URL at once when it is ready, or once its download settles — a retry past it when broken, its raw URL when a worker is fetching it or after a transient failure. Either way, the picture shows only once its file is complete.
        *
        * `opening` marks the open's own fetch of the frame the card waits on, which is not a step: it keeps the name the open resolved for the titlebar. The picture otherwise shows exactly as a step's does, under the chrome the open has already revealed for it.
        */
@@ -1170,9 +1174,9 @@ function openImageViewer(
         if (attempts === 0) {
           // The one focusFrame call this step makes, and for the open's own frame the open's claim — wraps is true because image viewer navigation always wraps
           const request = focusFrame(preloadState, url, true);
-          if ('src' in request) {
+          if ('ready' in request) {
             assignSource(() => {
-              imgEl.src = request.src;
+              imgEl.src = url;
             });
           } else {
             // A toggle would read the previous picture's complete, not this pending frame's

@@ -1,7 +1,7 @@
 @use '../selectors' as *;
 
 /* Single-image covers and thumbnails: the multi-image surfaces already set this
-   (card/_previews.scss, card/_slideshow.scss) for gesture handling; matched here
+   (card/_previews.scss, card/_multi-image.scss) for gesture handling; matched here
    so every image surface declares the same touch behaviour. Whether pan-y is
    enough to stop WebKit's long-press image drag is unconfirmed — `touch-action`
    is the only property that reaches it at all, but our notes only establish
@@ -9,7 +9,7 @@
    image. */
 .dynamic-views
   .card.image-format-cover
-  .card-cover:not(.multi-image):not(.card-cover-slideshow),
+  .card-cover:not(.multi-image):not(.card-cover-slide),
 .dynamic-views .card .card-thumbnail:not(.multi-image) {
   touch-action: pan-y;
 }
@@ -199,12 +199,12 @@ body:not(#{$grid-covers-untrimmed})
 @media (any-hover: hover) {
   /* Default transition for single-image covers. Scrub covers are excluded
      because transform on the two stacked images fights the frame swap —
-     card/_slideshow.scss gives them a scale transition instead. Thumbnails do
+     card/_multi-image.scss gives them a scale transition instead. Thumbnails do
      not zoom at all, so they need neither. */
   body:not(.is-mobile)
     .dynamic-views
     .card.image-format-cover
-    .card-cover:not(.card-cover-slideshow):not(.multi-image)
+    .card-cover:not(.card-cover-slide):not(.multi-image)
     .dynamic-views-image-embed
     img {
     transition:
@@ -220,7 +220,7 @@ body:not(#{$grid-covers-untrimmed})
 body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
-  .card-cover:not(.card-cover-slideshow):not(.multi-image)
+  .card-cover:not(.card-cover-slide):not(.multi-image)
   .dynamic-views-image-embed
   img {
   transform: scale(1.05);
@@ -229,7 +229,7 @@ body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
 body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
-  :is(.card-cover-slideshow, .card-cover.multi-image)
+  :is(.card-cover-slide, .card-cover.multi-image)
   .dynamic-views-image-embed
   img.hover-zoom-eligible {
   scale: 1.05;

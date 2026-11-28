@@ -9,7 +9,7 @@ import {
   resolveCardTitle,
   resolveTimestampProperty,
 } from '../core/data-transform';
-import { restoreActiveIndicator } from '../core/multi-image-icon';
+import { restoreActiveIndicator } from '../core/multi-image/icon';
 import {
   getBasesPropertyValue,
   getAllPropertyValueStrings,

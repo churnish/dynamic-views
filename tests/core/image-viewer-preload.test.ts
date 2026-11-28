@@ -5,9 +5,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { App } from 'obsidian';
 
-vi.mock('../../src/core/slideshow', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/core/slideshow')>()),
-  focusFrame: vi.fn((_state: unknown, url: string) => ({ src: url })),
+vi.mock('../../src/core/multi-image/preload', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../src/core/multi-image/preload')
+  >()),
+  focusFrame: vi.fn(() => ({ ready: true })),
 }));
 
 // Wraps the real gestures backend so it still runs, but exposes setupImageViewerGestures as a mock: its call args capture onSwipeNavigate, and mockImplementationOnce lets one test force it to throw.
@@ -29,12 +31,15 @@ import {
   VIEWER_ANIM_TIMING,
 } from '../../src/core/image-viewer';
 import { VIEWER_DISMISS_SUPPRESS_MS } from '../../src/core/constants';
-import { focusFrame, type FrameResult } from '../../src/core/slideshow';
+import {
+  focusFrame,
+  type FrameResult,
+} from '../../src/core/multi-image/preload';
 import {
   assignFrame,
   awaitingFrame,
   clearFrame,
-} from '../../src/core/frame-state';
+} from '../../src/core/multi-image/frame-state';
 import { brokenImageUrls } from '../../src/core/image-loader';
 import { setupImageViewerGestures } from '../../src/core/image-viewer-gestures';
 import { deferred } from '../helpers/preload-fixtures';
@@ -410,7 +415,7 @@ describe('Image viewer navigation through a pending frame request', () => {
     vi.mocked(focusFrame).mockReturnValueOnce({ pending: promise });
     stepRight();
 
-    vi.mocked(focusFrame).mockReturnValueOnce({ src: state.imageUrls[2] });
+    vi.mocked(focusFrame).mockReturnValueOnce({ ready: true });
     stepRight();
 
     resolve({ kind: 'transient' });
@@ -1097,7 +1102,7 @@ describe('Image viewer open on a frame the card is still waiting on', () => {
 
   it('an element holding its frame still opens on the frame its src shows', () => {
     const { embed, currImg, state, urls } = buildFrameCard('held');
-    assignFrame(currImg, urls[2], urls[2]);
+    assignFrame(currImg, urls[2]);
 
     const { clone, img } = open(embed);
 

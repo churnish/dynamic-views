@@ -526,7 +526,7 @@ async function resolveImageOutcome(
     }
 
     if (validImages.length > 0) {
-      // Limit images to slideshow max to avoid loading excess images
+      // Limit images to the multi-image cap to avoid loading excess images
       const limitedImages = validImages.slice(0, MAX_MULTI_IMAGES);
       // Return as array if multiple, string if single
       return withTraces({

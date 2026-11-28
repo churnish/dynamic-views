@@ -1,7 +1,7 @@
 /**
  * Pure deciders for image viewer navigation: the index stepper that arrow keys and swipes share, the swipe arm and commit tests, and the key zoom step.
  *
- * The stepper is shared with `createSlideshowNavigator` in slideshow.ts, whose skip loop runs through `firstUnbrokenIndex`: navigation always wraps at the ends, and known-broken entries are skipped with an exhaustion guard. The swipe deciders port the native image viewer's `checkEdges`, `detectGesture` and `commitHorizontalSwipe`.
+ * The stepper is shared with `createSlideNavigator` in multi-image/slide.ts, whose skip loop runs through `firstUnbrokenIndex`: navigation always wraps at the ends, and known-broken entries are skipped with an exhaustion guard. The swipe deciders port the native image viewer's `checkEdges`, `detectGesture` and `commitHorizontalSwipe`.
  */
 
 /** Native's zoom ceiling, shared by every zoom path — wheel, pinch, keys. */

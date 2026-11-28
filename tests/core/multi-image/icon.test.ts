@@ -4,8 +4,8 @@ import {
   claimIndicator,
   releaseIndicator,
   restoreActiveIndicator,
-} from '../../src/core/multi-image-icon';
-import { SCROLL_THROTTLE_MS } from '../../src/core/constants';
+} from '../../../src/core/multi-image/icon';
+import { SCROLL_THROTTLE_MS } from '../../../src/core/constants';
 
 const HIDDEN_CLASS = 'dynamic-views-icon-hidden';
 
@@ -71,7 +71,7 @@ function surfaceWithIcon(surfaceClass: 'card-cover' | 'card-thumbnail'): {
   surface.className = `${surfaceClass} multi-image`;
   const icon = document.createElement('div');
   icon.className =
-    surfaceClass === 'card-cover' ? 'slideshow-icon' : 'thumbnail-indicator';
+    surfaceClass === 'card-cover' ? 'multi-image-icon' : 'thumbnail-indicator';
   surface.appendChild(icon);
   return { surface, icon };
 }

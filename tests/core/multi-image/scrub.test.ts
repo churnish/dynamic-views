@@ -7,24 +7,26 @@ vi.mock('obsidian', async (importOriginal) => ({
   requestUrl,
 }));
 
-// Mock slideshow before importing the module under test. focusFrame is a spy
+// Mock the preload module before importing the module under test. focusFrame is a spy
 // that answers every frame as ready — the swipe cases only have to verify the
 // handler claims with the right state, frame and wrap, not reproduce the
-// demand scheduling behind it (covered in slideshow-preload.test.ts). The
+// demand scheduling behind it (covered in preload.test.ts). The
 // applyScrubImage cases swap the real one back in, to run against the workers'
-// native loads and the status probe. The rest stays real: the display paths, the role swap and the slide
-// classes are shared with the Slide navigator, and createPreloadState is the
-// only way to build a handle.
-vi.mock('../../src/core/slideshow', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/core/slideshow')>()),
-  focusFrame: vi.fn((_state: unknown, url: string) => ({ src: url })),
+// native loads and the status probe. The rest stays real: the display paths are
+// shared with the Slide navigator, and createPreloadState is the only way to
+// build a handle. The role swap and the step classes in steps.ts are not mocked.
+vi.mock('../../../src/core/multi-image/preload', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../../src/core/multi-image/preload')
+  >()),
+  focusFrame: vi.fn(() => ({ ready: true })),
 }));
 
 // Mock image-loader. markImageBroken is a spy the broken-frame cases assert on;
 // the rest stays real, so an incoming frame standing in for an unloaded first
 // frame readies the card through the actual load handler.
-vi.mock('../../src/core/image-loader', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/core/image-loader')>()),
+vi.mock('../../../src/core/image-loader', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/core/image-loader')>()),
   markImageBroken: vi.fn(),
 }));
 
@@ -33,19 +35,21 @@ import {
   applyScrubImage,
   setupFrameRecovery,
   setupTouchSwipeNavigation,
-  observeVisibilityReset,
-  unobserveVisibilityReset,
   type TouchSwipeHandle,
   type TouchSwipeOptions,
-} from '../../src/core/multi-image-nav';
+} from '../../../src/core/multi-image/scrub';
+import {
+  observeVisibilityReset,
+  unobserveVisibilityReset,
+} from '../../../src/core/multi-image/steps';
 import {
   claimPreload,
   createPreloadBrokenHandler,
   focusFrame,
+  isFrameReady,
   markShownNatively,
-  readyFrameSrc,
   type PreloadState,
-} from '../../src/core/slideshow';
+} from '../../../src/core/multi-image/preload';
 import {
   assignFrame,
   awaitingFrame,
@@ -53,12 +57,15 @@ import {
   frameRaw,
   heldFrame,
   roleElements,
-} from '../../src/core/frame-state';
-import { brokenImageUrls, markImageBroken } from '../../src/core/image-loader';
+} from '../../../src/core/multi-image/frame-state';
+import {
+  brokenImageUrls,
+  markImageBroken,
+} from '../../../src/core/image-loader';
 import {
   SCROLL_THROTTLE_MS,
-  SLIDESHOW_ANIMATION_MS,
-} from '../../src/core/constants';
+  FRAME_STEP_ANIMATION_MS,
+} from '../../../src/core/constants';
 import {
   deferred,
   HttpFailingImage,
@@ -67,16 +74,16 @@ import {
   timeoutError,
   usePreloadStubs,
   type StatusResponse,
-} from '../helpers/preload-fixtures';
+} from '../../helpers/preload-fixtures';
 import {
   firePointer,
   flushMicrotasks,
   mainWindowPreloadState,
   mountDualImageEmbed,
-} from '../helpers/multi-image-fixtures';
+} from '../../helpers/multi-image-fixtures';
 
 /** Every frame answered as ready, as the focusFrame spy starts out. */
-const readyEverywhere = (_state: PreloadState, url: string) => ({ src: url });
+const readyEverywhere = () => ({ ready: true }) as const;
 
 /**
  * Create a dual-image thumbnail DOM matching shared-renderer output.
@@ -160,8 +167,8 @@ describe('applyScrubImage', () => {
     onFrameBroken = vi.fn();
     // The real one, so readiness comes from the workers themselves
     const actual = await vi.importActual<
-      typeof import('../../src/core/slideshow')
-    >('../../src/core/slideshow');
+      typeof import('../../../src/core/multi-image/preload')
+    >('../../../src/core/multi-image/preload');
     vi.mocked(focusFrame).mockClear();
     vi.mocked(focusFrame).mockImplementation(actual.focusFrame);
   });
@@ -203,7 +210,7 @@ describe('applyScrubImage', () => {
   it('empties the element before handing it the raw URL, firing no error', async () => {
     const state = webState('emptied');
     const [first, second] = state.imageUrls;
-    assignFrame(imgEl, first, first);
+    assignFrame(imgEl, first);
     const onError = vi.fn();
     imgEl.addEventListener('error', onError);
     const removeAttribute = vi.spyOn(imgEl, 'removeAttribute');
@@ -245,7 +252,7 @@ describe('applyScrubImage', () => {
   // may claim.
   it('leaves a frame the element already holds alone', () => {
     const state = webState('same');
-    assignFrame(imgEl, state.imageUrls[0], state.imageUrls[0]);
+    assignFrame(imgEl, state.imageUrls[0]);
 
     applyScrubImage(imgEl, state.imageUrls[0], state, onFrameBroken);
 
@@ -291,7 +298,7 @@ describe('applyScrubImage', () => {
       expect(imgEl.getAttribute('src')).toBe(url);
       expect(imgEl.classList.contains('scrub-loading')).toBe(false);
       // The element fetches it from here on, so a later visit waits on nothing
-      expect(readyFrameSrc(state, url)).toBe(url);
+      expect(isFrameReady(state, url)).toBe(true);
     }
   );
 
@@ -319,7 +326,7 @@ describe('applyScrubImage', () => {
     expect(imgEl.getAttribute('src')).toBe(first);
     expect(imgEl.classList.contains('scrub-loading')).toBe(false);
     // The worker's load of it is held for the next visit
-    expect(readyFrameSrc(state, second)).toBe(second);
+    expect(isFrameReady(state, second)).toBe(true);
   });
 });
 
@@ -378,7 +385,7 @@ describe('setupTouchSwipeNavigation', () => {
   ): TouchSwipeHandle {
     const urls = overrides.imageUrls ?? imageUrls;
     // Through the record, as renderImage shows it: a swipe finds the frame on screen by it
-    if (urls.length > 0) assignFrame(currImg, urls[0], urls[0]);
+    if (urls.length > 0) assignFrame(currImg, urls[0]);
     let swipe: TouchSwipeHandle | null = null;
     const onFrameBroken = setupFrameRecovery({
       elements: [currImg, nextImg],
@@ -513,12 +520,12 @@ describe('setupTouchSwipeNavigation', () => {
 
     expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
     // No animation classes on children
-    const imgs = thumbEl.querySelectorAll('.slideshow-img');
+    const imgs = thumbEl.querySelectorAll('.multi-image-frame');
     for (const img of imgs) {
-      expect(img.classList.contains('slideshow-exit-left')).toBe(false);
-      expect(img.classList.contains('slideshow-exit-right')).toBe(false);
-      expect(img.classList.contains('slideshow-enter-left')).toBe(false);
-      expect(img.classList.contains('slideshow-enter-right')).toBe(false);
+      expect(img.classList.contains('multi-image-exit-left')).toBe(false);
+      expect(img.classList.contains('multi-image-exit-right')).toBe(false);
+      expect(img.classList.contains('multi-image-enter-left')).toBe(false);
+      expect(img.classList.contains('multi-image-enter-right')).toBe(false);
     }
 
     // Subsequent horizontal move past threshold — STILL no scrub (locked to vertical)
@@ -581,8 +588,8 @@ describe('setupTouchSwipeNavigation', () => {
     // Left swipe (negative delta) → next image (natural scrolling)
     commitLeftSwipe();
 
-    expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
-    expect(nextImg.classList.contains('slideshow-enter-left')).toBe(true);
+    expect(currImg.classList.contains('multi-image-exit-left')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-enter-left')).toBe(true);
     expect(nextImg.src).toContain('/img/b.jpg');
   });
 
@@ -609,8 +616,8 @@ describe('setupTouchSwipeNavigation', () => {
       clientX: 62,
     });
 
-    expect(newCurr.classList.contains('slideshow-exit-right')).toBe(true);
-    expect(newNext.classList.contains('slideshow-enter-right')).toBe(true);
+    expect(newCurr.classList.contains('multi-image-exit-right')).toBe(true);
+    expect(newNext.classList.contains('multi-image-enter-right')).toBe(true);
   });
 
   it('cancel-and-restart: finishes previous animation before starting new one', () => {
@@ -620,7 +627,7 @@ describe('setupTouchSwipeNavigation', () => {
     swipeLeft();
 
     // Animation is in progress — exit-left on currImg
-    expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
+    expect(currImg.classList.contains('multi-image-exit-left')).toBe(true);
 
     // Second swipe (left again) — should cancel first and start new
     commitLeftSwipe();
@@ -628,8 +635,8 @@ describe('setupTouchSwipeNavigation', () => {
     // After cancel-and-restart, roles should have swapped (finishSwipeAnimation ran)
     // The new current img should now have the exit class
     const { currImg: newCurr, nextImg: newNext } = roleElements(thumbEl)!;
-    expect(newCurr.classList.contains('slideshow-exit-left')).toBe(true);
-    expect(newNext.classList.contains('slideshow-enter-left')).toBe(true);
+    expect(newCurr.classList.contains('multi-image-exit-left')).toBe(true);
+    expect(newNext.classList.contains('multi-image-enter-left')).toBe(true);
   });
 
   it('suppresses click after scrub on pointerup', () => {
@@ -759,8 +766,8 @@ describe('setupTouchSwipeNavigation', () => {
     const curr = roleElements(thumbEl)!.currImg;
     expect(curr.src).toContain('/img/a.jpg');
     // Animation classes removed
-    expect(curr.classList.contains('slideshow-exit-right')).toBe(false);
-    expect(curr.classList.contains('slideshow-exit-left')).toBe(false);
+    expect(curr.classList.contains('multi-image-exit-right')).toBe(false);
+    expect(curr.classList.contains('multi-image-exit-left')).toBe(false);
   });
 
   it('signal abort mid-scrub restores scroll-locked and removes scrub-hover', () => {
@@ -795,10 +802,10 @@ describe('setupTouchSwipeNavigation', () => {
       false
     );
     // The slide was finished rather than rewound: b holds the current role
-    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-frame-current')).toBe(true);
     expect(nextImg.getAttribute('src')).toBe('/img/b.jpg');
     for (const img of [currImg, nextImg]) {
-      expect(img.className).not.toMatch(/slideshow-(exit|enter)/);
+      expect(img.className).not.toMatch(/multi-image-(exit|enter)/);
     }
   });
 
@@ -841,7 +848,7 @@ describe('setupTouchSwipeNavigation', () => {
     try {
       reset();
 
-      expect(heldFrame(currImg)?.raw).toBe('/img/b.jpg');
+      expect(heldFrame(currImg)).toBe('/img/b.jpg');
       expect(setSrc).not.toHaveBeenCalledWith('/img/a.jpg');
     } finally {
       setSrc.mockRestore();
@@ -877,7 +884,7 @@ describe('setupTouchSwipeNavigation', () => {
 
     // Animation should fire (wrapping to first image)
     const curr = roleElements(thumbEl)!.currImg;
-    expect(curr.classList.contains('slideshow-exit-left')).toBe(true);
+    expect(curr.classList.contains('multi-image-exit-left')).toBe(true);
   });
 
   // The card's broken handler splices a frame out of the set wherever the swipe stands. A stored index then ran one past the frame on screen, and this wrap landed on c.
@@ -948,9 +955,9 @@ describe('setupTouchSwipeNavigation', () => {
     );
     // No frame committed, so nothing was loaded into the incoming element
     expect(nextImg.getAttribute('src')).toBeNull();
-    for (const img of thumbEl.querySelectorAll('.slideshow-img')) {
-      expect(img.className).not.toContain('slideshow-exit');
-      expect(img.className).not.toContain('slideshow-enter');
+    for (const img of thumbEl.querySelectorAll('.multi-image-frame')) {
+      expect(img.className).not.toContain('multi-image-exit');
+      expect(img.className).not.toContain('multi-image-enter');
     }
   });
 
@@ -1173,17 +1180,17 @@ describe('setupTouchSwipeNavigation', () => {
     commitLeftSwipe();
 
     // Before timeout: currImg is still "current"
-    expect(currImg.classList.contains('slideshow-img-current')).toBe(true);
-    expect(nextImg.classList.contains('slideshow-img-next')).toBe(true);
+    expect(currImg.classList.contains('multi-image-frame-current')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-frame-next')).toBe(true);
 
     // After timeout: roles swapped
     vi.runAllTimers();
 
-    expect(currImg.classList.contains('slideshow-img-next')).toBe(true);
-    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(currImg.classList.contains('multi-image-frame-next')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-frame-current')).toBe(true);
     // Animation classes removed
-    expect(currImg.classList.contains('slideshow-exit-left')).toBe(false);
-    expect(nextImg.classList.contains('slideshow-enter-left')).toBe(false);
+    expect(currImg.classList.contains('multi-image-exit-left')).toBe(false);
+    expect(nextImg.classList.contains('multi-image-enter-left')).toBe(false);
   });
 
   // ── Broken destination frame ────────────────────────────────────────────
@@ -1191,7 +1198,7 @@ describe('setupTouchSwipeNavigation', () => {
   // Finishing the slide used to hand the broken frame the current role, and the
   // splice left the index pointing one past the frame that replaced it.
   it('keeps the shown frame when the destination fails mid-slide, and the next swipe lands on the next valid frame', () => {
-    assignFrame(currImg, '/img/a.jpg', '/img/a.jpg');
+    assignFrame(currImg, '/img/a.jpg');
     mountSurface();
 
     commitLeftSwipe();
@@ -1199,21 +1206,21 @@ describe('setupTouchSwipeNavigation', () => {
     nextImg.dispatchEvent(new Event('error'));
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
 
-    expect(currImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(currImg.classList.contains('multi-image-frame-current')).toBe(true);
     expect(currImg.src).toContain('/img/a.jpg');
-    expect(nextImg.classList.contains('slideshow-img-next')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-frame-next')).toBe(true);
     expect(nextImg.getAttribute('src')).toBe('');
     for (const img of [currImg, nextImg]) {
-      expect(img.className).not.toContain('slideshow-exit');
-      expect(img.className).not.toContain('slideshow-enter');
+      expect(img.className).not.toContain('multi-image-exit');
+      expect(img.className).not.toContain('multi-image-enter');
     }
     expect(imageUrls).toEqual(['/img/a.jpg', '/img/c.jpg']);
     expect(markImageBroken).toHaveBeenCalledWith('/img/b.jpg');
     expect(onReduced).not.toHaveBeenCalled();
 
     // The abandoned slide's own timer must not swap the roles later
-    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
-    expect(currImg.classList.contains('slideshow-img-current')).toBe(true);
+    vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
+    expect(currImg.classList.contains('multi-image-frame-current')).toBe(true);
 
     commitLeftSwipe();
     expect(nextImg.src).toContain('/img/c.jpg');
@@ -1222,17 +1229,17 @@ describe('setupTouchSwipeNavigation', () => {
   // The error can arrive after the slide already finished — a slow 404 — by
   // which point the broken frame holds the current role and is on screen.
   it('steps to the first valid frame when the destination fails after the slide finished', () => {
-    assignFrame(currImg, '/img/a.jpg', '/img/a.jpg');
+    assignFrame(currImg, '/img/a.jpg');
     mountSurface();
 
     commitLeftSwipe();
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
-    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
-    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
+    expect(nextImg.classList.contains('multi-image-frame-current')).toBe(true);
 
     nextImg.dispatchEvent(new Event('error'));
 
-    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-frame-current')).toBe(true);
     expect(nextImg.src).toContain('/img/a.jpg');
     expect(imageUrls).toEqual(['/img/a.jpg', '/img/c.jpg']);
 
@@ -1248,10 +1255,10 @@ describe('setupTouchSwipeNavigation', () => {
 
     commitLeftSwipe();
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
-    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+    vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
     commitLeftSwipe();
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
-    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+    vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
     // nextImg took the first swipe and has now been cleared as the outgoing frame
     expect(nextImg.getAttribute('src')).toBe('');
 
@@ -1346,7 +1353,7 @@ describe('setupTouchSwipeNavigation', () => {
   function swapRoles(): void {
     commitLeftSwipe();
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
-    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+    vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
   }
 
   // A swipe hands the current role to the other element, which only the
@@ -1362,7 +1369,7 @@ describe('setupTouchSwipeNavigation', () => {
     );
     mountSurface();
     swapRoles();
-    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-frame-current')).toBe(true);
 
     // The hover's frame waits behind the placeholder until a worker takes it, then streams its raw URL
     vi.mocked(focusFrame).mockReturnValueOnce({
@@ -1392,12 +1399,12 @@ describe('setupTouchSwipeNavigation', () => {
     imageUrls.splice(2, 1);
     recover(currImg);
 
-    expect(nextImg.classList.contains('slideshow-img-current')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-frame-current')).toBe(true);
     expect(nextImg.getAttribute('src')).toBe('/img/b.jpg');
     expect(currImg.getAttribute('src')).toBe('');
     expect(frameRaw(currImg)).toBeUndefined();
     for (const img of [currImg, nextImg]) {
-      expect(img.className).not.toMatch(/slideshow-(exit|enter)/);
+      expect(img.className).not.toMatch(/multi-image-(exit|enter)/);
     }
 
     // The next swipe steps on from the frame on screen, b, and lands on d
@@ -1415,13 +1422,13 @@ describe('setupTouchSwipeNavigation', () => {
     recover(nextImg);
 
     // The slide carries on to its destination
-    expect(nextImg.classList.contains('slideshow-exit-left')).toBe(true);
-    expect(currImg.classList.contains('slideshow-enter-left')).toBe(true);
+    expect(nextImg.classList.contains('multi-image-exit-left')).toBe(true);
+    expect(currImg.classList.contains('multi-image-enter-left')).toBe(true);
     expect(currImg.getAttribute('src')).toBe('/img/c.jpg');
 
     // Once the slide lands, the next swipe steps on from c and wraps round to the first frame
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
-    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+    vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
     commitLeftSwipe();
     expect(nextImg.getAttribute('src')).toBe('/img/a.jpg');
   });
@@ -1449,7 +1456,7 @@ describe('setupTouchSwipeNavigation', () => {
       'https://example.com/late-c.jpg'
     );
     mountSurface();
-    assignFrame(currImg, imageUrls[1], imageUrls[1]);
+    assignFrame(currImg, imageUrls[1]);
     // The hover has moved on to c, which is still downloading
     awaitingFrame(currImg, imageUrls[2]);
 
@@ -1469,7 +1476,7 @@ describe('setupTouchSwipeNavigation', () => {
   it('showFirstFrame leaves a swipe still under way', () => {
     const { showFirstFrame } = mountSurface();
     commitLeftSwipe();
-    vi.advanceTimersByTime(SLIDESHOW_ANIMATION_MS);
+    vi.advanceTimersByTime(FRAME_STEP_ANIMATION_MS);
 
     showFirstFrame();
 
@@ -1481,7 +1488,7 @@ describe('setupTouchSwipeNavigation', () => {
     // Still one swipe per touch: moving further commits nothing
     firePointer(thumbEl, 'pointermove', { pointerType: 'touch', clientX: 10 });
     for (const img of [currImg, nextImg]) {
-      expect(img.className).not.toMatch(/slideshow-(exit|enter)/);
+      expect(img.className).not.toMatch(/multi-image-(exit|enter)/);
     }
     // And the lift still swallows the click the swipe synthesizes
     firePointer(thumbEl, 'pointerup', { pointerType: 'touch' });
@@ -1504,7 +1511,7 @@ describe('setupTouchSwipeNavigation', () => {
     ];
     imageUrls.splice(0, imageUrls.length, ...urls);
     preloadState = mainWindowPreloadState(imageUrls, controller.signal);
-    assignFrame(currImg, urls[0], urls[0]);
+    assignFrame(currImg, urls[0]);
     mountSurface();
 
     // The first frame fails at render, and recovery moves onto once-1, first now
@@ -1548,7 +1555,7 @@ describe('setupTouchSwipeNavigation', () => {
       firePointer(thumbEl, 'pointerup', { pointerType: 'pen', pressure: 0.5 });
 
       expect(thumbEl.classList.contains('scrub-hover')).toBe(false);
-      expect(currImg.classList.contains('slideshow-exit-left')).toBe(false);
+      expect(currImg.classList.contains('multi-image-exit-left')).toBe(false);
     });
 
     it('a touch sequence still changes the frame', () => {
@@ -1556,7 +1563,7 @@ describe('setupTouchSwipeNavigation', () => {
 
       commitLeftSwipe();
 
-      expect(currImg.classList.contains('slideshow-exit-left')).toBe(true);
+      expect(currImg.classList.contains('multi-image-exit-left')).toBe(true);
     });
   });
 });

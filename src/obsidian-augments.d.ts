@@ -24,11 +24,6 @@ declare global {
     /** Global Obsidian App instance (available at runtime in all Obsidian contexts) */
     app?: App;
   }
-
-  /** TypeScript 5.9's DOM lib predates this option. Chrome 145, Safari 18.4 and Firefox 104 honor it; older engines ignore it. */
-  interface FocusOptions {
-    focusVisible?: boolean;
-  }
 }
 
 declare module 'obsidian' {

@@ -2,7 +2,7 @@
  * Two responsibilities, both serving the multi-image corner icon.
  *
  * 1. The one owner of the hidden-icon slot. The touch swipe in
- *    `multi-image-nav.ts` claims the icon it swipes, which hides it and marks
+ *    `scrub.ts` claims the icon it swipes, which hides it and marks
  *    its cover or thumbnail swiped, and the restore triggers — the view's
  *    scroll here, a tap elsewhere and the pane losing focus in
  *    `src/bases/utils.ts` — bring both back. Exclusivity holds only while every
@@ -16,14 +16,14 @@
  *    behaviour for no gain.
  */
 
-import { SCROLL_THROTTLE_MS } from './constants';
+import { SCROLL_THROTTLE_MS } from '../constants';
 
 // ── Indicator exclusivity ────────────────────────────────────────────────
 
 /** Tracks the most recently hidden indicator so a new swipe restores the previous one. */
 let activeIndicator: HTMLElement | null = null;
 
-/** Hides a multi-image icon — `styles/_utilities.scss`, reinforced in `styles/card/_slideshow.scss`. */
+/** Hides a multi-image icon — `styles/_utilities.scss`, reinforced in `styles/card/_multi-image.scss`. */
 const ICON_HIDDEN_CLASS = 'dynamic-views-icon-hidden';
 
 /** Marks the cover or thumbnail whose icon a swipe hid: Dim images in dark mode holds that surface at full strength (`styles/card/_image.scss`). */

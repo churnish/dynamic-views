@@ -280,7 +280,7 @@ export interface RenderState {
   lastRenderHashExcludingOrder: string | null;
   /** formulaDefinitionsKey() of the last full render, null before the first — a change drops the content caches, which hold formula results by file. */
   lastFormulasKey: string | null;
-  /** collapsedHash of the fold set the cards show, null before the first render: claimed by the full render and the property reorder, and by a surgical collapse or a finished surgical expand (claimDrawnFoldSet()). The early return, the in-place path and the reorder fast path run only while it matches the current fold set, so a fold changed without being drawn — fold-all, unfold-all, a fold restore on a view switch, an expand that bailed — reaches the full render. invalidateRender() leaves it: its cleared lastRenderHash already forces that render. */
+  /** collapsedHash of the fold set the cards show, null before the first render: claimed whole by the full render and the property reorder, and one group at a time by a surgical collapse or a finished surgical expand (claimDrawnFoldSet()), which changes only the group it drew. The early return, the in-place path and the reorder fast path run only while it matches the current fold set, so a fold changed without being drawn — fold-all, unfold-all, a fold restore on a view switch, a toggle that bailed — reaches the full render, even after a later toggle draws another group. invalidateRender() leaves it: its cleared lastRenderHash already forces that render. */
   lastCollapsedHash: string | null;
   lastMtimes: Map<string, number>;
 }

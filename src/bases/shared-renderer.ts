@@ -106,14 +106,18 @@ import type {
   ViewDefaults,
 } from '../types';
 import {
-  cancelHoverZoom,
   createPreloadBrokenHandler,
   createPreloadState,
-  createSlideshowNavigator,
-  setupHoverZoomEligibility,
   setupImagePreload,
+} from '../core/multi-image/preload';
+import {
+  createSlideNavigator,
   setupSwipeGestures,
-} from '../core/slideshow';
+} from '../core/multi-image/slide';
+import {
+  cancelHoverZoom,
+  setupHoverZoomEligibility,
+} from '../core/multi-image/hover-zoom';
 import {
   canHover,
   canHoverInput,
@@ -127,13 +131,19 @@ import { parseCssTimeMs } from '../utils/css-time';
 import {
   setupFrameRecovery,
   setupTouchSwipeNavigation,
-  observeVisibilityReset,
-  unobserveVisibilityReset,
   computeScrubIndex,
   applyScrubImage,
   type TouchSwipeHandle,
-} from '../core/multi-image-nav';
-import { assignFrame, frameRaw, roleElements } from '../core/frame-state';
+} from '../core/multi-image/scrub';
+import {
+  observeVisibilityReset,
+  unobserveVisibilityReset,
+} from '../core/multi-image/steps';
+import {
+  assignFrame,
+  frameRaw,
+  roleElements,
+} from '../core/multi-image/frame-state';
 import {
   handleArrowNavigation,
   holdKeyboardNavAcrossDelete,
@@ -3664,21 +3674,20 @@ export class SharedCardRenderer {
 
     if (hasImage) {
       cardEl.classList.add('has-cover');
-      const slideshowUrls = imageUrls.slice(0, MAX_MULTI_IMAGES);
-      const isMulti =
-        !settings.disableImageNavigation && slideshowUrls.length >= 2;
+      const frameUrls = imageUrls.slice(0, MAX_MULTI_IMAGES);
+      const isMulti = !settings.disableImageNavigation && frameUrls.length >= 2;
       // Slide is desktop-only — mobile has no hover arrows or wheel gestures, so a scrub surface (swipe + pen hover) is what mobile uses regardless of the setting.
       const shouldScrub =
         isMulti && (this.app.isMobile || settings.coverNavigation === 'scrub');
-      const shouldShowSlideshow = isMulti && !shouldScrub;
+      const shouldShowSlideCover = isMulti && !shouldScrub;
 
-      if (shouldShowSlideshow) {
-        const slideshowEl = coverWrapper.createDiv(
-          'card-cover card-cover-slideshow'
+      if (shouldShowSlideCover) {
+        const slideCoverEl = coverWrapper.createDiv(
+          'card-cover card-cover-slide'
         );
-        this.renderSlideshow(
-          slideshowEl,
-          slideshowUrls,
+        this.renderSlideCover(
+          slideCoverEl,
+          frameUrls,
           settings,
           effectiveOpenOnTitle,
           card.path,
@@ -3694,10 +3703,10 @@ export class SharedCardRenderer {
           effectiveOpenOnTitle,
           cardEl,
           signal,
-          shouldScrub ? slideshowUrls : null
+          shouldScrub ? frameUrls : null
         );
         if (shouldScrub) {
-          const iconEl = imageEl.createDiv('slideshow-icon');
+          const iconEl = imageEl.createDiv('multi-image-icon');
           setIcon(iconEl, 'lucide-copy');
         }
       }
@@ -3711,22 +3720,22 @@ export class SharedCardRenderer {
   }
 
   /** Renders a Slide cover over several images: two stacked images swapped by keyframe animations. */
-  private renderSlideshow(
-    slideshowEl: HTMLElement,
+  private renderSlideCover(
+    slideCoverEl: HTMLElement,
     imageUrls: string[],
     settings: ResolvedSettings,
     /** renderCard's title-aware open mode — see renderImage. */
     effectiveOpenOnTitle: boolean,
     cardPath: string,
-    /** The card's own signal, so the slideshow comes down with its card as a scrub surface does, and the renderer keeps nothing per slideshow for an unmounted card. */
+    /** The card's own signal, so the Slide cover comes down with its card as a scrub surface does, and the renderer keeps nothing per Slide cover for an unmounted card. */
     signal: AbortSignal
   ): void {
-    const cardEl = slideshowEl.closest<HTMLElement>('.card');
+    const cardEl = slideCoverEl.closest<HTMLElement>('.card');
     if (!cardEl) return;
     const context = this.renderContextFor(settings, cardEl);
 
     // Create image embed with two stacked images
-    const imageEmbedContainer = slideshowEl.createDiv(
+    const imageEmbedContainer = slideCoverEl.createDiv(
       'dynamic-views-image-embed'
     );
 
@@ -3758,15 +3767,15 @@ export class SharedCardRenderer {
     // draggable: 'false' retargets the WebKit long-press drag — see the
     // external-embed img in renderLink().
     const currentImg = imageEmbedContainer.createEl('img', {
-      cls: 'slideshow-img slideshow-img-current',
+      cls: 'multi-image-frame multi-image-frame-current',
       attr: { alt: '', draggable: 'false' },
     });
     // Before setupImageLoadHandler, which reads the src synchronously
-    assignFrame(currentImg, imageUrls[0], imageUrls[0]);
+    assignFrame(currentImg, imageUrls[0]);
 
     // Next image starts with empty src (draggable: 'false' as above)
     imageEmbedContainer.createEl('img', {
-      cls: 'slideshow-img slideshow-img-next',
+      cls: 'multi-image-frame multi-image-frame-next',
       attr: { src: '', alt: '', draggable: 'false' },
     });
 
@@ -3776,7 +3785,7 @@ export class SharedCardRenderer {
       cardEl,
       () => {
         const surface = imageEmbedContainer.parentElement;
-        surface?.addClass('slideshow-single');
+        surface?.addClass('multi-image-single');
       }
     );
     const preloadState = createPreloadState(
@@ -3807,7 +3816,7 @@ export class SharedCardRenderer {
     );
 
     // Create navigator with shared logic. It also watches the first frame, shown above, and steps past it in place if it fails.
-    const { navigate, reset } = createSlideshowNavigator({
+    const { navigate, reset } = createSlideNavigator({
       imageUrls,
       imageEmbed: imageEmbedContainer,
       signal,
@@ -3830,26 +3839,26 @@ export class SharedCardRenderer {
           onFailed: () => resyncCardStructure(cardEl),
         });
       },
-      animationDuration: animDurationFor(context, slideshowEl),
+      animationDuration: animDurationFor(context, slideCoverEl),
     });
 
     // Reset to slide 1 when view becomes visible (reading/editing views are separate DOMs)
-    observeVisibilityReset(slideshowEl, reset);
+    observeVisibilityReset(slideCoverEl, reset);
     signal.addEventListener(
       'abort',
-      () => unobserveVisibilityReset(slideshowEl),
+      () => unobserveVisibilityReset(slideCoverEl),
       { once: true }
     );
 
     // Multi-image icon
-    const iconEl = slideshowEl.createDiv('slideshow-icon');
+    const iconEl = slideCoverEl.createDiv('multi-image-icon');
     setIcon(iconEl, 'lucide-copy');
 
     // Navigation arrows
-    const leftArrow = slideshowEl.createDiv('slideshow-nav-left');
+    const leftArrow = slideCoverEl.createDiv('slide-nav-left');
     setIcon(leftArrow, 'lucide-chevron-left');
 
-    const rightArrow = slideshowEl.createDiv('slideshow-nav-right');
+    const rightArrow = slideCoverEl.createDiv('slide-nav-right');
     setIcon(rightArrow, 'lucide-chevron-right');
 
     leftArrow.addEventListener(
@@ -3871,7 +3880,13 @@ export class SharedCardRenderer {
     );
 
     // No claim on touchstart: a finger merely landing on a cover is not intent, so the swipe claims through the navigation it commits.
-    setupSwipeGestures(slideshowEl, cardEl, navigate, signal, context.canHover);
+    setupSwipeGestures(
+      slideCoverEl,
+      cardEl,
+      navigate,
+      signal,
+      context.canHover
+    );
   }
 
   /**
@@ -3923,7 +3938,7 @@ export class SharedCardRenderer {
       attr: { alt: '', draggable: 'false' },
     });
     // Before setupImageLoadHandler, which reads the src synchronously
-    assignFrame(imgEl, imageUrls[0], imageUrls[0]);
+    assignFrame(imgEl, imageUrls[0]);
 
     // Handle image load for masonry layout
     // Only pass layout callback for covers (thumbnails have fixed CSS height)
@@ -3938,13 +3953,13 @@ export class SharedCardRenderer {
     });
 
     // Degrading to one valid image drops the multi-image affordances. Covers
-    // additionally take `.slideshow-single`, which hides the slideshow icon.
+    // additionally take `.multi-image-single`, which hides the multi-image icon.
     const markSingle = () => {
       imageEl.classList.remove('multi-image');
       // Give the sidebar its swipe back — a single-image surface no longer owns
       // horizontal touch.
       delete imageEl.dataset.ignoreSwipe;
-      if (format === 'cover') imageEl.addClass('slideshow-single');
+      if (format === 'cover') imageEl.addClass('multi-image-single');
     };
 
     // Hover zoom survives only until the displayed frame first changes. One flag,
@@ -3966,7 +3981,7 @@ export class SharedCardRenderer {
         onLayoutUpdate,
         onFailed: onImagesFailed,
         // Through the frame record, which the image viewer reads its opening index from
-        show: (raw) => assignFrame(imgEl, raw, raw),
+        show: (raw) => assignFrame(imgEl, raw),
       });
     }
 
@@ -3975,7 +3990,7 @@ export class SharedCardRenderer {
       imageEl.classList.add('multi-image');
       // A scrubbable surface owns horizontal touch, so the sidebar must not also read it as a drawer swipe. Obsidian's detector is a bubble-phase `touchstart` listener on an ancestor container that walks up from the target and bails on the first `data-ignore-swipe`. This path registers only passive `pointer*` listeners and has no `touchstart` to stop, so the attribute is its only way out. Unconditional, NOT gated on the `preventSidebarSwipe` setting: that setting guards the rest of the view against accidental swipes, while here a sidebar opening mid-scrub makes the gesture unusable either way.
       imageEl.dataset.ignoreSwipe = 'true';
-      imgEl.classList.add('slideshow-img', 'slideshow-img-current');
+      imgEl.classList.add('multi-image-frame', 'multi-image-frame-current');
 
       // Thumbnails do not zoom, so only covers need the eligibility wiring, and
       // only on desktop — the zoom CSS is gated to body:not(.is-mobile), so
@@ -4000,7 +4015,7 @@ export class SharedCardRenderer {
       // Second image element for swipe animation (touch only)
       // (draggable: 'false' as on the current image above)
       const nextImg = imageEmbedContainer.createEl('img', {
-        cls: ['slideshow-img', 'slideshow-img-next'],
+        cls: ['multi-image-frame', 'multi-image-frame-next'],
         attr: { src: '', alt: '', draggable: 'false' },
       });
 
@@ -5132,8 +5147,6 @@ export class SharedCardRenderer {
           indeterminate?: boolean;
         };
         if (checkboxData.type === 'checkbox') {
-          // Render-time class, not :has(): the stylesheet lets this row's wrapper stop clipping so the checkbox's focus ring, drawn outside its box, shows whole
-          contentWrapper.addClass('has-checkbox');
           const checkboxEl = propertyContent.createEl('input', {
             cls: 'metadata-input-checkbox',
             type: 'checkbox',

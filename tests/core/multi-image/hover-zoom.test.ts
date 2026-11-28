@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { setupHoverZoomEligibility } from '../../src/core/slideshow';
+import { setupHoverZoomEligibility } from '../../../src/core/multi-image/hover-zoom';
 
 /**
  * Eligibility is the second half of the cover hover-zoom rule: the CSS needs
@@ -38,11 +38,11 @@ describe('setupHoverZoomEligibility', () => {
     card = document.createElement('div');
     card.className = 'card';
     hoverTarget = document.createElement('div');
-    hoverTarget.className = 'card-cover card-cover-slideshow';
+    hoverTarget.className = 'card-cover card-cover-slide';
     imageEmbed = document.createElement('div');
     imageEmbed.className = 'dynamic-views-image-embed';
     currImg = document.createElement('img');
-    currImg.className = 'slideshow-img slideshow-img-current';
+    currImg.className = 'multi-image-frame multi-image-frame-current';
     imageEmbed.appendChild(currImg);
     hoverTarget.appendChild(imageEmbed);
     card.appendChild(hoverTarget);

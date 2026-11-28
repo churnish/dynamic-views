@@ -1,12 +1,12 @@
 /** Fixtures the multi-image suites share: pointer dispatch, microtask draining (re-exported from async.ts), the dual-image embed every navigator and swipe runs on, and the card's preload state and broken handler. */
 
-import { assignFrame } from '../../src/core/frame-state';
+import { assignFrame } from '../../src/core/multi-image/frame-state';
 import {
   createPreloadBrokenHandler,
   createPreloadState,
   markShownNatively,
   type PreloadState,
-} from '../../src/core/slideshow';
+} from '../../src/core/multi-image/preload';
 
 /** Dispatch a bubbling, cancelable pointer event — the PointerEvent tests/setup.ts polyfills, carrying `pointerId`, `pointerType`, `pressure` and `isPrimary`. */
 export function firePointer(
@@ -23,7 +23,7 @@ export function firePointer(
 export { flushMicrotasks } from './async';
 
 /**
- * A `.dynamic-views-image-embed` holding the two frame elements by role, appended to `parent` in the shape renderSlideshow and renderImage build.
+ * A `.dynamic-views-image-embed` holding the two frame elements by role, appended to `parent` in the shape renderSlideCover and renderImage build.
  *
  * `firstFrame`, when given, is recorded on the current element as the renderer shows it: a step finds the frame on screen through that record.
  */
@@ -38,10 +38,10 @@ export function mountDualImageEmbed(
   const embed = document.createElement('div');
   embed.className = 'dynamic-views-image-embed';
   const currImg = document.createElement('img');
-  currImg.className = 'slideshow-img slideshow-img-current';
-  if (firstFrame !== undefined) assignFrame(currImg, firstFrame, firstFrame);
+  currImg.className = 'multi-image-frame multi-image-frame-current';
+  if (firstFrame !== undefined) assignFrame(currImg, firstFrame);
   const nextImg = document.createElement('img');
-  nextImg.className = 'slideshow-img slideshow-img-next';
+  nextImg.className = 'multi-image-frame multi-image-frame-next';
   embed.append(currImg, nextImg);
   parent.appendChild(embed);
   return { embed, currImg, nextImg };

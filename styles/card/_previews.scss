@@ -134,7 +134,7 @@
     display: none;
   }
 
-  /* The glyph, its theme colours and the hidden state after a swipe are shared with the cover icon in card/_slideshow.scss. The inset stays local: this sits inside the thumbnail, not against the card edge. */
+  /* The glyph, its theme colours and the hidden state after a swipe are shared with the cover icon in card/_multi-image.scss. The inset stays local: this sits inside the thumbnail, not against the card edge. */
   .card-thumbnail.multi-image .thumbnail-indicator {
     position: absolute;
     /* Bottom-left. The glyph's ink is inset 0.393px inside its box on every
@@ -145,7 +145,7 @@
     align-items: center;
     justify-content: center;
     pointer-events: none;
-    z-index: 3; /* Above .slideshow-img-current (z-index 2) */
+    z-index: 3; /* Above .multi-image-frame-current (z-index 2) */
     opacity: 1;
     transition: opacity var(--dynamic-views-anim-duration-fast) ease;
   }
@@ -171,7 +171,7 @@
     pointer-events: auto; /* Override default pointer-events: none for scrub gestures */
   }
 
-  /* Anchor absolute-positioned slideshow images and clip the sliding animation.
+  /* Anchor absolute-positioned multi-image frames and clip the sliding animation.
      The parent multi-image cover/thumbnail stays overflow: visible, so this is
      the only box that clips them. */
   :is(.card-thumbnail, .card-cover).multi-image .dynamic-views-image-embed {

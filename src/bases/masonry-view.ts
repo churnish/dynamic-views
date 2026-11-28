@@ -305,8 +305,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         this.groupOffsetsDirty = true;
       }
 
-      // The fold is drawn, and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path
-      this.claimDrawnFoldSet();
+      // The fold is drawn, and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path. Without a group element nothing was emptied, so the fold is left to the next full render.
+      if (groupEl) this.claimDrawnFoldSet(collapseKey, true);
       const headerTop = headerEl.getBoundingClientRect().top;
       const scrollTop = this.scrollEl.getBoundingClientRect().top;
       // Only scroll when the heading has been scrolled past — collapsing a group
@@ -473,7 +473,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
     }
 
     // The group is drawn and every structure a full render would rebuild was rebuilt above, so the next note edit can stay on the in-place path. The bails above claim nothing, leaving the fold set mismatched so the next update takes the full render.
-    this.claimDrawnFoldSet();
+    this.claimDrawnFoldSet(collapseKey, false);
   }
 
   /** Lay out one expanded group at the last layout's width, leaving every other group's positions alone. Returns false when the full layout must run instead: before any layout has run, where the remount-all path has to measure a width first — without it, cards expanded that early would sit unpositioned — and while a batch layout is pending, which the layout closure bails on as well. */
@@ -1300,9 +1300,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         }
         // First in the tail, as in Grid: the tail runs synchronously to the end of this arm, so no update can land before the cards are drawn
         this.renderState.fullRenderPending = false;
-        // Read before the rebuild drops focus to body. A delete render keeps its own successor restore, and a render with no anchor (an ordering change, a query the user changed, a shuffle) moves the pane itself, so a restored ring could land off screen
-        const focusBeforeRedraw =
-          deleteRenderPending || !redrawAnchor ? null : this.captureCardFocus();
 
         // Preserve height during clear to prevent parent scroll reset
         const currentHeight = this.containerEl.scrollHeight;
@@ -1612,8 +1609,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
         // this without deleteRenderPending would move focus and pin the scroll on a
         // render that removed nothing.
         if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
-        // After the scroll restore and the deferred mount, so the note's new card is in place
-        this.restoreCardFocus(focusBeforeRedraw);
         // The last scroll step: the saved position is updated only a frame after a scroll event, so an update replayed in this task would otherwise restore the position from before this render
         this.scrollPreservation?.recordCurrentPosition();
       } catch (e) {
@@ -3798,7 +3793,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
   ): Promise<void> {
     // Index by path once — every lookup below was a full virtualItems scan or a
     // container-wide querySelector, so the work was O(changedPaths x cards).
-    // A list per path, defensively: Bases puts each file in exactly one group, even under a list-valued groupBy, so a path has one item in practice.
+    // Multi-value defensively: nothing forbids the same file appearing twice.
     const itemsByPath = new Map<string, VirtualItem[]>();
     for (const item of this.virtualItems) {
       const existing = itemsByPath.get(item.cardData.path);
@@ -3834,8 +3829,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.contentCache.images,
       this.devicePixelRatio
     );
-    // After the load, which focus can leave the card during, and before the rebuilds below, which can remove a focused card or property control
-    const focusBeforeUpdate = this.captureCardFocus();
 
     // Rebuild CardData and update DOM for each changed card
     const contentUpdatedCardEls: HTMLElement[] = [];
@@ -3957,7 +3950,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
       ...replacedCardEls,
       ...contentUpdatedCardEls,
     ]);
-    this.restoreCardFocus(focusBeforeUpdate);
   }
   // #endregion Card rendering
   // #region Infinite scroll
