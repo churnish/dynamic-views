@@ -2,7 +2,7 @@
 title: Write path safety
 description: Inventories all file write operations, documents allowed APIs, and lists invariants that prevent data corruption.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-29
+updated: 2026-11-27
 ---
 # Write path safety
 
@@ -58,8 +58,8 @@ Not required by Obsidian guidelines, but enforced in this plugin for safety:
 
 - **Location**: [src/bases/shared-renderer.ts](../../src/bases/shared-renderer.ts)
 - **Trigger**: User clicks a checkbox property on a card
-- **Scope**: Sets a single boolean in the note's YAML frontmatter
-- **Guards**: `instanceof TFile` check before write
+- **Scope**: Sets a single boolean in the note's YAML frontmatter, under the property name with its `note.` prefix stripped
+- **Guards**: only a note property's checkbox gets the listener (`isNoteProperty()` in [property-helpers.ts](../../src/core/property-helpers.ts)): a `formula.` or `file.` value has no key in the note's properties, and writing one would add a stray key such as `formula.done`, so its checkbox is disabled and read-only. `instanceof TFile` check before write
 - **Mitigation**: `.catch()` logs errors to console, preventing silent UI/data desync
 
 ### 3. Plugin data — `Plugin.saveData()`

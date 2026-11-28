@@ -66,7 +66,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `lastSettingsHashExcludingOrder` | `string \| null`          | Settings hash without the property list (gates the content cache drop, the batch reset and the formula-result comparison). |
 | `lastRenderHashExcludingOrder`   | `string \| null`          | Render hash without the property order (detects reorder-only). Null after `invalidateRender()`. |
 | `lastFormulasKey`                | `string \| null`          | Formula definitions of the last full render (a change drops the content caches and refuses the in-place and reorder paths). |
-| `lastCollapsedHash`              | `string \| null`          | The fold set the cards show, claimed by the full render, the reorder fast path, and a surgical collapse or finished expand (`claimDrawnFoldSet()`). A mismatch sends the update to the full render. |
+| `lastCollapsedHash`              | `string \| null`          | The fold set the cards show, claimed whole by the full render and the reorder fast path, and one group at a time by a surgical collapse or finished expand (`claimDrawnFoldSet()`). A mismatch sends the update to the full render. |
 | `lastMtimes`                     | `Map<string, number>`     | File modification times (detects content-only changes).     |
 
 ### Shared state interfaces (`src/types.ts`)
@@ -181,7 +181,7 @@ Triggered when file **content** changed (mtime differs) but file paths and setti
 
 #### Image change detection
 
-When `hasImageChanged(oldCard, newCard)` returns `true`, the card cannot be surgically updated — the image DOM subtree (cover wrapper, slideshow, aspect ratio, fade-in) is too complex. Instead:
+When `hasImageChanged(oldCard, newCard)` returns `true`, the card cannot be surgically updated — the image DOM subtree (cover wrapper, multi-image cover, aspect ratio, fade-in) is too complex. Instead:
 
 1. Clean up old card: `handle.cleanup()`, `abortCardRerenderControllers(cardEl)`, unobserve from ResizeObserver, remove element.
 2. Re-render card at correct DOM position, update VirtualItem element reference, observe with ResizeObserver.
@@ -593,7 +593,7 @@ Measured failures of the model correction alone, which the pin replaced:
 2. Update header DOM class (`is-collapsed`).
 3. Persist to the group fold store (in-memory Set stays authoritative).
 4. **Expanding**: call `expandGroup()` — surgically populate only this group's cards without full re-render.
-5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. `claimDrawnFoldSet()`, so the next note edit keeps the in-place path. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
+5. **Collapsing**: empty group container first. Then cleanup all group's VirtualItems (handles, ResizeObserver, placeholders, path map). `virtualItemsByGroup.delete()`. `rebuildVirtualItemsOrder()` to reconstruct flat array in DOM order. `groupContainers.delete()`. `rebuildGroupIndex()`. `updateCachedGroupOffsets()`. `claimDrawnFoldSet()` adds this group to the claimed fold set, so the next note edit keeps the in-place path; without a group element nothing is claimed. Scroll the heading to the pane top if it has been scrolled past. Dispatch scroll event to trigger infinite scroll check (collapsing reduces height).
 
 **Expand** (`expandGroup`):
 
@@ -602,7 +602,7 @@ Measured failures of the model correction alone, which the pin replaced:
 3. Create new VirtualItems for group's cards. Set group container and items-by-group. `rebuildVirtualItemsOrder()`. `rebuildGroupIndex()`.
 4. Post-insert measurement passes scoped to group (see §Post-insert measurement passes).
 5. Measure card positions. `updateCachedGroupOffsets()`. If `hasUserScrolled`, immediately cull items outside viewport.
-6. `claimDrawnFoldSet()`, so the next note edit keeps the in-place path. Every bail above claims nothing, so the fold set stays mismatched and the next update takes the full render.
+6. `claimDrawnFoldSet()` removes this group from the claimed fold set, so the next note edit keeps the in-place path. Every bail above claims nothing, so the fold set stays mismatched and the next update takes the full render — even after a later toggle of another group, which claims only its own.
 
 **Fold/unfold all** (`foldAllGroups`, `unfoldAllGroups`):
 

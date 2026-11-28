@@ -384,7 +384,7 @@ Collapse is synchronous; expand is async. Both modify `virtualItems` and related
 
 1. `groupEl.empty()` — removes all child DOM nodes from the group container. The container element itself stays in the DOM (empty, hidden by CSS `.collapsed + .dynamic-views-group { display: none !important }`).
 2. **Cleanup loop** — for each `virtualItem` with matching `groupKey`:
-   - `handle.cleanup()` — tears down card event listeners, slideshow timers, etc.
+   - `handle.cleanup()` — tears down card event listeners, Slide navigator timers, etc.
    - `cardResizeObserver.unobserve(el)` — stops observing detached element.
    - Nulls `focusState.hoveredEl` if it points to a removed card.
 3. `virtualItems = virtualItems.filter(...)` — evicts all items for the collapsed group.

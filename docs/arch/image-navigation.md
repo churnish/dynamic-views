@@ -1,6 +1,6 @@
 ---
 title: Image navigation
-description: Card cover image slideshow — navigation, gesture detection, animation, the per-element frame record, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery, and visibility reset.
+description: Multi-image covers and thumbnails — Slide and Scrub navigation, gesture detection, animation, the per-element frame record, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
 updated: 2026-11-27
 ---
@@ -10,7 +10,7 @@ See also: [`odkb/webkit-compositor-constraints.md`](https://github.com/churnish/
 
 ## Overview
 
-The slideshow system enables multi-image navigation on card covers in Grid and Masonry views. All four cover positions are eligible — top, bottom, left and right. It supports arrow clicks, trackpad/wheel gestures, and touch swipes with animated transitions between images. The system spans two files: `src/core/slideshow.ts` (navigator, gesture detection, animation, preload, external image status probe) and `src/core/hover-and-touch.ts` (hover and touch interaction utilities). The renderer (`src/bases/shared-renderer.ts`) wires up the shared slideshow functions and registers each multi-image surface with the shared visibility reset IntersectionObserver in `src/core/multi-image-nav.ts`.
+Multi-image navigation steps through a card cover's or thumbnail's images in Grid and Masonry views. All four cover positions are eligible — top, bottom, left and right. It supports arrow clicks, trackpad/wheel gestures, and touch swipes with animated transitions between images. The system lives in `src/core/multi-image/`, split by what each part serves: `preload.ts` (preload scheduling for both modes, the display paths and the external image status probe), `steps.ts` (the frame steps both modes share and the visibility reset), `slide.ts` (Slide mode's navigator and gestures), `scrub.ts` (Scrub mode's touch swipe, hover scrub helpers and frame recovery), `hover-zoom.ts` (cover hover zoom), `icon.ts` (the corner icon's hidden state) and `frame-state.ts` (the frame record). Hover intent comes from `src/core/hover-and-touch.ts`. The renderer (`src/bases/shared-renderer.ts`) wires these up and registers each multi-image surface with the shared visibility reset IntersectionObserver in `steps.ts`.
 
 ### Relationship to the image viewer
 
@@ -25,12 +25,15 @@ The two share the global `brokenImageUrls` skip set, the only record of failed f
 
 | File                             | Role                                                                  |
 | -------------------------------- | --------------------------------------------------------------------- |
-| `src/core/slideshow.ts`        | Navigator, gesture detection, animation, preload, external image status probe |
-| `src/core/multi-image-nav.ts`  | Touch swipe-to-advance, hover scrub helpers, visibility reset IO |
-| `src/core/multi-image-icon.ts` | Corner icon hidden state: exclusivity slot, restore, shared scroll listener |
-| `src/core/frame-state.ts`      | Which frame each multi-image `<img>` shows or awaits; the one write path for scrub and Slide `src` — see [Frame record](#frame-record-frame-statets) |
+| `src/core/multi-image/preload.ts`     | Preload scheduling, the display paths a navigated frame is shown through, external image status probe, module image state init and cleanup |
+| `src/core/multi-image/steps.ts`       | Frame steps both modes share (landing index, step classes, role swap), visibility reset IO |
+| `src/core/multi-image/slide.ts`       | Slide navigator, wheel and touch gesture detection, animation sequencing |
+| `src/core/multi-image/scrub.ts`       | Touch swipe-to-advance, hover scrub helpers, frame recovery |
+| `src/core/multi-image/hover-zoom.ts`  | Cover hover zoom eligibility and cancel |
+| `src/core/multi-image/icon.ts`        | Corner icon hidden state: exclusivity slot, restore, shared scroll listener |
+| `src/core/multi-image/frame-state.ts` | Which frame each multi-image `<img>` shows or awaits; the one write path for scrub and Slide `src` — see [Frame record](#frame-record-frame-statets) |
 | `src/core/hover-and-touch.ts`  | Hover and touch interaction utilities                                 |
-| `styles/card/_slideshow.scss`    | Animation keyframes, nav arrows, cover icon, the glyph both indicators draw, their hidden state after a swipe (`.dynamic-views-icon-hidden`), hover zoom cancel |
+| `styles/card/_multi-image.scss`    | Animation keyframes, nav arrows, cover icon, the glyph both indicators draw, their hidden state after a swipe (`.dynamic-views-icon-hidden`), hover zoom cancel |
 | `styles/card/_previews.scss`     | Thumbnail indicator: hidden by default, shown and positioned on a `.multi-image` thumbnail, hidden during a hover scrub |
 | `src/bases/utils.ts`             | `setupIndicatorRestoreTriggers()` — tap-elsewhere and focus-loss restore wiring |
 
@@ -40,12 +43,12 @@ Multi-image covers navigate in one of two modes, chosen by the plugin's **Cover 
 
 | Mode | Body class | Interaction | Engine |
 |---|---|---|---|
-| Scrub (default) | `dynamic-views-cover-navigation-scrub` | Pointer X position across the cover picks the frame; touch swipes advance one image | `multi-image-nav.ts`, shared with thumbnails |
-| Slide | `dynamic-views-cover-navigation-slide` | Hover arrows, wheel/trackpad gestures, touch swipe | `slideshow.ts`, described by the rest of this document |
+| Scrub (default) | `dynamic-views-cover-navigation-scrub` | Pointer X position across the cover picks the frame; touch swipes advance one image | `multi-image/scrub.ts`, shared with thumbnails |
+| Slide | `dynamic-views-cover-navigation-slide` | Hover arrows, wheel/trackpad gestures, touch swipe | `multi-image/slide.ts`, described by the rest of this document |
 
 `shared-renderer.ts` reads `settings.coverNavigation === 'scrub'` directly — and unconditionally on mobile, regardless of the setting: Slide's hover arrows and wheel/trackpad gestures have no mobile equivalent, so the setting is desktop-only there too. `coverNavigation` is in `RENDERED_DISPLAY_KEYS`, so switching it re-renders cards.
 
-Scrub mode reuses the thumbnail path wholesale: `renderCoverWrapper` creates a plain `.card-cover` and hands `renderImage` the capped URL array, which builds the dual `slideshow-img` pair, wires hover scrub and `setupTouchSwipeNavigation`, and calls `setViewerImageSet`. The cover gets `.multi-image` and, unless the icon is hidden, a `.slideshow-icon`. It does NOT get nav arrows or wheel gestures. It does get the hover zoom, applied as `scale` rather than `transform` so it cannot fight the frame slide animation, and only on the frame the hover started on — the first frame change cancels it.
+Scrub mode reuses the thumbnail path wholesale: `renderCoverWrapper` creates a plain `.card-cover` and hands `renderImage` the capped URL array, which builds the dual `multi-image-frame` pair, wires hover scrub and `setupTouchSwipeNavigation`, and calls `setViewerImageSet`. The cover gets `.multi-image` and, unless the icon is hidden, a `.multi-image-icon`. It does NOT get nav arrows or wheel gestures. It does get the hover zoom, applied as `scale` rather than `transform` so it cannot fight the frame slide animation, and only on the frame the hover started on — the first frame change cancels it.
 
 The **Disable image navigation** setting (`disableImageNavigation`) still turns off both modes, on every platform: `shared-renderer.ts` reads it at render and wires no navigation, so no class is involved. The mode dropdown itself is hidden on every mobile device, not just phones, since the setting it controls no longer has any effect there — Scrub is what mobile always renders.
 
@@ -65,7 +68,7 @@ Both covers and thumbnails cap at `MAX_MULTI_IMAGES` (10) from `src/core/constan
 
 ## Navigator state
 
-`createSlideshowNavigator(opts)` returns `{ navigate, reset }` and closes over:
+`createSlideNavigator(opts)` returns `{ navigate, reset }` and closes over:
 
 | Field                        | Type                                    | Purpose                                                                                     |
 | ---------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -82,7 +85,7 @@ Both covers and thumbnails cap at `MAX_MULTI_IMAGES` (10) from `src/core/constan
 | `pendingMoveOn`              | `{ timeoutId, hiddenEl } \| null`       | The move-on a failed incoming frame armed, and the element it hid. Only the latest step arms one, and every newer step, or a reset that finds a first frame, cancels it and unhides the element |
 | `frameListeners`             | `Map<HTMLImageElement, AbortController>` | Each element's listeners for the frame it holds, on one controller per frame, so the listener of a pair that never fired cannot run on a later frame's events. Per element rather than per step: a frame keeps its listeners through its exit slide, where a failure must still be marked broken |
 | `pendingTimeouts`            | `Set<number>`                           | All pending timeouts for consolidated abort cleanup                                         |
-| `animationDuration`          | `number`                                | `opts.animationDuration`, read by the renderer; `SLIDESHOW_ANIMATION_MS` (300ms) when omitted |
+| `animationDuration`          | `number`                                | `opts.animationDuration`, read by the renderer; `FRAME_STEP_ANIMATION_MS` (300ms) when omitted |
 
 ## Gesture state (wheel/trackpad)
 
@@ -108,16 +111,16 @@ See [hover-and-touch.md](../patterns/hover-and-touch.md) for the `canHover()` ga
 Dual stacked images with z-index layering:
 
 ```html
-<div class="card-cover card-cover-slideshow">
+<div class="card-cover card-cover-slide">
   <div class="dynamic-views-image-embed">
-    <img class="slideshow-img slideshow-img-current" />
+    <img class="multi-image-frame multi-image-frame-current" />
     <!-- z-index: 2 -->
-    <img class="slideshow-img slideshow-img-next" />
+    <img class="multi-image-frame multi-image-frame-next" />
     <!-- z-index: 1 -->
   </div>
-  <div class="slideshow-nav-left">...</div>
-  <div class="slideshow-nav-right">...</div>
-  <div class="slideshow-icon">...</div>
+  <div class="slide-nav-left">...</div>
+  <div class="slide-nav-right">...</div>
+  <div class="multi-image-icon">...</div>
 </div>
 ```
 
@@ -125,19 +128,19 @@ Next image is `visibility: hidden` when not animating (empty `src` would show br
 
 ## Frame record (`frame-state.ts`)
 
-The Slide pair above, and a scrub surface's pair, reuse two `<img>` elements for every frame, so an element's `src` cannot say which entry of the image set it holds: a raw URL read back in its serialized form, a cleared `src`, and an element waiting on a download that still carries the previous frame's source all differ from the entry itself. `src/core/frame-state.ts` keeps that answer in a module-scope `WeakMap` keyed by element, one `FrameEntry` per element:
+The Slide pair above, and a scrub surface's pair, reuse two `<img>` elements for every frame, so an element's `src` cannot say which entry of the image set it holds: a raw URL read back in its serialized form, a cleared `src`, and an element waiting on a download that still carries the previous frame's source all differ from the entry itself. `src/core/multi-image/frame-state.ts` keeps that answer in a module-scope `WeakMap` keyed by element, one `FrameEntry` per element:
 
 | Field | Holds |
 |---|---|
-| `raw` | The image set's own entry — the frame the element shows or waits on |
-| `src` | Exactly what the element was given for it — or `null` while the frame waits on its download |
+| `raw` | The image set's own entry — the frame the element shows or waits on, and the very source the element is given for it |
+| `awaiting` | Whether the frame still waits on its download, its source not yet given |
 
-**The one write path for scrub and Slide `src`.** Every write to those elements' `src` goes through three writers, which keep the record in step with it:
+**The one write path for scrub and Slide `src`.** Every write to those elements' `src` goes through three writers, which keep the record in step with it, all but the image release that strips an unmounting or discarded card's pictures (`image-release.ts`):
 
 | Writer | Effect |
 |---|---|
-| `assignFrame(el, raw, src)` | Sets `src` and records the frame, unhides the element, and ends `scrub-loading` |
-| `awaitingFrame(el, raw)` | Records the frame with `src: null` and adds `scrub-loading`, leaving `src` alone |
+| `assignFrame(el, raw)` | Sets `src` to the raw URL and records the frame, unhides the element, and ends `scrub-loading` |
+| `awaitingFrame(el, raw)` | Records the frame as awaiting and adds `scrub-loading`, leaving `src` alone |
 | `clearFrame(el)` | Empties `src`, forgets the frame and ends `scrub-loading`. An element already empty is left alone, since rewriting an empty `src` fires another `error` |
 
 The one exception is `streamFrame`'s `removeAttribute('src')`, followed at once by `assignFrame` — see [Streaming into an emptied element](#streaming-into-an-emptied-element).
@@ -146,10 +149,10 @@ The one exception is `streamFrame`'s `removeAttribute('src')`, followed at once 
 
 - **`frameRaw(el)`**: the entry the element holds or waits on.
 - **`awaitsFrame(el, raw)`**: whether the element waits on that entry's download.
-- **`heldFrame(el)`**: the record, but only while the element still carries the source recorded for it. It compares the `src` attribute, which reads back exactly what was assigned, never the getter's serialized form.
-- **`roleElements(surface)`**, **`slideshowElementsOf(embed)`**: the two elements by role, current and next, re-read on every use because a finished slide swaps them.
+- **`heldFrame(el)`**: the entry the element holds, but only while it is not awaiting and the element still carries it as its source — the image release's strip moves it on. It compares the `src` attribute, which reads back exactly what was assigned, never the getter's serialized form.
+- **`roleElements(surface)`**, **`slideElementsOf(embed)`**: the two elements by role, current and next, re-read on every use because a finished slide swaps them.
 
-The image viewer reads the record too, from the card's own element: `locateCardFrame()` resolves its opening index from `frameRaw`, and an open onto a frame the card still awaits checks `awaitsFrame` — see [Index independence](image-viewer.md#index-independence). The module stands alone because `slideshow.ts` and `multi-image-nav.ts` both write through it, and `multi-image-nav.ts` already imports `slideshow.ts`.
+The image viewer reads the record too, from the card's own element: `locateCardFrame()` resolves its opening index from `frameRaw`, and an open onto a frame the card still awaits checks `awaitsFrame` — see [Index independence](image-viewer.md#index-independence). The module stands alone because the display paths in `preload.ts`, the frame steps in `steps.ts` and both mode engines write through it or read it, while `steps.ts` depends on nothing else in the folder.
 
 ## Animation sequencing
 
@@ -161,7 +164,7 @@ If `isAnimating` when `navigate()` is called, `finishAnimation()` snaps the curr
 
 1. Clear `activeAnimationTimeout`
 2. Remove animation classes from both images
-3. Swap role classes: current becomes next, next becomes current (`swapSlideshowRoles()`)
+3. Swap role classes: current becomes next, next becomes current (`swapFrameRoles()`)
 4. Clear `src` on the now-next element (`clearFrame()`)
 5. Drop that element's frame listeners and hidden state, since the frame it held is gone
 6. Update `currentIndex` to `activeNewIndex` and `currentNeighbors` to `activeNeighbors`
@@ -171,16 +174,16 @@ If `isAnimating` when `navigate()` is called, `finishAnimation()` snaps the curr
 
 | Class                   | Applied to | Direction           |
 | ----------------------- | ---------- | ------------------- |
-| `slideshow-exit-left`   | Current    | Next (direction 1)  |
-| `slideshow-enter-left`  | Next       | Next (direction 1)  |
-| `slideshow-exit-right`  | Current    | Prev (direction -1) |
-| `slideshow-enter-right` | Next       | Prev (direction -1) |
+| `multi-image-exit-left`   | Current    | Next (direction 1)  |
+| `multi-image-enter-left`  | Next       | Next (direction 1)  |
+| `multi-image-exit-right`  | Current    | Prev (direction -1) |
+| `multi-image-enter-right` | Next       | Prev (direction -1) |
 
 Last-to-First wrap reversal: exit-right + enter-right (reversed direction to signal "rewind"). Controlled by `isWrapToFirst` detection.
 
 ### CSS animations
 
-All four keyframes use `--dynamic-views-anim-duration-moderate` (plugin-derived variable, set to `var(--anim-duration-moderate, 300ms)` in [_variables.scss](../../styles/_variables.scss)) with `ease` timing and `forwards` fill mode. For timeout synchronization, the renderer reads the Obsidian variable `--anim-duration-moderate` once per render (`animDurationFor()`), from the first multi-image surface that asks — or its document's body, for a card built detached — and passes it in as `animationDuration`, to the Slide navigator and the scrub surface's touch swipe alike. An unset or non-positive value is passed as `undefined`, and the navigator falls back to `SLIDESHOW_ANIMATION_MS` (300ms); both resolve to the same value.
+All four keyframes use `--dynamic-views-anim-duration-moderate` (plugin-derived variable, set to `var(--anim-duration-moderate, 300ms)` in [_variables.scss](../../styles/_variables.scss)) with `ease` timing and `forwards` fill mode. For timeout synchronization, the renderer reads the Obsidian variable `--anim-duration-moderate` once per render (`animDurationFor()`), from the first multi-image surface that asks — or its document's body, for a card built detached — and passes it in as `animationDuration`, to the Slide navigator and the scrub surface's touch swipe alike. An unset or non-positive value is passed as `undefined`, and the navigator falls back to `FRAME_STEP_ANIMATION_MS` (300ms); both resolve to the same value.
 
 ## Gesture boundary detection (peak + decay)
 
@@ -224,7 +227,7 @@ Navigation always wraps — forward past the last image returns to the first, ba
 
 ### Direction lock
 
-Primary: `touch-action: pan-y` on `.card-cover-slideshow` (CSS, compositor-level). Browser handles vertical scroll natively, only horizontal gestures reach JS. Industry standard — used by Hammer.js, @use-gesture, Swiper.js.
+Primary: `touch-action: pan-y` on `.card-cover-slide` (CSS, compositor-level). Browser handles vertical scroll natively, only horizontal gestures reach JS. Industry standard — used by Hammer.js, @use-gesture, Swiper.js.
 
 Secondary: JS direction detection as fallback guard (see table below).
 
@@ -240,18 +243,18 @@ Slide only renders on desktop, so these touch listeners serve a desktop touchscr
 
 ### Indicator exclusivity and restore
 
-`multi-image-icon.ts` holds the hidden indicator in one module-scope `activeIndicator`. `claimIndicator()` sets it, hides the icon (`dynamic-views-icon-hidden`), marks its `.card-cover` or `.card-thumbnail` with `dynamic-views-swiped`, and restores the previously hidden one, so at most one indicator is hidden at a time across every card and every open view. `restoreActiveIndicator()` is the argument-free counterpart — safe to call when nothing is hidden. `releaseIndicator(el)` is the targeted form used by the scroll trigger: it always un-hides the element passed and clears its surface's mark, and clears the slot only if that element still holds it.
+`multi-image/icon.ts` holds the hidden indicator in one module-scope `activeIndicator`. `claimIndicator()` sets it, hides the icon (`dynamic-views-icon-hidden`), marks its `.card-cover` or `.card-thumbnail` with `dynamic-views-swiped`, and restores the previously hidden one, so at most one indicator is hidden at a time across every card and every open view. `restoreActiveIndicator()` is the argument-free counterpart — safe to call when nothing is hidden. `releaseIndicator(el)` is the targeted form used by the scroll trigger: it always un-hides the element passed and clears its surface's mark, and clears the slot only if that element still holds it.
 
 The surface mark is what **Dim images in dark mode** reads: a swiped cover or thumbnail stays at full strength until one of the triggers below brings its icon back, so the image and the icon always return together.
 
-Only Scrub's touch swipe (`multi-image-nav.ts`) claims the slot now — Slide's own claim became unreachable once Slide moved to desktop-only, and `slideshow.ts` no longer imports from this module.
+Only Scrub's touch swipe (`scrub.ts`) claims the slot now — Slide's own claim became unreachable once Slide moved to desktop-only, and `slide.ts` does not import from this module.
 
 Four triggers bring the icon back:
 
 | Trigger | Wired in | Gating |
 |---|---|---|
-| Another card's swipe claims the indicator | `claimIndicator()`, `multi-image-icon.ts` | Ungated — reached only from the touch swipe path |
-| Vertical scroll of `.bases-view` | `addScrollIndicatorRestore()`, `multi-image-icon.ts` | Ungated, throttled to `SCROLL_THROTTLE_MS` |
+| Another card's swipe claims the indicator | `claimIndicator()`, `icon.ts` | Ungated — reached only from the touch swipe path |
+| Vertical scroll of `.bases-view` | `addScrollIndicatorRestore()`, `icon.ts` | Ungated, throttled to `SCROLL_THROTTLE_MS` |
 | Tap anywhere that is not a cover or thumbnail | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | Ungated — every platform |
 | The view's pane stops being the active leaf | `setupIndicatorRestoreTriggers()`, `src/bases/utils.ts` | Ungated — every platform |
 
@@ -310,13 +313,13 @@ The navigator keeps no failure record of its own. Every step reads the global br
 | Skip-animation failure    | `watchShownFrame()` again: `navigateFrame(direction, honorGestureDirection, true, false)`, same direction |
 | All images exhausted      | `onAllFailed()`, which the renderer answers with `scheduleAllImagesFailed()`; an exhaustion mid-slide also clears `isAnimating` |
 
-### `slideshow-single` class
+### `multi-image-single` class
 
-When broken images are detected and only 1 valid image remains, `.slideshow-single` is added to the slideshow wrapper. CSS hides the slideshow icon and both nav arrows.
+When broken images are detected and only 1 valid image remains, `.multi-image-single` is added to the cover, Slide or Scrub. CSS hides the multi-image icon and, on a Slide cover, both nav arrows.
 
 ## Preload scheduling
 
-Each mounted multi-image card owns one `PreloadState` (`src/core/slideshow.ts`), created once by `createPreloadState()` alongside its navigator or scrub handlers and handed the window its card lives in, `getOwnerWindow(cardEl)`. The handle carries only the card's live `imageUrls` and its render `signal`. The worker bookkeeping behind it, `PreloadWork`, is private to the module:
+Each mounted multi-image card owns one `PreloadState` (`src/core/multi-image/preload.ts`), created once by `createPreloadState()` alongside its navigator or scrub handlers and handed the window its card lives in, `getOwnerWindow(cardEl)`. The handle carries only the card's live `imageUrls` and its render `signal`. The worker bookkeeping behind it, `PreloadWork`, is private to the module:
 
 | Field | Holds |
 |---|---|
@@ -347,7 +350,7 @@ Scheduling is **preemption**, chosen on purpose: only the card most recently int
 
 - **Motivation**: on a slow iPhone connection, a pair of workers per card split the bandwidth evenly, so the card on screen got half while the card the user had left kept fetching images they rarely return to.
 - **Rejected alternatives**: a three-tier priority queue (in flight, most recent, the rest) and a standalone global cap on loads in flight. The tiers collapse — a load in flight is never canceled, since its result is still used, so "started wins" holds on its own — and ordering a queue presupposes a cap to create one. Preemption bounds the fan-out without either.
-- **A snapshot, not a live scan**: each claim fetches the frames cold at that moment, once each, so nothing its own loads do can send it back over a frame it has already fetched.
+- **A snapshot, not a live scan**: each claim fetches the frames cold at that moment, once each. The snapshot carries the frames `deferred` held back, drained at the claim so each gets one retry after the rest while the claim's own transient failures wait for the next, and keeps the outward order taken at the claim, which a live scan would re-anchor after a splice. It is not what stops a claim revisiting a frame: while the card holds the slot, every frame its loads settle stays unpickable — loaded, held in `nativeLoads`, deferred or broken.
 - **Card-scoped, whole set**: `setupImagePreload()` takes the card element, so hovering anywhere on the card warms its set, and a claim warms the whole set rather than the next frame — two at a time, outward from the frame the user last navigated to (index 0 until then, and again after a reset), right then left at each distance (`outwardOrder()`), wrapping when that navigation wraps. Do not narrow it to the image, make it lazy, or drop hover intent's move requirement: entry alone is not intent, since a card scrolling under a stationary pointer fires `pointerenter` without the user aiming at anything (see [Hover intent integration](#hover-intent-integration)).
 
 Verified on desktop in a popout by counting requests per card, when workers still fetched through `requestUrl`: two cold cards claimed in the same tick sent exactly 2 requests for the first and every frame of the second; hovering the first again sent its remaining frames, none repeated; a bare pointer move inside an already armed card sent none; and opening the image viewer on a never-hovered card, in the same tick as another card's hover claim, cut that card off after its 2 requests in flight with 3 frames left, and fetched the viewed card's whole set.
@@ -359,9 +362,9 @@ Every claim but the hover one goes through `focusFrame()`, which claims the slot
 | Trigger | Where |
 |---|---|
 | Hover session starts | `setupImagePreload()`'s `onActivate`, via `setupHoverIntent` — wired only when the render's `canHoverInput()` holds |
-| Hover scrub frame change | `applyScrubImage()` in `multi-image-nav.ts` |
+| Hover scrub frame change | `applyScrubImage()` in `scrub.ts` |
 | Arrow click, wheel gesture, or touch swipe (slide mode) | The navigator's own `navigate()`, which steps through `navigateFrame(…, userInitiated = true)` |
-| Committed scrub frame change (touch) | `commitSwipe()`, from `setupTouchSwipeNavigation()`'s `pointermove` handler in `multi-image-nav.ts` |
+| Committed scrub frame change (touch) | `commitSwipe()`, from `setupTouchSwipeNavigation()`'s `pointermove` handler in `scrub.ts` |
 | Opening the image viewer | `openImageViewer()` in `image-viewer.ts`, once setup has succeeded, just before the image viewer registers itself |
 | Each arrow step or swipe inside the image viewer | `showFrame()` in `image-viewer.ts`, once the next index is known |
 
@@ -381,14 +384,14 @@ A worker loads every frame, vault or web, through an `Image` built on the card's
 
 - **Downloads are shared within one document only.** A detached `Image` and an attached `<img>` given the same URL share one request, and the `<img>` paints from it. Across windows they never share, even though every window runs in one renderer process: a main-window `Image` plus a popout `<img>` make two requests, while an `Image` built from the popout's own window makes one. Hence `win`.
 - **The element joins the load.** A frame the user navigated to with no ready source becomes the card's demand. The worker that takes it settles the demand `native` the moment its load starts, and the element is handed the raw URL to stream that same download, rather than waiting for the file to finish.
-- **Ready means held.** `readyFrameSrc` answers a web frame's raw URL once an element was given it (`native`) or a worker of the card holds a load of it (`nativeLoads`) — the element then fetches it itself, or shares that load.
-- **Every raw hand-off is recorded.** `focusFrame` marks an external raw `{ src }` it answers, which covers `showRequestedFrame` and the image viewer's steps alike, and `unclaimedSrc` marks every external raw URL it returns, a worker's load included. No worker picks a frame in `native`. Vault frames stay unmarked.
+- **Ready means held.** `isFrameReady` holds for a web frame once an element was given its raw URL (`native`) or a worker of the card holds a load of it (`nativeLoads`) — the element then fetches it itself, or shares that load. `focusFrame` answers such a frame `{ ready: true }`: every frame is shown from its raw URL, so there is no source to hand back.
+- **Every raw hand-off is recorded.** `focusFrame` marks an external frame it answers ready, which covers `showRequestedFrame` and the image viewer's steps alike, and `markExternalShown` marks every external frame `showFrameUnclaimed` or a settled wait shows, a worker's load included. No worker picks a frame in `native`. Vault frames stay unmarked.
 
 ### Streaming into an emptied element
 
 **Observed**: 2026-09-26, Electron 43; macOS Safari 27.
 
-An `<img>` already showing a picture keeps painting it until the new `src` is complete, and never streams the new one, in Blink and WebKit alike. So `showRequestedFrame` empties the element before handing it an external raw URL — from `focusFrame`'s `{ src }`, or a `native` or `transient` outcome, the only sources a frame can be shown from.
+An `<img>` already showing a picture keeps painting it until the new `src` is complete, and never streams the new one, in Blink and WebKit alike. So `showRequestedFrame` empties the element before handing it an external raw URL — on `focusFrame`'s `{ ready: true }`, or a `native` or `transient` outcome, the only ways a frame is shown.
 
 - **Empty, then assign.** `el.removeAttribute('src')` just before `assignFrame` fires no `error`. The emptied element paints the new picture's rows as they arrive, and a memory-cached URL still reads `complete` true synchronously. The removal is the one `src` write outside `frame-state.ts`'s writers.
 - **No placeholder.** A streamed frame leaves `scrub-loading` off: its own first rows replace the previous picture.
@@ -436,12 +439,12 @@ A native `error` cannot tell a broken image from a dropped connection, so a work
 - **Wheel gesture guard**: On hover-capable devices (`requiresHoverIntent`, the render's `canHover()`), `setupSwipeGestures` runs its own `setupHoverIntent` on the card and attaches its non-passive `wheel` listener only while hover intent holds — added on activate, removed on deactivate. A non-passive wheel listener is a blocking scroll handler for its region, so a cover the pointer merely crosses must not carry one. Removing it resets all gesture state, so nothing accumulated in one hover session leaks into the next. A deactivate while the card is `viewer-active` is ignored, so a wheel gesture right after the image viewer closes still navigates. Touch-primary devices attach the listener for good.
 - **Arrow visibility**: Hover-only, with no setting to change it — gated by the `.interact` class on the card (set by the shared hover intent system in both renderers)
 - **Image preload**: Claims the card's preload slot on hover intent activation — see [Preload scheduling](#preload-scheduling)
-- **Hover zoom eligibility**: `.hover-zoom-eligible` set on a hover pointer's `pointerenter` to the current image, cleared from all images on its `pointerleave` — pointer events rather than mouse events, since WebKit synthesizes a `mouseleave`/`mouseenter` pair from a finger tap — unless the card carries `viewer-active`, since the open image viewer overlay fires `pointerleave` on a card the pointer never left, and dropping eligibility there replays the zoom-in when the image viewer closes — cleared from old image (now `.slideshow-img-next`) after animation completes via the callback returned by `setupHoverZoomEligibility()`. Covers only — thumbnails do not zoom — and the card, not the image, is the session boundary.
+- **Hover zoom eligibility**: `.hover-zoom-eligible` set on a hover pointer's `pointerenter` to the current image, cleared from all images on its `pointerleave` — pointer events rather than mouse events, since WebKit synthesizes a `mouseleave`/`mouseenter` pair from a finger tap — unless the card carries `viewer-active`, since the open image viewer overlay fires `pointerleave` on a card the pointer never left, and dropping eligibility there replays the zoom-in when the image viewer closes — cleared from old image (now `.multi-image-frame-next`) after animation completes via the callback returned by `setupHoverZoomEligibility()`. Covers only — thumbnails do not zoom — and the card, not the image, is the session boundary.
 - **Zoom cancel**: a frame change drops the zoom outright instead of easing out of it. `cancelHoverZoom()` adds `.zoom-cancel` — which suppresses the scale transition — before removing `.hover-zoom-eligible`, so the scale lands back at 1 within a single recalc rather than animating a zoom-out over the frame the pointer just moved to. The next `pointerenter` strips `.zoom-cancel` from every frame in the same recalc that marks the current one eligible, so a fresh hover animates normally.
 
 ## Visibility reset
 
-One IntersectionObserver per window, in [multi-image-nav.ts](../../src/core/multi-image-nav.ts), watches every Slide cover and scrub surface (threshold 0). The renderer registers each surface with its reset closure — the navigator's `reset()`, or the touch swipe's `reset` for a scrub surface — through `observeVisibilityReset()`, and removes it with `unobserveVisibilityReset()` when the card's signal aborts:
+One IntersectionObserver per window, in [steps.ts](../../src/core/multi-image/steps.ts), watches every Slide cover and scrub surface (threshold 0). The renderer registers each surface with its reset closure — the navigator's `reset()`, or the touch swipe's `reset` for a scrub surface — through `observeVisibilityReset()`, and removes it with `unobserveVisibilityReset()` when the card's signal aborts:
 
 1. Track a per-element `wasHidden` flag (initially `false`)
 2. On not intersecting: set `wasHidden = true`
@@ -465,17 +468,18 @@ A native image `error` cannot tell a dead image from a dropped connection. When 
 | Answer | Outcome | What follows |
 |---|---|---|
 | Status 400 or above (after the GET retry for 405 and 501) | `broken` | Marked broken and spliced through `onBroken`; remembered for the plugin session |
-| Status below 400 | `transient` | Deferred to the next claim, which loads it natively again and probes it again on another failure |
-| Rejection with no status | `transient` | Same as above |
+| Status below 400 | `transient` | Deferred to the next claim, which loads it natively again; remembered for the plugin session, so a probe after another failure answers `transient` without a request |
+| Rejection with no status | `transient` | Deferred to the next claim, which loads it natively again; nothing remembered, so a probe after another failure asks again, since the same request may succeed later |
 | Probe after unload, or answered after it | `transient` | Nothing recorded |
 
 | State | Type | Purpose |
 |---|---|---|
 | `pendingProbes` | `Map<string, Promise<ExternalImageStatus>>` | Deduplicates concurrent probes of one URL |
 | `brokenStatusUrls` | `Set<string>` | URLs a probe found dead, answered `broken` for the plugin session without a request |
+| `transientStatusUrls` | `Set<string>` | URLs whose host answered a probe with a status below 400, answered `transient` for the plugin session without a request: the image exists, so a card claimed again would otherwise ask the host the same question after every native failure |
 | `isCleanedUp` | `boolean` | Set on unload, so a worker of the unloaded module sends no further request and a probe in flight records nothing |
 
-`brokenStatusUrls` outlives `brokenImageUrls`: a card's next draw clears its frames from `brokenImageUrls` and tries each natively again, and a frame the host already called dead is spliced again with no second request.
+`brokenStatusUrls` outlives `brokenImageUrls`: a card's next draw clears its frames from `brokenImageUrls` and tries each natively again, and a frame the host already called dead is spliced again with no second request. A URL in `transientStatusUrls` changes nothing a card shows: its frame is still deferred and retried natively on each claim, only without the request.
 
 Only the workers call the probe, so it runs only for frames 1 onward whose native load failed — never for the image a card is already displaying, whose failure its element reports. Copying that image on every card load, before the probe existed, was measured and removed:
 
@@ -486,7 +490,7 @@ Only the workers call the probe, so it runs only for frames 1 onward whose nativ
 
 ### Per-card (AbortSignal)
 
-A Slide cover runs on its card's own render signal, as a scrub surface does, so the renderer keeps nothing per slideshow. The signal belongs to the card's `AbortController` in the renderer's `cardAbortControllers`: the card's own cleanup aborts it when the card unmounts or is replaced, and the renderer's batch `cleanup()` aborts every card's at once.
+A Slide cover runs on its card's own render signal, as a scrub surface does, so the renderer keeps nothing per Slide cover. The signal belongs to the card's `AbortController` in the renderer's `cardAbortControllers`: the card's own cleanup aborts it when the card unmounts or is replaced, and the renderer's batch `cleanup()` aborts every card's at once.
 
 Abort behavior:
 
@@ -500,7 +504,7 @@ Abort behavior:
 `cleanupImageCaches()`:
 
 - Sets `isCleanedUp = true`, so a worker still running in the unloaded module sends no further request and a probe in flight records nothing
-- Clears `pendingProbes`, `brokenStatusUrls`, `brokenImageUrls`
+- Clears `pendingProbes`, `brokenStatusUrls`, `transientStatusUrls`, `brokenImageUrls`
 
 `initImageCaches()` on plugin load: resets the `isCleanedUp` flag and clears `brokenImageUrls`.
 
@@ -508,7 +512,7 @@ Abort behavior:
 
 | Constant                 | Value | Purpose                                           |
 | ------------------------ | ----- | ------------------------------------------------- |
-| `SLIDESHOW_ANIMATION_MS` | 300   | Animation fallback duration (ms)                  |
+| `FRAME_STEP_ANIMATION_MS` | 300   | Animation fallback duration (ms)                  |
 | `MAX_MULTI_IMAGES`       | 10    | Cap on images per multi-image cover or thumbnail  |
 | `UNDO_WINDOW_MS`         | 2500  | First-to-Last-to-First undo detection window (ms) |
 | `WHEEL_SWIPE_THRESHOLD`  | 5     | Accumulated deltaX to trigger navigation          |
@@ -539,8 +543,8 @@ Abort behavior:
 11. **On hover-capable devices the wheel listener lives only while the card holds hover intent.** `setupSwipeGestures` attaches it on its own hover intent's activate and removes it on deactivate; where `canHover()` is false it attaches for good.
 12. **Gesture state resets when the wheel listener detaches.** `accumulatedDeltaX`, `navigatedThisGesture`, `lastDeltaX`, `gestureResetTimeout`, and decay state are all reset. Without this, state from one hover session would leak into the next accepted gesture.
 13. **At most one indicator hidden at a time.** `activeIndicator` is a single module-scope reference, not a set — `claimIndicator()` restores the previous one before taking it. Calling `restoreActiveIndicator()` when nothing is hidden is a no-op.
-14. **One `activeIndicator` in the codebase.** It lives only in `multi-image-icon.ts`; only Scrub mutates it now that Slide is desktop-only. A second copy would silently break exclusivity across cards.
+14. **One `activeIndicator` in the codebase.** It lives only in `multi-image/icon.ts`; only Scrub mutates it now that Slide is desktop-only. A second copy would silently break exclusivity across cards.
 15. **Worker loads are built on the card's own window.** `new work.win.Image()`, never the main window's: a download is shared between clients of one document only, so any other window's `Image` downloads the frame a second time.
 16. **Only the slot holder keeps its loads.** Another card's claim drops the previous holder's complete entries, an entry in flight goes as it settles, and abort drops them all, so the frames pinned in memory are never more than one card's.
-17. **An external raw URL handed to an element is always recorded in `native`.** `focusFrame` and `unclaimedSrc` both mark it, so no worker downloads the frame again and a worker's failure of it never reaches the status probe.
+17. **An external raw URL handed to an element is always recorded in `native`.** `focusFrame` and `markExternalShown` both mark it, so no worker downloads the frame again and a worker's failure of it never reaches the status probe.
 18. **The status probe never supplies a source.** `probeExternalImageStatus` runs only after a worker's native load of a frame no element holds has failed, and answers `broken` or `transient` alone: every frame an element shows is its raw URL.

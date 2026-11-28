@@ -220,7 +220,7 @@ Each embed the loop reaches whose result is `transient` reports its video ID in 
 - `markImageBroken(url)`: Called on any load error
 - `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — which then tries each URL again. Native Cards view retries only when recycling redraws a card, see [Native comparison](#native-comparison)
 - **Skip set within a draw**: scrub, Slide, preload and the image viewer read it. An `img` `error` cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw
-- Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [slideshow.ts](../../src/core/slideshow.ts) (see [image-navigation.md](image-navigation.md#external-image-status-probe) for the external image status probe's lifecycle)
+- Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [multi-image/preload.ts](../../src/core/multi-image/preload.ts) (see [image-navigation.md](image-navigation.md#external-image-status-probe) for the external image status probe's lifecycle)
 
 Accepted outcomes:
 
@@ -230,9 +230,10 @@ Accepted outcomes:
 
 Rejected: retrying only on a full redraw, and retrying when the device comes back online — nothing listens for `online`. Both views draw a card afresh when it scrolls back from beyond the mounted zone, so the per-draw retry needs no mechanism of its own.
 
-Two failure memories live outside this set:
+Three failure memories live outside this set:
 
-- **`brokenStatusUrls`** in [slideshow.ts](../../src/core/slideshow.ts): a URL whose host answered the preload status probe with an HTTP error status answers `broken` for the plugin session, with no second request.
+- **`brokenStatusUrls`** in [multi-image/preload.ts](../../src/core/multi-image/preload.ts): a URL whose host answered the preload status probe with an HTTP error status answers `broken` for the plugin session, with no second request.
+- **`transientStatusUrls`** in [multi-image/preload.ts](../../src/core/multi-image/preload.ts): a URL whose host answered the probe with a status below 400 — the image exists, but its native load failed — answers `transient` for the plugin session, with no second request. A network failure with no status is not remembered.
 - **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts): a definitive miss, meaning every rung answered the placeholder, is memoised for the plugin session; a network failure is not (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
 
 ### Icon property images
@@ -290,7 +291,7 @@ Native Cards view retries a failed cover only as a side effect of recycling its 
 - **Set in** `handleImageLoad()` when `naturalWidth >= 1px` and `naturalHeight >= 1px` — or earlier, at first rows, by the first-rows watch for a card not yet carrying `image-ratio-known` (see [First-rows watch](#first-rows-watch-watchfirstrows) below)
 - **Applied pre-render** via `applyCachedImageMetadata()` -> sets `--actual-aspect-ratio` CSS variable
 - **Invalidated** by `invalidateCacheForFile()` on an image file's modify. A file-name index (`FileNameIndex`, keyed by `pathFileNameKey()`, the path's last segment lowercased) names the candidate keys, and the decoded suffix match confirms each, so the event visits only entries that can match rather than the whole cache. Each entry's decoded path is stored at insertion, so invalidation never decodes
-- **Lock flag**: `dataset.aspectRatioSet = '1'` prevents overwriting during slideshow navigation
+- **Lock flag**: `dataset.aspectRatioSet = '1'` prevents overwriting during multi-image navigation
 - **Unbounded by design**: Entries ~20 bytes each; eviction cost (layout flash) outweighs growth
 
 ### Persisted store
@@ -315,7 +316,7 @@ Native Cards view retries a failed cover only as a side effect of recycling its 
 
 ### `setupImageLoadHandler()`
 
-> For slideshow-specific image navigation, preloading, and failed image recovery, see [image-navigation.md](image-navigation.md).
+> For multi-image navigation, preloading, and failed image recovery, see [image-navigation.md](image-navigation.md).
 
 All three card loader entry points — `setupImageLoadHandler()`, `setupBackdropImageLoader()` and `setupSequentialFallback()` — take one options object (`CardImageOptions`: `signal`, `onLayoutUpdate`, `onFailed`) and return nothing. The render's `signal` is the whole teardown: every listener is bound to it, the first-rows watch stops on its `abort`, and a pending failure settle stands down once it has aborted.
 
@@ -420,22 +421,22 @@ Called through `scheduleAllImagesFailed()` once every card image has failed at r
 4. Embeds appended after property images, never prepended (in `'always'` mode)
 5. YouTube URLs in properties skipped as non-images (thumbnails only extracted from embeds)
 6. Frontmatter stripped before embed parsing
-7. `aspectRatioSet` flag prevents aspect ratio updates during slideshow navigation after first successful load
+7. `aspectRatioSet` flag prevents aspect ratio updates during multi-image navigation after first successful load
 8. Embed paths deduplicated -- no image loaded twice even if referenced multiple ways
 9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (fade and ratio only) and never substitutes for it. A remount adds `image-ready` before any outcome arrives, so the load and error handlers key on the ratio (`image-ratio-known`) and on a measured load (`aspectRatioSet`) instead of on `image-ready` alone
 10. The broken URL set is never persisted, and no `brokenImageUrls` entry hides a picture past its card's next draw
 11. `skip-image-fade` (card-level, set inside `renderCard` before image handlers run) makes `handleImageLoad` add `image-ready` synchronously instead of deferring via double-rAF -- prevents re-fade on virtual scroll remount. `dynamic-views-redraw-no-fade` (`REDRAW_NO_FADE_CLASS`, exported from `image-loader.ts`) sits on the view container (`.dynamic-views`) during any full render that redraws existing cards, shuffle included -- `skipImageFadeForRedraw()` sets it before `empty()` when cards are present and lifts it two frames out. It suppresses image transitions only (`transition: none !important`), never forcing opacity, and `handleImageLoad` adds `image-ready` synchronously under it. A first render has no cards to redraw and keeps the fade; a picture still loading when the class lifts fades in as usual
-12. A loaded card image is held at full opacity, unconditionally -- `_image.scss` forces `opacity: 1 !important` on every `:is(.image-ready, .image-has-pixels)` card's `img` (excluding the four slideshow enter/exit states, which keyframe their own opacity), so no theme's own image-dimming (e.g. Baseline's Dim media in dark mode, Minimal's image muting) ever reaches a card. `Dim images in dark mode` -- which dims the image's wrapper, never the `img` -- is therefore the only dimming control cards have. Any future opacity change on a loaded card image MUST target the wrapper, not the `img`, or this rule overrides it
+12. A loaded card image is held at full opacity, unconditionally -- `_image.scss` forces `opacity: 1 !important` on every `:is(.image-ready, .image-has-pixels)` card's `img` (excluding the four multi-image enter/exit states, which keyframe their own opacity), so no theme's own image-dimming (e.g. Baseline's Dim media in dark mode, Minimal's image muting) ever reaches a card. `Dim images in dark mode` -- which dims the image's wrapper, never the `img` -- is therefore the only dimming control cards have. Any future opacity change on a loaded card image MUST target the wrapper, not the `img`, or this rule overrides it
 
 ## Reactive image updates (Bases)
 
 When a file's content changes and the image URL differs between old and new `CardData`, the card views detect this via `SharedCardRenderer.hasImageChanged()`:
 
-- Normalizes `imageUrl` (which may be `undefined`, `string`, or `string[]` for backdrop/slideshow) to arrays
+- Normalizes `imageUrl` (which may be `undefined`, `string`, or `string[]` for backdrop/multi-image covers) to arrays
 - Compares length and element-wise equality
 
 This drives the update strategy in `updateCardsInPlace`:
-- **Image changed** → full card replacement via `renderCard` (image DOM is too intertwined with cover/slideshow/aspect-ratio to patch). The old card's downloads are released after a grace delay, see [Releasing downloads](#releasing-downloads-image-releasets)
+- **Image changed** → full card replacement via `renderCard` (image DOM is too intertwined with cover, multi-image and aspect-ratio wiring to patch). The old card's downloads are released after a grace delay, see [Releasing downloads](#releasing-downloads-image-releasets)
 - **Image unchanged** → surgical `updateCardContent()` (title, subtitle, properties, text preview, URL button, structural classes)
 
 ## Releasing downloads (`image-release.ts`)

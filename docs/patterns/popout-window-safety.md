@@ -66,11 +66,11 @@ getOwnerWindow(wrapper).getComputedStyle(wrapper).fontSize;
 | Directory | Files |
 |---|---|
 | `src/bases/` | `card-view-shared.ts`, `full-screen.ts`, `grid-view.ts`, `masonry-view.ts`, `scroll-pin.ts`, `shared-renderer.ts`, `utils.ts` |
-| `src/core/` | `color-scale-probe.ts`, `context-menu.ts`, `embed-scroll-fade.ts`, `emoji-glyph.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `image-viewer-gestures.ts`, `image-viewer.ts`, `keyboard-nav/card-reveal.ts`, `keyboard-nav/focus-state.ts`, `multi-image-nav.ts`, `poster.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `text-preview-dom.ts`, `truncation-cut.ts` |
+| `src/core/` | `color-scale-probe.ts`, `context-menu.ts`, `embed-scroll-fade.ts`, `emoji-glyph.ts`, `hover-and-touch.ts`, `icon-alignment.ts`, `image-loader.ts`, `image-viewer-gestures.ts`, `image-viewer.ts`, `keyboard-nav/card-reveal.ts`, `keyboard-nav/focus-state.ts`, `multi-image/steps.ts`, `poster.ts`, `scroll-gradient.ts`, `scroll-preservation.ts`, `text-preview-dom.ts`, `truncation-cut.ts` |
 | `src/utils/` | `card-spacing.ts` |
 | `src/` | `plugin-settings.ts` |
 
-`slideshow.ts` is not among them, though its preload workers need the card's window: `shared-renderer.ts` derives it with `getOwnerWindow(cardEl)` and passes it into `createPreloadState()`, which builds every worker `Image` on it.
+`multi-image/preload.ts` is not among them, though its preload workers need the card's window: `shared-renderer.ts` derives it with `getOwnerWindow(cardEl)` and passes it into `createPreloadState()`, which builds every worker `Image` on it.
 
 ## `el.ownerDocument`
 

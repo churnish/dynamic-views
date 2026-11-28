@@ -362,7 +362,7 @@ The mobile `touchstart` stopPropagation that hides the press from Obsidian's lon
 
 ### The title must not come from `imgEl.src`
 
-Every image the image viewer shows holds a raw URL, but `imgEl.src` still does not name the frame on screen. The getter reads a raw URL back in serialized form, and a card scrubbed or slideshow-stepped onto a frame still downloading carries the previous frame's source, or none, until that frame arrives — and the clone copies it. So anything needing the image's real address must read `currentRawUrl` instead — tracked from open and updated on every navigation step.
+Every image the image viewer shows holds a raw URL, but `imgEl.src` still does not name the frame on screen. The getter reads a raw URL back in serialized form, and a card scrubbed or Slide-stepped onto a frame still downloading carries the previous frame's source, or none, until that frame arrives — and the clone copies it. So anything needing the image's real address must read `currentRawUrl` instead — tracked from open and updated on every navigation step.
 
 The titlebar name depends on this: read from the clone's `imgEl.src` while the card awaits a frame, it would name the frame the card left. `currentRawUrl` is derived from the matched entry in the navigable set, falling back to `imgEl.src` only for cards with no set. The YouTube upgrade reads and rewrites it too.
 
@@ -434,24 +434,24 @@ An arrow key swaps the image in place. A committed swipe slides instead, as nati
 
 ### The navigable set
 
-`setViewerImageSet(embedEl, preloadState)` registers the card's `PreloadState` (`src/core/slideshow.ts`), keyed in a module-scope `WeakMap` by the `.dynamic-views-image-embed` element — the same element `handleImageViewerTrigger` receives as `e.currentTarget`. The state's live `imageUrls` is what the image viewer may step through. DOM-keyed, so entries are collected when cards unmount; there is no explicit cleanup.
+`setViewerImageSet(embedEl, preloadState)` registers the card's `PreloadState` (`src/core/multi-image/preload.ts`), keyed in a module-scope `WeakMap` by the `.dynamic-views-image-embed` element — the same element `handleImageViewerTrigger` receives as `e.currentTarget`. The state's live `imageUrls` is what the image viewer may step through. DOM-keyed, so entries are collected when cards unmount; there is no explicit cleanup.
 
 Two render sites in `shared-renderer.ts` populate it, both with a state built from the already-capped arrays:
 
 | Site | Array | Cap |
 |---|---|---|
-| `renderSlideshow` | `imageUrls` (already `slideshowUrls`) | `MAX_MULTI_IMAGES` |
+| `renderSlideCover` | `imageUrls` (already `frameUrls`) | `MAX_MULTI_IMAGES` |
 | `renderImage` | `scrubUrls`, when non-null | `MAX_MULTI_IMAGES` |
 
 `scrubUrls` is capped and gated by the caller — thumbnails check their own scrubbing setting, covers check the navigation mode — so `renderImage` needs no extra condition. Every other format — Slide-mode covers aside, plus posters, backdrops, single-image thumbnails and single-image covers — registers nothing, and the image viewer is inert there.
 
-**The image viewer steps a snapshot, not the live array.** The `WeakMap` stores the state the renderer passed, by reference; the copy is taken in `openImageViewer` (`state.imageUrls.slice()`). Taking it at open rather than at registration is both cheaper — cards whose image viewer never opens pay for no copy — and better ordered, since URLs at indices 1+ are validated only on hover or first touch and the broken ones are spliced out of this very array before the copy is made. Both source arrays are spliced in place by the card's broken-URL recovery while the image viewer may be open (`createPreloadBrokenHandler` for slideshows, the `tryNextImage` and `nextImg` error handlers for scrubbable covers and thumbnails). Holding the live array would silently shift `currentIndex` mid-session and could shrink the set below the `length > 1` gate evaluated at open. Broken entries are still skipped — via the global `brokenImageUrls`, not via array mutation.
+**The image viewer steps a snapshot, not the live array.** The `WeakMap` stores the state the renderer passed, by reference; the copy is taken in `openImageViewer` (`state.imageUrls.slice()`). Taking it at open rather than at registration is both cheaper — cards whose image viewer never opens pay for no copy — and better ordered, since URLs at indices 1+ are validated only on hover or first touch and the broken ones are spliced out of this very array before the copy is made. Both source arrays are spliced in place by the card's broken-URL recovery while the image viewer may be open (a `createPreloadBrokenHandler` callback in both: called directly for Slide covers, and through `setupFrameRecovery` for scrubbable covers and thumbnails). Holding the live array would silently shift `currentIndex` mid-session and could shrink the set below the `length > 1` gate evaluated at open. Broken entries are still skipped — via the global `brokenImageUrls`, not via array mutation.
 
 **Opening the image viewer claims the card's preload slot**, exactly like a hover session or a swipe, through `focusFrame` with the opened frame as focus. The claim runs only once setup has succeeded, just before the image viewer registers itself, so no failed open claims — whether it fails at an early bail or in the setup `catch`. A frame the card waits on is fetched through that same claim. Each arrow step or swipe claims again through `focusFrame` in `showFrame`, once the next index is known; a retry past a broken frame never claims. See [Preload scheduling](image-navigation.md#preload-scheduling).
 
 ### Index independence
 
-The image viewer tracks its own `currentIndex`, resolved at open by `locateCardFrame()` from the card image's frame record (`frameRaw`, `src/core/frame-state.ts` — see [Frame record](image-navigation.md#frame-record-frame-statets)). The record names the set entry whatever the element's `src` reads — a raw URL in its serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. It is read from the card's own element, never the clone, since the record is keyed by element.
+The image viewer tracks its own `currentIndex`, resolved at open by `locateCardFrame()` from the card image's frame record (`frameRaw`, `src/core/multi-image/frame-state.ts` — see [Frame record](image-navigation.md#frame-record-frame-statets)). The record names the set entry whatever the element's `src` reads — a raw URL in its serialized form, or, while a scrub or Slide step waits on a download, the previous frame's source or none at all. It is read from the card's own element, never the clone, since the record is keyed by element.
 
 Only an image whose record names no entry of the set — it has none, or the frame it names was spliced out as broken — falls back to matching its `src`, in two forms: the raw attribute and the resolved `src`. No match falls back to index 0.
 
@@ -461,7 +461,7 @@ Navigating in the image viewer never advances the card underneath. Closing the i
 
 ### Stepping rules
 
-`getNextImageIndex()` in `src/core/viewer-navigation.ts` is the pure stepper, extracted for testability. It shares its skip loop with `createSlideshowNavigator`: both call `firstUnbrokenIndex()` in the same file, so the two cannot drift apart:
+`getNextImageIndex()` in `src/core/viewer-navigation.ts` is the pure stepper, extracted for testability. It shares its skip loop with `createSlideNavigator`: both call `firstUnbrokenIndex()` in the same file, so the two cannot drift apart:
 
 - **Navigation always wraps** — past the last image returns to the first, and vice versa. There is no opt-out.
 - **Broken entries are skipped**, each entry checked at most once, so a set that is all broken ends the scan.
@@ -574,7 +574,7 @@ interface ViewerGestureControls {
 
 Returned by `setupImageViewerGestures()`. `resetZoom` is called only from navigation — arrow keys and swipes, on every platform. `ensureGestures` is called from there too, but is also the image viewer's **only** attachment path — see [Gesture attachment is deferred](#gesture-attachment-is-deferred). `zoomByStep` backs the `=`/`-` keys, and `getCloseState` is read by every close before gestures are torn down — see [Close mid-gesture](#close-mid-gesture).
 
-The navigable set is the card's `PreloadState` (`src/core/slideshow.ts`), registered by `setViewerImageSet()` from the renderer — its live `imageUrls` is the set. It carried a `format` discriminator until the two per-format looping settings it selected between were removed; navigation now always wraps. See [Navigation](#navigation).
+The navigable set is the card's `PreloadState` (`src/core/multi-image/preload.ts`), registered by `setViewerImageSet()` from the renderer — its live `imageUrls` is the set. It carried a `format` discriminator until the two per-format looping settings it selected between were removed; navigation now always wraps. See [Navigation](#navigation).
 
 ## Invariants
 

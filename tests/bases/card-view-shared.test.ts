@@ -43,7 +43,12 @@ import { createBasesConfigStub } from '../helpers/bases-config';
 import { flushMicrotasks } from '../helpers/async';
 import { noticeLog, resetNoticeLog } from '../__mocks__/obsidian';
 import { REDRAW_NO_FADE_CLASS } from '../../src/core/image-loader';
-import { setKeyboardNavActive } from '../../src/core/keyboard-nav/focus-state';
+import {
+  initializeContainerFocus,
+  isKeyboardNavActive,
+  setKeyboardNavActive,
+} from '../../src/core/keyboard-nav/focus-state';
+import { CONTENT_HIDDEN_CLASS } from '../../src/core/content-visibility';
 import { installFakeRaf } from '../helpers/frame-queue';
 import {
   lastRenderedKind,
@@ -2829,6 +2834,251 @@ describe('restoreFocusAfterDelete', () => {
 });
 
 // ---------------------------------------------------------------------------
+// captureCardFocus / restoreCardFocus — focus put back after a redraw
+// ---------------------------------------------------------------------------
+
+describe('card focus restore after a redraw', () => {
+  interface RedrawFocusView {
+    containerEl: HTMLElement;
+    virtualItems: VirtualItem[];
+    mountVirtualItemByIndex: Mock;
+    captureCardFocus(): object | null;
+    restoreCardFocus(snapshot: object | null): void;
+  }
+
+  const cleanups: (() => void)[] = [];
+  afterEach(() => {
+    for (const cleanup of cleanups.splice(0)) cleanup();
+    document.body.replaceChildren();
+  });
+
+  /** A card for a.md as the renderer draws one: a property text element and two checkboxes, so a control's ordinal is tested past the first. */
+  function drawCard(feed: HTMLElement): HTMLElement {
+    const card = feed.appendChild(document.createElement('div'));
+    card.className = 'card';
+    card.tabIndex = -1;
+    card.dataset.path = 'a.md';
+    const text = card.appendChild(document.createElement('div'));
+    text.tabIndex = -1;
+    for (let i = 0; i < 2; i++) {
+      card.appendChild(document.createElement('input')).type = 'checkbox';
+    }
+    return card;
+  }
+
+  /** A keyboard-nav container with its focus listeners, as bindKeyboardNavContainer sets one up. */
+  function createFeed(root: HTMLElement): HTMLElement {
+    const feed = root.appendChild(document.createElement('div'));
+    cleanups.push(initializeContainerFocus(feed));
+    return feed;
+  }
+
+  /** Delegates every selector but :focus-visible, which jsdom never matches, to the element's own matches. */
+  function forceFocusVisible(el: HTMLElement): void {
+    const matches = el.matches.bind(el);
+    vi.spyOn(el, 'matches').mockImplementation(
+      (selector: string) => selector === ':focus-visible' || matches(selector)
+    );
+  }
+
+  /** A view showing one card for a.md, with stand-ins for the two redraws that replace it. */
+  function redrawHarness() {
+    const root = document.body.appendChild(document.createElement('div'));
+    let feed = createFeed(root);
+    const card = drawCard(feed);
+    const item = {
+      index: 0,
+      el: card,
+      cardData: { path: 'a.md' },
+    } as unknown as VirtualItem;
+    const view = Object.assign(Object.create(CardViewShared.prototype), {
+      containerEl: root,
+      virtualItems: [item],
+      mountVirtualItemByIndex: vi.fn(() => null),
+      getKeyboardNavContainer: () => feed,
+    }) as RedrawFocusView;
+    return {
+      view,
+      item,
+      card,
+      feed: () => feed,
+      /** A full render: the keyboard-nav container and every card in it are replaced, and the note's item holds its new card. */
+      fullRender(): HTMLElement {
+        feed.remove();
+        feed = createFeed(root);
+        const fresh = drawCard(feed);
+        item.el = fresh;
+        return fresh;
+      },
+      /** An in-place update: the note's card alone is replaced, in the same container. */
+      replaceCard(): HTMLElement {
+        item.el?.remove();
+        const fresh = drawCard(feed);
+        item.el = fresh;
+        return fresh;
+      },
+    };
+  }
+
+  it('puts focus and the ring back on a ring card a full render replaced, without the fade', () => {
+    const h = redrawHarness();
+    h.card.focus();
+    setKeyboardNavActive(h.feed(), true, { animate: false });
+    const snapshot = h.view.captureCardFocus();
+
+    const fresh = h.fullRender();
+    // As after keyboard input, so a focus made before the activation would start the fade through handleFocusin
+    forceFocusVisible(fresh);
+    expect(document.activeElement).toBe(document.body);
+    h.view.restoreCardFocus(snapshot);
+
+    expect(document.activeElement).toBe(fresh);
+    expect(isKeyboardNavActive(h.feed())).toBe(true);
+    expect(
+      h.feed().classList.contains('dynamic-views-keyboard-nav-fading')
+    ).toBe(false);
+  });
+
+  it('mounts the card when the rebuild left it unmounted, and focuses it shown', () => {
+    const h = redrawHarness();
+    h.card.focus();
+    setKeyboardNavActive(h.feed(), true, { animate: false });
+    const snapshot = h.view.captureCardFocus();
+
+    const fresh = h.fullRender();
+    fresh.classList.add(CONTENT_HIDDEN_CLASS);
+    h.item.el = null;
+    h.view.mountVirtualItemByIndex.mockReturnValue(fresh);
+    h.view.restoreCardFocus(snapshot);
+
+    expect(h.view.mountVirtualItemByIndex).toHaveBeenCalledWith(0);
+    expect(document.activeElement).toBe(fresh);
+    expect(fresh.classList.contains(CONTENT_HIDDEN_CLASS)).toBe(false);
+  });
+
+  it('puts focus back on a mouse-focused checkbox at the same ordinal, with no focus indicator and the ring left off', () => {
+    const h = redrawHarness();
+    h.card.querySelectorAll('input')[1].focus();
+    const snapshot = h.view.captureCardFocus();
+
+    const fresh = h.replaceCard();
+    const box = fresh.querySelectorAll('input')[1];
+    const focus = vi.spyOn(box, 'focus');
+    h.view.restoreCardFocus(snapshot);
+
+    expect(document.activeElement).toBe(box);
+    expect(focus).toHaveBeenCalledWith({
+      preventScroll: true,
+      focusVisible: false,
+    });
+    expect(isKeyboardNavActive(h.feed())).toBe(false);
+  });
+
+  it('keeps the focus indicator of a keyboard-focused checkbox', () => {
+    const h = redrawHarness();
+    const box = h.card.querySelectorAll('input')[0];
+    box.focus();
+    forceFocusVisible(box);
+    const snapshot = h.view.captureCardFocus();
+
+    const freshBox = h.replaceCard().querySelectorAll('input')[0];
+    const focus = vi.spyOn(freshBox, 'focus');
+    h.view.restoreCardFocus(snapshot);
+
+    expect(document.activeElement).toBe(freshBox);
+    expect(focus).toHaveBeenCalledWith({
+      preventScroll: true,
+      focusVisible: true,
+    });
+  });
+
+  it('leaves focus on body when the note lost the focused control', () => {
+    const h = redrawHarness();
+    h.card.querySelectorAll('input')[1].focus();
+    const snapshot = h.view.captureCardFocus();
+
+    h.replaceCard().querySelectorAll('input')[1].remove();
+    h.view.restoreCardFocus(snapshot);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('puts focus back on a ringless card without a focus indicator, the ring left off', () => {
+    const h = redrawHarness();
+    h.card.focus();
+    const snapshot = h.view.captureCardFocus();
+
+    const fresh = h.fullRender();
+    const focus = vi.spyOn(fresh, 'focus');
+    h.view.restoreCardFocus(snapshot);
+
+    expect(document.activeElement).toBe(fresh);
+    expect(focus).toHaveBeenCalledWith({
+      preventScroll: true,
+      focusVisible: false,
+    });
+    expect(isKeyboardNavActive(h.feed())).toBe(false);
+  });
+
+  // Engines before Chrome 145 and Safari 18.4 ignore focusVisible, so after keyboard input the script focus matches :focus-visible and handleFocusin lights the ring
+  it('switches off a ring an engine ignoring focusVisible lit on a ringless card', () => {
+    const h = redrawHarness();
+    h.card.focus();
+    const snapshot = h.view.captureCardFocus();
+
+    const fresh = h.fullRender();
+    forceFocusVisible(fresh);
+    let litOnFocus = false;
+    h.feed().addEventListener('focusin', () => {
+      litOnFocus = isKeyboardNavActive(h.feed());
+    });
+    h.view.restoreCardFocus(snapshot);
+
+    expect(litOnFocus).toBe(true);
+    expect(document.activeElement).toBe(fresh);
+    expect(isKeyboardNavActive(h.feed())).toBe(false);
+  });
+
+  // Restoring it as the card would make the next Enter or Space open the note
+  it('captures nothing for a focused property text element', () => {
+    const h = redrawHarness();
+    (h.card.firstElementChild as HTMLElement).focus();
+
+    expect(h.view.captureCardFocus()).toBeNull();
+  });
+
+  it('leaves focus alone when it moved elsewhere before the restore', () => {
+    const h = redrawHarness();
+    h.card.focus();
+    setKeyboardNavActive(h.feed(), true, { animate: false });
+    const snapshot = h.view.captureCardFocus();
+
+    const fresh = h.fullRender();
+    const elsewhere = document.body.appendChild(
+      document.createElement('input')
+    );
+    elsewhere.focus();
+    h.view.restoreCardFocus(snapshot);
+
+    expect(document.activeElement).toBe(elsewhere);
+    expect(document.activeElement).not.toBe(fresh);
+  });
+
+  it('does nothing when the note left the view', () => {
+    const h = redrawHarness();
+    h.card.focus();
+    const snapshot = h.view.captureCardFocus();
+
+    h.fullRender();
+    h.view.virtualItems = [];
+
+    expect(() => h.view.restoreCardFocus(snapshot)).not.toThrow();
+    expect(document.activeElement).toBe(document.body);
+    expect(h.view.mountVirtualItemByIndex).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // bindPluginSettingsListener — what a settings tab change redoes
 // ---------------------------------------------------------------------------
 
@@ -3839,7 +4089,7 @@ describe('addFormulaResultChanges', () => {
   it('hands every card of a replaced entry with equal results the new entry, so the next call compares nothing', () => {
     const drawn = formulaEntry(fileA, { 'formula.age': '1 day' });
     const fresh = formulaEntry(fileA, { 'formula.age': '1 day' });
-    // A multi-value group-by draws the file in two groups
+    // Bases draws each file once; two items for one path pin the defensive per-path list
     const items = [loadedItem(drawn, 'x'), loadedItem(drawn, 'y')];
     const view = { virtualItems: items };
     const changedPaths = new Set<string>();
@@ -4072,7 +4322,8 @@ describe('changedCardsKeepGroups', () => {
     ).toBe(true);
   });
 
-  it('refuses a multi-value card that joined a loaded group too', () => {
+  // Bases lists each file in exactly one group; the check refuses one listed in a second loaded group anyway
+  it('refuses a card the data also lists in another loaded group', () => {
     const view = { virtualItems: [drawn('a.md', 'x'), drawn('b.md', 'y')] };
     expect(
       changedCardsKeepGroups.call(view, new Set(['a.md']), [

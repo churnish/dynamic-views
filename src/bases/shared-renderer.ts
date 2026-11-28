@@ -5132,6 +5132,8 @@ export class SharedCardRenderer {
           indeterminate?: boolean;
         };
         if (checkboxData.type === 'checkbox') {
+          // Render-time class, not :has(): the stylesheet lets this row's wrapper stop clipping so the checkbox's focus ring, drawn outside its box, shows whole
+          contentWrapper.addClass('has-checkbox');
           const checkboxEl = propertyContent.createEl('input', {
             cls: 'metadata-input-checkbox',
             type: 'checkbox',

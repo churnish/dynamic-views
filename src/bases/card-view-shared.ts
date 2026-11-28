@@ -1,7 +1,7 @@
 /**
  * Behavior the Grid and Masonry card views share.
  *
- * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, ephemeral scroll intake, the delete restore, and the keyboard navigation wiring: card hooks, container binding, navigation rects and the cull guard.
+ * Owns everything both views do the same way: the resize settle pass that re-anchors the focused or topmost card, the plugin settings listener and the text re-measure and poster re-clip that settings, theme and font changes drive, config initialization and repair, ordering-change detection, settings reading, the embed scroll fade, template toggling, group collapse bookkeeping, full screen wiring, the end indicator, the empty state and hidden-render reveal, ephemeral scroll intake, the delete restore, the focus restore after a redraw, and the keyboard navigation wiring: card hooks, container binding, navigation rects and the cull guard.
  *
  * The layout engines, virtual scrolling and card rendering stay in the subclasses, which differ substantially.
  */
@@ -187,6 +187,21 @@ interface EntryGroupLike {
   hasKey(): boolean;
   key?: unknown;
 }
+
+/** What held focus in this view before a redraw: the card's path, whether its ring showed, and the focused interactive control inside it (its tag, its type, its ordinal among same-tag same-type controls in the card, and whether it showed its own focus indicator), or null when the card itself held focus. */
+interface CardFocusSnapshot {
+  path: string;
+  ring: boolean;
+  control: {
+    tag: string;
+    type: string | null;
+    ordinal: number;
+    focusVisible: boolean;
+  } | null;
+}
+
+/** The controls inside a card a redraw restore puts focus back on. Any other focused descendant is a non-interactive tabIndex -1 element. */
+const RESTORABLE_CONTROL = 'input, a[href], button, select, textarea';
 
 export abstract class CardViewShared extends BasesView {
   // TEMP DEBUG — kept intentionally for ongoing mount ordering work.
@@ -556,10 +571,7 @@ export abstract class CardViewShared extends BasesView {
     const el = this.mountVirtualItemByIndex(successor);
     if (!el) return;
     el.classList.remove(CONTENT_HIDDEN_CLASS);
-    // Activate BEFORE focusing. A script focus() matches :focus-visible in this
-    // Chromium, so handleFocusin would otherwise activate first — on the animated
-    // path — and this call would then early-return on active === wasActive with
-    // the fade already running.
+    // Activate BEFORE focusing. After keyboard input, which every delete restore follows, a script focus() matches :focus-visible, so handleFocusin would otherwise activate first — on the animated path — and this call would then early-return on active === wasActive with the fade already running.
     setKeyboardNavActive(this.getKeyboardNavContainer(), true, {
       animate: false,
     });
@@ -709,11 +721,7 @@ export abstract class CardViewShared extends BasesView {
 
   /** Path of the card holding DOM focus in this view, or null — raw DOM focus, regardless of whether the ring is showing; see visiblyFocusedCardPath for the gated version resize anchoring uses. */
   protected focusedCardPath(): string | null {
-    const active = this.containerEl?.ownerDocument?.activeElement as
-      HTMLElement | null | undefined;
-    const card = active?.closest?.<HTMLElement>('.card');
-    if (!card || !this.containerEl.contains(card)) return null;
-    return card.dataset.path ?? null;
+    return this.focusedCardIn()?.path ?? null;
   }
 
   /** Whether this view's keyboard focus ring is showing. */
@@ -727,9 +735,99 @@ export abstract class CardViewShared extends BasesView {
     return this.focusedCardPath();
   }
 
+  /** The element holding DOM focus in this view — the card itself or something inside it — with its card and the card's path, or null. */
+  private focusedCardIn(): {
+    active: HTMLElement;
+    card: HTMLElement;
+    path: string;
+  } | null {
+    const active = this.containerEl?.ownerDocument?.activeElement as
+      HTMLElement | null | undefined;
+    const card = active?.closest?.<HTMLElement>('.card');
+    if (!active || !card || !this.containerEl.contains(card)) return null;
+    const path = card.dataset.path;
+    if (path === undefined) return null;
+    return { active, card, path };
+  }
+
+  /** The controls in `card` with this tag and type attribute, in document order: the list a snapshot's control ordinal indexes. */
+  private sameControls(
+    card: HTMLElement,
+    tag: string,
+    type: string | null
+  ): HTMLElement[] {
+    return Array.from(card.querySelectorAll<HTMLElement>(tag)).filter(
+      (el) => el.getAttribute('type') === type
+    );
+  }
+
+  /** What holds focus in this view, for restoreCardFocus to put back once a redraw has replaced it, or null when nothing it can restore does. Read before the redraw's DOM work: the ring state belongs to the keyboard-nav container a full render replaces. */
+  protected captureCardFocus(): CardFocusSnapshot | null {
+    const found = this.focusedCardIn();
+    if (!found) return null;
+    const { active, card, path } = found;
+    const ring = this.isKeyboardNavVisible();
+    if (active === card) return { path, ring, control: null };
+    // A non-interactive tabIndex -1 descendant (property text, the title, a tag) is left on body: restoring it as the card would make the next Enter or Space open the note, which a focused text element does not do
+    if (!active.matches(RESTORABLE_CONTROL)) return null;
+    const tag = active.tagName.toLowerCase();
+    const type = active.getAttribute('type');
+    return {
+      path,
+      ring,
+      control: {
+        tag,
+        type,
+        ordinal: this.sameControls(card, tag, type).indexOf(active),
+        focusVisible: active.matches(':focus-visible'),
+      },
+    };
+  }
+
+  /**
+   * Put focus back where captureCardFocus found it, on the same note's element, when the redraw in between dropped it to body. The ring and the control's own focus indicator come back exactly as they were.
+   *
+   * Never scrolls, so no revealIfClipped: the callers restore only on renders whose scroll anchor holds the cards that were on screen, and a ring card the user scrolled away from must stay where it is.
+   */
+  protected restoreCardFocus(snapshot: CardFocusSnapshot | null): void {
+    if (!snapshot) return;
+    const doc = this.containerEl.ownerDocument;
+    // Focus anywhere but body moved on its own, to a modal or another view, and is not this restore's to take back
+    if (doc.activeElement && doc.activeElement !== doc.body) return;
+    const item = this.virtualItems.find(
+      (i) => i.cardData.path === snapshot.path
+    );
+    if (!item) return;
+    const el = item.el ?? this.mountVirtualItemByIndex(item.index);
+    if (!el) return;
+    const { control } = snapshot;
+    const target = control
+      ? this.sameControls(el, control.tag, control.type)[control.ordinal]
+      : el;
+    // The note lost that control in the redraw: focus stays on body, as it did before this restore existed
+    if (!target) return;
+    // Only once something will take focus, so a card nothing focuses keeps the state virtual scroll gave it
+    el.classList.remove(CONTENT_HIDDEN_CLASS);
+    if (control) {
+      // handleFocusin tests the card, never the control, so this cannot switch card navigation on. Obsidian's own focus save and restore reads and passes focusVisible the same way.
+      target.focus({ preventScroll: true, focusVisible: control.focusVisible });
+      return;
+    }
+    const container = this.getKeyboardNavContainer();
+    if (snapshot.ring) {
+      // Activate BEFORE focusing: after keyboard input a script focus() matches :focus-visible, so handleFocusin would otherwise start the fade first
+      setKeyboardNavActive(container, true, { animate: false });
+      el.focus({ preventScroll: true });
+      return;
+    }
+    el.focus({ preventScroll: true, focusVisible: false });
+    // Engines before Chrome 145 and Safari 18.4 ignore focusVisible, so after keyboard input handleFocusin lit a ring nobody had. Switching it off in the same task paints nothing.
+    if (isKeyboardNavActive(container)) setKeyboardNavActive(container, false);
+  }
+
   /** Whether virtual scroll must leave `el` mounted rather than cull it. Both views' unmountVirtualItem ask this before any other side effect. */
   protected isCullExempt(el: HTMLElement): boolean {
-    // A card that holds focus while the ring shows must survive the cull: unmounting it drops focus to body, and the focusout handler then clears the ring. One extra mounted card is far cheaper than the state a post-hoc focus restore would need.
+    // A card that holds focus while the ring shows must survive the cull: unmounting it drops focus to body, and the focusout handler then clears the ring. The exemption keeps the card mounted so focus never drops at all; restoreCardFocus covers only redraws, which replace the card anyway.
     // A card holding focus with no ring — focused by a click, or handed focus by the image viewer's close — culls normally: there is no ring to lose, and keeping it left it mounted indefinitely, ahead of its row on the way back.
     // holdsFocus covers a focused link inside the card, not just the card.
     // The idle top-left record too: a rotation's reflow scroll can cull it before the first width-change callback reads it.
@@ -813,7 +911,7 @@ export abstract class CardViewShared extends BasesView {
     formulaIds: readonly BasesPropertyId[]
   ): void {
     if (formulaIds.length === 0) return;
-    // Every item per path: a multi-value group-by draws a file once in each of its groups
+    // Every item per path, defensively: Bases puts each file in exactly one group, even under a list-valued group-by, so a path has one item in practice
     const itemsByPath = new Map<string, VirtualItem[]>();
     const drawnEntries = new Map<string, BasesEntry>();
     for (const item of this.virtualItems) {

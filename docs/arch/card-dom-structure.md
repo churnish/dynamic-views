@@ -41,16 +41,16 @@ div.card                                    ← data-path="{path}"
 │   │       └─ span                          ← the whole text (an html value inside span.dynamic-views-html-value); font-size: min(55cqmin × scale, 72cqw ÷ measured width), floored at 1em on a cover, poster or backdrop ≥ 120px wide
 │   ├─ div.card-cover.multi-image           ← Scrub mode, ≥2 images (default; see `image-navigation.md`)
 │   │   ├─ div.dynamic-views-image-embed
-│   │   │   ├─ img.slideshow-img.slideshow-img-current
-│   │   │   └─ img.slideshow-img.slideshow-img-next
-│   │   └─ div.slideshow-icon               ← Lucide icon; omitted when "Hide icon" is on
-│   ├─ div.card-cover.card-cover-slideshow  ← Slide mode, ≥2 images
+│   │   │   ├─ img.multi-image-frame.multi-image-frame-current
+│   │   │   └─ img.multi-image-frame.multi-image-frame-next
+│   │   └─ div.multi-image-icon               ← Lucide icon; omitted when "Hide icon" is on
+│   ├─ div.card-cover.card-cover-slide  ← Slide mode, ≥2 images
 │   │   ├─ div.dynamic-views-image-embed
-│   │   │   ├─ img.slideshow-img.slideshow-img-current
-│   │   │   └─ img.slideshow-img.slideshow-img-next
-│   │   ├─ div.slideshow-icon               ← Lucide icon
-│   │   ├─ div.slideshow-nav-left           ← setIcon('lucide-chevron-left')
-│   │   └─ div.slideshow-nav-right          ← setIcon('lucide-chevron-right')
+│   │   │   ├─ img.multi-image-frame.multi-image-frame-current
+│   │   │   └─ img.multi-image-frame.multi-image-frame-next
+│   │   ├─ div.multi-image-icon               ← Lucide icon
+│   │   ├─ div.slide-nav-left           ← setIcon('lucide-chevron-left')
+│   │   └─ div.slide-nav-right          ← setIcon('lucide-chevron-right')
 │   └─ div.card-cover-placeholder           ← no image fallback
 │
 ├─ div.card-poster → img                    ← poster format (absolute, fills card)
@@ -197,7 +197,7 @@ div.property.property-{N}
           │   └─ span[.list-entry-picture-gap] (×N)  ← one per item
           │       ├─ span.list-item         ← text + links, or one img.property-image / span.property-icon
           │       └─ span.list-separator    ← only between two text items: omitted on either side of a picture
-          ├─ input.metadata-input-checkbox  ← checkbox properties
+          ├─ input.metadata-input-checkbox  ← checkbox properties; disabled="true" for a formula or file property
           ├─ img.property-image             ← image() value
           ├─ span.property-icon → svg       ← icon() value
           └─ div.text-wrapper → span (text + links)  ← generic properties
@@ -219,7 +219,12 @@ div.property-pair.property-pair-{N}
 - **Picture gap**: an item that drew a picture — an `image()` or `icon()` value — carries no `span.list-separator` on either side, whether its neighbor is a picture or text; the earlier item's wrapper span of each such pair gets `list-entry-picture-gap`, a trailing `var(--size-2-2)` margin. A separator stays only between two text items, an `html()` item counting as text, so a formula that wants punctuation beside a picture puts it in the list as a text item. An image that later fails and becomes text keeps the gap.
 - **Sized to the row**: both are exactly the property box tall (`--dynamic-views-property-content-height`), never growing the row. See [image-loading.md](image-loading.md#property-images) for loading, failure and release.
 
-**Subtitles use the same renderer**: `.card-subtitle` is filled by `renderPropertyContent` with property names forced to `hide`, so it hosts the same subtree as an unpaired property row — including `span.list-wrapper` for list values and `span.date-wrapper` for date values. Tag properties are the one difference: a subtitle tag list renders through that same `span.list-wrapper` structure — `span.list-item` per tag, `span.list-separator` between them, from `getListSeparator()` — rather than through `.tags-wrapper`/`a.tag`. The items are plain text, not anchors, so a subtitle tag carries no click-to-search, drag, link cursor or hover styling, and it takes the subtitle's own color, font and weight. In multi-line mode a list subtitle wraps to the line limit — `.list-wrapper` is set back to `white-space: normal`, since `.property-content` keeps the rows' `nowrap` — and is held to one line in one-line mode. A plain-text subtitle is split at its first line break (`renderSubtitleText`): everything from the break on goes in `span.subtitle-more-lines`, and the `.text-wrapper` takes `.has-more-lines`, so one-line mode hides the rest and shows an ellipsis after the first line, as a one-line title does. `renderPropertyContent`'s `role` argument selects this branch for `'subtitle'`; property-row tags keep the interactive `a.tag` anchors, and Show tag hash applies to them only — see [styles/_tags.scss](../../styles/_tags.scss). The title and text preview show a tag property as plain `#alpha, #beta` text: both turn a list value into `.map(String).join(', ')`, with no tag-specific formatting, so neither strips the hash nor renders anchors.
+**Checkbox note**: A boolean value draws as `input.metadata-input-checkbox`, in rows and the subtitle alike. Only a note property's checkbox writes back: a click sets the key in the note's properties through `processFrontMatter()` (see [write-path-safety.md](write-path-safety.md)). A formula or file property has no key there, so its checkbox is read-only, built as native Bases draws a Boolean value — `disabled="true"`, with no listener.
+
+- **The attribute value matters**: Obsidian's `app.css` matches `input[type=checkbox][disabled=true]` to give it `pointer-events: none`, so a click falls through to `.property-content` and the card, as on any other property text. A bare `disabled` attribute misses that rule.
+- **Same look**: `app.css` draws no disabled state for a checkbox, so a read-only one shows the same border, fill and check as an editable one, without its hover border.
+
+**Subtitles use the same renderer**: `.card-subtitle` is filled by `renderPropertyContent` with property names forced to `hide`, so it hosts the same subtree as an unpaired property row — including `span.list-wrapper` for list values and `span.date-wrapper` for date values. Tag properties are the one difference: a subtitle tag list renders through that same `span.list-wrapper` structure — `span.list-item` per tag, `span.list-separator` between them, from `resolveListSeparator()` — rather than through `.tags-wrapper`/`a.tag`. The items are plain text, not anchors, so a subtitle tag carries no click-to-search, drag, link cursor or hover styling, and it takes the subtitle's own color, font and weight. In multi-line mode a list subtitle wraps to the line limit — `.list-wrapper` is set back to `white-space: normal`, since `.property-content` keeps the rows' `nowrap` — and is held to one line in one-line mode. A plain-text subtitle is split at its first line break (`renderSubtitleText`): everything from the break on goes in `span.subtitle-more-lines`, and the `.text-wrapper` takes `.has-more-lines`, so one-line mode hides the rest and shows an ellipsis after the first line, as a one-line title does. `renderPropertyContent`'s `role` argument selects this branch for `'subtitle'`; property-row tags keep the interactive `a.tag` anchors, and Show tag hash applies to them only — see [styles/_tags.scss](../../styles/_tags.scss). The title and text preview show a list as one line of plain text, its items joined by the List separator property rows print (`resolveListSeparator()` in [render-utils.ts](../../src/core/render-utils.ts)), so a tag property reads `#alpha #beta` with the default separator: neither strips the hash nor renders anchors.
 
 ## Structural content classes
 

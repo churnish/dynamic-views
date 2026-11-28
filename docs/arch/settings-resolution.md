@@ -32,7 +32,7 @@ Plugin-level settings from the settings tab. Not per-view.
 
 | Field                       | Type                                              | Purpose                               |
 | --------------------------- | ------------------------------------------------- | ------------------------------------- |
-| `smartTimestamp`            | `boolean`                                         | Use relative timestamps               |
+| `smartTimestamp`            | `boolean`                                         | Switch timestamp rows to the sort     |
 | `createdTimeProperty`       | `string`                                          | Property name for created time        |
 | `modifiedTimeProperty`      | `string`                                          | Property name for modified time       |
 | `openOnTitle`               | `boolean`                                         | Title, rather than card, opens files  |
@@ -125,7 +125,7 @@ Steps 1–2 here and in the Bases path above are the same `effectiveViewDefaults
 
 ## Resolution algorithm
 
-`readBasesSettings()` is the single entry point for resolving per-view settings — it has exactly one caller in the codebase. That caller is `CardViewShared.readCurrentSettings()`, the render path's own way to read settings: it calls `readBasesSettings()`, then normalizes property names, de-duplicates the three text roles (`claimTextRoles()`), and applies the smart-timestamp title/subtitle swap, all before the result is used. `readBasesSettings()` itself runs on every `onDataUpdated()` call, by way of that wrapper (see [config-reactivity.md](config-reactivity.md) for the full trigger pipeline).
+`readBasesSettings()` is the single entry point for resolving per-view settings — it has exactly one caller in the codebase. That caller is `CardViewShared.readCurrentSettings()`, the render path's own way to read settings: it calls `readBasesSettings()`, then normalizes property names and de-duplicates the three text roles (`claimTextRoles()`), both before the result is used. `readBasesSettings()` itself runs on every `onDataUpdated()` call, by way of that wrapper (see [config-reactivity.md](config-reactivity.md) for the full trigger pipeline).
 
 ### Merge sequence
 
@@ -158,8 +158,6 @@ Steps 1–2 here and in the Bases path above are the same `effectiveViewDefaults
  │  7. De-duplicate the three text roles, in the precedence    │
  │     title → subtitle → textPreview                          │
  │     (a later role holding a claimed id resolves to '')      │
- │                                                             │
- │  8. Smart-timestamp swap of the title/subtitle pair         │
  │     → returns ResolvedSettings                              │
  └─────────────────────────────────────────────────────────────┘
 ```

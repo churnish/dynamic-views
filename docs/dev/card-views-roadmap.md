@@ -34,8 +34,8 @@ Shared optimizations that affect both Grid and Masonry views. Backend-specific i
 
 | Optimization | Status | Notes |
 |---|---|---|
-| CardHandle per-card cleanup | Done | `renderCard()` returns `{ el, cleanup }`. Cleanup aborts AbortController, disconnects ResizeObservers, stops slideshows. Enables individual card teardown for virtual scrolling. **T10: 27ms/card cleanup cost.** |
-| CardHandle cleanup optimization | Evaluate | **T10: 27ms/card cleanup, 508ms for 19-card group collapse.** Per-card: `AbortController.abort()`, `ResizeObserver.unobserve()`, slideshow stop, `virtualItems` splice + `rebuildGroupIndex`. Batching cleanup (splice once, rebuild once) could dramatically reduce cost. |
+| CardHandle per-card cleanup | Done | `renderCard()` returns `{ el, cleanup }`. Cleanup aborts AbortController, disconnects ResizeObservers, stops Slide navigators. Enables individual card teardown for virtual scrolling. **T10: 27ms/card cleanup cost.** |
+| CardHandle cleanup optimization | Evaluate | **T10: 27ms/card cleanup, 508ms for 19-card group collapse.** Per-card: `AbortController.abort()`, `ResizeObserver.unobserve()`, Slide navigator stop, `virtualItems` splice + `rebuildGroupIndex`. Batching cleanup (splice once, rebuild once) could dramatically reduce cost. |
 
 ## 3. Property layout
 

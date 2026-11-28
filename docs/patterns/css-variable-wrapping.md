@@ -46,7 +46,7 @@ These do not wrap an Obsidian variable. They compute a value from other `--dynam
 
 These define string tokens consumed via CSS `content:` or `counter-style` patterns, with no Obsidian counterpart.
 
-- **None on `body` today**: the list separator and empty-value marker were the only examples. Both are now typed plugin settings (`listSeparator`, `emptyValueMarker`) read directly by JS (`resolveListSeparator()`/`resolveEmptyValueMarker()` in `shared-renderer.ts`) and written straight into the DOM as text content — no CSS variable involved.
+- **None on `body` today**: the list separator and empty-value marker were the only examples. The separator is now a typed plugin setting (`listSeparator`) read directly by JS (`resolveListSeparator()` in `render-utils.ts`), and the marker a constant (`EMPTY_VALUE_MARKER` in `core/constants.ts`); both are written straight into the DOM as text content — no CSS variable involved.
 
 ## Exempt variables
 
@@ -86,7 +86,7 @@ These are per-view — each Bases leaf's container gets its own values. `textPre
 
 `getCardSpacing()` is the one remaining function that reads a `--dynamic-views-*` variable via `getComputedStyle()` for a JS layout calculation — it reads `--dynamic-views-card-spacing-desktop` or `--dynamic-views-card-spacing-phone`. The container element is authoritative: `applyViewContainerStyles()` writes the per-view gap setting (desktop and tablet) or the fixed `PHONE_CARD_GAP` constant (phone) there as an inline style, so the container read comes first and wins everywhere — including embeds, where the CSS `gap` rules also apply. Only when the container carries no value does it fall back to `--size-4-2` (inside `.internal-embed`) or to the `body`-level value.
 
-The compact breakpoint, the date/time/datetime formats, the list separator and the empty-value marker are typed `DisplaySettings` fields read directly off `ResolvedSettings` — `settings.compactBreakpoint`, `format.dateFormat`/`timeFormat`/`datetimeFormat` (`render-utils.ts`), `resolveListSeparator()`/`resolveEmptyValueMarker()` (`shared-renderer.ts`) — never a CSS variable or a `getComputedStyle()` call.
+The compact breakpoint, the date/time/datetime formats and the list separator are typed settings read directly off `ResolvedSettings` — `settings.compactBreakpoint`, `format.dateFormat`/`timeFormat`/`datetimeFormat` and `resolveListSeparator()` (`render-utils.ts`) — and the empty-value marker is the `EMPTY_VALUE_MARKER` constant, never a CSS variable or a `getComputedStyle()` call.
 
 `getCardSpacing()`'s own result is cached per container (`containerSpacingCache` in `card-spacing.ts`), cleared by `clearCardSpacingCache()` to avoid layout thrashing from repeated `getComputedStyle()` calls.
 
@@ -107,7 +107,7 @@ These are exempt from the wrapping convention because they are scoped to individ
 | **Need a computed value from existing variables** | Add a derived variable in `_variables.scss` using `calc()`, `clamp()`, or `hsl()`. |
 | **Adding a display setting** | Add the field to `DisplaySettings` (`types.ts`), its default in `DISPLAY_SETTINGS` (`constants.ts`), and — if the stylesheet needs it — an entry in `DISPLAY_STYLE_OUTPUTS` (`display-styles.ts`), which writes it as a body class. JS reads the typed field directly; it never reads the class back. |
 | **Adding a per-element layout value from JS** | Use a short, unprefixed name (e.g., `--hover-scale-x`) set via `el.style.setProperty()`. No wrapper needed. |
-| **Adding a string token consumed by CSS** | Define in `_variables.scss` as a plugin-owned variable. No current example — the list separator and empty-value marker are now typed settings read directly by JS instead. |
+| **Adding a string token consumed by CSS** | Define in `_variables.scss` as a plugin-owned variable. No current example — the list separator is now a typed setting read directly by JS instead, and the empty-value marker a constant. |
 
 ## Resolution gotcha: local overrides don't propagate
 

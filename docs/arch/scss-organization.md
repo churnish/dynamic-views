@@ -20,7 +20,7 @@ The plugin's styles are authored as SCSS partials compiled via Dart Sass (`npm r
                                card/_title-area, card/_url-button
  5. Image formats              card/_cover, card/_cover-elements, card/_cover-placeholders,
                                card/_cover-side, card/_image, card/_backdrop,
-                               card/_poster, card/_image-color, card/_slideshow
+                               card/_poster, card/_image-color, card/_multi-image
  6. Data display               _properties, _property-colors, _tags, _hover-and-touch,
                                _text-selection, _scroll-gradient
  7. View types                  _masonry-view
@@ -37,7 +37,7 @@ The plugin's styles are authored as SCSS partials compiled via Dart Sass (`npm r
 
 4. **Card internals before image formats.** `_core` establishes card structure (flexbox, padding, backgrounds, borders, animations). `_cover` and its siblings layer format-specific rules on top — they override `_core` values for cover positioning, aspect ratios, and placeholders.
 
-5. **Image formats are ordered by dependency.** `_cover` defines the flexbox system and wrapper positioning. `_cover-elements` adds hover zoom and border. `_cover-placeholders` and `_cover-side` handle Grid-specific placeholder visibility and side layout adjustments. `_image` provides shared styles across all formats. `_backdrop` and `_poster` are self-contained full-bleed formats that build on `_core` card rules. `_slideshow` adds animation layers on top of cover elements.
+5. **Image formats are ordered by dependency.** `_cover` defines the flexbox system and wrapper positioning. `_cover-elements` adds hover zoom and border. `_cover-placeholders` and `_cover-side` handle Grid-specific placeholder visibility and side layout adjustments. `_image` provides shared styles across all formats. `_backdrop` and `_poster` are self-contained full-bleed formats that build on `_core` card rules. `_multi-image` adds the frame step animation layers, Slide nav arrows and the multi-image icon on top of cover elements.
 
 6. **Data display after card structure.** Properties, tags, and interaction styles reference card dimensions and wrapper variables. `_property-colors` uses a Sass mixin to generate color preset rules for labels, text, subtitles, and titles — it depends on the `.card` and `.card-properties` selectors established earlier.
 
@@ -65,7 +65,7 @@ Card container structure: flexbox layout, padding, backgrounds, borders, fade-in
 
 `card/_url-button` carries everything that paints or positions the URL button, and must load immediately after `card/_title-area` — several of its rules tie with title-area rules on specificity, so the relative order of the two files is load-bearing. The title area keeps the layout the URL button forces on it: its icon strip and the `.card-body` give-backs.
 
-### Image formats (`card/_cover*`, `card/_image`, `card/_backdrop`, `card/_poster`, `card/_image-color`, `card/_slideshow`)
+### Image formats (`card/_cover*`, `card/_image`, `card/_backdrop`, `card/_poster`, `card/_image-color`, `card/_multi-image`)
 
 Format-specific styling for the four image formats (cover, backdrop, poster, thumbnail). The cover subsystem is split across five files by concern: flexbox system (`_cover`), element styling and hover zoom (`_cover-elements`), placeholder/skeleton visibility (`_cover-placeholders`), side-cover Grid adjustments (`_cover-side`), and shared cross-format image rules (`_image`). `card/_image-color` handles the colour-filled, icon-filled and emoji-filled image outcomes, and loads after `_poster` because its colour-fill rule only ties with the poster background variants on specificity.
 

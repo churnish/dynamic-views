@@ -209,7 +209,7 @@ Both share the same `AbortController` signal — they cancel together on card un
 
 ## `.interact` class lifecycle
 
-This class gates ~60 CSS rules (hover colors, cursors, slideshow nav). It must be managed on ALL poster state transitions. Poster image zoom is NOT among them — it keys on `interact-hover`, which only hover input sets, so a tap never zooms. Tap reveal has its own zoom, keyed on `poster-revealed`.
+This class gates ~60 CSS rules (hover colors, cursors, Slide nav arrows). It must be managed on ALL poster state transitions. Poster image zoom is NOT among them — it keys on `interact-hover`, which only hover input sets, so a tap never zooms. Tap reveal has its own zoom, keyed on `poster-revealed`.
 
 | Transition | Action |
 |---|---|

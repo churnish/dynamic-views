@@ -418,7 +418,7 @@ A card drag carries its note as an `obsidian://` URL, which the plugin's own `ed
 
 ### Telling a stripped card from a re-rendered one
 
-A multi-image card whose frames prove broken down to one is stripped in place, not redrawn: `markSingle` (`shared-renderer.ts`) keeps the two-`img` scrub pair, removes `multi-image` and, on a cover, adds `slideshow-single`. A card drawn single from scratch has one `img` and no `slideshow-single`.
+A multi-image card whose frames prove broken down to one is stripped in place, not redrawn: `markSingle` (`shared-renderer.ts`) keeps the two-`img` scrub pair, removes `multi-image` and, on a cover, adds `multi-image-single`. A card drawn single from scratch has one `img` and no `multi-image-single`.
 
 - **Timing the change on a device**: a `MutationObserver` over `.dynamic-views` with `attributeOldValue` on `class`, plus a temporary `DOMTokenList.prototype.add`/`remove` wrapper that captures `new Error().stack`, timed a degrade to the same millisecond as the `scrub-hover` that began the swipe.
 - **Safari stacks**: plugin frames print as a bare `@` with no URL, so a captured stack identifies the path only through Obsidian's own `enhance.js` frames around them.

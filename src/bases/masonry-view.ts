@@ -1300,6 +1300,9 @@ export class DynamicViewsMasonryView extends CardViewShared {
         }
         // First in the tail, as in Grid: the tail runs synchronously to the end of this arm, so no update can land before the cards are drawn
         this.renderState.fullRenderPending = false;
+        // Read before the rebuild drops focus to body. A delete render keeps its own successor restore, and a render with no anchor (an ordering change, a query the user changed, a shuffle) moves the pane itself, so a restored ring could land off screen
+        const focusBeforeRedraw =
+          deleteRenderPending || !redrawAnchor ? null : this.captureCardFocus();
 
         // Preserve height during clear to prevent parent scroll reset
         const currentHeight = this.containerEl.scrollHeight;
@@ -1609,6 +1612,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
         // this without deleteRenderPending would move focus and pin the scroll on a
         // render that removed nothing.
         if (deleteRenderPending && pending) this.consumeDeleteRender(pending);
+        // After the scroll restore and the deferred mount, so the note's new card is in place
+        this.restoreCardFocus(focusBeforeRedraw);
         // The last scroll step: the saved position is updated only a frame after a scroll event, so an update replayed in this task would otherwise restore the position from before this render
         this.scrollPreservation?.recordCurrentPosition();
       } catch (e) {
@@ -3793,7 +3798,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
   ): Promise<void> {
     // Index by path once — every lookup below was a full virtualItems scan or a
     // container-wide querySelector, so the work was O(changedPaths x cards).
-    // Multi-value defensively: nothing forbids the same file appearing twice.
+    // A list per path, defensively: Bases puts each file in exactly one group, even under a list-valued groupBy, so a path has one item in practice.
     const itemsByPath = new Map<string, VirtualItem[]>();
     for (const item of this.virtualItems) {
       const existing = itemsByPath.get(item.cardData.path);
@@ -3829,6 +3834,8 @@ export class DynamicViewsMasonryView extends CardViewShared {
       this.contentCache.images,
       this.devicePixelRatio
     );
+    // After the load, which focus can leave the card during, and before the rebuilds below, which can remove a focused card or property control
+    const focusBeforeUpdate = this.captureCardFocus();
 
     // Rebuild CardData and update DOM for each changed card
     const contentUpdatedCardEls: HTMLElement[] = [];
@@ -3950,6 +3957,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       ...replacedCardEls,
       ...contentUpdatedCardEls,
     ]);
+    this.restoreCardFocus(focusBeforeUpdate);
   }
   // #endregion Card rendering
   // #region Infinite scroll

@@ -30,6 +30,7 @@ dynamic-views/
 │   ├── custom.css                    # Styles matching Obsidian Help's look, copied over Quartz's custom.scss
 │   ├── icon.svg                      # The browser tab's icon (Lucide database-zap in the site name's color, switching with the browser's light or dark theme), copied into Quartz's static/ and drawn into its icon.png by prepare-quartz.sh
 │   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon
+│   ├── publish-theme.md              # Log of how the site recreates Obsidian Help's Publish look on Quartz: every change to Quartz's defaults and what it looks like now (developer file, not published)
 │   └── quartz.config.yaml            # Quartz site settings
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
@@ -63,7 +64,6 @@ dynamic-views/
 │   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
 │   │   ├── emoji-glyph.ts            # The title icon slot's emoji (a calibrated svg glyph: per-session canvas measurement of the reference square) and symbol (text in the title font), the Icon property's whole text or html value at Top and Title as one run in the calibrated font, and the canvas width of the image area's text in that font
 │   │   ├── file.ts                   # File timestamps + path resolution
-│   │   ├── frame-state.ts            # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
 │   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
 │   │   ├── history-back.ts           # Registers a PopoverSuggest-based entry on the main window's history stack so a back press closes the image viewer
 │   │   ├── html-value.ts             # html() values: cleaning before the sanitizer (dropped elements, media, word breaks), memoized text and media analysis, and the cached sanitized render into span.dynamic-views-html-value
@@ -82,8 +82,14 @@ dynamic-views/
 │   │   │   ├── index.ts              # Arrow navigation, hover-to-start, modal and image viewer guards; re-exports what the views and the card renderer use
 │   │   │   ├── nav-target.ts         # Pure target maths: navigation rects, which card an arrow key moves to, arrow key test
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
-│   │   ├── multi-image-icon.ts       # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
-│   │   ├── multi-image-nav.ts        # Touch swipe navigation with sliding animation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery) + shared visibility reset IO for multi-image covers and thumbnails
+│   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
+│   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
+│   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, cancelled on the first frame change
+│   │   │   ├── icon.ts               # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
+│   │   │   ├── preload.ts            # Preload scheduling (one card at a time), the display paths a navigated frame is shown through, external image status probe, module image state init and cleanup
+│   │   │   ├── scrub.ts              # Scrub mode: touch swipe navigation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery)
+│   │   │   ├── slide.ts              # Slide mode: the Slide navigator (createSlideNavigator) and its wheel and touch gestures
+│   │   │   └── steps.ts              # Frame steps both modes share (stepFromShownFrame, stepClassesFor, swapFrameRoles) + shared visibility reset IO
 │   │   ├── notebook-navigator.ts     # Notebook Navigator plugin integration
 │   │   ├── opaque-scan.ts            # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
 │   │   ├── open-file-action.ts       # Per-view open file action classes (open on title vs on card), set on the view container
@@ -99,7 +105,6 @@ dynamic-views/
 │   │   ├── scroll-gradient.ts        # Horizontal scroll gradients for properties
 │   │   ├── scroll-preservation.ts    # Per-view scroll position save/restore (tab switch, unchanged render)
 │   │   ├── settings-schema.ts        # Universal settings schema parser
-│   │   ├── slideshow.ts              # Card image slideshow (animation + swipe)
 │   │   ├── text-preview-dom.ts       # DOM updates for card text previews
 │   │   ├── text-preview.ts           # Markdown stripping for card previews
 │   │   ├── text-selection.ts         # Confines drag text selection to the card it started in
@@ -153,9 +158,9 @@ dynamic-views/
 │   │   ├── _title-area.scss          # Title, subtitle, Icon property glyph, extension badge
 │   │   ├── _image-color.scss         # Colour-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph colour, one absolute layout rule
 │   │   ├── _image.scss               # Shared image styles across all formats (redraw no-fade, fullbleed img)
+│   │   ├── _multi-image.scss         # Multi-image frames: frame step animations, Slide nav arrows, multi-image icon and its hidden state after a swipe, single-image degrade, hover zoom cancel
 │   │   ├── _poster.scss              # Poster image format
 │   │   ├── _previews.scss            # Thumbnail sizing, text preview, position layouts
-│   │   ├── _slideshow.scss           # Slideshow animations
 │   │   ├── _url-button.scss          # URL button: in-header glyph, cover top-right variants, hover background
 │   │   └── _url-button-selectors.scss # Shared URL button selector variables (emits no CSS)
 │   │
@@ -222,12 +227,10 @@ dynamic-views/
 │   │   ├── embed-scroll-fade.test.ts
 │   │   ├── emoji-glyph.test.ts
 │   │   ├── file.test.ts
-│   │   ├── frame-state.test.ts
 │   │   ├── group-fold-store.test.ts
 │   │   ├── history-back.test.ts
 │   │   ├── html-value.test.ts
 │   │   ├── hover-and-touch.test.ts
-│   │   ├── hover-zoom-eligibility.test.ts
 │   │   ├── image-extraction.test.ts
 │   │   ├── image-loader.test.ts
 │   │   ├── image-viewer-gestures.test.ts
@@ -250,8 +253,15 @@ dynamic-views/
 │   │   ├── keyboard-nav-ring.test.ts
 │   │   ├── keyboard-nav-scroll-cancel.test.ts
 │   │   ├── keyboard-nav-scroll-correction.test.ts
-│   │   ├── multi-image-icon.test.ts
-│   │   ├── multi-image-nav.test.ts
+│   │   ├── multi-image/
+│   │   │   ├── frame-state.test.ts
+│   │   │   ├── hover-zoom.test.ts
+│   │   │   ├── icon.test.ts
+│   │   │   ├── preload.test.ts
+│   │   │   ├── scrub.test.ts
+│   │   │   ├── slide-navigator.test.ts
+│   │   │   ├── slide-wheel-guard.test.ts
+│   │   │   └── status-probe.test.ts
 │   │   ├── opaque-scan.test.ts
 │   │   ├── open-file-action.test.ts
 │   │   ├── pane-target.test.ts
@@ -267,10 +277,6 @@ dynamic-views/
 │   │   ├── scroll-gradient.test.ts
 │   │   ├── scroll-preservation.test.ts
 │   │   ├── settings-schema.test.ts
-│   │   ├── slideshow-navigator.test.ts
-│   │   ├── slideshow-preload.test.ts
-│   │   ├── slideshow-status-probe.test.ts
-│   │   ├── slideshow-wheel-guard.test.ts
 │   │   ├── text-preview-dom.test.ts
 │   │   ├── text-preview.test.ts
 │   │   ├── text-selection.test.ts
