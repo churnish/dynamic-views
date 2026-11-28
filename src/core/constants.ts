@@ -217,9 +217,7 @@ export const FULL_SCREEN_REVEAL_DEFER_MS = 100;
 export const FULL_SCREEN_REVEAL_CANCEL_DELTA = 3;
 /** Recency window (ms) for pre-tap momentum detection. If the last fast scroll event (delta > REVEAL_CANCEL_DELTA) occurred within this window when onHeaderTap fires, the reveal is suppressed. Needed because mobile browsers kill fling momentum on touch contact, so the deferred timer's scroll-delta check sees ~0 delta and can't detect the fling. */
 export const FULL_SCREEN_REVEAL_RECENCY_MS = 200;
-/** Scroll-idle debounce for bridge settle.
- *  2s outlasts the WebKit native scroll indicator fade (~1.5s),
- *  so the settle's scrollTop adjustment is invisible. */
+/** iOS scroll-idle debounce before the settle after a reveal (`settleAfterShow()`, which only clears the inline mask). */
 export const FULL_SCREEN_SCROLL_IDLE_MS = 2000;
 /** Android settle debounce — must exceed FULL_SCREEN_ANIM_MS (300ms) so
  *  WAAPI show animations complete before idle cleanup cancels them.
@@ -231,8 +229,7 @@ export const FULL_SCREEN_ANIM_MS = 300;
 /** Bar opacity fade duration (ms) — matches native header/navbar opacity transition */
 export const FULL_SCREEN_FADE_MS = 200;
 
-/** Delay (ms) before resolving a fully-unwound bridge at scrollTop=0.
- *  Short — just enough to confirm idle. Android has no elastic bounce. */
+/** Delay (ms) before Android resolves the show spacer once the list sits at scrollTop 0 — short, just enough to confirm idle, since Android has no elastic bounce. */
 export const FULL_SCREEN_SPACER_RESOLVE_DELAY_MS = 50;
 
 /** Max vertical movement (px) for a touch to count as a tap on the header. */
