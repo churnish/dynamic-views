@@ -208,7 +208,7 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   cardBorderColorProperty: '',
   cardBorderThickness: 1,
   cardShadowDepth: 'none',
-  cardShadowDepthHover: 'none',
+  cardShadowHoverOnly: false,
   cardShadowColor: 'default',
   cardShadowColorCustom: '',
   cardShadowColorProperty: '',
@@ -297,6 +297,8 @@ export const NON_COLOR_CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
   'subtitlePosition',
   // The class swap alone re-lays out every pair — no card DOM changes.
   'rightSidePropertyPosition',
+  // The class swap alone repaints every card's shadow — no card DOM changes.
+  'cardShadowHoverOnly',
 ]);
 
 /** Custom event dispatched when plugin-level settings change */

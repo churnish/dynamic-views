@@ -14,20 +14,20 @@
 
 ## Features
 
+- Preview note text
 - Wrap long titles
-- Show text previews from note content
 - Scroll long properties sideways
-- Display note images as thumbnails, covers, posters, or card backdrops
+- Display note images as thumbnails, covers, posters, or backdrops
 - Slide through images
 - View images in full screen
-- Color cards, card text, card shadow, and the view background
 - Display icons from a property
+- Set card and text color
 - Hide menus when scrolling on a phone
 
 ### Extras
 
-- Position images above, below, left of, or right of text
-- Position property names above, inline, or hide them
+- Place images above, below, left of, or right of text
+- Place property names above, inline, or hide them
 - Display properties stacked or side by side
 - Navigate with keyboard
 - Configure default settings for new views
@@ -41,9 +41,11 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 ### Integrations
 
-- Reveal files, folders, and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
 - Show YouTube thumbnails
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
+- Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
+- Display rich previews of notes clipped with [Web Clipper](https://obsidian.md/clipper)
+- Browse notes in [Web viewer](https://obsidian.md/help/plugins/web-viewer)
 
 ## Perfect for
 
@@ -51,23 +53,18 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 - Media libraries
 - Image galleries
 - Everyday notes
-- [Web Clipper](https://obsidian.md/clipper)
-- [Web viewer](https://obsidian.md/help/plugins/web-viewer)
 
 ## Support
 
-- If you have a question, [start a discussion](https://github.com/churnish/dynamic-views/discussions).
-- To request a feature or report a bug, [open an issue](https://github.com/churnish/dynamic-views/issues).
-- [Contributors are welcome](https://github.com/churnish/dynamic-views#contributing-ov-file).
+- Guides and tips
+- [Discussions](https://github.com/churnish/dynamic-views/discussions).
+- [Request feature or report bug](https://github.com/churnish/dynamic-views/issues).
+- [Contribute](https://github.com/churnish/dynamic-views#contributing-ov-file).
 
 ## Network use
 
 Dynamic Views can load external images from your notes to show them on cards:
 
 - Images at URLs embedded in a note, or in a note's properties.
-- Thumbnails of embedded videos from YouTube, if enabled in plugin settings.
-- [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images, if enabled in plugin settings.
-
-## Credits
-
-The theme in the screenshots is [Cupertino](https://community.obsidian.md/themes/cupertino).
+- Thumbnails of embedded videos from YouTube, if enabled.
+- [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) and [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images, if enabled.

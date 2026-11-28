@@ -12,7 +12,7 @@ import {
 import { restoreActiveIndicator } from '../core/multi-image/icon';
 import {
   getBasesPropertyValue,
-  getAllPropertyValueStrings,
+  getAllPropertyValues,
 } from '../core/property-extraction';
 import { splitPropertyNames } from '../core/property-display';
 import { isFolderProperty } from '../core/property-helpers';
@@ -723,7 +723,7 @@ export async function loadContentForEntries(
   // Load images for thumbnails
   {
     const imageEntries = entries
-      // One outcome per file covers images, colour, icon and emoji alike, so a
+      // One outcome per file covers images, colour, icon, html and text alike, so a
       // single presence test skips every already-resolved card and its property
       // extraction with it. Also the primary corruption gate — see the text
       // preview filter above.
@@ -735,10 +735,11 @@ export async function loadContentForEntries(
         )
           return null;
 
-        const imagePropertyValues = getAllPropertyValueStrings(
+        const imagePropertyValues = getAllPropertyValues(
           app,
           entry,
-          settings.imageProperty
+          settings.imageProperty,
+          settings
         );
         return {
           file: entry.file,

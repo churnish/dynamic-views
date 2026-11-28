@@ -45,6 +45,8 @@ declare module 'obsidian' {
     };
     /** Open file with system default app (undocumented API) */
     openWithDefaultApp(path: string): void;
+    /** Point every `img`, `audio`, `video` and `source` src under `el` that names a vault file at that file's resource path, resolved from `sourcePath`, and a desktop `file:///` src at the app's resource prefix (undocumented API, app.js 1.15.1). What `HTMLValue.renderTo` (class `jg`) calls with `''` after appending `sanitizeHTMLToDom(data)`. */
+    fixFileLinks(el: HTMLElement, sourcePath: string): void;
     /** Access installed plugins by ID (undocumented API) */
     plugins: {
       plugins: Record<string, Plugin | undefined>;

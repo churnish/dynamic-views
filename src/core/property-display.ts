@@ -74,7 +74,8 @@ function getPropertyInfo(
   app: App,
   propertyName: string
 ): PropertyRegistryEntry | undefined {
-  const fmProp = stripNotePrefix(propertyName);
+  // The registry is keyed by the lowercased name (measured, Obsidian 1.15.1), so a property named with a capital letter would otherwise find no entry.
+  const fmProp = stripNotePrefix(propertyName).toLowerCase();
   return app.metadataTypeManager.getAllProperties()[fmProp];
 }
 

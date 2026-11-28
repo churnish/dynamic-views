@@ -1,12 +1,24 @@
 /**
  * Property value extraction from Bases entries
  * Retrieves one property's value, the first value across a property list, or
- * every value one property holds
+ * every value one property holds with the Bases function that made each
  */
 
-import { TFile } from 'obsidian';
+import {
+  HTMLValue,
+  IconValue,
+  ImageValue,
+  LinkValue,
+  TFile,
+  UrlValue,
+} from 'obsidian';
 import type { App, BasesEntry, BasesPropertyId } from 'obsidian';
 import { stripNotePrefix } from './property-display';
+import {
+  extractTimestamp,
+  formatTimestamp,
+  type TimestampFormatSettings,
+} from './render-utils';
 
 /**
  * The value one property holds on a Bases entry, or null when it holds none.
@@ -113,25 +125,82 @@ export function getFirstPropertyName(propertyString: string): string {
   return propertyString.split(',')[0]?.trim() ?? '';
 }
 
+/** One value a property holds, with the Bases function that made it. */
+export interface PropertyValueItem {
+  text: string;
+  /** `icon()`, `image()` or `html()`; `link` for a wikilink or URL value; else null (note text, a number, a date, a plain formula string). */
+  type: 'icon' | 'image' | 'html' | 'link' | null;
+}
+
+/** The Bases function behind a value, read from its class. Everything else, a note's raw list item included, is null. */
+function readValueType(value: unknown): PropertyValueItem['type'] {
+  if (value instanceof IconValue) return 'icon';
+  if (value instanceof ImageValue) return 'image';
+  if (value instanceof HTMLValue) return 'html';
+  if (value instanceof LinkValue || value instanceof UrlValue) return 'link';
+  return null;
+}
+
+/** A date value as text in the plugin's date settings, the read and format `resolveCardTitle` uses, or null for anything that is not a date. */
+function readDateItem(
+  value: unknown,
+  dateFormat: TimestampFormatSettings
+): PropertyValueItem | null {
+  const timestampData = extractTimestamp(value);
+  if (!timestampData) return null;
+  return {
+    text: formatTimestamp(
+      timestampData.timestamp,
+      dateFormat,
+      timestampData.isDateOnly
+    ),
+    type: null,
+  };
+}
+
+/** One list item, or null when it holds nothing to read. A note's list holds raw strings; a formula's list holds Value objects, each carrying its text on `data`. */
+function readListItem(
+  item: unknown,
+  dateFormat: TimestampFormatSettings
+): PropertyValueItem | null {
+  if (typeof item === 'string' || typeof item === 'number') {
+    return { text: String(item), type: null };
+  }
+  const date = readDateItem(item, dateFormat);
+  if (date) return date;
+  if (item && typeof item === 'object' && 'data' in item) {
+    const data = item.data;
+    if (typeof data === 'string' || typeof data === 'number') {
+      return { text: String(data), type: readValueType(item) };
+    }
+  }
+  return null;
+}
+
 /**
- * Get ALL string values from the property a setting names (Bases)
+ * Get ALL values from the property a setting names (Bases), each with the Bases function that made it
  *
- * Stringifies text, number and list values without inspecting them, so the
- * result is whatever the property holds — image paths, URLs, or a CSS colour.
- * A list-valued property therefore still yields many strings; what it never
- * does is read a second property. Unlike `getFirstBasesPropertyValue` it
- * neither stops at a present-but-empty property nor returns raw `{data}`.
+ * Reads text, number, date and list values without judging them, so the
+ * result is whatever the property holds — image paths, URLs, a CSS colour, or
+ * an `icon()`, `image()` or `html()` value. A list-valued property therefore
+ * still yields many items, a formula's list of Value objects and a list of
+ * dates included; what it never does is read a second property. Unlike
+ * `getFirstBasesPropertyValue` it neither stops at a present-but-empty
+ * property nor returns raw `{data}`.
+ *
+ * @param dateFormat - The view's resolved settings: a date prints as the title prints it
  */
-export function getAllPropertyValueStrings(
+export function getAllPropertyValues(
   app: App,
   entry: BasesEntry,
-  propertyString: string
-): string[] {
+  propertyString: string,
+  dateFormat: TimestampFormatSettings
+): PropertyValueItem[] {
   if (!propertyString || !propertyString.trim()) return [];
 
   const prop = getFirstPropertyName(propertyString);
   if (!prop) return [];
-  const values: string[] = [];
+  const values: PropertyValueItem[] = [];
 
   let value: unknown;
   try {
@@ -143,6 +212,10 @@ export function getAllPropertyValueStrings(
     return values;
   }
 
+  // Ahead of the `{data}` guard: a DateValue carries `date` and `time`, no `data`
+  const date = readDateItem(value, dateFormat);
+  if (date) return [date];
+
   // Extract data from {data: value} structure (both regular and formula properties use this)
   if (!value || !(typeof value === 'object' && 'data' in value)) return values;
   const data = value.data;
@@ -151,14 +224,12 @@ export function getAllPropertyValueStrings(
   // Process data (array or single value)
   if (Array.isArray(data)) {
     for (const item of data) {
-      if (typeof item === 'string' || typeof item === 'number') {
-        const str = String(item);
-        if (str.trim()) values.push(str);
-      }
+      const read = readListItem(item, dateFormat);
+      if (read && read.text.trim()) values.push(read);
     }
   } else if (typeof data === 'string' || typeof data === 'number') {
-    const str = String(data);
-    if (str.trim()) values.push(str);
+    const text = String(data);
+    if (text.trim()) values.push({ text, type: readValueType(value) });
   }
 
   return values;

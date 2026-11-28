@@ -78,7 +78,7 @@ processDataUpdate()
   │     when searchChanged, the path set changed and !orderingChanged
   ├─ TOP RESET: scrollTop = 0, clearSavedPosition()
   │     when (orderingChanged || (path set changed && userChangedQuery))
-  │     && !deleteRenderPending && !deletionOnly
+  │     && !deleteRender && !deletionOnly
   ├─ BATCH RESET: virtualItemCount = 0, scrollTop = 0, clearSavedPosition()
   │     when settingsBeyondOrderChanged, past the initial batch, and no delete
   │
@@ -150,7 +150,7 @@ processDataUpdate()
 
 ### Delete focus
 
-`recordPendingDeleteFocus()` records the deleted card's `scrollTop` beside its position. The delete's own render (`isDeleteRender()`) gates both resets off, and `restoreFocusAfterDelete()` writes the recorded position again before `revealIfClipped()` scrolls an off-screen successor into view. See [keyboard-nav.md](keyboard-nav.md#delete-restore).
+`recordPendingDeleteFocus()` records the deleted card's `scrollTop` beside its position. The delete's own render (`deleteRenderFor()` returns its record) gates both resets off, and `restoreFocusAfterDelete()` writes the recorded position again before `revealIfClipped()` scrolls an off-screen successor into view. See [keyboard-nav.md](keyboard-nav.md#delete-restore).
 
 ### Resize anchoring
 
@@ -159,7 +159,7 @@ Each view restores during the resize, then the shared settle pass corrects what 
 | Step | Grid | Masonry |
 |---|---|---|
 | **Anchor** | `getScrollAnchor()` with `preferredPath: resizeRestoreAnchorPath()` (the settle anchor, else the visibly focused card). | The same. |
-| **Restore** | Column change only: the anchor one gap below the pane top (`resizeTopGap()`), after the forced layout in which the browser's own anchoring has already moved `scrollTop`. | Proportional fast path (`source === 'resize-observer'` with unmounted items): the gap for the preferred card, else `anchorRestoreScrollTop()`. The full-measure path writes nothing. |
+| **Restore** | Column change only: the anchor one gap below the pane top (`resizeTopGap()`), after the forced layout in which the browser's own anchoring has already moved `scrollTop`. | Proportional fast path (`source === 'resize-observer'` with unmounted items), which alone captures the anchor: the gap for the preferred card, else `anchorRestoreScrollTop()` with `resizeTopGap()` as the gap, so a column change parks the anchor where Grid's does, below the notch band in full screen. The full-measure path writes nothing and leaves the re-anchor to the settle pass. |
 
 The settle pass (`scheduleResizeSettle()`, `CardViewShared`):
 
@@ -172,7 +172,7 @@ The settle pass (`scheduleResizeSettle()`, `CardViewShared`):
 
 ### Layout-pass corrections
 
-Card heights that change on screen move every card below them. Grid holds a pass still with the scroll pin, leaves observer remeasures to the browser's own anchoring where `scrollerAnchors()` holds, and otherwise applies the model correction in `remeasureMountedCards()`. Masonry's `remeasureAndReposition()` writes the weighted median of per-column deltas. Every compensating write records its landing (`noteCompensatingWrite()`), and every one waits out a keyboard smooth scroll (`isKeyScrollRunning()`). See [grid-layout.md](grid-layout.md#6b-scroll-pin), including [the key-scroll guard](grid-layout.md#key-scroll-guard) and [compensating writes](grid-layout.md#compensating-writes).
+Card heights that change on screen move every card below them. Grid holds a pass still with the scroll pin, leaves observer remeasures to the browser's own anchoring where `scrollerAnchors()` holds, and otherwise applies the model correction in `remeasureMountedCards()`. Masonry's `remeasureAndReposition()` writes the weighted median of per-column deltas, with no `scrollerAnchors()` gate: the cards are absolutely positioned, so the browser's own anchoring does not move the pane for a card's height change (measured in a desktop popout: a card growing 150px in the pane left `scrollTop` unchanged), and the write sets an absolute target from the `scrollTop` read before the relayout. Every compensating write records its landing (`noteCompensatingWrite()`), and every one waits out a keyboard smooth scroll (`isKeyScrollRunning()`). See [grid-layout.md](grid-layout.md#6b-scroll-pin), including [the key-scroll guard](grid-layout.md#key-scroll-guard) and [compensating writes](grid-layout.md#compensating-writes).
 
 ### Keyboard reveal and full screen
 

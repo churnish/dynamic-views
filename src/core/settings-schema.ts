@@ -172,17 +172,24 @@ export function getBasesViewOptions(
   const propertyInfos = window.app?.metadataTypeManager?.getAllProperties?.();
 
   /**
-   * Properties that can hold a free-text value — an image path, a URL or a CSS
-   * color. Shared by Image property and every color property picker, so
-   * a property offered for one is offered for all of them.
+   * Properties that can hold a free-text value — a URL or a CSS color. Shared by
+   * URL property and every color property picker, so a property offered for one
+   * is offered for all of them.
    */
   const freeTextPropertyFilter = (prop: BasesPropertyId): boolean => {
     if (prop.startsWith('file.')) return false;
     if (prop.startsWith('formula.')) return true;
     if (!propertyInfos) return true;
-    const widget = propertyInfos[stripNotePrefix(prop)]?.widget;
+    // The registry is keyed by the lowercased name (measured, Obsidian 1.15.1), so a property named with a capital letter would otherwise find no entry and pass whatever its type.
+    const widget = propertyInfos[stripNotePrefix(prop).toLowerCase()]?.widget;
     return !widget || widget === 'text' || widget === 'multitext';
   };
+
+  /**
+   * Image property and Icon property: any property, displayed or not, except the two that can never draw — `file.file`, a file value with no `data`, and `file.backlinks`, link values to the linking notes whose read walks `metadataCache.resolvedLinks` per card (measured 0.36 ms per card).
+   */
+  const drawableAnyFilter = (prop: BasesPropertyId): boolean =>
+    prop !== 'file.file' && prop !== 'file.backlinks';
 
   /** Whether the view displays this property at all. */
   const inViewOrder = (prop: BasesPropertyId): boolean => {
@@ -192,20 +199,9 @@ export function getBasesViewOptions(
   };
 
   /**
-   * Image property and Icon property: free text, and displayed by the view.
-   *
-   * The order gate is about search, not rendering. Bases' search box matches only
-   * the properties a view displays, so `party-popper` or `photo.jpg` held by a
-   * hidden property is a value on screen that nothing can find. The color
-   * property pickers stay ungated for the same reason inverted — see colorPropertyRow.
-   */
-  const displayedFreeTextFilter = (prop: BasesPropertyId): boolean =>
-    freeTextPropertyFilter(prop) && inViewOrder(prop);
-
-  /**
-   * The four settings that render a property's own **text** somewhere on the
+   * The three settings that render a property's own **text** somewhere on the
    * card. One property can fill only one of these roles, so each picker withholds
-   * whatever the other three already hold.
+   * whatever the other two already hold.
    *
    * ORDER IS LOAD-BEARING. `readBasesSettings` de-duplicates along it, first
    * claim winning, and that is only fair because the subtitle is the sole row
@@ -223,7 +219,6 @@ export function getBasesViewOptions(
     'titleProperty',
     'subtitleProperty',
     'textPreviewProperty',
-    'urlProperty',
   ] as const;
   type TextRoleKey = (typeof TEXT_ROLE_KEYS)[number];
 
@@ -257,20 +252,9 @@ export function getBasesViewOptions(
     return !isDisplayedProperty(prop, new Set(config.getOrder().map(String)));
   };
 
-  /**
-   * Whether the property `key` currently names is both set and displayed by
-   * the view — the same test `titleHidden()` applies to `titleProperty`,
-   * generalised so the icon, text preview and image gates agree with what
-   * `readBasesSettings` actually blanks instead of testing presence alone.
-   */
-  const resolvesToDisplayedProperty = (
-    key: 'iconProperty' | 'textPreviewProperty' | 'imageProperty'
-  ): boolean => {
-    const prop = getString(key, d[key]).trim();
-    if (!prop) return false;
-    if (!config) return true;
-    return isDisplayedProperty(prop, new Set(config.getOrder().map(String)));
-  };
+  /** Whether the property `key` names is set at all — the image and icon properties draw whether or not the view displays them, so presence is the whole test, as `readBasesSettings` blanks neither. */
+  const isPropertySet = (key: 'iconProperty' | 'imageProperty'): boolean =>
+    !!getString(key, d[key]).trim();
 
   /**
    * Gate shared by the three icon color rows — an unset Icon property renders
@@ -280,8 +264,7 @@ export function getBasesViewOptions(
    * the Icon section stays visible with no title property set, so the rows can
    * be configured before the title that carries them exists.
    */
-  const iconHidden = (): boolean =>
-    !resolvesToDisplayedProperty('iconProperty');
+  const iconHidden = (): boolean => !isPropertySet('iconProperty');
 
   /** Gate shared by the subtitle rows. A subtitle never renders without a title, and a subtitle property can stay stored while the title one is cleared, so both are tested. */
   const subtitleHidden = (): boolean =>
@@ -308,11 +291,10 @@ export function getBasesViewOptions(
    *  the rows. */
   const renderedInEmbed = (): boolean => isConfigEmbedded(config);
 
-  /** Gate shared by the three shadow color rows — with no shadow at rest and none on hover there is nothing to color. Both depths are tested because either alone still paints one. */
+  /** Gate shared by the four shadow rows under Shadow depth — the hover-only toggle and the three shadow color rows. With no shadow depth there is no shadow to restrict to hover or to color. */
   const shadowHidden = (): boolean =>
     renderedInEmbed() ||
-    (getString('cardShadowDepth', d.cardShadowDepth) === 'none' &&
-      getString('cardShadowDepthHover', d.cardShadowDepthHover) === 'none');
+    getString('cardShadowDepth', d.cardShadowDepth) === 'none';
 
   /**
    * Gate shared by the text preview rows — hidden when the property resolves
@@ -324,9 +306,12 @@ export function getBasesViewOptions(
     const prop = getString('textPreviewProperty', d.textPreviewProperty).trim();
     const claimedByHigherRole =
       !!prop && getTextRoleProps('textPreviewProperty').has(prop);
-    const resolves =
-      resolvesToDisplayedProperty('textPreviewProperty') &&
-      !claimedByHigherRole;
+    // `isDisplayedProperty` rather than `inViewOrder`, for the reason `titleHidden()` gives: the gate must read a bare spelling as `readBasesSettings` does.
+    const displayed =
+      !!prop &&
+      (!config ||
+        isDisplayedProperty(prop, new Set(config.getOrder().map(String))));
+    const resolves = displayed && !claimedByHigherRole;
     return !resolves && !getBool('showNoteContent', d.showNoteContent);
   };
 
@@ -345,11 +330,11 @@ export function getBasesViewOptions(
 
   /**
    * Gate shared by every row under Image property — with no image property
-   * resolving to a displayed value and file images off, no card can show an
-   * image, so nothing below has anything to act on.
+   * set and file images off, no card can show an image, so nothing below has
+   * anything to act on.
    */
   const hasNoImageSource = (): boolean =>
-    !resolvesToDisplayedProperty('imageProperty') &&
+    !isPropertySet('imageProperty') &&
     getString('showFileImages', d.showFileImages) === 'never';
 
   /**
@@ -378,12 +363,11 @@ export function getBasesViewOptions(
    * Property — the same shape as customColorRow, and gated by the same `hidden`
    * closure where the partner itself is conditional.
    *
-   * The color property pickers are the only property rows with no `orderSet`
-   * gate — the four text roles, Image property and Icon property all require a
-   * displayed property. The distinguishing test is searchability, not rendering:
-   * those six put a readable value on the card (`photo.jpg`, `party-popper`, a
-   * title, a URL), and Bases' search box matches only displayed properties, so a
-   * hidden one makes that value unfindable. Nobody searches for `#e63946`.
+   * Like Image property, Icon property and URL property, the color property
+   * pickers carry no `orderSet` gate — only the three text roles require a
+   * displayed property, since they print the property's own text where a row
+   * would. Bases' search box matches only displayed properties, so a value an
+   * undisplayed property supplies cannot be found by searching — accepted.
    * Gating a color would also mean asking a user to keep a swatch property
    * visible just to tint a card, for a setting whose failure mode is invisible.
    */
@@ -427,7 +411,7 @@ export function getBasesViewOptions(
    * A role that cannot render reserves nothing. Only the subtitle is ever inert:
    * `readBasesSettings` blanks it whenever the title is empty, mirroring
    * `subtitleHidden()`, and a subtitle that never renders must not lock its
-   * property away from the other three roles — or out of the property rows.
+   * property away from the other two roles — or out of the property rows.
    */
   const isRoleInert = (key: TextRoleKey): boolean =>
     key === 'subtitleProperty' && titleHidden();
@@ -440,7 +424,7 @@ export function getBasesViewOptions(
    * `self` is never included: a picker must not reject its own current value. Obsidian 1.14.2's `setValueById` looks the stored value up among the filtered candidates by exact id, so a rejected value drops out of the list and the control shows it as an unknown property — its name beside a question-mark icon — instead of as the selection.
    *
    * Deliberately unmemoized: every read goes through `config.get`, so a title
-   * changed while the settings pane is open re-gates the other three pickers on
+   * changed while the settings pane is open re-gates the other two pickers on
    * the spot rather than at the next `getBasesViewOptions` call.
    */
   function getTextRoleProps(self?: TextRoleKey): Set<string> {
@@ -660,9 +644,9 @@ export function getBasesViewOptions(
           type: 'property',
           displayName: 'Image property',
           key: 'imageProperty',
-          placeholder: 'Shown property',
+          placeholder: 'Property',
           default: d.imageProperty,
-          filter: displayedFreeTextFilter,
+          filter: drawableAnyFilter,
         },
         {
           type: 'dropdown',
@@ -831,9 +815,9 @@ export function getBasesViewOptions(
           type: 'property',
           displayName: 'URL property',
           key: 'urlProperty',
-          placeholder: 'Shown property',
+          placeholder: 'Property',
           default: d.urlProperty,
-          filter: roleFilter('urlProperty'),
+          filter: freeTextPropertyFilter,
         },
         {
           type: 'toggle',
@@ -873,9 +857,9 @@ export function getBasesViewOptions(
           type: 'property',
           displayName: 'Icon property',
           key: 'iconProperty',
-          placeholder: 'Shown property',
+          placeholder: 'Property',
           default: d.iconProperty,
-          filter: displayedFreeTextFilter,
+          filter: drawableAnyFilter,
         },
         {
           type: 'dropdown',
@@ -991,12 +975,11 @@ export function getBasesViewOptions(
           shouldHide: renderedInEmbed,
         },
         {
-          type: 'dropdown',
-          displayName: 'Shadow depth on hover',
-          key: 'cardShadowDepthHover',
-          options: SHADOW_DEPTH_OPTIONS,
-          default: d.cardShadowDepthHover,
-          shouldHide: renderedInEmbed,
+          type: 'toggle',
+          displayName: 'Show shadow on hover only',
+          key: 'cardShadowHoverOnly',
+          default: d.cardShadowHoverOnly,
+          shouldHide: shadowHidden,
         },
         {
           type: 'dropdown',
@@ -1166,10 +1149,10 @@ function getValidEnum<T extends string>(
 /**
  * Prefixes Bases puts on a property id in `getOrder()`.
  *
- * Frontmatter properties come back qualified (`note.swatch`), but a hand-written
+ * Frontmatter properties come back qualified (`note.title`), but a hand-written
  * or pre-qualification `.base` may store the bare name, so a raw string compare
- * blanks a setting whose property IS displayed and the cover or glyph silently
- * vanishes.
+ * blanks a text role whose property IS displayed and the title, subtitle or
+ * text preview silently vanishes.
  */
 const BASES_PROPERTY_PREFIXES = ['note.', 'file.', 'formula.'] as const;
 
@@ -1370,10 +1353,9 @@ function readViewDefaultsFromConfig(
       'cardShadowDepth',
       defaults.cardShadowDepth
     ),
-    cardShadowDepthHover: getValidEnum(
-      config,
-      'cardShadowDepthHover',
-      defaults.cardShadowDepthHover
+    cardShadowHoverOnly: getBool(
+      'cardShadowHoverOnly',
+      defaults.cardShadowHoverOnly
     ),
     cardShadowColor: getValidEnum(
       config,
@@ -1448,7 +1430,7 @@ export function readBasesSettings(
   );
 
   // Property role post-processing, on the built result: order-set blanking,
-  // then image/icon normalization, then the subtitle's title-empty gate.
+  // then image/icon/URL normalization, then the subtitle's title-empty gate.
   const order = config.getOrder();
   const orderSet = new Set(order.map(String));
 
@@ -1468,33 +1450,19 @@ export function readBasesSettings(
     !isDisplayedProperty(viewSettings.textPreviewProperty, orderSet)
   )
     viewSettings.textPreviewProperty = '';
-  if (
-    viewSettings.urlProperty &&
-    !isDisplayedProperty(viewSettings.urlProperty, orderSet)
-  )
-    viewSettings.urlProperty = '';
 
-  // Reduced to one name before the gate, and the single place that happens:
-  // both pickers write exactly one, so a comma can only come from a hand-edited
-  // file, and resolving it as a list would be behaviour the UI can neither
-  // produce nor show. Every downstream reader then gets a single property name.
+  // Only the text roles above are gated on the displayed set. The image, icon
+  // and URL properties accept any property; Bases' search box, which matches
+  // only displayed properties, does not find a value an undisplayed one
+  // supplies — accepted.
+
+  // Reduced to one name here, the single place that happens: each picker
+  // writes exactly one, so a comma can only come from a hand-edited file, and
+  // resolving it as a list would be behaviour the UI can neither produce nor
+  // show. Every downstream reader then gets a single property name.
   viewSettings.imageProperty = getFirstPropertyName(viewSettings.imageProperty);
   viewSettings.iconProperty = getFirstPropertyName(viewSettings.iconProperty);
-
-  // Both gate on the same set as the text roles, for search rather than for
-  // rendering: Bases' search box matches only displayed properties, so an image
-  // path or an icon name held by a hidden one puts a value on the card that
-  // nothing can find.
-  if (
-    viewSettings.imageProperty &&
-    !isDisplayedProperty(viewSettings.imageProperty, orderSet)
-  )
-    viewSettings.imageProperty = '';
-  if (
-    viewSettings.iconProperty &&
-    !isDisplayedProperty(viewSettings.iconProperty, orderSet)
-  )
-    viewSettings.iconProperty = '';
+  viewSettings.urlProperty = getFirstPropertyName(viewSettings.urlProperty);
 
   // Last, and deliberately after the blanking above: a title that is stored but
   // hidden from the view blanks itself there, and a subtitle gated at read time
@@ -1517,12 +1485,13 @@ export function readBasesSettings(
 }
 
 /**
- * One property can fill only one of the four text roles — titleProperty,
- * subtitleProperty, textPreviewProperty, urlProperty — in that fixed
- * precedence, the schema's declaration order. Only the stored values are
- * visible here, never the order they were set in, so there is no "most
- * recently chosen" to prefer; the first role to claim a property keeps it,
- * and a later role holding the same property resolves to ''.
+ * One property can fill only one of the three text roles — titleProperty,
+ * subtitleProperty, textPreviewProperty — in that fixed precedence, the
+ * schema's declaration order. Only the stored values are visible here, never
+ * the order they were set in, so there is no "most recently chosen" to prefer;
+ * the first role to claim a property keeps it, and a later role holding the
+ * same property resolves to ''. The URL property is no text role: it may share
+ * a property with any of the three.
  *
  * Mutates `settings` in place. Call from `readCurrentSettings`, AFTER
  * `normalizeSettingsPropertyNames` — comparing the raw values `readBasesSettings`
@@ -1536,7 +1505,6 @@ export function claimTextRoles(settings: {
   titleProperty: string;
   subtitleProperty: string;
   textPreviewProperty: string;
-  urlProperty: string;
 }): void {
   const claimed = new Set<string>();
   const claim = (value: string): string => {
@@ -1548,7 +1516,6 @@ export function claimTextRoles(settings: {
   settings.titleProperty = claim(settings.titleProperty);
   settings.subtitleProperty = claim(settings.subtitleProperty);
   settings.textPreviewProperty = claim(settings.textPreviewProperty);
-  settings.urlProperty = claim(settings.urlProperty);
 }
 
 /**

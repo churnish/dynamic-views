@@ -231,7 +231,7 @@ function clearPosterClipState(cardEl: HTMLElement): PosterClipPrepared | null {
   );
   if (!contentEl) return null;
 
-  // The clamp variable goes on .card-title — .card-title-text inherits it — but the rect must come from the text box, which is the element the clamp acts on.
+  // The clamp variable goes on .card-title, which hosts the line clamp; the rect comes from .card-title-text, the clamped block inside it, which both engines give the clamped height.
   const titleTextEl =
     titleEl?.querySelector<HTMLElement>('.card-title-text') ?? null;
 

@@ -2,8 +2,8 @@
 @use '../color-presets' as *;
 @use '../selectors' as *;
 
-// Depth tier to the shadow variable it reads. Drives both the resting and the
-// hover rules, so the two can only offer the same tiers.
+// Depth tier to the shadow variable it reads. Drives both the resting rule and
+// the trailing padding, so the two can only cover the same tiers.
 $shadow-tiers: (
   'subtle': 'xs',
   'soft': 's',
@@ -143,23 +143,11 @@ $shadow-reach: 37px;
   }
 }
 
-/* Card shadow on hover presets. No no-class fallback arm: the default is Disable,
-   and an inverted arm would give every card a hover shadow whenever the class is
-   momentarily absent. */
-/* Disable DOES need a rule here, unlike the resting tier: with no declaration the
-   resting shadow simply keeps applying while hovered, so the shadow persists
-   instead of disappearing. Outranks every resting tier rule by `.interact`. */
+// Show shadow on hover only: a card at rest drops the resting tier's shadow, and an interacting one (hover, touch press, poster reveal) keeps it. (0,6,0) outranks the tier rule's (0,5,0) by `:not(.interact)`; the shadow color rules only rebuild the tier variables on `.card`, so the hovered card paints the colored tier as is. The trailing padding stays, so a hovered last row's shadow is not cut.
 #{$bases-leaf}
-  .dynamic-views.dynamic-views-card-shadow-hover-none
-  .card.interact {
+  .dynamic-views.dynamic-views-card-shadow-hover-only
+  .card:not(.interact) {
   box-shadow: none;
-}
-@each $tier, $shadow in $shadow-tiers {
-  #{$bases-leaf}
-    .dynamic-views.dynamic-views-card-shadow-hover-#{$tier}
-    .card.interact {
-    box-shadow: var(--dynamic-views-shadow-#{$shadow});
-  }
 }
 
 /* Shadow color presets — set shared variable, consumed by tier override below */

@@ -10,6 +10,7 @@ import {
   resolveCreatedTimeProperty,
   resolveModifiedTimeProperty,
   shouldCollapseField,
+  computeInvertPairs,
 } from '../../src/core/property-helpers';
 
 describe('property-helpers', () => {
@@ -261,6 +262,56 @@ describe('property-helpers', () => {
       ).toBe(false);
       expect(shouldCollapseField('#tag', 'tags', true, 'all', 'inline')).toBe(
         false
+      );
+    });
+  });
+
+  describe('computeInvertPairs', () => {
+    const props = (...names: string[]) => names.map((name) => ({ name }));
+    const pairsOf = (map: Map<number, number>) => [...map.entries()];
+
+    it('pairs an inverted property up with the one before it', () => {
+      expect(
+        pairsOf(computeInvertPairs(props('a', 'b'), new Set(['b'])))
+      ).toEqual([[0, 1]]);
+    });
+
+    // The text preview property ends one pairing run and starts the next
+    it('pairs the first property after the boundary down, never up into it', () => {
+      const list = props('a', 'preview', 'b', 'c');
+      expect(pairsOf(computeInvertPairs(list, new Set(['b'])))).toEqual([
+        [1, 2],
+      ]);
+      expect(pairsOf(computeInvertPairs(list, new Set(['b']), 1))).toEqual([
+        [2, 3],
+      ]);
+    });
+
+    it('leaves the last property before the boundary unpaired when nothing follows it in its run', () => {
+      const list = props('a', 'b', 'preview', 'c');
+      expect(pairsOf(computeInvertPairs(list, new Set(['b']), 2))).toEqual([
+        [0, 1],
+      ]);
+      expect(pairsOf(computeInvertPairs(list, new Set(['c']), 2))).toEqual([]);
+    });
+
+    it('never pairs the boundary property itself', () => {
+      expect(
+        pairsOf(
+          computeInvertPairs(
+            props('a', 'preview', 'b'),
+            new Set(['preview']),
+            1
+          )
+        )
+      ).toEqual([]);
+    });
+
+    it('changes nothing with no boundary', () => {
+      const list = props('a', 'b', 'c', 'd');
+      const invert = new Set(['b', 'c']);
+      expect(computeInvertPairs(list, invert, -1)).toEqual(
+        computeInvertPairs(list, invert)
       );
     });
   });

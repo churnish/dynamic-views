@@ -194,6 +194,16 @@ describe('property-display', () => {
       expect(isCheckboxProperty(mockApp, 'note.done')).toBe(true);
     });
 
+    // Obsidian keys the registry by the lowercased name (measured, 1.15.1), so an empty `Done` checkbox would otherwise find no entry and draw no indeterminate checkbox.
+    it('finds a property named with a capital letter under its lowercased key', () => {
+      mockApp.metadataTypeManager.getAllProperties = vi.fn().mockReturnValue({
+        done: { name: 'Done', widget: 'checkbox' },
+      });
+
+      expect(isCheckboxProperty(mockApp, 'note.Done')).toBe(true);
+      expect(isCheckboxProperty(mockApp, 'Done')).toBe(true);
+    });
+
     it('should return false for missing property', () => {
       mockApp.metadataTypeManager.getAllProperties = vi
         .fn()

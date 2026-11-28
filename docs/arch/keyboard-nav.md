@@ -1,6 +1,6 @@
 ---
 title: Keyboard navigation
-description: Spatial arrow-key navigation across card views — activation modes, per-container focus state, virtual rect navigation, the delete and redraw focus restores, and popout rebinding.
+description: Spatial arrow-key navigation across card views — activation modes, the reveal, the roving tab stop, the Mod+Arrow open, per-container focus state, virtual rect navigation, the delete and redraw focus restores, and popout rebinding.
 author: 🤖 Generated with Claude Code
 updated: 2026-11-28
 ---
@@ -16,11 +16,11 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 |---|---|
 | [keyboard-nav/index.ts](../../src/core/keyboard-nav/index.ts) | Entry point the views and the card renderer import from: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `isImageViewerBlockingNav()`, the modal guard, and re-exports of the folder's public API. |
 | [keyboard-nav/nav-target.ts](../../src/core/keyboard-nav/nav-target.ts) | Pure target maths: `VirtualCardRect`, `toVirtualCardRect()`, `findNavigationTarget()` and its row and column-only walkers, `reachFrom()`/`gapBelow()` (vertical bypass cap), `isArrowKey()`. |
-| [keyboard-nav/card-reveal.ts](../../src/core/keyboard-nav/card-reveal.ts) | Reveal: `planCardReveal()`, `verticalRevealBlock()`, `revealCard()`, `revealIfClipped()`, the drift correction, and the in-flight reveal token (`cancelPendingReveal()`). |
+| [keyboard-nav/card-reveal.ts](../../src/core/keyboard-nav/card-reveal.ts) | Reveal: `planCardReveal()`, `verticalRevealBlock()`, `revealCard()`, `revealIfClipped()`, the scrollers above the port (`keepInOuterScrollers()`), the report of each smooth scroll issued (`SmoothScrollReport`), the drift correction, and the in-flight reveal token (`cancelPendingReveal()`). |
 | [keyboard-nav/focus-state.ts](../../src/core/keyboard-nav/focus-state.ts) | Per-container state in a module-private `WeakMap`: `setKeyboardNavActive()`/`isKeyboardNavActive()`, ring fade, `holdKeyboardNavAcrossDelete()`/`lapseKeyboardNavHold()`/`releaseKeyboardNavHold()` (delete hold), `setCardRingHeld()` (ring without focus), `holdsFocus()` (virtual-scroll cull guard), `initializeContainerFocus()` (focusin/focusout handlers). |
 | [keyboard-nav/delete-successor.ts](../../src/core/keyboard-nav/delete-successor.ts) | Pure delete successor resolvers: `resolveSuccessorIndex()`, `resolveEmptiedGroupSuccessor()`, `findNearestIndex()`. |
 | [keyboard-nav/selectors.ts](../../src/core/keyboard-nav/selectors.ts) | Card selectors shared by `focus-state.ts` and `index.ts`. |
-| [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS` removed from focus targets before `.focus()`, through `unhideFocusTarget()`. |
+| [content-visibility.ts](../../src/core/content-visibility.ts) | `CONTENT_HIDDEN_CLASS`, removed from a focus target before `.focus()` through `CardViewShared.unhideFocusTarget()`, and the record of cards whose responsive classes a writer skipped while hidden, which that un-hide reads. |
 | [styles/_focus.scss](../../styles/_focus.scss) | Card focus ring via `.dynamic-views-keyboard-nav .card:is(:focus, .dynamic-views-ring-held)::after` box-shadow. |
 | [styles/_image-viewer.scss](../../styles/_image-viewer.scss) | Suppresses the focus ring on the card the open image viewer came from. |
 
@@ -28,10 +28,10 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 
 | File | Role |
 |---|---|
-| [shared-renderer.ts](../../src/bases/shared-renderer.ts) | Card keydown handler (Enter/Space/Arrow/Escape), roving tabindex, focus/blur state, delete key binding and its `onCardDeleteRequested`/`onCardDeleteSettled` reports. |
-| [card-view-shared.ts](../../src/bases/card-view-shared.ts) | Wiring both views share: `registerKeyboardNavigation()` (`setupHoverKeyboardNavigation`), `bindKeyboardNavContainer()` (`reattach()` and `initializeContainerFocus` on each full render's container), `getVirtualRects()`, the cull guard (`isCullExempt()`), the pending-delete record and its restore, and the redraw focus restore (`captureCardFocus()`/`restoreCardFocus()`). |
-| [grid-view.ts](../../src/bases/grid-view.ts) | Grid's hooks: `getKeyboardNavContainer()` (the card feed), `mountVirtualItemByIndex()`, `resolveInGroupSuccessor()`; captures and restores focus around its full render and `updateCardsInPlace`. |
-| [masonry-view.ts](../../src/bases/masonry-view.ts) | Masonry's hooks: `getKeyboardNavContainer()` (the masonry container), `mountVirtualItemByIndex()`, `resolveInGroupSuccessor()`; captures and restores focus around its full render and `updateCardsInPlace`. |
+| [shared-renderer.ts](../../src/bases/shared-renderer.ts) | `CardKeyboardNavHooks`, the hooks a view hands every card. Card keydown handler (Enter/Space/Arrow/Escape), the Mod+Arrow open (`openWhileNavigating()`), roving tabindex and its stand-in (`moveStandInTabStop()`), focus/blur state, delete key binding and its `onCardDeleteRequested`/`onCardDeleteSettled` reports. |
+| [card-view-shared.ts](../../src/bases/card-view-shared.ts) | Wiring both views share: the card hooks (`keyboardNavHooks`), `registerKeyboardNavigation()` (`setupHoverKeyboardNavigation`), `bindKeyboardNavContainer()` (`cardContainerRef`, `reattach()` and `initializeContainerFocus` on each full render's container), `getKeyboardNavContainer()`, `getVirtualRects()`, the un-hide of a focus target (`unhideFocusTarget()`), the cull guard (`isCullExempt()`), the stand-in tab stop kept in the pane (`keepStandInTabStopInPane()`), the reveal's smooth-scroll report (`noteRevealScroll()`), the pending-delete record and its restore, and the redraw focus restore (`captureCardFocus()`/`restoreCardFocus()`). |
+| [grid-view.ts](../../src/bases/grid-view.ts) | Grid's hooks: `mountVirtualItemByIndex()`, `resolveInGroupSuccessor()`; its card feed is the keyboard-nav container. Captures and restores focus around its full render and `updateCardsInPlace`. |
+| [masonry-view.ts](../../src/bases/masonry-view.ts) | Masonry's hooks: `mountVirtualItemByIndex()`, `resolveInGroupSuccessor()`; its masonry container is the keyboard-nav container. Captures and restores focus around its full render and `updateCardsInPlace`. |
 
 ## Focus terminology
 
@@ -54,20 +54,23 @@ Kept per keyboard-nav container in a module-private `WeakMap` in [focus-state.ts
 | `deleteHold` | `boolean` | True while a delete is in flight, which makes `handleFocusout` return early, so neither of the delete's prompts taking focus can deactivate nav. Set by `holdKeyboardNavAcrossDelete()` at the keypress and held for as long as the prompt is open. Cleared by `releaseKeyboardNavHold()` on cancel and by `focusCleanup`. |
 | `deleteHoldTimer` | `number` | Ceiling on a completed delete's hold, armed by `lapseKeyboardNavHold()` once the prompt settles `true`. The delete's own render normally replaces the container first. The ceiling used to run from the keypress, so it expired while the user read the confirmation, and the unlinked-attachment prompt's focusout then switched nav off. |
 
-### `FocusState`
+### `CardNavMemory`
 
-Defined in `src/types.ts`. Held as an instance field on `CardViewShared`, which both views extend.
+Defined in `src/types.ts`. Held as `cardNavMemory`, an instance field on `CardViewShared`, which both views extend. What keyboard navigation remembers about the view's cards between presses; the ring, its fade and the delete hold are the per-container state above instead.
 
 | Field | Type | Purpose |
 |---|---|---|
-| `cardIndex` | `number` | Index of the card with `tabindex="0"` (roving tabindex). Updated through the card hooks' `onFocusChange`, which each card's own focus listener calls. |
-| `hoveredEl` | `HTMLElement \| null` | Currently hovered card element. Set by `onHoverStart`/`onHoverEnd` callbacks in `renderCard`. Read by `setupHoverKeyboardNavigation` via `getHoveredCard()` getter. |
+| `tabStopIndex` | `number` | Item index of the card with `tabindex="0"` (roving tabindex), passed to `renderCard` under the same name. Updated through the card hooks' `onFocusChange`, which each card's own focus listener calls. |
+| `hoveredCard` | `HTMLElement \| null` | Currently hovered card element. Set by `onHoverStart`/`onHoverEnd` callbacks in `renderCard`. Read by `setupHoverKeyboardNavigation` via `getHoveredCard()` getter. Cleared by `bindKeyboardNavContainer()` on every full render, whose aborted card listeners fire no `pointerleave`, and by `forgetHovered()` when its card unmounts or an in-place update replaces it. |
 
 ## Roving tabindex
 
 One card has `tabindex="0"` (the "focusable" card), all others have `tabindex="-1"`.
 
-`focusState.cardIndex` on the view class, passed to `renderCard`, applied in shared-renderer.ts.
+`cardNavMemory.tabStopIndex` on the view class is passed to `renderCard` as `tabStopIndex` and applied in shared-renderer.ts. The renderer keeps the stop on the last-focused card (`tabStopCard`), seeding it on the card mounting at `tabStopIndex`.
+
+- **Stand-in**: When the last-focused card unmounts, `handOffTabStop()` passes the stop to the next slot's card, else to the first mounted card, marked as a stand-in, so Tab can still enter the view. The last-focused card takes it back when it remounts.
+- **Kept in the pane**: Either pick sits at the top of the mounted window, about two pane heights above the pane, so Tab focused a content-hidden card there and the browser's focus scroll threw the pane back to it — measured, from `scrollTop` 2700 to 693. `recordIdleTopLeft()`, at scroll idle and at the end of every full render, ends in `keepStandInTabStopInPane()`, which moves a stand-in onto the pane's top-left card through `moveStandInTabStop()`. `isCullExempt()` keeps that card mounted, and a card in the pane is never content-hidden. A stop on the last-focused card stays where it is.
 
 ## Navigation algorithm
 
@@ -101,7 +104,10 @@ That tolerance is derived, not tuned: the smallest positive reach among all cand
 - **Why repeats jump**: A held key repeats every 30–80ms, and each repeat restarted the smooth scroll from rest before it gathered speed. Measured at the 75ms macOS repeat: the pane gained ~35px per repeat against a ~140px row, so after 30 repeats the ring sat 2310px below the pane in Grid and 201px in Masonry, and caught up only on release.
 - **Why the jump is synchronous**: Focus moves at keydown. A scroll deferred by even two frames paints those frames with the ring outside the pane. Scrolling in the same task means the next paint shows both.
 - **The two-frame re-assert** covers the mount layout work that the synchronous jump cannot see, the same reason the smooth path waits.
-- **A superseded reveal stands down**: `revealGeneration` counts reveals, and each pending two-frame reveal checks it. Without the check, a fast repeat rate let the previous card's re-assert fire after the next repeat's jump and pull the pane back a row.
+- **A superseded reveal stands down**: `inFlightReveal` holds the one reveal in flight as a token, and each pending two-frame step and drift correction sample checks it. Without the check, a fast repeat rate let the previous card's re-assert fire after the next repeat's jump and pull the pane back a row.
+- **The port alone takes the alignment**: `scrollPortTo()` scrolls the planned port, then each scroller above it (`keepInOuterScrollers()`) by the least that keeps the card in sight, as when the note around a base has scrolled part of the view away.
+- **A target already in the port still comes into the note's view**: `planCardReveal()` measures the port only, so a card wholly inside the view's own pane gets a null block even when the note has scrolled it out of sight. `revealCard()` and `revealIfClipped()` then still run `keepInOuterScrollers()`, smooth on a first press and instant on a repeat.
+- **Each smooth scroll is reported**: `revealCard()` calls its `onSmoothScroll` (`ArrowNavigationInputs.onSmoothScroll`, or `revealIfClipped()`'s for the delete restore) with each scroller a smooth scroll moves, and the view's `noteRevealScroll()` stamps its key-scroll guard when that is its own pane. Only the reveal knows whether a press animates: a press onto a card in view scrolls nothing, and a repeat jumps. A scroll to where the port already sits is not reported, since it fires no `scrollend` and would hold the view's writes for the guard's whole ceiling. See [the key-scroll guard](grid-layout.md#key-scroll-guard).
 
 **Observed**: 2026-11-26, Obsidian 1.15.1. Measured with trusted CDP key repeats at 75ms and 30ms: no frame put the focused card outside the pane in either view, holding Up or Down.
 
@@ -134,11 +140,19 @@ Once the ring has scrolled wholly out of the pane, as after a wheel or trackpad 
 
 ### Flow 2: Tab-to-start
 
-Browser natively focuses the card with `tabindex="0"` (roving tabindex). `initializeContainerFocus()`'s focusin handler switches nav on when the focused card matches `:focus-visible` — an input to the decision, never the ring's selector — and its focusout handler switches it off when focus leaves this container's cards.
+Browser natively focuses the card with `tabindex="0"` (roving tabindex): the last-focused card, or once that has unmounted, a stand-in on the pane's top-left card (see [Roving tabindex](#roving-tabindex)). `initializeContainerFocus()`'s focusin handler switches nav on when the focused card matches `:focus-visible` — an input to the decision, never the ring's selector — and its focusout handler switches it off when focus leaves this container's cards.
 
 ### Escape
 
 Switches nav off (`setKeyboardNavActive(container, false)`), blurs focused card. Handled in shared-renderer.ts card keydown.
+
+## Mod+Arrow open
+
+Mod held while arrowing opens the note focus lands on, as the file explorer's Mod+Arrow does, and `openWhileNavigating()` hands focus back to the card once the open lands, so the next arrow keeps navigating. It hands focus back only when nothing has moved on since:
+
+- **A newer open**: `navigateOpenGeneration` counts opens, and each completion checks it, so a held Mod+Arrow's earlier opens stand down.
+- **A plain arrow press**: The card must still carry the tab stop as the last-focused card (`tabStopCard`), which a press moving the ring takes elsewhere.
+- **An Escape**: It leaves the tab stop on the card, so it bumps `navigateOpenGeneration` instead, invalidating every open still loading.
 
 ## Delete restore
 
@@ -174,13 +188,13 @@ promptForDeletion()
 
 **The ring is held, not refocused.** The ring's selector is `.card:is(:focus, .dynamic-views-ring-held)` under the keyboard-nav container class. Obsidian's confirmation takes DOM focus the moment it opens, so a ring keyed on `:focus` alone left the card being decided about ringless under the dialog. `setCardRingHeld` marks the card at the keypress and unmarks it when the prompt settles. By then the closing modal has handed focus back, so `:focus` carries the ring on with no frame between. Measured with trusted input: no frame without a ring and none with two, on cancel, on confirm, and through the attachment prompt. Unmarking at settle rather than at removal keeps a second ring off the deleted card if an arrow press lands before the render.
 
-**An unsettled prompt defers the successor's focus.** With the vault's unlinked-attachment prompt set to ask, Obsidian's default, `promptForDeletion` trashes the note and then opens a **second** modal, about 10ms after the confirm and well before the delete's render. It resolves only once that modal closes, so the render finds the record's `settled` flag still false. `restoreFocusAfterDelete` then holds the ring on the successor with `setCardRingHeld` instead of focusing it, and keeps the element in `deferredDeleteFocus`. Focusing it there used to route the modal's keys to the card: Escape ran the card's own Escape, dropping the ring and leaving the modal open, and Enter opened the successor's note. The settle callback, `expirePendingDeleteFocus`, focuses the held successor and drops the mark, and an abandoned delete's `recordPendingDeleteFocus(null)` does the same. Measured with trusted input: the modal keeps focus, Escape closes it and keeps the attachment, and the successor then takes focus with no frame lacking a ring. A plain delete settles before its render, so its successor is focused at once, unchanged.
+**An unsettled prompt defers the successor's focus.** With the vault's unlinked-attachment prompt set to ask, Obsidian's default, `promptForDeletion` trashes the note and then opens a **second** modal, about 10ms after the confirm and well before the delete's render. It resolves only once that modal closes, so the render finds the record's `settled` flag still false. `restoreFocusAfterDelete` then holds the ring on the successor with `setCardRingHeld` instead of focusing it, and keeps the element and its note's path in `deferredDeleteFocus`. Focusing it there used to route the modal's keys to the card: Escape ran the card's own Escape, dropping the ring and leaving the modal open, and Enter opened the successor's note. The settle callback, `expirePendingDeleteFocus`, focuses the held successor and drops the mark, and an abandoned delete's `recordPendingDeleteFocus(null)` does the same. Measured with trusted input: the modal keeps focus, Escape closes it and keeps the attachment, and the successor then takes focus with no frame lacking a ring. A plain delete settles before its render, so its successor is focused at once, unchanged. A full render landing while the prompt is open replaces the held element and captures no focus, which sits in the prompt; the settle then finds the element detached, mounts the note's new card by its path and focuses it with the ring on and no fade, as a settled restore does.
 
-**The record and its driver live in `CardViewShared`.** `pendingDeleteFocus`/`pendingDeleteExpiry` and all four methods below are shared, along with `virtualItems` and `virtualItemsByGroup` — both hoisted to protected fields there, since Grid and Masonry declared them identically. Only what genuinely differs per view reaches the subclasses, through abstract hooks: `resolveInGroupSuccessor()` (the in-group rule), `getKeyboardNavContainer()` (the element `setKeyboardNavActive` targets), and `mountVirtualItemByIndex()` (mounting itself, which the two views do differently).
+**The record and its driver live in `CardViewShared`.** `pendingDeleteFocus`/`pendingDeleteExpiry` and all four methods below are shared, along with `virtualItems` and `virtualItemsByGroup` — both hoisted to protected fields there, since Grid and Masonry declared them identically. Only what genuinely differs per view reaches the subclasses, through abstract hooks: `resolveInGroupSuccessor()` (the in-group rule) and `mountVirtualItemByIndex()` (mounting itself, which the two views do differently, each returning a card whose post-mount passes are done or scheduled). `getKeyboardNavContainer()`, the element `setKeyboardNavActive` targets, reads the shared `cardContainerRef`.
 
 **The path identifies the card, never an index.** An index captured in a card closure goes stale, and a render renumbers items from scratch. A path is unique across the view's items because a file cannot occupy two groups, even under a list-valued `groupBy`.
 
-**The gate decides, once, from the full result.** `processDataUpdate` computes `deleteRenderPending` immediately after `detectEntryChanges`, testing the deleted path against `this.data.data` — `virtualItems` holds only the rendered window (40 of 3808 entries, measured) and would report the card as still present. Both scroll resets are gated on it: the `!pathsUnchanged || orderingChanged` block, and the inner `settingsChanged` + `virtualItemCount > initialCount` block, which a delete can still trip when a view setting names a property by its display name, since normalization resolves that through the properties present in the view's notes.
+**The gate decides, once, from the full result.** `processDataUpdate` computes `deleteRender = deleteRenderFor(allEntries)` immediately after `detectEntryChanges`, the record when the deleted path has left the full result and null otherwise — `virtualItems` holds only the rendered window (40 of 3808 entries, measured) and would report the card as still present. Both scroll resets are gated on it: the `!pathsUnchanged || orderingChanged` block, and the inner `settingsChanged` + `virtualItemCount > initialCount` block, which a delete can still trip when a view setting names a property by its display name, since normalization resolves that through the properties present in the view's notes.
 
 **Any other delete keeps the pane too, without moving focus.** On desktop the card menu's Delete is Obsidian's own file-menu item, and the file explorer and sync delete without the plugin at all, so none of them leaves a record. `bindDeletedPathTracking` collects every path the vault reports deleted, and `takeDeletionOnlyChange` recognizes a render whose only entry change is losing some of them; both resets are gated on that as well. A narrowed search drops entries in the same order a delete does, so the vault's `delete` event is the only thing that tells the two apart, and a search still returns to the top. The paths are kept until a render drops them, never on a timer, so a hidden view's late replay still counts. A path the view never showed is forgotten at the next render.
 
@@ -192,10 +206,10 @@ promptForDeletion()
 
 | View | Rule | Resolver |
 |---|---|---|
-| Grid | The next card in the group by entry index; the previous one when the deleted card was the group's last. | `resolveSuccessorIndex(groupIndices, deletedIndex)` |
+| Grid | The next card in the group by entry index; the previous one when the deleted card was the group's last. | `resolveSuccessorIndex(groupCards, deletedIndex)` |
 | Masonry | The card nearest the deleted card's old position, in group-local coordinates. | `findNearestIndex(candidates, origin)` |
 
-`resolveSuccessorIndex` mixes two index spaces on purpose: `groupIndices` are post-render, `deletedIndex` is pre-render. Because the render renumbers from scratch, the first surviving index at or after the deleted one IS the card that shifted up into the vacated slot.
+`resolveSuccessorIndex` mixes two index spaces on purpose: the indices of `groupCards`, the group's items passed straight through, are post-render, `deletedIndex` is pre-render. Because the render renumbers from scratch, the first surviving index at or after the deleted one IS the card that shifted up into the vacated slot.
 
 `findNearestIndex` compares group-local `VirtualItem.x`/`y` against the stored group-local origin. `cachedGroupOffsets` is absolute and stale at the render tail, so absolute space is not available there — and no candidate is ever measured with `getBoundingClientRect()`.
 
@@ -203,7 +217,7 @@ promptForDeletion()
 
 `setKeyboardNavActive(container, true, { animate: false })` takes the normal false→true path but never adds `RING_FADE_CLASS`, so the restored ring appears instantly. A delete's successor is already under the user's eye; fading it in reads as a second event.
 
-It must be called **before** `el.focus({ preventScroll: true })`. After keyboard input, which every delete restore follows, a script `focus()` matches `:focus-visible`, so `handleFocusin` fires and would activate first — on the animated path — after which the no-fade call early-returns on `active === wasActive` and the fade is already running. Activating first makes `handleFocusin`'s call the no-op. Verified live: activate-then-focus leaves `transitionProperty: none` with the ring painted immediately; focus-then-activate leaves the fade running.
+It must be called **before** `el.focus({ preventScroll: true })`, which `focusCardWithRing()` keeps in one place for every restore that rings a card. After keyboard input, which every delete restore follows, a script `focus()` matches `:focus-visible`, so `handleFocusin` fires and would activate first — on the animated path — after which the no-fade call early-returns on `active === wasActive` and the fade is already running. Activating first makes `handleFocusin`'s call the no-op. Verified live: activate-then-focus leaves `transitionProperty: none` with the ring painted immediately; focus-then-activate leaves the fade running.
 
 `focus({ focusVisible: false })` is supported from Chrome 145 and Safari 18.4 (MDN browser-compat-data), and older engines ignore it. The delete restore wants the ring, so it keeps the ordering above instead. The [redraw restore](#focus-restore-after-a-redraw) uses the option for a ringless card, and still switches nav back off for the engines that ignore it.
 
@@ -245,7 +259,7 @@ Nothing between capture and restore awaits.
 
 ### Restore
 
-Nothing happens when focus is anywhere but `body` (it moved on its own, to a modal or another view), when the note is gone from `virtualItems`, or when the note lost the captured control. Otherwise the note's item is found by path, mounted through `mountVirtualItemByIndex()` when the rebuild left it unmounted, and un-hidden through `unhideFocusTarget()` before focus (invariant 8).
+Nothing happens when focus is anywhere but `body` (it moved on its own, to a modal or another view), when the note is gone from `virtualItems`, or when the note lost the captured control. Otherwise the note's item is found by path, mounted through `mountVirtualItemByIndex()`, which hands back a card the rebuild left mounted as it is, and un-hidden through `unhideFocusTarget()` before focus (invariant 8).
 
 | Captured | Restore |
 |---|---|
@@ -293,14 +307,14 @@ Grid's column-change remount-and-cull loop (`updateColumns()`) additionally stri
 1. **Capture phase intercepts before card handlers.** `setupHoverKeyboardNavigation` binds in capture phase so it can activate focus state before the card's own keydown handler fires, and swallow the press that starts navigation from a hovered card.
 2. **`setKeyboardNavActive()` is the only writer of nav state.** The `WeakMap` state and the container's `dynamic-views-keyboard-nav` class change together, so JS decisions and the ring never disagree. Readers go through `isKeyboardNavActive()`.
 3. **Nav must be off after mouse interaction.** Mouse clicks do not activate visible focus — they set DOM focus only. Ensures focus rings only appear during keyboard navigation.
-4. **Roving tabindex tracks the last-focused card.** When arrow navigation moves focus, the `onFocusChange`/`onNavigate` callback updates the focusable index so the tabindex follows.
-5. **Virtual rects include unmounted items.** In Bases, `getVirtualRects()` returns positions for ALL items (mounted and unmounted). `handleVirtualArrowNavigation` calls `onMountItem()` to mount the target before focusing.
+4. **Roving tabindex tracks the last-focused card.** When arrow navigation moves focus, the `onFocusChange`/`onNavigate` callback updates the focusable index so the tabindex follows. While that card is unmounted, a stand-in carries the stop, kept on the pane's top-left card from each idle record, so Tab never lands on a content-hidden card above the pane.
+5. **Virtual rects include unmounted items.** In Bases, `getVirtualRects()` returns positions for ALL items (mounted and unmounted), refreshing group offsets a layout left dirty first, in one array the view overwrites on each call. `handleArrowNavigation` calls `onMountItem()` to mount the target before focusing.
 6. **Image viewer blocks arrow navigation.** When an image viewer is active, `isImageViewerBlockingNav()` prevents arrow keys from moving card focus.
 7. **One visible-focus container at a time.** Case 3 in `setupHoverKeyboardNavigation` only switches nav on when the focused card is in THIS container (`focusedCardContainer === getContainerRef()`), preventing cross-view focus activation when multiple views exist.
-8. **`content-hidden` is removed before focus.** Every path that moves focus onto a card — arrow navigation, the delete restore and the redraw restore — calls `unhideFocusTarget()` before `.focus()`. It removes `CONTENT_HIDDEN_CLASS`, so the focus target is visible, and redoes the scroll gradients and poster clip a pass skipped while the card was hidden (`hasStaleScrollGradients()`, `hasStalePosterClip()`), so the card does not show stale row fades or an unclipped poster.
+8. **`content-hidden` is removed before focus.** Every path that moves focus onto a card — arrow navigation (through its `unhide` input), the delete restore and the redraw restore — calls `CardViewShared.unhideFocusTarget()` before `.focus()`. It goes through `unhideCard()`, the same un-hide both views' scroll syncs run: it removes `CONTENT_HIDDEN_CLASS` and the inline `contain-intrinsic-height`, so the focus target is visible, then redoes what a pass skipped while the card was hidden, in the views' order — the responsive classes (`hasStaleResponsiveClasses()`), the scroll gradients (`hasStaleScrollGradients()`), and the poster clip (`hasStalePosterClip()`) — so the card shows no stale stacking, row fades or unclipped poster. A card un-hidden by focus is no longer hidden when the next sync runs, so that sync would not catch it up.
 9. **A focused card is never culled by virtual scroll while the ring shows.** `unmountVirtualItem` asks `isCullExempt()` (`isKeyboardNavVisible() && holdsFocus(el)`, among the resize anchors it also spares) immediately after its null-`el` guard, in both grid-view.ts and masonry-view.ts, and returns before any other side effect when the card (or a focusable descendant) holds DOM focus and the ring is showing. A ring-less focused card culls normally — see [Virtual scroll cull guard](#virtual-scroll-cull-guard).
 10. **A delete's successor is focused without animation, and activation precedes focus.** `setKeyboardNavActive(..., { animate: false })` runs before `el.focus()`; the reverse order lets `handleFocusin` activate on the animated path first. See [Delete restore](#delete-restore).
-11. **A delete never moves the pane.** Both scroll resets in `processDataUpdate` are gated on `deleteRenderPending`, and the restore re-asserts the pre-delete `scrollTop`.
+11. **A delete never moves the pane.** Both scroll resets in `processDataUpdate` are gated on `deleteRender`, and the restore re-asserts the pre-delete `scrollTop`.
 12. **Vertical bypass is capped, not unconditional.** For Up/Down, the relaxed any-column pass always runs alongside the strict same-column pass — see [Vertical bypass cap](#vertical-bypass-cap). The strict candidate wins only when its reach past the current card does not exceed the relaxed candidate's by more than the gap to that row, computed by `gapBelow()` rather than fixed or derived from card height.
 13. **A held key's reveal never lags the focus.** A repeat press scrolls instantly in the same task as its `focus()`, and a two-frame reveal that a newer reveal has superseded stands down. See [Reveal](#reveal).
 14. **A redraw puts back the focus it dropped, and never scrolls.** Both views' anchored, non-delete full render and `updateCardsInPlace` capture focus before their synchronous DOM work and restore it after, only when focus fell to `body`, so the ring and a control's own focus indicator come back exactly as they were. See [Focus restore after a redraw](#focus-restore-after-a-redraw).

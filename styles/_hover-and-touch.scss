@@ -24,8 +24,8 @@
 $hover-dir: 'clamp(-1, (127.4999 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100000, 1)';
 
 /* Card background on hover — hardcoded, no longer a setting.
-   Hover shadow is off by default, so background and border are the ONLY hover
-   feedback a stock card has.
+   A stock card has no shadow, so background and border are the ONLY hover
+   feedback it has.
    Scoped to open-on-card: in open-on-title the title link carries the affordance
    itself, and shifting the whole card as well would signal that the card is the
    click target when it is not. Exactly one of the two open-on classes is always

@@ -159,7 +159,6 @@ describe('claimTextRoles', () => {
     titleProperty: '',
     subtitleProperty: '',
     textPreviewProperty: '',
-    urlProperty: '',
     ...over,
   });
 
@@ -183,21 +182,15 @@ describe('claimTextRoles', () => {
     expect(settings.textPreviewProperty).toBe('');
   });
 
-  it('blanks a URL property that duplicates the title', () => {
-    const settings = roles({ titleProperty: 'note.a', urlProperty: 'note.a' });
+  // The URL property is not a text role: one property may be both the title and the URL button's target.
+  it('keeps a URL property naming the same property as the title', () => {
+    const settings = {
+      ...roles({ titleProperty: 'note.a' }),
+      urlProperty: 'note.a',
+    };
     claimTextRoles(settings);
     expect(settings.titleProperty).toBe('note.a');
-    expect(settings.urlProperty).toBe('');
-  });
-
-  it('blanks a URL property that duplicates the text preview', () => {
-    const settings = roles({
-      textPreviewProperty: 'note.a',
-      urlProperty: 'note.a',
-    });
-    claimTextRoles(settings);
-    expect(settings.textPreviewProperty).toBe('note.a');
-    expect(settings.urlProperty).toBe('');
+    expect(settings.urlProperty).toBe('note.a');
   });
 
   // The exact route the picker filters cannot block: subtitle set, title
@@ -235,14 +228,22 @@ describe('claimTextRoles', () => {
 });
 
 describe('readBasesSettings — hidden property visibility', () => {
-  it('should clear urlProperty and textPreviewProperty when not in getOrder()', () => {
-    const config = createMockConfig(
-      { urlProperty: 'note.url', textPreviewProperty: 'note.summary' },
-      ['note.title', 'note.author']
-    );
+  it('should clear textPreviewProperty when not in getOrder()', () => {
+    const config = createMockConfig({ textPreviewProperty: 'note.summary' }, [
+      'note.title',
+      'note.author',
+    ]);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.urlProperty).toBe('');
     expect(result.textPreviewProperty).toBe('');
+  });
+
+  it('keeps urlProperty when not in getOrder()', () => {
+    const config = createMockConfig({ urlProperty: 'note.url' }, [
+      'note.title',
+      'note.author',
+    ]);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.urlProperty).toBe('note.url');
   });
 
   it('should keep urlProperty and textPreviewProperty when in getOrder()', () => {
@@ -275,10 +276,8 @@ describe('readBasesSettings — hidden property visibility', () => {
   });
 });
 
-// imageProperty and iconProperty are reduced to their first name via
-// getFirstPropertyName before the order-set blanking runs — a comma only ever
-// reaches config through a hand-edited .base, since both pickers write one name.
-describe('readBasesSettings — comma-list reduction for imageProperty and iconProperty', () => {
+// imageProperty, iconProperty and urlProperty are reduced to their first name via getFirstPropertyName and never blanked — a comma only ever reaches config through a hand-edited .base, since each picker writes one name.
+describe('readBasesSettings — comma-list reduction for imageProperty, iconProperty and urlProperty', () => {
   it('reduces a comma-separated imageProperty to its first name', () => {
     const config = createMockConfig(
       { imageProperty: 'note.cover, note.backup' },
@@ -297,17 +296,35 @@ describe('readBasesSettings — comma-list reduction for imageProperty and iconP
     expect(result.iconProperty).toBe('note.icon');
   });
 
-  it('drops the reduced imageProperty when even the first name is not displayed', () => {
+  it('keeps the reduced imageProperty when the first name is not displayed', () => {
     const config = createMockConfig(
       { imageProperty: 'note.cover, note.backup' },
       ['note.backup']
     );
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.imageProperty).toBe('');
+    expect(result.imageProperty).toBe('note.cover');
+  });
+
+  it('keeps the reduced iconProperty when the first name is not displayed', () => {
+    const config = createMockConfig(
+      { iconProperty: 'note.icon, note.backup-icon' },
+      ['note.backup-icon']
+    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.iconProperty).toBe('note.icon');
+  });
+
+  it('keeps the reduced urlProperty when the first name is not displayed', () => {
+    const config = createMockConfig(
+      { urlProperty: 'note.link, note.backup-link' },
+      ['note.backup-link']
+    );
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.urlProperty).toBe('note.link');
   });
 });
 
-// Every color property picker stays outside the order-set gate that titleProperty/imageProperty go through — see roleFilter's doc comment on colorPropertyRow — so an empty getOrder() must not blank them.
+// Every color property picker stays outside the order-set gate the text roles (titleProperty, subtitleProperty, textPreviewProperty) go through — see colorPropertyRow's doc comment — so an empty getOrder() must not blank them.
 describe('readBasesSettings — colour property keys', () => {
   it.each(COLOR_PROPERTY_KEYS)(
     'reads %s from config, ungated by getOrder()',
@@ -372,6 +389,26 @@ describe('readBasesSettings — posterInteractToShowDetails', () => {
     const config = createMockConfig({}, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.posterInteractToShowDetails).toBe(false);
+  });
+});
+
+describe('readBasesSettings — cardShadowHoverOnly', () => {
+  it('reads cardShadowHoverOnly from config', () => {
+    const config = createMockConfig({ cardShadowHoverOnly: true }, []);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.cardShadowHoverOnly).toBe(true);
+  });
+
+  it('defaults cardShadowHoverOnly to false', () => {
+    const config = createMockConfig({}, []);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.cardShadowHoverOnly).toBe(false);
+  });
+
+  it('falls back to false for a hand-edited non-boolean', () => {
+    const config = createMockConfig({ cardShadowHoverOnly: 'true' }, []);
+    const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
+    expect(result.cardShadowHoverOnly).toBe(false);
   });
 });
 
@@ -591,10 +628,9 @@ describe('getBasesViewOptions — text role exclusivity', () => {
     'titleProperty',
     'subtitleProperty',
     'textPreviewProperty',
-    'urlProperty',
   ];
 
-  /** The four text-role pickers' filter functions, keyed by setting. */
+  /** The three text-role pickers' filter functions, keyed by setting. */
   const filters = (
     over: Record<string, unknown> = {}
   ): Record<string, (prop: string) => boolean> => {
@@ -607,11 +643,10 @@ describe('getBasesViewOptions — text role exclusivity', () => {
     );
   };
 
-  it('withholds the title property from the other three pickers', () => {
+  it('withholds the title property from the other two pickers', () => {
     const f = filters({ titleProperty: 'note.a' });
     expect(f.subtitleProperty('note.a')).toBe(false);
     expect(f.textPreviewProperty('note.a')).toBe(false);
-    expect(f.urlProperty('note.a')).toBe(false);
   });
 
   it('returns the property to every picker once the title is cleared', () => {
@@ -619,26 +654,23 @@ describe('getBasesViewOptions — text role exclusivity', () => {
     for (const key of ROLE_KEYS) expect(f[key]('note.a')).toBe(true);
   });
 
-  it('withholds a live subtitle from the other three pickers', () => {
+  it('withholds a live subtitle from the other two pickers', () => {
     const f = filters({ titleProperty: 'note.a', subtitleProperty: 'note.b' });
     expect(f.titleProperty('note.b')).toBe(false);
     expect(f.textPreviewProperty('note.b')).toBe(false);
-    expect(f.urlProperty('note.b')).toBe(false);
   });
 
   // An inert role reserves nothing: with no title the subtitle renders nothing,
-  // so it must not lock its property away from the other three.
+  // so it must not lock its property away from the other two.
   it('lets a subtitle stored without a title reserve nothing', () => {
     const f = filters({ titleProperty: '', subtitleProperty: 'note.b' });
     expect(f.titleProperty('note.b')).toBe(true);
     expect(f.textPreviewProperty('note.b')).toBe(true);
-    expect(f.urlProperty('note.b')).toBe(true);
   });
 
-  it('withholds the text preview and URL properties from the title picker', () => {
-    const f = filters({ textPreviewProperty: 'note.c', urlProperty: 'note.d' });
+  it('withholds the text preview property from the title picker', () => {
+    const f = filters({ textPreviewProperty: 'note.c' });
     expect(f.titleProperty('note.c')).toBe(false);
-    expect(f.titleProperty('note.d')).toBe(false);
     expect(f.titleProperty('note.a')).toBe(true);
   });
 
@@ -648,17 +680,90 @@ describe('getBasesViewOptions — text role exclusivity', () => {
       titleProperty: 'note.a',
       subtitleProperty: 'note.b',
       textPreviewProperty: 'note.c',
-      urlProperty: 'note.d',
     });
     expect(f.titleProperty('note.a')).toBe(true);
     expect(f.subtitleProperty('note.b')).toBe(true);
     expect(f.textPreviewProperty('note.c')).toBe(true);
-    expect(f.urlProperty('note.d')).toBe(true);
   });
 
   it('still withholds properties absent from the view order', () => {
     const f = filters();
     for (const key of ROLE_KEYS) expect(f[key]('note.hidden')).toBe(false);
+  });
+});
+
+describe('getBasesViewOptions — Image, Icon and URL property pickers', () => {
+  const ORDER = ['note.a', 'note.b'];
+
+  // Keyed by the lowercased name, as Obsidian's registry is (measured, 1.15.1).
+  beforeEach(() => {
+    (window as any).app = {
+      metadataTypeManager: {
+        getAllProperties: () => ({
+          rating: { name: 'Rating', widget: 'number' },
+          link: { name: 'link', widget: 'text' },
+          links: { name: 'links', widget: 'multitext' },
+        }),
+      },
+    };
+  });
+
+  afterEach(() => {
+    delete (window as any).app;
+  });
+
+  const filterFor = (
+    key: string,
+    over: Record<string, unknown> = {}
+  ): ((prop: string) => boolean) =>
+    findItem(
+      getBasesViewOptions('grid', createMockConfig({ ...over }, ORDER) as any),
+      key
+    ).filter;
+
+  it.each(['imageProperty', 'iconProperty'])(
+    '%s accepts any type, file properties and undisplayed properties',
+    (key) => {
+      const filter = filterFor(key);
+      expect(filter('note.rating')).toBe(true);
+      expect(filter('file.name')).toBe(true);
+      expect(filter('note.hidden')).toBe(true);
+    }
+  );
+
+  it.each(['imageProperty', 'iconProperty'])(
+    '%s rejects the two file properties that never draw',
+    (key) => {
+      const filter = filterFor(key);
+      expect(filter('file.file')).toBe(false);
+      expect(filter('file.backlinks')).toBe(false);
+    }
+  );
+
+  it('the URL picker accepts text, list and formula properties absent from the order', () => {
+    const filter = filterFor('urlProperty');
+    expect(filter('note.link')).toBe(true);
+    expect(filter('note.links')).toBe(true);
+    expect(filter('formula.site')).toBe(true);
+  });
+
+  it('the URL picker rejects file properties and a number property named with a capital letter', () => {
+    const filter = filterFor('urlProperty');
+    expect(filter('file.name')).toBe(false);
+    expect(filter('note.Rating')).toBe(false);
+  });
+
+  // The URL property is no text role, so a text role and the URL button may share a property.
+  it('the URL picker offers a property the title holds', () => {
+    expect(
+      filterFor('urlProperty', { titleProperty: 'note.a' })('note.a')
+    ).toBe(true);
+  });
+
+  it('the title picker offers the property the URL button holds', () => {
+    expect(
+      filterFor('titleProperty', { urlProperty: 'note.b' })('note.b')
+    ).toBe(true);
   });
 });
 
@@ -707,7 +812,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     expect(item.shouldHide()).toBe(false);
   });
 
-  it('hides the shadow colour row when both depths are none, the schema default', () => {
+  it('hides the shadow colour row when Shadow depth is None, the schema default', () => {
     const config = createMockConfig({}, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
@@ -725,18 +830,6 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     expect(item.shouldHide()).toBe(false);
   });
 
-  it('shows the shadow colour row once the hover depth alone is non-none', () => {
-    const config = createMockConfig(
-      { cardShadowDepthHover: 'subtle' },
-      []
-    ) as any;
-    const item = findItem(
-      getBasesViewOptions('grid', config),
-      'cardShadowColor'
-    );
-    expect(item.shouldHide()).toBe(false);
-  });
-
   // An embed clips a card's shadow against its own overflow, so the row stays
   // hidden even with a non-none depth set.
   it('hides the shadow colour row inside an embed regardless of depth', () => {
@@ -745,6 +838,35 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     const item = findItem(
       getBasesViewOptions('grid', config),
       'cardShadowColor'
+    );
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('hides the hover-only toggle while Shadow depth is None', () => {
+    const config = createMockConfig({}, []) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardShadowHoverOnly'
+    );
+    expect(item.type).toBe('toggle');
+    expect(item.shouldHide()).toBe(true);
+  });
+
+  it('shows the hover-only toggle once Shadow depth is non-none', () => {
+    const config = createMockConfig({ cardShadowDepth: 'soft' }, []) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardShadowHoverOnly'
+    );
+    expect(item.shouldHide()).toBe(false);
+  });
+
+  it('hides the hover-only toggle inside an embed regardless of depth', () => {
+    const config = createMockConfig({ cardShadowDepth: 'soft' }, []) as any;
+    recordConfigEmbedded(config, true);
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'cardShadowHoverOnly'
     );
     expect(item.shouldHide()).toBe(true);
   });
@@ -1099,7 +1221,6 @@ describe('readBasesSettings — colour settings', () => {
     expect(result.cardBackgroundColor).toBe('flat');
     expect(result.cardBorderColor).toBe('faint');
     expect(result.cardShadowDepth).toBe('none');
-    expect(result.cardShadowDepthHover).toBe('none');
     expect(result.cardShadowColor).toBe('default');
     expect(result.viewBackgroundColor).toBe('default');
   });
@@ -1181,7 +1302,7 @@ describe('readBasesSettings — embeddedHeight', () => {
 
 describe('getBasesViewOptions — custom colour row gates', () => {
   // Fourth element switches the row's section on where the row is itself gated:
-  // the shadow color rows hide while both depths read none, so a depth has to
+  // the shadow color rows hide while Shadow depth reads none, so a depth has to
   // be set before the custom/property gate is the thing under test.
   const cases: Array<[string, string, string, Record<string, unknown>?]> = [
     ['titleColorCustom', 'titleColor', 'titleProperty'],
@@ -1306,12 +1427,9 @@ describe('readBasesSettings — icon property', () => {
 });
 
 describe('getBasesViewOptions — icon rows', () => {
-  // Order carries whichever of titleProperty/iconProperty a case sets, so a
-  // property named here is also displayed — matching every case's intent
-  // (title-independence, dropdown state) rather than incidentally exercising
-  // the order-blanking gate these cases are not about.
+  // Order carries the title property a case sets, so a title named here renders, but never the icon property: the icon rows gate on the icon property being set, displayed or not, so every case here also runs with it absent from the order.
   const options = (over: Record<string, unknown> = {}) => {
-    const order = [over.titleProperty, over.iconProperty].filter(
+    const order = [over.titleProperty].filter(
       (v): v is string => typeof v === 'string' && v.trim() !== ''
     );
     return getBasesViewOptions(
@@ -1473,11 +1591,13 @@ describe('getBasesViewOptions — icon rows', () => {
 });
 
 describe('getBasesViewOptions — property order and role-claim gates', () => {
-  // A property that is SET but absent from the view's displayed order, or
-  // already claimed by a higher-precedence text role, must gate the same way
-  // an empty property does — readBasesSettings blanks it in both cases.
+  // A text-role property that is SET but absent from the view's displayed
+  // order, or already claimed by a higher-precedence text role, must gate the
+  // same way an empty property does — readBasesSettings blanks it in both
+  // cases. The image and icon properties are never blanked, so their rows
+  // follow presence alone.
 
-  it('hides the icon colour rows and position row when the icon property is set but not displayed', () => {
+  it('shows the icon colour rows and position row when the icon property is set but not displayed', () => {
     const config = createMockConfig(
       {
         titleProperty: 'note.title',
@@ -1487,12 +1607,12 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
       ['note.title'] // note.icon absent from the displayed order
     ) as any;
     const options = getBasesViewOptions('grid', config);
-    expect(findItem(options, 'iconColor').shouldHide()).toBe(true);
-    expect(findItem(options, 'iconColorCustom').shouldHide()).toBe(true);
-    expect(findItem(options, 'iconPosition').shouldHide()).toBe(true);
+    expect(findItem(options, 'iconColor').shouldHide()).toBe(false);
+    expect(findItem(options, 'iconColorCustom').shouldHide()).toBe(false);
+    expect(findItem(options, 'iconPosition').shouldHide()).toBe(false);
   });
 
-  it('hides Tint when the image property is set but not displayed and file images are off', () => {
+  it('shows Tint when the image property is set but not displayed and file images are off', () => {
     const config = createMockConfig(
       {
         imageProperty: 'note.cover',
@@ -1502,7 +1622,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
       [] // note.cover absent from the displayed order
     ) as any;
     const item = findItem(getBasesViewOptions('grid', config), 'tint');
-    expect(item.shouldHide()).toBe(true);
+    expect(item.shouldHide()).toBe(false);
   });
 
   it('shows Tint when the image property is displayed even with file images off', () => {
@@ -1627,6 +1747,19 @@ describe('getBasesViewOptions — getDisplayablePropertyCount staleness', () => 
 
     values.titleProperty = 'note.a';
     expect(item.shouldHide()).toBe(true);
+  });
+
+  // The URL property is no text role, and its property renders as a row besides driving the button, so it pairs like any other row.
+  it('counts the URL property as a row', () => {
+    const config = createMockConfig({ urlProperty: 'note.b' }, [
+      'note.a',
+      'note.b',
+    ]) as any;
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'showPropertiesSideBySide'
+    );
+    expect(item.shouldHide()).toBe(false);
   });
 });
 
@@ -2320,12 +2453,15 @@ describe('readBasesSettings — bare property ids read as Obsidian reads them', 
     expect(result.titleProperty).toBe('');
   });
 
-  it('blanks a bare icon property whose only displayed namesake is a formula', () => {
+  // The icon property is never blanked, so a bare name survives the read and normalizes to the note property, never to the displayed formula sharing it.
+  it('keeps a bare icon property whose only displayed namesake is a formula, as the note property', () => {
     const config = createMockConfig({ iconProperty: 'glyph' }, [
       'formula.glyph',
     ]);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.iconProperty).toBe('');
+    expect(result.iconProperty).toBe('glyph');
+    normalizeSettingsPropertyNames(new App(), result, {}, {});
+    expect(result.iconProperty).toBe('note.glyph');
   });
 
   it('keeps a bare `file` title when the file itself is displayed', () => {

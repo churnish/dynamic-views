@@ -92,17 +92,42 @@
   }
 }
 
+/* An icon, emoji, text or html surface is the "image" the scrim below covers,
+   so it paints the dimmed image background a poster or cover paints behind its
+   value. Without it the surface was transparent: the scrim darkened only the
+   glyph, and the text it re-points turned near-white on a white card. */
+.dynamic-views .card.image-format-backdrop.has-backdrop {
+  .card-backdrop.image-icon,
+  .card-backdrop.image-emoji {
+    background-color: var(--dynamic-views-image-background-dimmed);
+  }
+}
+
 /* Overlay via img filter — eliminates ::after compositing layer that caused
    jagged corner clipping in Chromium. Dark uses brightness(); light uses
-   invert-brightness-invert (mathematically identical to a white overlay). */
+   invert-brightness-invert (mathematically identical to a white overlay).
+   An icon, emoji, text or html value takes the same scrim on its whole surface,
+   the dimmed background with the value drawn on it, so it sits behind the card's
+   text as an image does: drawn centred across the card at full strength, it
+   collided with the title on every short card. */
 
 /* Dark overlay: Dark tint (forced) + Adapt under a dark theme */
 .dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop img,
+.dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop.image-icon,
+.dynamic-views.tint-dark .card.image-format-backdrop .card-backdrop.image-emoji,
 body.theme-dark
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
   .card-backdrop
-  img {
+  img,
+body.theme-dark
+  .dynamic-views.tint-adapt
+  .card.image-format-backdrop
+  .card-backdrop.image-icon,
+body.theme-dark
+  .dynamic-views.tint-adapt
+  .card.image-format-backdrop
+  .card-backdrop.image-emoji {
   filter: brightness(
       calc(1 - var(--dynamic-views-backdrop-overlay-dark, 60) * 0.01)
     )
@@ -111,40 +136,40 @@ body.theme-dark
 
 /* Light overlay: Light tint (forced) + Adapt under a light theme */
 .dynamic-views.tint-light .card.image-format-backdrop .card-backdrop img,
+.dynamic-views.tint-light .card.image-format-backdrop .card-backdrop.image-icon,
+.dynamic-views.tint-light
+  .card.image-format-backdrop
+  .card-backdrop.image-emoji,
 body.theme-light
   .dynamic-views.tint-adapt
   .card.image-format-backdrop
   .card-backdrop
-  img {
+  img,
+body.theme-light
+  .dynamic-views.tint-adapt
+  .card.image-format-backdrop
+  .card-backdrop.image-icon,
+body.theme-light
+  .dynamic-views.tint-adapt
+  .card.image-format-backdrop
+  .card-backdrop.image-emoji {
   filter: invert(1)
     brightness(calc(1 - var(--dynamic-views-backdrop-overlay-light, 70) * 0.01))
     invert(1) blur(var(--dynamic-views-backdrop-overlay-blur, 0px));
 }
 
-/* Backdrop text color overrides (light overlay → dark text).
-
-   The forced arm excludes icon and emoji cards; the Adapt arm does not need to.
-   A colour or image backdrop earns the re-pointing by tinting its own surface,
-   but an icon or emoji backdrop's surface is the plain card background — so
-   forcing Light in a dark theme would put near-black text on a dark card.
-   Excluded, such a card keeps the theme's own text colours, which suit its
-   background by definition. */
-.dynamic-views.tint-light
-  .card.image-format-backdrop.has-backdrop:not(.has-image-icon):not(
-    .has-image-emoji
-  ),
+/* Backdrop text color overrides (light overlay → dark text). Every backdrop
+   tints its own surface, icon, emoji and text ones included (the scrim above),
+   so the re-pointing holds for all of them. */
+.dynamic-views.tint-light .card.image-format-backdrop.has-backdrop,
 body.theme-light
   .dynamic-views.tint-adapt
   .card.image-format-backdrop.has-backdrop {
   @include overlay-text-colors('light');
 }
 
-/* Backdrop text color overrides (dark overlay → light text). See the light arm
-   above for why the forced selector excludes icon and emoji cards. */
-.dynamic-views.tint-dark
-  .card.image-format-backdrop.has-backdrop:not(.has-image-icon):not(
-    .has-image-emoji
-  ),
+/* Backdrop text color overrides (dark overlay → light text). */
+.dynamic-views.tint-dark .card.image-format-backdrop.has-backdrop,
 body.theme-dark
   .dynamic-views.tint-adapt
   .card.image-format-backdrop.has-backdrop {

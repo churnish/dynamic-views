@@ -115,6 +115,7 @@ export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
   'cardColorCustom',
   'cardGapDesktop',
   'cardGapPhone',
+  'cardShadowDepthHover',
   'coverFitMode',
   'createdProperty',
   'descriptionProperty',

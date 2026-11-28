@@ -67,7 +67,7 @@ describe('getEmojiGlyphGeometry', () => {
   });
 });
 
-describe('appendEmojiGlyphs', () => {
+describe('appendEmojiGlyph', () => {
   let parent: HTMLElement;
 
   beforeEach(() => {
@@ -79,39 +79,9 @@ describe('appendEmojiGlyphs', () => {
     parent.remove();
   });
 
-  it('builds one svg per glyph', async () => {
-    const { appendEmojiGlyphs } = await loadModule();
-    appendEmojiGlyphs(parent, '🎉🔥✨');
-
-    const svgs = parent.querySelectorAll('svg.dynamic-views-emoji-glyph');
-    expect(svgs).toHaveLength(3);
-    expect(Array.from(svgs, (svg) => svg.textContent)).toEqual([
-      '🎉',
-      '🔥',
-      '✨',
-    ]);
-  });
-
-  it('widens the cell of a glyph a space separates from the next', async () => {
-    const { appendEmojiGlyphs } = await loadModule();
-    appendEmojiGlyphs(parent, '❤️ 🎉');
-
-    const [first, second] = Array.from(
-      parent.querySelectorAll<SVGSVGElement>('svg')
-    );
-    expect(first.getAttribute('viewBox')).toBe('0 0 125 100');
-    expect(first.style.getPropertyValue('--dynamic-views-emoji-advance')).toBe(
-      '1.25'
-    );
-    expect(second.getAttribute('viewBox')).toBe('0 0 100 100');
-    expect(second.style.getPropertyValue('--dynamic-views-emoji-advance')).toBe(
-      ''
-    );
-  });
-
-  it('places each glyph by the geometry, in the measured font', async () => {
-    const { appendEmojiGlyphs } = await loadModule();
-    appendEmojiGlyphs(parent, '🎉');
+  it('places the glyph by the geometry, in the measured font', async () => {
+    const { appendEmojiGlyph } = await loadModule();
+    appendEmojiGlyph(parent, '🎉');
 
     const svg = parent.querySelector('svg')!;
     expect(svg.namespaceURI).toBe('http://www.w3.org/2000/svg');
@@ -122,5 +92,146 @@ describe('appendEmojiGlyphs', () => {
     expect(text.getAttribute('font-size')).toBe('100');
     expect(text.getAttribute('text-anchor')).toBe('middle');
     expect(text.textContent).toBe('🎉');
+  });
+});
+
+describe('appendSymbolGlyph', () => {
+  it('draws the symbol as centred text in the title font, filled with the slot colour', async () => {
+    const { appendSymbolGlyph } = await loadModule();
+    const parent = document.createElement('span');
+    appendSymbolGlyph(parent, '★');
+
+    const svg = parent.querySelector('svg')!;
+    expect(svg.classList.contains('dynamic-views-emoji-glyph')).toBe(true);
+    expect(svg.classList.contains('dynamic-views-symbol-glyph')).toBe(true);
+    expect(svg.getAttribute('viewBox')).toBe('0 0 100 100');
+    expect(svg.hasAttribute('font-family')).toBe(false);
+    const text = svg.querySelector('text')!;
+    expect(text.getAttribute('dominant-baseline')).toBe('central');
+    expect(text.textContent).toBe('★');
+  });
+});
+
+describe('appendGlyphRun', () => {
+  it('draws the whole text as one span in the calibrated font and scale', async () => {
+    const { appendGlyphRun } = await loadModule();
+    const parent = document.createElement('span');
+    appendGlyphRun(parent, '★ Favorite');
+
+    expect(parent.children).toHaveLength(1);
+    const run = parent.firstElementChild as HTMLElement;
+    expect(run.tagName).toBe('SPAN');
+    expect(run.classList.contains('dynamic-views-glyph-run')).toBe(true);
+    expect(run.textContent).toBe('★ Favorite');
+    expect(run.style.getPropertyValue('--dynamic-views-glyph-run-font')).toBe(
+      'sans-serif'
+    );
+    expect(run.style.getPropertyValue('--dynamic-views-emoji-scale')).toBe('1');
+  });
+
+  // An html value's run is created from its text, then filled with the formatted text
+  it('returns the run it appended', async () => {
+    const { appendGlyphRun } = await loadModule();
+    const parent = document.createElement('span');
+
+    expect(appendGlyphRun(parent, 'x')).toBe(parent.firstElementChild);
+  });
+});
+
+describe('measureTextAdvance', () => {
+  const nativeGetContext = HTMLCanvasElement.prototype.getContext;
+  let fontsStatus: string;
+
+  /** A 2D context whose every code point is 55px wide at whatever size, recording the fonts it was set to. It draws no ink, so the geometry calibration takes its fallback. */
+  function stubContext(): { fonts: string[] } {
+    const record = { fonts: [] as string[] };
+    HTMLCanvasElement.prototype.getContext = (() => {
+      let font = '10px sans-serif';
+      return {
+        get font() {
+          return font;
+        },
+        set font(value: string) {
+          font = value;
+          record.fonts.push(value);
+        },
+        textAlign: 'start',
+        fillText: () => {},
+        getImageData: (_x: number, _y: number, w: number, h: number) => ({
+          data: new Uint8ClampedArray(w * h * 4),
+        }),
+        measureText: (text: string) => ({
+          width: 55 * Array.from(text).length,
+        }),
+      };
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    return record;
+  }
+
+  beforeEach(() => {
+    fontsStatus = 'loaded';
+    // jsdom has no FontFaceSet
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      get: () => ({ status: fontsStatus }),
+    });
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = nativeGetContext;
+    delete (document as { fonts?: unknown }).fonts;
+  });
+
+  it('measures the text in ems in the calibrated font', async () => {
+    const record = stubContext();
+    const { measureTextAdvance } = await loadModule();
+
+    expect(measureTextAdvance(document.body, '★ Favorite')).toBe(5.5);
+    expect(record.fonts.at(-1)).toBe('100px sans-serif');
+  });
+
+  it('measures a value once per session', async () => {
+    const record = stubContext();
+    const { measureTextAdvance } = await loadModule();
+
+    measureTextAdvance(document.body, '★★★');
+    const sets = record.fonts.length;
+    expect(measureTextAdvance(document.body, '★★★')).toBe(1.65);
+    expect(record.fonts).toHaveLength(sets);
+  });
+
+  // Any text the image area draws is measured, so the session's distinct values are bounded
+  it('evicts the oldest measured text past 500', async () => {
+    const record = stubContext();
+    const { measureTextAdvance } = await loadModule();
+
+    measureTextAdvance(document.body, 'oldest');
+    measureTextAdvance(document.body, 'kept');
+    for (let i = 0; i < 499; i++) measureTextAdvance(document.body, `t${i}`);
+    const sets = record.fonts.length;
+
+    measureTextAdvance(document.body, 'kept');
+    expect(record.fonts).toHaveLength(sets);
+    measureTextAdvance(document.body, 'oldest');
+    expect(record.fonts.length).toBeGreaterThan(sets);
+  });
+
+  // A font still loading measures as its fallback, which must not stick
+  it('measures again while fonts are loading', async () => {
+    fontsStatus = 'loading';
+    const record = stubContext();
+    const { measureTextAdvance } = await loadModule();
+
+    measureTextAdvance(document.body, '→');
+    const sets = record.fonts.length;
+    measureTextAdvance(document.body, '→');
+    expect(record.fonts.length).toBeGreaterThan(sets);
+  });
+
+  // tests/setup.ts stubs getContext to null, the no-context branch
+  it('falls back to one em per code point without a 2D context', async () => {
+    const { measureTextAdvance } = await loadModule();
+
+    expect(measureTextAdvance(document.body, '★ Favorite')).toBe(10);
   });
 });

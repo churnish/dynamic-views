@@ -153,33 +153,38 @@ export function shouldCollapseField(
 /**
  * When showPropertiesSideBySide is OFF, compute which property indices should pair.
  * Single inverted props can trigger pairing (default: pair up).
+ * `boundaryIndex` is the text preview property's index, or -1: it pairs with nothing and splits the list into two runs, each paired as if it were the whole list, so no pair straddles it and the first property after it pairs down, never up into it.
  */
 export function computeInvertPairs(
   props: Array<{ name: string }>,
-  invertPairingSet: Set<string>
+  invertPairingSet: Set<string>,
+  boundaryIndex = -1
 ): Map<number, number> {
   const pairs = new Map<number, number>();
   const claimed = new Set<number>();
+  const hasBoundary = boundaryIndex >= 0 && boundaryIndex < props.length;
 
   for (let i = 0; i < props.length; i++) {
+    if (hasBoundary && i === boundaryIndex) continue;
     if (claimed.has(i)) continue;
     if (!invertPairingSet.has(props[i].name)) continue;
 
+    const runStart = hasBoundary && i > boundaryIndex ? boundaryIndex + 1 : 0;
+    const runEnd =
+      hasBoundary && i < boundaryIndex ? boundaryIndex - 1 : props.length - 1;
+
     let partnerIdx: number;
-    if (i === 0) {
-      partnerIdx = 1;
-    } else if (
-      i + 1 < props.length &&
-      invertPairingSet.has(props[i + 1].name)
-    ) {
+    if (i === runStart) {
+      partnerIdx = i + 1;
+    } else if (i + 1 <= runEnd && invertPairingSet.has(props[i + 1].name)) {
       partnerIdx = i + 1;
     } else {
       partnerIdx = i - 1;
     }
 
     if (
-      partnerIdx >= 0 &&
-      partnerIdx < props.length &&
+      partnerIdx >= runStart &&
+      partnerIdx <= runEnd &&
       !claimed.has(partnerIdx)
     ) {
       const leftIdx = Math.min(i, partnerIdx);

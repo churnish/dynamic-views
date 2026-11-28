@@ -8,8 +8,8 @@
  * updates that change nothing, which is nearly all of them.
  *
  * `group` is the full class list, not a prefix: `dynamic-views-card-shadow-` is
- * a prefix of both `dynamic-views-card-shadow-hover-*` and
- * `dynamic-views-card-shadow-color-*`, so a prefix strip on one setting would
+ * a prefix of both `dynamic-views-card-shadow-color-*` and
+ * `dynamic-views-card-shadow-hover-only`, so a prefix strip on one setting would
  * wipe two siblings and force them to be re-added on the same pass.
  */
 export function swapExclusiveClass(

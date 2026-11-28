@@ -44,7 +44,6 @@ export const VALID_VIEW_VALUES = {
   cardBackgroundColor: CARD_BACKGROUND_PRESETS,
   cardBorderColor: TEXT_COLOR_PRESETS,
   cardShadowDepth: SHADOW_DEPTH_PRESETS,
-  cardShadowDepthHover: SHADOW_DEPTH_PRESETS,
   cardShadowColor: SHADOW_COLOR_PRESETS,
   viewBackgroundColor: VIEW_BACKGROUND_PRESETS,
 } as const satisfies Partial<Record<keyof ViewDefaults, readonly string[]>>;

@@ -1,9 +1,8 @@
 import type { App, TFile } from 'obsidian';
 import { VALID_IMAGE_EXTENSIONS } from '../constants';
-import { isCssColor } from './css-color';
-import { resolveEmojiValue } from '../utils/emoji-value';
-import { resolveLucideIconName } from '../utils/icon-name';
 import { processImagePaths, resolveInternalImagePaths } from './image';
+import { resolveVisualValue } from './visual-value';
+import type { PropertyValueItem } from './property-extraction';
 import {
   extractImageEmbeds,
   withEmbedExtractionDefaults,
@@ -71,6 +70,7 @@ const EMPTY_IMAGE_OUTCOME: Readonly<ImageOutcome> = {
   color: null,
   icon: null,
   emoji: null,
+  html: null,
 };
 
 /** A link path's last segment, lowercased — the key Obsidian's link resolution looks a file up by, so a created image can make a link resolve only when its own name gives the same key. */
@@ -406,17 +406,20 @@ export function invalidateImageResultsReferencing(filePath: string): void {
 }
 
 /**
- * First non-empty string in an image property value list — the entry that
- * decides whether the list is a colour, an icon name, or image paths.
+ * First item with non-empty text in an image property value list, its text
+ * trimmed — the entry that decides whether the list is a color, an icon, an
+ * html value, text, or image paths. Its type comes along, so the Bases
+ * function that made it decides first.
  *
  * Exported so every caller that has to answer "is this a colour?" or "is this
  * an icon?" applies the same first-entry rule instead of re-deriving it.
  */
-export function getFirstImageCandidate(values: unknown[]): string | null {
+export function getFirstImageCandidate(
+  values: readonly PropertyValueItem[]
+): PropertyValueItem | null {
   for (const value of values) {
-    if (typeof value !== 'string') continue;
-    const trimmed = value.trim();
-    if (trimmed.length > 0) return trimmed;
+    const trimmed = value.text.trim();
+    if (trimmed.length > 0) return { text: trimmed, type: value.type };
   }
   return null;
 }
@@ -432,12 +435,12 @@ export interface TextPreviewEntry {
 }
 
 /**
- * Resolve a file's image outcome: colour, icon or emoji from the first property value, else property images and in-note embeds — beside each property image or embed link path that resolves to no file, and the video ID of each YouTube embed whose probe failed on the network. Never rejects.
+ * Resolve a file's image outcome: a color, an icon, an html value or any text from the first property value, else property images and in-note embeds — beside each property image or embed link path that resolves to no file, and the video ID of each YouTube embed whose probe failed on the network. Never rejects.
  */
 async function resolveImageOutcome(
   file: TFile,
   app: App,
-  imagePropertyValues: unknown[],
+  imagePropertyValues: readonly PropertyValueItem[],
   showFileImages: ViewDefaults['showFileImages'],
   embedOptions: ResolvedEmbedExtractionOptions
 ): Promise<ResolvedImageOutcome> {
@@ -451,39 +454,33 @@ async function resolveImageOutcome(
     transientYouTubeIds,
   });
   try {
-    // A colour in the first slot makes the whole list a colour: nothing to
-    // resolve, no embeds to read, and no image whose ratio could be measured.
-    // Checked ahead of embed extraction in every showFileImages mode — an
-    // explicit colour outranks whatever the note happens to contain.
-    const firstCandidate = getFirstImageCandidate(imagePropertyValues);
-    if (isCssColor(firstCandidate)) {
-      return withTraces({ ...EMPTY_IMAGE_OUTCOME, color: firstCandidate });
-    }
-
-    // Tested after the colour, never before: Lucide gains names steadily, so
-    // the overlap with CSS colour keywords only grows, and colour-first means
-    // a future addition can never change what an existing card already
-    // renders. `lucide-<name>` is the escape hatch for a value that is both —
-    // no colour syntax carries that prefix, so the colour test cannot claim it.
-    const iconName = resolveLucideIconName(firstCandidate);
-    if (iconName) {
-      return withTraces({ ...EMPTY_IMAGE_OUTCOME, icon: iconName });
-    }
-
-    // Last of the three non-path outcomes. Order against the icon test is free
-    // for everything Obsidian ships — `getIconIds()` returns Lucide keys plus
-    // the built-in set and neither block contains a non-ASCII key — but
-    // `addIcon` stores ids verbatim with no sanitising, so a plugin could
-    // register an emoji id and win it here. Pathological, and not coded around.
-    const emoji = resolveEmojiValue(firstCandidate);
-    if (emoji) {
-      return withTraces({ ...EMPTY_IMAGE_OUTCOME, emoji });
-    }
-
-    // Filter to only valid string paths before processing
-    const validPaths = imagePropertyValues.filter(
-      (v): v is string => typeof v === 'string' && v.length > 0
+    // A color, an icon, an html value or any text in the first slot makes the
+    // whole list that stand-in: nothing to resolve, no embeds to read, and no
+    // image whose ratio could be measured. Checked ahead of embed extraction in
+    // every showFileImages mode — an explicit stand-in outranks whatever the
+    // note happens to contain. The Icon property resolves through the same
+    // function, so the two properties accept the same values in the same order.
+    const visual = resolveVisualValue(
+      getFirstImageCandidate(imagePropertyValues)
     );
+    switch (visual?.kind) {
+      case 'color':
+        return withTraces({ ...EMPTY_IMAGE_OUTCOME, color: visual.value });
+      case 'icon':
+        return withTraces({ ...EMPTY_IMAGE_OUTCOME, icon: visual.value });
+      case 'html':
+        return withTraces({ ...EMPTY_IMAGE_OUTCOME, html: visual.value });
+      case 'text':
+        return withTraces({ ...EMPTY_IMAGE_OUTCOME, emoji: visual.value });
+    }
+    // An image reference, a link or URL, or a function value with nothing to draw: the whole list goes through the paths below, which can still find an image later in the list
+
+    // A note's `[[cover.png]]` arrives as a link value, so links stay in; an icon() or html() value never names an image path
+    const validPaths = imagePropertyValues
+      .filter(
+        (v) => v.text.length > 0 && v.type !== 'icon' && v.type !== 'html'
+      )
+      .map((v) => v.text);
 
     // Process image paths using shared utility (sync - no validation needed)
     const { internalPaths, externalUrls } = processImagePaths(validPaths);
@@ -551,12 +548,12 @@ async function resolveImageOutcome(
  *
  * @param file - The key every cache here is written under
  * @param showFileImages - When images found in the file itself (self-image, in-note embeds) may be used
- * @param imageCache - Cache to store the resolved outcome (images, colour, icon or emoji)
+ * @param imageCache - Cache to store the resolved outcome (images, color, icon, html or text)
  */
 export async function loadImageForEntry(
   file: TFile,
   app: App,
-  imagePropertyValues: unknown[],
+  imagePropertyValues: readonly PropertyValueItem[],
   showFileImages: ViewDefaults['showFileImages'],
   imageCache: WeakMap<TFile, ImageOutcome>,
   embedOptions?: EmbedExtractionOptions
@@ -596,10 +593,10 @@ export async function loadImageForEntry(
       ? youtubeRungKey(options.youtubeTargetWidth)
       : '';
     const embedKey = `${options.includeYoutube}|${options.includeCardLink}|${youtubeKey}`;
-    // NUL separates the values: it cannot occur in a frontmatter string, so no
-    // two distinct value lists can collapse onto one key the way they would
-    // with a space separator.
-    const propertyKey = imagePropertyValues.map((v) => String(v)).join('\x00');
+    // Each value keyed with its type, so `html("red")` and `"red"` never share an outcome. NUL separates the values: a frontmatter string can hold one (YAML `"\0"`), so only a value carrying a NUL, which no editor writes, can make two lists share a key.
+    const propertyKey = imagePropertyValues
+      .map((v) => `${v.type ?? ''}:${v.text}`)
+      .join('\x00');
     return {
       cacheKey: `${propertyKey}|${showFileImages}|${embedKey}`,
       load: async () =>
@@ -641,12 +638,12 @@ async function runPooled<T>(
  * Loads images for multiple entries in parallel
  *
  * @param showFileImages - When images found in the file itself (self-image, in-note embeds) may be used
- * @param imageCache - Cache to store the resolved outcome (images, colour, icon or emoji)
+ * @param imageCache - Cache to store the resolved outcome (images, color, icon, html or text)
  */
 export async function loadImagesForEntries(
   entries: Array<{
     file: TFile;
-    imagePropertyValues: unknown[];
+    imagePropertyValues: readonly PropertyValueItem[];
   }>,
   app: App,
   showFileImages: ViewDefaults['showFileImages'],

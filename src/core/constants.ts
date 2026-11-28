@@ -140,14 +140,24 @@ export const TOUCH_PRESS_MIN_VISIBLE_MS = 100;
 /** Context menu click suppression window (ms) — clicks within this window after a context menu event are dropped. */
 export const CONTEXT_MENU_SUPPRESS_MS = 500;
 
-/** JSON prefix for checkbox property markers */
-export const CHECKBOX_MARKER_PREFIX = '{"type":"checkbox"';
+/** Leads every marker string `resolveBasesProperty` builds, so a note's plain text shaped like a marker (from a clipper or an import) never renders as HTML, a picture or a list. NUL alone cannot be trusted: a frontmatter string can hold it (measured: YAML `"\0abc"` parses to a string starting with char 0), so `resolveBasesProperty` strips it from every plain string too. */
+export const MARKER_SENTINEL = '\u0000';
 
-/** JSON prefix for `image()` property value markers (`inline-value-marker.ts`) */
-export const INLINE_IMAGE_MARKER_PREFIX = '{"type":"image"';
+/** Prefix of checkbox property markers */
+export const CHECKBOX_MARKER_PREFIX = MARKER_SENTINEL + '{"type":"checkbox"';
 
-/** JSON prefix for `icon()` property value markers (`inline-value-marker.ts`) */
-export const INLINE_ICON_MARKER_PREFIX = '{"type":"icon"';
+/** Prefix of list property markers */
+export const INLINE_LIST_MARKER_PREFIX =
+  MARKER_SENTINEL + '{"type":"array","items":[';
+
+/** Prefix of `image()` property value markers (`inline-value-marker.ts`) */
+export const INLINE_IMAGE_MARKER_PREFIX = MARKER_SENTINEL + '{"type":"image"';
+
+/** Prefix of `icon()` property value markers (`inline-value-marker.ts`) */
+export const INLINE_ICON_MARKER_PREFIX = MARKER_SENTINEL + '{"type":"icon"';
+
+/** Prefix of `html()` property value markers (`inline-value-marker.ts`) */
+export const INLINE_HTML_MARKER_PREFIX = MARKER_SENTINEL + '{"type":"html"';
 
 /** What an empty property value, and an empty title, shows. */
 export const EMPTY_VALUE_MARKER = '—';

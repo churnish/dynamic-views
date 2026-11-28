@@ -89,8 +89,16 @@ import { hasCardImage } from '../core/virtual-scroll';
 import { releaseCustomClasses } from './change-detection';
 import { swapExclusiveClass } from '../utils/class-swap';
 import { getFileExtInfo } from '../utils/file-extension';
-import { emojiAdvanceUnits, layoutEmojiRun } from '../utils/emoji-value';
-import { appendEmojiGlyphs, getEmojiGlyphGeometry } from '../core/emoji-glyph';
+import {
+  appendEmojiGlyph,
+  appendGlyphRun,
+  appendSymbolGlyph,
+  getEmojiGlyphGeometry,
+  measureTextAdvance,
+} from '../core/emoji-glyph';
+import type { GlyphText } from '../utils/emoji-value';
+import { analyzeHtmlValue, renderHtmlValue } from '../core/html-value';
+import { leadGlyph } from '../core/visual-value';
 import { isClearedImageSrc, resolveInlineImageSrc } from '../core/image';
 import {
   parseInlineValueMarker,
@@ -159,6 +167,8 @@ import {
   CHECKBOX_MARKER_PREFIX,
   CONTEXT_MENU_SUPPRESS_MS,
   EMPTY_VALUE_MARKER,
+  INLINE_LIST_MARKER_PREFIX,
+  MARKER_SENTINEL,
   MAX_MULTI_IMAGES,
   PHONE_CARD_GAP,
   THUMBNAIL_STACK_MULTIPLIER,
@@ -350,6 +360,7 @@ interface LineAndModeValues {
   imageFit?: 'crop' | 'contain';
   subtitlePosition?: 'above' | 'below';
   rightSidePropertyPosition?: ViewDefaults['rightSidePropertyPosition'];
+  cardShadowHoverOnly?: boolean;
   /* Full-render path only: each position parents the marker row differently, so
      a class written ahead of the rebuild would describe DOM that does not exist
      yet. */
@@ -453,6 +464,14 @@ function applyLineAndModeVariables(
       `dynamic-views-icon-position-${values.iconPosition}`
     );
   }
+
+  // A forced toggle writes no class attribute when the class already matches, so an unchanged pass leaves the tree clean like the swaps above.
+  if (values.cardShadowHoverOnly !== undefined) {
+    el.classList.toggle(
+      'dynamic-views-card-shadow-hover-only',
+      values.cardShadowHoverOnly
+    );
+  }
 }
 
 /** Append a formatted date as plain text inside a `span.date-wrapper`. The wrapper is load-bearing: under Truncate long properties, `.has-timestamp-icon > .date-wrapper` is what ellipsizes a date beside its timestamp icon, and a bare text node in that inline-flex span cannot ellipsize. */
@@ -461,7 +480,9 @@ function appendDate(parent: HTMLElement, formatted: string): void {
 }
 
 /**
- * Fill an image surface — cover, thumbnail, poster or backdrop — with an emoji.
+ * Fill an image surface — cover, thumbnail, poster or backdrop — with text drawn whole: `🎉 🔥`, `★★★`, `★ Favorite`, `Favorite`, or an html value's formatted text.
+ *
+ * `text` is what is measured, and `fillContent` draws into the sizing span: the plain text itself, or the html value without its media, whose text `text` then is.
  *
  * Two elements, not one, and that is measured rather than stylistic:
  * `container-type: size` on the surface itself resolves `cqmin` to `0px`,
@@ -471,45 +492,60 @@ function appendDate(parent: HTMLElement, formatted: string): void {
  * font size. The icon arm needs only one element because an SVG sizes on
  * width/height percentages instead.
  */
-function buildImageEmoji(surfaceEl: HTMLElement, emoji: string): void {
+function buildImageEmoji(
+  surfaceEl: HTMLElement,
+  text: string,
+  fillContent: (span: HTMLElement) => void
+): void {
   const box = surfaceEl.createSpan('dynamic-views-image-emoji');
-  // The glyph is sized to fill the box, so a run has to be divided down or it
-  // is N times too wide: it wraps, stacks into a column, and sits left because
-  // a wrapped line is not what `place-items: center` centres. A count rather
-  // than a class — the value can hold any number of glyphs.
+  const geometry = getEmojiGlyphGeometry(surfaceEl);
+  // The text is sized to fill the box, so a long one has to be divided down by its measured width or it overflows: it wraps, stacks into a column, and sits left because a wrapped line is not what `place-items: center` centers. Floored at one em, below which the height cap always wins anyway.
   box.style.setProperty(
     '--dynamic-views-image-emoji-advance',
-    String(Math.max(1, emojiAdvanceUnits(emoji)))
+    String(Math.max(1, Number(measureTextAdvance(surfaceEl, text).toFixed(3))))
+  );
+  // The font the width was measured in, so the text that draws is the one measured whatever font the card inherits.
+  box.style.setProperty(
+    '--dynamic-views-image-emoji-font',
+    geometry.fontFamily
   );
   // The calibrated font size over the reference size: below 1 where the emoji font draws its square larger than the em, as Noto does at 1.10em, so the square matches the Lucide glyph beside it.
   box.style.setProperty(
     '--dynamic-views-emoji-scale',
-    String(getEmojiGlyphGeometry(surfaceEl).fontSize / 100)
+    String(geometry.fontSize / 100)
   );
-  box.createSpan({ text: emoji });
+  fillContent(box.createSpan());
 }
 
-/** What fills a card's image box when its image property resolved to something other than an image — each value validated when the card's content loaded. */
+/** What fills a card's image box when its image property resolved to something other than an image — each value validated when the card's content loaded. `emoji` is any plain text, `html` an html value's raw HTML. */
 interface ImageStandIn {
-  kind: 'color' | 'icon' | 'emoji';
+  kind: 'color' | 'icon' | 'emoji' | 'html';
   value: string;
 }
 
-/** The stand-in a card's image property resolved to, or null for none. Color, then icon, then emoji: content-loader.ts tests them in that order and already leaves at most one set, and the order is restated here so the render cannot drift from it. */
+/** The stand-in a card's image property resolved to, or null for none. Color, then icon, then text, then html: content-loader.ts already leaves at most one set, and the order is restated here so the render cannot drift from it. */
 function resolveImageStandIn(card: CardData): ImageStandIn | null {
   if (card.imageColor) return { kind: 'color', value: card.imageColor };
   if (card.imageIcon) return { kind: 'icon', value: card.imageIcon };
   if (card.imageEmoji) return { kind: 'emoji', value: card.imageEmoji };
+  if (card.imageHtml) return { kind: 'html', value: card.imageHtml };
   return null;
+}
+
+/** Whether a stand-in draws text, plain or html: both share the `image-emoji` surface and the card's `has-image-emoji` class, so every rule that treats the image area's text as text covers both. */
+function isTextStandIn(standIn: ImageStandIn | null): boolean {
+  return standIn?.kind === 'emoji' || standIn?.kind === 'html';
 }
 
 /** Build a stand-in surface — `surfaceClass` names the format's own box, `card-cover`, `card-thumbnail`, `card-poster` or `card-backdrop` — marked with its kind and filled. It takes exactly the box an image would, with no img and none of the affordances one carries. */
 function buildImageStandIn(
   parent: HTMLElement,
   surfaceClass: string,
-  standIn: ImageStandIn
+  standIn: ImageStandIn,
+  app: App
 ): HTMLElement {
-  const surfaceEl = parent.createDiv(`${surfaceClass} image-${standIn.kind}`);
+  const surfaceKind = isTextStandIn(standIn) ? 'emoji' : standIn.kind;
+  const surfaceEl = parent.createDiv(`${surfaceClass} image-${surfaceKind}`);
   switch (standIn.kind) {
     case 'color':
       surfaceEl.style.setProperty('--dynamic-views-image-color', standIn.value);
@@ -518,7 +554,15 @@ function buildImageStandIn(
       setIcon(surfaceEl, standIn.value);
       break;
     case 'emoji':
-      buildImageEmoji(surfaceEl, standIn.value);
+      buildImageEmoji(surfaceEl, standIn.value, (span) =>
+        span.setText(standIn.value)
+      );
+      break;
+    // Without media: the surface's img rules (opacity 0 until .image-ready, absolute, full-surface size) would hide or blow up any picture in the value (measured: opacity 0, 167px wide, in all four formats)
+    case 'html':
+      buildImageEmoji(surfaceEl, analyzeHtmlValue(standIn.value).text, (span) =>
+        renderHtmlValue(span, standIn.value, app, { media: false })
+      );
       break;
   }
   return surfaceEl;
@@ -574,6 +618,7 @@ export function applyViewContainerStyles(
     imageFit: settings.imageFit,
     subtitlePosition: settings.subtitlePosition,
     rightSidePropertyPosition: settings.rightSidePropertyPosition,
+    cardShadowHoverOnly: settings.cardShadowHoverOnly,
     // Through the same resolver the cards use, so the class never says `title`
     // over a view whose cards all stacked their glyph instead. titleProperty is
     // the view-level stand-in for the per-card hasTitle: readBasesSettings blanks
@@ -863,6 +908,8 @@ export function applyCssOnlySettings(
     imageFit,
     subtitlePosition,
     rightSidePropertyPosition,
+    // Tested against `true`, as posterInteractToShowDetails is below: an absent key writes the class off, the default.
+    cardShadowHoverOnly: config.get('cardShadowHoverOnly') === true,
   });
 
   // Recorded outside the poster-static branch too, so re-entering static mode
@@ -1188,31 +1235,56 @@ function prependTitleArea(cardEl: HTMLElement): HTMLElement | null {
   return titleAreaEl;
 }
 
-/** What a card's title icon slot draws. Every kind shares the one `.card-title-icon` span and box. */
+/** What a card's title icon slot draws. Every kind shares the one `.card-title-icon` span, and all but the two runs its square box: a run is the Icon property's whole text at Top or Title, as wide as it draws, and an `htmlRun` an html value's formatted text there. */
 type TitleGlyph =
   | { kind: 'lucide'; id: string }
   | { kind: 'emoji'; value: string }
+  | { kind: 'symbol'; value: string }
+  | { kind: 'run'; value: string }
+  | { kind: 'htmlRun'; value: string }
+  | { kind: 'color'; value: string }
   | { kind: 'image'; src: string };
 
-/** The glyph a card's icon slot draws now: the Icon property's image (its reference resolved through the vault at this draw), emoji or Lucide id, else nothing. CardData holds at most one of the three; an image reference naming no file draws nothing. */
-function resolveTitleGlyph(card: CardData, app: App): TitleGlyph | null {
+/** The glyph a card's icon slot draws now at `position`, the resolved one: the Icon property's image (its reference resolved through the vault at this draw), text, html value, color or Lucide id, else nothing. CardData holds at most one of the five; an image reference naming no file draws nothing. */
+function resolveTitleGlyph(
+  card: CardData,
+  app: App,
+  position: ResolvedSettings['iconPosition']
+): TitleGlyph | null {
   if (card.iconImage) {
     const src = resolveInlineImageSrc(card.iconImage, card.path, app);
     if (src) return { kind: 'image', src };
   }
-  if (card.emoji) return { kind: 'emoji', value: card.emoji };
+  if (card.iconText) return resolveTextGlyph(card.iconText, position);
+  if (card.iconHtml) return resolveHtmlGlyph(card.iconHtml, position);
+  if (card.iconSwatch) return { kind: 'color', value: card.iconSwatch };
   if (card.icon) return { kind: 'lucide', id: card.icon };
   return null;
 }
 
-/** The glyph as `position` draws it: `Left` hangs it in a gutter one icon wide, so an emoji run keeps only its first emoji, the rest would run into the card's text. */
-function glyphForPosition(
-  glyph: TitleGlyph | null,
+/**
+ * What an Icon property text value draws at `position`: the whole text at Top and Title, and its first glyph at Left.
+ *
+ * Top is a row of its own above the title, with the card's width to spare, and Title sits in the title's first line, capped by the stylesheet to part of its width, so `★★★` stays `★★★` at both. Left is a gutter one glyph wide, so it holds a single glyph. A value that is one glyph draws as that glyph wherever it lands, so a lone `🎉` keeps its calibrated svg at Top and Title too. Takes the resolved position, not the stored setting: a titleless card stored at Title draws at Top.
+ */
+function resolveTextGlyph(
+  iconText: GlyphText,
+  position: ResolvedSettings['iconPosition']
+): TitleGlyph {
+  if (position !== 'left' && iconText.text !== iconText.lead.text) {
+    return { kind: 'run', value: iconText.text };
+  }
+  return { kind: iconText.lead.kind, value: iconText.lead.text };
+}
+
+/** What an Icon property html value draws at `position`: its formatted text, without media, at Top and Title, and its text's first glyph at Left, as a text value does. The resolver gives the icon slot only an html value with text, so the glyph is there; a value without one draws nothing. */
+function resolveHtmlGlyph(
+  html: string,
   position: ResolvedSettings['iconPosition']
 ): TitleGlyph | null {
-  if (position !== 'left' || glyph?.kind !== 'emoji') return glyph;
-  const firstEmoji = layoutEmojiRun(glyph.value)[0]?.text;
-  return firstEmoji ? { kind: 'emoji', value: firstEmoji } : glyph;
+  if (position !== 'left') return { kind: 'htmlRun', value: html };
+  const lead = leadGlyph(analyzeHtmlValue(html).text);
+  return lead ? { kind: lead.kind, value: lead.text } : null;
 }
 
 /** The `data-glyph` key naming what a slot holds, so a redraw of the same glyph is skipped. */
@@ -1222,9 +1294,28 @@ function titleGlyphKey(glyph: TitleGlyph): string {
       return `lucide:${glyph.id}`;
     case 'emoji':
       return `emoji:${glyph.value}`;
+    case 'symbol':
+      return `symbol:${glyph.value}`;
+    case 'run':
+      return `run:${glyph.value}`;
+    case 'htmlRun':
+      return `html:${glyph.value}`;
+    case 'color':
+      return `color:${glyph.value}`;
     case 'image':
       return `image:${glyph.src}`;
   }
+}
+
+/** Append a filled circle of `color` to `parent`: Lucide's own 24-unit grid with the circle on its 20-unit live area, so the swatch takes the box and the footprint a Lucide icon does, and the CSS that sizes every slot svg sizes it. */
+function appendColorSwatch(parent: HTMLElement, color: string): void {
+  const svg = parent.createSvg('svg', {
+    cls: 'dynamic-views-icon-swatch',
+    attr: { viewBox: '0 0 24 24' },
+  });
+  // A per-card value, as the image property's color fill writes its own
+  svg.style.setProperty('--dynamic-views-icon-swatch-color', color);
+  svg.createSvg('circle', { attr: { cx: 12, cy: 12, r: 10 } });
 }
 
 /** Remove `el`, stripping every img under it first: a detached img keeps downloading to completion. */
@@ -1237,14 +1328,20 @@ function removeReleasingImages(el: Element): void {
 function fillTitleGlyph(
   iconEl: HTMLElement,
   glyph: TitleGlyph,
+  app: App,
   onImageError: () => void,
   signal?: AbortSignal
 ): void {
+  // Ahead of the key test: the slot span is reused when the glyph changes kind, and the stylesheet caps a run's width at Title by this class
+  iconEl.classList.toggle(
+    'is-run',
+    glyph.kind === 'run' || glyph.kind === 'htmlRun'
+  );
   const key = titleGlyphKey(glyph);
   if (iconEl.dataset.glyph === key) return;
   // A detached img keeps downloading to completion, so the outgoing one is released before it leaves.
   releaseCardImages(iconEl);
-  // Real setIcon removes only the first child, which would leave the rest of an emoji run beside the new glyph.
+  // Real setIcon removes only the first child, so emptying first is what keeps one kind from inheriting another's children.
   iconEl.empty();
   iconEl.dataset.glyph = key;
   switch (glyph.kind) {
@@ -1252,7 +1349,23 @@ function fillTitleGlyph(
       setIcon(iconEl, glyph.id);
       break;
     case 'emoji':
-      appendEmojiGlyphs(iconEl, glyph.value);
+      appendEmojiGlyph(iconEl, glyph.value);
+      break;
+    case 'symbol':
+      appendSymbolGlyph(iconEl, glyph.value);
+      break;
+    case 'run':
+      appendGlyphRun(iconEl, glyph.value);
+      break;
+    case 'htmlRun': {
+      // Created from the value's text, so the run's measured font and scale are written as for plain text, then filled with the formatted text instead
+      const runEl = appendGlyphRun(iconEl, analyzeHtmlValue(glyph.value).text);
+      runEl.empty();
+      renderHtmlValue(runEl, glyph.value, app, { media: false });
+      break;
+    }
+    case 'color':
+      appendColorSwatch(iconEl, glyph.value);
       break;
     case 'image': {
       const img = appendImage(iconEl, glyph.src, {
@@ -1276,10 +1389,10 @@ function fillTitleGlyph(
  * Append the title's leading markers to `parent`: the glyph, then the extension
  * badge.
  *
- * The caller resolves the glyph through `resolveTitleGlyph`. Every kind —
- * Lucide icon, emoji or image — draws into the one `.card-title-icon` span, so
- * the emoji is no longer an element of its own and there is never a second
- * glyph to gate.
+ * The caller resolves the glyph through `resolvePromotedMarkers`. Every kind —
+ * Lucide icon, emoji, symbol, text or html run, color or image — draws into the one
+ * `.card-title-icon` span, so the emoji is no longer an element of its own and
+ * there is never a second glyph to gate.
  *
  * Shared by the title's two build sites and by the promoted marker slot, so all
  * three carry the same elements in the same order. Setting-agnostic on purpose:
@@ -1295,6 +1408,7 @@ function appendTitleMarkers(
   parent: HTMLElement,
   glyph: TitleGlyph | null,
   extInfo: { ext: string } | null,
+  app: App,
   onImageError: () => void,
   signal: AbortSignal
 ): void {
@@ -1302,6 +1416,7 @@ function appendTitleMarkers(
     fillTitleGlyph(
       parent.createSpan({ cls: 'card-title-icon' }),
       glyph,
+      app,
       onImageError,
       signal
     );
@@ -1324,9 +1439,9 @@ function appendTitleMarkers(
  * a side of the card and are meaningful with or without a title, which is why the
  * setting's row is no longer hidden on a titleless view.
  *
- * The one authority for that fallback. Both the container's position class and the
- * marker row's ancestry derive from this, so neither can describe a placement the
- * other did not take.
+ * The one authority for that fallback. The container's position class, the
+ * marker row's ancestry and whether a text value draws whole all derive from
+ * this, so none can describe a placement another did not take.
  */
 function resolveIconPosition(
   iconPosition: ResolvedSettings['iconPosition'],
@@ -1336,12 +1451,16 @@ function resolveIconPosition(
 }
 
 /**
- * Whether a card promotes its title glyph out of the title line into a row of its
- * own, and the position it resolved to. WHERE that row then hangs is
- * `ensureMarkerRow`'s business, not this function's.
+ * The position a card's glyph resolved to, the glyph it draws there, and whether
+ * it promotes out of the title line into a row of its own. WHERE that row then
+ * hangs is `ensureMarkerRow`'s business, not this function's.
  *
  * One authority for the render path and the in-place update path, so the two
- * cannot disagree about whether the row exists.
+ * cannot disagree about whether the row exists, or about what it draws.
+ *
+ * The position comes first because the glyph depends on it: a text or html
+ * value draws whole at Top and Title and as its first glyph at Left
+ * (`resolveTextGlyph`, `resolveHtmlGlyph`).
  *
  * Every position but `Title` promotes, and `Title` on a titleless card has already
  * become `Top` by the time the test runs — so the single comparison below covers
@@ -1352,16 +1471,23 @@ function resolveIconPosition(
  * keeps a card whose only marker is the badge out of the promoted path entirely,
  * so it can never hold a row that Show file type badge, when off, then hides.
  *
- * Reads the glyph the caller resolved, not the card: an image reference naming no
- * file resolves to nothing, so it never builds an empty row.
+ * Tests the resolved glyph, not the card: an image reference naming no file
+ * resolves to nothing, so it never builds an empty row.
  */
 function resolvePromotedMarkers(
-  glyph: TitleGlyph | null,
+  card: CardData,
+  app: App,
   hasTitle: boolean,
   settings: Pick<ResolvedSettings, 'iconPosition'>
-): { show: boolean; position: ResolvedSettings['iconPosition'] } {
+): {
+  glyph: TitleGlyph | null;
+  show: boolean;
+  position: ResolvedSettings['iconPosition'];
+} {
   const position = resolveIconPosition(settings.iconPosition, hasTitle);
+  const glyph = resolveTitleGlyph(card, app, position);
   return {
+    glyph,
     position,
     show: position !== 'title' && !!glyph,
   };
@@ -1464,52 +1590,37 @@ function ensureMarkerRow(
  * Property ids whose text is already rendered elsewhere on the card, and so must
  * not also appear as a property row.
  *
- * Membership rule: the card already consumes this property's value for something
- * other than a property row. The title and subtitle show it as the card's heading,
- * the text preview as prose, the URL button as a link, the image property as a
- * picture, the icon property as a glyph. Membership is also unconditional —
- * setting one of those declares the property's role, so the row is dropped whether
- * or not the value actually renders. Making it conditional on the other rendering
- * having failed would tie the row's presence to async load state and change card
- * height after render, which is layout shift for a corner case.
+ * Membership rule: the card already prints this property's own text somewhere
+ * other than a property row — the title and subtitle as the card's heading, the
+ * text preview as prose. These three are the text roles, the only settings
+ * gated on the view displaying their property. Membership is unconditional —
+ * setting one declares the property's role, so the row is dropped whether or
+ * not the value actually renders. Making it conditional on the other rendering
+ * having failed would tie the row's presence to async load state and change
+ * card height after render, which is layout shift for a corner case.
  *
- * That rule SUPERSEDES #437, which kept the image property's row on the narrower
- * "renders the property's **text**" boundary and on the argument that a broken
- * reference would otherwise leave the value invisible. Both pickers now offer only
- * properties the view displays, so choosing one is a deliberate act on a visible
- * row, and the row it leaves behind would print `#8a3324` or `party-popper` beside
- * the very swatch or glyph it produced. Do not restore the old behavior from that
- * issue.
+ * The image, icon and URL properties are deliberately NOT members: each picker
+ * accepts any property, displayed or not, so the Properties menu alone decides
+ * whether that property also shows as a row — a property in the view's order
+ * shows as a row and also drives the image, glyph or URL button.
  *
  * The subtitle needs no title test of its own: `readBasesSettings` blanks it
  * whenever the title is empty, so an inert subtitle never reaches here.
  *
- * Every member is a single property name, the image and icon ones included:
- * `readBasesSettings` reduces a hand-edited comma value to its first name before
- * it gets here, matching what the card actually read.
- *
  * Ids are compared against `CardData.properties[].name`, which comes straight from
- * `config.getOrder()` — so both sides are the qualified form (`note.image`), never
+ * `config.getOrder()` — so both sides are the qualified form (`note.title`), never
  * the bare one.
  */
 export function getPropertiesRenderedElsewhere(
   settings: Pick<
     ResolvedSettings,
-    | 'titleProperty'
-    | 'subtitleProperty'
-    | 'textPreviewProperty'
-    | 'urlProperty'
-    | 'imageProperty'
-    | 'iconProperty'
+    'titleProperty' | 'subtitleProperty' | 'textPreviewProperty'
   >
 ): Set<string> {
   const excluded = new Set<string>();
   if (settings.titleProperty) excluded.add(settings.titleProperty);
   if (settings.subtitleProperty) excluded.add(settings.subtitleProperty);
   if (settings.textPreviewProperty) excluded.add(settings.textPreviewProperty);
-  if (settings.urlProperty) excluded.add(settings.urlProperty);
-  if (settings.imageProperty) excluded.add(settings.imageProperty);
-  if (settings.iconProperty) excluded.add(settings.iconProperty);
   return excluded;
 }
 
@@ -1554,8 +1665,12 @@ interface CardRenderContext {
   readonly canHover: boolean;
   /** `canPrimaryHover()` — whether a poster with interact-to-show-details waits for hover intent before it reveals. */
   readonly canPrimaryHover: boolean;
-  /** `computeInvertPairs()` output and the property names it was computed for. */
-  invertPairs: { names: readonly string[]; pairs: Map<number, number> } | null;
+  /** `computeInvertPairs()` output and the property names and text preview index it was computed for. */
+  invertPairs: {
+    names: readonly string[];
+    boundaryIndex: number;
+    pairs: Map<number, number>;
+  } | null;
   /** `--anim-duration-moderate` in ms, or undefined when unset or not positive so the navigators fall back to their own default. Null until the first multi-image surface reads it. */
   animDurationModerate: number | undefined | null;
 }
@@ -1585,18 +1700,28 @@ function animDurationFor(
 /** `computeInvertPairs()` for a card's rows, reused while its property names match the ones last computed — every card in a render normally carries the same row list. */
 function invertPairsFor(
   context: CardRenderContext,
-  props: CardData['properties']
+  props: CardData['properties'],
+  boundaryIndex: number
 ): Map<number, number> {
   const cached = context.invertPairs;
   if (
     cached &&
+    cached.boundaryIndex === boundaryIndex &&
     cached.names.length === props.length &&
     cached.names.every((name, i) => name === props[i].name)
   ) {
     return cached.pairs;
   }
-  const pairs = computeInvertPairs(props, context.invertPairingSet);
-  context.invertPairs = { names: props.map((prop) => prop.name), pairs };
+  const pairs = computeInvertPairs(
+    props,
+    context.invertPairingSet,
+    boundaryIndex
+  );
+  context.invertPairs = {
+    names: props.map((prop) => prop.name),
+    boundaryIndex,
+    pairs,
+  };
   return pairs;
 }
 
@@ -2790,16 +2915,16 @@ export class SharedCardRenderer {
     const handleDrag = createCardDragHandler(this.app, card.path);
 
     const hasTitle = !!displayTitle;
-    // Resolved once per draw, so every slot this render builds shows the same glyph — an icon image reference resolves through the vault here, at each draw.
-    const resolvedGlyph = resolveTitleGlyph(card, this.app);
     const onIconImageError = () =>
       this.dropFailedIconImage(cardEl, card, settings);
-    // Whether the glyph moves out of the title line and into a row of its own.
-    // Resolved above renderTitleContent, not beside createTitleArea, because the
-    // title's two build sites read it to decide whether to emit a glyph at all —
-    // exactly one container may hold it.
-    const promoted = resolvePromotedMarkers(resolvedGlyph, hasTitle, settings);
-    const titleGlyph = glyphForPosition(resolvedGlyph, promoted.position);
+    // The glyph, and whether it moves out of the title line and into a row of
+    // its own. Resolved once per draw, so every slot this render builds shows
+    // the same glyph — an icon image reference resolves through the vault here,
+    // at each draw. Resolved above renderTitleContent, not beside
+    // createTitleArea, because the title's two build sites read it to decide
+    // whether to emit a glyph at all — exactly one container may hold it.
+    const promoted = resolvePromotedMarkers(card, this.app, hasTitle, settings);
+    const titleGlyph = promoted.glyph;
 
     // Helper to render title content into a container
     const renderTitleContent = (titleEl: HTMLElement) => {
@@ -2831,6 +2956,7 @@ export class SharedCardRenderer {
           link,
           promoted.show ? null : titleGlyph,
           extInfo,
+          this.app,
           onIconImageError,
           signal
         );
@@ -3078,7 +3204,7 @@ export class SharedCardRenderer {
           link.createSpan({ cls: 'card-title-ext-suffix', text: extSuffix });
         }
       } else {
-        // Render as plain text span (line-clamp host for truncation)
+        // Render as plain text span (the clamped block inside .card-title)
         const titleSpan = titleEl.createSpan({
           cls: 'card-title-text',
           attr: { 'data-ext': extNoDot },
@@ -3087,6 +3213,7 @@ export class SharedCardRenderer {
           titleSpan,
           promoted.show ? null : titleGlyph,
           extInfo,
+          this.app,
           onIconImageError,
           signal
         );
@@ -3136,12 +3263,12 @@ export class SharedCardRenderer {
     }
 
     // Card-level twins of the .image-icon and .image-emoji surface markers. The
-    // forced-tint text overrides in card/_poster.scss and card/_backdrop.scss
-    // key on the card class alone, and neither surface is a tinted one — so they
-    // have to be able to exclude both, and :has() is barred on card-quantity
-    // selectors.
+    // poster's forced-tint text overrides in card/_poster.scss key on the card
+    // class alone, and the poster tints neither surface — so they have to be
+    // able to exclude both, and :has() is barred on card-quantity selectors. An html value draws text on the .image-emoji surface, so it
+    // carries the text class.
     cardEl.classList.toggle('has-image-icon', standIn?.kind === 'icon');
-    cardEl.classList.toggle('has-image-emoji', standIn?.kind === 'emoji');
+    cardEl.classList.toggle('has-image-emoji', isTextStandIn(standIn));
 
     // Check if a subtitle will be rendered — hasTitle is resolved further up,
     // where renderTitleContent needs it.
@@ -3266,7 +3393,12 @@ export class SharedCardRenderer {
 
     // POSTER, stand-in: its own branch rather than a widened `hasImage`, which is read from the URL list — forcing it true would emit an img with an undefined src and run the backdrop loader over an empty list
     if (format === 'poster' && standIn) {
-      const bgWrapper = buildImageStandIn(cardEl, 'card-poster', standIn);
+      const bgWrapper = buildImageStandIn(
+        cardEl,
+        'card-poster',
+        standIn,
+        this.app
+      );
       cardEl.classList.add('has-poster');
       // Built for every stand-in, since the fade mode's veil lives in it, and after the fill: setIcon clears the parent's first child when it is not already the wanted SVG, so a gradient built first would be deleted
       bgWrapper.createDiv('poster-gradient');
@@ -3290,7 +3422,7 @@ export class SharedCardRenderer {
 
     // BACKDROP, stand-in — see the poster stand-in branch for why it is separate
     if (format === 'backdrop' && standIn) {
-      buildImageStandIn(cardEl, 'card-backdrop', standIn);
+      buildImageStandIn(cardEl, 'card-backdrop', standIn, this.app);
       cardEl.classList.add('has-backdrop');
     }
 
@@ -3355,7 +3487,7 @@ export class SharedCardRenderer {
             setIcon(indicator, 'lucide-copy');
           }
         } else if (standIn) {
-          buildImageStandIn(previewsEl, 'card-thumbnail', standIn);
+          buildImageStandIn(previewsEl, 'card-thumbnail', standIn, this.app);
         } else {
           previewsEl.createDiv('card-thumbnail-placeholder');
           // Only a placeholder child — mark for CSS targeting
@@ -3403,6 +3535,7 @@ export class SharedCardRenderer {
           markerRowEl,
           titleGlyph,
           null,
+          this.app,
           onIconImageError,
           signal
         );
@@ -3674,7 +3807,7 @@ export class SharedCardRenderer {
 
     if (standIn) {
       cardEl.classList.add('has-cover');
-      buildImageStandIn(coverWrapper, 'card-cover', standIn);
+      buildImageStandIn(coverWrapper, 'card-cover', standIn, this.app);
       return;
     }
 
@@ -4260,7 +4393,8 @@ export class SharedCardRenderer {
    * the row is the only thing that could carry the change.
    *
    * Resolved against the full chain rather than card.icon alone: the Icon
-   * property may hold an image or an emoji as well as a Lucide icon.
+   * property may hold an image, text, an html value or a color as well as a
+   * Lucide icon.
    */
   private updateTitleIcon(
     cardEl: HTMLElement,
@@ -4269,10 +4403,9 @@ export class SharedCardRenderer {
   ): void {
     // hasTitle from the DOM rather than from settings: the title element is
     // exactly what the render path promoted against.
-    const resolvedGlyph = resolveTitleGlyph(card, this.app);
     const hasTitle = !!cardEl.querySelector('.card-title');
-    const promoted = resolvePromotedMarkers(resolvedGlyph, hasTitle, settings);
-    const glyph = glyphForPosition(resolvedGlyph, promoted.position);
+    const promoted = resolvePromotedMarkers(card, this.app, hasTitle, settings);
+    const glyph = promoted.glyph;
     const titleTextEl = cardEl.querySelector<HTMLElement>('.card-title-text');
     let markerRowEl = cardEl.querySelector<HTMLElement>('.card-title-markers');
 
@@ -4327,7 +4460,7 @@ export class SharedCardRenderer {
       cls: 'card-title-icon',
       prepend: true,
     });
-    fillTitleGlyph(iconEl, glyph, () =>
+    fillTitleGlyph(iconEl, glyph, this.app, () =>
       this.dropFailedIconImage(cardEl, card, settings)
     );
   }
@@ -4393,6 +4526,8 @@ export class SharedCardRenderer {
     if (oldCard?.imageIcon !== newCard.imageIcon) return true;
     // And once more for the emoji, which occupies the same slot as all three.
     if (oldCard?.imageEmoji !== newCard.imageEmoji) return true;
+    // And for an html value, the fifth stand-in in that slot.
+    if (oldCard?.imageHtml !== newCard.imageHtml) return true;
     const oldUrl = oldCard?.imageUrl;
     const newUrl = newCard.imageUrl;
     if (!oldUrl && !newUrl) return false;
@@ -4759,7 +4894,7 @@ export class SharedCardRenderer {
     const excludeSet = context.renderedElsewhere;
 
     // Find text preview property position in the original property list (before filtering)
-    // Used for position-based top/bottom split
+    // Used for position-based top/bottom split, and as the boundary between the two pairing runs: no pair straddles it, so every set lands wholly above or below the text preview
     const textPreviewIndex = settings.textPreviewProperty
       ? props.findIndex((p) => p.name === settings.textPreviewProperty)
       : -1;
@@ -4776,7 +4911,7 @@ export class SharedCardRenderer {
       const prop = props[idx];
       // Empty-name properties are padding slots — exclude them
       if (!prop.name) continue;
-      // Skip properties rendered elsewhere (text preview, URL button)
+      // Skip properties rendered elsewhere (text preview, title, subtitle)
       if (excludeSet.has(prop.name)) continue;
       const stringValue = typeof prop.value === 'string' ? prop.value : null;
       if (
@@ -4808,7 +4943,7 @@ export class SharedCardRenderer {
     // Pre-compute pairs when showPropertiesSideBySide OFF
     const invertPairs = settings.showPropertiesSideBySide
       ? null
-      : invertPairsFor(context, props);
+      : invertPairsFor(context, props, textPreviewIndex);
 
     let i = 0;
     while (i < visibleProps.length) {
@@ -4821,7 +4956,12 @@ export class SharedCardRenderer {
         shouldPair =
           next !== null &&
           !invertPairingSet.has(current.name) &&
-          !invertPairingSet.has(next.name);
+          !invertPairingSet.has(next.name) &&
+          !(
+            textPreviewIndex >= 0 &&
+            current.originalIndex < textPreviewIndex &&
+            next.originalIndex > textPreviewIndex
+          );
       } else if (invertPairs) {
         // OFF: check pre-computed pairs (uses original indices)
         shouldPair =
@@ -5036,9 +5176,11 @@ export class SharedCardRenderer {
     }
 
     // Handle array properties - render as individual spans with separators
-    if (stringValue.startsWith('{"type":"array","items":[')) {
+    if (stringValue.startsWith(INLINE_LIST_MARKER_PREFIX)) {
       try {
-        const arrayData = JSON.parse(stringValue) as {
+        const arrayData = JSON.parse(
+          stringValue.slice(MARKER_SENTINEL.length)
+        ) as {
           type: string;
           items: string[];
         };
@@ -5054,12 +5196,11 @@ export class SharedCardRenderer {
             context.listSeparator,
             (itemEl, item) => {
               const itemValue = parseInlineValueMarker(item);
-              if (
-                itemValue &&
-                this.appendInlineValue(itemEl, itemValue, card, signal, role)
-              ) {
-                return true;
-              }
+              const drawn = itemValue
+                ? this.appendInlineValue(itemEl, itemValue, card, signal, role)
+                : null;
+              // Only a picture drops the separators beside it: an html value is text, and keeps them
+              if (drawn !== null) return drawn === 'picture';
               this.renderTextWithLinks(
                 itemEl,
                 itemValue?.text ?? item,
@@ -5079,7 +5220,9 @@ export class SharedCardRenderer {
     // Handle checkbox properties - render as native Obsidian checkbox
     if (stringValue.startsWith(CHECKBOX_MARKER_PREFIX)) {
       try {
-        const checkboxData = JSON.parse(stringValue) as {
+        const checkboxData = JSON.parse(
+          stringValue.slice(MARKER_SENTINEL.length)
+        ) as {
           type: string;
           checked?: boolean;
           indeterminate?: boolean;
@@ -5132,11 +5275,17 @@ export class SharedCardRenderer {
       }
     }
 
-    // An image() or icon() value draws in place of its text. The early return also keeps a picture-only row clear of the empty-text removal at the end.
+    // An image() or icon() value draws in place of its text, and an html() value as formatted text. The early return also keeps a picture-only row clear of the empty-text removal at the end.
     const inlineValue = parseInlineValueMarker(stringValue);
     if (
       inlineValue &&
-      this.appendInlineValue(propertyContent, inlineValue, card, signal, role)
+      this.appendInlineValue(
+        propertyContent,
+        inlineValue,
+        card,
+        signal,
+        role
+      ) !== null
     ) {
       return;
     }
@@ -5372,9 +5521,9 @@ export class SharedCardRenderer {
   }
 
   /**
-   * Draws an `image()` or `icon()` value into `parent`: a row's or subtitle's `.property-content`, or a list item.
+   * Draws an `image()`, `icon()` or `html()` value into `parent`: a row's or subtitle's `.property-content`, or a list item. The subtitle never holds an html value: `resolveBasesProperty` gives it the value's plain text instead.
    * @param role - Decides whether the text an image falls back to keeps its newlines, as the generic branch of `renderPropertyContent` does
-   * @returns False when nothing was drawn, so the caller renders `value.text`
+   * @returns `'picture'` for an image or icon, `'text'` for an html value, which draws as text and keeps a list's separators, or null when nothing was drawn, so the caller renders `value.text`
    */
   private appendInlineValue(
     parent: HTMLElement,
@@ -5382,13 +5531,29 @@ export class SharedCardRenderer {
     card: CardData,
     signal: AbortSignal,
     role: PropertyContentRole
-  ): boolean {
+  ): 'picture' | 'text' | null {
+    if (value.type === 'html') {
+      const htmlEl = renderHtmlValue(parent, value.text, this.app, {
+        media: true,
+      });
+      // The row guard holds headings, inline font sizes and leftover blocks to one row
+      parent.closest('.property-content')?.classList.add('has-html-value');
+      // As for an image() value: a still-loading img is 0 wide, so the row's gradient pass re-measures once it has width
+      for (const img of Array.from(htmlEl.querySelectorAll('img'))) {
+        if (img.complete) continue;
+        img.addEventListener('load', () => this.queueImageChange(img), {
+          once: true,
+          signal,
+        });
+      }
+      return 'text';
+    }
     if (value.type === 'icon') {
       setIcon(parent.createSpan('property-icon'), value.name);
-      return true;
+      return 'picture';
     }
     const src = resolveInlineImageSrc(value.reference, card.path, this.app);
-    if (!src) return false;
+    if (!src) return null;
     // draggable false, like every plugin img, so a long press lifts the card rather than a bare image. Built outside any image embed, so no image viewer trigger is wired.
     const img = appendImage(parent, src, {
       cls: 'property-image',
@@ -5428,7 +5593,7 @@ export class SharedCardRenderer {
       },
       { once: true, signal }
     );
-    return true;
+    return 'picture';
   }
 
   /** One anchor per tag, opening the tag on click and dragging as it. Row-only — a subtitle tag list renders as plain text instead, see renderPropertyContent. */

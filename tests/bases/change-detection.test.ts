@@ -1152,6 +1152,24 @@ describe('rightSidePropertyPosition — CSS fast path', () => {
   });
 });
 
+describe('cardShadowHoverOnly — CSS fast path', () => {
+  // The container class alone repaints every card's shadow; a full render would clear the caches and scroll a view past its first batch back to the top
+  it('is CSS-only and leaves the settings hash alone', () => {
+    expect(CSS_ONLY_SETTINGS_KEYS.has('cardShadowHoverOnly')).toBe(true);
+    const before = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({ cardShadowHoverOnly: false }),
+      })
+    );
+    const after = computeRenderHashes(
+      makeParams({
+        settings: makeSettings({ cardShadowHoverOnly: true }),
+      })
+    );
+    expect(after.settingsHash).toBe(before.settingsHash);
+  });
+});
+
 describe('embeddedHeight — render path', () => {
   // Its cap is only a CSS variable, but it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read
   it('stays off the CSS-only fast path and moves the settings hash', () => {

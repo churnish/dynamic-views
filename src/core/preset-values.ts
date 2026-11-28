@@ -109,7 +109,6 @@ export type PresetSettingKey =
   | 'cardBackgroundColor'
   | 'cardBorderColor'
   | 'cardShadowDepth'
-  | 'cardShadowDepthHover'
   | 'cardShadowColor'
   | 'viewBackgroundColor';
 

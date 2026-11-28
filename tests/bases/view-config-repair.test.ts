@@ -23,6 +23,7 @@ const SHIPPED_VIEW_KEYS: readonly string[] = [
   'cardShadowColorProperty',
   'cardShadowDepth',
   'cardShadowDepthHover',
+  'cardShadowHoverOnly',
   'cardSize',
   'cssclasses',
   'embeddedHeight',
@@ -705,11 +706,11 @@ describe('planViewConfigRepair — colour keys', () => {
     const view = repairedGrid({
       ...baseView,
       titleColor: 'purple',
-      cardShadowDepthHover: 'soft',
+      cardShadowDepth: 'soft',
     });
 
     expect(view.titleColor).toBe('purple');
-    expect(view.cardShadowDepthHover).toBe('soft');
+    expect(view.cardShadowDepth).toBe('soft');
   });
 
   it('strips a colour equal to its default', () => {

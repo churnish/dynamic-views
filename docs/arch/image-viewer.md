@@ -529,7 +529,7 @@ Because these maps are module-scope, a probe that removes a clone with `el.remov
 |---|---|---|
 | 1. Immediately | `data-closing` on the clone; the `viewerListenerCleanups` entry; the composed `viewerCleanupFns` entry (which cancels any open animation and, through the gesture cleanup, drops `is-grabbing` from the clone) | Keys, clicks and gestures must not survive the frame the close starts on. Map entries are **not** deleted yet |
 | 2. Animate | The shrink back into the card, the chrome fading out alone over a picture still downloading, or nothing — see [Close skip conditions](#close-skip-conditions) | |
-| 3. `runTeardown()` | `cloneEl.remove()`; then the history-back release; then `viewer-active` removal and the `data-viewer-dismissing` flag with its timer; then the desktop focus return; then the map deletions; then `restoreViewerSource()` | |
+| 3. `runTeardown()` | `cloneEl.remove()`; then the history-back release; then `viewer-active` removal and the `data-viewer-dismissing` flag with its timer, which `isViewerDismissing()` reads for `setupTouchPress` and the keyboard-nav container's focusin handler; then the desktop focus return; then the map deletions; then `restoreViewerSource()` | |
 
 Two orderings inside stage 3 are load-bearing. Whether the clone held focus is read before the removal, which drops focus to the body, so the desktop return knows whether to hand it back. And the dismiss flag is armed here rather than at stage 1 so its window covers the moment the card becomes reachable again, not the moment the overlay started animating away.
 

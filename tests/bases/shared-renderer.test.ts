@@ -201,7 +201,7 @@ import {
 import { installFakeRaf, type FakeRaf } from '../helpers/frame-queue';
 import { showFileContextMenu } from '../../src/core/context-menu';
 import { VIEW_DEFAULTS } from '../../src/constants';
-import { COMPACT_BREAKPOINT } from '../../src/core/constants';
+import { COMPACT_BREAKPOINT, MARKER_SENTINEL } from '../../src/core/constants';
 import {
   hasStaleResponsiveClasses,
   markStaleResponsiveClasses,
@@ -253,6 +253,13 @@ function mountView(options: { embedClass?: string } = {}): {
 /** Only `file.basename` is read, and only when the title property carries an extension. */
 const NOTE_ENTRY = { file: { basename: 'Note' } } as unknown as BasesEntry;
 
+/** The `iconText` the data transform stores for an Icon property value opening with an emoji or symbol: the whole `text`, led by `lead`. */
+const iconText = (
+  text: string,
+  lead: string,
+  kind: 'emoji' | 'symbol'
+): CardData['iconText'] => ({ text, lead: { kind, text: lead } });
+
 /**
  * The `app` surface renderCard binds its handlers to. Every handler that would touch these is bound but never fired unless a test fires it.
  *
@@ -264,6 +271,8 @@ function makeRenderApp() {
     workspace: { trigger: vi.fn() },
     vault: { getAbstractFileByPath: vi.fn() },
     keymap: { pushScope: vi.fn(), popScope: vi.fn() },
+    // What an html() value's draw calls on the span it drew into
+    fixFileLinks: vi.fn(),
   };
 }
 
@@ -806,6 +815,57 @@ describe('Structural content classes', () => {
   });
 });
 
+describe('renderCard — pairing around the text preview property', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(stubPropertyRendering);
+
+  /** One property before the text preview property and two after it: today's walk would pair the first two across it. */
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [
+        { name: 'note.status', value: 'Active' },
+        { name: 'note.summary', value: 'Body' },
+        { name: 'note.author', value: 'Ann' },
+        { name: 'note.year', value: '2026' },
+      ],
+    }) as unknown as CardData;
+
+  /** Each property container's layout: a pair as its field classes joined with `+`, an unpaired field as its class. */
+  function layout(textPreviewProperty: string): string[][] {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      viewSettings({ showPropertiesSideBySide: true, textPreviewProperty })
+    );
+    return [...el.querySelectorAll<HTMLElement>('.card-properties')].map(
+      (props) =>
+        [...props.children].map((child) =>
+          child.classList.contains('property-pair')
+            ? [...child.children].map((field) => field.classList[1]).join('+')
+            : child.classList[1]
+        )
+    );
+  }
+
+  it('never pairs properties on opposite sides of it', () => {
+    expect(layout('note.summary')).toEqual([
+      ['property-1'],
+      ['property-3+property-4'],
+    ]);
+  });
+
+  it('pairs as before when the text preview property is not in the list', () => {
+    expect(layout('note.missing')).toEqual([
+      ['property-1+property-2', 'property-3+property-4'],
+    ]);
+  });
+});
+
 describe('renderCard — names-above', () => {
   const app = makeRenderApp();
   const container = useCardContainer();
@@ -862,6 +922,48 @@ describe('renderCard — names-above', () => {
     for (const el of propertyContainers('hide')) {
       expect(el.classList.contains('names-above')).toBe(false);
     }
+  });
+});
+
+describe('renderCard — image, icon and URL property rows', () => {
+  const app = makeRenderApp();
+  const container = useCardContainer();
+
+  beforeEach(stubPropertyRendering);
+
+  const cardData = () =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [
+        { name: 'note.cover', value: 'cover.png' },
+        { name: 'note.glyph', value: 'star' },
+        { name: 'note.link', value: 'https://example.com' },
+        { name: 'note.author', value: 'Ann' },
+      ],
+    }) as unknown as CardData;
+
+  // A property in the view's order shows as a row and also drives the image, glyph or URL button.
+  it('renders the row of each property the image, icon and URL settings name', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData(),
+      NOTE_ENTRY,
+      viewSettings({
+        imageProperty: 'note.cover',
+        iconProperty: 'note.glyph',
+        urlProperty: 'note.link',
+      })
+    );
+    const rows = [
+      ...el.querySelectorAll<HTMLElement>('.card-properties > .property'),
+    ].map((row) => row.classList[1]);
+    expect(rows).toEqual([
+      'property-1',
+      'property-2',
+      'property-3',
+      'property-4',
+    ]);
   });
 });
 
@@ -1221,12 +1323,7 @@ describe('updateCardContent — URL button', () => {
 describe('getPropertiesRenderedElsewhere', () => {
   type Excludable = Pick<
     ResolvedSettings,
-    | 'titleProperty'
-    | 'subtitleProperty'
-    | 'textPreviewProperty'
-    | 'urlProperty'
-    | 'imageProperty'
-    | 'iconProperty'
+    'titleProperty' | 'subtitleProperty' | 'textPreviewProperty'
   >;
 
   const settings = (over: Partial<ResolvedSettings> = {}): Excludable => ({
@@ -1257,38 +1354,14 @@ describe('getPropertiesRenderedElsewhere', () => {
     expect(excluded.has('note.description')).toBe(true);
   });
 
-  it('excludes the URL property', () => {
-    const excluded = getPropertiesRenderedElsewhere(
-      settings({ urlProperty: 'note.url' })
-    );
-    expect(excluded.has('note.url')).toBe(true);
-  });
-
-  // Supersedes #437, which kept this row on the narrower "renders the property's
-  // text" rule. The rule is now "the card consumes the value for something other
-  // than a row", which a picture meets.
-  it('excludes the image property', () => {
-    const excluded = getPropertiesRenderedElsewhere(
-      settings({ imageProperty: 'note.image' })
-    );
-    expect(excluded.has('note.image')).toBe(true);
-  });
-
-  it('excludes the icon property', () => {
-    const excluded = getPropertiesRenderedElsewhere(
-      settings({ iconProperty: 'note.icon' })
-    );
-    expect(excluded.has('note.icon')).toBe(true);
-  });
-
-  // One setting names one property. readBasesSettings reduces a hand-edited
-  // comma value to its first name, so only that name reaches here — and only
-  // that name loses its row, because only it was read.
-  it('excludes only the single name a reduced image value carries', () => {
-    const excluded = getPropertiesRenderedElsewhere(
-      settings({ imageProperty: 'note.swatch' })
-    );
-    expect([...excluded]).toEqual(['note.swatch']);
+  // Only the three text roles print the property's own text where a row would. The image, icon and URL pickers accept any property, so whether that property also shows as a row is the Properties menu's call alone.
+  it.each([
+    ['urlProperty', 'note.url'],
+    ['imageProperty', 'note.image'],
+    ['iconProperty', 'note.icon'],
+  ] as const)('leaves the %s row in place', (key, name) => {
+    const excluded = getPropertiesRenderedElsewhere(settings({ [key]: name }));
+    expect(excluded.has(name)).toBe(false);
   });
 
   it('adds nothing for unset properties', () => {
@@ -1297,21 +1370,18 @@ describe('getPropertiesRenderedElsewhere', () => {
         titleProperty: '',
         subtitleProperty: '',
         textPreviewProperty: '',
-        urlProperty: '',
-        imageProperty: '',
-        iconProperty: '',
       }).size
     ).toBe(0);
   });
 
-  it('keeps both when the text preview and URL properties differ', () => {
+  it('excludes the text preview property but not a URL property beside it', () => {
     const excluded = getPropertiesRenderedElsewhere(
       settings({
         textPreviewProperty: 'note.description',
         urlProperty: 'note.url',
       })
     );
-    expect([...excluded].sort()).toEqual(['note.description', 'note.url']);
+    expect([...excluded]).toEqual(['note.description']);
   });
 
   // Timestamps matched to the sort order substitute the title onto the timestamp being sorted by in
@@ -1825,6 +1895,52 @@ describe('right-side property position class', () => {
 
   it('readPairedPropertyPosition reads an empty string before any class is written', () => {
     expect(readPairedPropertyPosition(document.createElement('div'))).toBe('');
+  });
+});
+
+describe('shadow on hover only class', () => {
+  const HOVER_ONLY = 'dynamic-views-card-shadow-hover-only';
+
+  const fastPathConfig = (cardShadowHoverOnly: unknown) =>
+    ({
+      get: (key: string) =>
+        key === 'cardShadowHoverOnly' ? cardShadowHoverOnly : undefined,
+    }) as unknown as BasesViewConfig;
+
+  beforeEach(() => {
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+  });
+
+  it('the render path adds and removes the class', () => {
+    const container = document.createElement('div');
+    applyViewContainerStyles(
+      container,
+      viewSettings({ cardShadowHoverOnly: true })
+    );
+    expect(container.classList.contains(HOVER_ONLY)).toBe(true);
+
+    applyViewContainerStyles(
+      container,
+      viewSettings({ cardShadowHoverOnly: false })
+    );
+    expect(container.classList.contains(HOVER_ONLY)).toBe(false);
+  });
+
+  it('the CSS fast path adds and removes the class', () => {
+    const container = document.createElement('div');
+    applyCssOnlySettings(fastPathConfig(true), container);
+    expect(container.classList.contains(HOVER_ONLY)).toBe(true);
+
+    applyCssOnlySettings(fastPathConfig(false), container);
+    expect(container.classList.contains(HOVER_ONLY)).toBe(false);
+  });
+
+  // An absent key reads as the default, off, rather than leaving the previous class in place.
+  it('the CSS fast path writes the class off for an absent key', () => {
+    const container = document.createElement('div');
+    applyCssOnlySettings(fastPathConfig(true), container);
+    applyCssOnlySettings(fastPathConfig(undefined), container);
+    expect(container.classList.contains(HOVER_ONLY)).toBe(false);
   });
 });
 
@@ -3073,7 +3189,7 @@ describe('renderCard — promoted marker slot', () => {
   it('promotes an Icon property emoji instead of a glyph', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
-      cardData({ emoji: '🎉' }),
+      cardData({ iconText: iconText('🎉', '🎉', 'emoji') }),
       NOTE_ENTRY,
       settings()
     );
@@ -3294,38 +3410,6 @@ describe('renderCard — icon position', () => {
     expect(el.classList).toContain('has-promoted-markers');
   });
 
-  // The Left gutter is one icon wide, so a run would run into the card text.
-  it('draws only the first emoji of a run under Left', () => {
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      cardData({ emoji: '🎉 ❤️🔥' }),
-      NOTE_ENTRY,
-      settings({ iconPosition: 'left' })
-    );
-
-    const glyphs = el.querySelectorAll(
-      '.card-title-markers .card-title-icon > svg.dynamic-views-emoji-glyph'
-    );
-    expect(glyphs).toHaveLength(1);
-    expect(glyphs[0].textContent).toBe('🎉');
-    expect(glyphs[0].getAttribute('viewBox')).toBe('0 0 100 100');
-  });
-
-  it('draws the whole emoji run under Top', () => {
-    const { el } = rendererFor(app).renderCard(
-      container(),
-      cardData({ emoji: '🎉 ❤️🔥' }),
-      NOTE_ENTRY,
-      settings({ iconPosition: 'top' })
-    );
-
-    expect(
-      el.querySelectorAll(
-        '.card-title-markers .card-title-icon > svg.dynamic-views-emoji-glyph'
-      )
-    ).toHaveLength(3);
-  });
-
   it('homes a Left row on the body when the card has no title', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
@@ -3499,7 +3583,7 @@ describe('title emoji', () => {
   it('draws the emoji as a glyph in the icon slot', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
-      cardData({ emoji: '🎉' }),
+      cardData({ iconText: iconText('🎉', '🎉', 'emoji') }),
       NOTE_ENTRY,
       settings()
     );
@@ -3509,25 +3593,25 @@ describe('title emoji', () => {
     expect(glyphsOf(el)[0].textContent).toBe('🎉');
   });
 
-  // One svg per glyph, so a run wraps like text instead of overflowing the card
-  it('draws one glyph per emoji of a run', () => {
+  it('draws a symbol as a text glyph in the icon slot', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
-      cardData({ emoji: '🎉 🔥' }),
+      cardData({ iconText: iconText('★', '★', 'symbol') }),
       NOTE_ENTRY,
       settings()
     );
 
-    const glyphs = glyphsOf(el);
-    expect(Array.from(glyphs, (svg) => svg.textContent)).toEqual(['🎉', '🔥']);
-    expect(glyphs[0].getAttribute('viewBox')).toBe('0 0 125 100');
-    expect(glyphs[1].getAttribute('viewBox')).toBe('0 0 100 100');
+    const glyphs = el.querySelectorAll(
+      '.card-title-icon > svg.dynamic-views-symbol-glyph'
+    );
+    expect(glyphs).toHaveLength(1);
+    expect(glyphs[0].textContent).toBe('★');
   });
 
   it('renders the emoji inside the link when open-on-title is on', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
-      cardData({ emoji: '🎉' }),
+      cardData({ iconText: iconText('🎉', '🎉', 'emoji') }),
       NOTE_ENTRY,
       settings({ openOnTitle: true })
     );
@@ -3544,7 +3628,7 @@ describe('title emoji', () => {
 
     rendererFor(app).updateCardContent(
       cardEl,
-      cardData({ emoji: '🎉' }),
+      cardData({ iconText: iconText('🎉', '🎉', 'emoji') }),
       NOTE_ENTRY,
       settings()
     );
@@ -3583,7 +3667,7 @@ describe('title emoji', () => {
 
     rendererFor(app).updateCardContent(
       cardEl,
-      cardData({ emoji: '🔥' }),
+      cardData({ iconText: iconText('🔥', '🔥', 'emoji') }),
       NOTE_ENTRY,
       settings()
     );
@@ -3613,7 +3697,7 @@ describe('title emoji', () => {
 
     rendererFor(app).updateCardContent(
       cardEl,
-      cardData({ emoji: '🔥' }),
+      cardData({ iconText: iconText('🔥', '🔥', 'emoji') }),
       NOTE_ENTRY,
       settings()
     );
@@ -3623,6 +3707,328 @@ describe('title emoji', () => {
     expect(cardEl.querySelector('.card-title-text')!.textContent).toBe(
       '🔥Note'
     );
+  });
+});
+
+describe('Icon property text by position', () => {
+  const app = makeRenderApp();
+
+  const cardData = (over: Partial<CardData> = {}): CardData =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [],
+      ...over,
+    }) as unknown as CardData;
+
+  const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
+    ({
+      ...VIEW_DEFAULTS,
+      openOnTitle: false,
+      titleProperty: 'note.title',
+      ...over,
+    }) as ResolvedSettings;
+
+  const container = useCardContainer();
+
+  beforeEach(() => {
+    vi.mocked(getFileExtInfo).mockReturnValue(null);
+  });
+
+  const render = (
+    text: CardData['iconText'],
+    over: Partial<ResolvedSettings>
+  ): HTMLElement =>
+    rendererFor(app).renderCard(
+      container(),
+      cardData({ iconText: text }),
+      NOTE_ENTRY,
+      settings(over)
+    ).el;
+
+  const slotOf = (el: HTMLElement) =>
+    el.querySelector<HTMLElement>('.card-title-icon');
+
+  it.each([
+    ['★★★', '★', 'symbol'],
+    ['🎉 🔥', '🎉', 'emoji'],
+    ['★ Favorite', '★', 'symbol'],
+  ] as const)('draws %s whole at Top', (text, lead, kind) => {
+    const el = render(iconText(text, lead, kind), { iconPosition: 'top' });
+
+    const slot = slotOf(el)!;
+    expect(slot.closest('.card-title-markers')).not.toBeNull();
+    expect(slot.dataset.glyph).toBe(`run:${text}`);
+    expect(slot.children).toHaveLength(1);
+    const run = slot.querySelector('span.dynamic-views-glyph-run')!;
+    expect(run.textContent).toBe(text);
+    expect(slot.querySelector('svg')).toBeNull();
+  });
+
+  // The stylesheet caps the run's width at Title by the slot's is-run class
+  it('draws the whole text at Title as a run', () => {
+    const el = render(iconText('★★★', '★', 'symbol'), {
+      iconPosition: 'title',
+    });
+
+    const slot = slotOf(el)!;
+    expect(slot.closest('.card-title-text')).not.toBeNull();
+    expect(slot.dataset.glyph).toBe('run:★★★');
+    expect(slot.classList.contains('is-run')).toBe(true);
+    expect(slot.querySelector('.dynamic-views-glyph-run')!.textContent).toBe(
+      '★★★'
+    );
+    expect(slot.querySelector('svg')).toBeNull();
+  });
+
+  it('marks no single glyph as a run', () => {
+    const el = render(iconText('★★★', '★', 'symbol'), {
+      iconPosition: 'left',
+    });
+
+    expect(slotOf(el)!.classList.contains('is-run')).toBe(false);
+  });
+
+  // The slot span is reused when the glyph changes kind, so the class follows the glyph, not the span
+  it('drops is-run when an update turns the run into one glyph', () => {
+    const renderer = rendererFor(app);
+    const { el } = renderer.renderCard(
+      container(),
+      cardData({ iconText: iconText('★★★', '★', 'symbol') }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'title' })
+    );
+
+    renderer.updateCardContent(
+      el,
+      cardData({ iconText: iconText('★', '★', 'symbol') }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'title' })
+    );
+
+    const slot = slotOf(el)!;
+    expect(slot.dataset.glyph).toBe('symbol:★');
+    expect(slot.classList.contains('is-run')).toBe(false);
+  });
+
+  it('draws only the first glyph at Left', () => {
+    const el = render(iconText('🎉 🔥', '🎉', 'emoji'), {
+      iconPosition: 'left',
+    });
+
+    const slot = slotOf(el)!;
+    expect(slot.closest('.card-title-markers')).not.toBeNull();
+    expect(slot.dataset.glyph).toBe('emoji:🎉');
+    expect(
+      slot.querySelector('svg.dynamic-views-emoji-glyph')!.textContent
+    ).toBe('🎉');
+    expect(el.querySelector('.dynamic-views-glyph-run')).toBeNull();
+  });
+
+  // Decided by where the glyph draws, not the stored setting: a titleless card cannot sit at Title and falls back to Top.
+  it('draws the whole text on a titleless card whose stored position is Title', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ title: '', iconText: iconText('★ Favorite', '★', 'symbol') }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'title', titleProperty: '' })
+    );
+
+    expect(el.querySelector('.card-title')).toBeNull();
+    const slot = slotOf(el)!;
+    expect(slot.closest('.card-title-markers')).not.toBeNull();
+    expect(slot.dataset.glyph).toBe('run:★ Favorite');
+    expect(slot.querySelector('.dynamic-views-glyph-run')!.textContent).toBe(
+      '★ Favorite'
+    );
+  });
+
+  // One glyph is already the whole value, and the calibrated svg sizes it exactly
+  it('keeps a one-glyph value as its svg glyph at Top', () => {
+    const el = render(iconText('🎉', '🎉', 'emoji'), { iconPosition: 'top' });
+
+    const slot = slotOf(el)!;
+    expect(slot.dataset.glyph).toBe('emoji:🎉');
+    expect(slot.querySelector('svg.dynamic-views-emoji-glyph')).not.toBeNull();
+    expect(el.querySelector('.dynamic-views-glyph-run')).toBeNull();
+  });
+
+  it('updateCardContent redraws the run when the text changes', () => {
+    const renderer = rendererFor(app);
+    const { el } = renderer.renderCard(
+      container(),
+      cardData({ iconText: iconText('★★★', '★', 'symbol') }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+
+    renderer.updateCardContent(
+      el,
+      cardData({ iconText: iconText('★★', '★', 'symbol') }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+
+    const slot = slotOf(el)!;
+    expect(el.querySelectorAll('.card-title-icon')).toHaveLength(1);
+    expect(slot.dataset.glyph).toBe('run:★★');
+    expect(slot.querySelectorAll('.dynamic-views-glyph-run')).toHaveLength(1);
+    expect(slot.textContent).toBe('★★');
+  });
+
+  describe('html values', () => {
+    const HTML = '<b>orange</b><img src="https://x/a.png">';
+
+    const renderHtml = (over: Partial<ResolvedSettings>): HTMLElement =>
+      rendererFor(app).renderCard(
+        container(),
+        cardData({ iconHtml: HTML }),
+        NOTE_ENTRY,
+        settings(over)
+      ).el;
+
+    it.each(['top', 'title'] as const)(
+      'draws the formatted text without media as a run at %s',
+      (iconPosition) => {
+        const slot = slotOf(renderHtml({ iconPosition }))!;
+
+        expect(slot.dataset.glyph).toBe(`html:${HTML}`);
+        expect(slot.classList.contains('is-run')).toBe(true);
+        const run = slot.querySelector('.dynamic-views-glyph-run')!;
+        const htmlEl = run.querySelector(
+          ':scope > span.dynamic-views-html-value'
+        )!;
+        expect(run.childNodes).toHaveLength(1);
+        expect(htmlEl.querySelector('b')!.textContent).toBe('orange');
+        expect(htmlEl.querySelector('img')).toBeNull();
+        // The run's measured font and scale, written as for plain text
+        expect(
+          (run as HTMLElement).style.getPropertyValue(
+            '--dynamic-views-glyph-run-font'
+          )
+        ).not.toBe('');
+      }
+    );
+
+    it("draws its text's first glyph at Left", () => {
+      const slot = slotOf(renderHtml({ iconPosition: 'left' }))!;
+
+      expect(slot.dataset.glyph).toBe('symbol:o');
+      expect(slot.classList.contains('is-run')).toBe(false);
+      expect(slot.querySelector('.dynamic-views-html-value')).toBeNull();
+    });
+  });
+});
+
+describe('title color swatch', () => {
+  const app = makeRenderApp();
+
+  const cardData = (over: Partial<CardData> = {}): CardData =>
+    ({
+      path: 'Note.md',
+      title: 'Note',
+      properties: [],
+      ...over,
+    }) as unknown as CardData;
+
+  const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
+    ({
+      ...VIEW_DEFAULTS,
+      openOnTitle: false,
+      titleProperty: 'note.title',
+      iconPosition: 'title',
+      ...over,
+    }) as ResolvedSettings;
+
+  const container = useCardContainer();
+
+  const swatchOf = (el: HTMLElement) =>
+    el.querySelector<SVGSVGElement>(
+      '.card-title-icon > svg.dynamic-views-icon-swatch'
+    );
+
+  it('draws a filled circle of the color in the icon slot', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconSwatch: '#e06c75' }),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    const swatch = swatchOf(el);
+    expect(el.querySelectorAll('.card-title-icon')).toHaveLength(1);
+    expect(swatch).not.toBeNull();
+    // Lucide's grid, so the circle takes the box and footprint a Lucide icon does
+    expect(swatch!.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(
+      swatch!.style.getPropertyValue('--dynamic-views-icon-swatch-color')
+    ).toBe('#e06c75');
+    expect(swatch!.querySelector('circle')!.getAttribute('r')).toBe('10');
+    expect(
+      el.querySelector<HTMLElement>('.card-title-icon')!.dataset.glyph
+    ).toBe('color:#e06c75');
+  });
+
+  it('promotes the swatch into the marker row', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData({ iconSwatch: '#e06c75' }),
+      NOTE_ENTRY,
+      settings({ iconPosition: 'top' })
+    );
+
+    expect(
+      el.querySelector(
+        '.card-title-markers > .card-title-icon > svg.dynamic-views-icon-swatch'
+      )
+    ).not.toBeNull();
+    expect(el.querySelector('.card-title-text .card-title-icon')).toBeNull();
+  });
+
+  it('updateCardContent swaps one color for another in the same slot', () => {
+    const renderer = rendererFor(app);
+    const { el } = renderer.renderCard(
+      container(),
+      cardData({ iconSwatch: '#e06c75' }),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    renderer.updateCardContent(
+      el,
+      cardData({ iconSwatch: 'red' }),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    expect(el.querySelectorAll('svg.dynamic-views-icon-swatch')).toHaveLength(
+      1
+    );
+    expect(
+      swatchOf(el)!.style.getPropertyValue('--dynamic-views-icon-swatch-color')
+    ).toBe('red');
+  });
+
+  it('updateCardContent replaces the swatch with an icon', () => {
+    const renderer = rendererFor(app);
+    const { el } = renderer.renderCard(
+      container(),
+      cardData({ iconSwatch: '#e06c75' }),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    renderer.updateCardContent(
+      el,
+      cardData({ icon: 'lucide-star' }),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    expect(swatchOf(el)).toBeNull();
+    expect(
+      el.querySelector('.card-title-icon')!.getAttribute('data-icon')
+    ).toBe('lucide-star');
   });
 });
 
@@ -3728,7 +4134,7 @@ describe('title image', () => {
     const emojiGlyphs = () =>
       el.querySelectorAll('.card-title-icon > svg.dynamic-views-emoji-glyph');
 
-    update({ emoji: '🎉' });
+    update({ iconText: iconText('🎉', '🎉', 'emoji') });
     expect(slots()).toHaveLength(1);
     expect(el.querySelector('img')).toBeNull();
     expect(emojiGlyphs()).toHaveLength(1);
@@ -3834,14 +4240,14 @@ describe('title image', () => {
   });
 });
 
-describe('renderCard — multi-glyph emoji cover', () => {
+describe('renderCard — emoji and symbol text cover', () => {
   const app = makeRenderApp();
 
-  const cardData = () =>
+  const cardData = (imageEmoji = '🎉🔥✨') =>
     ({
       path: 'Note.md',
       title: 'Note',
-      imageEmoji: '🎉🔥✨',
+      imageEmoji,
       properties: [],
     }) as unknown as CardData;
 
@@ -3855,9 +4261,11 @@ describe('renderCard — multi-glyph emoji cover', () => {
 
   const container = useCardContainer();
 
-  // A run is divided down by its glyph count, or place-items: center cannot
+  // Text is divided down by its measured width, or place-items: center cannot
   // centre the wrapped, left-stacked line a same-width box would produce.
-  it('sizes the advance to the glyph count of a multi-glyph run', () => {
+  // jsdom has no canvas, so the measurement takes its fallback of one em per
+  // code point.
+  it('sizes the advance to the width of a multi-glyph run', () => {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData(),
@@ -3873,6 +4281,44 @@ describe('renderCard — multi-glyph emoji cover', () => {
     expect(box!.firstElementChild!.textContent).toBe('🎉🔥✨');
   });
 
+  // The whole value draws, symbols and letters included, not only its first glyph
+  it.each([
+    ['★★★', '3'],
+    ['★ Favorite', '10'],
+  ])('draws %j whole, sized to its width', (text, advance) => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData(text),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    const coverEl = el.querySelector<HTMLElement>('.card-cover.image-emoji');
+    const box = coverEl!.querySelector<HTMLElement>(
+      '.dynamic-views-image-emoji'
+    );
+    expect(box!.firstElementChild!.textContent).toBe(text);
+    expect(
+      box!.style.getPropertyValue('--dynamic-views-image-emoji-advance')
+    ).toBe(advance);
+    expect(el.classList.contains('has-image-emoji')).toBe(true);
+  });
+
+  // The text draws in the font its width was measured in; jsdom's calibration falls back to sans-serif
+  it('pins the text to the measured font', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      cardData('★ Favorite'),
+      NOTE_ENTRY,
+      settings()
+    );
+
+    const box = el.querySelector<HTMLElement>('.dynamic-views-image-emoji');
+    expect(
+      box!.style.getPropertyValue('--dynamic-views-image-emoji-font')
+    ).toBe('sans-serif');
+  });
+
   // jsdom has no canvas, so the calibration takes its fallback, whose font size is the reference size
   it('scales the emoji by the calibrated font size', () => {
     const { el } = rendererFor(app).renderCard(
@@ -3886,6 +4332,38 @@ describe('renderCard — multi-glyph emoji cover', () => {
     expect(box!.style.getPropertyValue('--dynamic-views-emoji-scale')).toBe(
       '1'
     );
+  });
+
+  // The text surface and its card class, so every rule treating the image area's text as text covers it
+  it('draws an html value as formatted text on the text surface, measured by its text and without its media', () => {
+    const { el } = rendererFor(app).renderCard(
+      container(),
+      {
+        path: 'Note.md',
+        title: 'Note',
+        imageHtml: '<b>Dune</b><img src="https://x/a.png">',
+        properties: [],
+      } as unknown as CardData,
+      NOTE_ENTRY,
+      settings()
+    );
+
+    const coverEl = el.querySelector<HTMLElement>('.card-cover.image-emoji');
+    expect(coverEl).not.toBeNull();
+    expect(coverEl!.classList.contains('image-html')).toBe(false);
+    expect(el.classList.contains('has-image-emoji')).toBe(true);
+    const box = coverEl!.querySelector<HTMLElement>(
+      '.dynamic-views-image-emoji'
+    )!;
+    const htmlEl = box.querySelector(
+      ':scope > span > span.dynamic-views-html-value'
+    )!;
+    expect(htmlEl.querySelector('b')!.textContent).toBe('Dune');
+    expect(htmlEl.querySelector('img')).toBeNull();
+    // One em per code point without a canvas: `Dune`, the text alone
+    expect(
+      box.style.getPropertyValue('--dynamic-views-image-emoji-advance')
+    ).toBe('4');
   });
 });
 
@@ -5509,10 +5987,12 @@ describe('renderCard — array values', () => {
   const container = useCardContainer();
 
   /** One wikilink item and one plain item, so a test can tell the two fill paths apart. */
-  const LIST_VALUE = JSON.stringify({
-    type: 'array',
-    items: ['[[Target]]', 'plain'],
-  });
+  const LIST_VALUE =
+    MARKER_SENTINEL +
+    JSON.stringify({
+      type: 'array',
+      items: ['[[Target]]', 'plain'],
+    });
 
   beforeEach(() => {
     vi.mocked(findLinksInText).mockImplementation((text: string) =>
@@ -5821,14 +6301,19 @@ describe('renderCard — image and icon property values', () => {
   });
 
   const imageMarker = (reference: string) =>
+    MARKER_SENTINEL +
     JSON.stringify({ type: 'image', reference, text: reference });
-  const ICON_MARKER = JSON.stringify({
-    type: 'icon',
-    name: 'lucide-mails',
-    text: 'mails',
-  });
+  const ICON_MARKER =
+    MARKER_SENTINEL +
+    JSON.stringify({
+      type: 'icon',
+      name: 'lucide-mails',
+      text: 'mails',
+    });
+  const htmlMarker = (text: string) =>
+    MARKER_SENTINEL + JSON.stringify({ type: 'html', text });
   const listMarker = (items: string[]) =>
-    JSON.stringify({ type: 'array', items });
+    MARKER_SENTINEL + JSON.stringify({ type: 'array', items });
 
   const settings = (over: Partial<ResolvedSettings> = {}) =>
     viewSettings({
@@ -6243,6 +6728,78 @@ describe('renderCard — image and icon property values', () => {
           entryEl.classList.contains('list-entry-picture-gap')
         )
       ).toEqual([true, true, false]);
+    });
+  });
+
+  describe('html values', () => {
+    const rowHtml = (el: HTMLElement) =>
+      el.querySelector<HTMLElement>(
+        '.card-properties .property-content > span.dynamic-views-html-value'
+      );
+
+    it('draws an html row value as formatted text, marking its content for the row guard', () => {
+      const { el } = render(rowCard(htmlMarker('<b>Dune</b> <i>Herbert</i>')));
+
+      const htmlEl = rowHtml(el)!;
+      expect(htmlEl.querySelector('b')!.textContent).toBe('Dune');
+      expect(htmlEl.textContent).toBe('Dune Herbert');
+      expect(htmlEl.parentElement!.classList.contains('has-html-value')).toBe(
+        true
+      );
+      expect(app.fixFileLinks).toHaveBeenCalledWith(htmlEl, '');
+    });
+
+    it('draws no dropped element and no Tab stop', () => {
+      const { el } = render(
+        rowCard(
+          htmlMarker(
+            '<a href="https://x">x</a><summary>s</summary><span tabindex="0">t</span><iframe src="https://x"></iframe><script>1</script>'
+          )
+        )
+      );
+
+      const htmlEl = rowHtml(el)!;
+      expect(htmlEl.querySelector('iframe, script')).toBeNull();
+      expect(
+        [...htmlEl.querySelectorAll<HTMLElement>('a, summary, [tabindex]')].map(
+          (node) => node.tabIndex
+        )
+      ).toEqual([-1, -1, -1]);
+    });
+
+    it('keeps the separators between html list items and the text beside them', () => {
+      const { el } = render(
+        rowCard(
+          listMarker([htmlMarker('<b>a</b>'), htmlMarker('<i>b</i>'), 'text'])
+        )
+      );
+      const entries = listEntries(el);
+
+      expect(el.querySelectorAll('.list-separator')).toHaveLength(2);
+      expect(
+        entries.some((entryEl) =>
+          entryEl.classList.contains('list-entry-picture-gap')
+        )
+      ).toBe(false);
+      expect(
+        el
+          .querySelector('.property-content')!
+          .classList.contains('has-html-value')
+      ).toBe(true);
+    });
+
+    it('runs one gradient pass over the card a frame after an html image loads', () => {
+      const { el } = render(
+        rowCard(htmlMarker('<b>x</b><img src="https://x/a.png">'))
+      );
+      giveWidth(el);
+
+      rowHtml(el)!.querySelector('img')!.dispatchEvent(new Event('load'));
+      raf.flush();
+
+      expect(initializeScrollGradientsForCards).toHaveBeenCalledExactlyOnceWith(
+        [el]
+      );
     });
   });
 });

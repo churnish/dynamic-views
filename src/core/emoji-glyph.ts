@@ -5,11 +5,12 @@
  * Text sizing cannot do that: emoji fonts disagree on how much of the em their
  * glyphs fill. Each svg instead places one glyph by geometry measured once per
  * session against a reference square, which every emoji font draws at its full
- * design size.
+ * design size. The same calibrated font measures the width of the text the
+ * image area draws, so that text can be sized to fit its box, and draws the
+ * Icon property's whole value, any text or html, at Top and Title as one run.
  */
 
 import { getOwnerWindow } from '../utils/owner-window';
-import { layoutEmojiRun } from '../utils/emoji-value';
 
 /** Where and how large an emoji draws in a 100-unit svg cell, and in which font. */
 export interface EmojiGlyphGeometry {
@@ -118,30 +119,100 @@ export function getEmojiGlyphGeometry(el: Element): EmojiGlyphGeometry {
   return cachedGeometry;
 }
 
-/** Append one svg per glyph of `emoji` to `parent`, each sized by CSS like a Lucide svg. */
-export function appendEmojiGlyphs(parent: HTMLElement, emoji: string): void {
-  const geometry = getEmojiGlyphGeometry(parent);
-  for (const { text, advance } of layoutEmojiRun(emoji)) {
-    // The font family is the measured one, so the emoji font that draws is the one the geometry describes whatever font the title inherits.
-    const svg = parent.createSvg('svg', {
-      cls: 'dynamic-views-emoji-glyph',
-      attr: {
-        viewBox: `0 0 ${advance * 100} 100`,
-        'font-family': geometry.fontFamily,
-      },
-    });
-    // A per-value width multiplier, the same pattern as --dynamic-views-image-emoji-advance: a glyph followed by a gap is a wider cell, not a separate spacer.
-    if (advance !== 1) {
-      svg.style.setProperty('--dynamic-views-emoji-advance', String(advance));
-    }
-    const textEl = svg.createSvg('text', {
-      attr: {
-        x: geometry.x,
-        y: geometry.y,
-        'font-size': geometry.fontSize,
-        'text-anchor': 'middle',
-      },
-    });
-    textEl.textContent = text;
+/** Each text's advance in the calibrated font, in ems. Fonts are process-wide, so one measurement serves every window, and values repeat across every card of a view. */
+const textAdvances = new Map<string, number>();
+
+/** Past this many distinct texts the oldest is evicted: any text the image area draws is measured now, not only emoji and symbols, so a vault's distinct values would otherwise accumulate for the session. */
+const TEXT_ADVANCE_LIMIT = 500;
+
+/** One 2D context per window, so a measurement never runs against the torn-down document of a closed popout. */
+const measureContexts = new WeakMap<Window, CanvasRenderingContext2D | null>();
+
+/**
+ * How wide `text` draws in the calibrated font, in multiples of the font size.
+ *
+ * A canvas `measureText()` in the font the image area's text is pinned to, so emoji, symbols and letters each count at their real advance, with no layout read. Measured at 100px, within the range covers draw at; system fonts draw wider per em at small sizes, which the image area's free width absorbs. Without a 2D context, one em per code point: an emoji's own advance, and wider than most letters and symbols draw.
+ */
+export function measureTextAdvance(el: Element, text: string): number {
+  const cached = textAdvances.get(text);
+  if (cached !== undefined) return cached;
+
+  const win = getOwnerWindow(el);
+  let ctx = measureContexts.get(win);
+  if (ctx === undefined) {
+    ctx = win.createEl('canvas').getContext('2d');
+    measureContexts.set(win, ctx);
   }
+  if (!ctx) return Array.from(text).length;
+
+  // The geometry's family parsed as a canvas font when it was measured, so it needs no fallback here.
+  ctx.font = `${REFERENCE_PX}px ${getEmojiGlyphGeometry(el).fontFamily}`;
+  const advance = ctx.measureText(text).width / REFERENCE_PX;
+  // A font still loading measures as its fallback, which must not stick for the session.
+  if (win.document.fonts.status === 'loaded') {
+    if (textAdvances.size >= TEXT_ADVANCE_LIMIT) {
+      const oldest = textAdvances.keys().next();
+      if (!oldest.done) textAdvances.delete(oldest.value);
+    }
+    textAdvances.set(text, advance);
+  }
+  return advance;
+}
+
+/**
+ * Append `symbol` to `parent` as one svg, sized by CSS like a Lucide svg.
+ *
+ * Unlike an emoji, a symbol is text: it draws in the title's own font, at the title's own size (the 100-unit cell is 1em wide), centred in the cell, and fills with the slot's colour, which is the Icon colour.
+ */
+export function appendSymbolGlyph(parent: HTMLElement, symbol: string): void {
+  const svg = parent.createSvg('svg', {
+    cls: ['dynamic-views-emoji-glyph', 'dynamic-views-symbol-glyph'],
+    attr: { viewBox: '0 0 100 100' },
+  });
+  const textEl = svg.createSvg('text', {
+    attr: {
+      x: 50,
+      y: 50,
+      'font-size': 100,
+      'text-anchor': 'middle',
+      'dominant-baseline': 'central',
+    },
+  });
+  textEl.textContent = symbol;
+}
+
+/** Append `emoji`, one emoji, to `parent` as one svg, sized by CSS like a Lucide svg. */
+export function appendEmojiGlyph(parent: HTMLElement, emoji: string): void {
+  const geometry = getEmojiGlyphGeometry(parent);
+  // The font family is the measured one, so the emoji font that draws is the one the geometry describes whatever font the title inherits.
+  const svg = parent.createSvg('svg', {
+    cls: 'dynamic-views-emoji-glyph',
+    attr: { viewBox: '0 0 100 100', 'font-family': geometry.fontFamily },
+  });
+  const textEl = svg.createSvg('text', {
+    attr: {
+      x: geometry.x,
+      y: geometry.y,
+      'font-size': geometry.fontSize,
+      'text-anchor': 'middle',
+    },
+  });
+  textEl.textContent = emoji;
+}
+
+/**
+ * Append `text`, the Icon property's whole value, to `parent` as one run of text, and return the run: what the slot draws at Top and Title, where `★★★` stays `★★★`. An html value's run is created from its text and then filled with the formatted text.
+ *
+ * Text rather than svg, as the image area draws its text, so the run takes its own width in layout with no measurement, and the stylesheet can end it with an ellipsis where the card is narrower — an svg run would need its width measured and could only scale down or cut a glyph in half. Pinned to the calibrated font with the calibrated scale, so an emoji in the run is the size the single svg glyph is; emoji keep their own colours, and symbols and letters take the slot's colour, the Icon colour.
+ */
+export function appendGlyphRun(parent: HTMLElement, text: string): HTMLElement {
+  const geometry = getEmojiGlyphGeometry(parent);
+  const run = parent.createSpan({ cls: 'dynamic-views-glyph-run', text });
+  // Per-session measured values, so written here rather than in the stylesheet: the font the geometry was measured in, and its font size over the 100-unit cell — below 1 where the emoji font draws its square larger than the em, as Noto does at 1.10em.
+  run.style.setProperty('--dynamic-views-glyph-run-font', geometry.fontFamily);
+  run.style.setProperty(
+    '--dynamic-views-emoji-scale',
+    String(geometry.fontSize / 100)
+  );
+  return run;
 }

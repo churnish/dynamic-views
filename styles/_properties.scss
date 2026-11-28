@@ -424,6 +424,12 @@
     }
   }
 
+  /* html() property values (renderHtmlValue), in rows and list items: the row's own box, so headings, inline font sizes and leftover blocks never grow the row (measured: `<h1>` 25.2px, an inline 40px font 52px, against 16.9px with the guard). overflow-y: clip rather than hidden: hidden computes overflow-x to auto and makes the row a scroll container (measured), where clip holds with Truncate long properties on and off. */
+  .property-content.has-html-value {
+    block-size: var(--dynamic-views-property-content-height, 1lh);
+    overflow-y: clip;
+  }
+
   .list-wrapper > .list-entry-picture-gap {
     /* A picture carries no separator on either side, so this gap alone spaces it from its neighbor. Trailing, so wrapped subtitle lines stay flush left, at the cost of a line breaking up to 4px early; logical, so right-to-left subtitles get it between their pictures. */
     margin-inline-end: var(--size-2-2);
@@ -449,6 +455,145 @@
 .dynamic-views {
   .property:empty {
     display: none;
+  }
+}
+
+/* An html() value draws on one line wherever it lands: a property row or list item, the image area, the icon slot's run. Its blocks flatten to inline so the value reads as one line of text, as in Obsidian's table but without the line breaks; cleanHtml has already removed every `HTML_DROPPED` element and spaced the word breaks. */
+/* Measured on a real row (plain row 16.9px): unflattened `<p>` 72.8px, `<img width=120>` 72.7px, `<br>` 33.8px, `<dl>` and `<figure>` 76.7px, `menu` and `dir` 59.8px, `fieldset` 35.8px, `details` 33.8px. Flattened, all 16.9px except `table` (18.0px in a popout's quirks mode, 18.9px in standards mode, 21.4px in WebKit), `pre` 17.4px, `optgroup` 34.8px and block `math` 22.7px, which the row guard clips. */
+/* Every list is nested arms per element, never a trailing `*` or :is() list on the rightmost compound: Blink tests a universal-rightmost rule against every element on every style recalc (see the separator rule above). */
+.dynamic-views .dynamic-views-html-value {
+  p,
+  div,
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  ul,
+  ol,
+  li,
+  menu,
+  dir,
+  blockquote,
+  pre,
+  table,
+  thead,
+  tbody,
+  tfoot,
+  tr,
+  th,
+  td,
+  caption,
+  details,
+  summary,
+  section,
+  article,
+  header,
+  footer,
+  nav,
+  aside,
+  main,
+  address,
+  hgroup,
+  search,
+  dl,
+  dt,
+  dd,
+  figure,
+  figcaption,
+  center,
+  form,
+  optgroup,
+  option {
+    display: inline;
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Contents: their boxes go and their text joins the line */
+  fieldset,
+  legend {
+    display: contents;
+  }
+
+  details::details-content {
+    display: none;
+  }
+
+  pre {
+    white-space: inherit;
+  }
+
+  /* Popouts render in quirks mode, where a table resets its font to 16px */
+  table {
+    font: inherit;
+    white-space: inherit;
+  }
+
+  /* The row's own box, as an image() value takes. pointer-events: none because the card's image viewer guard refuses a click on a picture, so the press would otherwise not open the note. */
+  img,
+  svg {
+    max-block-size: var(--dynamic-views-property-content-height, 1lh);
+    inline-size: auto;
+    vertical-align: bottom;
+    pointer-events: none;
+  }
+
+  /* As img and svg, but keeping their own width: inline-size: auto collapses a gauge to zero (measured 130 → 0px) */
+  progress,
+  meter {
+    max-block-size: var(--dynamic-views-property-content-height, 1lh);
+    vertical-align: bottom;
+    pointer-events: none;
+  }
+
+  /* Their raised and lowered text would otherwise grow the line */
+  sup,
+  sub {
+    line-height: 0;
+  }
+
+  /* The value's own size: a heading otherwise shows as a clipped slice inside the row guard and the run's bound */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  big,
+  font[size] {
+    font-size: inherit;
+    line-height: inherit;
+  }
+}
+
+/* The image area sizes its text by the text's width measured in its own font, so every element that would draw in another font, size or box takes the span's, and the text measured is the text drawn (measured: `<kbd>Ctrl</kbd> + <kbd>P</kbd>` and `<code>` overflowed the fitted size). Not the `font` shorthand, which also resets weight and style (measured: `<b>` drew at 400). */
+.dynamic-views .dynamic-views-image-emoji .dynamic-views-html-value {
+  code,
+  kbd,
+  samp,
+  tt,
+  var,
+  pre,
+  small,
+  big,
+  sub,
+  sup,
+  mark,
+  th,
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  font {
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    padding: 0;
+    border: 0;
   }
 }
 
@@ -493,13 +638,15 @@ body.dynamic-views-truncate-property-values .dynamic-views .card-properties {
     );
   }
 
+  /* An html value's own anchors carry internal-link or external-link, so its span resets too, or all its text would take the link color when the cut lands in one (measured -webkit-text-fill-color 92,92,92 → 138,92,245) */
   .property-content:is(
     .cut-in-internal-link,
     .cut-in-external-link,
     .cut-in-unresolved-link
   ) {
     > .text-wrapper,
-    > .list-wrapper {
+    > .list-wrapper,
+    > .dynamic-views-html-value {
       -webkit-text-fill-color: currentColor;
     }
   }

@@ -799,9 +799,10 @@ body:is(
 
 /* Overlay: text color overrides (light tint → dark text).
 
-   The forced arm excludes icon and emoji cards for the reason given in
-   card/_backdrop.scss — either surface is the plain card background, so a forced
-   tint would re-point the text over a surface nothing dimmed. Fade mode is
+   The forced arm excludes icon and emoji cards: the overlay tint is an img
+   filter, and their surface is the plain card background with no img, so a
+   forced tint would re-point the text over a surface nothing dimmed (a backdrop
+   tints such a surface itself, see card/_backdrop.scss; the poster does not). Fade mode is
    unaffected: it paints its own veil in .poster-gradient regardless of what is
    underneath. */
 .dynamic-views.tint-light.poster-mode-overlay

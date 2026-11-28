@@ -1,7 +1,9 @@
 /**
- * Emoji detection for property values that may hold an emoji rather than a
- * path, a colour or an icon name. One detector, shared by the Icon property and
- * the image property.
+ * Emoji and symbol detection for property values that open with an emoji or a
+ * Unicode symbol rather than naming a path, a color or an icon. The glyph test
+ * of the resolver the Icon property and the image property share
+ * (`resolveVisualValue()` in core/visual-value.ts), which shows any other text
+ * as it is.
  *
  * `\p{RGI_Emoji}` is the test rather than `\p{Extended_Pictographic}`: digits
  * carry `Emoji_Component`, so the looser class accepts `123`.
@@ -10,19 +12,20 @@
 /**
  * Variation Selector-16 — forces emoji presentation on a glyph that defaults to
  * text presentation. Also what stops a CSS `color` reaching the glyph, which is
- * why an emoji never takes an icon colour.
+ * why an emoji never takes an icon color. Added only where a glyph is glued to
+ * a ZWJ; a lone `❤` keeps the text presentation it was typed in.
  */
 const VARIATION_SELECTOR_16 = '\uFE0F';
 
 interface EmojiPatterns {
-  /** Whole value is emoji and whitespace — whitespace alone still passes, hence `presence`. */
-  wholeValue: RegExp;
-  /** At least one emoji, so `   ` cannot qualify. */
-  presence: RegExp;
-  /** The same test, global, for counting glyphs. */
-  tally: RegExp;
-  /** Pictographic glyphs that default to text presentation and carry no VS16 yet. */
-  needsVariationSelector: RegExp;
+  /** Exactly one emoji, nothing else. */
+  singleEmoji: RegExp;
+  /** An emoji at the very start. */
+  leadingEmoji: RegExp;
+  /** A Unicode symbol (`\p{S}`: ★, →, ♪, €) at the very start, with the marks and text presentation selector that belong to it. */
+  leadingSymbol: RegExp;
+  /** Pictographic glyphs that default to text presentation, glued to a ZWJ, and carry no presentation selector or skin-tone modifier yet. */
+  gluedNeedsVariationSelector: RegExp;
   /** A VS16 that follows a glyph already in emoji presentation. */
   strayVariationSelector: RegExp;
 }
@@ -33,7 +36,7 @@ interface EmojiPatterns {
  * `\p{RGI_Emoji}` is a property of strings and the `[A--B]` subtraction is set
  * notation, so both need the `v` flag. On an engine without `unicodeSets` every
  * pattern throws at construction and the detector answers null for everything —
- * emoji simply do not resolve.
+ * emoji and symbols simply do not resolve.
  *
  * Constructed with `new RegExp(source, 'v')` rather than a `/…/v` literal: the
  * literal is a TypeScript error below ES2024 and this project targets ES6.
@@ -41,14 +44,12 @@ interface EmojiPatterns {
 const patterns: EmojiPatterns | null = (() => {
   try {
     return {
-      wholeValue: new RegExp('^(?:\\p{RGI_Emoji}|\\s)+$', 'v'),
-      presence: new RegExp('\\p{RGI_Emoji}', 'v'),
-      tally: new RegExp('\\p{RGI_Emoji}', 'gv'),
-      // ZWJ is deliberately absent from the lookahead: `2764 200D 1F525`
-      // normalises to `2764 FE0F 200D 1F525`, which is the RGI form of
-      // heart-on-fire.
-      needsVariationSelector: new RegExp(
-        `([\\p{Extended_Pictographic}--\\p{Emoji_Presentation}])(?!${VARIATION_SELECTOR_16})`,
+      singleEmoji: new RegExp('^\\p{RGI_Emoji}$', 'v'),
+      leadingEmoji: new RegExp('^\\p{RGI_Emoji}', 'v'),
+      leadingSymbol: new RegExp('^\\p{S}[\\p{M}\\uFE0E]*', 'v'),
+      // Only a glyph glued to a ZWJ, after or before it: a marker-less ZWJ sequence still combines into its emoji (`2764 200D 1F525` normalizes to `2764 FE0F 200D 1F525`, heart-on-fire), so Left draws what the rest of Obsidian shows — Apple Color Emoji draws marker-less `❤‍🔥` one glyph wide, as `❤️‍🔥`, where `❤️🔥` is two (measured). A glyph anywhere else stays as typed. After a ZWJ the lookahead skips one that already carries a selector, FE0E asking for text on purpose, or a skin-tone modifier, which is already the RGI form (`261D 1F3FB`); before a ZWJ the lookahead itself rules all three out.
+      gluedNeedsVariationSelector: new RegExp(
+        `(?<=\\u200D)([\\p{Extended_Pictographic}--\\p{Emoji_Presentation}])(?![\\uFE0E${VARIATION_SELECTOR_16}\\p{Emoji_Modifier}])|([\\p{Extended_Pictographic}--\\p{Emoji_Presentation}])(?=\\u200D)`,
         'gv'
       ),
       strayVariationSelector: new RegExp(
@@ -61,20 +62,16 @@ const patterns: EmojiPatterns | null = (() => {
   }
 })();
 
-/** Emoji and whitespace only, and at least one emoji among it. */
-function isEmojiRun(value: string, active: EmojiPatterns): boolean {
-  return active.wholeValue.test(value) && active.presence.test(value);
-}
-
 /**
- * Force emoji presentation on the glyphs that lack it, and drop it from the
- * glyphs that never needed it.
+ * Force emoji presentation on the glyphs glued to a ZWJ that have an emoji
+ * form, and drop it from the glyphs that never needed it. Every other glyph
+ * keeps the presentation it was typed in: a lone `❤` stays text, `❤️` emoji.
  *
  * The target class is the subtraction, not `\p{Extended_Pictographic}`:
  * appending to every pictographic produces `1F389 FE0F` and
- * `1F468 FE0F 200D …`, neither of which is an RGI string, so a value that both
- * needs normalising and contains an emoji-presentation glyph — `❤ 🎉`, `❤ 👨‍👩‍👧‍👦`
- * — would be rejected outright.
+ * `1F468 FE0F 200D …`, neither of which is an RGI string. A glyph is upgraded
+ * only when the upgrade names an emoji: `★` is pictographic but `★️` is no RGI
+ * string, so it stays text rather than carrying a selector no font honours.
  *
  * The stray-selector pass exists because `1F44D FE0F` fails RGI raw and no
  * amount of appending repairs it; some editors and pickers emit exactly that.
@@ -85,71 +82,40 @@ function normalizeEmojiPresentation(
 ): string {
   return value
     .replace(active.strayVariationSelector, '$1')
-    .replace(active.needsVariationSelector, `$1${VARIATION_SELECTOR_16}`);
+    .replace(active.gluedNeedsVariationSelector, (glyph: string) => {
+      const upgraded = `${glyph}${VARIATION_SELECTOR_16}`;
+      return active.singleEmoji.test(upgraded) ? upgraded : glyph;
+    });
+}
+
+/** The first glyph of a text value: what the Icon property draws in the Left gutter, and at Top and Title for a value that is that one glyph. `emoji` for a leading emoji (`❤️`, `🎉`); `symbol` for anything drawn as text — a Unicode symbol (`★`, a lone `❤`) or, for text with no leading emoji or symbol, its first grapheme (`F`). */
+export interface LeadingGlyph {
+  kind: 'emoji' | 'symbol';
+  text: string;
+}
+
+/** A value that opens with an emoji or a symbol: the whole value, which the image property draws and the Icon property draws at Top and Title, and its first glyph, which the Icon property draws at Left. */
+export interface GlyphText {
+  /** The whole value, trimmed, with each glyph glued to a ZWJ in emoji presentation and stray selectors dropped; every other glyph as typed. */
+  text: string;
+  lead: LeadingGlyph;
 }
 
 /**
- * The emoji string `value` holds, or null.
+ * What a value that opens with an emoji or a Unicode symbol draws, or null.
  *
- * Returns the form that matched, so a bare `❤` is stored — and rendered — as
- * the emoji-presentation `❤️`. Space-separated runs are accepted, so `🎉 🔥`
- * works as well as `🎉🔥`; anything mixing text with emoji does not.
+ * The emoji test comes first, after normalization: `❤️` reads as an emoji, a lone `❤` as a symbol, and only glyphs glued to a ZWJ are upgraded, so marker-less `❤‍🔥` reads as `❤️‍🔥`. Otherwise a Unicode symbol (`\p{S}`), such as `★`, `→` or `♪`. Anything else at the start — a letter, digit or punctuation — gives null, so a Lucide name, a color or a path never reads as one, and `Favorite ★` is not glyph text (the resolver shows it as plain text). Whatever follows the first glyph is kept: `★★★`, `🎉 🔥` and `★ Favorite` are each the whole text, led by `★`, `🎉` and `★`.
  */
-export function resolveEmojiValue(value: unknown): string | null {
+export function resolveGlyphText(value: unknown): GlyphText | null {
   if (typeof value !== 'string') return null;
-
   const trimmed = value.trim();
-  if (!trimmed) return null;
-
   const active = patterns;
-  if (!active) return null;
+  if (!trimmed || !active) return null;
 
-  if (isEmojiRun(trimmed, active)) return trimmed;
+  const text = normalizeEmojiPresentation(trimmed, active);
+  const emoji = text.match(active.leadingEmoji);
+  if (emoji) return { text, lead: { kind: 'emoji', text: emoji[0] } };
 
-  const normalized = normalizeEmojiPresentation(trimmed, active);
-  if (normalized !== trimmed && isEmojiRun(normalized, active)) {
-    return normalized;
-  }
-
-  return null;
-}
-
-/**
- * How much horizontal room `value` needs, in multiples of the font size.
- *
- * An emoji advances almost exactly 1em — measured in a card cover, a glyph at
- * 151.43px occupies 151px — and that holds for ZWJ families, skin-tone
- * modifiers, flags and keycaps alike, each being one advance rather than one
- * per component codepoint. Counted with the same `\p{RGI_Emoji}` test that
- * accepted the value, so the count and the acceptance can never disagree.
- * `Intl.Segmenter` is deliberately not used: it splits a ZWJ family differently
- * and counts the space in a run as a grapheme of its own.
- *
- * Whitespace is the reason this returns an advance rather than a count. A space
- * measures about a fifth of an em, so `🎉 🔥` needs 2.2em, not 2 — sizing it as
- * two left the run all but touching the edges of its box. 0.25 per whitespace
- * run rounds that up, keeping the estimate an upper bound.
- *
- * Returns 0 when the value holds no emoji, and on an engine without the `v`
- * flag, where nothing resolves as emoji anyway.
- */
-export function emojiAdvanceUnits(value: string): number {
-  return layoutEmojiRun(value).reduce((sum, glyph) => sum + glyph.advance, 0);
-}
-
-/** Each glyph of an emoji run with its advance in glyph widths: 1, or 1.25 when whitespace separates it from the next glyph. */
-export function layoutEmojiRun(
-  value: string
-): { text: string; advance: number }[] {
-  const active = patterns;
-  if (!active) return [];
-  active.tally.lastIndex = 0;
-  const matches = [...value.matchAll(active.tally)];
-  return matches.map((match, i) => {
-    const next = matches[i + 1];
-    const end = match.index + match[0].length;
-    // Only the text up to the NEXT glyph counts, so whitespace before the first glyph or after the last adds nothing.
-    const separated = !!next && /\s/.test(value.slice(end, next.index));
-    return { text: match[0], advance: separated ? 1.25 : 1 };
-  });
+  const symbol = text.match(active.leadingSymbol);
+  return symbol ? { text, lead: { kind: 'symbol', text: symbol[0] } } : null;
 }

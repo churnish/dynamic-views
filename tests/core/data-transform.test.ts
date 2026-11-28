@@ -8,12 +8,21 @@ import {
   applySmartTimestamp,
 } from '../../src/core/data-transform';
 
-import { App, IconValue, ImageValue, TFile, getLinkpath } from 'obsidian';
-import type { ImageOutcome } from '../../src/types';
 import {
-  getAllPropertyValueStrings,
+  App,
+  HTMLValue,
+  IconValue,
+  ImageValue,
+  TFile,
+  getLinkpath,
+} from 'obsidian';
+import type { ImageOutcome } from '../../src/types';
+import { MARKER_SENTINEL } from '../../src/core/constants';
+import {
+  getAllPropertyValues,
   getBasesPropertyValue,
   getFirstBasesPropertyValue,
+  type PropertyValueItem,
 } from '../../src/core/property-extraction';
 import { toDisplayName } from '../../src/core/property-display';
 
@@ -44,7 +53,7 @@ vi.mock('../../src/core/property-extraction', async () => {
   return {
     getBasesPropertyValue: vi.fn(),
     getFirstBasesPropertyValue: vi.fn(),
-    getAllPropertyValueStrings: vi.fn(() => []),
+    getAllPropertyValues: vi.fn(() => []),
   };
 });
 vi.mock('../../src/core/render-utils', () => ({
@@ -84,6 +93,11 @@ function makeSettings(overrides: Record<string, unknown> = {}) {
     modifiedTimeProperty: '',
     ...overrides,
   } as any;
+}
+
+/** Plain values — note text with no Bases function behind it — as the typed reader returns them. */
+function plain(...texts: string[]): PropertyValueItem[] {
+  return texts.map((text) => ({ text, type: null }));
 }
 
 /** One card through a context of its own — what a batch of one builds. */
@@ -541,6 +555,7 @@ describe('data-transform', () => {
             color: null,
             icon: null,
             emoji: null,
+            html: null,
           },
         ],
         [
@@ -551,6 +566,7 @@ describe('data-transform', () => {
             color: null,
             icon: null,
             emoji: null,
+            html: null,
           },
         ],
       ]);
@@ -580,6 +596,42 @@ describe('data-transform', () => {
       );
 
       expect(result).toEqual([]);
+    });
+
+    // Positional, so a dropped argument would draw the card with no stand-in at open
+    it('carries an html outcome to the card', () => {
+      const entry: any = {
+        file: {
+          path: 'file1.md',
+          basename: 'file1',
+          stat: { ctime: 1, mtime: 2 },
+        },
+        getValue: vi.fn(),
+      };
+      const images = new WeakMap<TFile, ImageOutcome>([
+        [
+          entry.file,
+          {
+            images: null,
+            hasImage: false,
+            color: null,
+            icon: null,
+            emoji: null,
+            html: '<b>Dune</b>',
+          },
+        ],
+      ]);
+
+      const [card] = transformBasesEntries(
+        mockApp,
+        [entry],
+        createCardDataContext(mockSettings, 'alphabetical', []),
+        new WeakMap(),
+        images
+      );
+
+      expect(card.imageHtml).toBe('<b>Dune</b>');
+      expect(card.imageEmoji).toBeUndefined();
     });
   });
 
@@ -979,7 +1031,8 @@ describe('data-transform', () => {
 
         it('drops blank items from a list that has others', async () => {
           expect(await resolveList(['alpha', ' ', 'beta'])).toBe(
-            JSON.stringify({ type: 'array', items: ['alpha', 'beta'] })
+            MARKER_SENTINEL +
+              JSON.stringify({ type: 'array', items: ['alpha', 'beta'] })
           );
         });
       });
@@ -1013,7 +1066,9 @@ describe('data-transform', () => {
           mockSettings
         );
 
-        expect(result).toBe('{"type":"checkbox","checked":true}');
+        expect(result).toBe(
+          `${MARKER_SENTINEL}{"type":"checkbox","checked":true}`
+        );
       });
 
       it('should create checkbox marker for boolean false', async () => {
@@ -1043,7 +1098,9 @@ describe('data-transform', () => {
           mockSettings
         );
 
-        expect(result).toBe('{"type":"checkbox","checked":false}');
+        expect(result).toBe(
+          `${MARKER_SENTINEL}{"type":"checkbox","checked":false}`
+        );
       });
 
       it('should create indeterminate marker when checkbox property has null data', async () => {
@@ -1078,7 +1135,9 @@ describe('data-transform', () => {
           mockSettings
         );
 
-        expect(result).toBe('{"type":"checkbox","indeterminate":true}');
+        expect(result).toBe(
+          `${MARKER_SENTINEL}{"type":"checkbox","indeterminate":true}`
+        );
       });
 
       it('should return empty string for non-checkbox property with null data', async () => {
@@ -1463,7 +1522,7 @@ describe('basesEntryToCardData — colour overrides', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue([]);
+    vi.mocked(getAllPropertyValues).mockReturnValue([]);
     // The default stub in tests/setup.ts rejects everything. Values are unique
     // per test because isCssColor memoises its verdict per string.
     (globalThis as any).CSS = {
@@ -1472,7 +1531,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('carries the override when the dropdown reads property and the value is a colour', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#111111']);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('#111111'));
 
     const card = cardDataFor(
       app,
@@ -1491,7 +1550,46 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('carries nothing when the property value is not a colour', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['not a colour']);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('not a colour'));
+
+    const card = cardDataFor(
+      app,
+      entry,
+      settings({
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.swatch',
+      }),
+      '',
+      []
+    );
+
+    expect(card.colorOverrides).toBeUndefined();
+  });
+
+  // A Bases function decides the kind first, so html("#…") is formatted text, never a color
+  it('carries nothing when the color is an html() value', () => {
+    vi.mocked(getAllPropertyValues).mockReturnValue([
+      { text: '#123123', type: 'html' },
+    ]);
+
+    const card = cardDataFor(
+      app,
+      entry,
+      settings({
+        cardBackgroundColor: 'property',
+        cardBackgroundColorProperty: 'note.swatch',
+      }),
+      '',
+      []
+    );
+
+    expect(card.colorOverrides).toBeUndefined();
+  });
+
+  it('carries nothing when the color is an icon() value', () => {
+    vi.mocked(getAllPropertyValues).mockReturnValue([
+      { text: '#321321', type: 'icon' },
+    ]);
 
     const card = cardDataFor(
       app,
@@ -1508,7 +1606,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('carries nothing while the dropdown reads a preset, property key or not', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#222222']);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('#222222'));
 
     const card = cardDataFor(
       app,
@@ -1522,7 +1620,7 @@ describe('basesEntryToCardData — colour overrides', () => {
     );
 
     expect(card.colorOverrides).toBeUndefined();
-    expect(getAllPropertyValueStrings).not.toHaveBeenCalled();
+    expect(getAllPropertyValues).not.toHaveBeenCalled();
   });
 
   it('carries nothing in property mode with no property chosen', () => {
@@ -1538,13 +1636,13 @@ describe('basesEntryToCardData — colour overrides', () => {
     );
 
     expect(card.colorOverrides).toBeUndefined();
-    expect(getAllPropertyValueStrings).not.toHaveBeenCalled();
+    expect(getAllPropertyValues).not.toHaveBeenCalled();
   });
 
   it('reads each setting from its own property', () => {
-    vi.mocked(getAllPropertyValueStrings).mockImplementation(
+    vi.mocked(getAllPropertyValues).mockImplementation(
       (_app, _entry, propertyString) =>
-        propertyString === 'note.ink' ? ['#333333'] : ['#444444']
+        propertyString === 'note.ink' ? plain('#333333') : plain('#444444')
     );
 
     const card = cardDataFor(
@@ -1567,7 +1665,7 @@ describe('basesEntryToCardData — colour overrides', () => {
   });
 
   it('reads a property two settings share once, writing it to both', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['#555555']);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('#555555'));
 
     const card = cardDataFor(
       app,
@@ -1586,7 +1684,7 @@ describe('basesEntryToCardData — colour overrides', () => {
       '--dynamic-views-title-color-property': '#555555',
       '--dynamic-views-card-background-property': '#555555',
     });
-    expect(getAllPropertyValueStrings).toHaveBeenCalledTimes(1);
+    expect(getAllPropertyValues).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1616,142 +1714,290 @@ describe('basesEntryToCardData — icon property', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue([]);
+    vi.mocked(getAllPropertyValues).mockReturnValue([]);
   });
 
   it('resolves a bare name to the registered id', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('mails'));
     expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-mails');
   });
 
   it('accepts the prefixed form', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['lucide-star']);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('lucide-star'));
     expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-star');
   });
 
   it('carries nothing when no property is chosen', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('mails'));
     expect(read({ iconProperty: '' }).icon).toBeUndefined();
-    expect(getAllPropertyValueStrings).not.toHaveBeenCalled();
+    expect(getAllPropertyValues).not.toHaveBeenCalled();
   });
 
-  it('carries nothing when the value names no icon', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['prose']);
-    expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
+  it('carries prose as the icon text, not an icon', () => {
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('prose'));
+    const card = read({ iconProperty: 'note.icon' });
+    expect(card.icon).toBeUndefined();
+    expect(card.iconText).toEqual({
+      text: 'prose',
+      lead: { kind: 'symbol', text: 'p' },
+    });
   });
 
   it('carries nothing when the property is empty', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['', '  ']);
-    expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('', '  '));
+    const card = read({ iconProperty: 'note.icon' });
+    expect(card.icon).toBeUndefined();
+    expect(card.iconText).toBeUndefined();
   });
 
   it('judges a list on its first non-empty entry', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue([
-      '',
-      'mails',
-      'star',
-    ]);
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('', 'mails', 'star'));
     expect(read({ iconProperty: 'note.icon' }).icon).toBe('lucide-mails');
   });
 
   // Matches the color path exactly — walking on to the first VALID entry would
   // make the two disagree on the same data.
-  it('carries nothing when the first non-empty entry is prose', () => {
-    vi.mocked(getAllPropertyValueStrings).mockReturnValue(['prose', 'mails']);
-    expect(read({ iconProperty: 'note.icon' }).icon).toBeUndefined();
+  it('reads only the first non-empty entry when it is prose', () => {
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('prose', 'mails'));
+    const card = read({ iconProperty: 'note.icon' });
+    expect(card.icon).toBeUndefined();
+    expect(card.iconText?.text).toBe('prose');
+  });
+
+  // As plain text `wheat` is a color; a Bases function decides the kind outright
+  it('resolves an icon() value to the icon, never the color it names', () => {
+    (globalThis as any).CSS = {
+      supports: (_prop: string, value: string) => value === 'wheat',
+    };
+    vi.mocked(getAllPropertyValues).mockReturnValue([
+      { text: 'wheat', type: 'icon' },
+    ]);
+    const card = read({ iconProperty: 'note.icon' });
+    expect(card.icon).toBe('lucide-wheat');
+    expect(card.iconSwatch).toBeUndefined();
+  });
+
+  it('resolves an html() value to the icon html alone', () => {
+    (globalThis as any).CSS = {
+      supports: (_prop: string, value: string) => value === 'orange',
+    };
+    vi.mocked(getAllPropertyValues).mockReturnValue([
+      { text: 'orange', type: 'html' },
+    ]);
+    const card = read({ iconProperty: 'note.icon' });
+    expect(card.iconHtml).toBe('orange');
+    expect(card.iconSwatch).toBeUndefined();
+    expect(card.iconText).toBeUndefined();
+  });
+
+  it('carries nothing for an html() value with no text', () => {
+    vi.mocked(getAllPropertyValues).mockReturnValue([
+      { text: '<img src=x>', type: 'html' },
+    ]);
+    const card = read({ iconProperty: 'note.icon' });
+    expect(card.iconHtml).toBeUndefined();
+    expect(card.iconText).toBeUndefined();
+  });
+
+  it('passes the view settings for dates', () => {
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('mails'));
+    const viewSettings = settings({ iconProperty: 'note.icon' });
+    cardDataFor(app, entry, viewSettings, '', []);
+    expect(getAllPropertyValues).toHaveBeenCalledWith(
+      app,
+      entry,
+      'note.icon',
+      viewSettings
+    );
   });
 
   describe('emoji', () => {
-    it('resolves an emoji to the emoji field', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['🎉']);
-      expect(read({ iconProperty: 'note.icon' }).emoji).toBe('🎉');
+    it('resolves an emoji to the icon text', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('🎉'));
+      expect(read({ iconProperty: 'note.icon' }).iconText).toEqual({
+        text: '🎉',
+        lead: { kind: 'emoji', text: '🎉' },
+      });
     });
 
-    // The value stored is the normalised form, so the title shows an emoji
-    // heart rather than a monochrome text glyph
-    it('stores the normalised form of a bare glyph', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['❤']);
-      expect(read({ iconProperty: 'note.icon' }).emoji).toBe('❤️');
+    // Only a glyph glued to a ZWJ is upgraded, so a lone heart stays the text glyph it was typed as and takes the icon color
+    it('stores a bare glyph as typed', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('❤'));
+      expect(read({ iconProperty: 'note.icon' }).iconText?.lead).toEqual({
+        kind: 'symbol',
+        text: '❤',
+      });
     });
 
     // The two markers are different elements, so a card carrying both would
     // render two of them
     it('never carries both an icon and an emoji', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('mails'));
       const iconCard = read({ iconProperty: 'note.icon' });
       expect(iconCard.icon).toBe('lucide-mails');
-      expect(iconCard.emoji).toBeUndefined();
+      expect(iconCard.iconText).toBeUndefined();
 
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['🎉']);
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('🎉'));
       const emojiCard = read({ iconProperty: 'note.icon' });
-      expect(emojiCard.emoji).toBe('🎉');
+      expect(emojiCard.iconText?.text).toBe('🎉');
       expect(emojiCard.icon).toBeUndefined();
     });
 
-    it('carries nothing when text is mixed with an emoji', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['hi 🎉']);
+    it('carries text that opens with a letter whole, led by the letter', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('hi 🎉'));
       const card = read({ iconProperty: 'note.icon' });
-      expect(card.emoji).toBeUndefined();
+      expect(card.iconText).toEqual({
+        text: 'hi 🎉',
+        lead: { kind: 'symbol', text: 'h' },
+      });
       expect(card.icon).toBeUndefined();
+    });
+
+    // Which draws depends on the position, which the renderer resolves, so the whole text is kept with its first emoji
+    it('carries the whole run with its first emoji', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('🎉 🔥'));
+      expect(read({ iconProperty: 'note.icon' }).iconText).toEqual({
+        text: '🎉 🔥',
+        lead: { kind: 'emoji', text: '🎉' },
+      });
+    });
+  });
+
+  describe('symbol', () => {
+    it.each([
+      ['★★★', '★'],
+      ['★ Favorite', '★'],
+      ['→', '→'],
+    ])('carries %j whole, led by its first symbol', (value, symbol) => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain(value));
+      expect(read({ iconProperty: 'note.icon' }).iconText).toEqual({
+        text: value,
+        lead: { kind: 'symbol', text: symbol },
+      });
+    });
+
+    it('judges a list on its first non-empty entry', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('→', 'mails'));
+      expect(read({ iconProperty: 'note.icon' }).iconText?.text).toBe('→');
+    });
+  });
+
+  describe('color', () => {
+    beforeEach(() => {
+      // Set here rather than inherited: the color override suite above replaces the global stub. `wheat` is both a color and an icon.
+      (globalThis as any).CSS = {
+        supports: (_prop: string, value: string) =>
+          value.startsWith('#') || value === 'wheat',
+      };
+    });
+
+    it('carries a color as the swatch alone', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('#e06c75'));
+      const card = read({ iconProperty: 'note.icon' });
+      expect(card.iconSwatch).toBe('#e06c75');
+      expect(card.icon).toBeUndefined();
+      expect(card.iconText).toBeUndefined();
+    });
+
+    // The image property's order: a Lucide release must never flip an existing card from a swatch to a glyph
+    it('lets a color win over a name that is also an icon', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('wheat'));
+      const card = read({ iconProperty: 'note.icon' });
+      expect(card.iconSwatch).toBe('wheat');
+      expect(card.icon).toBeUndefined();
+    });
+
+    it('forces the icon with the lucide- prefix', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('lucide-wheat'));
+      const card = read({ iconProperty: 'note.icon' });
+      expect(card.icon).toBe('lucide-wheat');
+      expect(card.iconSwatch).toBeUndefined();
     });
   });
 
   describe('image', () => {
-    /** The three Icon property fields, so each case states all of them at once. */
+    /** The Icon property fields, so each case states all of them at once. */
     const glyphFields = (card: {
       icon?: string;
-      emoji?: string;
+      iconText?: { text: string };
       iconImage?: string;
+      iconSwatch?: string;
     }) => ({
       icon: card.icon,
-      emoji: card.emoji,
+      iconText: card.iconText?.text,
       iconImage: card.iconImage,
+      iconSwatch: card.iconSwatch,
     });
 
     it('carries a png link as the image reference alone', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue([
-        '[[icons/x.png]]',
-      ]);
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('[[icons/x.png]]'));
       expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
         icon: undefined,
-        emoji: undefined,
+        iconText: undefined,
         iconImage: 'icons/x.png',
+        iconSwatch: undefined,
       });
     });
 
     it('still resolves a Lucide name to the icon', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['mails']);
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('mails'));
       expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
         icon: 'lucide-mails',
-        emoji: undefined,
+        iconText: undefined,
         iconImage: undefined,
+        iconSwatch: undefined,
       });
     });
 
-    it('still resolves an emoji to the emoji', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['🎉']);
+    it('still resolves an emoji to the icon text', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('🎉'));
       expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
         icon: undefined,
-        emoji: '🎉',
+        iconText: '🎉',
         iconImage: undefined,
+        iconSwatch: undefined,
+      });
+    });
+
+    // `~` is a symbol, so the glyph test alone would claim this path
+    it('carries a path that opens with a symbol as the image reference', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('~icon.png'));
+      expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
+        icon: undefined,
+        iconText: undefined,
+        iconImage: '~icon.png',
+        iconSwatch: undefined,
       });
     });
 
     it('carries an https URL as the image reference', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue([
-        'https://example.com/favicon.ico',
-      ]);
+      vi.mocked(getAllPropertyValues).mockReturnValue(
+        plain('https://example.com/favicon.ico')
+      );
       expect(read({ iconProperty: 'note.icon' }).iconImage).toBe(
         'https://example.com/favicon.ico'
       );
     });
 
-    it('carries none of the three for prose', () => {
-      vi.mocked(getAllPropertyValueStrings).mockReturnValue(['prose']);
+    it('carries prose as the icon text alone', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(plain('prose'));
       expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
         icon: undefined,
-        emoji: undefined,
+        iconText: 'prose',
         iconImage: undefined,
+        iconSwatch: undefined,
+      });
+    });
+
+    it('carries none of them for a link naming no image', () => {
+      vi.mocked(getAllPropertyValues).mockReturnValue(
+        plain('[[Reading list]]')
+      );
+      expect(glyphFields(read({ iconProperty: 'note.icon' }))).toEqual({
+        icon: undefined,
+        iconText: undefined,
+        iconImage: undefined,
+        iconSwatch: undefined,
       });
     });
   });
@@ -1943,7 +2189,7 @@ describe('file.backlinks', () => {
     const items = sources.map(
       (path) => `[[${path.replace(/\.md$/, '').split('/').pop()}]]`
     );
-    return JSON.stringify({ type: 'array', items });
+    return MARKER_SENTINEL + JSON.stringify({ type: 'array', items });
   };
 
   const transform = (app: App, entries: any[], visibleProperties: string[]) =>
@@ -1970,11 +2216,11 @@ describe('file.backlinks', () => {
       );
     });
     // B: three sources, deduplicated, in walk order with the canvas last; E: none
-    expect(JSON.parse(cards[1].properties[0].value as string).items).toEqual([
-      '[[A]]',
-      '[[C]]',
-      '[[D.canvas]]',
-    ]);
+    expect(
+      JSON.parse(
+        (cards[1].properties[0].value as string).slice(MARKER_SENTINEL.length)
+      ).items
+    ).toEqual(['[[A]]', '[[C]]', '[[D.canvas]]']);
     expect(cards[4].properties[0].value).toBeNull();
   });
 
@@ -2096,7 +2342,11 @@ describe('resolveBasesProperty — image and icon values', () => {
   };
 
   const imageMarker = (reference: string, text = reference) =>
-    JSON.stringify({ type: 'image', reference, text });
+    MARKER_SENTINEL + JSON.stringify({ type: 'image', reference, text });
+  const htmlMarker = (text: string) =>
+    MARKER_SENTINEL + JSON.stringify({ type: 'html', text });
+  const listMarker = (items: string[]) =>
+    MARKER_SENTINEL + JSON.stringify({ type: 'array', items });
 
   it('resolves an image path to an image marker', () => {
     expect(resolve(new ImageValue('Fixtures/x/tall.png'))).toBe(
@@ -2113,29 +2363,139 @@ describe('resolveBasesProperty — image and icon values', () => {
 
   it('resolves an icon to an icon marker', () => {
     expect(resolve(new IconValue('mails'))).toBe(
-      JSON.stringify({ type: 'icon', name: 'lucide-mails', text: 'mails' })
+      MARKER_SENTINEL +
+        JSON.stringify({ type: 'icon', name: 'lucide-mails', text: 'mails' })
     );
   });
 
   it('resolves a list of images to an array marker of image markers', () => {
     expect(
       resolve({ data: [new ImageValue('a.png'), new ImageValue('b.png')] })
-    ).toBe(
-      JSON.stringify({
-        type: 'array',
-        items: [imageMarker('a.png'), imageMarker('b.png')],
-      })
-    );
+    ).toBe(listMarker([imageMarker('a.png'), imageMarker('b.png')]));
   });
 
   // The marker reads an item only once it is an image or icon value, so a null item reaches the existing guard
   it('resolves a list holding an image, a null and text without throwing', () => {
     expect(resolve({ data: [new ImageValue('a.png'), null, 'text'] })).toBe(
-      JSON.stringify({ type: 'array', items: [imageMarker('a.png'), 'text'] })
+      listMarker([imageMarker('a.png'), 'text'])
     );
   });
 
   it('resolves an image value naming a non-image file to its text, as before', () => {
     expect(resolve(new ImageValue('note.md'))).toBe('note.md');
+  });
+
+  describe('html values', () => {
+    /** The string `value` resolves to as the subtitle resolves it. */
+    const resolveForSubtitle = (value: unknown) => {
+      vi.mocked(getBasesPropertyValue).mockReturnValueOnce(value);
+      return resolveBasesProperty(
+        new App(),
+        'favicon',
+        entry,
+        cardData,
+        makeSettings(),
+        undefined,
+        undefined,
+        true
+      );
+    };
+
+    it('resolves an html value to an html marker carrying its raw HTML', () => {
+      expect(resolve(new HTMLValue('<b>x</b>'))).toBe(htmlMarker('<b>x</b>'));
+    });
+
+    it('resolves html list items to html markers', () => {
+      expect(
+        resolve({
+          data: [new HTMLValue('<b>x</b>'), new HTMLValue('<i>y</i>')],
+        })
+      ).toBe(listMarker([htmlMarker('<b>x</b>'), htmlMarker('<i>y</i>')]));
+    });
+
+    // Never the raw markup: an html value holding neither text nor media draws nothing
+    it('resolves an html value with no text or media to nothing', () => {
+      expect(resolve(new HTMLValue('<span></span>'))).toBeNull();
+    });
+
+    it('drops a list item that is an html value with no text or media', () => {
+      expect(
+        resolve({ data: [new HTMLValue('<button>Go</button>'), 'text'] })
+      ).toBe(listMarker(['text']));
+    });
+
+    it('resolves an html value to its plain text for the subtitle', () => {
+      expect(resolveForSubtitle(new HTMLValue('<b>x</b>'))).toBe('x');
+    });
+
+    it('resolves html list items to their plain text for the subtitle', () => {
+      expect(
+        resolveForSubtitle({
+          data: [new HTMLValue('<b>x</b>'), new HTMLValue('<img src="a.png">')],
+        })
+      ).toBe(listMarker(['x']));
+    });
+
+    it("resolves an html value with no text to '' for the subtitle", () => {
+      expect(resolveForSubtitle(new HTMLValue('<img src="a.png">'))).toBe('');
+    });
+  });
+
+  // A note's plain text shaped like a marker, from a clipper or an import, must show as typed
+  describe('marker sentinel in note text', () => {
+    it.each([
+      ['a string', { data: `${MARKER_SENTINEL}{"type":"html","text":"x"}` }],
+      ['a string in .data', { data: `a${MARKER_SENTINEL}b` }],
+    ])('strips every sentinel from %s', (_label, value) => {
+      expect(resolve(value)).not.toContain(MARKER_SENTINEL);
+    });
+
+    it('strips the sentinel from list items, raw and on .data', () => {
+      const shaped = `${MARKER_SENTINEL}{"type":"image","reference":"a.png","text":"a"}`;
+
+      expect(resolve({ data: [shaped, { data: shaped }] })).toBe(
+        listMarker([shaped.slice(1), shaped.slice(1)])
+      );
+    });
+
+    it('leaves a marker-shaped string without the sentinel as typed', () => {
+      expect(resolve({ data: '{"type":"html","text":"x"}' })).toBe(
+        '{"type":"html","text":"x"}'
+      );
+    });
+  });
+});
+
+describe('basesEntryToCardData — html subtitle', () => {
+  const entry = {
+    file: { path: 'Note.md', basename: 'Note', stat: { ctime: 1, mtime: 2 } },
+    getValue: vi.fn(),
+  } as any;
+
+  /** The card's subtitle with `values` keyed by property name. */
+  const subtitleOf = (values: Record<string, unknown>, subtitle: string) => {
+    vi.mocked(getBasesPropertyValue).mockImplementation(
+      (_app, _entry, name) => values[name] ?? null
+    );
+    return cardDataFor(
+      new App(),
+      entry,
+      makeSettings({ titleProperty: '', subtitleProperty: subtitle }),
+      'none',
+      []
+    ).subtitle;
+  };
+
+  it('shows an html value as its plain text', () => {
+    expect(subtitleOf({ a: new HTMLValue('<b>Dune</b>') }, 'a')).toBe('Dune');
+  });
+
+  it('falls through to the next subtitle property when an html value holds no text', () => {
+    expect(
+      subtitleOf(
+        { a: new HTMLValue('<img src="a.png">'), b: { data: 'Next' } },
+        'a, b'
+      )
+    ).toBe('Next');
   });
 });

@@ -30,9 +30,18 @@ body
   .card.image-format-backdrop.has-backdrop
   .card-backdrop.image-color,
 body .dynamic-views .card.image-format-thumbnail .card-thumbnail.image-color {
+  /* The fallback covers a note value naming an unresolvable var(), which passes
+     the renderer's color screen: the inline variable then computes to nothing,
+     the surface painted transparent, and a forced tint re-pointed the card's
+     text to near-white over the plain card (measured: `var(--nope)` on a dark
+     backdrop hid the title). The dimmed image background is what an imageless
+     surface shows, and the tint darkens it as it does a colour. */
   background-color: var(
     --image-color-rendered,
-    var(--dynamic-views-image-color)
+    var(
+      --dynamic-views-image-color,
+      var(--dynamic-views-image-background-dimmed)
+    )
   );
 }
 
@@ -52,7 +61,10 @@ body .dynamic-views .card.image-format-thumbnail .card-thumbnail.image-color {
 @mixin image-color-tint($strength, $fallback, $toward) {
   --image-color-rendered: color-mix(
     in srgb,
-    var(--dynamic-views-image-color)
+    var(
+        --dynamic-views-image-color,
+        var(--dynamic-views-image-background-dimmed)
+      )
       #{'calc((100 - var(#{$strength}, #{$fallback})) * 1%)'},
     #{$toward}
   );
@@ -199,23 +211,25 @@ body.theme-light
 }
 
 /* ============================================
-   IMAGE PROPERTY HOLDING AN EMOJI
+   IMAGE PROPERTY HOLDING TEXT OR HTML
    ============================================ */
 
 /* Third arm, same slot as the colour fill and the Lucide glyph: the cover,
    thumbnail, poster or backdrop occupies exactly the box an image would, with
-   an emoji drawn in it. Colour is tested first at load time, then the icon
-   name, so this arm only ever sees a value none of the others claimed.
+   the whole value drawn in it — any plain text that is not a link or URL,
+   `🎉 🔥`, `★★★`, `★ Favorite` and `Favorite` alike, or an `html()` value's
+   formatted text without its media, which shares this surface and its
+   `.image-emoji` class. Color is tested first at load time, then the icon
+   name, then an image reference, so this arm only ever sees a value none of
+   the others claimed.
 
-   No colour is declared here, deliberately. The detector stores the emoji in
-   emoji presentation (VS16 appended where it was missing), which makes a CSS
-   `color` inert for the glyph anyway — but relying on that would leave the
-   behaviour depending on the detector rather than on the stylesheet. The
-   --dynamic-views-image-icon-color rule above cannot reach this either: it
-   selects .image-icon svg, and this arm has neither.
+   Symbols and letters take the Lucide glyph's color, so `★★★` reads as drawn
+   in the same ink as `star`. Emoji keep their own: the detector stores every
+   glyph with an emoji form in emoji presentation, where the emoji font paints
+   in its own colors and ignores `color`.
 
    Like the icon arm, the surface keeps the dimmed placeholder background an
-   image cover paints, so the emoji reads as drawn on the image area. The fade,
+   image cover paints, so the text reads as drawn on the image area. The fade,
    hover zoom, multi-image icon and image viewer trigger are all img-scoped, and there
    is no img here. */
 
@@ -239,29 +253,82 @@ body.theme-light
   .dynamic-views-image-emoji > span {
     /* One glyph matches the 55% the icon arm sizes its to, on cqmin rather than
        cqh or cqw so it scales to the shorter edge, as the SVG's default
-       preserveAspectRatio does.
-       A RUN divides that down instead. Emoji advance almost exactly 1em each
-       (measured: a 151px glyph occupies 151px, ZWJ families and keycaps
-       included), so N of them at 55cqmin are N times wider than the box: they
-       wrap, stack into a column, and sit left, because a wrapped line is not
-       what the parent's place-items: center centres. 72cqw over the advance
-       keeps the run one row wide with a clear margin either side, and cqw not
-       cqmin because a row grows along the width. The advance counts a space as
-       a quarter of a glyph — sizing a spaced pair as two left it 4px from the
-       edges. The min() leaves a single glyph untouched: the divided term only
-       ever wins once there is more than one glyph.
-       The scale is the emoji glyph calibration, measured once per session:
-       Noto Color Emoji draws its square at 1.10em, so on Android it comes down
-       to match the 55% Lucide glyph, and it is 1 where the square fills the em. */
-    font-size: calc(
-      min(55cqmin, calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))) *
-        var(--dynamic-views-emoji-scale, 1)
+       preserveAspectRatio does. The scale on that term is the emoji glyph
+       calibration, measured once per session: Noto Color Emoji draws its
+       square at 1.10em, so on Android it comes down to match the 55% Lucide
+       glyph, and it is 1 where the square fills the em.
+       Longer text divides the width down instead. At 55cqmin it would be wider
+       than the box: it wraps, stacks into a column, and sits left, because a
+       wrapped line is not what the parent's place-items: center centers. The
+       advance is the text's own width in ems, measured on a canvas in the font
+       pinned below, so emoji, symbols, letters and spaces each count at their
+       real width. 72cqw over it keeps the text one row wide with a clear
+       margin either side, and cqw not cqmin because a row grows along the
+       width. The 28% left free also absorbs optical sizing: the advance is
+       measured at 100px, and macOS system fonts draw wider per em at small
+       sizes (measured: `★ Favorite` 11% wider at 12px, 17% at 8px; Apple
+       Color Emoji `🎉 🔥` 27% at 8px), so thumbnail text fills up to 80% of
+       its box rather than 72%, and never overflows. The scale stays off that
+       term: the measurement already holds the emoji font's real width. The
+       min() leaves a short value untouched: the divided term only wins once
+       the text is wider than the box allows. */
+    font-size: min(
+      calc(55cqmin * var(--dynamic-views-emoji-scale, 1)),
+      calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))
     );
+    /* The font the advance was measured in. */
+    font-family: var(--dynamic-views-image-emoji-font, inherit);
     line-height: 1;
+    color: var(--dynamic-views-image-icon-color);
     /* nowrap so the division is the only thing deciding the size, never a
-       break; text-align for the case a count cannot fix — a run long enough to
-       overflow anyway spills evenly rather than off the right edge. */
+       break; text-align centers what the cap below leaves narrower than the
+       box. */
     white-space: nowrap;
     text-align: center;
+    /* Text too long to fit at a readable size ends in an ellipsis inside 90%
+       of the box rather than running off it. Failure it prevents on
+       thumbnails: on Android the divided size stops at 8px, so a value of
+       about 20 characters or more ran off an 80px thumbnail, cut mid-word with
+       no ellipsis (measured on the Pixel: `Waiting for the second review`
+       105px wide in 80px; with the cap both long values end in … inside 72px,
+       and short values are unchanged, 58 of 58px).
+       The ellipsis needs overflow hidden, which clips at the padding box, and
+       a line box of line-height 1 is shorter than the ink of an emoji, an
+       accented capital or a descender. The padding gives that ink room inside
+       the clip and the matching negative margin takes it back out of layout
+       (measured: no cut for emoji, accents or descenders at 13–77px). */
+    max-inline-size: 90%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-block: 0.25em;
+    margin-block: -0.25em;
+  }
+
+  /* A floor at the card's own text size on covers, posters and backdrops, so
+     a long value stays readable and ends in the ellipsis above instead of
+     shrinking toward nothing (measured on a real cover: a 60-character value
+     draws at 15px, against 5.0px without the floor). 90% keeps a margin at the
+     floor, where 100% ran edge to edge (measured 167.2 of 167.2px).
+     Gated on the box being 120px wide, the query container being the
+     .dynamic-views-image-emoji box: on narrow side covers (Ratio down to 0.25,
+     Card size to 50) the floor cut values that draw whole without it
+     (measured at 70.7px: `★ Favorite`, `In progress`, a date and `Reading
+     list` cut; at 91.6px `html("<b>Reading list</b>")` and
+     `<code>npm run build</code>` cut; from 117.8px nothing but a 60-character
+     value cut; the same on the Pixel and in WebKit).
+     Thumbnails keep the divided size alone: at 80px the floor would cut
+     values that fit there today. */
+  @container (inline-size >= 120px) {
+    :is(.card-cover, .card-poster, .card-backdrop)
+      > .dynamic-views-image-emoji
+      > span {
+      font-size: max(
+        1em,
+        min(
+          calc(55cqmin * var(--dynamic-views-emoji-scale, 1)),
+          calc(72cqw / var(--dynamic-views-image-emoji-advance, 1))
+        )
+      );
+    }
   }
 }

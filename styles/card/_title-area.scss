@@ -327,17 +327,73 @@
        not follow the mobile text-scale slider.
        (0,3,1) beats .dynamic-views .card-title-icon :is(svg, img) at (0,2,1).
        Declares no color on purpose — the glyph keeps `color: inherit` from that
-       rule, so the Icon section's Color setting still reaches a Lucide glyph.
-       The width multiplier widens an emoji cell a gap follows, exactly as in the
-       title. */
-    width: calc(
-      var(--dynamic-views-icon-xl) * var(--dynamic-views-emoji-advance, 1)
-    );
+       rule, so the Icon section's Color setting still reaches a Lucide glyph. */
+    width: var(--dynamic-views-icon-xl);
     height: var(--dynamic-views-icon-xl);
     /* The xs stroke, not xl's: Obsidian thins the stroke as the rung grows, and
        at this size xl's 1.25px reads as spindly. 2px matches the title icon
        exactly, so the promoted glyph is the same pen at a larger size. */
     stroke-width: var(--dynamic-views-icon-xs-stroke-width);
+  }
+
+  /* Lets a slot holding a text run shrink to the row, which is the title
+     block's width, so the run below can end in an ellipsis rather than push
+     past the card. A flex item's automatic minimum is its content's width, and
+     a nowrap run's is all of it. Harmless on a square glyph, whose svg or img
+     keeps its own width. */
+  .card-title-markers .card-title-icon {
+    min-width: 0;
+  }
+
+  /* The Icon property's whole text value at Top (appendGlyphRun): one line
+     of text exactly as tall as the single glyph's box, so a row holding a run
+     is the height of one holding a glyph. At Title the run has a rule of its
+     own beside the slot's below, and takes the title line's font and size.
+     The font size is the box times the calibrated emoji scale, so an emoji in
+     the run is as large as the calibrated svg glyph; the font is the one that
+     calibration measured, so the emoji font it describes is the one that draws.
+     No color: the slot's Icon color reaches symbols and letters through
+     inheritance, and emoji keep their own colors.
+     Ellipsis rather than scaling down when the run is wider than the card: the
+     glyph keeps the same height on every card of a row, and a long value scaled
+     to fit shrinks toward unreadable — 62 characters on a 250px card would draw
+     under 10px tall.
+     The ellipsis needs overflow hidden, which clips at the padding box, and a
+     line box exactly the glyph's height is shorter than the ink of an accented
+     capital or a descender. The padding gives that ink room inside the clip,
+     and the matching negative margin takes the padding back out of layout. */
+  .card-title-markers .dynamic-views-glyph-run {
+    display: block;
+    padding-block: 0.25em;
+    margin-block: -0.25em;
+    font-family: var(--dynamic-views-glyph-run-font, inherit);
+    font-size: calc(
+      var(--dynamic-views-icon-xl) * var(--dynamic-views-emoji-scale, 1)
+    );
+    line-height: var(--dynamic-views-icon-xl);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* An html value's run (appendGlyphRun, then renderHtmlValue into it): the
+     inner block owns the line boxes, so it carries the run's ellipsis and ink
+     room (measured with a bare block-size: 1lh and overflow-y: clip: no
+     ellipsis, and accents and descenders cut 1–2px). The bound sits on this
+     block rather than on the run: under Obsidian's box-sizing: border-box, a
+     block-size on the padded Top run collapses the row (measured 32 → 16px),
+     so content-box here keeps the padding outside the 1lh. Failure it
+     prevents: html content growing the Top row (measured unbounded: `<h1>`
+     86px, `<menu>` 152px against a 56px row; bounded: 56px). */
+  .dynamic-views-glyph-run > .dynamic-views-html-value {
+    display: block;
+    box-sizing: content-box;
+    block-size: 1lh;
+    padding-block: 0.25em;
+    margin-block: -0.25em;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .card-title {
@@ -353,13 +409,25 @@
     line-height: var(--dynamic-views-line-height-tight);
     max-height: calc(var(--dynamic-views-title-lines, 2) * 1lh);
     overflow: hidden;
-  }
-
-  .card-title-text {
+    /* The line clamp sits here, one level above the text, and .card-title-text
+       is a plain block inside it. WebKit lays a -webkit-box out as the legacy
+       flexible box, where every child is an item of its own: with the clamp on
+       .card-title-text, the floated .card-title-icon became an item on a row of
+       its own, the title started on line two, and a one-line title showed
+       nothing (measured in macOS Safari 27.2). One block deeper, the float sits
+       in an ordinary block and shortens the first line, as it does in Chromium,
+       which lays a clamped -webkit-box out as flow-root either way.
+       Both engines clamp the lines of a block child, paint the ellipsis in that
+       child's color (so the open-on-title hover color still reaches it), and
+       give the child the clamped height, the rect poster clipping reads
+       (measured in Safari 27.2 and Obsidian 1.15.1's Chromium). */
     display: -webkit-box;
     -webkit-line-clamp: var(--dynamic-views-title-lines, 2);
     -webkit-box-orient: vertical;
-    overflow: hidden;
+  }
+
+  .card-title-text {
+    display: block;
     white-space: pre-line;
   }
 
@@ -468,19 +536,21 @@
     cursor: default;
   }
 
-  /* A Lucide svg, an emoji svg per glyph, or an img: every kind fills the same
-     1em by 1lh box. The width multiplier is 1 except on an emoji cell a gap
-     follows, which carries its own advance. */
+  /* A Lucide svg, an emoji, symbol or color svg, or an img: every kind fills
+     the same 1em by 1lh box. */
   .card-title-icon :is(svg, img) {
     /* calc derives boosted font-size on Android (1lh is boosted, ratio is constant) */
-    width: calc(
-      1lh / var(--dynamic-views-line-height-tight) *
-        var(--dynamic-views-emoji-advance, 1)
-    );
+    width: calc(1lh / var(--dynamic-views-line-height-tight));
     height: 1lh; /* Intentionally 1lh (not calc) — matches line box for vertical-align */
     vertical-align: bottom;
     color: inherit;
     stroke-width: var(--dynamic-views-icon-xs-stroke-width);
+  }
+
+  /* A block, not the inline default, in the title: WebKit's line clamp on .card-title painted an ellipsis after a title that exactly filled its line limit whenever the floated slot held an inline glyph, an atomic inline in a line box of the float's own (measured in macOS Safari 27.2; Chromium never did). A block leaves the float with no line box. The box is the same 1em by 1lh either way, and vertical-align no longer applies. Two selectors rather than one :is(), which would put the rule in the universal bucket. */
+  .card-title-text .card-title-icon svg,
+  .card-title-text .card-title-icon img {
+    display: block;
   }
 
   /* An image keeps its own proportions and centres in the box, as a Lucide
@@ -489,11 +559,43 @@
     object-fit: contain;
   }
 
+  /* A run at Title, the Icon property's whole text beside the title: the cap
+     has to sit on the float, the slot, since on the run alone the float grew
+     to 415.6px on a 200px title (measured). 60% keeps 40% of the first line
+     for the title (measured on a real card in Chromium: one- and two-line
+     titles start on line one, and a long first word breaks beside the
+     float). */
+  .card-title-text .card-title-icon.is-run {
+    max-inline-size: 60%;
+  }
+
+  /* The run itself: one line of the title's own font, size and line height,
+     so it reads as part of the title line, ending in an ellipsis inside the
+     cap above. No --dynamic-views-icon-xl here: that is the Top row's
+     size. */
+  .card-title-text .card-title-icon .dynamic-views-glyph-run {
+    display: inline-block;
+    max-inline-size: 100%;
+    block-size: 1lh;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+  }
+
   /* An emoji font paints its glyph in its own colors and ignores this; a glyph
      the color font lacks falls back to a text font, and takes the slot's
-     color — the Icon color — rather than the svg default of black. */
+     color — the Icon color — rather than the svg default of black. A symbol
+     svg carries this class too, so a symbol always takes the Icon color. */
   .dynamic-views-emoji-glyph {
     fill: currentColor;
+  }
+
+  /* An Icon property color: the circle fills with the value itself, so the
+     Icon color setting, which tints the other kinds, does not reach it. Sized
+     by the slot's svg rule like every other kind. */
+  .dynamic-views-icon-swatch {
+    fill: var(--dynamic-views-icon-swatch-color);
   }
 }
 

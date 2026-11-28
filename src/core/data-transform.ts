@@ -4,6 +4,7 @@
  */
 
 import {
+  HTMLValue,
   TFile,
   getLinkpath,
   type App,
@@ -14,14 +15,15 @@ import {
 import type { CardData } from './card-data';
 import type { ImageOutcome, ResolvedSettings } from '../types';
 import {
-  getAllPropertyValueStrings,
+  getAllPropertyValues,
   getBasesPropertyValue,
   getFirstBasesPropertyValue,
 } from './property-extraction';
 import { getFirstImageCandidate } from './content-loader';
-import { toInlineImageReference } from './image';
-import { toInlineValueMarker } from './inline-value-marker';
+import { readHtmlValueText, toInlineValueMarker } from './inline-value-marker';
+import { MARKER_SENTINEL } from './constants';
 import { isCssColor } from './css-color';
+import { resolveVisualValue } from './visual-value';
 import {
   colorPropertyName,
   colorPropertyVar,
@@ -34,8 +36,6 @@ import {
   toDisplayName,
   toSyntaxName,
 } from './property-display';
-import { resolveEmojiValue } from '../utils/emoji-value';
-import { resolveLucideIconName } from '../utils/icon-name';
 import { hasUriScheme, isDangerousUrl } from '../utils/link-parser';
 import {
   formatTimestamp,
@@ -68,6 +68,36 @@ function isValidUri(value: string): boolean {
   return uriPattern.test(trimmed);
 }
 
+/** The list marker the renderer draws as items with separators. */
+function toListMarker(items: readonly string[]): string {
+  return MARKER_SENTINEL + JSON.stringify({ type: 'array', items });
+}
+
+/** `text` with every `MARKER_SENTINEL` removed, so a note's plain text can never pass for a marker. */
+function stripMarkerSentinel(text: string): string {
+  return text.includes(MARKER_SENTINEL)
+    ? text.split(MARKER_SENTINEL).join('')
+    : text;
+}
+
+/**
+ * What a value an `image()`, `icon()` or `html()` function made resolves to, or undefined for any other value, which the caller reads on.
+ *
+ * An `html()` value resolves to its plain text when `htmlAsPlainText` is set (`''` when it holds none), and otherwise to a marker, or to null when it holds neither text nor media, so its raw markup never prints.
+ */
+function resolveFunctionValue(
+  value: unknown,
+  htmlAsPlainText: boolean
+): string | null | undefined {
+  if (htmlAsPlainText && value instanceof HTMLValue) {
+    return stripMarkerSentinel(readHtmlValueText(value));
+  }
+  const marker = toInlineValueMarker(value);
+  if (marker) return marker;
+  if (value instanceof HTMLValue) return null;
+  return undefined;
+}
+
 /**
  * Resolve file.links or file.embeds property from metadataCache
  * Shared helper for resolving file link properties
@@ -86,7 +116,7 @@ function resolveFileLinksProperty(
     .filter((l) => typeof l.link === 'string' && l.link.trim() !== '')
     .map((l) => `[[${l.link}]]`);
 
-  return items.length === 0 ? null : JSON.stringify({ type: 'array', items });
+  return items.length === 0 ? null : toListMarker(items);
 }
 
 /** `MetadataCache.iterateAllRefs` (undocumented API, app.js 1.14.2): one callback per frontmatter link, link and embed in every Markdown file, then per reference in every canvas — the walk `getBacklinksForFile` makes to answer for a single file. Declared here, not in the shared augments, because only the backlink index reads it. */
@@ -150,7 +180,7 @@ function resolveFileBacklinksProperty(
     items.push(`[[${name}]]`);
   }
 
-  return items.length === 0 ? null : JSON.stringify({ type: 'array', items });
+  return items.length === 0 ? null : toListMarker(items);
 }
 
 /**
@@ -446,30 +476,35 @@ function groupColorPropertyReads(
 /**
  * Per-card color overrides for every dropdown currently reading `property`.
  *
- * Deliberately the same chain the image path runs — `getAllPropertyValueStrings`
+ * Deliberately the same chain the image path runs — `getAllPropertyValues`
  * for the raw values, `getFirstImageCandidate` for the one that decides, and
  * `isCssColor` to judge it — so a value that paints a color cover cannot fail
- * to paint a color title. A property holding anything else contributes nothing,
+ * to paint a color title. Only a plain value counts, as on the image path,
+ * where a Bases function decides the kind: `html("red")` and `icon("wheat")`
+ * never color a card. A property holding anything else contributes nothing,
  * so the card gets no marker and the view's fallback preset paints it.
  *
  * Returns undefined rather than an empty object so the common case allocates
  * nothing: this runs once per card on every full render.
+ *
+ * @param dateFormat - The view's resolved settings, which the reader formats a date with
  */
 function resolveColorOverrides(
   app: App,
   entry: BasesEntry,
-  reads: readonly ColorPropertyRead[]
+  reads: readonly ColorPropertyRead[],
+  dateFormat: TimestampFormatSettings
 ): Record<string, string> | undefined {
   let overrides: Record<string, string> | undefined;
 
   for (const { propertyName, variables } of reads) {
     const candidate = getFirstImageCandidate(
-      getAllPropertyValueStrings(app, entry, propertyName)
+      getAllPropertyValues(app, entry, propertyName, dateFormat)
     );
-    if (!isCssColor(candidate)) continue;
+    if (candidate?.type !== null || !isCssColor(candidate.text)) continue;
 
     overrides ??= {};
-    for (const variable of variables) overrides[variable] = candidate;
+    for (const variable of variables) overrides[variable] = candidate.text;
   }
 
   return overrides;
@@ -557,7 +592,8 @@ export function basesEntryToCardData(
   imageUrl?: string | string[],
   imageColor?: string,
   imageIcon?: string,
-  imageEmoji?: string
+  imageEmoji?: string,
+  imageHtml?: string
 ): CardData {
   const { settings } = context;
 
@@ -601,6 +637,7 @@ export function basesEntryToCardData(
     imageColor,
     imageIcon,
     imageEmoji,
+    imageHtml,
     properties: [],
   };
 
@@ -608,31 +645,38 @@ export function basesEntryToCardData(
   // first non-empty entry and nothing else is tried — walking on to the first
   // *valid* entry would make this disagree with the color path on one value.
   if (settings.iconProperty) {
-    const candidate = getFirstImageCandidate(
-      getAllPropertyValueStrings(app, entry, settings.iconProperty)
+    // The image property's resolver, so both accept the same values in the same order
+    const visual = resolveVisualValue(
+      getFirstImageCandidate(
+        getAllPropertyValues(app, entry, settings.iconProperty, settings)
+      )
     );
-    const icon = resolveLucideIconName(candidate);
-    if (icon) {
-      cardData.icon = icon;
-    } else {
-      // Icon-first, matching the image property. Free for everything Obsidian
-      // ships — no id in `getIconIds()` is non-ASCII — but `addIcon` stores ids
-      // verbatim, so a plugin registering an emoji id would win it here.
-      const emoji = resolveEmojiValue(candidate);
-      if (emoji) {
-        cardData.emoji = emoji;
-      } else {
-        // Last, though no order is load-bearing: a Lucide id has no `.`, `/` or `:`, and the emoji test rejects any non-emoji character, so no image reference can match either.
-        const iconImage = candidate ? toInlineImageReference(candidate) : null;
-        if (iconImage) cardData.iconImage = iconImage;
-      }
+    switch (visual?.kind) {
+      case 'color':
+        cardData.iconSwatch = visual.value;
+        break;
+      case 'icon':
+        cardData.icon = visual.value;
+        break;
+      case 'image':
+        cardData.iconImage = visual.value;
+        break;
+      // Any text that is not a link or URL, kept whole with its first glyph: the renderer draws the whole text at Top and Title and the first glyph at Left
+      case 'text':
+        cardData.iconText = { text: visual.value, lead: visual.lead };
+        break;
+      // The raw HTML, drawn as formatted text without media at Top and Title, and as its text's first glyph at Left
+      case 'html':
+        cardData.iconHtml = visual.value;
+        break;
     }
   }
 
   const colorOverrides = resolveColorOverrides(
     app,
     entry,
-    context.colorPropertyReads
+    context.colorPropertyReads,
+    settings
   );
   if (colorOverrides) cardData.colorOverrides = colorOverrides;
 
@@ -662,7 +706,8 @@ export function basesEntryToCardData(
       cardData,
       settings,
       meta,
-      context.backlinks
+      context.backlinks,
+      true
     );
     if (resolved !== null && resolved !== '') {
       // Marker strings (tags, array JSON) are passed through untouched so the
@@ -718,7 +763,8 @@ export function transformBasesEntries(
       outcome?.images ?? undefined,
       outcome?.color ?? undefined,
       outcome?.icon ?? undefined,
-      outcome?.emoji ?? undefined
+      outcome?.emoji ?? undefined,
+      outcome?.html ?? undefined
     );
   });
 }
@@ -781,6 +827,7 @@ function resolveFileProperty(
  * @param meta - Optional out-param: set `isDate` when the value is a formatted date. An out-param
  * keeps the `string | null` return that every caller and assertion already relies on.
  * @param backlinks - The batch's backlink index. A lone call builds its own, one vault walk, as each card's used to cost.
+ * @param htmlAsPlainText - Resolve an `html()` value, alone or in a list, to its plain text instead of a marker: true for the subtitle only, which draws no markup. A value holding no text resolves to `''`, so the subtitle falls through to its next property
  */
 export function resolveBasesProperty(
   app: App,
@@ -789,7 +836,8 @@ export function resolveBasesProperty(
   cardData: CardData,
   settings: ResolvedSettings,
   meta?: { isDate?: boolean },
-  backlinks: BacklinkIndexSource = createBacklinkIndexSource()
+  backlinks: BacklinkIndexSource = createBacklinkIndexSource(),
+  htmlAsPlainText: boolean = false
 ): string | null {
   if (!propertyName || propertyName === '') {
     return null;
@@ -812,9 +860,9 @@ export function resolveBasesProperty(
     return null;
   }
 
-  // Ahead of the string branch, which would return a URL image() value as a bare URL
-  const inlineMarker = toInlineValueMarker(value);
-  if (inlineMarker) return inlineMarker;
+  // Ahead of the string branch, which would return a URL image() value as a bare URL, and an html() value as its raw markup
+  const functionResult = resolveFunctionValue(value, htmlAsPlainText);
+  if (functionResult !== undefined) return functionResult;
 
   // Check if it's a date/datetime value - format regardless of property type
   const timestampData = extractTimestamp(value);
@@ -848,7 +896,10 @@ export function resolveBasesProperty(
   ) {
     // Check if this is an empty checkbox property - show indeterminate state
     if (isCheckboxProperty(app, propertyName)) {
-      return JSON.stringify({ type: 'checkbox', indeterminate: true });
+      return (
+        MARKER_SENTINEL +
+        JSON.stringify({ type: 'checkbox', indeterminate: true })
+      );
     }
 
     // Return empty string for empty property (property exists but empty)
@@ -858,12 +909,15 @@ export function resolveBasesProperty(
 
   // Handle checkbox/boolean properties - return special marker for renderer
   if (typeof data === 'boolean') {
-    return JSON.stringify({ type: 'checkbox', checked: data });
+    return (
+      MARKER_SENTINEL + JSON.stringify({ type: 'checkbox', checked: data })
+    );
   }
 
   // Convert to string
   if (typeof data === 'string' || typeof data === 'number') {
-    const result = String(data);
+    const result =
+      typeof data === 'string' ? stripMarkerSentinel(data) : String(data);
     // Treat whitespace-only strings as empty
     if (typeof data === 'string' && result.trim() === '') {
       return '';
@@ -892,15 +946,17 @@ export function resolveBasesProperty(
   if (Array.isArray(data)) {
     const stringElements = data
       .map((item: unknown) => {
-        // Safe ahead of the null-item guard: the marker reads an item only once it is an image() or icon() value
-        const itemMarker = toInlineValueMarker(item);
-        if (itemMarker) return itemMarker;
+        // Safe ahead of the null-item guard: the marker reads an item only once it is an image(), icon() or html() value. Null and '' drop in the filter below.
+        const itemResult = resolveFunctionValue(item, htmlAsPlainText);
+        if (itemResult !== undefined) return itemResult;
         // Handle nested Bases objects with .data
         if (item && typeof item === 'object' && 'data' in item) {
           const nestedData = item.data;
           if (nestedData == null || nestedData === '') return null;
+          if (typeof nestedData === 'string') {
+            return stripMarkerSentinel(nestedData);
+          }
           if (
-            typeof nestedData === 'string' ||
             typeof nestedData === 'number' ||
             typeof nestedData === 'boolean'
           ) {
@@ -926,11 +982,8 @@ export function resolveBasesProperty(
         }
         if (item == null || item === '') return null;
         // Bases preserves original YAML strings (including wikilinks)
-        if (
-          typeof item === 'string' ||
-          typeof item === 'number' ||
-          typeof item === 'boolean'
-        ) {
+        if (typeof item === 'string') return stripMarkerSentinel(item);
+        if (typeof item === 'number' || typeof item === 'boolean') {
           return String(item);
         }
         return null; // Can't stringify complex objects
@@ -942,7 +995,7 @@ export function resolveBasesProperty(
       return null; // All elements were empty - treat as missing property
     }
     // Return array marker for special rendering
-    return JSON.stringify({ type: 'array', items: stringElements });
+    return toListMarker(stringElements);
   }
 
   // For complex types (objects), return null (can't display)

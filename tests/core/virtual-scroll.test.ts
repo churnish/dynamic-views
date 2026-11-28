@@ -560,8 +560,8 @@ describe('hasCardImage', () => {
     expect(hasCardImage({ imageUrl: '' })).toBe(false);
   });
 
-  // A colour block, an icon block and an emoji block each occupy exactly the box
-  // an image would, so all three belong in the imaged height group
+  // A colour, icon, text or html block each occupies exactly the box an image
+  // would, so all four belong in the imaged height group
   it('is true for a colour with no URL', () => {
     expect(hasCardImage({ imageColor: 'red' })).toBe(true);
   });
@@ -572,6 +572,10 @@ describe('hasCardImage', () => {
 
   it('is true for an emoji with no URL', () => {
     expect(hasCardImage({ imageEmoji: '🎉' })).toBe(true);
+  });
+
+  it('is true for an html value with no URL', () => {
+    expect(hasCardImage({ imageHtml: '<b>Dune</b>' })).toBe(true);
   });
 
   it('is false when every image field is absent', () => {

@@ -163,7 +163,7 @@ export interface ViewDefaults {
   cardBorderColorProperty: string;
   cardBorderThickness: number;
   cardShadowDepth: ShadowDepthPreset;
-  cardShadowDepthHover: ShadowDepthPreset;
+  cardShadowHoverOnly: boolean;
   cardShadowColor: ShadowColorPreset;
   cardShadowColorCustom: string;
   cardShadowColorProperty: string;
@@ -235,7 +235,7 @@ export type LayoutSource =
 // ============================================================================
 
 /** What a file's image property resolved to. Written as one unit, because the
- *  five fields are decided together and any split lets a card read a color
+ *  six fields are decided together and any split lets a card read a color
  *  that belongs to a different outcome. */
 export interface ImageOutcome {
   images: string | string[] | null;
@@ -244,8 +244,10 @@ export interface ImageOutcome {
   color: string | null;
   /** Registered icon id the image property resolved to, or null. Never set alongside `color`. */
   icon: string | null;
-  /** Emoji the image property resolved to, or null. Never set alongside `color` or `icon`. */
+  /** Text the image property resolved to — any plain text that is not a link or URL, kept whole and trimmed, with glued emoji in emoji presentation — or null. Never set alongside `color`, `icon` or `html`. */
   emoji: string | null;
+  /** Raw HTML of an `html()` value the image property resolved to, trimmed, or null. Set only when the value holds text once its media is dropped. Never set alongside `color`, `icon` or `emoji`. */
+  html: string | null;
 }
 
 /** Content text preview/image cache.

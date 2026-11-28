@@ -1,5 +1,5 @@
 /**
- * Per-view preset classes — the color dropdowns and the two shadow depths.
+ * Per-view preset classes — the color dropdowns and the shadow depth.
  *
  * Each class lands on the view's own element, so two views in one window can carry different values.
  */
@@ -118,7 +118,6 @@ export const VIEW_COLOR_SETTINGS: readonly ViewColorSetting[] = [
     propertyKey: 'cardBorderColorProperty',
   },
   { stem: 'card-shadow', key: 'cardShadowDepth' },
-  { stem: 'card-shadow-hover', key: 'cardShadowDepthHover' },
   {
     stem: 'card-shadow-color',
     key: 'cardShadowColor',
@@ -145,7 +144,7 @@ export const VIEW_BACKGROUND_SETTING: ViewColorSetting = {
 /**
  * Every class this setting can carry, built once per setting object.
  *
- * The swap runs on every onDataUpdated() for eleven settings, so deriving the
+ * The swap runs on every onDataUpdated() for ten settings, so deriving the
  * list inline would re-concatenate ~140 option strings per render even on the
  * passes that change nothing.
  */
@@ -275,8 +274,8 @@ export function applyCardColorOverrides(
  * Teardown for the elements Obsidian owns and reuses for whatever view type
  * replaces this one. Walks the same option list applyColorSetting() adds from,
  * so the two can never disagree about what belongs to the setting — a prefix
- * strip cannot, because `dynamic-views-card-shadow-` also prefixes two sibling
- * settings.
+ * strip cannot, because `dynamic-views-card-shadow-` also prefixes the shadow
+ * color setting's classes and the hover-only toggle's class.
  *
  * The Property class is removed beside that list, since applyColorSetting() toggles it outside it.
  */

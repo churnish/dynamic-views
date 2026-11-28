@@ -44,9 +44,6 @@ const iconColor = VIEW_COLOR_SETTINGS.find(
 const shadowDepth = VIEW_COLOR_SETTINGS.find(
   (s) => s.key === 'cardShadowDepth'
 ) as ViewColorSetting;
-const shadowDepthHover = VIEW_COLOR_SETTINGS.find(
-  (s) => s.key === 'cardShadowDepthHover'
-) as ViewColorSetting;
 const shadowColor = VIEW_COLOR_SETTINGS.find(
   (s) => s.key === 'cardShadowColor'
 ) as ViewColorSetting;
@@ -88,14 +85,10 @@ describe('applyColorSetting — class swapping', () => {
 
   it('does not strip sibling stems that share a prefix', () => {
     const el = makeEl();
-    applyColorSetting(el, shadowDepthHover, 'soft', '');
     applyColorSetting(el, shadowColor, 'red', '');
-    // `dynamic-views-card-shadow-` prefixes both classes above, so a prefix-based
-    // strip here would wipe them.
+    // `dynamic-views-card-shadow-` prefixes the class above, so a prefix-based
+    // strip here would wipe it.
     applyColorSetting(el, shadowDepth, 'dramatic', '');
-    expect(el.classList.contains('dynamic-views-card-shadow-hover-soft')).toBe(
-      true
-    );
     expect(el.classList.contains('dynamic-views-card-shadow-color-red')).toBe(
       true
     );
@@ -442,9 +435,9 @@ describe('clearColorSetting', () => {
 
   it('leaves a sibling setting sharing a class prefix untouched', () => {
     const el = makeEl();
-    applyColorSetting(el, shadowDepthHover, 'soft', '');
+    applyColorSetting(el, shadowColor, 'red', '');
     clearColorSetting(el, shadowDepth);
-    expect(el.classList.contains('dynamic-views-card-shadow-hover-soft')).toBe(
+    expect(el.classList.contains('dynamic-views-card-shadow-color-red')).toBe(
       true
     );
   });

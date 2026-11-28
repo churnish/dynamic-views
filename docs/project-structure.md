@@ -76,7 +76,7 @@ dynamic-views/
 │   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
 │   │   ├── inline-value-marker.ts    # Sentinel-prefixed JSON markers for Bases image(), icon() and html() values, which property rows, list items and the subtitle draw as an image, a Lucide icon or formatted text
 │   │   ├── keyboard-nav/             # Keyboard focus management for cards
-│   │   │   ├── card-reveal.ts        # Brings a navigation target into view: landing edge, scroll, drift correction, the in-flight reveal token
+│   │   │   ├── card-reveal.ts        # Brings a navigation target into view: landing edge, scroll of the port and the scrollers above it, smooth-scroll report, drift correction, the in-flight reveal token
 │   │   │   ├── delete-successor.ts   # Pure resolvers for the card that takes a deleted card's place
 │   │   │   ├── focus-state.ts        # Per-container keyboard-nav state (ring, fade, delete hold) in a WeakMap, held ring, focus listeners, focus-holding test
 │   │   │   ├── index.ts              # Arrow navigation, hover-to-start, modal and image viewer guards; re-exports what the views and the card renderer use
@@ -112,6 +112,7 @@ dynamic-views/
 │   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
 │   │   ├── view-colors.ts            # Per-view color settings: preset class swap + custom color write
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
+│   │   ├── viewer-dismissal.ts       # The flag a closing image viewer leaves on its card, so hover-and-touch and keyboard-nav read the dismissal's own input as such
 │   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
 │   │   ├── visual-value.ts           # The resolver the Icon property and the image property share: the value's function first (icon(), image(), html(), link), then color, Lucide icon, image reference, emoji or symbol, or any text that is not a link or URL; plus each text's lead glyph
@@ -133,6 +134,7 @@ dynamic-views/
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
 │   │   ├── median.ts                 # Median of a list of numbers, sorting a copy so live arrays keep their order
 │   │   ├── note-content.ts           # Frontmatter strip + line-boundary truncation shared by the text preview and the embed extractor
+│   │   ├── note-read.ts              # cachedRead with in-flight joining, so the text preview and image passes reading one note start one disk read
 │   │   ├── notice.ts                 # Notice creation with the detached-container re-attach workaround
 │   │   ├── owner-window.ts           # Popout-safe window reference from DOM element
 │   │   ├── plain-record.ts           # Plain-object guard for untrusted stored data (data.json, localStorage)
@@ -283,6 +285,7 @@ dynamic-views/
 │   │   ├── text-selection.test.ts
 │   │   ├── truncation-cut.test.ts
 │   │   ├── user-scroll-intent.test.ts
+│   │   ├── viewer-dismissal.test.ts
 │   │   ├── viewer-navigation.test.ts
 │   │   ├── view-colors.test.ts
 │   │   ├── view-validation.test.ts
@@ -290,12 +293,13 @@ dynamic-views/
 │   │   ├── visual-value.test.ts
 │   │   └── youtube-preview.test.ts
 │   ├── helpers/                      # Shared test fixture factories
-│   │   ├── async.ts                  # flushMicrotasks — drains microtasks, fake timers or not
+│   │   ├── async.ts                  # flushMicrotasks — drains microtasks, fake timers or not; deferred — a promise the test settles
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
+│   │   ├── card-view-harness.ts      # CardViewHarness — the minimal constructed CardViewShared; contentHiddenReveal — the shared content-hidden reveal methods for a plain view stub
 │   │   ├── frame-queue.ts            # installFakeRaf — a manual rAF queue a suite flushes frame by frame
 │   │   ├── multi-image-fixtures.ts   # Shared multi-image suite fixtures: firePointer, flushMicrotasks (re-exported from async.ts), mountDualImageEmbed
-│   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred
-│   │   ├── scroll-port.ts            # rect, makeScrollPort, makeCard — a jsdom scroll port keyboard navigation's findScrollPort accepts, and stubbed-rect cards inside it
+│   │   ├── preload-fixtures.ts       # Preload worker and status probe stubs: the Image stubs (LoadingImage, HttpFailingImage, DeferredImage), usePreloadStubs, mockStatus, requestedUrls, deferred (re-exported from async.ts)
+│   │   ├── scroll-port.ts            # rect, makeScrollPort, makeCard, matchFocusVisible — a jsdom scroll port keyboard navigation's findScrollPort accepts, stubbed-rect cards inside it, and the :focus-visible match jsdom never makes
 │   │   ├── thumbnail-urls.ts         # youtubeThumbnailUrl — the YouTube rung URL written out independently, so suites pin its format
 │   │   ├── view-stub.ts              # createViewStub — a Grid or Masonry view off its prototype for driving processDataUpdate and onDataUpdated, its render state from CardViewShared's own initializer, and haltAtSort, which stops a full render at RENDER_HALT
 │   │   ├── viewer-fixtures.ts        # Shared image viewer test harness: makeApp, buildCard, triggerClick, lastScopeHandler, a recording Element.animate stub (installAnimateRecorder) + finishAnimations, setup/teardown
@@ -314,6 +318,7 @@ dynamic-views/
 │   │   ├── masonry-layout.test.ts
 │   │   ├── median.test.ts
 │   │   ├── note-content.test.ts
+│   │   ├── note-read.test.ts
 │   │   ├── point-in-rect.test.ts
 │   │   ├── sanitize.test.ts
 │   │   └── view-scope.test.ts

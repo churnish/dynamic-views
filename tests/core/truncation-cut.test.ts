@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import {
   CUT_LINK_CLASSES,
   CUT_LINK_CLASS_LIST,
@@ -118,4 +120,45 @@ describe('applyCutLinkKind', () => {
     expect(observer.takeRecords()).toHaveLength(0);
     observer.disconnect();
   });
+});
+
+// The cut link's fill reaches the block, and each wrapper of the value resets it, so only the ellipsis takes the link color. Reads the compiled stylesheet, which the build and CI compile before the tests.
+describe('the cut link fill against the stylesheet', () => {
+  let styleEl: HTMLStyleElement;
+
+  beforeAll(() => {
+    styleEl = document.createElement('style');
+    styleEl.textContent = readFileSync(
+      resolve(__dirname, '../../styles.css'),
+      'utf8'
+    );
+    document.head.append(styleEl);
+  });
+
+  afterAll(() => {
+    styleEl.remove();
+    document.body.className = '';
+    document.body.empty();
+  });
+
+  // An html value's own anchors carry internal-link or external-link, so readCutLinkKind can land the cut in one
+  it.each(['text-wrapper', 'list-wrapper', 'dynamic-views-html-value'])(
+    'keeps the value fill on .%s when the cut lands in a link',
+    (wrapperClass) => {
+      document.body.className = 'dynamic-views-truncate-property-values';
+      const view = document.body.createDiv('dynamic-views');
+      const content = view
+        .createDiv('card-properties')
+        .createDiv('property-content cut-in-internal-link');
+      const wrapper = content.createSpan(wrapperClass);
+
+      expect(
+        getComputedStyle(content).getPropertyValue('-webkit-text-fill-color')
+      ).toContain('--dynamic-views-link-color');
+      expect(
+        getComputedStyle(wrapper).getPropertyValue('-webkit-text-fill-color')
+      ).toBe('currentcolor');
+      view.remove();
+    }
+  );
 });

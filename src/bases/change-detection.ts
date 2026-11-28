@@ -280,7 +280,7 @@ export function computeRenderHashes(params: {
     '\0\0' +
     settingsInputsBeyondProperties;
   const propertySetHash = [...visibleProperties].sort().join('\0');
-  // What both views' cache drop and batch reset read: neither cached text previews nor images depend on which properties are shown, so the labels stay out with the order. No settings key is order-derived any more — title and subtitle are stored property names, not positions — and the image and text preview properties a hidden property blanks move the settings JSON itself.
+  // What both views' cache drop and batch reset read: neither cached text previews nor images depend on which properties are shown, so the labels stay out with the order. No settings key is order-derived any more — title and subtitle are stored property names, not positions — and the text preview property a hidden property blanks moves the settings JSON itself.
   const settingsHashExcludingOrder =
     hashableSettingsJson + '\0\0' + settingsInputsBeyondProperties;
 

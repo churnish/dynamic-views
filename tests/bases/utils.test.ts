@@ -28,7 +28,7 @@ vi.mock('../../src/core/data-transform', () => ({
 }));
 vi.mock('../../src/core/property-extraction', () => ({
   getBasesPropertyValue: vi.fn(),
-  getAllPropertyValueStrings: vi.fn(),
+  getAllPropertyValues: vi.fn(),
 }));
 vi.mock('../../src/core/content-loader', () => ({
   loadTextPreviewsForEntries: vi.fn(),

@@ -367,17 +367,23 @@ export function medianMeasuredHeight(
 const MIN_ESTIMATE_SAMPLES = 3;
 
 /** A card counts as having an image when imageUrl holds at least one URL, or
- *  when a colour, an icon or an emoji stands in for one — each occupies exactly
- *  the box an image would, so they all belong in the same height group.
+ *  when a colour, an icon, text or an html value stands in for one — each
+ *  occupies exactly the box an image would, so they all belong in the same
+ *  height group.
  *  Single definition — the profile builder and the deferred-mount caller must
  *  partition identically or the per-card estimate reads the wrong group. */
 export function hasCardImage(
   cardData: Pick<
     CardData,
-    'imageUrl' | 'imageColor' | 'imageIcon' | 'imageEmoji'
+    'imageUrl' | 'imageColor' | 'imageIcon' | 'imageEmoji' | 'imageHtml'
   >
 ): boolean {
-  if (cardData.imageColor || cardData.imageIcon || cardData.imageEmoji) {
+  if (
+    cardData.imageColor ||
+    cardData.imageIcon ||
+    cardData.imageEmoji ||
+    cardData.imageHtml
+  ) {
     return true;
   }
   const url = cardData.imageUrl;

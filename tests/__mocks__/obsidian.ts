@@ -10,6 +10,8 @@ export class App {
   metadataCache = new MetadataCache();
   metadataTypeManager = new MetadataTypeManager();
   fileManager = new FileManager();
+  // Undocumented: what an `html()` value's renderTo calls on the element it drew into
+  fixFileLinks = vi.fn();
 }
 
 export class Vault {
@@ -467,6 +469,32 @@ export class StringValue {
 export class ImageValue extends StringValue {}
 
 export class IconValue extends StringValue {}
+
+export class HTMLValue extends StringValue {}
+
+export class LinkValue extends StringValue {}
+
+export class UrlValue extends StringValue {}
+
+// Stand-in for Obsidian's sanitizer: parses into a fragment owned by the main document, as the real one imports into it, and drops `script` and `on*` attributes — enough for a suite to tell sanitized output from raw markup
+export function sanitizeHTMLToDom(html: string): DocumentFragment {
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const fragment = document.createDocumentFragment();
+  for (const node of Array.from(parsed.body.childNodes)) {
+    fragment.append(document.importNode(node, true));
+  }
+  for (const script of Array.from(fragment.querySelectorAll('script'))) {
+    script.remove();
+  }
+  for (const el of Array.from(fragment.querySelectorAll('*'))) {
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name.toLowerCase().startsWith('on')) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  return fragment;
+}
 
 // Mock of the static equality test only — same identity-then-same-class-then-data shape as Obsidian's, with `data` standing in for each class's own equals()
 export abstract class Value {

@@ -2,9 +2,18 @@ import { vi } from 'vitest';
 import {
   getBasesPropertyValue,
   getFirstBasesPropertyValue,
-  getAllPropertyValueStrings,
+  getAllPropertyValues,
 } from '../../src/core/property-extraction';
-import { App, TFile } from 'obsidian';
+import {
+  App,
+  HTMLValue,
+  IconValue,
+  ImageValue,
+  LinkValue,
+  StringValue,
+  TFile,
+  UrlValue,
+} from 'obsidian';
 
 describe('property-extraction', () => {
   describe('getBasesPropertyValue', () => {
@@ -185,9 +194,24 @@ describe('property-extraction', () => {
     });
   });
 
-  describe('getAllPropertyValueStrings', () => {
+  describe('getAllPropertyValues', () => {
     let mockApp: App;
     let mockEntry: any;
+
+    /** The date settings the reader prints dates with; the shared moment mock prints `<timestamp>-<format>`. */
+    const dateFormat = {
+      dateFormat: 'YYYY-MM-DD',
+      timeFormat: 'HH:mm',
+      datetimeFormat: 'YYYY-MM-DD HH:mm',
+      timestampRecentShort: true,
+      timestampPastShort: true,
+    };
+
+    const read = (propertyString: string) =>
+      getAllPropertyValues(mockApp, mockEntry, propertyString, dateFormat);
+
+    const plain = (...texts: string[]) =>
+      texts.map((text) => ({ text, type: null }));
 
     beforeEach(() => {
       mockApp = new App();
@@ -197,14 +221,13 @@ describe('property-extraction', () => {
     });
 
     it('should return empty array for empty property string', () => {
-      expect(getAllPropertyValueStrings(mockApp, mockEntry, '')).toEqual([]);
+      expect(read('')).toEqual([]);
     });
 
     it('should collect string values', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ data: 'image.png' });
 
-      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'img');
-      expect(result).toEqual(['image.png']);
+      expect(read('img')).toEqual(plain('image.png'));
     });
 
     it('should collect array values', () => {
@@ -212,8 +235,7 @@ describe('property-extraction', () => {
         data: ['img1.png', 'img2.jpg', 'img3.gif'],
       });
 
-      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'images');
-      expect(result).toEqual(['img1.png', 'img2.jpg', 'img3.gif']);
+      expect(read('images')).toEqual(plain('img1.png', 'img2.jpg', 'img3.gif'));
     });
 
     // One setting names one property. A comma can only reach here from a
@@ -225,12 +247,7 @@ describe('property-extraction', () => {
         .mockReturnValueOnce({ data: 'img1.png' })
         .mockReturnValueOnce({ data: 'img2.png' });
 
-      const result = getAllPropertyValueStrings(
-        mockApp,
-        mockEntry,
-        'prop1, prop2'
-      );
-      expect(result).toEqual(['img1.png']);
+      expect(read('prop1, prop2')).toEqual(plain('img1.png'));
       expect(mockEntry.getValue).toHaveBeenCalledTimes(1);
       expect(mockEntry.getValue).toHaveBeenCalledWith('prop1');
     });
@@ -243,22 +260,19 @@ describe('property-extraction', () => {
         .mockReturnValueOnce({ data: '' })
         .mockReturnValueOnce({ data: 'valid.png' });
 
-      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'a, b');
-      expect(result).toEqual([]);
+      expect(read('a, b')).toEqual([]);
     });
 
     it('should skip null/empty values', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ data: null });
 
-      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'a');
-      expect(result).toEqual([]);
+      expect(read('a')).toEqual([]);
     });
 
     it('should convert numbers to strings', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ data: 123 });
 
-      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'num');
-      expect(result).toEqual(['123']);
+      expect(read('num')).toEqual(plain('123'));
     });
 
     it('should handle mixed arrays', () => {
@@ -266,17 +280,105 @@ describe('property-extraction', () => {
         data: ['img1.png', 42, 'img2.jpg'],
       });
 
-      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'mixed');
-      expect(result).toEqual(['img1.png', '42', 'img2.jpg']);
+      expect(read('mixed')).toEqual(plain('img1.png', '42', 'img2.jpg'));
+    });
+
+    it('skips whitespace-only items', () => {
+      mockEntry.getValue = vi.fn().mockReturnValue({
+        data: ['  ', 'a.png', new StringValue(' ')],
+      });
+
+      expect(read('list')).toEqual(plain('a.png'));
     });
 
     it('should not try formula prefix for bare names', () => {
       mockEntry.getValue = vi.fn().mockReturnValue({ icon: 'error' });
 
-      const result = getAllPropertyValueStrings(mockApp, mockEntry, 'img');
+      const result = read('img');
       expect(mockEntry.getValue).toHaveBeenCalledWith('img');
       expect(mockEntry.getValue).not.toHaveBeenCalledWith('formula.img');
       expect(result).toEqual([]);
+    });
+
+    // A note's list holds raw strings, with no function behind them
+    it('reads a note list of raw strings as plain values', () => {
+      mockEntry.getValue = vi.fn().mockReturnValue({
+        data: ['wheat', '[[cover.png]]'],
+      });
+
+      expect(read('note.list')).toEqual(plain('wheat', '[[cover.png]]'));
+    });
+
+    // A formula's list holds Value objects, which the string reader dropped
+    it('reads a formula list of Value objects with their functions', () => {
+      mockEntry.getValue = vi.fn().mockReturnValue({
+        data: [
+          new IconValue('wheat'),
+          new ImageValue('a.png'),
+          new HTMLValue('<b>x</b>'),
+          new StringValue('red'),
+          { data: 5 },
+        ],
+      });
+
+      expect(read('formula.list')).toEqual([
+        { text: 'wheat', type: 'icon' },
+        { text: 'a.png', type: 'image' },
+        { text: '<b>x</b>', type: 'html' },
+        { text: 'red', type: null },
+        { text: '5', type: null },
+      ]);
+    });
+
+    it.each([
+      [new IconValue('wheat'), 'wheat', 'icon'],
+      [new ImageValue('a.png'), 'a.png', 'image'],
+      [new HTMLValue('<b>x</b>'), '<b>x</b>', 'html'],
+      [new LinkValue('cover.png'), 'cover.png', 'link'],
+      [new UrlValue('https://example.com/a'), 'https://example.com/a', 'link'],
+      [new StringValue('red'), 'red', null],
+    ])(
+      'reads a top-level %o with its text and function',
+      (value, text, type) => {
+        mockEntry.getValue = vi.fn().mockReturnValue(value);
+
+        expect(read('formula.value')).toEqual([{ text, type }]);
+      }
+    );
+
+    it('reads a date in the date settings', () => {
+      const date = new Date(2026, 10, 27);
+      mockEntry.getValue = vi.fn().mockReturnValue({ date, time: false });
+
+      expect(read('note.due')).toEqual(plain(`${date.getTime()}-YYYY-MM-DD`));
+    });
+
+    it('reads a datetime in full, never shortened', () => {
+      const date = new Date(2026, 10, 27, 9, 30);
+      mockEntry.getValue = vi.fn().mockReturnValue({ date, time: true });
+
+      expect(read('note.due')).toEqual(
+        plain(`${date.getTime()}-YYYY-MM-DD HH:mm`)
+      );
+    });
+
+    it('reads dates inside a list', () => {
+      const date = new Date(2026, 10, 27);
+      mockEntry.getValue = vi.fn().mockReturnValue({
+        data: [{ date, time: false }, 'a.png'],
+      });
+
+      expect(read('formula.dates')).toEqual(
+        plain(`${date.getTime()}-YYYY-MM-DD`, 'a.png')
+      );
+    });
+
+    it('returns nothing when getValue throws', () => {
+      mockEntry.getValue = vi.fn(() => {
+        throw new Error('internal data is null');
+      });
+
+      expect(read('img')).toEqual([]);
     });
   });
 });

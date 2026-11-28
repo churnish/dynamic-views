@@ -12,10 +12,23 @@ import {
   invalidateImageResultsReferencing,
 } from '../../src/core/content-loader';
 import type { ImageOutcome } from '../../src/types';
+import type { PropertyValueItem } from '../../src/core/property-extraction';
 import { MAX_MULTI_IMAGES } from '../../src/core/constants';
 import type { ExtractedImageEmbeds } from '../../src/core/image-extraction';
 import { deferred } from '../helpers/preload-fixtures';
 import { flushMicrotasks } from '../helpers/multi-image-fixtures';
+
+/** Plain values — note text with no Bases function behind it — as the typed reader returns them. */
+const plain = (...texts: string[]): PropertyValueItem[] =>
+  texts.map((text) => ({ text, type: null }));
+
+/** Each string as a plain value, each item as given. */
+const items = (
+  values: Array<string | PropertyValueItem>
+): PropertyValueItem[] =>
+  values.map((value) =>
+    typeof value === 'string' ? { text: value, type: null } : value
+  );
 
 /** What the mocked resolveInternalImagePaths answers: these URLs, and these paths as resolving to no file. */
 const resolvedPaths = (urls: string[], unresolvedLinkPaths: string[] = []) => ({
@@ -110,6 +123,7 @@ describe('content-loader', () => {
             color: null,
             icon: null,
             emoji: null,
+            html: null,
           },
         ],
       ]);
@@ -130,7 +144,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['https://example.com/image.png'],
+        plain('https://example.com/image.png'),
         'never',
         imageCache
       );
@@ -152,7 +166,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['img1.png', 'img2.png'],
+        plain('img1.png', 'img2.png'),
         'never',
         imageCache
       );
@@ -178,7 +192,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['assets/image.png'],
+        plain('assets/image.png'),
         'never',
         imageCache
       );
@@ -208,7 +222,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['property.png'],
+        plain('property.png'),
         'always',
         imageCache
       );
@@ -236,7 +250,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['a.png', 'b.png', 'c.png'],
+        plain('a.png', 'b.png', 'c.png'),
         'always',
         new WeakMap()
       );
@@ -321,7 +335,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['property.png'],
+        plain('property.png'),
         'if-unavailable',
         imageCache
       );
@@ -410,6 +424,7 @@ describe('content-loader', () => {
             color: null,
             icon: null,
             emoji: null,
+            html: null,
           },
         ],
       ]);
@@ -432,7 +447,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         imageFile,
         mockApp,
-        ['[[other-cover.jpg]]'],
+        plain('[[other-cover.jpg]]'),
         'always',
         imageCache
       );
@@ -473,8 +488,8 @@ describe('content-loader', () => {
 
       await loadImagesForEntries(
         [
-          { file: file1, imagePropertyValues: ['img1.png'] },
-          { file: file2, imagePropertyValues: ['img2.png'] },
+          { file: file1, imagePropertyValues: plain('img1.png') },
+          { file: file2, imagePropertyValues: plain('img2.png') },
         ],
         mockApp,
         'never',
@@ -544,10 +559,17 @@ describe('content-loader', () => {
     });
 
     const load = (
-      values: unknown[],
+      values: Array<string | PropertyValueItem>,
       showFileImages: 'always' | 'if-unavailable' | 'never' = 'never',
       cache = imageCache
-    ) => loadImageForEntry(mockFile, mockApp, values, showFileImages, cache);
+    ) =>
+      loadImageForEntry(
+        mockFile,
+        mockApp,
+        items(values),
+        showFileImages,
+        cache
+      );
 
     it('resolves to a colour instead of an image', async () => {
       await load(['red']);
@@ -644,10 +666,16 @@ describe('content-loader', () => {
     });
 
     const load = (
-      values: unknown[],
+      values: Array<string | PropertyValueItem>,
       showFileImages: 'always' | 'if-unavailable' | 'never' = 'never'
     ) =>
-      loadImageForEntry(mockFile, mockApp, values, showFileImages, imageCache);
+      loadImageForEntry(
+        mockFile,
+        mockApp,
+        items(values),
+        showFileImages,
+        imageCache
+      );
 
     it('resolves a bare name to its prefixed id', async () => {
       await load(['mails']);
@@ -727,12 +755,13 @@ describe('content-loader', () => {
       expect(imageCache.get(mockFile)?.icon).toBeNull();
     });
 
-    it('leaves prose as neither icon nor colour', async () => {
+    it('shows prose as text, neither icon nor colour', async () => {
       await load(['not an icon at all']);
 
+      expect(imageCache.get(mockFile)?.emoji).toBe('not an icon at all');
       expect(imageCache.get(mockFile)?.icon).toBeNull();
       expect(imageCache.get(mockFile)?.color).toBeNull();
-      expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
+      expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
     });
   });
 
@@ -744,10 +773,16 @@ describe('content-loader', () => {
     });
 
     const load = (
-      values: unknown[],
+      values: Array<string | PropertyValueItem>,
       showFileImages: 'always' | 'if-unavailable' | 'never' = 'never'
     ) =>
-      loadImageForEntry(mockFile, mockApp, values, showFileImages, imageCache);
+      loadImageForEntry(
+        mockFile,
+        mockApp,
+        items(values),
+        showFileImages,
+        imageCache
+      );
 
     it('resolves an emoji instead of an image', async () => {
       await load(['🎉']);
@@ -760,12 +795,11 @@ describe('content-loader', () => {
       expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
     });
 
-    // The stored value is the normalised one, so the card renders an emoji
-    // heart rather than a monochrome text glyph
-    it('records the normalised form of a bare glyph', async () => {
+    // Only a glyph glued to a ZWJ is upgraded, so a lone heart stays the text glyph it was typed as
+    it('records a bare glyph as typed', async () => {
       await load(['❤']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBe('❤️');
+      expect(imageCache.get(mockFile)?.emoji).toBe('❤');
     });
 
     it.each(['always', 'if-unavailable'] as const)(
@@ -806,13 +840,158 @@ describe('content-loader', () => {
       expect(imageCache.get(mockFile)?.images).toBeNull();
     });
 
-    it('leaves text mixed with an emoji as neither', async () => {
+    it('keeps text that opens with a letter whole', async () => {
       await load(['hi 🎉']);
 
-      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.emoji).toBe('hi 🎉');
       expect(imageCache.get(mockFile)?.icon).toBeNull();
       expect(imageCache.get(mockFile)?.color).toBeNull();
-      expect(mockImageUtils.processImagePaths).toHaveBeenCalled();
+      expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
+    });
+
+    // A link or URL never shows as text: the list takes the path route, which can still find an image later in it
+    it('reads a link in the first slot as a path', async () => {
+      await load(['[[Reading list]]', 'photo.png']);
+
+      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledWith([
+        '[[Reading list]]',
+        'photo.png',
+      ]);
+    });
+
+    // The image area draws the whole value, not only its first glyph
+    it.each([
+      ['🎉 party', '🎉 party'],
+      ['★★★', '★★★'],
+      ['★ Favorite', '★ Favorite'],
+    ])('keeps %j whole', async (value, text) => {
+      await load([value]);
+
+      expect(imageCache.get(mockFile)?.emoji).toBe(text);
+      expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
+    });
+
+    // A path can open with a symbol, so the image test runs first and the list takes the path route
+    it('reads a path that opens with a symbol as a path', async () => {
+      mockImageUtils.processImagePaths.mockReturnValue({
+        internalPaths: [],
+        externalUrls: ['~photo.png'],
+      });
+
+      await load(['~photo.png']);
+
+      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(imageCache.get(mockFile)?.images).toBe('~photo.png');
+    });
+  });
+
+  describe('image property holding a Bases function value', () => {
+    let imageCache: WeakMap<TFile, ImageOutcome>;
+    let originalSupports: unknown;
+
+    beforeEach(() => {
+      imageCache = new WeakMap();
+      // `crimson` is unique to this block: isCssColor memoises its verdict per string at module scope
+      originalSupports = (globalThis as any).CSS.supports;
+      (globalThis as any).CSS.supports = (property: string, value: string) =>
+        property === 'color' && value === 'crimson';
+    });
+
+    afterEach(() => {
+      (globalThis as any).CSS.supports = originalSupports;
+    });
+
+    const load = (
+      values: Array<string | PropertyValueItem>,
+      showFileImages: 'always' | 'if-unavailable' | 'never' = 'never',
+      cache = imageCache
+    ) =>
+      loadImageForEntry(
+        mockFile,
+        mockApp,
+        items(values),
+        showFileImages,
+        cache
+      );
+
+    it('resolves an html() value to html, not the color it names', async () => {
+      await load([{ text: 'crimson', type: 'html' }]);
+
+      expect(imageCache.get(mockFile)?.html).toBe('crimson');
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(mockImageUtils.processImagePaths).not.toHaveBeenCalled();
+    });
+
+    it.each(['always', 'if-unavailable'] as const)(
+      'suppresses embed extraction for html in %s mode',
+      async (showFileImages) => {
+        await load([{ text: '<b>Dune</b>', type: 'html' }], showFileImages);
+
+        expect(mockImageUtils.extractImageEmbeds).not.toHaveBeenCalled();
+        expect(imageCache.get(mockFile)?.html).toBe('<b>Dune</b>');
+      }
+    );
+
+    // A media-only html value draws nothing in the image area, so the note keeps its own images
+    it('lets an html() value with no text fall through to the embeds', async () => {
+      mockImageUtils.extractImageEmbeds.mockResolvedValue(
+        extractedEmbeds(['embed.png'])
+      );
+
+      await load([{ text: '<img src=x>', type: 'html' }], 'if-unavailable');
+
+      expect(imageCache.get(mockFile)?.html).toBeNull();
+      expect(imageCache.get(mockFile)?.images).toBe('embed.png');
+    });
+
+    it('resolves an icon() value to the icon, not the color it names', async () => {
+      await load([{ text: 'wheat', type: 'icon' }]);
+
+      expect(imageCache.get(mockFile)?.icon).toBe('lucide-wheat');
+      expect(imageCache.get(mockFile)?.color).toBeNull();
+    });
+
+    // Neither html() nor icon() ever names an image path, wherever it sits in the list
+    it('reads only the image items as paths', async () => {
+      await load([
+        { text: 'b.png', type: 'image' },
+        { text: 'a.png', type: 'html' },
+        { text: 'c.png', type: 'icon' },
+      ]);
+
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledWith(['b.png']);
+    });
+
+    // A note's `[[cover.png]]` arrives as a link value
+    it('reads a link value as a path', async () => {
+      await load([{ text: 'cover.png', type: 'link' }]);
+
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledWith([
+        'cover.png',
+      ]);
+    });
+
+    it('never shows a link value naming no image as text', async () => {
+      await load([{ text: 'Reading list', type: 'link' }]);
+
+      expect(imageCache.get(mockFile)?.emoji).toBeNull();
+      expect(mockImageUtils.processImagePaths).toHaveBeenCalledWith([
+        'Reading list',
+      ]);
+    });
+
+    // The module cache is keyed by the values: without the type in the key, the second load would read back the first one's color
+    it('keys a value with its function', async () => {
+      await load(['crimson']);
+      expect(imageCache.get(mockFile)?.color).toBe('crimson');
+
+      const second = new WeakMap<TFile, ImageOutcome>();
+      await load([{ text: 'crimson', type: 'html' }], 'never', second);
+
+      expect(second.get(mockFile)?.color).toBeNull();
+      expect(second.get(mockFile)?.html).toBe('crimson');
     });
   });
 
@@ -1025,14 +1204,14 @@ describe('content-loader', () => {
       const promise1 = loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache1
       );
       const promise2 = loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache2
       );
@@ -1304,7 +1483,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache1
       );
@@ -1317,7 +1496,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache2
       );
@@ -1363,7 +1542,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache1
       );
@@ -1375,7 +1554,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache2
       );
@@ -1392,7 +1571,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache1
       );
@@ -1404,7 +1583,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache2
       );
@@ -1425,7 +1604,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['pic one.jpg'],
+        plain('pic one.jpg'),
         'never',
         new WeakMap()
       );
@@ -1436,7 +1615,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['pic one.jpg'],
+        plain('pic one.jpg'),
         'never',
         new WeakMap()
       );
@@ -1461,7 +1640,7 @@ describe('content-loader', () => {
       const pending = loadImageForEntry(
         mockFile,
         mockApp,
-        ['pic one.jpg'],
+        plain('pic one.jpg'),
         'always',
         staleCache
       );
@@ -1480,7 +1659,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['pic one.jpg'],
+        plain('pic one.jpg'),
         'always',
         freshCache
       );
@@ -1503,7 +1682,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['pic one.jpg'],
+        plain('pic one.jpg'),
         'never',
         new WeakMap()
       );
@@ -1513,7 +1692,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['pic one.jpg'],
+        plain('pic one.jpg'),
         'never',
         new WeakMap()
       );
@@ -1534,7 +1713,7 @@ describe('content-loader', () => {
         loadImageForEntry(
           mockFile,
           mockApp,
-          ['pic one.jpg'],
+          plain('pic one.jpg'),
           'never',
           new WeakMap()
         );
@@ -1559,7 +1738,7 @@ describe('content-loader', () => {
         loadImageForEntry(
           mockFile,
           mockApp,
-          ['pic one.jpg'],
+          plain('pic one.jpg'),
           'never',
           new WeakMap()
         );
@@ -1604,7 +1783,7 @@ describe('content-loader', () => {
         loadImageForEntry(
           mockFile,
           mockApp,
-          ['[[pic one.png]]'],
+          plain('[[pic one.png]]'),
           'never',
           new WeakMap()
         );
@@ -1700,7 +1879,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache1
       );
@@ -1712,7 +1891,7 @@ describe('content-loader', () => {
       await loadImageForEntry(
         mockFile,
         mockApp,
-        ['image.png'],
+        plain('image.png'),
         'never',
         imageCache2
       );
@@ -1791,7 +1970,13 @@ describe('content-loader', () => {
   // module cache and in a view cache both loads write into.
   describe('a load in flight across an invalidation that names its file', () => {
     const loadImage = (cache: WeakMap<TFile, ImageOutcome>) =>
-      loadImageForEntry(mockFile, mockApp, ['property.png'], 'always', cache);
+      loadImageForEntry(
+        mockFile,
+        mockApp,
+        plain('property.png'),
+        'always',
+        cache
+      );
 
     const loadText = (cache: WeakMap<TFile, string>) =>
       loadTextPreviewForEntry(
@@ -1961,7 +2146,13 @@ describe('content-loader', () => {
   describe('module cache bound', () => {
     it('keeps only the two most recently written image results per file', async () => {
       const load = (value: string) =>
-        loadImageForEntry(mockFile, mockApp, [value], 'never', new WeakMap());
+        loadImageForEntry(
+          mockFile,
+          mockApp,
+          plain(value),
+          'never',
+          new WeakMap()
+        );
 
       await load('one.png');
       await load('two.png');
