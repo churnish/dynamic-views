@@ -52,12 +52,12 @@ dynamic-views/
 │   │
 │   ├── core/                         # Core logic (shared across views)
 │   │   ├── card-data.ts              # CardData + CardHandle type definitions
-│   │   ├── color-scale-probe.ts      # Captures both --color-base-* scales from hidden probes; publishes the rungs the over-image text colours read
+│   │   ├── color-scale-probe.ts      # Captures both --color-base-* scales from hidden probes; publishes the rungs the over-image text colors read
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
 │   │   ├── content-loader.ts         # Async image/text loading with dedup
 │   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away, and the record of cards whose responsive classes a writer skipped while hidden
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
-│   │   ├── css-color.ts              # CSS colour detection for property values that may hold a colour (memoised CSS.supports)
+│   │   ├── css-color.ts              # CSS color detection for property values that may hold a color (memoized CSS.supports)
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation
 │   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes the stylesheet already reads, per-document (main + popouts)
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
@@ -84,7 +84,7 @@ dynamic-views/
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
 │   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
-│   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, cancelled on the first frame change
+│   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, canceled on the first frame change
 │   │   │   ├── icon.ts               # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
 │   │   │   ├── preload.ts            # Preload scheduling (one card at a time), the display paths a navigated frame is shown through, external image status probe, module image state init and cleanup
 │   │   │   ├── scrub.ts              # Scrub mode: touch swipe navigation, hover scrub helpers (computeScrubIndex, applyScrubImage), the one frame recovery path (setupFrameRecovery)
@@ -110,7 +110,7 @@ dynamic-views/
 │   │   ├── text-selection.ts         # Confines drag text selection to the card it started in
 │   │   ├── truncation-cut.ts         # Which link a truncated property value's ellipsis cuts, read from layout and written as the class the stylesheet colors the ellipsis by
 │   │   ├── user-scroll-intent.ts     # Watches an element for the first genuine user scroll input (wheel, touch, pointer, unconsumed scroll key), once
-│   │   ├── view-colors.ts            # Per-view colour settings: preset class swap + custom colour write
+│   │   ├── view-colors.ts            # Per-view color settings: preset class swap + custom color write
 │   │   ├── view-validation.ts        # ViewDefaults validation + cleanup
 │   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
@@ -127,7 +127,7 @@ dynamic-views/
 │   │   ├── editable-target.ts        # Whether a key event's target edits text (input, textarea, contenteditable, CodeMirror), shared by the key-scroll guard and the hover keyboard handler
 │   │   ├── emoji-value.ts            # Text opening with an emoji or a Unicode symbol: the whole value with VS16 added only to glyphs glued to a ZWJ, and its first glyph (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
-│   │   ├── icon-name.ts              # Lucide icon name validation against the memoised getIconIds() registry
+│   │   ├── icon-name.ts              # Lucide icon name validation against the memoized getIconIds() registry
 │   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards so their successors can join downloads in flight
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
@@ -156,7 +156,7 @@ dynamic-views/
 │   │   ├── _cover-side.scss          # Side cover layout adjustments
 │   │   ├── _cover.scss               # Cover flexbox system, wrapper positioning, masonry cover height overrides
 │   │   ├── _title-area.scss          # Title, subtitle, Icon property glyph, extension badge
-│   │   ├── _image-color.scss         # Colour-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph colour, one absolute layout rule
+│   │   ├── _image-color.scss         # Color-filled cover/thumbnail/poster/backdrop: background rule + poster/backdrop tint arms; icon-filled arm: background suppression, card-derived glyph color, one absolute layout rule
 │   │   ├── _image.scss               # Shared image styles across all formats (redraw no-fade, fullbleed img)
 │   │   ├── _multi-image.scss         # Multi-image frames: frame step animations, Slide nav arrows, multi-image icon and its hidden state after a swipe, single-image degrade, hover zoom cancel
 │   │   ├── _poster.scss              # Poster image format

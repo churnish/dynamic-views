@@ -49,7 +49,7 @@ Shared cache objects for deduplicating async content loading across renders and 
 | Field          | Type                           | Purpose                                                       |
 | -------------- | ------------------------------ | ------------------------------------------------------------- |
 | `textPreviews` | `WeakMap<TFile, string>`       | Cached text preview content per file.                         |
-| `images`       | `WeakMap<TFile, ImageOutcome>` | Cached image outcome per file: its URLs, or a colour, icon or emoji stand-in. |
+| `images`       | `WeakMap<TFile, ImageOutcome>` | Cached image outcome per file: its URLs, or a color, icon or emoji stand-in. |
 
 ### RenderState (`src/types.ts`)
 

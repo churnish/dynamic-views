@@ -2,7 +2,7 @@
 title: SCSS organization
 description: SCSS partial structure, loading order rationale, dependency relationships, and file categories — documents the stylesheet architecture and why partials are organized as they are.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-11-28
 ---
 # SCSS organization
 
@@ -67,7 +67,7 @@ Card container structure: flexbox layout, padding, backgrounds, borders, fade-in
 
 ### Image formats (`card/_cover*`, `card/_image`, `card/_backdrop`, `card/_poster`, `card/_image-color`, `card/_multi-image`)
 
-Format-specific styling for the four image formats (cover, backdrop, poster, thumbnail). The cover subsystem is split across five files by concern: flexbox system (`_cover`), element styling and hover zoom (`_cover-elements`), placeholder/skeleton visibility (`_cover-placeholders`), side-cover Grid adjustments (`_cover-side`), and shared cross-format image rules (`_image`). `card/_image-color` handles the colour-filled, icon-filled and emoji-filled image outcomes, and loads after `_poster` because its colour-fill rule only ties with the poster background variants on specificity.
+Format-specific styling for the four image formats (cover, backdrop, poster, thumbnail). The cover subsystem is split across five files by concern: flexbox system (`_cover`), element styling and hover zoom (`_cover-elements`), placeholder/skeleton visibility (`_cover-placeholders`), side-cover Grid adjustments (`_cover-side`), and shared cross-format image rules (`_image`). `card/_image-color` handles the color-filled, icon-filled and emoji-filled image outcomes, and loads after `_poster` because its color-fill rule only ties with the poster background variants on specificity.
 
 ### Data display (`_properties`, `_property-colors`, `_tags`, `_hover-and-touch`, `_text-selection`, `_scroll-gradient`)
 
@@ -98,7 +98,7 @@ Several partials `@use` one another for shared Sass values and mixins, alongside
 - `_color-presets.scss` — the shared `$preset-colors` list — is used by `_property-colors.scss`, `_grid-masonry-shared.scss` and `card/_core.scss`.
 - `_selectors.scss` — the shared `plugin-view` mixin and `$bases-leaf` selector — is used by `_container.scss`, `_hover-and-touch.scss`, `_grid-masonry-shared.scss`, `_masonry-view.scss` and `card/_core.scss`.
 - `card/_url-button-selectors.scss` — the shared URL button selector variables — is used by `card/_title-area.scss` and `card/_url-button.scss`.
-- `card/_backdrop.scss` exports `@mixin overlay-text-colors()`, reused by `card/_poster.scss` for its own tint text colours.
+- `card/_backdrop.scss` exports `@mixin overlay-text-colors()`, reused by `card/_poster.scss` for its own tint text colors.
 
 `_color-presets.scss`, `_selectors.scss` and `card/_url-button-selectors.scss` emit no CSS of their own, so `@use`-ing them cannot disturb the cascade order `main.scss` establishes. `card/_backdrop.scss` does emit CSS, but `main.scss` already loads it before `card/_poster.scss`, so the `@use` inside `_poster.scss` pulls in the mixin only — the module's own CSS keeps the position `main.scss` gave it.
 

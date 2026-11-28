@@ -2,7 +2,7 @@
 title: Settings resolution pipeline
 description: Three-layer merge of defaults, templates, and per-view config into resolved settings. Covers sparse storage, type coercion, stale guards, the template toggle's cooldown, and the new-view gate — including why it needs a marker and why replacing one is hazardous.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # Settings resolution pipeline
 
@@ -69,7 +69,7 @@ Per-view visual settings. 50 fields covering card size, title, text preview, ima
 | `cardShadowHoverOnly`     | `boolean`                       | `false`         | CSS-only: toggles `dynamic-views-card-shadow-hover-only` on the container             |
 | `cardShadowColor`         | enum                            | `'default'`     | CSS-only                                                                            |
 | `viewBackgroundColor`          | enum                            | `'default'`     | Preset class on `.bases-view`, not the container; CSS-only                          |
-| `*Custom` (×9)            | `string`                        | `''`            | Free-form CSS colour, written inline as `--dynamic-views-{stem}-custom`; CSS-only   |
+| `*Custom` (×9)            | `string`                        | `''`            | Free-form CSS color, written inline as `--dynamic-views-{stem}-custom`; CSS-only    |
 | `embeddedHeight`          | `number`                        | `800`           | Text field, no ceiling; `800` matches Obsidian's cap on embedded search queries, and `0`, stored as a blank field, means no cap. Written as `--dynamic-views-embedded-height-setting` on `.bases-view`, which a snippet's `--dynamic-views-embedded-height` overrides. NOT CSS-only — resizes the pane, so it takes the render path |
 
 ### Resolved types
@@ -234,7 +234,7 @@ These constants are extracted into a shared module to ensure that config repair,
 
 `VIEW_DEFAULTS_RANGES` sits alongside them and must agree with the schema's slider bounds — a hand-edited `.base` file can carry any number. `embeddedHeight` is deliberately absent: it is a text field with no ceiling, and `parseEmbeddedHeight()` reads any whole pixel count of 1 or more as the cap and everything else — blank, `0`, negative, free text — as no cap. `formatEmbeddedHeight()` writes the text field's form of a cap, the one the repair stores and the settings menu shows as its default: the pixel count, or blank for no cap.
 
-`repairEnumValue()` resets an invalid enum value straight to `VIEW_DEFAULTS[key]`, never to `validValues[0]` — array order carries no meaning. `imagePosition`, `iconPosition`, `subtitlePosition` and `rightSidePropertyPosition` all lead with something other than their own default, and one text colour list serves fields with different defaults (`titleColor` `normal`, `subtitleColor` `faint`). In a view's config the sparse pass then usually drops the repaired key, so an invalid value is observed as an absent key rather than a rewritten one — except for the keys the sparse pass keeps when default-equal (see [Legacy YAML cleanup](#legacy-yaml-cleanup-planviewconfigrepair)), which are observed rewritten.
+`repairEnumValue()` resets an invalid enum value straight to `VIEW_DEFAULTS[key]`, never to `validValues[0]` — array order carries no meaning. `imagePosition`, `iconPosition`, `subtitlePosition` and `rightSidePropertyPosition` all lead with something other than their own default, and one text color list serves fields with different defaults (`titleColor` `normal`, `subtitleColor` `faint`). In a view's config the sparse pass then usually drops the repaired key, so an invalid value is observed as an absent key rather than a rewritten one — except for the keys the sparse pass keeps when default-equal (see [Legacy YAML cleanup](#legacy-yaml-cleanup-planviewconfigrepair)), which are observed rewritten.
 
 ## Sparse storage pattern
 
@@ -302,7 +302,7 @@ The three roles are mutually exclusive — one property can fill only one of the
 
 `getDisplayablePropertyCount()` excludes the same set (`getTextRoleProps()` with no `self`) under the same inertness rule, or the pairing gates open one property too early.
 
-`imageProperty`, `iconProperty`, `urlProperty` and the colour properties stay out of this, and out of the row-suppression set: none renders the property's text in place of its row. The colour properties and `urlProperty` take `freeTextPropertyFilter` (text, list and formula properties, looked up in the property registry by the lowercased name); `imageProperty` and `iconProperty` take `drawableAnyFilter`, which rejects only `file.file` and `file.backlinks`, the two that never draw. Because `urlProperty` is no text role, `getDisplayablePropertyCount()` counts its property as a row.
+`imageProperty`, `iconProperty`, `urlProperty` and the color properties stay out of this, and out of the row-suppression set: none renders the property's text in place of its row. The color properties and `urlProperty` take `freeTextPropertyFilter` (text, list and formula properties, looked up in the property registry by the lowercased name); `imageProperty` and `iconProperty` take `drawableAnyFilter`, which rejects only `file.file` and `file.backlinks`, the two that never draw. Because `urlProperty` is no text role, `getDisplayablePropertyCount()` counts its property as a row.
 
 ## Stale config guards
 

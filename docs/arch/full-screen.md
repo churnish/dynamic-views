@@ -399,7 +399,7 @@ The spacer is an in-flow `<div>` inserted inside `scrollEl` before the container
 
 - **`ensureSpacerChrome()`**: Creates and inserts the spacer div. Idempotent.
 - **`clearSpacerChrome()`**: Removes the spacer, resets `spacerActive`.
-- **`commitSpacerResolve()`**: Collapses spacer + removes `full-screen-active` in one synchronous block. Spacer removal (content moves up) is cancelled by class removal (margin + toolbar restore, scrollEl moves down). Net visual effect: zero.
+- **`commitSpacerResolve()`**: Collapses spacer + removes `full-screen-active` in one synchronous block. Spacer removal (content moves up) is canceled by class removal (margin + toolbar restore, scrollEl moves down). Net visual effect: zero.
 
 ### Show overlays
 
@@ -457,7 +457,7 @@ Chromium and WebKit hit-test `position: fixed` elements against their pre-transf
 
 1. **`preventDefault()`** — suppresses click synthesis on header children.
 2. **Recency check** — if `Date.now() - lastFastScrollTime < FULL_SCREEN_REVEAL_RECENCY_MS` (200ms), the tap is rejected outright. `lastFastScrollTime` is updated in `onScroll()` whenever `delta > FULL_SCREEN_REVEAL_CANCEL_DELTA`. Needed because mobile browsers kill fling momentum on touch contact (`GestureFlingCancel` on Android), zeroing the delta that the deferred timer's scroll-delta check would see. On rejection, registers a `{ capture: true, once: true }` click listener on `tapTarget` to suppress the synthesized click Android WebView fires ~300ms after `touchend` despite `preventDefault()` (see `odkb/android-chromium-quirks.md`).
-3. **Deferred timer** — starts a 100ms timer (`FULL_SCREEN_REVEAL_DEFER_MS`). If `onScroll` receives a delta > 3px (`FULL_SCREEN_REVEAL_CANCEL_DELTA`) during that window, the timer is cancelled (fast momentum suppresses reveal). If no significant scroll arrives, bars show.
+3. **Deferred timer** — starts a 100ms timer (`FULL_SCREEN_REVEAL_DEFER_MS`). If `onScroll` receives a delta > 3px (`FULL_SCREEN_REVEAL_CANCEL_DELTA`) during that window, the timer is canceled (fast momentum suppresses reveal). If no significant scroll arrives, bars show.
 4. **Click-eater** — on successful reveal, registers a one-time capture click listener on `tapTarget` to suppress the synthesized click from the triggering touch.
 
 ## Resize handling
@@ -480,7 +480,7 @@ onResize()
   │           ├── Re-measure totalShift via GBR technique (visibility:hidden guard)
   │           ├── Relock scroll height
   │           ├── Re-sync spacer + overlays if active
-  │           └── Re-queue cancelled settle
+  │           └── Re-queue canceled settle
   │
   └── setTimeout 2500ms → remeasureAfterResize() (verification pass)
       └── CSS safe area variables can oscillate back after initial settling
@@ -659,11 +659,11 @@ iOS animates the bars with CSS transitions in the lift rules, not WAAPI.
 | `BAR_FADE_OPTS` | 200ms | ease-in-out | Header/navbar opacity |
 | `UI_FADE_OPTS` | 300ms | ease-in-out | Toolbar/search opacity |
 
-All use `fill: 'forwards'` to hold the final frame until cancelled.
+All use `fill: 'forwards'` to hold the final frame until canceled.
 
 ### Composite priority ordering
 
-Show WAAPI animations are started BEFORE cancelling old hide animations. Later-created animations have higher composite priority per WAAPI section 4.6 — cancelling hide first would snap elements visible for one frame before show starts. The same pattern is used for re-hide from show mode (Case A).
+Show WAAPI animations are started BEFORE canceling old hide animations. Later-created animations have higher composite priority per WAAPI section 4.6 — canceling hide first would snap elements visible for one frame before show starts. The same pattern is used for re-hide from show mode (Case A).
 
 ### Android CSS cascade constraint
 
@@ -739,7 +739,7 @@ Android WebView uses a single-threaded (synchronous) compositor — the impl thr
 8. **`measureTotalShift()` before hide (Android)**: Mount-time `getBoundingClientRect` may return 0 if CSS selectors don't match at construction time. Short-circuits via `totalShiftMeasured` flag. Note: mount uses GBR delta (class toggle), `measureTotalShift()` uses component sum (`originalMarginTop + toolbarH + searchH`) — these can diverge if search row visibility changes between mount and first hide. On iOS `syncLiftGeometry()` sets the flag, so `measureTotalShift()` is a no-op.
 9. **Android: no direct class removal on show**: `classList.remove('full-screen-active')` without restoring bars first causes a white flash. Always use `applyShowOverlays()` first. Class removal only happens at `commitSpacerResolve()`.
 10. **Android: no `!important` transform/opacity in CSS**: WAAPI effects are lower in the cascade than `!important` rules.
-11. **WAAPI cancel ordering**: Start new animations BEFORE cancelling old ones (WAAPI section 4.6 composite priority). Exception: none — this applies to all hide→show and show→hide transitions.
+11. **WAAPI cancel ordering**: Start new animations BEFORE canceling old ones (WAAPI section 4.6 composite priority). Exception: none — this applies to all hide→show and show→hide transitions.
 12. **Spacer lifecycle (Android)**: Spacer persists across hide/show cycles. Only resolved at `commitSpacerResolve()` (scrollTop ≤ 1 at idle) or unmount. Spacer removal + class removal must be synchronous — their visual effects cancel to net zero.
 13. **`restoreMaskImage()` in show path**: Runs in show rAF (Android) or synchronously (iOS). Deferring to idle violates UX requirement 3 (atomic bar transitions).
 14. **`data-dynamic-views-show` selectors must terminate on pseudos**: Selectors using this attribute on `leafContent` MUST terminate on `::before`/`::after`. If they match real descendants, the attribute change triggers subtree-wide style recalc.

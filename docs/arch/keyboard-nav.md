@@ -82,9 +82,9 @@ One card has `tabindex="0"` (the "focusable" card), all others have `tabindex="-
 
 ### Vertical bypass cap
 
-A strict same-column match with no cap on distance can sit several rows below the nearest row — Down/Up would then leap over every row (or group) in between, since pure distance-minimisation always prefers a same-column card however far away over an off-column one nearby.
+A strict same-column match with no cap on distance can sit several rows below the nearest row — Down/Up would then leap over every row (or group) in between, since pure distance-minimization always prefers a same-column card however far away over an off-column one nearby.
 
-So Up/Down in `findNavigationTarget()` always run both passes — the strict same-column one and a relaxed any-column one (weighted so row order dominates column alignment, via `ROW_PRIORITY` in `findBestTargetIndex()`) — rather than only falling back to the relaxed pass when the strict one finds nothing. The strict candidate wins only when its `reachFrom()` distance (how far past the current card it starts, clamped to zero so an overlapping neighbour never outranks a genuine candidate) does not exceed the relaxed candidate's by more than `gapBelow()`'s tolerance.
+So Up/Down in `findNavigationTarget()` always run both passes — the strict same-column one and a relaxed any-column one (weighted so row order dominates column alignment, via `ROW_PRIORITY` in `findBestTargetIndex()`) — rather than only falling back to the relaxed pass when the strict one finds nothing. The strict candidate wins only when its `reachFrom()` distance (how far past the current card it starts, clamped to zero so an overlapping neighbor never outranks a genuine candidate) does not exceed the relaxed candidate's by more than `gapBelow()`'s tolerance.
 
 That tolerance is derived, not tuned: the smallest positive reach among all candidates IS the gap to the nearest row, so the same formula holds at any card gap and any row heights. A fixed fraction of card height was rejected — a 200px card with the Card gap slider at its 64px maximum would give a tolerance of 50, below the actual gap, and bypass the very next row on a straight-down press.
 
@@ -182,7 +182,7 @@ promptForDeletion()
 
 **The gate decides, once, from the full result.** `processDataUpdate` computes `deleteRenderPending` immediately after `detectEntryChanges`, testing the deleted path against `this.data.data` — `virtualItems` holds only the rendered window (40 of 3808 entries, measured) and would report the card as still present. Both scroll resets are gated on it: the `!pathsUnchanged || orderingChanged` block, and the inner `settingsChanged` + `virtualItemCount > initialCount` block, which a delete can still trip when a view setting names a property by its display name, since normalization resolves that through the properties present in the view's notes.
 
-**Any other delete keeps the pane too, without moving focus.** On desktop the card menu's Delete is Obsidian's own file-menu item, and the file explorer and sync delete without the plugin at all, so none of them leaves a record. `bindDeletedPathTracking` collects every path the vault reports deleted, and `takeDeletionOnlyChange` recognises a render whose only entry change is losing some of them; both resets are gated on that as well. A narrowed search drops entries in the same order a delete does, so the vault's `delete` event is the only thing that tells the two apart, and a search still returns to the top. The paths are kept until a render drops them, never on a timer, so a hidden view's late replay still counts. A path the view never showed is forgotten at the next render.
+**Any other delete keeps the pane too, without moving focus.** On desktop the card menu's Delete is Obsidian's own file-menu item, and the file explorer and sync delete without the plugin at all, so none of them leaves a record. `bindDeletedPathTracking` collects every path the vault reports deleted, and `takeDeletionOnlyChange` recognizes a render whose only entry change is losing some of them; both resets are gated on that as well. A narrowed search drops entries in the same order a delete does, so the vault's `delete` event is the only thing that tells the two apart, and a search still returns to the top. The paths are kept until a render drops them, never on a timer, so a hidden view's late replay still counts. A path the view never showed is forgotten at the next render.
 
 **Expiry is a timer, never a render decision.** `promptForDeletion` resolves `true` roughly 50ms before the view's `data` loses the path, so a render landing in that window sees "settled, path present" and would discard the record the delete's own render needs. The 250ms trailing update puts a render in that window on every chained delete.
 
@@ -262,7 +262,7 @@ The capture-phase keydown listener binds to the container's `ownerDocument` (not
 
 - The view calls `reattach()` right after creating its container, on every full render — idempotent, so a re-render that reuses the same document is a no-op
 - `handleDocumentChange()` in `card-view-shared.ts` calls `reattach()` again when a view moves to or from a popout
-- Never polls for the container: a view Bases feeds no data (e.g. the hidden editor copy of an embedded base) never creates one, and the zero-delay poll that used to wait for it ran ~210 wake-ups a second for as long as such a view stayed loaded
+- Never polls for the container: a view Bases feeds no data (e.g., the hidden editor copy of an embedded base) never creates one, and the zero-delay poll that used to wait for it ran ~210 wake-ups a second for as long as such a view stayed loaded
 - See `electron-popout-quirks.md` for why binding to the correct window matters
 - See [popout-window-safety.md](../patterns/popout-window-safety.md) for the full popout-safe derivation pattern and common pitfalls
 

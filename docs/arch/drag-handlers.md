@@ -2,7 +2,7 @@
 title: Drag handlers
 description: Drag handler factory system, platform quirks, hover suppression strategy, and dataset freshness pattern for stale closures.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-27
+updated: 2026-11-28
 ---
 # Drag handlers
 
@@ -51,7 +51,7 @@ WebKit native touch drags only partly follow the HTML5 DnD API. `dragend` never 
 
 **`onTouchStart` fallback**: Registers a document-level `drop` listener that runs the same `cleanup` function as `onDragEnd`. A `touchend` listener (also `{ once: true }`) removes the `drop` listener if the touch ends without initiating a drag — safe precisely because `touchend` is absent once a drag starts.
 
-**Long-press context menu (`Platform.isIosApp` only)**: `onDragStart` additionally calls `app.dragManager.onDragStart()`. WebKit dispatches no `contextmenu` for a touch long press; Obsidian's `DragManager.onDragEnd` synthesises one when a *registered* drag ends without having moved more than 5px, so registering here is what makes the card menu reachable from the URL button (#430). Gated to WebKit: on desktop the registration would replace the native two-line link drag ghost that the handler's `DataTransfer` setup exists to produce.
+**Long-press context menu (`Platform.isIosApp` only)**: `onDragStart` additionally calls `app.dragManager.onDragStart()`. WebKit dispatches no `contextmenu` for a touch long press; Obsidian's `DragManager.onDragEnd` synthesizes one when a *registered* drag ends without having moved more than 5px, so registering here is what makes the card menu reachable from the URL button (#430). Gated to WebKit: on desktop the registration would replace the native two-line link drag ghost that the handler's `DataTransfer` setup exists to produce.
 
 **Deferred tooltip interception**: Obsidian creates a `.tooltip` element from the icon's `aria-label` ~1-2s after native drag ends — well after `drop` fires. The `cleanup` function installs a MutationObserver on `document.body` that watches for tooltip creation, scoped to `urlValue` text match to avoid removing unrelated tooltips. The observer disconnects after 3 seconds.
 

@@ -2,7 +2,7 @@
 title: Image loading and caching pipeline
 description: Image URL resolution, two-tier dedup cache, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # Image loading and caching pipeline
 
@@ -123,7 +123,7 @@ The tests run only for a plain value (type null). A value's function decides bef
 
 Five details are load-bearing:
 
-- **Colour is tested first, and that ordering is permanent.** Lucide gains icons steadily, so the overlap between icon names and CSS colour keywords only grows. Colour-first means a future addition can never change what an existing card renders; icon-first means shipping an icon named after a colour would silently flip existing cards from a swatch to a glyph. As of the bundled set the overlap is exactly `menu` and `wheat`.
+- **Color is tested first, and that ordering is permanent.** Lucide gains icons steadily, so the overlap between icon names and CSS color keywords only grows. Color-first means a future addition can never change what an existing card renders; icon-first means shipping an icon named after a color would silently flip existing cards from a swatch to a glyph. As of the bundled set the overlap is exactly `menu` and `wheat`.
 - **`lucide-` is the escape hatch, and it needs no list.** `CSS.supports('color', 'lucide-…')` is false for every input, so a prefixed name always reaches the icon test. This holds for collisions that do not exist yet.
 - **The decision lives here, not in `data-transform`.** Both caches already key on the joined value list; `data-transform` cannot see a comma-separated multi-property string.
 - **The image test precedes the text test.** A path or URL can open with a symbol, such as `~` or `$`, so `~photo.png` would otherwise draw as text. Color, icon and image are disjoint for everything Obsidian ships: a Lucide id has no `.`, `/` or `:`, and no color ends in an image extension. `addIcon` stores ids verbatim with no sanitizing, so a plugin *could* register an id that also reads as an image or a glyph and have the icon test claim it — recorded rather than coded around.
@@ -185,12 +185,12 @@ Two details are load-bearing:
 - Served as WebP from `i.ytimg.com/vi_webp`, roughly half the bytes of the JPEG at identical pixels
 - Rungs, widest first: `maxresdefault` (1280x720) -> `sddefault` (640x480) -> `hqdefault` (480x360) -> `mqdefault` (320x180)
 - Each rung validated with 5s timeout, `naturalWidth >= 320px` check (placeholders are 120x90)
-- **Result kinds**: `resolveYouTubeThumbnail()` answers `found` at the first valid rung. A definitive miss (`none`) is every rung answering the placeholder, and is memoised for the session. A network `error` or timeout on any rung, with none valid, makes the result `transient`: neither memoised nor promoted to the module cache, so the next fresh load (base reopened, view switched, a rendered setting changed, or the note edited) retries it
+- **Result kinds**: `resolveYouTubeThumbnail()` answers `found` at the first valid rung. A definitive miss (`none`) is every rung answering the placeholder, and is memoized for the session. A network `error` or timeout on any rung, with none valid, makes the result `transient`: neither memoized nor promoted to the module cache, so the next fresh load (base reopened, view switched, a rendered setting changed, or the note edited) retries it
 - **Accepted limits**: a scroll-back, or a redraw that reuses the view's own loaded results (`contentCache.images`, kept across a sort, a search, or a file added or removed), does not re-resolve a transient miss. While offline, each fresh load re-probes every YouTube embed a card reaches, bounded by the `maxImages` pre-starts and the 5s timeout per rung
 
 #### Rung selection
 
-Selection starts at the **narrowest rung that covers the card's target width**, then descends. `mq`/`hq` exist for every live video; `sd`/`maxres` are conditional, which is what makes descent mandatory rather than an optimisation. A target wider than every rung uses the full ladder.
+Selection starts at the **narrowest rung that covers the card's target width**, then descends. `mq`/`hq` exist for every live video; `sd`/`maxres` are conditional, which is what makes descent mandatory rather than an optimization. A target wider than every rung uses the full ladder.
 
 Targets come from **stable upper bounds, never live values** (`getYouTubeTargetWidth`):
 
@@ -203,7 +203,7 @@ Targets come from **stable upper bounds, never live values** (`getYouTubeTargetW
 
 DPR is read **in the view** via `getOwnerWindow(containerEl)` and threaded down as a number: bare `window` is prohibited in `src/core/` and `src/bases/`, and a popout on a differently-scaled monitor genuinely has a different ratio.
 
-The `MIN_THUMBNAIL_WIDTH` check is load-bearing and applies on both hosts. A missing rung answers **HTTP 404 carrying a decodable 120x90 grey image**, and `<img>` decides load-vs-error by whether the bytes decode, not by status -- so the placeholder fires `onload` and only the width check rejects it.
+The `MIN_THUMBNAIL_WIDTH` check is load-bearing and applies on both hosts. A missing rung answers **HTTP 404 carrying a decodable 120x90 gray image**, and `<img>` decides load-vs-error by whether the bytes decode, not by status -- so the placeholder fires `onload` and only the width check rejects it.
 
 The resolved-thumbnail memo (`thumbnailCache` in `resolveYouTubeThumbnail()`) is keyed by **video ID plus the rung ladder the target width selects** — `youtubeRungKey()`, the ladder's first rung. A width picks one of only four ladders, and every width that picks the same one probes the same rungs to the same answer; keyed by the raw width, each card size change re-probed every video. Keyed by ID alone, the first caller's rung would win for the whole session and a thumbnail-sized view would inherit a poster-sized view's 1280px image. The *resolved* rung cannot be the key -- it is unknown until the probe finishes. An omitted target, which is how the image viewer asks for full resolution, keys the maxres-first ladder. A `transient` result leaves the memo as it settles, only while the memo still holds that probe: callers already waiting on it share it, and the next caller probes afresh.
 
@@ -234,7 +234,7 @@ Three failure memories live outside this set:
 
 - **`brokenStatusUrls`** in [multi-image/preload.ts](../../src/core/multi-image/preload.ts): a URL whose host answered the preload status probe with an HTTP error status answers `broken` for the plugin session, with no second request.
 - **`transientStatusUrls`** in [multi-image/preload.ts](../../src/core/multi-image/preload.ts): a URL whose host answered the probe with a status below 400 — the image exists, but its native load failed — answers `transient` for the plugin session, with no second request. A network failure with no status is not remembered.
-- **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts): a definitive miss, meaning every rung answered the placeholder, is memoised for the plugin session; a network failure is not (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
+- **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts): a definitive miss, meaning every rung answered the placeholder, is memoized for the plugin session; a network failure is not (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
 
 ### Icon property images
 
@@ -426,7 +426,7 @@ Called through `scheduleAllImagesFailed()` once every card image has failed at r
 9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (fade and ratio only) and never substitutes for it. A remount adds `image-ready` before any outcome arrives, so the load and error handlers key on the ratio (`image-ratio-known`) and on a measured load (`aspectRatioSet`) instead of on `image-ready` alone
 10. The broken URL set is never persisted, and no `brokenImageUrls` entry hides a picture past its card's next draw
 11. `skip-image-fade` (card-level, set inside `renderCard` before image handlers run) makes `handleImageLoad` add `image-ready` synchronously instead of deferring via double-rAF -- prevents re-fade on virtual scroll remount. `dynamic-views-redraw-no-fade` (`REDRAW_NO_FADE_CLASS`, exported from `image-loader.ts`) sits on the view container (`.dynamic-views`) during any full render that redraws existing cards, shuffle included -- `skipImageFadeForRedraw()` sets it before `empty()` when cards are present and lifts it two frames out. It suppresses image transitions only (`transition: none !important`), never forcing opacity, and `handleImageLoad` adds `image-ready` synchronously under it. A first render has no cards to redraw and keeps the fade; a picture still loading when the class lifts fades in as usual
-12. A loaded card image is held at full opacity, unconditionally -- `_image.scss` forces `opacity: 1 !important` on every `:is(.image-ready, .image-has-pixels)` card's `img` (excluding the four multi-image enter/exit states, which keyframe their own opacity), so no theme's own image-dimming (e.g. Baseline's Dim media in dark mode, Minimal's image muting) ever reaches a card. `Dim images in dark mode` -- which dims the image's wrapper, never the `img` -- is therefore the only dimming control cards have. Any future opacity change on a loaded card image MUST target the wrapper, not the `img`, or this rule overrides it
+12. A loaded card image is held at full opacity, unconditionally -- `_image.scss` forces `opacity: 1 !important` on every `:is(.image-ready, .image-has-pixels)` card's `img` (excluding the four multi-image enter/exit states, which keyframe their own opacity), so no theme's own image-dimming (e.g., Baseline's Dim media in dark mode, Minimal's image muting) ever reaches a card. `Dim images in dark mode` -- which dims the image's wrapper, never the `img` -- is therefore the only dimming control cards have. Any future opacity change on a loaded card image MUST target the wrapper, not the `img`, or this rule overrides it
 
 ## Reactive image updates (Bases)
 

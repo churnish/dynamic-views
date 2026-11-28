@@ -174,7 +174,7 @@ Tap on the status bar zone while bars are hidden and content is scrolling:
 
 Chromium's `GestureFlingCancel` is synthesized unconditionally before every `TapDown` event in the browser process gesture recognizer, from the raw OS `MotionEvent::ACTION_DOWN`. This happens before any CSS, DOM, or compositor evaluation — no web API can prevent it.
 
-- **`touch-action`**: Controls new gesture generation, not fling lifecycle — evaluated after fling is already cancelled
+- **`touch-action`**: Controls new gesture generation, not fling lifecycle — evaluated after fling is already canceled
 - **`pointer-events: none`**: Removes element from DOM hit-testing but the touch still hits the underlying element, which still triggers `GestureFlingCancel`
 - **Passive listeners**: Chrome's intervention makes `touchstart` uncancelable during fling but does NOT preserve the fling — it only prevents `preventDefault()` from blocking the next scroll gesture
 - **Compositor layers**: Even on a different compositor layer, `GestureFlingCancel` is still generated — the layer distinction only affects `touchstart.cancelable`, not fling cancellation
@@ -1095,7 +1095,7 @@ Both views give a card scrolling away `content-visibility: hidden` on desktop on
 
 ### Show flash in `showBarsUI`
 
-`showBarsUI()` removes `dynamic-views-tap-shield` class synchronously before the rAF. After settle, WAAPI is cancelled (no `fill:forwards`). Removing tap-shield exposes the header at `opacity: 1` with transparent bg for ~16ms until the show rAF starts WAAPI. Fix: set inline `opacity: 0` + `transform: translateY(-headerShift)` BEFORE removing the class.
+`showBarsUI()` removes `dynamic-views-tap-shield` class synchronously before the rAF. After settle, WAAPI is canceled (no `fill:forwards`). Removing tap-shield exposes the header at `opacity: 1` with transparent bg for ~16ms until the show rAF starts WAAPI. Fix: set inline `opacity: 0` + `transform: translateY(-headerShift)` BEFORE removing the class.
 
 ### Settle timing gap
 
@@ -1166,7 +1166,7 @@ The opaque `::before` scrim (z-index 25) hides sticky group headers scrolling un
 
 ### Cancel ordering (WAAPI §4.6)
 
-Starting a new animation before cancelling the old one avoids a one-frame flash. The new animation wins by composite ordering per WAAPI §4.6. Same pattern used for both show and hide paths.
+Starting a new animation before canceling the old one avoids a one-frame flash. The new animation wins by composite ordering per WAAPI §4.6. Same pattern used for both show and hide paths.
 
 ### `fill:forwards` lifecycle + inline fallback
 

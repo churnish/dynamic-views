@@ -2,7 +2,7 @@
 title: View configuration
 description: Centralized reference for configuring Dynamic Views per-view settings — setting keys, workflows, and templates.
 author: Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # View configuration
 
@@ -74,15 +74,15 @@ pm.clearPluginSettings();  // Resets every plugin setting to its default in one 
 |---|---|---|---|
 | `titleProperty` | `string` | `''` | Property rendered as the card title. Blanked when absent from the view's property order. A new view is seeded with `file.name`; existing views are not |
 | `titleLines` | `number` | `2` | 1–5 |
-| `titleColor` | `string` | `'normal'` | `faint`, `muted`, `normal`, `accent`, 8 colours, `custom` |
-| `titleColorCustom` | `string` | `''` | Any CSS colour. Shown only when `titleColor` is `custom` |
+| `titleColor` | `string` | `'normal'` | `faint`, `muted`, `normal`, `accent`, 8 colors, `custom` |
+| `titleColorCustom` | `string` | `''` | Any CSS color. Shown only when `titleColor` is `custom` |
 | `subtitleProperty` | `string` | `''` | Property rendered as the card subtitle. Blanked when absent from the view's property order, and whenever `titleProperty` resolves to empty — a subtitle never renders without a title |
 | `subtitlePosition` | `string` | `'below'` | `above`, `below`. Both leave the subtitle a sibling of the title inside the title block and differ only by flex `order`, so the setting is CSS-only. Row hidden unless both `titleProperty` and `subtitleProperty` are set |
 | `subtitleLines` | `number` | `2` | 1–5. Slider hidden unless both `titleProperty` and `subtitleProperty` are set |
 | `subtitleColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `subtitleColorCustom` | `string` | `''` | Shown only when `subtitleColor` is `custom` |
-| `iconProperty` | `string` | `''` | Property holding a CSS color, naming a Lucide icon or an image, or holding text, rendered as the card's icon; a formula's `icon()`, `image()` and `html()` values draw only as an icon, an image and formatted text. Accepts the same values as `imageProperty`, through the same resolver and in the same order — see [Image property: path, colour, icon or emoji](#image-property-path-colour-icon-or-emoji). A color draws a filled circle of that color in the icon's box, and ignores `iconColor`. A text or `html()` value draws whole where `iconPosition` resolves to `top` or `title` (`★★★`, `★ Favorite`, `Favorite`), ending in an ellipsis where it is wider than the card or, at `title`, 60% of the title, and only its first character or emoji at `left`: `🎉 🔥` draws `🎉`, `Favorite` draws `F`. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing, and a name that is also a color (`wheat`, `menu`) draws the color unless prefixed. An image is any card image format (Obsidian's image formats plus `.ico`), as a vault path, a wikilink or embed (`[[x.png]]`, `![[x.png\|cap]]`) or an `http(s)` URL; a YouTube page URL and an extension-less link render nothing. The image is resolved at each draw of the card, so a file created, renamed or modified later shows on its next draw. A failed image shows no icon, and is tried again on the card's next draw. A color, a Lucide icon, an emoji, a symbol and an image all draw in one box of the same size, and a whole value at `top` is that box's height and as wide as it draws; a symbol or letter takes `iconColor`, an emoji never does. Only the first entry of a list is tested. Accepts any property, displayed or not and of any type, `file.*` included except `file.file` and `file.backlinks`, which never draw. A property in the view's order also shows as its own row |
-| `iconPosition` | `string` | `'top'` | `top` (Top), `left` (Left), `title` (Title). `Top` and `Left` move the glyph out of the title line and enlarge it to `--icon-xl`: `top` is a row above the card's text, `left` a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. The extension badge never moves — the setting governs the Icon property's glyph only. An `iconProperty` text value draws whole at `top` and `title` and only its first glyph at `left`. Row hidden unless `iconProperty` is set. `Title` is not offered while the view renders no title, and a titleless card cannot honour it and falls back to `top`, where a text value draws whole. A stored `right` or `bottom`, both retired, reads as `top` |
+| `iconProperty` | `string` | `''` | Property holding a CSS color, naming a Lucide icon or an image, or holding text, rendered as the card's icon; a formula's `icon()`, `image()` and `html()` values draw only as an icon, an image and formatted text. Accepts the same values as `imageProperty`, through the same resolver and in the same order — see [Image property: path, color, icon or emoji](#image-property-path-color-icon-or-emoji). A color draws a filled circle of that color in the icon's box, and ignores `iconColor`. A text or `html()` value draws whole where `iconPosition` resolves to `top` or `title` (`★★★`, `★ Favorite`, `Favorite`), ending in an ellipsis where it is wider than the card or, at `title`, 60% of the title, and only its first character or emoji at `left`: `🎉 🔥` draws `🎉`, `Favorite` draws `F`. Both `mails` and `lucide-mails` are accepted; an unknown or mixed-case name renders nothing, and a name that is also a color (`wheat`, `menu`) draws the color unless prefixed. An image is any card image format (Obsidian's image formats plus `.ico`), as a vault path, a wikilink or embed (`[[x.png]]`, `![[x.png\|cap]]`) or an `http(s)` URL; a YouTube page URL and an extension-less link render nothing. The image is resolved at each draw of the card, so a file created, renamed or modified later shows on its next draw. A failed image shows no icon, and is tried again on the card's next draw. A color, a Lucide icon, an emoji, a symbol and an image all draw in one box of the same size, and a whole value at `top` is that box's height and as wide as it draws; a symbol or letter takes `iconColor`, an emoji never does. Only the first entry of a list is tested. Accepts any property, displayed or not and of any type, `file.*` included except `file.file` and `file.backlinks`, which never draw. A property in the view's order also shows as its own row |
+| `iconPosition` | `string` | `'top'` | `top` (Top), `left` (Left), `title` (Title). `Top` and `Left` move the glyph out of the title line and enlarge it to `--icon-xl`: `top` is a row above the card's text, `left` a gutter down its side, with the text indented to clear it and the glyph top-aligned to it. The extension badge never moves — the setting governs the Icon property's glyph only. An `iconProperty` text value draws whole at `top` and `title` and only its first glyph at `left`. Row hidden unless `iconProperty` is set. `Title` is not offered while the view renders no title, and a titleless card cannot honor it and falls back to `top`, where a text value draws whole. A stored `right` or `bottom`, both retired, reads as `top` |
 | `iconColor` | `string` | `'normal'` | Same options as `titleColor`. Hidden unless `iconProperty` holds a value |
 | `iconColorCustom` | `string` | `''` | Shown only when `iconColor` is `custom` |
 | `iconColorProperty` | `string` | `''` | Shown only when `iconColor` is `property` |
@@ -101,7 +101,7 @@ pm.clearPluginSettings();  // Resets every plugin setting to its default in one 
 
 | Key | Type | Default | Values | Notes |
 |---|---|---|---|---|
-| `imageProperty` | `string` | `''` | — | Property for card image. Accepts a path, a CSS color, a Lucide icon name, any text, or a formula's `icon()`, `image()` or `html()` value — see [Image property: path, colour, icon or emoji](#image-property-path-colour-icon-or-emoji). Accepts any property, displayed or not and of any type, `file.*` included except `file.file` and `file.backlinks`, which never draw. A property in the view's order also shows as its own row |
+| `imageProperty` | `string` | `''` | — | Property for card image. Accepts a path, a CSS color, a Lucide icon name, any text, or a formula's `icon()`, `image()` or `html()` value — see [Image property: path, color, icon or emoji](#image-property-path-color-icon-or-emoji). Accepts any property, displayed or not and of any type, `file.*` included except `file.file` and `file.backlinks`, which never draw. A property in the view's order also shows as its own row |
 | `showFileImages` | `string` | `'always'` | `'always'`, `'if-unavailable'`, `'never'` | |
 | `imageFormat` | `string` | `'thumbnail'` | `'thumbnail'`, `'cover'`, `'poster'`, `'backdrop'` | |
 | `posterDisplayMode` | `string` | `'fade'` | `'fade'`, `'overlay'` | Only when `imageFormat` is `'poster'` |
@@ -112,25 +112,25 @@ pm.clearPluginSettings();  // Resets every plugin setting to its default in one 
 | `imageFit` | `string` | `'crop'` | `'crop'`, `'contain'` | CSS-only |
 | `imageRatio` | `number` | `1.0` | 0.25–2.5 | CSS-only |
 
-#### Image property: path, colour, icon or emoji
+#### Image property: path, color, icon or emoji
 
 The image property's first non-empty value decides what the image box holds. A formula value's Bases function decides first: `icon()` only ever draws an icon (`icon("wheat")` is the glyph, never the color), `image()` only an image, and `html()` draws its text with its formatting (bold, color, `kbd`) and no pictures, so `html("red")` is the word. A plain value goes through the table below. Every outcome occupies exactly the box an image would, in every format.
 
 | Value | Renders |
 |---|---|
 | `[[photo.jpg]]`, `https://…/photo.png` | The image |
-| `#e63946`, `rebeccapurple`, `rgb(34 139 230)`, `color-mix(…)`, `var(--color-accent)` | A flat block of that colour |
-| `mails`, `lucide-star` | That Lucide glyph, in a darker shade of the card colour — lighter in dark themes |
+| `#e63946`, `rebeccapurple`, `rgb(34 139 230)`, `color-mix(…)`, `var(--color-accent)` | A flat block of that color |
+| `mails`, `lucide-star` | That Lucide glyph, in a darker shade of the card color — lighter in dark themes |
 | `🎉`, `🎉 🔥`, `👨‍👩‍👧‍👦`, `❤`, `★ Favorite`, `Favorite`, `N/A`, `x/y`, `5`, a date | The whole text on one row, centered: a short value scaled to the box's shorter edge, a longer one shrunk to fit its width, never below the card's text size on a cover, poster or backdrop at least 120px wide, ending in … past 90% of the box. Symbols and letters take the Lucide glyph's color. A date follows the plugin's date settings |
 | `[[Reading list]]`, `obsidian://…`, `https://…` with no image extension, empty, absent | Nothing — the card falls back to its embeds or its normal imageless layout |
 
 - **The first value decides for the whole list.** A list led by a color, an icon name, html or text ignores every path after it; a list led by a path is a multi-image list as before.
 - **An image path is tested before text.** A path can open with a symbol, such as `~photo.png`, and still reads as a path.
-- **A colour beats an icon of the same name.** `wheat` and `menu` are both CSS colour keywords and Lucide icons, and both render the colour. Write `lucide-wheat` or `lucide-menu` to force the glyph — the prefix is never a valid colour, so it always reaches the icon test.
+- **A color beats an icon of the same name.** `wheat` and `menu` are both CSS color keywords and Lucide icons, and both render the color. Write `lucide-wheat` or `lucide-menu` to force the glyph — the prefix is never a valid color, so it always reaches the icon test.
 - **A bare name and its prefixed form are the same icon.** `star` and `lucide-star` render identically.
-- **The glyph colour is not configurable.** It is derived from the card colour, so it follows every card colour preset and custom value. The Icon section's `Color` setting governs the title-adjacent glyph only, not this one.
+- **The glyph color is not configurable.** It is derived from the card color, so it follows every card color preset and custom value. The Icon section's `Color` setting governs the title-adjacent glyph only, not this one.
 - **A backdrop scrims an icon, emoji or text surface as it does an image.** The backdrop tint's filter covers the whole surface, the dimmed background with the value drawn on it, so the value sits behind the card's text and the text re-points as over an image, under a forced tint too.
-- **A forced poster overlay tint does not re-point text over an icon or emoji surface.** The poster's tint filters only an img, so such a card's surface stays the plain card background, and `tint: dark` in a light theme (and the reverse) leaves its text at the theme's own colours. `adapt` — the default — is unaffected, and poster fade paints its own veil either way.
+- **A forced poster overlay tint does not re-point text over an icon or emoji surface.** The poster's tint filters only an img, so such a card's surface stays the plain card background, and `tint: dark` in a light theme (and the reverse) leaves its text at the theme's own colors. `adapt` — the default — is unaffected, and poster fade paints its own veil either way.
 
 #### Text and emoji values
 
@@ -161,13 +161,13 @@ Both the image property and `iconProperty` accept text, emoji and symbols, and b
 
 | Key | Type | Default | Values |
 |---|---|---|---|
-| `cardBackgroundColor` | `string` | `'flat'` | `flat`, `subtle`, `strong`, `accent`, 8 colours, `custom` |
+| `cardBackgroundColor` | `string` | `'flat'` | `flat`, `subtle`, `strong`, `accent`, 8 colors, `custom` |
 | `cardBackgroundColorCustom` | `string` | `''` | Shown only when `cardBackgroundColor` is `custom` |
 | `cardBorderColor` | `string` | `'faint'` | Same options as `titleColor` |
 | `cardBorderColorCustom` | `string` | `''` | Shown only when `cardBorderColor` is `custom` |
 | `cardShadowDepth` | `string` | `'none'` | `none`, `subtle`, `soft`, `dramatic` |
 | `cardShadowHoverOnly` | `boolean` | `false` | On: the `cardShadowDepth` shadow shows only while a card is hovered, pressed or its poster revealed (`.interact`); off: at rest and while hovered. CSS-only, the `dynamic-views-card-shadow-hover-only` container class. Row hidden while `cardShadowDepth` is `none` and in an embed |
-| `cardShadowColor` | `string` | `'default'` | `default`, `accent`, 8 colours, `custom` |
+| `cardShadowColor` | `string` | `'default'` | `default`, `accent`, 8 colors, `custom` |
 | `cardShadowColorCustom` | `string` | `''` | Shown only when `cardShadowColor` is `custom` |
 
 Shadows apply in standalone `.base` files only — an embed's `overflow: hidden` clips them.
@@ -179,7 +179,7 @@ Shadows apply in standalone `.base` files only — an embed's `overflow: hidden`
 | `minimumColumns` | `1 \| 2` | `1` | `2` | `1`, `2` | Bases YAML: `'one'`/`'two'` strings. A stored value is kept across a Grid ↔ Masonry switch; with nothing stored, a switch keeps the column count the view was showing |
 | `cardGap` | `number` | `8` | `8` | 0–64 px | Gap between cards. Also sets the view edge inset, floored at 12px. Slider hidden on phone |
 | `embeddedHeight` | `number` | `800` | `800` | Whole px, no ceiling | **Not** CSS-only. A text field, not a slider. Applies only in an embedded or code block base, never a Canvas node or a hover popover, and **caps** rather than fixes the height — a short list shrinks below it, a long one scrolls. The default `800` matches Obsidian's own cap on embedded search queries. A blank field, `0`, a negative number or free text all mean no cap, matching native Bases embeds, which carry none; the repair stores each as a blank field rather than deleting the key, which would read as `800` again. A trailing `px` and thousands separators are accepted. Written as `--dynamic-views-embedded-height-setting` on `.bases-view`; a snippet or a `cssclasses` class that sets `--dynamic-views-embedded-height` wins over it, and `none` there lifts the cap |
-| `viewBackgroundColor` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colours, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
+| `viewBackgroundColor` | `string` | `'default'` | `'default'` | `default`, `accent`, 8 colors, 8 named schemes, `custom` | Painted on `.bases-view`, standalone files only |
 | `viewBackgroundColorCustom` | `string` | `''` | `''` | — | Shown only when `viewBackgroundColor` is `custom` |
 | `cssclasses` | `string` | `''` | `''` | — | Comma-separated CSS classes |
 
@@ -189,17 +189,17 @@ The card gap is a desktop and tablet setting only. Phone uses a fixed 6px gap (`
 
 These only affect CSS custom properties — changing them does NOT trigger a card re-render:
 
-`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, `subtitlePosition`, `rightSidePropertyPosition`, `cardShadowHoverOnly`, and all colour keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowColor`, `viewBackgroundColor`, and each one's `*Custom` and `*Property` partners).
+`textPreviewLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, `tint`, `imageFit`, `subtitlePosition`, `rightSidePropertyPosition`, `cardShadowHoverOnly`, and all color keys (`titleColor`, `iconColor`, `subtitleColor`, `textPreviewColor`, `propertyNameColor`, `propertyValueColor`, `cardBackgroundColor`, `cardBorderColor`, `cardShadowDepth`, `cardShadowColor`, `viewBackgroundColor`, and each one's `*Custom` and `*Property` partners).
 
 `iconProperty` and `iconPosition` are deliberately NOT in this set: both change card DOM, so they take the normal render path.
 
 `embeddedHeight` is deliberately NOT in this set: although the cap is only a CSS variable, it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read, so it takes the normal render path like `cardSize`.
 
-## Colour settings
+## Color settings
 
-- **Presets are container classes.** `applyColorSetting()` writes `dynamic-views-{stem}-{value}` on the `.dynamic-views` container — or on `.bases-view` for `viewBackgroundColor`. Two views in one window can therefore carry different colours, which the previous body-class implementation could not do.
-- **Custom colours are inline variables.** The `*Custom` string is trimmed, screened by `isCssColor()` (`CSS.supports`), and written as `--dynamic-views-{stem}-custom` on the same element only if it passes. Hex, named colours, `rgb()`, `hsl()`, `color-mix()`, `light-dark()` and `var(--token)` all pass, `var()` unvalidated.
-- **A literal custom colour is one colour for both themes.** Use `var(--some-token)` or `light-dark(…)` to get per-theme adaptation.
+- **Presets are container classes.** `applyColorSetting()` writes `dynamic-views-{stem}-{value}` on the `.dynamic-views` container — or on `.bases-view` for `viewBackgroundColor`. Two views in one window can therefore carry different colors, which the previous body-class implementation could not do.
+- **Custom colors are inline variables.** The `*Custom` string is trimmed, screened by `isCssColor()` (`CSS.supports`), and written as `--dynamic-views-{stem}-custom` on the same element only if it passes. Hex, named colors, `rgb()`, `hsl()`, `color-mix()`, `light-dark()` and `var(--token)` all pass, `var()` unvalidated.
+- **A literal custom color is one color for both themes.** Use `var(--some-token)` or `light-dark(…)` to get per-theme adaptation.
 - **Empty and unparseable values are removed, not written.** An empty custom property substitutes as nothing, which makes `var(--x, fallback)` invalid rather than triggering the fallback, and an unparseable one poisons its consumer at computed-value time. Removing the variable lets each arm's declared fallback render, which is the setting's default.
 - **`property` writes its fallback's class.** `applyColorSetting()` resolves the fallback with `resolvePropertyFallback()` — the setting's value in the layout's saved default settings (`getSettingsTemplate(viewKind)`), unless it is absent, outside the option list or `property` itself, in which case `VIEW_DEFAULTS` — and writes that preset's class and custom color, plus a non-exclusive `dynamic-views-{stem}-property` class beside it. The fallback paints every card. A card whose property resolved a color carries `--dynamic-views-{stem}-property` and the `has-{stem}-property` marker, and only the Property arms, gated on both classes, recolor it. A note value naming an unresolvable `var()` passes the screen and marks the card, so the card background and border arms declare their setting's default as a fallback (Flat and Faint) and the shadow arm accent; the text arms degrade to a readable color by themselves. Every Grid and Masonry view reads its current layout's template, code blocks and switched layouts included.
 

@@ -2,7 +2,7 @@
 title: Image navigation
 description: Multi-image covers and thumbnails — Slide and Scrub navigation, gesture detection, animation, the per-element frame record, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # Image navigation
 
@@ -39,7 +39,7 @@ The two share the global `brokenImageUrls` skip set, the only record of failed f
 
 ## Cover navigation modes
 
-Multi-image covers navigate in one of two modes, chosen by the plugin's **Cover navigation mode** setting (`coverNavigation`). All four cover positions honour both.
+Multi-image covers navigate in one of two modes, chosen by the plugin's **Cover navigation mode** setting (`coverNavigation`). All four cover positions honor both.
 
 | Mode | Body class | Interaction | Engine |
 |---|---|---|---|
@@ -58,7 +58,7 @@ Some layouts park the URL button over the image, where it sits directly in the p
 
 - **Eligibility is an intersection test.** The button's rect is tested against the image's rect, and no zone exists when the two do not overlap. The layouts that keep the button in the header away from the image are exactly the ones that need no zone, so naming none of them keeps layouts nobody has thought of yet correct for free.
 - **Geometry comes from live rects.** The zone is flush to the card's top and right edges, inset from the button on the left by the button's own right-hand gap and below it by the button's own top gap, then clipped to the image on every side. Card padding is a plugin setting slider and the button's box is bigger on mobile, so any literal would be wrong at most settings.
-- **`pointermove` freezes the frame, it does not reset it.** While the pointer is inside the zone the handler returns before computing an index, so travelling to the button no longer drags the frame along with the pointer. The frame the user scrubbed to is still the one on screen when they come back.
+- **`pointermove` freezes the frame, it does not reset it.** While the pointer is inside the zone the handler returns before computing an index, so traveling to the button no longer drags the frame along with the pointer. The frame the user scrubbed to is still the one on screen when they come back.
 - **A `pointerleave` inside the zone is not a leave.** The button is not a descendant of the image, so moving onto it fires `pointerleave` on the image. When the event's coordinates fall inside the zone the handler returns early: no reset to the first image, no `.scrub-hover` removal, no rect invalidation, and no touch state sync. Clipping the zone to the image is what tells the two exits apart — a pointer moving onto the button reports a point inside the image, while a geometric exit reports one outside it altogether.
 - **The zone is measured once per hover.** `cachedDeadRect` is `undefined` until first needed and `null` for a card that has none. It is invalidated alongside `cachedRect` on `pointerenter` and on a real `pointerleave`, so a button that `updateUrlButton()` has added or removed since the last hover cannot leave a stale zone behind.
 

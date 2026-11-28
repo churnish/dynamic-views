@@ -2,7 +2,7 @@
 title: CSS variable wrapping
 description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, resolution semantics, and default-class selector techniques.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # CSS variable wrapping
 
@@ -39,8 +39,8 @@ Organized into groups: Typography, Border radius, Icons, Animation, Shadows, Lay
 
 These do not wrap an Obsidian variable. They compute a value from other `--dynamic-views-*` variables using `calc()`, `clamp()`, `color-mix()`, or `hsl()`.
 
-- **None on `body` today**: [_variables.scss](../../styles/_variables.scss) declares no derived variable. The last one, a custom tag colour composed from HSL components, was retired with the tag colour option.
-- **Derived values live beside their consumers**: for example, the per-view text colours' custom values arrive as a whole colour string written inline on `.dynamic-views` by `applyColorSetting()`, so there is nothing to compose — the hover derivation is a `color-mix()` in `hover-color-vars` (`_property-colors.scss`), scoped to `.card` for the reason given under [Second-order case](#second-order-case-variables-derived-from-wrappers).
+- **None on `body` today**: [_variables.scss](../../styles/_variables.scss) declares no derived variable. The last one, a custom tag color composed from HSL components, was retired with the tag color option.
+- **Derived values live beside their consumers**: for example, the per-view text colors' custom values arrive as a whole color string written inline on `.dynamic-views` by `applyColorSetting()`, so there is nothing to compose — the hover derivation is a `color-mix()` in `hover-color-vars` (`_property-colors.scss`), scoped to `.card` for the reason given under [Second-order case](#second-order-case-variables-derived-from-wrappers).
 
 ### 3. Plugin-owned variables (SCSS string values)
 

@@ -2,7 +2,7 @@
 title: Embed scroll fade
 description: Why the embedded-view edge fade is driven by a scroll listener rather than a CSS scroll-driven animation — three rejected approaches with their on-device failure modes.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-02
+updated: 2026-11-28
 ---
 # Embed scroll fade
 
@@ -24,7 +24,7 @@ The survivor is a scroll listener writing a custom property, reusing each view's
 
 ## Why the native mechanism does not transfer
 
-Obsidian's own settings-pane fade is not a gradient. `.setting-page-titlebar` is an opaque sticky bar casting a same-colour `box-shadow`:
+Obsidian's own settings-pane fade is not a gradient. `.setting-page-titlebar` is an opaque sticky bar casting a same-color `box-shadow`:
 
 ```css
 .setting-page-titlebar {
