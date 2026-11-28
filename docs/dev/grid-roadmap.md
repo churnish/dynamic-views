@@ -2,12 +2,12 @@
 title: Grid optimization roadmap
 description: Grid performance optimization tracking — virtual scroll committed-row lock, CSS Grid style recalc bottleneck, forced reflow reduction, and status.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-11-28
 ---
 # Grid optimization roadmap
 
 - Grid uses CSS Grid layout with virtual scroll (committed-row lock) and scroll-position-based content-visibility gating.
-- **Profiling reference**: session `39ae9fd1` (initial), session `471c8e8d` (follow-up with bail-out and batch optimizations). Latest trace: `tall.base` popout, M4 Pro, no throttling — 1,437ms total forced reflow, 38 style recalcs averaging 56ms each (3,000–6,000 elements per recalc). 90% of reflow cost is Bases internals; plugin code contributed ~7.6%, all of it in the poster mixed-row stretch pass — since removed in favour of a pure CSS `aspect-ratio` chain.
+- **Profiling reference**: an initial profile, then a follow-up with bail-out and batch optimizations. Latest trace: `tall.base` popout, M4 Pro, no throttling — 1,437ms total forced reflow, 38 style recalcs averaging 56ms each (3,000–6,000 elements per recalc). 90% of reflow cost is Bases internals; plugin code contributed ~7.6%, all of it in the poster mixed-row stretch pass — since removed in favour of a pure CSS `aspect-ratio` chain.
 - Grid fills in 120ms vs Masonry 62ms with identical 10-card budget — CSS Grid style invalidation cascades to all items on each insertion; absolute positioning (Masonry) is style-isolated.
 - Shared card views optimizations (rendering, cleanup, properties) live in [card-views-roadmap.md](card-views-roadmap.md).
 
@@ -76,7 +76,7 @@ The dominant cost. CSS Grid invalidates all items when any item is inserted or r
 
 ## What NOT to do
 
-Approaches tried and rejected across sessions `39ae9fd1`, `2fc701c0`, `92794ff4`:
+Approaches tried and rejected:
 
 - **Scroll direction for full `virtualItems` iteration order** — 3 approaches failed (alternates, reverses, breaks monotonicity)
 - **Viewport-center-outward two-pointer scan** — alternates between rows above/below center, not directional
@@ -86,7 +86,7 @@ Approaches tried and rejected across sessions `39ae9fd1`, `2fc701c0`, `92794ff4`
 - **Dynamic pixel-height budget** — ROW_BUDGET=2 is sufficient for both short and tall cards; pixel budgeting adds complexity for zero-height edge cases with no visible benefit
 - **MutationObserver cumulative row-split tests** — unreliable due to unmount/remount cycles
 
-### Style recalc approaches (session `2da45655`)
+### Style recalc approaches
 
 All empirically tested on M4 Pro with `tall.base` (840 cards) and `recalc.base` (100 cards, poster, paired props):
 

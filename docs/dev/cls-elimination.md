@@ -2,13 +2,13 @@
 title: CLS elimination
 description: Post-resize scroll-idle CLS in masonry layout (#358) — problem definition, proven constraints, estimation model, industry survey, all tried approaches, remaining candidates, and key source files.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-10
+updated: 2026-11-28
 ---
 # CLS elimination (#358)
 
 Post-resize CLS in masonry layout. After pane resize (column count change) and scroll, visible position jumps on masonry cards. Affects both Grid and Masonry (both share `estimateUnmountedHeight`), but Masonry is the primary focus — Grid has simpler correction paths.
 
-> **Note**: Phase 9.2 originally concluded the correction pipeline was NOT the source. **This was wrong** — a `globalThis` bug made all diagnostic guards no-ops (see [cls-source-isolation.md](cls-source-isolation.md)). Session `f4ae5162` identified the source: `onScrollIdle` → `remeasureAndReposition` clearing explicit heights → cards grow from text wrap → column reposition cascade.
+> **Note**: Phase 9.2 originally concluded the correction pipeline was NOT the source. **This was wrong** — a `globalThis` bug made all diagnostic guards no-ops (see [cls-source-isolation.md](cls-source-isolation.md)). A re-test with working guards identified the source: `onScrollIdle` → `remeasureAndReposition` clearing explicit heights → cards grow from text wrap → column reposition cascade.
 
 ## Problem
 
@@ -22,11 +22,11 @@ The visible CLS during post-resize scroll has been attributed to various systems
 
 ## Proven constraints
 
-1. **Cross-column differential is unfixable by scrollTop**: single-axis scroll compensation cannot correct multi-column differential height shifts. Formally proven in two independent analyses (prior session 7.14, 7.16). Any per-card mid-scroll correction produces micro-jitter worse than one batch jump.
+1. **Cross-column differential is unfixable by scrollTop**: single-axis scroll compensation cannot correct multi-column differential height shifts. Formally proven in two independent analyses. Any per-card mid-scroll correction produces micro-jitter worse than one batch jump.
 
 2. **Estimation cannot be perfect**: text reflow is discrete (lines either wrap or don't). 20-100px error at ~40% width change is structural.
 
-3. **Visible jump is from MOUNTED card height corrections**: Phase 1e proved that 84% of unmounted items having exact estimates doesn't reduce the visible jump. Originally superseded by constraint #15 (Phase 9.2), but #15 was invalidated by the `globalThis` bug. Session `f4ae5162` confirmed: CLS comes from `remeasureAndReposition` clearing explicit `style.height` → cards grow from text wrap → column cascade.
+3. **Visible jump is from MOUNTED card height corrections**: Phase 1e proved that 84% of unmounted items having exact estimates doesn't reduce the visible jump. Originally superseded by constraint #15 (Phase 9.2), but #15 was invalidated by the `globalThis` bug. A re-test with working guards confirmed: CLS comes from `remeasureAndReposition` clearing explicit `style.height` → cards grow from text wrap → column cascade.
 
 4. **Cross-column residuals (~10-30px) are NOT the CLS source**: Three independent compensation approaches targeting per-column residuals all produced zero perceptible improvement (see Phases 2a, 2b, 2c below). The visible jump must come from something else.
 
@@ -36,7 +36,7 @@ The visible CLS during post-resize scroll has been attributed to various systems
 
 7. **"Zero DOM reads" in proportionalResizeLayout is a real constraint**: Adding a forced reflow (clear height + set width + read offsetHeight) to the proportional resize path caused p95 = 20.7ms and max = 142.5ms frame times (9% of frames over 16ms budget). `offsetHeight` reads alone cost <1ms for ~80 cards, but the style invalidation + reflow from clearing/setting inline styles on every resize frame is expensive. The old estimation path (3-5ms) must remain the primary resize path.
 
-8. **Image-load cover insertion is a secondary CLS source, not primary**: Cards mount without cover/img elements (height 193-280px). When images load, cover wrappers appear (~200px), causing 67-90px height deltas per card and up to 283px position shifts. However, CLS is visible in views with zero images — the estimation error corrections (7-13 mounted cards shifting 5-25px simultaneously via `remeasureAndReposition`) ARE perceptible. The image-load cascade (120 layout calls observed in session `f9de8344`) was measured in a view WITH images and incorrectly generalized as the primary source. Both sources contribute: estimation error is the baseline CLS present in all views, image-load adds on top in views with covers.
+8. **Image-load cover insertion is a secondary CLS source, not primary**: Cards mount without cover/img elements (height 193-280px). When images load, cover wrappers appear (~200px), causing 67-90px height deltas per card and up to 283px position shifts. However, CLS is visible in views with zero images — the estimation error corrections (7-13 mounted cards shifting 5-25px simultaneously via `remeasureAndReposition`) ARE perceptible. The image-load cascade (120 layout calls observed) was measured in a view WITH images and incorrectly generalized as the primary source. Both sources contribute: estimation error is the baseline CLS present in all views, image-load adds on top in views with covers.
 
 9. **`cardResizeObserver` is the empirically verified source of continuous post-resize scroll CLS on main branch**: ~100 calls per scroll session via the RO feedback loop (constraint #5). However, suppressing it had zero visible effect — the CLS the user perceives may have a different source during manual pane-border resize (vs programmatic sidebar toggle).
 
@@ -50,7 +50,7 @@ The visible CLS during post-resize scroll has been attributed to various systems
 
 14. **Animated position corrections cause transition interruption cascade**: Removing `skipTransition=true` from correction paths enables CSS transitions, but `cardResizeObserver` fires ~16ms after each correction (height clearing triggers RO). Each re-entrant correction interrupts the in-progress transition, restarting it from the interpolated position. Combined with instant `scrollTop` compensation, this produces layout corruption (overlapping cards, empty space). A transition guard (`transitionGuardActive` flag blocking RO + deferred remeasure for the transition duration) prevents the cascade but doesn't address the underlying CLS.
 
-15. **~~The CLS source is NOT the correction pipeline~~** *(invalidated)*: Phase 9.2 used `globalThis.__clsDiag` for runtime guards, but esbuild does not map `globalThis` to `window` — all guards were no-ops. Session `f4ae5162` re-tested with `window.__clsDiag` and confirmed: `noAll` (all corrections disabled) **eliminates CLS**. `noScrollIdle` alone also eliminates CLS. The correction pipeline IS the source. See [cls-source-isolation.md](cls-source-isolation.md).
+15. **~~The CLS source is NOT the correction pipeline~~** *(invalidated)*: Phase 9.2 used `globalThis.__clsDiag` for runtime guards, but esbuild does not map `globalThis` to `window` — all guards were no-ops. A re-test with `window.__clsDiag` confirmed: `noAll` (all corrections disabled) **eliminates CLS**. `noScrollIdle` alone also eliminates CLS. The correction pipeline IS the source. See [cls-source-isolation.md](cls-source-isolation.md).
 
 16. **`isScrollRemeasurePending()` must NOT include `postResizeScrollActive`**: Adding `postResizeScrollActive` to `isScrollRemeasurePending()` blocks `resize-observer` and `resize-correction` sources in `updateLayoutRef` (line 1625-1634), preventing column count changes and proportional repositioning during resize. The `postResizeScrollActive` guard must be applied directly at specific correction paths (cardRO, image-load, property-measured, `scheduleDeferredRemeasure`) instead.
 
@@ -93,7 +93,7 @@ Sources: [TanStack/virtual #659](https://github.com/TanStack/virtual/issues/659)
 
 ## Current state (Phase 1c + 1e)
 
-### Pre-Phase-1 scroll compensation fixes (session `4eb5606b`)
+### Pre-Phase-1 scroll compensation fixes
 
 Five fixes to the scroll compensation mechanism that reduce symptom severity:
 
@@ -193,7 +193,7 @@ Replaced `estimateUnmountedHeight` with actual `offsetHeight` reads for mounted 
 
 ### Performance trace diagnosis — COMPLETED
 
-DevTools Performance trace captured during resize→scroll→idle→`remeasureAndReposition` (995 items, 4→2 column change, session `7e845376`).
+DevTools Performance trace captured during resize→scroll→idle→`remeasureAndReposition` (995 items, 4→2 column change).
 
 **Results**:
 
@@ -258,7 +258,7 @@ A transition guard (`transitionGuardActive` flag blocking `cardResizeObserver`, 
 
 Systematic elimination of CLS source candidates. Four experiments disabled individual systems; CLS persisted through all. **All experiments were invalid** — diagnostic guards used `globalThis.__clsDiag` which esbuild does not map to `window`, making every guard a no-op. Key finding that remains valid: the Layout Shift API is unreliable for this problem (`hadRecentInput` filtering).
 
-Session `f4ae5162` re-ran elimination experiments with working guards (`window.__clsDiag`). Results: `noAll` (all corrections disabled) **eliminates CLS**. `noScrollIdle` alone eliminates CLS. Source identified as `onScrollIdle` → `remeasureAndReposition` clearing explicit heights → text-wrap height growth → column reposition cascade.
+The elimination experiments were re-run with working guards (`window.__clsDiag`). Results: `noAll` (all corrections disabled) **eliminates CLS**. `noScrollIdle` alone eliminates CLS. Source identified as `onScrollIdle` → `remeasureAndReposition` clearing explicit heights → text-wrap height growth → column reposition cascade.
 
 **See [cls-source-isolation.md](cls-source-isolation.md)** for the corrected experiments and full CLS mechanism.
 
@@ -340,24 +340,6 @@ See `一/Masonry CLS mechanism.canvas` — audited flowchart of the full CLS mec
 ## References
 
 - **Issue**: [#358](https://github.com/churnish/dynamic-views/issues/358) — original problem report with progress comments
-
-### Sessions
-
-- `e1137b1a-4a8c-40d4-b38a-2f822d74ac09` — Phases 1–1e. Session report section 7 has 18 empirical findings.
-- `7e845376-c46c-464b-aff7-51388c1220cc` — Phases 2a–4. Empirical findings extracted to [cls-reverse-placement.md](cls-reverse-placement.md).
-- `f9de8344-bdcf-4307-a26f-1eb770532cbb` — Phase 5 RO feedback loop suppression, Phase 6 actual mounted-card measurement (reverted — resize jank). Key discoveries: setTimeout vs double-RAF ordering, image-load cover insertion as primary CLS source.
-- `a1535935-e203-442b-90bd-d33132f172a9` — Phase 8 directional flush stacking.
-- `5c11119f-07d9-4edc-8afc-0a0cb51ba6b2` — Phase 8.1/8.2 flush stacking, position propagation attempts, directional growth architecture design.
-- `697a1bea-eb5a-4f32-a45e-1e99895d8c75` — Phase 8.2 position propagation (reverted), Phase 8.3 cardResizeObserver suppression (reverted). Empirical CLS trace on main branch.
-- `bd6310f2-f04e-428c-bce6-934dbe977b87` — Phase 9 crossfade masking (wrong code path), Phase 9.1 animated transitions (layout corruption from RO feedback loop), Phase 9.2 CLS source isolation (corrections not the source, Layout Shift API unreliable). Key discoveries: `masonry-correcting` is CSS no-op, `pendingDeferredResize` timing, transition interruption cascade, Layout Shift API `hadRecentInput` filtering.
-- Pre-Phase-1: scroll compensation fixes (5 fixes, referenced as `4eb5606b` in issue comments — full UUID unknown)
-- Pre-Phase-1: estimation model optimization k=0.75→0.5, industry survey (referenced as `d52099d0` in issue comments — full UUID unknown)
-- `f4ae5162-1f22-4494-b8dc-305ce1037c48` — CLS source identified (`globalThis` bug found). Handoff session for `e1bfc13f`.
-- `e1bfc13f-6e9c-43c3-916a-12396e05b99a` — Phase 10 scroll-concurrent correction (incomplete). Two CLS repro patterns identified (Path A vs Path B). Canvas consolidated and audited. Constraints #16-19.
-- `80d28af2-4d57-43c3-9261-479dd5a723fa` — Path unification (dual Path A/B → single `remeasureAndReposition`). Handoff session for `b4ff3a0f`.
-- `b4ff3a0f-adad-40a6-b475-3bd0ff1421c3` — Sparse layout regression fix (`3a4258f`). Scroll-concurrent correction follow-up sync. `postResizeIdleTimeout` safety net.
-- `9e52cedb-aa5a-4cf4-afa7-5111024373c4` — Layer 1 defer height correction to scroll (`3b45d24`). Masonry simplification (`eccfe72`). CLS mechanism canvas extensively updated. scrollHeight pre-read candidate proposed.
-- `02a292a2-ea88-4942-bbc4-63938c73f4d1` — Layer 2 scrollHeight pre-read (reverted — blind zone). Constraint #21 discovered. Visual reference: `一/scrollHeight blind zone.diagram.md`.
 
 ## Key source files
 

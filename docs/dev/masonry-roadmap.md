@@ -2,14 +2,14 @@
 title: Masonry optimization roadmap
 description: Masonry performance optimization tracking — per-system optimizations, priority table from profiling, and status.
 author: 🤖 Generated with Claude Code
-updated: 2026-08-24
+updated: 2026-11-28
 ---
 # Masonry optimization roadmap
 
 - Optimize Masonry layout for maximal parity with Media Companion.
 - No optimization is too small; even a 0.1% improvement is valuable.
 - Measure, optimize, repeat until near MC parity.
-- **Profiling reference**: session `ce81d2e3`. 300-card fixture, 10 groups, vault-local images, 5 columns at 340px. Single-run data — directional signal is clear but exact values need replication (3 runs with median).
+- **Profiling reference**: 300-card fixture, 10 groups, vault-local images, 5 columns at 340px. Single-run data — directional signal is clear but exact values need replication (3 runs with median).
 - Shared card views optimizations (rendering, cleanup, properties) live in [card-views-roadmap.md](card-views-roadmap.md).
 
 ## Status key

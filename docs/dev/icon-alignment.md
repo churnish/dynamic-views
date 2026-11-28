@@ -2,7 +2,7 @@
 title: Icon optical vertical alignment
 description: Empirical findings, failed approaches, and constraints for aligning SVG timestamp icons with digit text across desktop, iOS, and Android — covers canvas TextMetrics limitations, Android text autosizing pitfalls, and the offscreen measurement exemption.
 author: 🤖 Generated with Claude Code
-updated: 2026-04-10
+updated: 2026-11-28
 ---
 # Icon optical vertical alignment
 
@@ -141,6 +141,5 @@ Suppress boosting entirely for the icon+text pair. Eliminates the problem at the
 - **Chromium source**: `text_autosizer.cc` (multiplier, suppression), `computed_style.cc` (line-height scaling), `simple_font_data.cc` (font metrics from Skia), `css_to_length_conversion_data.cc` (unit resolution)
 - **Chromium bugs**: crbug.com/163359, crbug.com/779409 (flex suppression), crbug.com/512989 (line-height affected), issues.chromium.org/340389272 (text-size-adjust decoupling)
 - **W3C**: CSS Mobile Text Size Adjustment spec Section 3, www-style mailing list 2016 (Rogers/Zbarsky on getComputedStyle)
-- **Prior sessions**: `844490b0` (icon sizing), `10d39cce` (optical alignment)
 - **Android measurement**: Pixel 8a, USB debugging, CDP via `adb forward`
 - **CDP screenshot quirk**: `clip` param unreliable over ADB WebSocket. Use full-page screenshots.

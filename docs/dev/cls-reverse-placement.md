@@ -2,7 +2,7 @@
 title: CLS reverse placement
 description: Deep dive into reverse masonry placement for CLS elimination (#358) — Phase 4 design, bugs, and failure analysis; Phase 8 directional flush stacking design, implementation, and bugs.
 author: 🤖 Generated with Claude Code
-updated: 2026-03-22
+updated: 2026-11-28
 ---
 # CLS reverse placement
 
@@ -237,7 +237,7 @@ The loop self-terminates because there's no drift. `masonry-skip-transition` per
 
 ### Phase 8.2: Position propagation — REVERTED
 
-Phase 8.2 (session `697a1bea`) attempted position propagation to close the gap between flush-stacked and unmounted zones. Three iterations of boundary detection logic (seenMounted, flush signature, seenFlush). Propagation closed the boundary gap but couldn't fix non-uniform per-card spacing errors (3352px blank space). Extended to mounted off-screen items — still ineffective. Reverted.
+Phase 8.2 attempted position propagation to close the gap between flush-stacked and unmounted zones. Three iterations of boundary detection logic (seenMounted, flush signature, seenFlush). Propagation closed the boundary gap but couldn't fix non-uniform per-card spacing errors (3352px blank space). Extended to mounted off-screen items — still ineffective. Reverted.
 
 ## Related research
 
@@ -276,6 +276,3 @@ Must patch the prototype AND `delete mv.methodName` to remove own-property shado
 - **Parent doc**: [cls-elimination.md](cls-elimination.md) — problem definition, proven constraints, estimation model, all tried approaches, remaining candidates
 - **Issue**: [#358](https://github.com/churnish/dynamic-views/issues/358)
 - **Plan**: `plans/358-phase-8-reverse-placement.md`
-- **Session** (Phase 8): `a1535935-e203-442b-90bd-d33132f172a9`
-- **Session** (Phase 4): `7e845376-c46c-464b-aff7-51388c1220cc`
-- **Session** (Phases 1-1e): `e1137b1a-4a8c-40d4-b38a-2f822d74ac09`

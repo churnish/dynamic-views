@@ -2,7 +2,7 @@
 title: Image viewer
 description: Full screen image viewer architecture — why the card view stays rendered underneath, the merged pointer-type-routed gesture backend, the safe-area media box, keyboard handler map (hotkeys first), focus and Tab, history back, arrow and swipe navigation, touch gating, opening on a picture still downloading, the open/close animation, close-mid-gesture handling, the three-stage close, cleanup lifecycle, and invariants.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 # Image viewer
 
@@ -27,7 +27,7 @@ See also: [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/bl
 
 Two consequences worth stating outright:
 
-- **Verify native before claiming it.** Native's behaviour is frequently not where you expect: the drag cursor is a body class set from JS, not a rule in the native image viewer's CSS block; the titlebar name comes from `img.alt` for wikilink embeds rather than URL derivation; the close button's hover lightens via svg opacity while its colour stays fixed. Several claims in this session were wrong on first inspection because only one likely location was searched. Read the extracted renderer, and measure at runtime where possible.
+- **Verify native before claiming it.** Native's behaviour is frequently not where you expect: the drag cursor is a body class set from JS, not a rule in the native image viewer's CSS block; the titlebar name comes from `img.alt` for wikilink embeds rather than URL derivation; the close button's hover lightens via svg opacity while its colour stays fixed. Claims about native behavior have been wrong on first inspection because only one likely location was searched. Read the extracted renderer, and measure at runtime where possible.
 - **Reproduce native's asymmetries too.** The close button is touch-sized and gets its background plate on `.is-phone` only, while its raised glass — blur, shadow and border — reaches tablets too under `.is-mobile.is-floating-nav`, and the titlebar reserves `--touch-size-m` of height across all of `.is-mobile` — so on tablets the titlebar reserves space the button never fills. That is native's inconsistency and it is mirrored deliberately. An earlier change extended the touch target to `.is-mobile` on accessibility grounds and was reverted under this principle.
 
 Genuine divergences are kept to a short, deliberate list, each noted where it appears below: the plugin's own settings toggles, which native has no equivalent for; the history-back entry pinning to the main window's stack rather than `activeWindow`, so this image viewer does not ignore back in a focused popout the way native's does; an animated close arriving mid-exit being ignored outright rather than fought; a hidden titlebar not being re-animated on close, where native pops every chrome element to full opacity first; and the chrome opening at once over a picture still downloading, where native shows nothing until the picture's `load`.

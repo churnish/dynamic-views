@@ -2,7 +2,7 @@
 title: CLS source isolation
 description: CLS source identified in masonry layout (#358) — onScrollIdle → remeasureAndReposition. Diagnostic experiments, methodology, the globalThis bug that invalidated Phase 9.2, and the confirmed CLS mechanism.
 author: 🤖 Generated with Claude Code
-updated: 2026-03-24
+updated: 2026-11-28
 ---
 # CLS source isolation (#358)
 
@@ -39,15 +39,15 @@ Two correction paths share the same CLS-producing mechanism. Which fires depends
 
 **Key observation**: With corrections disabled (`noAll`), card heights remain clamped — title text wraps but is clipped by the explicit height constraint. No height change → no column reposition → no CLS.
 
-**Session `e1bfc13f` discovery**: Path A updates `measuredAtWidth` on all mounted cards. After Path A runs, newly-mounting cards during scroll match `lastLayoutCardWidth` — `mountedPostResize` never triggers. Scroll-concurrent corrections gated on `mountedPostResize` do not fire for the resize-then-wait-then-scroll repro. Confirmed via `console.trace` instrumentation.
+**Phase 10 discovery**: Path A updates `measuredAtWidth` on all mounted cards. After Path A runs, newly-mounting cards during scroll match `lastLayoutCardWidth` — `mountedPostResize` never triggers. Scroll-concurrent corrections gated on `mountedPostResize` do not fire for the resize-then-wait-then-scroll repro. Confirmed via `console.trace` instrumentation.
 
 ## The `globalThis` bug
 
-Phase 9.2 (session `bd6310f2`) concluded "the correction pipeline is NOT the CLS source" (constraint #15 in `cls-elimination.md`). **This conclusion is invalid.**
+Phase 9.2 concluded "the correction pipeline is NOT the CLS source" (constraint #15 in `cls-elimination.md`). **This conclusion is invalid.**
 
 The diagnostic guards used `globalThis.__clsDiag` to read flags set by the user on `window.__clsDiag`. esbuild does NOT map `globalThis` to `window` in bundled code — it resolves to a module-scoped reference. All guards silently read a different object than the one the user set from the DevTools console. Every flag test in Phase 9.2 was a no-op.
 
-Fixed by changing `globalThis` to `window` in session `f4ae5162`. After the fix, `noAll = true` (all corrections disabled) eliminates CLS — confirming the correction pipeline IS the source.
+Fixed by changing `globalThis` to `window`. After the fix, `noAll = true` (all corrections disabled) eliminates CLS — confirming the correction pipeline IS the source.
 
 ## Diagnostic methodology
 
@@ -71,7 +71,7 @@ Runtime flags on `window.__clsDiag` guard correction paths without rebuilding. M
 | `noCardRO` | `cardResizeObserver` callback |
 | `noMount` | `mountVirtualItem` (blocks new card mounts during scroll) |
 
-## Elimination experiments (session `f4ae5162`, working guards)
+## Elimination experiments (working guards)
 
 | Experiment | What was disabled | CLS result | Conclusion |
 |---|---|---|---|
@@ -80,7 +80,7 @@ Runtime flags on `window.__clsDiag` guard correction paths without rebuilding. M
 | 7. `noScrollIdle` only | `onScrollIdle` entirely | **CLS gone** | `onScrollIdle` is the trigger |
 | 8. `noResizeCorrection` only | 200ms post-resize correction | CLS persists | Not the sole trigger |
 
-### Invalidated experiments (session `bd6310f2`, broken guards)
+### Invalidated experiments (Phase 9.2, broken guards)
 
 | Experiment | What was disabled | CLS result | Actual status |
 |---|---|---|---|
@@ -140,8 +140,3 @@ During continuous scrolling, stretches where no post-resize cards mount (already
 - **Layout Shift API `hadRecentInput` excludes all user-caused shifts**: Resize drag and scroll are both classified as user input. CLS metrics from this API do NOT capture the shifts the user perceives.
 - **Phase 9.2 constraint #15 invalidated**: "The correction pipeline is NOT the CLS source" was wrong — all guards were no-ops due to the `globalThis` bug. The correction pipeline IS the source.
 - **CLS is from height correction, not position correction**: The visible shift comes from `remeasureAndReposition` clearing explicit `style.height` → cards growing to accommodate text wrap → column reposition cascade. Cards don't shift because their `top`/`left` is wrong — they shift because their HEIGHT changes and pushes everything below them.
-
-## Sessions
-
-- `bd6310f2-f04e-428c-bce6-934dbe977b87` — Phase 9.2 elimination experiments (invalidated by `globalThis` bug), Layout Shift API methodology discovery
-- `f4ae5162-1f22-4494-b8dc-305ce1037c48` — CLS source identified. `globalThis` bug found and fixed. Four experiments with working guards confirmed `onScrollIdle` → `remeasureAndReposition` as sole CLS source.

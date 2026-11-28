@@ -2,7 +2,7 @@
 title: Full screen
 description: Research log for full screen mobile scrolling — native behavior spec, WebKit/Chromium compositor constraints, rejected approaches, and the spacer + overflow-anchor implementation.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-26
+updated: 2026-11-28
 ---
 # Full screen
 
@@ -636,11 +636,11 @@ Sources: Chromium WebView threading docs, synchronous compositing design doc, Ch
 
 Android-specific CSS overrides also keep margin-top at 0 and toolbar/search hidden during the show state — these restore at idle when `full-screen-active` is removed. The `::before` gradient stays active during show on Android to cover the status bar area.
 
-**Misidentified element lesson**: The handoff described the issue as 'toolbar/search' but the actual broken element was the header (view-header/title bar). This led to an unnecessary fix cycle (full-screen-showing class, CSS platform split) targeting the wrong elements. Always verify which specific element is broken with the user before implementing a fix.
+**Misidentified element lesson**: The issue was first described as 'toolbar/search' but the actual broken element was the header (view-header/title bar). This led to an unnecessary fix cycle (full-screen-showing class, CSS platform split) targeting the wrong elements. Always verify which specific element is broken with the user before implementing a fix.
 
-**Flash returned with fewer custom properties**: Pre-session had 4 custom properties + simple selectors, no flash. Adding ~12 complex selectors (body:is/not cover heights, grouped scrim, sticky header, sentinel) increased per-element selector matching cost. Even with 3 properties (one fewer), total recalc cost (properties x descendants x selectors) exceeded frame budget. Bottleneck is total recalc cost, not property count alone.
+**Flash returned with fewer custom properties**: The earlier version had 4 custom properties + simple selectors, no flash. Adding ~12 complex selectors (body:is/not cover heights, grouped scrim, sticky header, sentinel) increased per-element selector matching cost. Even with 3 properties (one fewer), total recalc cost (properties x descendants x selectors) exceeded frame budget. Bottleneck is total recalc cost, not property count alone.
 
-**Pre-session scrim was already gradient**: Handoff incorrectly framed the show flash as a CSS content issue (scrim changed to gradient). The scrim fallback was always `var(--dynamic-views-scrim-bg, linear-gradient(...))`. Root cause was always recalc budget, not scrim appearance.
+**Earlier scrim was already gradient**: The show flash was incorrectly framed as a CSS content issue (scrim changed to gradient). The scrim fallback was always `var(--dynamic-views-scrim-bg, linear-gradient(...))`. Root cause was always recalc budget, not scrim appearance.
 
 ## Rejected approaches
 
@@ -857,7 +857,7 @@ Top-settle sets `settled=true`, then auto-show fires and applies reverse bridge 
 
 ## Spacer + overflow-anchor implementation era
 
-Everything below documents the spacer approach that succeeded after 10+ failed iterations across 3 sessions. The architecture doc (`docs/arch/full-screen.md`) captures the stable system design. This section captures the "how we got here" — iterations, dead ends, empirical measurements, and platform quirks discovered during implementation.
+Everything below documents the spacer approach that succeeded after 10+ failed iterations. The architecture doc (`docs/arch/full-screen.md`) captures the stable system design. This section captures the "how we got here" — iterations, dead ends, empirical measurements, and platform quirks discovered during implementation.
 
 ### Mechanism
 
@@ -873,7 +873,7 @@ The spacer eliminates the fundamental problem that defeated all prior approaches
 
 ## Transform bridge constraints (pre-spacer failures)
 
-The spacer approach was adopted after exhausting transform-based bridges across 3 sessions. These findings document why transforms inside a scroll container with `overflow: auto` cannot work for bar hide/show.
+The spacer approach was adopted after exhausting transform-based bridges. These findings document why transforms inside a scroll container with `overflow: auto` cannot work for bar hide/show.
 
 - **Overflow clipping kills bridge on scroll child**: `translateY(-bridgePx)` on `.dynamic-views-bases-container` (inside `.bases-view`) shifts sticky group headers above `.bases-view`'s box top edge. `.bases-view`'s `overflow: auto` clips at layout-space boundaries BEFORE transforms apply (CSSWG #3186, confirmed by Tab Atkins). No counter-transform rescues already-clipped pixels.
 - **Transform on scroll container breaks appearance**: Moving the transform to `.bases-view` itself causes toolbar bg to go transparent and a large white strip at the bottom (the transformed box shifts the entire visible region).
@@ -951,7 +951,7 @@ Reverted to suppressing hide when `effectiveTop < totalShift` (accounts for spac
 
 ### Deferred: permanent `full-screen-active` approach
 
-A second opinion proposed applying `full-screen-active` at mount, never removing it. Both hide and show become symmetric spacer operations. Eliminates external layout change entirely. Requires CSS refactor: every rule gated on `full-screen-active` needs a second state indicator (`data-bars-hidden` or similar). Deferred to a dedicated session.
+A second opinion proposed applying `full-screen-active` at mount, never removing it. Both hide and show become symmetric spacer operations. Eliminates external layout change entirely. Requires CSS refactor: every rule gated on `full-screen-active` needs a second state indicator (`data-bars-hidden` or similar).
 
 ## Show overlay system
 

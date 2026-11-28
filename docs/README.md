@@ -2,7 +2,7 @@
 title: Doc index
 description: Index of all project docs — when and why to read each one.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-25
+updated: 2026-11-28
 ---
 # Doc index
 
@@ -20,7 +20,7 @@ Cross-plugin knowledge docs (platform quirks, Obsidian API gotchas, Electron/CSS
 
 ## arch/
 
-Stable reference docs for system internals — data structures, render pipelines, invariants, and design decisions that remain valid across sessions.
+Stable reference docs for system internals — data structures, render pipelines, invariants, and design decisions.
 
 | Doc | Read before |
 |---|---|
@@ -48,7 +48,7 @@ Empirical development artifacts — research logs, optimization tracking, and in
 | Doc | Read before |
 |---|---|
 | [card-views-roadmap.md](dev/card-views-roadmap.md) | Working on shared card views performance — card rendering, CardHandle cleanup, property measurement, forced reflow reduction, and status tracking. |
-| [cls-elimination.md](dev/cls-elimination.md) | Working on post-resize scroll-idle CLS (#358) — documents the problem, proven constraints, all tried approaches with results, remaining candidates, and cross-session empirical findings. |
+| [cls-elimination.md](dev/cls-elimination.md) | Working on post-resize scroll-idle CLS (#358) — documents the problem, proven constraints, all tried approaches with results, remaining candidates, and empirical findings. |
 | [cls-reverse-placement.md](dev/cls-reverse-placement.md) | Continuing reverse masonry placement (#358) — documents the shared design, Phase 4 (reverse greedy) bugs and failure analysis, Phase 8 (directional flush stacking) implementation and bugs, and testing environment quirks. |
 | [cls-source-isolation.md](dev/cls-source-isolation.md) | Investigating the actual source of visible CLS (#358) — diagnostic experiments, measurement methodology, Layout Shift API limitations, ruled-out sources, and remaining unknowns. |
 | [embed-scroll-fade.md](dev/embed-scroll-fade.md) | Working on the embedded-view edge fade, or considering a CSS scroll-driven animation anywhere near the card views — documents the three rejected approaches with their on-device failure modes, why the native settings-pane fade does not transfer, and the constraints the CSS encodes. |
