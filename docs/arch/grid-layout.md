@@ -349,7 +349,7 @@ Constants: `HIDDEN_BUFFER_MULTIPLIER = 2` (`src/core/constants.ts`), `CONTENT_HI
 
 - Content-hidden cards get `content-hidden` CSS class + `contain-intrinsic-height: ${item.height}px` inline style. `contain-intrinsic-height` uses `item.height` (stretched row height from `recomputeYPositions`). With CSS Grid's `align-items: stretch`, all cards in a row share the same `item.height`, so `contain-intrinsic-height` preserves row geometry when rendering is suppressed.
 - **Column count change**: content-hidden cards are unmounted before Phase 1 measurement in `updateColumns` — their suppressed rendering prevents accurate height measurement at the new width. Cheaper than stripping the class (which forces synchronous render).
-- **Keyboard navigation**: `keyboard-nav/index.ts` removes the `content-hidden` class, not the inline `contain-intrinsic-height`, before focusing a target card.
+- **Keyboard navigation**: `unhideFocusTarget()` (`keyboard-nav/index.ts`) removes the `content-hidden` class, not the inline `contain-intrinsic-height`, before focusing a target card, and redoes the row fades and poster clip a pass skipped while it was hidden.
 
 **CSS**:
 
@@ -516,14 +516,17 @@ withScrollPin(work)
   │
   ├─ nested (scrollPinDepth > 0) or column change (isUpdatingColumns) ──► work() bare
   │
+  ├─ guards    isScrollPinWriteBlocked(): key scroll running · WebKit momentum
+  │              blocked → no capture, pin = null (work() still runs, still counted)
+  │
   ├─ capture   captureScrollPin(scrollEl, pinCandidates())
   │              every mounted card whose model row intersects the pane, top row first:
   │              { el, top against the pane top, height }
   │
   ├─ work()    scrollPinDepth + 1 while it runs
   │
-  └─ apply     applyScrollPin(pin)
-                 guards: key scroll running · WebKit momentum · pane at the top edge
+  └─ apply     applyScrollPin(pin), only when a pin was captured
+                 guard: pane at the top edge
                  drift = scrollPinDrift(pin): first sample still connected and within
                          0.5px of its sampled height, else the first connected one
                  |drift| ≥ 0.1px → scrollTop += drift, noteCompensatingWrite(from),
@@ -536,6 +539,8 @@ withScrollPin(work)
 - **Outside the wrap**: `onMountRemeasure()`'s trailing frame, which re-runs `remeasureMountedCards()` when card observer deliveries arrived during the pass, is not pinned.
 
 #### Guards
+
+`isScrollPinWriteBlocked()` tests the first two guards before the capture, since they read no layout: a pass that cannot write skips the candidate walk and rect reads. `applyScrollPin()` tests the top edge after the work.
 
 | Guard | Why no write |
 |---|---|
@@ -565,8 +570,9 @@ Measured failures of the model correction alone, which the pin replaced:
 `isKeyScrollRunning()` (`CardViewShared`, shared with Masonry) holds back every compensating `scrollTop` write while a keyboard smooth scroll may still be animating the pane.
 
 - **The failure**: A `scrollTop` write cancels a running smooth scroll. A smooth `scrollTo` from 6000 to 1000 stopped at 6003 after one +5 write, against a control that landed at 1000, and Home stopped at 3392 after compensating writes.
-- **Keys that animate**: Home, End, Page Up/Down, Space, and the arrow-key card reveals, which run through `keyboard-nav/card-reveal.ts`'s smooth `scrollIntoView` — Left and Right included.
-- **Stamp**: `onScrollKey` sets `keyScrollAt` for edge keys, `SCROLL_KEYS`, `ArrowLeft` and `ArrowRight`. Left and Right stamp nothing else: they start no scroll session and are no edge key. A key whose target sits in an `input`, `textarea`, `[contenteditable]` or `.cm-editor` does not stamp it, since typing in an editor would otherwise hold off every card view's corrections in the window.
+- **Keys that animate**: Home, End, Page Up/Down, Space, and the first press of an arrow-key card reveal, which runs through `keyboard-nav/card-reveal.ts`'s smooth `scrollIntoView` — Left and Right included. A key repeat's reveal jumps instantly instead.
+- **Stamp**: `onScrollKey` sets `keyScrollAt` for edge keys, `SCROLL_KEYS`, and a first press of `ArrowLeft` or `ArrowRight`. Left and Right stamp nothing else: they start no scroll session and are no edge key. A Left or Right repeat stamps nothing, since its reveal jumps; an Up or Down repeat still stamps, since with no card focused it is a native smooth scroll.
+- **Own keys only**: A key stamps only when it targets `body` (the pane clicked, no card focused) or an element inside this view's own leaf (`isOwnKeyTarget()`), since a key aimed at the file explorer, a Reading view or another card view scrolls nothing here. A key whose target sits in an `input`, `textarea`, `[contenteditable]` or `.cm-editor` does not stamp `keyScrollAt` either, since typing in an editor animates no card view.
 - **Close**: The pane's `scrollend` sets `scrollEndAt`. A key scroll counts as running while `keyScrollAt > scrollEndAt` and less than `KEY_SCROLL_MAX_MS` has passed since the key — a key that scrolls nothing fires no `scrollend`. Home, End and Page Up/Down take 140–200ms in Chromium.
 - **What it holds back**: The pin, Grid's model correction, and Masonry's `remeasureAndReposition()` write.
 
@@ -796,16 +802,11 @@ While a card is `.has-cover:not(.image-ratio-known)` the trim rules collapse its
 
 ## Keyboard navigation
 
-See [keyboard-nav.md](keyboard-nav.md) for the full architecture. Summary of grid-specific wiring:
+See [keyboard-nav.md](keyboard-nav.md) for the full architecture. Arrow keys navigate spatially across all virtual items using absolute coordinates.
 
-Arrow keys navigate spatially across all virtual items using absolute coordinates.
-
-1. `setupHoverKeyboardNavigation()` — hover transfers focus target from mouse to keyboard. First arrow key activates visible focus ring.
-2. `initializeContainerFocus()` — switches the feed container's keyboard nav state off and adds its `focusin` and `focusout` handlers.
-3. `getVirtualRects()` — returns `VirtualCardRect[]` with absolute coordinates. Adds `cachedGroupOffsets` to each item's group-local `y` position for cross-group navigation.
-4. `handleArrowNavigation()` — batch coordinate lookup, calculate cardinal directions using weighted cross-axis distance (`primaryDist + crossAxisDist × 0.5`).
-5. Up/Down restricted to same column (within 5px tolerance). Left/Right unrestricted.
-6. Target card focused + `scrollIntoView({ block: 'nearest', behavior: 'smooth' })`. If target is unmounted, `mountVirtualItemByIndex()` mounts it first.
+- **Shared wiring**: `CardViewShared` sets up hover-to-start (`setupHoverKeyboardNavigation()`), binds each full render's container (`initializeContainerFocus()`), builds the absolute `VirtualCardRect[]` (`getVirtualRects()`, adding `cachedGroupOffsets` to each item's group-local `y`), keeps a focused ring card mounted (`isCullExempt()`), and runs the delete and redraw focus restores.
+- **Grid's hooks**: `getKeyboardNavContainer()` returns the card feed, `mountVirtualItemByIndex()` mounts an unmounted target, and `resolveInGroupSuccessor()` picks a deleted card's successor. Grid refreshes `cachedGroupOffsets` only when `groupOffsetsDirty` is set, and captures and restores focus around its full render and `updateCardsInPlace`.
+- **Target and reveal**: `handleArrowNavigation()` scores candidates by `primaryDist + crossAxisDist × 0.5`, keeping Up and Down to the same column within 5px where it can. The target is un-hidden through `unhideFocusTarget()`, focused, and brought into view by `revealCard()` — smooth on a first press, instant on a key repeat.
 
 ## Constants (`src/core/constants.ts`)
 
@@ -832,7 +833,7 @@ Arrow keys navigate spatially across all virtual items using absolute coordinate
 4. **`previousVirtualItemCount` ensures incremental append correctness.** Batch append renders only cards from `previousVirtualItemCount` to `virtualItemCount`, never re-rendering existing cards.
 5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to plugin-settings-triggered callbacks with stale persistence.
 6. **Container height is preserved during DOM wipe.** `--dynamic-views-preserve-height` sets `min-height` before clearing the container, preventing the scroll parent from resetting scroll position.
-7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on desktop. Mobile skips the content-hidden tier entirely (WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` — see `ios-webkit-quirks.md` — and on Android it cost flick smoothness), relying on single-tier mount/unmount only, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`. The `content-hidden` class and `contain-intrinsic-height` inline style are removed from keyboard navigation targets before focusing.
+7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on desktop. Mobile skips the content-hidden tier entirely (WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` — see `ios-webkit-quirks.md` — and on Android it cost flick smoothness), relying on single-tier mount/unmount only, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`. The `content-hidden` class, not the inline `contain-intrinsic-height`, is removed from keyboard navigation targets before focusing, through `unhideFocusTarget()`.
 8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, and `imageFit` changes.
 9. **Viewport fill must be checked after any operation that changes content height.** Five call sites ensure `checkAndLoadMore` runs: scroll listener, post-batch chain (version-guarded — aborted batches must NOT chain), post-height-preservation removal, renderHash early-exit, and post-card-remeasure. Without these, a viewport that becomes underfilled (from a settings change or CSS-only card shrinkage) stalls infinite scroll permanently. No update cuts a batch chain short: one arriving while a batch holds `isLoading` or a full render is pending waits and replays after, and no batch starts while a full render is pending.
 10. **`hasUserScrolled` gates virtual scroll activation.** Initial render mounts all cards for measurement. Virtual scrolling (unmounting far cards) activates only after first user scroll, matching the mount-all-then-cull pattern.

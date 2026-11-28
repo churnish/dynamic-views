@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-23
+updated: 2026-11-28
 ---
 # Project structure
 
@@ -36,7 +36,7 @@ dynamic-views/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
 │   │   ├── batch-slicing.ts          # Pure per-group range computation for the masonry infinite-scroll append window
-│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record, the replay of an update that waited (consumePendingDataUpdate) and of a render the hidden pane skipped (replayHiddenRender)
+│   │   ├── card-view-shared.ts       # CardViewShared abstract class: group collapse, full screen, template toggle, end indicator, ephemeral scroll intake, popout document change, config repair, group fold load, new-view template overrides, embed-context record, the replay of an update that waited (consumePendingDataUpdate) and of a render the hidden pane skipped (replayHiddenRender), keyboard navigation wiring both views share (hover-to-start, container focus, virtual rects, cull exemption, delete and redraw focus restores)
 │   │   ├── change-detection.ts       # Shared render-pipeline change detection: hashes, entry diffing, the render-path decision (chooseRenderPath), custom classes, config rechecks
 │   │   ├── correction-guards.ts      # Masonry correction guard state + isCorrectionBlocked authority
 │   │   ├── grid-equalize.ts          # Grid row height equalization for contain-fit covers/posters: every card in a row takes the tallest image ratio in the row

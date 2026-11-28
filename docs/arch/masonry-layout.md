@@ -2,7 +2,7 @@
 title: Masonry layout system
 description: Pinterest-style variable-height layout with virtual scrolling. Render pipeline, guard system, and resize scaling.
 author: 🤖 Generated with Claude Code
-updated: 2026-09-25
+updated: 2026-11-28
 ---
 > [!warning] Frozen
 > This doc is not being kept up to date due to extensive and frequent masonry work. Verify critical information against source code.
@@ -22,7 +22,7 @@ Each `VirtualItem` gets one permanent slot element in its group container (`.dyn
 | `src/utils/masonry-layout.ts`  | Pure layout math — column/position calculations, no DOM. Exports: `calculateMasonryLayout`, `calculateMasonryDimensions`, `calculateIncrementalMasonryLayout`, `repositionWithStableColumns`, `computeGreedyColumnHeights`. |
 | `src/core/constants.ts`      | Tuning constants (`BATCH_SIZE`, `PANE_MULTIPLIER`, throttle intervals).                                                                                                                                                     |
 | `src/bases/shared-renderer.ts` | Shared card rendering (normalized `CardData`), used by both backends.                                                                                                                                                       |
-| `src/core/keyboard-nav.ts`   | `VirtualCardRect` interface and spatial arrow navigation.                                                                                                                                                                   |
+| `src/core/keyboard-nav/`     | `VirtualCardRect` interface (`nav-target.ts`) and spatial arrow navigation.                                                                                                                                                                   |
 | `styles/_masonry-view.scss`    | Masonry-specific CSS — absolute card positioning, container sizing.                                                                                                                                                         |
 
 ### Bases
