@@ -21,7 +21,7 @@
   opacity: 1 !important;
 }
 
-/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the multi-image frame swap and the !important skip-fade states; a colour, icon or emoji surface (.image-color, .image-icon, .image-emoji) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
+/* The dim sits on the image's wrapper, never the img, whose own opacity carries the fade-in, the multi-image frame swap and the !important skip-fade states; a color, icon or emoji surface (.image-color, .image-icon, .image-emoji) is not an image and never dims; backdrops never dim because their overlay already darkens the image; .interact is the union of hover, press and reveal (setInteractSource in src/core/hover-and-touch.ts), so one gate restores full strength on desktop and touch. */
 body.theme-dark.dynamic-views-dim-images-in-dark-mode .dynamic-views .card {
   :is(.card-thumbnail, .card-cover) .dynamic-views-image-embed,
   &.image-format-poster

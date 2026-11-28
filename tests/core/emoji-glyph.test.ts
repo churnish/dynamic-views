@@ -96,7 +96,7 @@ describe('appendEmojiGlyph', () => {
 });
 
 describe('appendSymbolGlyph', () => {
-  it('draws the symbol as centred text in the title font, filled with the slot colour', async () => {
+  it('draws the symbol as centred text in the title font, filled with the slot color', async () => {
     const { appendSymbolGlyph } = await loadModule();
     const parent = document.createElement('span');
     appendSymbolGlyph(parent, '★');

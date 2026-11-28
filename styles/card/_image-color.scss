@@ -1,10 +1,10 @@
-/* Image property holding something other than a path. A CSS colour paints the
-   cover, thumbnail, poster or backdrop as a flat block of that colour; a Lucide
+/* Image property holding something other than a path. A CSS color paints the
+   cover, thumbnail, poster or backdrop as a flat block of that color; a Lucide
    icon name draws a glyph in the same box (second half of this file). Either way
    the surface occupies exactly the box an image would.
 
-   Colour first: the cover, thumbnail, poster or backdrop is a flat block of that
-   colour.
+   Color first: the cover, thumbnail, poster or backdrop is a flat block of that
+   color.
 
    JS writes --dynamic-views-image-color and the .image-color marker together on
    the surface element, and builds no embed, no img and no multi-image wiring —
@@ -15,7 +15,7 @@
 
    Loaded after card/_poster.scss on purpose: the poster background variants are
    body-gated at (0,6,1) and this rule only ties with them, so source order is
-   what decides it. Moving this partial earlier silently un-paints every colour
+   what decides it. Moving this partial earlier silently un-paints every color
    poster. */
 
 /* Flat, not nested: the leading `body` is external context, and it is there to
@@ -35,7 +35,7 @@ body .dynamic-views .card.image-format-thumbnail .card-thumbnail.image-color {
      the surface painted transparent, and a forced tint re-pointed the card's
      text to near-white over the plain card (measured: `var(--nope)` on a dark
      backdrop hid the title). The dimmed image background is what an imageless
-     surface shows, and the tint darkens it as it does a colour. */
+     surface shows, and the tint darkens it as it does a color. */
   background-color: var(
     --image-color-rendered,
     var(
@@ -49,9 +49,9 @@ body .dynamic-views .card.image-format-thumbnail .card-thumbnail.image-color {
    filters, and a filter on a block with no image has nothing to act on — so the
    text re-pointing would fire (it keys on the card class) while the block
    underneath stayed at full strength, putting near-white text on an undimmed
-   colour.
+   color.
 
-   brightness(k) on a flat colour is a mix toward black at 1-k, and the light
+   brightness(k) on a flat color is a mix toward black at 1-k, and the light
    arms' invert-brightness-invert is the same mix toward white, so color-mix in
    srgb is the exact equivalent. The blur half of those filters is dropped: a
    flat block has nothing to blur.
@@ -92,7 +92,7 @@ body.theme-light
 
 /* Poster overlay is an identity filter until the card is revealed, so the arms
    below enumerate exactly the states card/_poster.scss dims — revealed, static
-   and hover — and nothing else. Tinting an unrevealed colour poster where an
+   and hover — and nothing else. Tinting an unrevealed color poster where an
    image poster is untinted would be a visible divergence, not a rounding. */
 
 /* Poster overlay dark — revealed and static */
@@ -158,11 +158,11 @@ body.theme-light
    IMAGE PROPERTY HOLDING A LUCIDE ICON NAME
    ============================================ */
 
-/* Same slot as the colour fill: the cover, thumbnail, poster or backdrop
+/* Same slot as the color fill: the cover, thumbnail, poster or backdrop
    occupies exactly the box an image would, with a glyph drawn in it instead of
-   a fill. Colour is tested first at load time, so a value that is both — `wheat`
-   and `menu` are the only two today — renders as a colour; `lucide-wheat` forces
-   the icon, since no colour syntax carries that prefix.
+   a fill. Color is tested first at load time, so a value that is both — `wheat`
+   and `menu` are the only two today — renders as a color; `lucide-wheat` forces
+   the icon, since no color syntax carries that prefix.
 
    The surface keeps the dimmed placeholder background an image cover paints, so
    the glyph reads as drawn on the image area rather than floating on the card —
@@ -195,7 +195,7 @@ body.theme-light
    the SVG's default preserveAspectRatio scales the glyph to the shorter edge and
    centres it. The width/height pair also overrides app.css's
    `svg.svg-icon { width/height: var(--icon-size) }`, which applies to every
-   setIcon output. Lucide strokes with currentColor, hence the colour goes on
+   setIcon output. Lucide strokes with currentColor, hence the color goes on
    the glyph rather than on the surface. */
 .dynamic-views {
   .card
@@ -214,7 +214,7 @@ body.theme-light
    IMAGE PROPERTY HOLDING TEXT OR HTML
    ============================================ */
 
-/* Third arm, same slot as the colour fill and the Lucide glyph: the cover,
+/* Third arm, same slot as the color fill and the Lucide glyph: the cover,
    thumbnail, poster or backdrop occupies exactly the box an image would, with
    the whole value drawn in it — any plain text that is not a link or URL,
    `🎉 🔥`, `★★★`, `★ Favorite` and `Favorite` alike, or an `html()` value's

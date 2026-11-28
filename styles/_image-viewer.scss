@@ -173,7 +173,7 @@ body.is-mobile
   opacity: var(--dynamic-views-icon-opacity-hover);
 }
 
-/* `.is-mobile .modal-close-button` re-points the icon colour to `--text-normal` and sizes the icon on `--icon-l`, and `.is-mobile .clickable-icon` adds the short opacity transition. */
+/* `.is-mobile .modal-close-button` re-points the icon color to `--text-normal` and sizes the icon on `--icon-l`, and `.is-mobile .clickable-icon` adds the short opacity transition. */
 body.is-mobile
   .dynamic-views-image-embed.is-zoomed
   .dynamic-views-viewer-close {

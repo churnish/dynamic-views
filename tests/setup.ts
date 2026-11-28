@@ -21,8 +21,8 @@
 // jsdom ships no CSS object at all, so `typeof CSS` is 'undefined' and every
 // production guard on it takes the missing branch — patching a property on CSS
 // is not enough, the object has to exist. Rejecting everything is the safe
-// default apart from `wheat`, which is both a CSS colour keyword and a Lucide
-// icon name and has to answer true here or the colour-wins-over-icon precedence
+// default apart from `wheat`, which is both a CSS color keyword and a Lucide
+// icon name and has to answer true here or the color-wins-over-icon precedence
 // cannot be tested at all; a test that needs a wider recogniser installs its own
 // `supports`. isCssColor memoises per value at module scope, so `wheat` must not
 // be evaluated under a narrower stub anywhere in the same file.

@@ -181,7 +181,7 @@ function readListItem(
  * Get ALL values from the property a setting names (Bases), each with the Bases function that made it
  *
  * Reads text, number, date and list values without judging them, so the
- * result is whatever the property holds — image paths, URLs, a CSS colour, or
+ * result is whatever the property holds — image paths, URLs, a CSS color, or
  * an `icon()`, `image()` or `html()` value. A list-valued property therefore
  * still yields many items, a formula's list of Value objects and a list of
  * dates included; what it never does is read a second property. Unlike

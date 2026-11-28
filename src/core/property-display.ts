@@ -154,7 +154,7 @@ const TYPED_PROPERTY_KEYS = ['invertPropertyPairing'] as const;
 /**
  * Settings fields that contain property names needing normalization.
  *
- * Every key naming a property belongs in one of the two lists above, the colour pickers included, because `entry.getValue()` only answers to the syntax name. A key left out resolves to nothing, silently.
+ * Every key naming a property belongs in one of the two lists above, the color pickers included, because `entry.getValue()` only answers to the syntax name. A key left out resolves to nothing, silently.
  */
 type PropertySettingsKey =
   (typeof PICKER_PROPERTY_KEYS)[number] | (typeof TYPED_PROPERTY_KEYS)[number];

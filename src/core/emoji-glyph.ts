@@ -162,7 +162,7 @@ export function measureTextAdvance(el: Element, text: string): number {
 /**
  * Append `symbol` to `parent` as one svg, sized by CSS like a Lucide svg.
  *
- * Unlike an emoji, a symbol is text: it draws in the title's own font, at the title's own size (the 100-unit cell is 1em wide), centred in the cell, and fills with the slot's colour, which is the Icon colour.
+ * Unlike an emoji, a symbol is text: it draws in the title's own font, at the title's own size (the 100-unit cell is 1em wide), centred in the cell, and fills with the slot's color, which is the Icon color.
  */
 export function appendSymbolGlyph(parent: HTMLElement, symbol: string): void {
   const svg = parent.createSvg('svg', {
@@ -203,7 +203,7 @@ export function appendEmojiGlyph(parent: HTMLElement, emoji: string): void {
 /**
  * Append `text`, the Icon property's whole value, to `parent` as one run of text, and return the run: what the slot draws at Top and Title, where `★★★` stays `★★★`. An html value's run is created from its text and then filled with the formatted text.
  *
- * Text rather than svg, as the image area draws its text, so the run takes its own width in layout with no measurement, and the stylesheet can end it with an ellipsis where the card is narrower — an svg run would need its width measured and could only scale down or cut a glyph in half. Pinned to the calibrated font with the calibrated scale, so an emoji in the run is the size the single svg glyph is; emoji keep their own colours, and symbols and letters take the slot's colour, the Icon colour.
+ * Text rather than svg, as the image area draws its text, so the run takes its own width in layout with no measurement, and the stylesheet can end it with an ellipsis where the card is narrower — an svg run would need its width measured and could only scale down or cut a glyph in half. Pinned to the calibrated font with the calibrated scale, so an emoji in the run is the size the single svg glyph is; emoji keep their own colors, and symbols and letters take the slot's color, the Icon color.
  */
 export function appendGlyphRun(parent: HTMLElement, text: string): HTMLElement {
   const geometry = getEmojiGlyphGeometry(parent);

@@ -230,7 +230,7 @@ describe('planViewConfigRepair', () => {
 
   // The reset reads VIEW_DEFAULTS directly, not the head of the option list —
   // titleColor's list leads with 'faint' while its default is 'normal', so a
-  // head-of-list reset would silently repaint every invalid colour. The template
+  // head-of-list reset would silently repaint every invalid color. The template
   // names titleColor, so the sparse pass keeps the reset value rather than
   // stripping it as default-equal, which is what makes the reset observable here.
   it('resets an invalid enum value to the default', () => {
@@ -686,10 +686,10 @@ describe('planViewConfigRepair — native per-view keys from other Bases view ty
   });
 });
 
-describe('planViewConfigRepair — colour keys', () => {
+describe('planViewConfigRepair — color keys', () => {
   // An invalid enum is reset to the field's default, so the sparse pass then
   // drops the key entirely — its absence is the reset.
-  it('resets an invalid colour enum to the default and drops it as sparse', () => {
+  it('resets an invalid color enum to the default and drops it as sparse', () => {
     const view = repairedGrid({
       ...baseView,
       titleColor: 'chartreuse',
@@ -702,7 +702,7 @@ describe('planViewConfigRepair — colour keys', () => {
     expect('viewBackgroundColor' in view).toBe(false);
   });
 
-  it('preserves a valid non-default colour enum', () => {
+  it('preserves a valid non-default color enum', () => {
     const view = repairedGrid({
       ...baseView,
       titleColor: 'purple',
@@ -713,7 +713,7 @@ describe('planViewConfigRepair — colour keys', () => {
     expect(view.cardShadowDepth).toBe('soft');
   });
 
-  it('strips a colour equal to its default', () => {
+  it('strips a color equal to its default', () => {
     const view = repairedGrid({
       ...baseView,
       titleColor: 'normal',
@@ -724,7 +724,7 @@ describe('planViewConfigRepair — colour keys', () => {
     expect('cardShadowDepth' in view).toBe(false);
   });
 
-  it('deletes a non-string colour value via the type check', () => {
+  it('deletes a non-string color value via the type check', () => {
     const view = repairedGrid({ ...baseView, titleColor: 7 });
     expect('titleColor' in view).toBe(false);
   });

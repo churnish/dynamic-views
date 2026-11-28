@@ -134,7 +134,7 @@
     display: none;
   }
 
-  /* The glyph, its theme colours and the hidden state after a swipe are shared with the cover icon in card/_multi-image.scss. The inset stays local: this sits inside the thumbnail, not against the card edge. */
+  /* The glyph, its theme colors and the hidden state after a swipe are shared with the cover icon in card/_multi-image.scss. The inset stays local: this sits inside the thumbnail, not against the card edge. */
   .card-thumbnail.multi-image .thumbnail-indicator {
     position: absolute;
     /* Bottom-left. The glyph's ink is inset 0.393px inside its box on every

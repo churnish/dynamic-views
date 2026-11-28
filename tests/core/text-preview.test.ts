@@ -109,13 +109,13 @@ Content here`;
       expect(result).toBe('This has highlighted text');
     });
 
-    it('should strip a highlight colour marker with the highlight', () => {
+    it('should strip a highlight color marker with the highlight', () => {
       const input = 'This has ==\u{1F534}highlighted== text';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('This has highlighted text');
     });
 
-    it('should strip every highlight colour marker Obsidian accepts', () => {
+    it('should strip every highlight color marker Obsidian accepts', () => {
       const markers = [
         '\u{1F534}',
         '\u{1F7E5}',
@@ -135,25 +135,25 @@ Content here`;
       }
     });
 
-    it('should keep an emoji that is not a colour marker', () => {
+    it('should keep an emoji that is not a color marker', () => {
       const input = 'This has ==\u{1F389}party== text';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('This has \u{1F389}party text');
     });
 
-    it('should keep an emoji sharing a high surrogate with a colour marker', () => {
+    it('should keep an emoji sharing a high surrogate with a color marker', () => {
       const input = 'This has ==\u{1F600}grin== text';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('This has \u{1F600}grin text');
     });
 
-    it('should keep a colour marker that is not leading a highlight', () => {
+    it('should keep a color marker that is not leading a highlight', () => {
       const input = 'A \u{1F534} dot and ==a \u{1F534} dot inside== text';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('A \u{1F534} dot and a \u{1F534} dot inside text');
     });
 
-    it('should strip a highlight whose only content is a colour marker', () => {
+    it('should strip a highlight whose only content is a color marker', () => {
       const input = 'This has ==\u{1F534}== nothing';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('This has nothing');
@@ -183,7 +183,7 @@ Content here`;
       expect(result).toBe('This has == padded == text');
     });
 
-    it('should allow a space after a colour marker', () => {
+    it('should allow a space after a color marker', () => {
       const input = 'This has ==\u{1F534} spaced== text';
       const result = sanitizeForTextPreview(input);
       expect(result).toBe('This has spaced text');

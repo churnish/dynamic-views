@@ -345,7 +345,7 @@ export function getIconIds(): string[] {
     'lucide-star',
     'lucide-file',
     'lucide-image',
-    // One of the two names that are both a Lucide icon and a CSS colour keyword
+    // One of the two names that are both a Lucide icon and a CSS color keyword
     'lucide-wheat',
     'plugin-registered-icon',
   ];

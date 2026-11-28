@@ -386,11 +386,11 @@ describe('SharedCardRenderer.hasImageChanged', () => {
     );
   });
 
-  describe('colour', () => {
+  describe('color', () => {
     const colorCard = (imageColor?: string) =>
       ({ imageColor }) as unknown as CardData;
 
-    it('returns false when both carry the same colour', () => {
+    it('returns false when both carry the same color', () => {
       expect(
         SharedCardRenderer.hasImageChanged(colorCard('red'), colorCard('red'))
       ).toBe(false);
@@ -398,25 +398,25 @@ describe('SharedCardRenderer.hasImageChanged', () => {
 
     // The surgical path never touches the cover, so a missed change here leaves
     // the old color on screen
-    it('returns true when the colour changes', () => {
+    it('returns true when the color changes', () => {
       expect(
         SharedCardRenderer.hasImageChanged(colorCard('red'), colorCard('blue'))
       ).toBe(true);
     });
 
-    it('returns true when a colour appears', () => {
+    it('returns true when a color appears', () => {
       expect(
         SharedCardRenderer.hasImageChanged(colorCard(), colorCard('red'))
       ).toBe(true);
     });
 
-    it('returns true when a colour is cleared', () => {
+    it('returns true when a color is cleared', () => {
       expect(
         SharedCardRenderer.hasImageChanged(colorCard('red'), colorCard())
       ).toBe(true);
     });
 
-    it('returns true when a colour replaces an image', () => {
+    it('returns true when a color replaces an image', () => {
       expect(
         SharedCardRenderer.hasImageChanged(card('a.png'), colorCard('red'))
       ).toBe(true);
@@ -2388,7 +2388,7 @@ describe('renderCard — titleless open-on-title fallback', () => {
   });
 });
 
-describe('per-card colour overrides', () => {
+describe('per-card color overrides', () => {
   const TITLE_VAR = '--dynamic-views-title-color-property';
   const CARD_VAR = '--dynamic-views-card-background-property';
 
@@ -2717,7 +2717,7 @@ describe('applyViewContainerStyles — embedded height cap', () => {
   });
 });
 
-describe('applyViewContainerStyles — colour settings', () => {
+describe('applyViewContainerStyles — color settings', () => {
   it('writes the preset classes on the container', () => {
     const { container } = mountView();
 
@@ -2792,7 +2792,7 @@ describe('applyViewContainerStyles — colour settings', () => {
   });
 });
 
-describe('applyCssOnlySettings — colour fast path', () => {
+describe('applyCssOnlySettings — color fast path', () => {
   /** Color reads bail unless the paired custom key is a string too, so every `*Custom` answers ''. */
   function mockConfig(overrides: Record<string, unknown>) {
     return {

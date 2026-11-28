@@ -560,9 +560,9 @@ describe('hasCardImage', () => {
     expect(hasCardImage({ imageUrl: '' })).toBe(false);
   });
 
-  // A colour, icon, text or html block each occupies exactly the box an image
+  // A color, icon, text or html block each occupies exactly the box an image
   // would, so all four belong in the imaged height group
-  it('is true for a colour with no URL', () => {
+  it('is true for a color with no URL', () => {
     expect(hasCardImage({ imageColor: 'red' })).toBe(true);
   });
 

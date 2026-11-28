@@ -106,7 +106,7 @@ describe('applyColorSetting — class swapping', () => {
   });
 });
 
-describe('applyColorSetting — custom colour', () => {
+describe('applyColorSetting — custom color', () => {
   it.each([
     ['#aabbcc'],
     ['red'],
@@ -155,7 +155,7 @@ describe('applyColorSetting — custom colour', () => {
     ).toBe('');
   });
 
-  it('marks the container only while the shadow custom field holds a colour', () => {
+  it('marks the container only while the shadow custom field holds a color', () => {
     const el = makeEl();
     applyColorSetting(el, shadowColor, 'custom', '#ff0000');
     expect(el.classList.contains('has-card-shadow-color-custom')).toBe(true);
@@ -185,7 +185,7 @@ describe('applyColorSetting — custom colour', () => {
   });
 });
 
-describe('applyColorSetting — icon colour', () => {
+describe('applyColorSetting — icon color', () => {
   it('swaps its own container class', () => {
     const el = makeEl();
     applyColorSetting(el, iconColor, 'accent', '');
@@ -204,7 +204,7 @@ describe('applyColorSetting — icon colour', () => {
     );
   });
 
-  it('leaves the title colour alone', () => {
+  it('leaves the title color alone', () => {
     const el = makeEl();
     applyColorSetting(el, titleColor, 'blue', '');
     applyColorSetting(el, iconColor, 'green', '');
@@ -259,7 +259,7 @@ describe('resolvePropertyFallback', () => {
     ).toEqual({ value: 'red', custom: '' });
   });
 
-  it("carries the template's custom colour with its Custom preset", () => {
+  it("carries the template's custom color with its Custom preset", () => {
     expect(
       resolvePropertyFallback(cardBackground, {
         cardBackgroundColor: 'custom',
@@ -300,7 +300,7 @@ describe('resolvePropertyFallback', () => {
 });
 
 describe('applyColorSetting — Property', () => {
-  it("adds the fallback's class, the Property class and the template's custom colour", () => {
+  it("adds the fallback's class, the Property class and the template's custom color", () => {
     const el = makeEl();
     applyColorSetting(el, cardBackground, 'property', '', {
       cardBackgroundColor: 'custom',
@@ -317,7 +317,7 @@ describe('applyColorSetting — Property', () => {
     ).toBe('#aabbcc');
   });
 
-  it("ignores the view's own custom colour while on Property", () => {
+  it("ignores the view's own custom color while on Property", () => {
     const el = makeEl();
     applyColorSetting(el, titleColor, 'property', '#ff0000', {
       titleColor: 'accent',
@@ -341,7 +341,7 @@ describe('applyColorSetting — Property', () => {
     expect(el.classList.contains(colorPropertyClass(titleColor))).toBe(true);
   });
 
-  it('removes the Property class and the fallback custom colour on leaving Property', () => {
+  it('removes the Property class and the fallback custom color on leaving Property', () => {
     const el = makeEl();
     applyColorSetting(el, shadowColor, 'property', '', {
       cardShadowColor: 'custom',

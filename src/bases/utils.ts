@@ -723,7 +723,7 @@ export async function loadContentForEntries(
   // Load images for thumbnails
   {
     const imageEntries = entries
-      // One outcome per file covers images, colour, icon, html and text alike, so a
+      // One outcome per file covers images, color, icon, html and text alike, so a
       // single presence test skips every already-resolved card and its property
       // extraction with it. Also the primary corruption gate — see the text
       // preview filter above.

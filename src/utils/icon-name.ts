@@ -16,7 +16,7 @@ const LUCIDE_PREFIX = 'lucide-';
  *
  * Not every registered id matches it (plugins register ids such as `BratIcon`), but those are found in the id set first, so no real icon is turned away.
  * Its job is the opposite: keep the alias cache below from accumulating an entry
- * per distinct image path, colour or sentence a vault happens to hold, since the
+ * per distinct image path, color or sentence a vault happens to hold, since the
  * image property funnels all of those through this resolver too.
  */
 const ICON_ID_SHAPE = /^[a-z0-9-]{1,40}$/;

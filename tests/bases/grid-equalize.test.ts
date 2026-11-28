@@ -620,7 +620,7 @@ describe('rowRatioFromModel', () => {
     expect(lookup).toHaveBeenCalledWith('first.png');
   });
 
-  // A colour, icon or emoji stand-in declares var(--dynamic-views-image-aspect-ratio) so it tracks the slider, and computed style would resolve it to the slider
+  // A color, icon or emoji stand-in declares var(--dynamic-views-image-aspect-ratio) so it tracks the slider, and computed style would resolve it to the slider
   it("resolves a stand-in's var() reference to the slider", () => {
     const standIn = topCover(['has-cover', 'image-ratio-known'], {
       '--actual-aspect-ratio': 'var(--dynamic-views-image-aspect-ratio)',

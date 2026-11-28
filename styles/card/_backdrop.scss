@@ -9,8 +9,8 @@
    --color-base-* scale: a dark veil takes the light scale's light end, a light
    veil the dark scale's dark end. Two rungs apart rather than one because the
    scale is dense at its extremes — the previous pair sat 1.0 apart in CIEDE2000
-   on a dark tint, below the ~1.0 threshold where the eye separates two colours
-   at all, so Normal and Muted text read as one colour over an image. base-30 for
+   on a dark tint, below the ~1.0 threshold where the eye separates two colors
+   at all, so Normal and Muted text read as one color over an image. base-30 for
    the light tint resolves to #333333, which is what overlay already shipped, so
    this raises the other three surfaces to meet the one that already worked.
    Faint is its own value, not a reference to Muted: overriding --text-muted in a

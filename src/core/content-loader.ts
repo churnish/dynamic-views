@@ -411,7 +411,7 @@ export function invalidateImageResultsReferencing(filePath: string): void {
  * html value, text, or image paths. Its type comes along, so the Bases
  * function that made it decides first.
  *
- * Exported so every caller that has to answer "is this a colour?" or "is this
+ * Exported so every caller that has to answer "is this a color?" or "is this
  * an icon?" applies the same first-entry rule instead of re-deriving it.
  */
 export function getFirstImageCandidate(

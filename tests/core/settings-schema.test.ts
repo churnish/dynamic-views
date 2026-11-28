@@ -325,7 +325,7 @@ describe('readBasesSettings — comma-list reduction for imageProperty, iconProp
 });
 
 // Every color property picker stays outside the order-set gate the text roles (titleProperty, subtitleProperty, textPreviewProperty) go through — see colorPropertyRow's doc comment — so an empty getOrder() must not blank them.
-describe('readBasesSettings — colour property keys', () => {
+describe('readBasesSettings — color property keys', () => {
   it.each(COLOR_PROPERTY_KEYS)(
     'reads %s from config, ungated by getOrder()',
     (key) => {
@@ -794,7 +794,7 @@ describe('getBasesViewOptions — subtitleLines gate', () => {
 });
 
 describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
-  it('hides the border colour row at zero border thickness', () => {
+  it('hides the border color row at zero border thickness', () => {
     const config = createMockConfig({ cardBorderThickness: 0 }, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
@@ -803,7 +803,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     expect(item.shouldHide()).toBe(true);
   });
 
-  it('shows the border colour row at the default (non-zero) thickness', () => {
+  it('shows the border color row at the default (non-zero) thickness', () => {
     const config = createMockConfig({}, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
@@ -812,7 +812,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     expect(item.shouldHide()).toBe(false);
   });
 
-  it('hides the shadow colour row when Shadow depth is None, the schema default', () => {
+  it('hides the shadow color row when Shadow depth is None, the schema default', () => {
     const config = createMockConfig({}, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
@@ -821,7 +821,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     expect(item.shouldHide()).toBe(true);
   });
 
-  it('shows the shadow colour row once the resting depth is non-none', () => {
+  it('shows the shadow color row once the resting depth is non-none', () => {
     const config = createMockConfig({ cardShadowDepth: 'subtle' }, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
@@ -832,7 +832,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
 
   // An embed clips a card's shadow against its own overflow, so the row stays
   // hidden even with a non-none depth set.
-  it('hides the shadow colour row inside an embed regardless of depth', () => {
+  it('hides the shadow color row inside an embed regardless of depth', () => {
     const config = createMockConfig({ cardShadowDepth: 'subtle' }, []) as any;
     recordConfigEmbedded(config, true);
     const item = findItem(
@@ -1193,22 +1193,22 @@ describe('readBasesSettings — fallback applies to absent keys', () => {
   });
 });
 
-describe('readBasesSettings — colour settings', () => {
-  it('round-trips a valid colour preset', () => {
+describe('readBasesSettings — color settings', () => {
+  it('round-trips a valid color preset', () => {
     const config = createMockConfig({ titleColor: 'purple' }, []);
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').titleColor
     ).toBe('purple');
   });
 
-  it('falls back to the default for an invalid colour preset', () => {
+  it('falls back to the default for an invalid color preset', () => {
     const config = createMockConfig({ titleColor: 'chartreuse' }, []);
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').titleColor
     ).toBe('normal');
   });
 
-  it('reads every colour key back at its own default', () => {
+  it('reads every color key back at its own default', () => {
     const result = readBasesSettings(
       createMockConfig({}, []),
       MOCK_PLUGIN_SETTINGS,
@@ -1225,7 +1225,7 @@ describe('readBasesSettings — colour settings', () => {
     expect(result.viewBackgroundColor).toBe('default');
   });
 
-  it('passes a custom colour string through untouched', () => {
+  it('passes a custom color string through untouched', () => {
     const config = createMockConfig(
       { titleColor: 'custom', titleColorCustom: 'var(--color-accent)' },
       []
@@ -1300,7 +1300,7 @@ describe('readBasesSettings — embeddedHeight', () => {
   });
 });
 
-describe('getBasesViewOptions — custom colour row gates', () => {
+describe('getBasesViewOptions — custom color row gates', () => {
   // Fourth element switches the row's section on where the row is itself gated:
   // the shadow color rows hide while Shadow depth reads none, so a depth has to
   // be set before the custom/property gate is the thing under test.
@@ -1362,7 +1362,7 @@ describe('getBasesViewOptions — custom colour row gates', () => {
     expect(item.shouldHide()).toBe(true);
   });
 
-  it('hides the property name colour rows when names are hidden', () => {
+  it('hides the property name color rows when names are hidden', () => {
     const config = createMockConfig(
       { propertyNamePosition: 'hide', propertyNameColor: 'custom' },
       []
@@ -1374,7 +1374,7 @@ describe('getBasesViewOptions — custom colour row gates', () => {
     );
   });
 
-  it('shows the property value colour dropdown unconditionally', () => {
+  it('shows the property value color dropdown unconditionally', () => {
     const config = createMockConfig(
       { propertyNamePosition: 'hide' },
       []
@@ -1463,7 +1463,7 @@ describe('getBasesViewOptions — icon rows', () => {
   );
 
   // The color rows follow the icon property alone, never the title.
-  it('shows the icon colour rows with the title off but a property set', () => {
+  it('shows the icon color rows with the title off but a property set', () => {
     const opts = options({
       titleProperty: '',
       iconProperty: 'note.icon',
@@ -1475,7 +1475,7 @@ describe('getBasesViewOptions — icon rows', () => {
     expect(findItem(opts, 'iconColorProperty').shouldHide()).toBe(true);
   });
 
-  it('shows the icon colour dropdown once a property is set', () => {
+  it('shows the icon color dropdown once a property is set', () => {
     const opts = options({
       titleProperty: 'note.title',
       iconProperty: 'note.icon',
@@ -1597,7 +1597,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
   // cases. The image and icon properties are never blanked, so their rows
   // follow presence alone.
 
-  it('shows the icon colour rows and position row when the icon property is set but not displayed', () => {
+  it('shows the icon color rows and position row when the icon property is set but not displayed', () => {
     const config = createMockConfig(
       {
         titleProperty: 'note.title',
@@ -2003,7 +2003,7 @@ describe('getBasesViewOptions — subtitle placement row', () => {
   });
 });
 
-describe('getBasesViewOptions — colour property row gates', () => {
+describe('getBasesViewOptions — color property row gates', () => {
   // Every row that offers Property, paired with its dropdown and the property
   // setting its whole section is gated on.
   const cases: Array<[string, string, string, Record<string, unknown>?]> = [
@@ -2049,7 +2049,7 @@ describe('getBasesViewOptions — colour property row gates', () => {
     });
   }
 
-  it('keeps the title colour property row hidden when titles are off', () => {
+  it('keeps the title color property row hidden when titles are off', () => {
     const config = createMockConfig(
       {
         titleProperty: '',
@@ -2064,7 +2064,7 @@ describe('getBasesViewOptions — colour property row gates', () => {
     expect(item.shouldHide()).toBe(true);
   });
 
-  it('keeps the subtitle colour property row hidden when the subtitle is off', () => {
+  it('keeps the subtitle color property row hidden when the subtitle is off', () => {
     const config = createMockConfig(
       {
         titleProperty: 'note.title',
@@ -2080,7 +2080,7 @@ describe('getBasesViewOptions — colour property row gates', () => {
     expect(item.shouldHide()).toBe(true);
   });
 
-  it('keeps the text preview colour property row hidden with its section', () => {
+  it('keeps the text preview color property row hidden with its section', () => {
     const config = createMockConfig(
       {
         textPreviewProperty: '',
@@ -2096,7 +2096,7 @@ describe('getBasesViewOptions — colour property row gates', () => {
     expect(item.shouldHide()).toBe(true);
   });
 
-  it('keeps the property name colour property row hidden when names are hidden', () => {
+  it('keeps the property name color property row hidden when names are hidden', () => {
     const config = createMockConfig(
       { propertyNamePosition: 'hide', propertyNameColor: 'property' },
       []
@@ -2160,8 +2160,8 @@ describe('getBasesViewOptions — Embedded height row', () => {
   });
 });
 
-describe('extractBasesTemplate — colour keys', () => {
-  it('omits colours left at their defaults', () => {
+describe('extractBasesTemplate — color keys', () => {
+  it('omits colors left at their defaults', () => {
     const config = createMockConfig(
       { titleColor: 'normal', viewBackgroundColor: 'default' },
       []
@@ -2171,7 +2171,7 @@ describe('extractBasesTemplate — colour keys', () => {
     expect(result.viewBackgroundColor).toBeUndefined();
   });
 
-  it('includes non-default colours and their custom values', () => {
+  it('includes non-default colors and their custom values', () => {
     const config = createMockConfig(
       { titleColor: 'custom', titleColorCustom: '#ff0000' },
       []

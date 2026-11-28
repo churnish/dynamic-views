@@ -537,8 +537,8 @@ describe('content-loader', () => {
     });
   });
 
-  describe('image property holding a CSS colour', () => {
-    // jsdom has no colour parser, so isCssColor's engine call is stubbed. Every
+  describe('image property holding a CSS color', () => {
+    // jsdom has no color parser, so isCssColor's engine call is stubbed. Every
     // value here is unique to this block: isCssColor memoises at module scope,
     // and a value another test already ran through the file-wide reject-all stub
     // would answer from that memo instead of this one.
@@ -571,7 +571,7 @@ describe('content-loader', () => {
         cache
       );
 
-    it('resolves to a colour instead of an image', async () => {
+    it('resolves to a color instead of an image', async () => {
       await load(['red']);
 
       expect(imageCache.get(mockFile)?.color).toBe('red');
@@ -620,7 +620,7 @@ describe('content-loader', () => {
       expect(imageCache.get(mockFile)?.color).toBe('red');
     });
 
-    it('clears a stale colour when the path later resolves to an image', async () => {
+    it('clears a stale color when the path later resolves to an image', async () => {
       await load(['red']);
       expect(imageCache.get(mockFile)?.color).toBe('red');
 
@@ -636,7 +636,7 @@ describe('content-loader', () => {
       expect(imageCache.get(mockFile)?.color).toBeNull();
     });
 
-    it('carries the colour to a caller served from the module cache', async () => {
+    it('carries the color to a caller served from the module cache', async () => {
       await load(['blue']);
 
       const second = new WeakMap<TFile, ImageOutcome>();
@@ -645,7 +645,7 @@ describe('content-loader', () => {
       expect(second.get(mockFile)?.color).toBe('blue');
     });
 
-    it('carries the colour to a caller sharing the in-flight promise', async () => {
+    it('carries the color to a caller sharing the in-flight promise', async () => {
       const second = new WeakMap<TFile, ImageOutcome>();
 
       await Promise.all([
@@ -694,9 +694,9 @@ describe('content-loader', () => {
       expect(imageCache.get(mockFile)?.images).toBeNull();
     });
 
-    // Colour is tested first so a future Lucide addition can never flip an
+    // Color is tested first so a future Lucide addition can never flip an
     // existing card from a swatch to a glyph
-    it('lets a colour win over a name that is also an icon', async () => {
+    it('lets a color win over a name that is also an icon', async () => {
       await load(['wheat']);
 
       expect(imageCache.get(mockFile)?.color).toBe('wheat');
@@ -743,7 +743,7 @@ describe('content-loader', () => {
       expect(imageCache.get(mockFile)?.icon).toBeNull();
     });
 
-    it('clears a stale icon when the path later resolves to a colour', async () => {
+    it('clears a stale icon when the path later resolves to a color', async () => {
       await load(['mails']);
       expect(imageCache.get(mockFile)?.icon).toBe('lucide-mails');
 
@@ -755,7 +755,7 @@ describe('content-loader', () => {
       expect(imageCache.get(mockFile)?.icon).toBeNull();
     });
 
-    it('shows prose as text, neither icon nor colour', async () => {
+    it('shows prose as text, neither icon nor color', async () => {
       await load(['not an icon at all']);
 
       expect(imageCache.get(mockFile)?.emoji).toBe('not an icon at all');

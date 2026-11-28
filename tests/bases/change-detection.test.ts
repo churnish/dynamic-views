@@ -495,7 +495,7 @@ describe('computeRenderHashes — display settings', () => {
   });
 });
 
-describe('computeRenderHashes — colour property mode', () => {
+describe('computeRenderHashes — color property mode', () => {
   /** Both render hashes move — the views gate isPropertyReorderOnly on the second — and neither settings hash, whose change drops the content caches and resets a deep scroll to the first batch. */
   function expectRenderHashesAloneDiffer(
     before: Record<string, unknown>,
@@ -547,7 +547,7 @@ describe('computeRenderHashes — colour property mode', () => {
     );
   });
 
-  it('an unrelated colour edit moves no hash', () => {
+  it('an unrelated color edit moves no hash', () => {
     const before = computeRenderHashes(
       makeParams({
         settings: makeSettings({
@@ -1118,10 +1118,10 @@ describe('scheduleLateConfigRechecks', () => {
   });
 });
 
-describe('CSS_ONLY_SETTINGS_KEYS — colour table coverage', () => {
+describe('CSS_ONLY_SETTINGS_KEYS — color table coverage', () => {
   // An omission here would silently route a color setting through a full
   // render instead of the CSS-only fast path.
-  it('includes every key, customKey and propertyKey from the colour settings table', () => {
+  it('includes every key, customKey and propertyKey from the color settings table', () => {
     for (const setting of [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING]) {
       expect(CSS_ONLY_SETTINGS_KEYS.has(setting.key)).toBe(true);
       if (setting.customKey) {

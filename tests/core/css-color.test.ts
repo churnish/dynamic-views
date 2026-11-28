@@ -68,7 +68,7 @@ describe('isCssColor', () => {
   });
 
   it.each([
-    'not-a-colour',
+    'not-a-color',
     'photo.png',
     'Attachments/cover.jpg',
     'https://example.com/a.png',
@@ -144,14 +144,14 @@ describe('isCssColor', () => {
     });
 
     it('memoises rejections too', () => {
-      expect(isCssColor('not-a-colour')).toBe(false);
-      expect(isCssColor('not-a-colour')).toBe(false);
+      expect(isCssColor('not-a-color')).toBe(false);
+      expect(isCssColor('not-a-color')).toBe(false);
       expect(supports).toHaveBeenCalledTimes(1);
     });
 
     it('keeps distinct values apart', () => {
       expect(isCssColor('red')).toBe(true);
-      expect(isCssColor('not-a-colour')).toBe(false);
+      expect(isCssColor('not-a-color')).toBe(false);
       expect(supports).toHaveBeenCalledTimes(2);
     });
 

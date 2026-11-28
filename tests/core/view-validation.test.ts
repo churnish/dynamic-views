@@ -16,7 +16,7 @@ import type { ViewKind } from '../../src/types';
 
 const colorSettings = [...VIEW_COLOR_SETTINGS, VIEW_BACKGROUND_SETTING];
 
-describe('VALID_VIEW_VALUES — colour setting coverage', () => {
+describe('VALID_VIEW_VALUES — color setting coverage', () => {
   // applyColorSetting removes the outgoing class by walking this list. A missing
   // entry makes that loop empty, so every preset the view ever carried stays on
   // the element and the last one to win is decided by CSS order, not settings.
@@ -24,7 +24,7 @@ describe('VALID_VIEW_VALUES — colour setting coverage', () => {
     expect(VALID_VIEW_VALUES[key]?.length).toBeGreaterThan(0);
   });
 
-  it('includes the default of every colour setting in its option list', () => {
+  it('includes the default of every color setting in its option list', () => {
     for (const setting of colorSettings) {
       expect(VALID_VIEW_VALUES[setting.key]).toContain(
         String(VIEW_DEFAULTS[setting.key])

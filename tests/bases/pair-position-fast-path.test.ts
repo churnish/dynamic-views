@@ -1,5 +1,5 @@
 /**
- * A right-side property position change reaches the cards through the CSS fast path alone, and no render follows to re-read which rows overflow, so both views run the gradient pass themselves when the position class moved — and skip it on every other update. Both views' fast path and full render also hand a colour setting on Property its own layout's default settings, which nothing else passes on.
+ * A right-side property position change reaches the cards through the CSS fast path alone, and no render follows to re-read which rows overflow, so both views run the gradient pass themselves when the position class moved — and skip it on every other update. Both views' fast path and full render also hand a color setting on Property its own layout's default settings, which nothing else passes on.
  *
  * Both views' onDataUpdated are driven off the prototype with createViewStub as `this`: everything up to the queued processDataUpdate is synchronous, and the stub's own processDataUpdate keeps the render out of the way. The full render case drives processDataUpdate itself, up to createViewStub's halt.
  */
@@ -84,7 +84,7 @@ function renderStub(
 describe.each([
   ['Grid', DynamicViewsGridView.prototype, 'grid'],
   ['Masonry', DynamicViewsMasonryView.prototype, 'masonry'],
-] as const)('%s Property colour fallback', (_name, proto, viewKind) => {
+] as const)('%s Property color fallback', (_name, proto, viewKind) => {
   // Dropping the template at either call site, or reading the other layout's, would silently paint the built-in default instead
   it("paints the fast path's fallback from its own layout's default settings", () => {
     const getSettingsTemplate = vi.fn((): SettingsTemplate => ({

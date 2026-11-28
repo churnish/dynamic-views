@@ -8,14 +8,14 @@
  *
  * A theme class on a card would reach the other scale, but it is an all-or-
  * nothing switch: measured, it re-points 55 custom properties, nine of which this
- * plugin consumes for its colour presets and accent. Reading the two rungs off a
+ * plugin consumes for its color presets and accent. Reading the two rungs off a
  * hidden probe instead keeps the boundary at exactly two values per scale, and
  * keeps it there as themes add variables.
  */
 
 import { getOwnerWindow } from '../utils/owner-window';
 
-/** Rungs the over-image text colours are built from. See `_backdrop.scss`. */
+/** Rungs the over-image text colors are built from. See `_backdrop.scss`. */
 const RUNGS = ['10', '30'] as const;
 
 /**

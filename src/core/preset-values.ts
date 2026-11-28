@@ -37,7 +37,7 @@ export const THEME_COLOR_PRESETS = [
   'pink',
 ] as const;
 
-/** Colour presets shared by every text element and by the card border */
+/** Color presets shared by every text element and by the card border */
 export const TEXT_COLOR_PRESETS = [
   'faint',
   'muted',
@@ -48,7 +48,7 @@ export const TEXT_COLOR_PRESETS = [
   'custom',
 ] as const;
 
-/** View background presets — theme colours plus the named colour schemes */
+/** View background presets — theme colors plus the named color schemes */
 export const VIEW_BACKGROUND_PRESETS = [
   'default',
   'accent',
@@ -64,7 +64,7 @@ export const VIEW_BACKGROUND_PRESETS = [
   'custom',
 ] as const;
 
-/** Card background presets — surface tiers plus the theme colours */
+/** Card background presets — surface tiers plus the theme colors */
 export const CARD_BACKGROUND_PRESETS = [
   'flat',
   'subtle',
@@ -83,7 +83,7 @@ export const SHADOW_DEPTH_PRESETS = [
   'dramatic',
 ] as const;
 
-/** Card shadow colour presets */
+/** Card shadow color presets */
 export const SHADOW_COLOR_PRESETS = [
   'default',
   'accent',
@@ -112,7 +112,7 @@ export type PresetSettingKey =
   | 'cardShadowColor'
   | 'viewBackgroundColor';
 
-/** ViewDefaults keys holding the free-text colour paired with a preset dropdown */
+/** ViewDefaults keys holding the free-text color paired with a preset dropdown */
 export type CustomColorSettingKey =
   | 'titleColorCustom'
   | 'iconColorCustom'
@@ -126,13 +126,13 @@ export type CustomColorSettingKey =
   | 'viewBackgroundColorCustom';
 
 /**
- * ViewDefaults keys naming the property a per-card colour is read from.
+ * ViewDefaults keys naming the property a per-card color is read from.
  *
  * One per dropdown that offers `property` — view background is absent because it
  * paints one element for the whole view, so a per-card value has nowhere to go.
  *
  * An array rather than a bare union, unlike the two key types above: the schema
- * reader walks it to exclude every colour property from title derivation, and a
+ * reader walks it to exclude every color property from title derivation, and a
  * union alone cannot be iterated.
  */
 export const COLOR_PROPERTY_KEYS = [

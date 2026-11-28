@@ -21,7 +21,7 @@ export interface CardData {
   /** Subtitle value is a formatted date — mirrors the per-property `isDate` flag below */
   subtitleIsDate?: boolean;
   imageUrl?: string | string[];
-  /** CSS colour the image property resolved to — mutually exclusive with `imageUrl`. */
+  /** CSS color the image property resolved to — mutually exclusive with `imageUrl`. */
   imageColor?: string;
   /** Registered icon id the image property resolved to — mutually exclusive with `imageUrl` and `imageColor`. */
   imageIcon?: string;
@@ -39,7 +39,7 @@ export interface CardData {
   iconSwatch?: string;
   /** Raw HTML of the `html()` value the Icon property resolved to, trimmed — mutually exclusive with `icon`, `iconText`, `iconImage` and `iconSwatch`. Holds text once its media is dropped. */
   iconHtml?: string;
-  /** Per-card colour overrides, keyed by the CSS variable each one is written to. Absent when no colour dropdown is in property mode, or when no property held a colour. */
+  /** Per-card color overrides, keyed by the CSS variable each one is written to. Absent when no color dropdown is in property mode, or when no property held a color. */
   colorOverrides?: Partial<Record<string, string>>;
   urlValue?: string | null;
   hasValidUrl?: boolean;

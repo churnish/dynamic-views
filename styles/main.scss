@@ -29,7 +29,7 @@
 @use 'card/image';
 @use 'card/backdrop';
 @use 'card/poster';
-// After poster: the colour-fill rule only ties with the poster background
+// After poster: the color-fill rule only ties with the poster background
 // variants on specificity, so source order is what decides it.
 @use 'card/image-color';
 @use 'card/multi-image';

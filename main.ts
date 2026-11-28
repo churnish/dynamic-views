@@ -137,7 +137,7 @@ export default class DynamicViews extends Plugin {
       )
     );
 
-    // Both --color-base-* scales, captured for the over-image text colours. A
+    // Both --color-base-* scales, captured for the over-image text colors. A
     // dark veil wants light ink whichever mode the app is in, so the rungs it
     // reads belong to whichever scale is not currently live.
     publishColorScales(this.getAllDocuments());

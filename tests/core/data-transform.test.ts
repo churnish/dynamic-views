@@ -1495,7 +1495,7 @@ describe('data-transform', () => {
   });
 });
 
-describe('basesEntryToCardData — colour overrides', () => {
+describe('basesEntryToCardData — color overrides', () => {
   const entry: any = {
     file: {
       path: 'note.md',
@@ -1530,7 +1530,7 @@ describe('basesEntryToCardData — colour overrides', () => {
     };
   });
 
-  it('carries the override when the dropdown reads property and the value is a colour', () => {
+  it('carries the override when the dropdown reads property and the value is a color', () => {
     vi.mocked(getAllPropertyValues).mockReturnValue(plain('#111111'));
 
     const card = cardDataFor(
@@ -1549,8 +1549,8 @@ describe('basesEntryToCardData — colour overrides', () => {
     });
   });
 
-  it('carries nothing when the property value is not a colour', () => {
-    vi.mocked(getAllPropertyValues).mockReturnValue(plain('not a colour'));
+  it('carries nothing when the property value is not a color', () => {
+    vi.mocked(getAllPropertyValues).mockReturnValue(plain('not a color'));
 
     const card = cardDataFor(
       app,

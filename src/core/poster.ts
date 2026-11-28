@@ -49,7 +49,7 @@ function clampToFit(
  * Whether a poster card is eligible for the static-overflow clip pass —
  * `clipPosterStaticOverflowBatch` expects pre-filtered cards. A card with a
  * real image (`has-poster`) is clippable only under interact-to-reveal-off
- * (`.poster-static`); a colour/icon/emoji-filled poster carries no image to
+ * (`.poster-static`); a color/icon/emoji-filled poster carries no image to
  * clip against and is clippable only in a Grid view.
  */
 export function isClippablePosterCard(el: HTMLElement): boolean {

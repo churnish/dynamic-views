@@ -48,10 +48,10 @@ export interface TextPreviewOptions {
 const LINK_LABEL = String.raw`(?:[^[\]\n]|\[[^[\]\n]*])*`;
 
 /**
- * Highlight colour markers (Obsidian 1.14). The first code point inside `==...==`
- * selects the highlight's colour and is consumed by the parser rather than
+ * Highlight color markers (Obsidian 1.14). The first code point inside `==...==`
+ * selects the highlight's color and is consumed by the parser rather than
  * rendered, so a preview that keeps it shows a stray dot the reader never wrote.
- * Both the circle and the square form of each colour are accepted, matching
+ * Both the circle and the square form of each color are accepted, matching
  * Obsidian's own lookup table.
  *
  * Self-grouped like the content atoms below, so an interpolation cannot leak the
@@ -88,7 +88,7 @@ const markdownPatterns: MarkdownPattern[] = [
   { pattern: /_((?:(?!_).)+)_/g, replacement: '$1' }, // Italic underscores
   { pattern: /~~((?:(?!~~).)+)~~/g, replacement: '$1' }, // Strikethrough
   {
-    // Highlight, in two arms because a colour marker changes what an empty
+    // Highlight, in two arms because a color marker changes what an empty
     // highlight means. Marked: the marker is syntax, not content, and what
     // follows may be nothing — Obsidian renders `==<marker>==` as an empty
     // `<mark>`, which is invisible, so the whole run must go. Unmarked: content

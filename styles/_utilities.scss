@@ -33,7 +33,7 @@
   margin-bottom: calc(
     var(--dynamic-views-chrome-inset) - var(--dynamic-views-bases-view-padding)
   );
-  /* Tinted to the view background when one is set; see the line-colour
+  /* Tinted to the view background when one is set; see the line-color
      derivation in _grid-masonry-shared.scss. */
   border-top: 1px solid
     var(

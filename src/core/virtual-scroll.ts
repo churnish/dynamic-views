@@ -367,7 +367,7 @@ export function medianMeasuredHeight(
 const MIN_ESTIMATE_SAMPLES = 3;
 
 /** A card counts as having an image when imageUrl holds at least one URL, or
- *  when a colour, an icon, text or an html value stands in for one — each
+ *  when a color, an icon, text or an html value stands in for one — each
  *  occupies exactly the box an image would, so they all belong in the same
  *  height group.
  *  Single definition — the profile builder and the deferred-mount caller must
