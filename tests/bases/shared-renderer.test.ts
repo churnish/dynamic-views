@@ -167,6 +167,7 @@ import {
   applyViewContainerStyles,
   clearViewContainerStyles,
   getPropertiesRenderedElsewhere,
+  readPairedPropertyPosition,
   syncStructuralClasses,
   syncPosterUrlButtonPlacement,
 } from '../../src/bases/shared-renderer';
@@ -1730,6 +1731,100 @@ describe('applyCssOnlySettings — class swap gating', () => {
     expect(container.classList.contains('poster-mode-fade')).toBe(false);
     expect(container.classList.contains('image-fit-contain')).toBe(true);
     expect(container.classList.contains('image-fit-crop')).toBe(false);
+  });
+});
+
+describe('right-side property position class', () => {
+  const POSITIONS = ['left', 'column', 'right'] as const;
+
+  const positionClasses = (el: HTMLElement): string[] =>
+    [...el.classList].filter((cls) =>
+      cls.startsWith('dynamic-views-paired-property-')
+    );
+
+  const fastPathConfig = (rightSidePropertyPosition: unknown) =>
+    ({
+      get: (key: string) =>
+        key === 'rightSidePropertyPosition'
+          ? rightSidePropertyPosition
+          : undefined,
+    }) as unknown as BasesViewConfig;
+
+  beforeEach(() => {
+    vi.mocked(getOwnerWindow).mockReturnValue(window);
+  });
+
+  // Each value starts from another one, so a swap that failed to remove the outgoing class leaves two
+  it.each(POSITIONS)(
+    'the render path leaves exactly the %s class',
+    (rightSidePropertyPosition) => {
+      const container = document.createElement('div');
+      for (const previous of POSITIONS) {
+        applyViewContainerStyles(
+          container,
+          viewSettings({ rightSidePropertyPosition: previous })
+        );
+        applyViewContainerStyles(
+          container,
+          viewSettings({ rightSidePropertyPosition })
+        );
+
+        expect(positionClasses(container)).toEqual([
+          `dynamic-views-paired-property-${rightSidePropertyPosition}`,
+        ]);
+      }
+    }
+  );
+
+  it.each(POSITIONS)(
+    'the CSS fast path leaves exactly the %s class',
+    (rightSidePropertyPosition) => {
+      const container = document.createElement('div');
+      for (const previous of POSITIONS) {
+        applyCssOnlySettings(fastPathConfig(previous), container);
+        applyCssOnlySettings(
+          fastPathConfig(rightSidePropertyPosition),
+          container
+        );
+
+        expect(positionClasses(container)).toEqual([
+          `dynamic-views-paired-property-${rightSidePropertyPosition}`,
+        ]);
+      }
+    }
+  );
+
+  // Resolved to the default as tint is, so an out-of-list value never becomes a class name
+  it.each([
+    ['an out-of-list', 'center'],
+    ['an absent', undefined],
+  ])('the CSS fast path resets %s value to column', (_label, value) => {
+    const container = document.createElement('div');
+    applyCssOnlySettings(fastPathConfig('right'), container);
+    applyCssOnlySettings(fastPathConfig(value), container);
+
+    expect(positionClasses(container)).toEqual([
+      'dynamic-views-paired-property-column',
+    ]);
+  });
+
+  it.each(POSITIONS)(
+    'readPairedPropertyPosition reads back %s',
+    (rightSidePropertyPosition) => {
+      const container = document.createElement('div');
+      applyViewContainerStyles(
+        container,
+        viewSettings({ rightSidePropertyPosition })
+      );
+
+      expect(readPairedPropertyPosition(container)).toBe(
+        rightSidePropertyPosition
+      );
+    }
+  );
+
+  it('readPairedPropertyPosition reads an empty string before any class is written', () => {
+    expect(readPairedPropertyPosition(document.createElement('div'))).toBe('');
   });
 });
 

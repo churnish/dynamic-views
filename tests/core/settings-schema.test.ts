@@ -451,7 +451,10 @@ describe('readBasesSettings — rightSidePropertyPosition', () => {
 
   // The value becomes a container class name, so an out-of-list one must not pass through
   it('resolves an out-of-list position to column', () => {
-    const config = createMockConfig({ rightSidePropertyPosition: 'center' }, []);
+    const config = createMockConfig(
+      { rightSidePropertyPosition: 'center' },
+      []
+    );
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid')
         .rightSidePropertyPosition

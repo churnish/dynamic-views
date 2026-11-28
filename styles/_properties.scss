@@ -34,11 +34,6 @@
     color: var(--dynamic-views-text-faint);
   }
 
-  /* Collapsed field: hidden entirely */
-  .property.property-collapsed {
-    display: none;
-  }
-
   /* Gap between inline property name and content */
   .property.has-name-inline {
     gap: var(--size-2-2);
@@ -87,23 +82,74 @@
     width: 100%;
   }
 
-  /* Two equal halves */
+  /* Column: two equal halves. Left and Right lay out the pairs of a card wide enough to pair on the grid below instead. */
   .property-pair .property {
     flex: 1 1 0;
     max-width: 50%;
   }
 
-  /* Collapsed pair partner: expand visible property to full width.
-     Safety net for Bases imperative-DOM path where handleEmptyField applies
-     property-collapsed after async rendering. */
-  .property-pair.pair-has-collapsed > .property:not(.property-collapsed) {
-    max-width: 100%;
-    flex: 1 1 auto;
+  /* Column: an unpaired row lines up with the left half. Left and Right pairs have no fixed half line to line up with, and stacked compact cards have no halves. .has-pairs limits this to containers holding a pair — without it, every row would be held to half width when pairing is off. */
+  &.dynamic-views-paired-property-column
+    .card:not(.compact-mode)
+    .card-properties.has-pairs
+    > .property {
+    /* A pair half is half the line after the pair's gap, so a bare 50% overshoots the left half by half the gap */
+    max-width: calc((100% - var(--size-4-3)) / 2);
   }
 
-  /* An unpaired row lines up with the left half; stacked compact cards have no halves to line up with. .has-pairs limits this to containers holding a pair — without it, every row would be held to half width when pairing is off. */
-  .card:not(.compact-mode) .card-properties.has-pairs > .property {
-    max-width: 50%;
+  /* Left and Right: each column may shrink to zero but grows only to its value's natural width, and grid shares free space equally and freezes a column once its value fits — so both fit at natural width, one that fits in half keeps its width and the other takes the rest, and two that do not both get half. */
+  &:is(
+      .dynamic-views-paired-property-left,
+      .dynamic-views-paired-property-right
+    )
+    .card:not(.compact-mode)
+    .property-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, max-content));
+    column-gap: var(--size-4-3);
+  }
+
+  &.dynamic-views-paired-property-left .card:not(.compact-mode) .property-pair {
+    justify-content: start;
+  }
+
+  &.dynamic-views-paired-property-right
+    .card:not(.compact-mode)
+    .property-pair {
+    justify-content: space-between;
+  }
+
+  /* The track sizes the field now, so the equal-halves cap would cut a value the grid gave more room */
+  &:is(
+      .dynamic-views-paired-property-left,
+      .dynamic-views-paired-property-right
+    )
+    .card:not(.compact-mode)
+    .property-pair
+    .property {
+    max-width: none;
+  }
+
+  /* Right: the right field mirrors, value then inline name, so both sit against the card edge. A value narrower than its field (a wider name above it) hugs that edge through an auto margin rather than justify-content: flex-end, which would push an overflowing value's start out of scroll reach; the margin collapses to 0 instead. */
+  &.dynamic-views-paired-property-right
+    .card:not(.compact-mode)
+    .property-pair
+    .pair-right {
+    .property-content-wrapper {
+      order: 1;
+    }
+
+    .property-name-inline {
+      order: 2;
+    }
+
+    .property-name {
+      text-align: right;
+    }
+
+    .property-content {
+      margin-left: auto;
+    }
   }
 
   /* Property name (above mode) */

@@ -55,6 +55,7 @@ import {
   applyViewContainerStyles,
   clearViewContainerStyles,
   applyCssOnlySettings,
+  readPairedPropertyPosition,
   type CardHandle,
 } from './shared-renderer';
 import { getCachedAspectRatio } from '../core/image-loader';
@@ -761,6 +762,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
 
     // CSS fast-path: apply CSS-only settings immediately (bypasses throttle)
     const textPreviewLinesBefore = this.readTextPreviewLines();
+    const pairPositionBefore = readPairedPropertyPosition(this.containerEl);
     applyCssOnlySettings(
       this.config,
       this.containerEl,
@@ -769,6 +771,10 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Re-measure per-paragraph clamps after a CSS-only line count change (previews split into paragraphs only) — the one write on this fast path they read, so any other update skips the walk over every text preview.
     if (this.readTextPreviewLines() !== textPreviewLinesBefore) {
       initializeTextPreviewClamp(this.containerEl);
+    }
+    // A position change re-sizes every pair field and no render follows to re-read which rows overflow. Run in this task, beside the swap: the pass's layout read already sees the new widths, and it records the content-hidden cards it skips for the reveal.
+    if (readPairedPropertyPosition(this.containerEl) !== pairPositionBefore) {
+      initializeScrollGradients(this.containerEl);
     }
 
     // Delay reading config - Obsidian may fire onDataUpdated before updating config.getOrder()

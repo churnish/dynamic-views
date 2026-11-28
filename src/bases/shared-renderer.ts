@@ -411,7 +411,7 @@ function applyLineAndModeVariables(
     );
   }
 
-  // All three swaps run on every onDataUpdated(), so swapExclusiveClass compares
+  // Every swap below runs on every onDataUpdated(), so swapExclusiveClass compares
   // before touching classList — an unconditional remove+add would invalidate
   // style for every card below.
   if (values.posterDisplayMode !== undefined) {
@@ -573,6 +573,7 @@ export function applyViewContainerStyles(
     tint: settings.tint,
     imageFit: settings.imageFit,
     subtitlePosition: settings.subtitlePosition,
+    rightSidePropertyPosition: settings.rightSidePropertyPosition,
     // Through the same resolver the cards use, so the class never says `title`
     // over a view whose cards all stacked their glyph instead. titleProperty is
     // the view-level stand-in for the per-card hasTitle: readBasesSettings blanks
@@ -841,6 +842,10 @@ export function applyCssOnlySettings(
     'subtitlePosition',
     config.get('subtitlePosition')
   ) as ViewDefaults['subtitlePosition'];
+  const rightSidePropertyPosition = repairEnumValue(
+    'rightSidePropertyPosition',
+    config.get('rightSidePropertyPosition')
+  ) as ViewDefaults['rightSidePropertyPosition'];
 
   // Read before the swap — the re-clip decision below needs the outgoing mode.
   const prevMode = readPosterDisplayMode(containerEl);
@@ -857,6 +862,7 @@ export function applyCssOnlySettings(
     tint,
     imageFit,
     subtitlePosition,
+    rightSidePropertyPosition,
   });
 
   // Recorded outside the poster-static branch too, so re-entering static mode
@@ -4868,43 +4874,6 @@ export class SharedCardRenderer {
           )
         : null;
 
-    // Helper to check if element has rendered content
-    const hasRenderedContent = (el: HTMLElement): boolean =>
-      el.children.length > 0 || (el.textContent?.trim().length ?? 0) > 0;
-
-    // Helper to handle empty field (collapse or show marker)
-    const handleEmptyField = (
-      fieldEl: HTMLElement,
-      propName: string,
-      propValue: unknown
-    ): void => {
-      if (propName) {
-        const stringValue = typeof propValue === 'string' ? propValue : null;
-        if (
-          shouldCollapseField(
-            stringValue,
-            propName,
-            hideMissing,
-            hideEmptyMode,
-            settings.propertyNamePosition
-          )
-        ) {
-          fieldEl.addClass('property-collapsed');
-          fieldEl
-            .closest('.property-pair')
-            ?.classList.add('pair-has-collapsed');
-        } else {
-          const placeholderContent = fieldEl.createDiv('property-content');
-          const markerSpan =
-            placeholderContent.createSpan('empty-value-marker');
-          markerSpan.textContent = EMPTY_VALUE_MARKER;
-        }
-      } else if (settings.propertyNamePosition === 'hide') {
-        fieldEl.addClass('property-collapsed');
-        fieldEl.closest('.property-pair')?.classList.add('pair-has-collapsed');
-      }
-    };
-
     // Render sets into their containers
     // Returns pair count for offset tracking across top/bottom
     const renderSetsInto = (
@@ -4925,57 +4894,13 @@ export class SharedCardRenderer {
             container.classList.add('has-pairs');
           }
 
-          const fieldEls: HTMLElement[] = [];
-          const hasContent: boolean[] = [];
-
+          // Every field here has content: visibleProps is pre-filtered with shouldCollapseField on the inputs renderPropertyContent uses, and that always adds a content wrapper
           for (let i = 0; i < set.items.length; i++) {
             const item = set.items[i];
             const posClass = i === 0 ? 'pair-left' : 'pair-right';
             const fieldEl = pairEl.createDiv(
               `property property-${item.fieldIndex} ${posClass}`
             );
-            fieldEls.push(fieldEl);
-
-            if (item.name) {
-              this.renderPropertyContent(
-                fieldEl,
-                item.name,
-                item.value,
-                card,
-                settings,
-                context,
-                signal,
-                'row',
-                isTimestampProperty(item.name, settings) || item.isDate === true
-              );
-            }
-            hasContent.push(hasRenderedContent(fieldEl));
-          }
-
-          // Handle empty fields in pair
-          if (!hasContent[0] && !hasContent[1]) {
-            pairEl.remove();
-          } else if (hasContent[0] && !hasContent[1]) {
-            handleEmptyField(
-              fieldEls[1],
-              set.items[1].name,
-              set.items[1].value
-            );
-          } else if (!hasContent[0] && hasContent[1]) {
-            handleEmptyField(
-              fieldEls[0],
-              set.items[0].name,
-              set.items[0].value
-            );
-          }
-        } else {
-          // Unpaired: direct child, no wrapper
-          const item = set.items[0];
-          const fieldEl = container.createDiv(
-            `property property-${item.fieldIndex}`
-          );
-
-          if (item.name) {
             this.renderPropertyContent(
               fieldEl,
               item.name,
@@ -4988,11 +4913,24 @@ export class SharedCardRenderer {
               isTimestampProperty(item.name, settings) || item.isDate === true
             );
           }
+        } else {
+          // Unpaired: direct child, no wrapper
+          const item = set.items[0];
+          const fieldEl = container.createDiv(
+            `property property-${item.fieldIndex}`
+          );
 
-          // Handle empty unpaired field
-          if (!hasRenderedContent(fieldEl)) {
-            fieldEl.remove();
-          }
+          this.renderPropertyContent(
+            fieldEl,
+            item.name,
+            item.value,
+            card,
+            settings,
+            context,
+            signal,
+            'row',
+            isTimestampProperty(item.name, settings) || item.isDate === true
+          );
         }
       }
 
