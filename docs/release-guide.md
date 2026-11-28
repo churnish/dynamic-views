@@ -68,7 +68,7 @@ Then `manifest.json` — and `versions.json`, when it changed — are staged alo
 
 ### Step 4: npm auto-commits and tags
 
-npm creates a commit and a matching git tag (e.g. `0.8.1`). No `v` prefix — `.npmrc` sets `tag-version-prefix=""`.
+npm creates a commit and a matching git tag (e.g., `0.8.1`). No `v` prefix — `.npmrc` sets `tag-version-prefix=""`.
 
 ### Step 5: `postversion` script pushes
 
