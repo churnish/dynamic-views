@@ -17,7 +17,7 @@ Cross-plugin knowledge docs (platform quirks, Obsidian API gotchas, Electron/CSS
 | [principles.md](principles.md) | Making trade-off decisions — what the plugin prioritizes and why. |
 | [project-structure.md](project-structure.md) | Navigating the codebase, finding files, or understanding module responsibilities — documents the full directory tree with file descriptions. |
 | [release-guide.md](release-guide.md) | Running a release, bumping versions, or troubleshooting the release pipeline — documents the full npm version lifecycle, GitHub Action build, and rollback procedures. |
-| [readme-screenshots.md](../screenshots/readme-screenshots.md) | Retaking or reprocessing the README screenshots — documents how they're captured (window size, shot) and the script that crops, resizes, bakes in Obsidian Help's shadow and compresses them. |
+| [screenshots/README.md](../screenshots/README.md) | Retaking or reprocessing the README screenshots — documents how they're captured (window size, shot) and the script that crops, resizes, bakes in Obsidian Help's shadow and compresses them. |
 
 ## arch/
 
