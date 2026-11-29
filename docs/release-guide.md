@@ -86,7 +86,7 @@ The tag push triggers `.github/workflows/release.yml`, one workflow identical in
 2. **Gates**, each run only where it applies: **compile CSS** (`npm run css`, so the lint reads the compiled `styles.css`) → **lint** (`npm run lint`) → **typecheck** (`npx tsc --noEmit`) in TS plugins (those with a `tsconfig.json`), then **test** (`npm test`) in plugins with a `test` script. The workflow detects both from the plugin's files at run time, using the same signals as the preflight gates. A failure stops the release before anything is built. Plugins with a Tests workflow (`test.yml`) run the same checks there, but only on pull requests, so a tag push never triggers it.
 3. **Build** (`npm run build`).
 4. **Commits anything the build changed** back to `main`, rebased onto the latest `origin/main`. Usually there is nothing to commit: build outputs are gitignored.
-5. **Generates release notes** from merged PRs and closed issues since the previous tag.
+5. **Generates release notes** from the issues closed since the previous tag, grouped by issue type: Enhancements, Fixes, then Maintenance.
 6. **Attests build provenance** for `main.js`, `manifest.json` and, when the plugin has one, `styles.css`.
 7. **Creates a GitHub Release** with `main.js`, `manifest.json` and, when the plugin has one, `styles.css` attached.
 

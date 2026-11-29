@@ -91,10 +91,6 @@ jobs:
           fi
           SINCE=$(TZ=UTC0 git log -1 --format='%ad' --date=iso-strict-local "$PREV_TAG" | sed 's/+00:00$/Z/')
 
-          PRS=$(gh pr list --state merged --search "merged:>=${SINCE}" --limit 200 \
-            --json number,title,author \
-            --jq '.[] | "- \(.title) #\(.number) by @\(.author.login)"')
-
           ISSUES_JSON=$(gh issue list --state closed --limit 200 \
             --json number,title,closedAt,stateReason,issueType \
             --jq "[.[] | select(.stateReason == \"COMPLETED\" and .closedAt >= \"${SINCE}\")]")
@@ -119,7 +115,6 @@ jobs:
               fi
             fi
           }
-          append_section "Merged PRs" "$PRS"
           append_section "Enhancements" "$FEATURES"
           append_section "Fixes" "$BUGS"
           append_section "Maintenance" "$TASKS"
