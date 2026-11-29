@@ -8,7 +8,7 @@ You can reach churnish on Discord: https://discord.com/users/1315765624894656655
 
 ## Pull requests
 
-Every pull request needs an issue. Use an existing one, or open a new one first, then link the pull request to it by writing `Fixes #123` in its description. Release notes list closed issues, so a pull request without an issue doesn't appear in them.
+Every pull request needs an issue. Use an existing one, or open a new one first, then link the pull request to it by writing `Resolves #123` in its description. Release notes list closed issues, so a pull request without an issue doesn't appear in them.
 
 ## Setup
 
