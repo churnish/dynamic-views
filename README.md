@@ -1,16 +1,16 @@
-<img src="https://raw.githubusercontent.com/churnish/dynamic-views/main/screenshots/cover.png" alt="Masonry view with the Cover image format" />
+<img src="screenshots/cover.png" alt="Masonry view with the Cover image format" />
 
 <br>
 
-<img src="https://raw.githubusercontent.com/churnish/dynamic-views/main/screenshots/thumbnail.png" alt="Grid view with the Thumbnail image format" />
+<img src="screenshots/thumbnail.png" alt="Grid view with the Thumbnail image format" />
 
 <br>
 
-<img src="https://raw.githubusercontent.com/churnish/dynamic-views/main/screenshots/poster.png" alt="Masonry view with the Poster image format" />
+<img src="screenshots/poster.png" alt="Masonry view with the Poster image format" />
 
 <br>
 
-<img src="https://raw.githubusercontent.com/churnish/dynamic-views/main/screenshots/backdrop.png" alt="Grid view with the Backdrop image format" />
+<img src="screenshots/backdrop.png" alt="Grid view with the Backdrop image format" />
 
 ## Features
 
