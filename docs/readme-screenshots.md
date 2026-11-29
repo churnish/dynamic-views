@@ -6,14 +6,13 @@ updated: 2026-11-29
 ---
 # README screenshots
 
-The README shows four screenshots from `screenshots/`, in this order: `cover.png`, `thumbnail.png`, `poster.png`, `backdrop.png`. The README links them by relative path (`screenshots/cover.png`); GitHub resolves it, and the community plugin directory rewrites it to `https://raw.githubusercontent.com/churnish/dynamic-views/HEAD/screenshots/...`.
+The README's screenshots live in `screenshots/`.
 
 Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so GitHub shows it 1:1 on Retina screens. It holds the Obsidian window at 1580 × 1234 with Obsidian Help's `#interface` shadow and 1px edge baked in, on a transparent background.
 
 ## Capture
 
-- **Window**: one Obsidian window, 1024 × 800 points (2048 × 1600 px on a Retina Mac): the size of a window opened with **New window** in the command palette. Open the four bases in it as tabs, in the order Cover, Thumbnail, Poster, Backdrop, with the active one selected.
-- **Color scheme**: light for Cover and Thumbnail, dark for Poster and Backdrop.
+- **Window**: one Obsidian window, 1024 × 800 points (2048 × 1600 px on a Retina Mac): the size of a window opened with **New window** in the command palette.
 - **Shot**: `Cmd+Shift+4`, then `Space`, then click the window. The capture keeps macOS's window shadow; the script crops it off. Name the files `cover.png`, `thumbnail.png`, `poster.png`, `backdrop.png`.
 
 ## Processing
