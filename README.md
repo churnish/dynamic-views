@@ -1,14 +1,8 @@
 <img src="screenshots/cover.png" alt="Masonry view with the Cover image format" />
 
-<br>
-
 <img src="screenshots/thumbnail.png" alt="Grid view with the Thumbnail image format" />
 
-<br>
-
 <img src="screenshots/poster.png" alt="Masonry view with the Poster image format" />
-
-<br>
 
 <img src="screenshots/backdrop.png" alt="Grid view with the Backdrop image format" />
 
@@ -43,9 +37,10 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 - Show YouTube thumbnails
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
+- Show icons, covers and banners from [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
 - Display rich previews of notes clipped with [Web Clipper](https://obsidian.md/clipper)
-- Browse notes in [Web viewer](https://obsidian.md/help/plugins/web-viewer)
+- Open web links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
 
 ## Perfect for
 
@@ -58,7 +53,7 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 - Guides and tips
 - [Discussions](https://github.com/churnish/dynamic-views/discussions).
-- [Request feature or report bug](https://github.com/churnish/dynamic-views/issues).
+- [Request features or report bugs](https://github.com/churnish/dynamic-views/issues).
 - [Contribute](https://github.com/churnish/dynamic-views#contributing-ov-file).
 
 ## Network use
