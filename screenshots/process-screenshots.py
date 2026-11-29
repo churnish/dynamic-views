@@ -114,5 +114,5 @@ def main(src_dir, out_dir):
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        sys.exit('usage: readme-screenshots.py <captures folder> <output folder>')
+        sys.exit('usage: process-screenshots.py <captures folder> <output folder>')
     main(sys.argv[1], sys.argv[2])
