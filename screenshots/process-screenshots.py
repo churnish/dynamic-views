@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""README screenshots: crop, resize, bake Obsidian Help's #interface shadow, compress. See docs/readme-screenshots.md."""
+"""README screenshots: crop, resize, bake Obsidian Help's #interface shadow, compress. See screenshots/readme-screenshots.md."""
 import glob, io, os, subprocess, sys, tempfile
 from PIL import Image, ImageCms, ImageDraw
 
@@ -22,7 +22,7 @@ def find_tool(patterns, name):
         hits = sorted(glob.glob(os.path.expanduser(p)))
         if hits:
             return hits[-1]
-    sys.exit(f'{name} not found; see Requirements in docs/readme-screenshots.md')
+    sys.exit(f'{name} not found; see Requirements in screenshots/readme-screenshots.md')
 
 
 CHROME = find_tool(['~/.cache/puppeteer/chrome-headless-shell/*/chrome-headless-shell-*/chrome-headless-shell'], 'chrome-headless-shell')

@@ -17,7 +17,7 @@ Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so G
 
 ## Processing
 
-[`screenshots/process-screenshots.py`](../screenshots/process-screenshots.py) turns each capture into three files:
+[`process-screenshots.py`](process-screenshots.py) turns each capture into three files:
 
 | Output | What it is |
 | --- | --- |
