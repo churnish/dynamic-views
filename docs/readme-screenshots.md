@@ -13,7 +13,7 @@ Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so G
 ## Capture
 
 - **Window**: one Obsidian window, 1024 × 800 points (2048 × 1600 px on a Retina Mac): the size of a window opened with **New window** in the command palette.
-- **Shot**: capture the window with CleanShot X, with its shadow and padding turned off. The script still crops to the window's opaque area and rounds the corners, which removes the sliver of macOS shadow left in each corner. Name the files `cover.png`, `thumbnail.png`, `poster.png`, `backdrop.png`.
+- **Shot**: a window screenshot with macOS's window shadow left in, as macOS's own screenshot tool saves it (`Cmd+Shift+4`, then `Space`, then click the window). The script crops the shadow off and rounds the corners. Name the files `cover.png`, `thumbnail.png`, `poster.png`, `backdrop.png`.
 
 ## Processing
 
