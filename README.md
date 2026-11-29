@@ -20,7 +20,6 @@
 
 ### Extras
 
-- Place images above, below, left of, or right of text
 - Place property names above, inline, or hide them
 - Display properties stacked or side by side
 - Navigate with keyboard
@@ -36,7 +35,7 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 ### Integrations
 
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
-- Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
+- Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator), and show its note icons and colors
 - Show icons, covers and banners from [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
 - Display rich previews of notes clipped with [Web Clipper](https://obsidian.md/clipper)
 - Open web links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
@@ -52,9 +51,9 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 ## Support
 
 - Guides and tips
-- [Discussions](https://github.com/churnish/dynamic-views/discussions).
-- [Request features or report bugs](https://github.com/churnish/dynamic-views/issues).
-- [Contribute](https://github.com/churnish/dynamic-views#contributing-ov-file).
+- [Discussions](https://github.com/churnish/dynamic-views/discussions)
+- [Request features or report bugs](https://github.com/churnish/dynamic-views/issues)
+- [Contribute](https://github.com/churnish/dynamic-views#contributing-ov-file)
 
 ## Network use
 
