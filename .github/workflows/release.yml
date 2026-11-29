@@ -121,8 +121,8 @@ jobs:
           }
           append_section "Merged PRs" "$PRS"
           append_section "Enhancements" "$FEATURES"
-          append_section "Maintenance" "$TASKS"
           append_section "Fixes" "$BUGS"
+          append_section "Maintenance" "$TASKS"
 
           {
             echo 'BODY<<EOF'
