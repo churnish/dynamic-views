@@ -1,6 +1,6 @@
 ---
 title: README screenshots
-description: How the README screenshots are captured and processed — window size, demo bases, the crop, the baked-in Obsidian Help shadow, sRGB conversion and the 80% lossy compression — with the script that does it.
+description: How the README screenshots are captured and processed — window size, the crop, the baked-in Obsidian Help shadow, sRGB conversion and the 80% lossy compression — with the script that does it.
 author: 🤖 Generated with Claude Code
 updated: 2026-11-29
 ---
@@ -12,7 +12,6 @@ Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so G
 
 ## Capture
 
-- **Vault and bases**: the Dev vault, `dynamic-views/Marketing/Bases/Fashion/` — `Cover.base` (Masonry view), `Thumbnail.base` (Grid), `Poster.base` (Masonry), `Backdrop.base` (Grid). Each filters `dynamic-views/Marketing/Source notes/Fashion/` with `hide != true`: set `hide: true` (a boolean, never the string `"true"`) on notes to keep them out of a shot.
 - **Window**: one Obsidian window, 1024 × 800 points (2048 × 1600 px on a Retina Mac), with the four bases open as tabs in the order Cover, Thumbnail, Poster, Backdrop, the active one selected.
 - **Color scheme**: light for Cover and Thumbnail, dark for Poster and Backdrop.
 - **Shot**: `Cmd+Shift+4`, then `Space`, then click the window. The capture keeps macOS's window shadow; the script crops it off. Name the files `cover.png`, `thumbnail.png`, `poster.png`, `backdrop.png`.
