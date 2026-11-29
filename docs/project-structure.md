@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Project structure
 
@@ -32,6 +32,8 @@ dynamic-views/
 │   ├── prepare-quartz.sh             # Prepares a Quartz checkout to build the site: copies custom.css in, rewrites plugin strings, hooks the graph into graph-look, adds the local graph's Expand button, draws the tab icon
 │   ├── publish-theme.md              # Log of how the site recreates Obsidian Help's Publish look on Quartz: every change to Quartz's defaults and what it looks like now (developer file, not published)
 │   └── quartz.config.yaml            # Quartz site settings
+├── screenshots/                      # README screenshots
+│   └── process-screenshots.py        # Crops, resizes, bakes in Obsidian Help's shadow and compresses README screenshots (see docs/readme-screenshots.md)
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read
@@ -58,10 +60,10 @@ dynamic-views/
 │   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away, and the record of cards whose responsive classes a writer skipped while hidden
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
 │   │   ├── css-color.ts              # CSS color detection for property values that may hold a color (memoized CSS.supports)
-│   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation
+│   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation, where the title cuts the rows (titleSplitRow)
 │   │   ├── display-styles.ts         # Writes DisplaySettings onto the page as body classes the stylesheet already reads, per-document (main + popouts)
 │   │   ├── drag.ts                   # Drag handler factories (tag, card, link, URL button)
-│   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress maths + scroll/resize driver
+│   │   ├── embed-scroll-fade.ts      # Edge fade opacity for embedded views: pure progress math + scroll/resize driver
 │   │   ├── emoji-glyph.ts            # The title icon slot's emoji (a calibrated svg glyph: per-session canvas measurement of the reference square) and symbol (text in the title font), the Icon property's whole text or html value at Top and Title as one run in the calibrated font, and the canvas width of the image area's text in that font
 │   │   ├── file.ts                   # File timestamps + path resolution
 │   │   ├── group-fold-store.ts       # Per-device group fold persistence in localStorage, keyed by base path and view name
@@ -80,7 +82,7 @@ dynamic-views/
 │   │   │   ├── delete-successor.ts   # Pure resolvers for the card that takes a deleted card's place
 │   │   │   ├── focus-state.ts        # Per-container keyboard-nav state (ring, fade, delete hold) in a WeakMap, held ring, focus listeners, focus-holding test
 │   │   │   ├── index.ts              # Arrow navigation, hover-to-start, modal and image viewer guards; re-exports what the views and the card renderer use
-│   │   │   ├── nav-target.ts         # Pure target maths: navigation rects, which card an arrow key moves to, arrow key test
+│   │   │   ├── nav-target.ts         # Pure target math: navigation rects, which card an arrow key moves to, arrow key test
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
 │   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
@@ -163,8 +165,8 @@ dynamic-views/
 │   │   ├── _multi-image.scss         # Multi-image frames: frame step animations, Slide nav arrows, multi-image icon and its hidden state after a swipe, single-image degrade, hover zoom cancel
 │   │   ├── _poster.scss              # Poster image format
 │   │   ├── _previews.scss            # Thumbnail sizing, text preview, position layouts
-│   │   ├── _url-button.scss          # URL button: in-header glyph, cover top-right variants, hover background
-│   │   └── _url-button-selectors.scss # Shared URL button selector variables (emits no CSS)
+│   │   ├── _url-button.scss          # URL button: glyph, pinned position on .card, the first element's clearance (url-clear marks), over-image look, hover background
+│   │   └── _url-button-selectors.scss # Shared URL button selector variables for cards whose corner is on an image (emits no CSS)
 │   │
 │   ├── _color-presets.scss           # Shared color preset list for the card background, shadow color and view background loops
 │   ├── _compact.scss                 # Narrow pane breakpoints, compact toolbar
