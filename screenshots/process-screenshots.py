@@ -3,7 +3,6 @@
 import glob, io, os, subprocess, sys, tempfile
 from PIL import Image, ImageCms, ImageDraw
 
-NAMES = ('cover', 'thumbnail', 'poster', 'backdrop')
 CANVAS_CSS = (838, 673)          # file = 1676 x 1346 at 2x
 WIN_CSS = (24, 12, 790, 617)     # window left, top, width, height in CSS px
 RADIUS_CSS = 13
@@ -81,11 +80,11 @@ def main(src_dir, out_dir):
     mask = big.resize((w, h), Image.LANCZOS)
     with tempfile.TemporaryDirectory() as tmp:
         shadow, edge = render_layer(SHADOW, tmp, 'shadow'), render_layer(EDGE, tmp, 'edge')
-        for name in NAMES:
-            path = f'{src_dir}/{name}.png'
-            if not os.path.exists(path):
-                print(f'skip {name}: no {path}')
-                continue
+        paths = sorted(glob.glob(f'{src_dir}/*.png'))
+        if not paths:
+            sys.exit(f'no PNG files in {src_dir}')
+        for path in paths:
+            name = os.path.splitext(os.path.basename(path))[0]
             src = Image.open(path)
             icc = src.info.get('icc_profile')
             rgba = src.convert('RGBA')

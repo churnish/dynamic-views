@@ -13,7 +13,7 @@ Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so G
 ## Capture
 
 - **Window**: one Obsidian window, 1024 × 800 points (2048 × 1600 px on a Retina Mac): the size of a window opened with **New window** in the command palette.
-- **Shot**: a window screenshot with macOS's window shadow left in, as macOS's own screenshot tool saves it (`Cmd+Shift+4`, then `Space`, then click the window). The script crops the shadow off and rounds the corners. Name the files `cover.png`, `thumbnail.png`, `poster.png`, `backdrop.png`.
+- **Shot**: a window screenshot with macOS's window shadow left in, as macOS's own screenshot tool saves it (`Cmd+Shift+4`, then `Space`, then click the window). The script crops the shadow off and rounds the corners.
 
 ## Processing
 
@@ -46,6 +46,6 @@ From the repo root:
 python3 screenshots/process-screenshots.py <path/to/captures> <path/to/output>
 ```
 
-The first argument is the folder holding the raw captures; the second receives `no-shadow/` and `with-shadow/`. Copy `with-shadow/*.png` (not `lossless/`) into `screenshots/`.
+The first argument is the folder holding the raw captures: the script processes every PNG in it and keeps each file's name. The second receives `no-shadow/` and `with-shadow/`. Copy `with-shadow/*.png` (not `lossless/`) into `screenshots/`.
 
 The window is 790 × 617 CSS px because the captures are 1024 × 800 points: scaled to 1580 px wide, a 1024 × 800 window is 1234 px tall. A capture at another size still works, but `WIN_CSS`, `CANVAS_CSS` and `BUTTONS` then need recomputing.
