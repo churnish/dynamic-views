@@ -33,8 +33,8 @@ dynamic-views/
 │   ├── publish-theme.md              # Log of how the site recreates Obsidian Help's Publish look on Quartz: every change to Quartz's defaults and what it looks like now (developer file, not published)
 │   └── quartz.config.yaml            # Quartz site settings
 ├── screenshots/                      # README screenshots
-│   ├── process-screenshots.py        # Crops, resizes, bakes in Obsidian Help's shadow and compresses README screenshots
-│   └── README.md                     # How the README screenshots are captured and processed
+│   ├── process-screenshots.py        # Crops, resizes and compresses screenshots for the README (with Obsidian Help's shadow baked in) and the help pages
+│   └── README.md                     # How the screenshots are captured and processed
 ├── src/
 │   ├── bases/                        # Bases backend (Obsidian native API)
 │   │   ├── base-file.ts              # `.base` file a view config is saved into + the shared uninitialized-view predicate both the render path and the settings schema read

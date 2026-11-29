@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""README screenshots: crop, resize, bake Obsidian Help's #interface shadow, compress. See screenshots/README.md."""
+"""Screenshots for the README and Dynamic Views Help: crop, resize, convert to sRGB, round the corners,
+bake Obsidian Help's #interface shadow into the README version, compress. See screenshots/README.md."""
 import glob, io, os, subprocess, sys, tempfile
 from PIL import Image, ImageCms, ImageDraw
 
-CANVAS_CSS = (838, 673)          # file = 1676 x 1346 at 2x
-WIN_CSS = (24, 12, 790, 617)     # window left, top, width, height in CSS px
-RADIUS_CSS = 13
+WIDTH = 1676                     # every output is 1676 px wide: GitHub's widest README image (838 CSS px) at 2x
+CANVAS_CSS = (838, 673)          # README file = 1676 x 1346 at 2x
+WIN_CSS = (24, 12, 790, 617)     # README window left, top, width, height in CSS px
+RADIUS_CSS = 13                  # macOS window corner at the README window's size
 SCALE = 2
-BUTTONS = (64, 37, 166, 68)      # window buttons in the final image, with margin
+README_BUTTONS = (64, 37, 166, 68)  # window buttons in the README image, with margin
+HELP_BUTTONS = (16, 12, 126, 48)    # window buttons in the help image, with margin
 BUTTON_ROWS = 6
 QUALITY = '0-80'
 
@@ -27,6 +30,8 @@ def find_tool(patterns, name):
 CHROME = find_tool(['~/.cache/puppeteer/chrome-headless-shell/*/chrome-headless-shell-*/chrome-headless-shell'], 'chrome-headless-shell')
 PNGQUANT = find_tool(['/Applications/ImageOptim.app/Contents/Frameworks/ImageOptimGPL.framework/Versions/A/Resources/pngquant',
                       '/opt/homebrew/bin/pngquant', '/usr/local/bin/pngquant'], 'pngquant')
+SRGB = ImageCms.createProfile('sRGB')
+SRGB_BYTES = ImageCms.ImageCmsProfile(SRGB).tobytes()
 
 
 def render_layer(css, tmp, name):
@@ -43,13 +48,18 @@ def render_layer(css, tmp, name):
     return Image.open(png).convert('RGBA')
 
 
-def compress(src, out, tmp):
+def rounded_mask(size, radius):
+    """Anti-aliased rounded rectangle: drawn at 4x, then reduced."""
+    w, h = size
+    big = Image.new('L', (w * 4, h * 4), 0)
+    ImageDraw.Draw(big).rounded_rectangle((0, 0, w * 4 - 1, h * 4 - 1), radius * 4, fill=255)
+    return big.resize(size, Image.LANCZOS)
+
+
+def compress(im, buttons, out, tmp):
     """pngquant at 80%, with the window buttons weighted so the palette keeps their colors."""
-    im = Image.open(src)
-    icc = im.info.get('icc_profile')
-    im = im.convert('RGBA')
     w, h = im.size
-    tile = im.crop(BUTTONS)
+    tile = im.crop(buttons)
     tw, th = tile.size
     aug = Image.new('RGBA', (w, h + BUTTON_ROWS * th), (0, 0, 0, 0))
     aug.paste(im, (0, 0))
@@ -61,54 +71,47 @@ def compress(src, out, tmp):
                     '--output', f'{tmp}/aug-q.png', f'{tmp}/aug.png'], check=True)
     q = Image.open(f'{tmp}/aug-q.png')
     q.load()
-    kw = {'optimize': True}
+    kw = {'optimize': True, 'icc_profile': SRGB_BYTES}
     if 'transparency' in q.info:
         kw['transparency'] = q.info['transparency']
-    if icc:
-        kw['icc_profile'] = icc
     q.crop((0, 0, w, h)).save(out, **kw)
 
 
 def main(src_dir, out_dir):
-    for d in ('no-shadow', 'with-shadow', 'with-shadow/lossless'):
+    for d in ('readme', 'help'):
         os.makedirs(f'{out_dir}/{d}', exist_ok=True)
+    paths = sorted(glob.glob(f'{src_dir}/*.png'))
+    if not paths:
+        sys.exit(f'no PNG files in {src_dir}')
     x, y, w, h = (v * SCALE for v in WIN_CSS)
-    srgb = ImageCms.createProfile('sRGB')
-    srgb_bytes = ImageCms.ImageCmsProfile(srgb).tobytes()
-    big = Image.new('L', (w * 4, h * 4), 0)
-    ImageDraw.Draw(big).rounded_rectangle((0, 0, w * 4 - 1, h * 4 - 1), RADIUS_CSS * SCALE * 4, fill=255)
-    mask = big.resize((w, h), Image.LANCZOS)
+    readme_mask = rounded_mask((w, h), RADIUS_CSS * SCALE)
     with tempfile.TemporaryDirectory() as tmp:
         shadow, edge = render_layer(SHADOW, tmp, 'shadow'), render_layer(EDGE, tmp, 'edge')
-        paths = sorted(glob.glob(f'{src_dir}/*.png'))
-        if not paths:
-            sys.exit(f'no PNG files in {src_dir}')
         for path in paths:
             name = os.path.splitext(os.path.basename(path))[0]
             src = Image.open(path)
             icc = src.info.get('icc_profile')
             rgba = src.convert('RGBA')
-            # 1. Crop off macOS's window shadow: keep the fully opaque area
+            # 1. Crop off macOS's window shadow (keep the fully opaque area), resize to 1676 px, convert to sRGB
             win = rgba.crop(rgba.getchannel('A').point(lambda v: 255 if v == 255 else 0).getbbox())
             ww, wh = win.size
-            plain = win.resize((CANVAS_CSS[0] * SCALE, round(wh * CANVAS_CSS[0] * SCALE / ww)), Image.LANCZOS)
-            plain.save(f'{out_dir}/no-shadow/{name}.png', icc_profile=icc)
-            # 2. From the 1676 px file: sRGB, window size, rounded corners, shadow under and edge over
-            rgb = plain.convert('RGB')
+            rgb = win.resize((WIDTH, round(wh * WIDTH / ww)), Image.LANCZOS).convert('RGB')
             if icc:
-                rgb = ImageCms.profileToProfile(rgb, ImageCms.ImageCmsProfile(io.BytesIO(icc)), srgb,
+                rgb = ImageCms.profileToProfile(rgb, ImageCms.ImageCmsProfile(io.BytesIO(icc)), SRGB,
                                                 renderingIntent=ImageCms.Intent.PERCEPTUAL)
+            # 2. Help: the window alone, corners rounded, which removes the sliver of macOS shadow left in each
+            plain = rgb.convert('RGBA')
+            plain.putalpha(rounded_mask(plain.size, round(RADIUS_CSS * SCALE * WIDTH / w)))
+            compress(plain, HELP_BUTTONS, f'{out_dir}/help/{name}.png', tmp)
+            # 3. README: the window at 1580 px, shadow under and edge over
             shot = rgb.resize((w, h), Image.LANCZOS).convert('RGBA')
-            shot.putalpha(mask)
-            out = shadow.copy()
-            out.alpha_composite(shot, (x, y))
-            out.alpha_composite(edge)
-            lossless = f'{out_dir}/with-shadow/lossless/{name}.png'
-            out.save(lossless, icc_profile=srgb_bytes, optimize=True)
-            # 3. 80% lossy with the window buttons weighted
-            compress(lossless, f'{out_dir}/with-shadow/{name}.png', tmp)
-            print(f'{name}: {out.size[0]} x {out.size[1]}, '
-                  f'{os.path.getsize(f"{out_dir}/with-shadow/{name}.png") // 1024} KB')
+            shot.putalpha(readme_mask)
+            readme = shadow.copy()
+            readme.alpha_composite(shot, (x, y))
+            readme.alpha_composite(edge)
+            compress(readme, README_BUTTONS, f'{out_dir}/readme/{name}.png', tmp)
+            print(f'{name}: readme {os.path.getsize(f"{out_dir}/readme/{name}.png") // 1024} KB, '
+                  f'help {os.path.getsize(f"{out_dir}/help/{name}.png") // 1024} KB')
 
 
 if __name__ == '__main__':

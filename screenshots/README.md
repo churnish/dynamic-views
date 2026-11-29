@@ -1,14 +1,14 @@
 ---
-title: README screenshots
-description: How the README screenshots are captured and processed — window size, the crop, the baked-in Obsidian Help shadow, sRGB conversion and the 80% lossy compression — with the script that does it.
+title: Screenshots
+description: How screenshots for the README and the help pages are captured and processed — window size, the crop, sRGB conversion, rounded corners, the shadow baked into the README version and the 80% lossy compression — with the script that does it.
 author: 🤖 Generated with Claude Code
 updated: 2026-11-29
 ---
-# README screenshots
+# Screenshots
 
-The README's screenshots live in `screenshots/`.
+The README's screenshots live in `screenshots/`, the help pages' in `help/content/Attachments/`. Both are 1676 px wide: GitHub's widest README image (838 CSS px) at 2x, so GitHub shows a README screenshot 1:1 on Retina screens.
 
-Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so GitHub shows it 1:1 on Retina screens. It holds the Obsidian window at 1580 × 1234 with Obsidian Help's `#interface` shadow and 1px edge baked in, on a transparent background.
+A README screenshot holds the Obsidian window at 1580 × 1234 with Obsidian Help's `#interface` shadow and 1px edge baked in, on a transparent background, since GitHub can't draw the shadow. A help page screenshot is the window alone: the help site's CSS draws the same shadow around it.
 
 ## Capture
 
@@ -17,17 +17,19 @@ Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so G
 
 ## Processing
 
-[`process-screenshots.py`](process-screenshots.py) turns each capture into three files:
+[`process-screenshots.py`](process-screenshots.py) turns each capture into two files, both 1676 px wide and compressed at 80%:
 
-| Output | What it is |
-| --- | --- |
-| `no-shadow/<name>.png` | The window alone: cropped to its opaque area, resized to 1676 px wide (Lanczos), display color profile kept |
-| `with-shadow/lossless/<name>.png` | The `no-shadow` file converted to sRGB, resized to 1580 px wide, corners rounded (26 px), on Obsidian Help's shadow and edge, tagged sRGB |
-| `with-shadow/<name>.png` | The lossless file at 80% lossy quality (pngquant): the one that goes in `screenshots/` |
+| Output | What it is | Goes in |
+| --- | --- | --- |
+| `readme/<name>.png` | The window at 1580 × 1234 on Obsidian Help's shadow and edge, 1676 × 1346 in all | `screenshots/` |
+| `help/<name>.png` | The window alone, corners rounded | `help/content/Attachments/`, embedded as `![alt](attachments/<name>.png#interface)` so the site's CSS draws the shadow |
+
+Both start the same way: crop to the window's opaque area, resize to 1676 px wide (Lanczos), convert to sRGB.
 
 Why each step exists:
 
 - **sRGB conversion**: macOS saves captures with the display's profile (`Color LCD`). Without converting, browsers read the raw values as sRGB and the screenshot looks washed out.
+- **Rounded corners**: the crop keeps a sliver of macOS's window shadow in each corner, outside the rounded window. Rounding the corners removes it.
 - **Lanczos resizing in Pillow, not in Chromium**: Chromium's resampling blurs text noticeably at this scale.
 - **Shadow drawn by Chromium**: the shadow and edge are Help's exact CSS (`publish.css`, `span.image-embed[src$="#interface"]`), rendered by headless Chromium on a transparent page and composited under and over the screenshot. Shadow is painted only outside the window, as CSS does. Radius 13 CSS px matches the macOS window corner at this size.
 - **Weighted window buttons**: lossy PNG keeps 256 colors, and in photo-heavy shots the photos take nearly all of them, turning the red, yellow and green window buttons dull. The script appends six rows of copies of the buttons below the image before compressing, so the palette keeps their colors, then crops the strip off.
@@ -46,6 +48,6 @@ From the repo root:
 python3 screenshots/process-screenshots.py <path/to/captures> <path/to/output>
 ```
 
-The first argument is the folder holding the raw captures: the script processes every PNG in it and keeps each file's name. The second receives `no-shadow/` and `with-shadow/`. Copy `with-shadow/*.png` (not `lossless/`) into `screenshots/`.
+The first argument is the folder holding the raw captures: the script processes every PNG in it and keeps each file's name. The second receives `readme/` and `help/`.
 
-The window is 790 × 617 CSS px because the captures are 1024 × 800 points: scaled to 1580 px wide, a 1024 × 800 window is 1234 px tall. A capture at another size still works, but `WIN_CSS`, `CANVAS_CSS` and `BUTTONS` then need recomputing.
+The window is 790 × 617 CSS px because the captures are 1024 × 800 points: scaled to 1580 px wide, a 1024 × 800 window is 1234 px tall. A capture at another size still works, but `WIN_CSS`, `CANVAS_CSS`, `README_BUTTONS` and `HELP_BUTTONS` then need recomputing.
