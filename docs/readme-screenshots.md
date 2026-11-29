@@ -43,7 +43,7 @@ Why each step exists:
 From the repo root:
 
 ```bash
-python3 screenshots/process-screenshots.py ~/Desktop/captures ~/Desktop/out
+python3 screenshots/process-screenshots.py <path/to/captures> <path/to/output>
 ```
 
 The first argument is the folder holding the raw captures; the second receives `no-shadow/` and `with-shadow/`. Copy `with-shadow/*.png` (not `lossless/`) into `screenshots/`.
