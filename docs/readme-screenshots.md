@@ -12,7 +12,7 @@ Each file is 1676 × 1346: GitHub's widest README image (838 CSS px) at 2x, so G
 
 ## Capture
 
-- **Window**: one Obsidian window, 1024 × 800 points (2048 × 1600 px on a Retina Mac), with the four bases open as tabs in the order Cover, Thumbnail, Poster, Backdrop, the active one selected.
+- **Window**: one Obsidian window, 1024 × 800 points (2048 × 1600 px on a Retina Mac): the size of a window opened with **New window** in the command palette. Open the four bases in it as tabs, in the order Cover, Thumbnail, Poster, Backdrop, with the active one selected.
 - **Color scheme**: light for Cover and Thumbnail, dark for Poster and Backdrop.
 - **Shot**: `Cmd+Shift+4`, then `Space`, then click the window. The capture keeps macOS's window shadow; the script crops it off. Name the files `cover.png`, `thumbnail.png`, `poster.png`, `backdrop.png`.
 
