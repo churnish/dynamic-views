@@ -35,12 +35,12 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 ### Integrations
 
-- Show YouTube thumbnails
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
-- Show icons, covers and banners from [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
 - Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
+- Show icons, covers and banners from [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
 - Display rich previews of notes clipped with [Web Clipper](https://obsidian.md/clipper)
 - Open web links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
+- Show YouTube thumbnails
 
 ## Perfect for
 
