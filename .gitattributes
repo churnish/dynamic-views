@@ -1,3 +1,4 @@
 *.js linguist-vendored
 *.mjs linguist-vendored
-wiki/** linguist-documentation
+help/** linguist-documentation
+screenshots/** linguist-documentation
