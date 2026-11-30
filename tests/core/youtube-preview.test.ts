@@ -453,7 +453,7 @@ describe('youtube-preview', () => {
 
   describe('getYouTubeTargetWidth', () => {
     it('should bound a thumbnail by the slider maximum, not its current size', () => {
-      // thumbnailSize is CSS-only — a live value would never re-extract
+      // imageSize is CSS-only — a live value would never re-extract
       expect(getYouTubeTargetWidth('thumbnail', 300, 1)).toBe(128);
       expect(getYouTubeTargetWidth('thumbnail', 800, 3)).toBe(384);
     });

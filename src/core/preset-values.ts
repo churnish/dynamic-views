@@ -114,16 +114,16 @@ export type PresetSettingKey =
 
 /** ViewDefaults keys holding the free-text color paired with a preset dropdown */
 export type CustomColorSettingKey =
-  | 'titleColorCustom'
-  | 'iconColorCustom'
-  | 'subtitleColorCustom'
-  | 'textPreviewColorCustom'
-  | 'propertyNameColorCustom'
-  | 'propertyValueColorCustom'
-  | 'cardBackgroundColorCustom'
-  | 'cardBorderColorCustom'
-  | 'cardShadowColorCustom'
-  | 'viewBackgroundColorCustom';
+  | 'titleCustomColor'
+  | 'iconCustomColor'
+  | 'subtitleCustomColor'
+  | 'textPreviewCustomColor'
+  | 'customPropertyNameColor'
+  | 'customPropertyValueColor'
+  | 'cardCustomBackgroundColor'
+  | 'customBorderColor'
+  | 'customShadowColor'
+  | 'viewCustomBackgroundColor';
 
 /**
  * ViewDefaults keys naming the property a per-card color is read from.

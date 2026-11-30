@@ -388,7 +388,7 @@ describe.each(VIEWS)('%s render path choice', (_name, proto, viewKind) => {
       'a rendered display setting',
       (view: RenderPathStub) =>
         withSettings(view, {
-          imageViewerDisabled: !PLUGIN_SETTINGS.imageViewerDisabled,
+          disableImageViewer: !PLUGIN_SETTINGS.disableImageViewer,
         }),
     ],
     [

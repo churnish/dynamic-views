@@ -580,8 +580,8 @@ function closeImageViewer(
  * @param app - Obsidian app instance
  * @param viewerCleanupFns - Map storing cleanup functions
  * @param viewerClones - Map storing original → clone element mappings
- * @param openOnTitle - Whether the title, rather than the card, opens the file. Unused since a disabled image viewer hands the click to the card's own click handler
- * @param imageViewerDisabled - The Disable image viewer setting — the click is then handed, unstopped, to the card's own click handler, which opens the file in the pane its modifiers ask for, or opens nothing under open-on-title
+ * @param openFilesFromTitle - Whether the title, rather than the card, opens the file. Unused since a disabled image viewer hands the click to the card's own click handler
+ * @param disableImageViewer - The Disable image viewer setting — the click is then handed, unstopped, to the card's own click handler, which opens the file in the pane its modifiers ask for, or opens nothing under open-on-title
  */
 export function handleImageViewerTrigger(
   e: MouseEvent,
@@ -589,8 +589,8 @@ export function handleImageViewerTrigger(
   app: App,
   viewerCleanupFns: Map<HTMLElement, () => void>,
   viewerClones: Map<HTMLElement, HTMLElement>,
-  openOnTitle: boolean,
-  imageViewerDisabled: boolean
+  openFilesFromTitle: boolean,
+  disableImageViewer: boolean
 ): void {
   const embedEl = e.currentTarget as HTMLElement;
   // Taken before any early return: one press per click, so a click that opens nothing leaves no entry for the next one to misread
@@ -599,7 +599,7 @@ export function handleImageViewerTrigger(
   triggerPressFromHoverPointer.delete(embedEl);
 
   // Returned before the stop below, so the click reaches the card's own click handler: an open from here skipped that handler's guards (context menu, long touch, poster reveal, drag-select) and its split and window pane types. That handler stops the click itself.
-  if (imageViewerDisabled) return;
+  if (disableImageViewer) return;
 
   // Stop every click the image viewer takes, to keep third-party plugins (e.g., Image Toolkit) off image clicks
   e.stopPropagation();

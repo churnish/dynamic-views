@@ -263,7 +263,7 @@ describe('resolvePropertyFallback', () => {
     expect(
       resolvePropertyFallback(cardBackground, {
         cardBackgroundColor: 'custom',
-        cardBackgroundColorCustom: 'rgb(250, 200, 0)',
+        cardCustomBackgroundColor: 'rgb(250, 200, 0)',
       })
     ).toEqual({ value: 'custom', custom: 'rgb(250, 200, 0)' });
   });
@@ -304,7 +304,7 @@ describe('applyColorSetting — Property', () => {
     const el = makeEl();
     applyColorSetting(el, cardBackground, 'property', '', {
       cardBackgroundColor: 'custom',
-      cardBackgroundColorCustom: '#aabbcc',
+      cardCustomBackgroundColor: '#aabbcc',
     });
     expect(el.classList.contains('dynamic-views-card-background-custom')).toBe(
       true
@@ -345,7 +345,7 @@ describe('applyColorSetting — Property', () => {
     const el = makeEl();
     applyColorSetting(el, shadowColor, 'property', '', {
       cardShadowColor: 'custom',
-      cardShadowColorCustom: '#ff0000',
+      customShadowColor: '#ff0000',
     });
     expect(el.classList.contains('has-card-shadow-color-custom')).toBe(true);
     applyColorSetting(el, shadowColor, 'blue', '');

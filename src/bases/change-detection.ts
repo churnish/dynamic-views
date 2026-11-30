@@ -46,9 +46,9 @@ export const RENDER_INERT_PLUGIN_KEYS: ReadonlySet<string> = new Set<
   keyof PluginSettings
 >([
   'fullScreen',
-  'preventSidebarSwipe',
+  'disableSidebarSwipe',
   'revealInNotebookNavigator',
-  'openRandomInNewTab',
+  'openRandomFileInNewTab',
   'folderCommands',
 ]);
 
@@ -63,19 +63,19 @@ const DISPLAY_KEY_SET: ReadonlySet<string> = new Set<string>(
 export const RENDERED_DISPLAY_KEYS: ReadonlySet<string> = new Set<
   keyof DisplaySettings
 >([
-  'omitFirstLine',
+  'omitFirstLineInTextPreview',
   'listSeparator',
   'hideMissingProperties',
   'hideEmptyProperties',
   'dateFormat',
   'timeFormat',
-  'datetimeFormat',
-  'timestampRecentShort',
-  'timestampPastShort',
-  'imageViewerDisabled',
+  'dateTimeFormat',
+  'shortenRecentTimestamps',
+  'shortenPastTimestamps',
+  'disableImageViewer',
   'disableImageNavigation',
   'trimLetterboxBars',
-  'coverNavigation',
+  'coverNavigationMode',
 ]);
 
 /** RENDERED_DISPLAY_KEYS as typed keys, in the same table order, for reading their values off ResolvedSettings. */
@@ -479,8 +479,8 @@ export interface RenderPathInputs {
   settingsChanged: boolean;
   /** propertySetHash equals lastPropertySetHash; false before the first claim. */
   propertySetUnchanged: boolean;
-  /** The resolved invertPropertyPairing setting names a property, so pairing depends on position. */
-  invertPropertyPairing: boolean;
+  /** The resolved invertPairingForProperty setting names a property, so pairing depends on position. */
+  invertPairingForProperty: boolean;
   /** formulaDefinitionsKey() moved from lastFormulasKey; false before the first full render. */
   formulasChanged: boolean;
   /** The view's changedCardsKeepGroups() for this update. Called only once every other in-place term holds, since it walks the loaded cards. */
@@ -513,12 +513,12 @@ export function chooseRenderPath(i: RenderPathInputs): RenderPath {
   }
   // The property order is the one render input that moved. Card heights are invariant under a reorder, so neither a full render nor a layout pass is needed.
   // Compared on renderHashExcludingOrder, not the order-excluding settings hash: updatePropertyOrder redraws only the property rows of mounted cards and then claims renderHash, so any other input sharing the update — a display setting, a Property color, a shuffle, a group order change — would be lost. A title or subtitle property change needs no term of its own: both ride in renderHashExcludingOrder.
-  // invertPropertyPairing makes pairing position-dependent.
+  // invertPairingForProperty makes pairing position-dependent.
   // orderUnchanged, not just the path set: updatePropertyOrder keeps the cards where they are, and commitMtimes has already recorded a new entry order. A forced full render (popout move, fold-all, hidden replay) needs no term of its own: invalidateRender() cleared lastRenderHashExcludingOrder, so the comparison fails. A fold set not drawn does, since collapsedHash rides in no render hash.
   if (
     i.settingsChanged &&
     i.propertySetUnchanged &&
-    !i.invertPropertyPairing &&
+    !i.invertPairingForProperty &&
     i.orderUnchanged &&
     !i.hasChangedPaths &&
     !i.formulasChanged &&
@@ -576,14 +576,14 @@ export function cancelLateConfigRechecks(owner: object): void {
  *  one .bases-view for whatever view type replaces this one. */
 const appliedCustomClasses = new WeakMap<HTMLElement, string[]>();
 
-/** Diff-apply comma- or space-separated cssclasses to scrollEl. */
+/** Diff-apply the comma- or space-separated CSS classes setting to scrollEl. */
 export function applyCustomClasses(
   scrollEl: HTMLElement,
-  cssclasses: string
+  cssClasses: string
 ): void {
   const previous = appliedCustomClasses.get(scrollEl) ?? [];
   // Whitespace splits as well as commas, matching Obsidian's own space-separated cssclasses frontmatter. Splitting on commas alone made `wide cards` one token, and classList.add throws InvalidCharacterError on whitespace — inside processDataUpdate's async IIFE that throw aborted the render with nothing to catch it, and every later update threw again.
-  const customClasses = cssclasses.split(/[\s,]+/).filter(Boolean);
+  const customClasses = cssClasses.split(/[\s,]+/).filter(Boolean);
 
   // Only update if classes changed (prevents unnecessary DOM mutations)
   const classesChanged =
@@ -598,7 +598,7 @@ export function applyCustomClasses(
 }
 
 /** Strip the custom classes this plugin wrote on scrollEl. Without it a Grid's
- *  `cssclasses: wide-cards` keeps restyling the native Table that reuses the
+ *  `cssClasses: wide-cards` keeps restyling the native Table that reuses the
  *  same element. */
 export function releaseCustomClasses(scrollEl: HTMLElement): void {
   const previous = appliedCustomClasses.get(scrollEl);

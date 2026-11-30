@@ -56,7 +56,7 @@ const TRIMMED_KEYS = ['createdTimeProperty', 'modifiedTimeProperty'] as const;
 const DEBOUNCED_TEXT_KEYS = [
   'dateFormat',
   'timeFormat',
-  'datetimeFormat',
+  'dateTimeFormat',
   'listSeparator',
   'createdTimeProperty',
   'modifiedTimeProperty',
@@ -340,7 +340,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             desc: 'When to omit the first line from the text preview.',
             control: {
               type: 'dropdown',
-              key: 'omitFirstLine',
+              key: 'omitFirstLineInTextPreview',
               options: OMIT_FIRST_LINE_LABELS,
             },
           },
@@ -349,9 +349,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             heading: 'Title',
             items: [
               {
-                name: 'Press title to open',
+                name: 'Open files from title',
                 desc: 'Open files by pressing the card title. Turn this on to select card text.',
-                control: { type: 'toggle', key: 'openOnTitle' },
+                control: { type: 'toggle', key: 'openFilesFromTitle' },
               },
               {
                 name: 'Show file type badge',
@@ -390,7 +390,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               {
                 name: 'Truncate long properties',
                 desc: "Cut off properties that don't fit instead of scrolling them.",
-                control: { type: 'toggle', key: 'truncatePropertyValues' },
+                control: { type: 'toggle', key: 'truncateLongProperties' },
               },
             ],
           },
@@ -419,12 +419,12 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
           {
             name: 'Disable image viewer',
             desc: 'Do not expand thumbnails and covers to fill the window.',
-            control: { type: 'toggle', key: 'imageViewerDisabled' },
+            control: { type: 'toggle', key: 'disableImageViewer' },
           },
           ...desktopOnly({
-            name: 'Disable image zoom',
+            name: 'Disable hover zoom',
             desc: 'Do not zoom cover and poster images on hover.',
-            control: { type: 'toggle', key: 'disableImageZoom' },
+            control: { type: 'toggle', key: 'disableHoverZoom' },
           }),
           {
             name: 'Disable image navigation',
@@ -438,7 +438,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
             visible: () => !this.liveSetting('disableImageNavigation'),
             control: {
               type: 'dropdown',
-              key: 'coverNavigation',
+              key: 'coverNavigationMode',
               options: COVER_NAVIGATION_LABELS,
             },
           }),
@@ -472,17 +472,17 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
           {
             name: 'Match timestamp to sort order',
             desc: 'Automatically switch between created time and modified time properties to match the view sort order.',
-            control: { type: 'toggle', key: 'smartTimestamp' },
+            control: { type: 'toggle', key: 'matchTimestampToSortOrder' },
           },
           {
             name: 'Shorten recent timestamps',
             desc: 'Show only the time for created and modified timestamps from today.',
-            control: { type: 'toggle', key: 'timestampRecentShort' },
+            control: { type: 'toggle', key: 'shortenRecentTimestamps' },
           },
           {
             name: 'Shorten past timestamps',
             desc: 'Show only the date for created and modified timestamps older than today.',
-            control: { type: 'toggle', key: 'timestampPastShort' },
+            control: { type: 'toggle', key: 'shortenPastTimestamps' },
           },
           {
             type: 'group',
@@ -495,7 +495,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 ),
                 control: {
                   type: 'text',
-                  key: 'datetimeFormat',
+                  key: 'dateTimeFormat',
                   placeholder: 'YYYY-MM-DD HH:mm',
                 },
               },
@@ -516,7 +516,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   " format for time-only display. Leave empty to use your locale's format."
                 ),
                 // Only today's timestamps under Shorten recent timestamps print with it, so it would do nothing while that is off
-                visible: () => this.liveSetting('timestampRecentShort'),
+                visible: () => this.liveSetting('shortenRecentTimestamps'),
                 control: {
                   type: 'text',
                   key: 'timeFormat',
@@ -572,7 +572,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               {
                 name: 'Disable sidebar swipe',
                 desc: 'Prevent sidebars from opening when swiping across cards.',
-                control: { type: 'toggle', key: 'preventSidebarSwipe' },
+                control: { type: 'toggle', key: 'disableSidebarSwipe' },
               },
             ],
           },
@@ -593,7 +593,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                   : Platform.isMacOS
                     ? 'When opening a random file, open it in a new tab instead of the same tab. Hold Command to override.'
                     : 'When opening a random file, open it in a new tab instead of the same tab. Hold Ctrl to override.',
-                control: { type: 'toggle', key: 'openRandomInNewTab' },
+                control: { type: 'toggle', key: 'openRandomFileInNewTab' },
               },
             ],
           },
@@ -605,7 +605,7 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
               {
                 name: 'Show YouTube thumbnails',
                 desc: 'Fetch preview images from YouTube embeds in notes.',
-                control: { type: 'toggle', key: 'showYoutubeThumbnails' },
+                control: { type: 'toggle', key: 'showYouTubeThumbnails' },
               },
               {
                 // `render` rather than `control`: this row also has to host
@@ -630,9 +630,9 @@ export class DynamicViewsSettingTab extends PluginSettingTab {
                 render: (setting) => {
                   setting.addToggle((toggle) =>
                     toggle
-                      .setValue(this.liveSetting('showCardLinkCovers'))
+                      .setValue(this.liveSetting('showCardLinkImages'))
                       .onChange(async (value) => {
-                        await this.setControlValue('showCardLinkCovers', value);
+                        await this.setControlValue('showCardLinkImages', value);
                       })
                   );
 

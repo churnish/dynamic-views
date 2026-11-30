@@ -22,7 +22,7 @@ import { isUninitializedViewRecord } from './base-file';
  *
  * A denylist rather than an allowlist because the record is not this plugin's alone. Obsidian round-trips unknown view keys, and a layout switch keeps the view's `data`, so the record also holds Obsidian's own Table, Cards, List and Kanban settings and other plugins' keys — Obsidian's Maps view stores `center`, `defaultZoom`, `mapTiles` and more there. Deleting those would reset them on a switch to Grid or Masonry and back.
  *
- * Derived from main-line git history, not recalled: every key the view defaults object ever held (`DEFAULT_VIEW_SETTINGS`, renamed `VIEW_DEFAULTS`, and its former `BASES_DEFAULTS` overlay, all in `src/constants.ts`), every `key` the Bases view options schema ever declared (`getBasesViewOptions` and `getMasonryViewOptions`, in `src/shared/settings-schema.ts` and later `src/core/settings-schema.ts`), and every key the plugin set on a view itself through `config.set()` or a direct `.base` rewrite — minus today's `VIEW_DEFAULTS` keys, the live markers `newView` and `isTemplate`, and `imageAspectRatio`, which is also a native Cards and Kanban key. Keys only the early combined `DEFAULT_SETTINGS` table held never reached a view's config, so they are not listed.
+ * Derived from main-line git history, not recalled: every key the view defaults object ever held (`DEFAULT_VIEW_SETTINGS`, renamed `VIEW_DEFAULTS`, and its former `BASES_DEFAULTS` overlay, all in `src/constants.ts`), every `key` the Bases view options schema ever declared (`getBasesViewOptions` and `getMasonryViewOptions`, in `src/shared/settings-schema.ts` and later `src/core/settings-schema.ts`), and every key the plugin set on a view itself through `config.set()` or a direct `.base` rewrite — minus today's `VIEW_DEFAULTS` keys, the live markers `newView` and `saveAsDefaultSettings`, and `imageAspectRatio`, which is also a native Cards and Kanban key. Keys only the early combined `DEFAULT_SETTINGS` table held never reached a view's config, so they are not listed. Nor are the keys renamed to match their setting names: their old copies are left in `.base` files, by decision.
  *
  * A key retired from `VIEW_DEFAULTS` later must be added here, or it lingers in every `.base` file that ever stored it. The shipped-keys guard in `tests/bases/view-config-repair.test.ts` fails until it is.
  */
@@ -127,7 +127,6 @@ export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
   'fallbackToMtime',
   'formatFirstAsTitle',
   'formatSecondAsSubtitle',
-  'invertPairingForProperty',
   'invertPositionForProperty',
   'invertPropertyPosition',
   'listMarker',
@@ -138,7 +137,6 @@ export const RETIRED_VIEW_KEYS: ReadonlySet<string> = new Set<string>([
   'pairedPropertyLayout',
   'posterInteractToReveal',
   'propertyLabels',
-  'propertyNames',
   'queryHeight',
   'rightPropertyPosition',
   'showPropertiesAbove',

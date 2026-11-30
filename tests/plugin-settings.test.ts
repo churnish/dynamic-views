@@ -24,14 +24,14 @@ const OPEN_ON_CARD = 'dynamic-views-open-on-card';
 const OPEN_ON_TITLE = 'dynamic-views-open-on-title';
 
 interface HarnessOptions {
-  openOnTitle?: boolean;
+  openFilesFromTitle?: boolean;
   /** `null` drops `close` from `app.setting`, which must leave the click alone. */
   close?: (() => void) | null;
 }
 
 function createHarness(options: HarnessOptions = {}) {
   const stored: Record<string, unknown> = {
-    openOnTitle: options.openOnTitle ?? false,
+    openFilesFromTitle: options.openFilesFromTitle ?? false,
     // trimTextFieldSettings() reads both unconditionally on close — a harness
     // missing either throws reading .trim() off undefined the first time a
     // test actually exercises that path. The real defaults, so the fields
@@ -254,9 +254,9 @@ describe('DynamicViewsSettingTab.setControlValue', () => {
   });
 
   it('leaves the open file action class to the render path', async () => {
-    const { tab } = createHarness({ openOnTitle: false });
+    const { tab } = createHarness({ openFilesFromTitle: false });
 
-    await tab.setControlValue('openOnTitle', true);
+    await tab.setControlValue('openFilesFromTitle', true);
 
     // The regime is per view, so the class lands on each view container during
     // applyViewContainerStyles — the tab writes no document class of its own.
@@ -528,13 +528,16 @@ describe('tab root structure', () => {
     const page = getDefinitions(tab).find((def) => def.name === 'Text');
 
     expect(summarizeItems(page?.items)).toEqual([
-      { label: 'Omit first line in text preview', key: 'omitFirstLine' },
+      {
+        label: 'Omit first line in text preview',
+        key: 'omitFirstLineInTextPreview',
+      },
       { type: 'group', label: 'Title' },
       { type: 'group', label: 'Properties' },
     ]);
   });
 
-  it('holds the Text page Title rows in order, Show file type badge as a toggle after Press title to open', () => {
+  it('holds the Text page Title rows in order, Show file type badge as a toggle after Open files from title', () => {
     const { tab } = createHarness();
     const page = getDefinitions(tab).find((def) => def.name === 'Text');
     const group = page?.items?.find((item) => item.heading === 'Title');
@@ -546,7 +549,11 @@ describe('tab root structure', () => {
         key: row.control?.key,
       }))
     ).toEqual([
-      { name: 'Press title to open', type: 'toggle', key: 'openOnTitle' },
+      {
+        name: 'Open files from title',
+        type: 'toggle',
+        key: 'openFilesFromTitle',
+      },
       {
         name: 'Show file type badge',
         type: 'toggle',
@@ -569,7 +576,7 @@ describe('tab root structure', () => {
       { name: 'List separator', key: 'listSeparator' },
       { name: 'Hide missing properties', key: 'hideMissingProperties' },
       { name: 'Hide empty properties', key: 'hideEmptyProperties' },
-      { name: 'Truncate long properties', key: 'truncatePropertyValues' },
+      { name: 'Truncate long properties', key: 'truncateLongProperties' },
     ]);
   });
 
@@ -580,10 +587,10 @@ describe('tab root structure', () => {
     expect(summarizeItems(page?.items)).toEqual([
       { label: 'Trim letterbox bars', key: 'trimLetterboxBars' },
       { label: 'Dim images in dark mode', key: 'dimImagesInDarkMode' },
-      { label: 'Disable image viewer', key: 'imageViewerDisabled' },
-      { label: 'Disable image zoom', key: 'disableImageZoom' },
+      { label: 'Disable image viewer', key: 'disableImageViewer' },
+      { label: 'Disable hover zoom', key: 'disableHoverZoom' },
       { label: 'Disable image navigation', key: 'disableImageNavigation' },
-      { label: 'Cover navigation mode', key: 'coverNavigation' },
+      { label: 'Cover navigation mode', key: 'coverNavigationMode' },
     ]);
   });
 
@@ -599,7 +606,7 @@ describe('tab root structure', () => {
     ]);
     expect(summarizeItems(findGroup(page, 'Mobile')?.items)).toEqual([
       { label: 'Full screen', key: 'fullScreen' },
-      { label: 'Disable sidebar swipe', key: 'preventSidebarSwipe' },
+      { label: 'Disable sidebar swipe', key: 'disableSidebarSwipe' },
     ]);
   });
 
@@ -651,7 +658,7 @@ describe('tab root structure', () => {
 
   it('offers Match timestamp to sort order as a plain toggle with a one-sentence description', () => {
     const { tab } = createHarness();
-    const row = findRowByKey(getDefinitions(tab), 'smartTimestamp');
+    const row = findRowByKey(getDefinitions(tab), 'matchTimestampToSortOrder');
 
     expect(row?.control?.type).toBe('toggle');
     expect(row?.render).toBeUndefined();
@@ -666,26 +673,26 @@ describe('visibility predicates', () => {
     const { tab } = createHarness();
 
     expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
+      isVisible(findRowByKey(getDefinitions(tab), 'coverNavigationMode'))
     ).toBe(true);
 
     await tab.setControlValue('disableImageNavigation', true);
 
     expect(
-      isVisible(findRowByKey(getDefinitions(tab), 'coverNavigation'))
+      isVisible(findRowByKey(getDefinitions(tab), 'coverNavigationMode'))
     ).toBe(false);
   });
 
   it('shows time format only while shorten recent timestamps is on', async () => {
     const { tab } = createHarness();
 
-    await tab.setControlValue('timestampRecentShort', true);
+    await tab.setControlValue('shortenRecentTimestamps', true);
 
     expect(isVisible(findRowByKey(getDefinitions(tab), 'timeFormat'))).toBe(
       true
     );
 
-    await tab.setControlValue('timestampRecentShort', false);
+    await tab.setControlValue('shortenRecentTimestamps', false);
 
     expect(isVisible(findRowByKey(getDefinitions(tab), 'timeFormat'))).toBe(
       false
@@ -697,14 +704,14 @@ describe('visibility predicates', () => {
     try {
       const { tab } = createHarness();
       const definitions = getDefinitions(tab);
-      for (const key of ['coverNavigation', 'disableImageZoom']) {
+      for (const key of ['coverNavigationMode', 'disableHoverZoom']) {
         expect(findRowByKey(definitions, key)).toBeUndefined();
       }
       const images = definitions.find((def) => def.name === 'Images');
       expect(summarizeItems(images?.items)).toEqual([
         { label: 'Trim letterbox bars', key: 'trimLetterboxBars' },
         { label: 'Dim images in dark mode', key: 'dimImagesInDarkMode' },
-        { label: 'Disable image viewer', key: 'imageViewerDisabled' },
+        { label: 'Disable image viewer', key: 'disableImageViewer' },
         { label: 'Disable image navigation', key: 'disableImageNavigation' },
       ]);
     } finally {

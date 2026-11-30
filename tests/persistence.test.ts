@@ -40,7 +40,7 @@ describe('PersistenceManager', () => {
   describe('load', () => {
     it('should load data from plugin', async () => {
       const mockData = {
-        pluginSettings: { smartTimestamp: true },
+        pluginSettings: { matchTimestampToSortOrder: true },
         templates: {},
       };
 
@@ -48,7 +48,7 @@ describe('PersistenceManager', () => {
       await manager.load();
 
       const settings = manager.getPluginSettings();
-      expect(settings.smartTimestamp).toBe(true);
+      expect(settings.matchTimestampToSortOrder).toBe(true);
     });
 
     it('should handle null loaded data', async () => {
@@ -70,7 +70,7 @@ describe('PersistenceManager', () => {
       const settings = manager.getPluginSettings();
       expect(settings.createdTimeProperty).toBe('made on');
       // Default value preserved
-      expect(settings.smartTimestamp).toBe(false);
+      expect(settings.matchTimestampToSortOrder).toBe(false);
     });
   });
 
@@ -145,60 +145,6 @@ describe('PersistenceManager', () => {
     });
   });
 
-  describe('preventSidebarSwipe migration (via load)', () => {
-    it('should migrate "disabled" to false and trigger save', async () => {
-      mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { preventSidebarSwipe: 'disabled' },
-      });
-      await manager.load();
-
-      expect(manager.getPluginSettings().preventSidebarSwipe).toBe(false);
-      expect(mockPlugin.saveData).toHaveBeenCalled();
-    });
-
-    it('should migrate "all-views" by deleting (falls back to default true)', async () => {
-      mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { preventSidebarSwipe: 'all-views' },
-      });
-      await manager.load();
-
-      expect(manager.getPluginSettings().preventSidebarSwipe).toBe(true);
-      expect(mockPlugin.saveData).toHaveBeenCalled();
-    });
-
-    it('should migrate "base-files" by deleting (falls back to default true)', async () => {
-      mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { preventSidebarSwipe: 'base-files' },
-      });
-      await manager.load();
-
-      expect(manager.getPluginSettings().preventSidebarSwipe).toBe(true);
-      expect(mockPlugin.saveData).toHaveBeenCalled();
-    });
-
-    it('should not migrate when already boolean true', async () => {
-      mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { preventSidebarSwipe: true },
-      });
-      await manager.load();
-
-      expect(manager.getPluginSettings().preventSidebarSwipe).toBe(true);
-      // The migration leaves booleans alone, but `true` is the default, so the
-      // generic cleaner strips the key and that save is the one seen here
-      expect(mockPlugin.saveData).toHaveBeenCalled();
-    });
-
-    it('should not migrate when already boolean false', async () => {
-      mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { preventSidebarSwipe: false },
-      });
-      await manager.load();
-
-      expect(manager.getPluginSettings().preventSidebarSwipe).toBe(false);
-      expect(mockPlugin.saveData).not.toHaveBeenCalled();
-    });
-  });
-
   describe('cleanupPluginSettings (via load)', () => {
     /** Stored plugin settings after load, or `undefined` once none remain */
     const savedPluginSettings = () =>
@@ -222,7 +168,7 @@ describe('PersistenceManager', () => {
           unknown
         >;
         expect(settings.openFileAction).toBeUndefined();
-        expect(settings.openOnTitle).toBe(false);
+        expect(settings.openFilesFromTitle).toBe(false);
         expect(savedPluginSettings()).toBeUndefined();
       }
     );
@@ -241,33 +187,28 @@ describe('PersistenceManager', () => {
 
     it('should strip a key whose value equals its default but keep one that differs', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { smartTimestamp: false, folderCommands: false },
+        pluginSettings: {
+          matchTimestampToSortOrder: false,
+          folderCommands: false,
+        },
       });
       await manager.load();
 
       expect(savedPluginSettings()).toEqual({ folderCommands: false });
     });
 
-    it('should run after the preventSidebarSwipe migration, not clobber it', async () => {
-      mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { preventSidebarSwipe: 'disabled' },
-      });
-      await manager.load();
-
-      // Stripping the stale string first would fall back to the default `true`
-      expect(manager.getPluginSettings().preventSidebarSwipe).toBe(false);
-      expect(savedPluginSettings()).toEqual({ preventSidebarSwipe: false });
-    });
-
     it('should strip a plugin setting stored with the wrong type', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        pluginSettings: { smartTimestamp: 'true', folderCommands: false },
+        pluginSettings: {
+          matchTimestampToSortOrder: 'true',
+          folderCommands: false,
+        },
       });
       await manager.load();
 
       const settings = manager.getPluginSettings();
       // Wrong-typed value discarded — falls back to the boolean default
-      expect(settings.smartTimestamp).toBe(false);
+      expect(settings.matchTimestampToSortOrder).toBe(false);
       expect(settings.folderCommands).toBe(false);
       expect(savedPluginSettings()).toEqual({ folderCommands: false });
     });
@@ -286,26 +227,26 @@ describe('PersistenceManager', () => {
     it('does not save when the resulting sparse object is unchanged', async () => {
       // Fresh manager already has an empty sparse pluginSettings ({}); setting
       // a value equal to its default produces the same {} — no genuine change.
-      await manager.setPluginSettings({ smartTimestamp: false });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: false });
 
       expect(mockPlugin.saveData).not.toHaveBeenCalled();
     });
 
     it('does not broadcast PLUGIN_SETTINGS_CHANGE when unchanged', async () => {
-      await manager.setPluginSettings({ smartTimestamp: false });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: false });
 
       expect(mockPlugin.app.workspace.trigger).not.toHaveBeenCalled();
     });
 
     it('still saves when the sparse object genuinely changes', async () => {
-      await manager.setPluginSettings({ smartTimestamp: true });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: true });
 
       expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
     });
 
     it('does not save a second identical call for the same non-default value', async () => {
-      await manager.setPluginSettings({ smartTimestamp: true });
-      await manager.setPluginSettings({ smartTimestamp: true });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: true });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: true });
 
       expect(mockPlugin.saveData).toHaveBeenCalledTimes(1);
     });
@@ -316,28 +257,28 @@ describe('PersistenceManager', () => {
   describe('setPluginSettings — change broadcast', () => {
     it('broadcasts exactly the keys that changed', async () => {
       await manager.setPluginSettings({
-        smartTimestamp: true,
+        matchTimestampToSortOrder: true,
         folderCommands: false,
       });
 
       expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
         PLUGIN_SETTINGS_CHANGE,
-        new Set(['smartTimestamp', 'folderCommands'])
+        new Set(['matchTimestampToSortOrder', 'folderCommands'])
       );
     });
 
     it('broadcasts a key a reset to its default removed from storage', async () => {
       await manager.setPluginSettings({
-        smartTimestamp: true,
+        matchTimestampToSortOrder: true,
         folderCommands: false,
       });
       vi.mocked(mockPlugin.app.workspace.trigger).mockClear();
 
-      await manager.setPluginSettings({ smartTimestamp: false });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: false });
 
       expect(mockPlugin.app.workspace.trigger).toHaveBeenCalledWith(
         PLUGIN_SETTINGS_CHANGE,
-        new Set(['smartTimestamp'])
+        new Set(['matchTimestampToSortOrder'])
       );
     });
   });
@@ -346,26 +287,26 @@ describe('PersistenceManager', () => {
     it('reports a key whose value differs', () => {
       expect(
         diffSparseSettingsKeys<PluginSettings>(
-          { smartTimestamp: true },
-          { smartTimestamp: false }
+          { matchTimestampToSortOrder: true },
+          { matchTimestampToSortOrder: false }
         )
-      ).toEqual(new Set(['smartTimestamp']));
+      ).toEqual(new Set(['matchTimestampToSortOrder']));
     });
 
     it('reports a key present on one side only, in either direction', () => {
       expect(
         diffSparseSettingsKeys<PluginSettings>(
-          { smartTimestamp: true },
+          { matchTimestampToSortOrder: true },
           { folderCommands: false }
         )
-      ).toEqual(new Set(['smartTimestamp', 'folderCommands']));
+      ).toEqual(new Set(['matchTimestampToSortOrder', 'folderCommands']));
     });
 
     it('reports nothing for equivalent objects, whatever their key order', () => {
       expect(
         diffSparseSettingsKeys<PluginSettings>(
-          { smartTimestamp: true, folderCommands: false },
-          { folderCommands: false, smartTimestamp: true }
+          { matchTimestampToSortOrder: true, folderCommands: false },
+          { folderCommands: false, matchTimestampToSortOrder: true }
         ).size
       ).toBe(0);
     });
@@ -373,12 +314,14 @@ describe('PersistenceManager', () => {
 
   describe('save', () => {
     it('should save sparse data to plugin', async () => {
-      await manager.setPluginSettings({ smartTimestamp: true });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: true });
 
       expect(mockPlugin.saveData).toHaveBeenCalled();
       // Saves only non-default values
       const savedData = (mockPlugin.saveData as Mock).mock.calls[0][0];
-      expect(savedData.pluginSettings).toEqual({ smartTimestamp: true });
+      expect(savedData.pluginSettings).toEqual({
+        matchTimestampToSortOrder: true,
+      });
     });
   });
 
@@ -391,22 +334,24 @@ describe('PersistenceManager', () => {
 
   describe('setPluginSettings', () => {
     it('should update plugin settings', async () => {
-      await manager.setPluginSettings({ smartTimestamp: true });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: true });
 
       const settings = manager.getPluginSettings();
-      expect(settings.smartTimestamp).toBe(true);
+      expect(settings.matchTimestampToSortOrder).toBe(true);
     });
 
     it('should only store non-default values', async () => {
       // Prime a non-default value first — setting it back to the default is a
       // real transition, which the unchanged-sparse-result early return must
       // still save (see the "does not save" describe block below).
-      await manager.setPluginSettings({ smartTimestamp: true });
-      await manager.setPluginSettings({ smartTimestamp: false });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: true });
+      await manager.setPluginSettings({ matchTimestampToSortOrder: false });
 
       const savedData = (mockPlugin.saveData as Mock).mock.calls[1][0];
-      // smartTimestamp: false is the default, so shouldn't be in sparse storage
-      expect(savedData.pluginSettings?.smartTimestamp).toBeUndefined();
+      // matchTimestampToSortOrder: false is the default, so shouldn't be in sparse storage
+      expect(
+        savedData.pluginSettings?.matchTimestampToSortOrder
+      ).toBeUndefined();
     });
 
     it('should save after updating', async () => {
@@ -598,12 +543,12 @@ describe('PersistenceManager', () => {
 
     it('should delete values with wrong type (string instead of number)', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { grid: { thumbnailSize: 'compact', cardSize: 400 } },
+        templates: { grid: { imageSize: 'compact', cardSize: 400 } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      expect(template).not.toHaveProperty('thumbnailSize');
+      expect(template).not.toHaveProperty('imageSize');
       expect(template?.cardSize).toBe(400);
     });
 
@@ -620,12 +565,19 @@ describe('PersistenceManager', () => {
 
     it('should delete values with wrong type (string instead of boolean)', async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { masonry: { showNoteContent: 'yes', cardSize: 400 } },
+        templates: {
+          masonry: {
+            showNoteContentIfPropertyUnavailable: 'yes',
+            cardSize: 400,
+          },
+        },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('masonry');
-      expect(template).not.toHaveProperty('showNoteContent');
+      expect(template).not.toHaveProperty(
+        'showNoteContentIfPropertyUnavailable'
+      );
       expect(template?.cardSize).toBe(400);
     });
 
@@ -646,13 +598,13 @@ describe('PersistenceManager', () => {
       // default-equal key — a second key proves the rest of the template survives.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
         templates: {
-          grid: { propertyNamePosition: 'invalid-mode', cardSize: 400 },
+          grid: { propertyNames: 'invalid-mode', cardSize: 400 },
         },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      expect(template).not.toHaveProperty('propertyNamePosition');
+      expect(template).not.toHaveProperty('propertyNames');
       expect(template?.cardSize).toBe(400);
     });
 
@@ -734,26 +686,26 @@ describe('PersistenceManager', () => {
       expect(template).toBeUndefined();
     });
 
-    it("should keep a template's non-default propertyNamePosition ('hide')", async () => {
+    it("should keep a template's non-default propertyNames ('hide')", async () => {
       // 'inline' is now the plain VIEW_DEFAULTS default, so 'hide' is a genuine
       // non-default choice and survives sparse cleanup like any other value.
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { grid: { propertyNamePosition: 'hide' } },
+        templates: { grid: { propertyNames: 'hide' } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      expect(template?.propertyNamePosition).toBe('hide');
+      expect(template?.propertyNames).toBe('hide');
     });
 
-    it("should drop a template's propertyNamePosition matching the default ('inline')", async () => {
+    it("should drop a template's propertyNames matching the default ('inline')", async () => {
       mockPlugin.loadData = vi.fn().mockResolvedValue({
-        templates: { grid: { propertyNamePosition: 'inline', cardSize: 400 } },
+        templates: { grid: { propertyNames: 'inline', cardSize: 400 } },
       });
       await manager.load();
 
       const template = manager.getSettingsTemplate('grid');
-      expect(template).not.toHaveProperty('propertyNamePosition');
+      expect(template).not.toHaveProperty('propertyNames');
       expect(template?.cardSize).toBe(400);
     });
 
@@ -957,10 +909,10 @@ describe('PersistenceManager — load drops an empty template', () => {
     const { plugin, manager } = managerLoading({ templates: { grid: {} } });
     await manager.load();
 
-    await manager.setPluginSettings({ smartTimestamp: true });
+    await manager.setPluginSettings({ matchTimestampToSortOrder: true });
 
     expect(plugin.saveData).toHaveBeenLastCalledWith({
-      pluginSettings: { smartTimestamp: true },
+      pluginSettings: { matchTimestampToSortOrder: true },
     });
   });
 });
@@ -997,12 +949,17 @@ describe('PersistenceManager — load validates plugin setting enums', () => {
 
   it('deletes a hand-edited DisplaySettings select value the dropdown never offers', async () => {
     const { plugin, manager } = managerLoading({
-      pluginSettings: { omitFirstLine: 'bogus', folderCommands: false },
+      pluginSettings: {
+        omitFirstLineInTextPreview: 'bogus',
+        folderCommands: false,
+      },
     });
 
     await manager.load();
 
-    expect(manager.getPluginSettings().omitFirstLine).toBe('ifMatchesTitle');
+    expect(manager.getPluginSettings().omitFirstLineInTextPreview).toBe(
+      'ifMatchesTitle'
+    );
     expect(plugin.saveData).toHaveBeenCalledWith({
       pluginSettings: { folderCommands: false },
     });

@@ -32,26 +32,6 @@ const PLUGIN_SETTINGS_KEYS = new Set(Object.keys(PLUGIN_SETTINGS));
 /** Expected runtime type for each PluginSettings key, computed once from PLUGIN_SETTINGS. */
 const PLUGIN_SETTINGS_TYPES = valueTypesOf(PLUGIN_SETTINGS);
 
-/**
- * Migrate a stale string `preventSidebarSwipe` ('disabled' / any other legacy
- * string) to the current boolean shape. Returns whether a migration ran.
- * Ordered against cleanupPluginSettings() at its call site in load().
- */
-function migratePreventSidebarSwipe(
-  settings: Record<string, unknown>
-): boolean {
-  const swipeVal = settings.preventSidebarSwipe;
-  if (typeof swipeVal !== 'string') return false;
-
-  if (swipeVal === 'disabled') {
-    settings.preventSidebarSwipe = false;
-  } else {
-    // Any other string maps to true (the default) — remove for sparse storage
-    delete settings.preventSidebarSwipe;
-  }
-  return true;
-}
-
 /** PluginSettings keys holding one of a fixed set of strings — every string key but the free-text ones, derived so a preset setting added without an entry below fails to compile. */
 type PresetPluginSettingKey = {
   [K in keyof PluginSettings]: string extends PluginSettings[K]
@@ -66,10 +46,10 @@ const VALID_PLUGIN_SETTINGS_VALUES: {
   readonly [K in PresetPluginSettingKey]: readonly PluginSettings[K][];
 } = {
   revealInNotebookNavigator: ['disable', 'files-folders', 'tags', 'all'],
-  omitFirstLine: OMIT_FIRST_LINE_PRESETS,
+  omitFirstLineInTextPreview: OMIT_FIRST_LINE_PRESETS,
   hideEmptyProperties: HIDE_EMPTY_PROPERTIES_PRESETS,
   trimLetterboxBars: VIEW_SCOPE_PRESETS,
-  coverNavigation: COVER_NAVIGATION_PRESETS,
+  coverNavigationMode: COVER_NAVIGATION_PRESETS,
 };
 
 /**
@@ -185,16 +165,7 @@ export class PersistenceManager {
       };
     }
 
-    let pluginSettingsDirty = migratePreventSidebarSwipe(
-      this.data.pluginSettings
-    );
-
-    // Must run AFTER the preventSidebarSwipe migration above: the cleaner would
-    // delete the stale string outright, silently reverting the user's choice to
-    // the default `true` instead of the `false` the migration maps 'disabled' to.
-    if (cleanupPluginSettings(this.data.pluginSettings)) {
-      pluginSettingsDirty = true;
-    }
+    let pluginSettingsDirty = cleanupPluginSettings(this.data.pluginSettings);
 
     // Clean up stale keys/values in templates
     let templatesDirty = false;

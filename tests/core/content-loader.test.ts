@@ -1004,7 +1004,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache
       );
 
@@ -1017,7 +1020,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: '  preview property  ' },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache
       );
 
@@ -1036,7 +1042,10 @@ describe('content-loader', () => {
           titleString: 'My Title',
         },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'always' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'always',
+        },
         textPreviewCache
       );
 
@@ -1053,7 +1062,10 @@ describe('content-loader', () => {
           titleString: 'My Title',
         },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         new WeakMap()
       );
 
@@ -1061,7 +1073,10 @@ describe('content-loader', () => {
         mockFile,
         mockApp,
         null,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         'myFile',
         'My Title'
       );
@@ -1077,7 +1092,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: pdfFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache
       );
 
@@ -1091,7 +1109,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: false, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: false,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache
       );
 
@@ -1112,7 +1133,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache
       );
 
@@ -1140,7 +1164,10 @@ describe('content-loader', () => {
           { file: file2, textPreviewData: 'preview2' },
         ],
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache
       );
 
@@ -1169,7 +1196,10 @@ describe('content-loader', () => {
       const done = loadTextPreviewsForEntries(
         entries,
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache
       );
       await flushMicrotasks();
@@ -1340,13 +1370,19 @@ describe('content-loader', () => {
       const promise1 = loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache2
       );
 
@@ -1359,7 +1395,7 @@ describe('content-loader', () => {
       expect(textPreviewCache2.get(mockFile)).toBe('preview text');
     });
 
-    it('should load independently for different omitFirstLine values', async () => {
+    it('should load independently for different omitFirstLineInTextPreview values', async () => {
       const textPreviewCache1 = new WeakMap<TFile, string>();
       const textPreviewCache2 = new WeakMap<TFile, string>();
 
@@ -1367,17 +1403,23 @@ describe('content-loader', () => {
         .mockResolvedValueOnce('full preview')
         .mockResolvedValueOnce('omitted preview');
 
-      // Launch concurrent loads with different omitFirstLine
+      // Launch concurrent loads with different omitFirstLineInTextPreview
       const promise1 = loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'always' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'always',
+        },
         textPreviewCache2
       );
 
@@ -1397,7 +1439,7 @@ describe('content-loader', () => {
         .mockResolvedValueOnce('preview with title A comparison')
         .mockResolvedValueOnce('preview with title B comparison');
 
-      // Launch concurrent loads with same omitFirstLine="ifMatchesTitle" but different titleStrings
+      // Launch concurrent loads with same omitFirstLineInTextPreview="ifMatchesTitle" but different titleStrings
       const promise1 = loadTextPreviewForEntry(
         {
           file: mockFile,
@@ -1406,7 +1448,10 @@ describe('content-loader', () => {
           titleString: 'Title A',
         },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
@@ -1417,7 +1462,10 @@ describe('content-loader', () => {
           titleString: 'Title B',
         },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         textPreviewCache2
       );
 
@@ -1439,7 +1487,7 @@ describe('content-loader', () => {
 
       mockPreviewUtils.loadNotePreview.mockResolvedValue('shared preview');
 
-      // Launch concurrent loads with same omitFirstLine="ifMatchesTitle" and same titleString
+      // Launch concurrent loads with same omitFirstLineInTextPreview="ifMatchesTitle" and same titleString
       const promise1 = loadTextPreviewForEntry(
         {
           file: mockFile,
@@ -1448,7 +1496,10 @@ describe('content-loader', () => {
           titleString: 'Same Title',
         },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         textPreviewCache1
       );
       const promise2 = loadTextPreviewForEntry(
@@ -1459,7 +1510,10 @@ describe('content-loader', () => {
           titleString: 'Same Title',
         },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         textPreviewCache2
       );
 
@@ -1512,7 +1566,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache1
       );
 
@@ -1524,7 +1581,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         textPreviewCache2
       );
 
@@ -1800,7 +1860,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache1
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(1);
@@ -1811,7 +1874,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache2
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
@@ -1830,7 +1896,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: fooFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         new WeakMap()
       );
 
@@ -1838,7 +1907,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: foobarFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         new WeakMap()
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(2);
@@ -1852,7 +1924,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: fooFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache3
       );
       expect(mockPreviewUtils.loadNotePreview).toHaveBeenCalledTimes(3);
@@ -1862,7 +1937,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: foobarFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache4
       );
       // Still 3 — foobar served from module cache
@@ -1905,7 +1983,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: 'first property' },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache1
       );
       expect(cache1.get(mockFile)).toBe('first property');
@@ -1914,7 +1995,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: 'second property' },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache2
       );
 
@@ -1935,7 +2019,10 @@ describe('content-loader', () => {
       const pending = loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache1
       );
 
@@ -1956,7 +2043,10 @@ describe('content-loader', () => {
       await loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache2
       );
 
@@ -1982,7 +2072,10 @@ describe('content-loader', () => {
       loadTextPreviewForEntry(
         { file: mockFile, textPreviewData: null },
         mockApp,
-        { showNoteContent: true, omitFirstLine: 'never' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        },
         cache
       );
 
@@ -2167,11 +2260,16 @@ describe('content-loader', () => {
 
     it('keeps only the two most recently written text previews per file', async () => {
       // Three first-line modes give three keys: a property value would resolve without a key at all
-      const load = (omitFirstLine: 'always' | 'ifMatchesTitle' | 'never') =>
+      const load = (
+        omitFirstLineInTextPreview: 'always' | 'ifMatchesTitle' | 'never'
+      ) =>
         loadTextPreviewForEntry(
           { file: mockFile, textPreviewData: null },
           mockApp,
-          { showNoteContent: true, omitFirstLine },
+          {
+            showNoteContentIfPropertyUnavailable: true,
+            omitFirstLineInTextPreview,
+          },
           new WeakMap()
         );
 

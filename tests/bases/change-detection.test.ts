@@ -791,7 +791,7 @@ describe('chooseRenderPath', () => {
     containerHasChildren: true,
     settingsChanged: false,
     propertySetUnchanged: true,
-    invertPropertyPairing: false,
+    invertPairingForProperty: false,
     formulasChanged: false,
     keepGroups: true,
   };
@@ -833,7 +833,7 @@ describe('chooseRenderPath', () => {
     ['in-place', NOTE_EDIT, { keepGroups: false }, 'full'],
     ['reorder', REORDER, { settingsChanged: false }, 'full'],
     ['reorder', REORDER, { propertySetUnchanged: false }, 'full'],
-    ['reorder', REORDER, { invertPropertyPairing: true }, 'full'],
+    ['reorder', REORDER, { invertPairingForProperty: true }, 'full'],
     ['reorder', REORDER, { orderUnchanged: false }, 'full'],
     ['reorder', REORDER, { hasChangedPaths: true }, 'full'],
     ['reorder', REORDER, { formulasChanged: true }, 'full'],
@@ -1152,18 +1152,18 @@ describe('rightSidePropertyPosition — CSS fast path', () => {
   });
 });
 
-describe('cardShadowHoverOnly — CSS fast path', () => {
+describe('showShadowOnHoverOnly — CSS fast path', () => {
   // The container class alone repaints every card's shadow; a full render would clear the caches and scroll a view past its first batch back to the top
   it('is CSS-only and leaves the settings hash alone', () => {
-    expect(CSS_ONLY_SETTINGS_KEYS.has('cardShadowHoverOnly')).toBe(true);
+    expect(CSS_ONLY_SETTINGS_KEYS.has('showShadowOnHoverOnly')).toBe(true);
     const before = computeRenderHashes(
       makeParams({
-        settings: makeSettings({ cardShadowHoverOnly: false }),
+        settings: makeSettings({ showShadowOnHoverOnly: false }),
       })
     );
     const after = computeRenderHashes(
       makeParams({
-        settings: makeSettings({ cardShadowHoverOnly: true }),
+        settings: makeSettings({ showShadowOnHoverOnly: true }),
       })
     );
     expect(after.settingsHash).toBe(before.settingsHash);
@@ -1187,9 +1187,9 @@ describe('embeddedHeight — render path', () => {
 describe('RENDER_INERT_PLUGIN_KEYS', () => {
   it.each([
     'fullScreen',
-    'preventSidebarSwipe',
+    'disableSidebarSwipe',
     'revealInNotebookNavigator',
-    'openRandomInNewTab',
+    'openRandomFileInNewTab',
     'folderCommands',
   ])('pins %s as render-inert', (key) => {
     expect(RENDER_INERT_PLUGIN_KEYS.has(key)).toBe(true);
@@ -1201,7 +1201,7 @@ describe('RENDER_INERT_PLUGIN_KEYS', () => {
       makeParams({
         settings: makeSettings({
           fullScreen: true,
-          preventSidebarSwipe: false,
+          disableSidebarSwipe: false,
           folderCommands: false,
         }),
       })
@@ -1218,27 +1218,37 @@ describe('anyChangeIsCssOnly / anyChangeIsRenderedDisplay', () => {
     expect(
       anyChangeIsRenderedDisplay(new Set(['dimImagesInDarkMode'] as const))
     ).toBe(false);
-    expect(anyChangeIsCssOnly(new Set(['omitFirstLine'] as const))).toBe(false);
     expect(
-      anyChangeIsRenderedDisplay(new Set(['omitFirstLine'] as const))
+      anyChangeIsCssOnly(new Set(['omitFirstLineInTextPreview'] as const))
+    ).toBe(false);
+    expect(
+      anyChangeIsRenderedDisplay(
+        new Set(['omitFirstLineInTextPreview'] as const)
+      )
     ).toBe(true);
   });
 
   it('answers false for a plugin key that is no display setting', () => {
-    const keys = new Set(['openOnTitle', 'smartTimestamp'] as const);
+    const keys = new Set([
+      'openFilesFromTitle',
+      'matchTimestampToSortOrder',
+    ] as const);
     expect(anyChangeIsCssOnly(keys)).toBe(false);
     expect(anyChangeIsRenderedDisplay(keys)).toBe(false);
   });
 
   // Truncation clips a value without changing its natural width, so a toggle redraws no card
   it('keeps Truncate long properties CSS-only', () => {
-    const keys = new Set(['truncatePropertyValues'] as const);
+    const keys = new Set(['truncateLongProperties'] as const);
     expect(anyChangeIsCssOnly(keys)).toBe(true);
     expect(anyChangeIsRenderedDisplay(keys)).toBe(false);
   });
 
   it('answers for a change set that mixes the two', () => {
-    const keys = new Set(['dimImagesInDarkMode', 'omitFirstLine'] as const);
+    const keys = new Set([
+      'dimImagesInDarkMode',
+      'omitFirstLineInTextPreview',
+    ] as const);
     expect(anyChangeIsCssOnly(keys)).toBe(true);
     expect(anyChangeIsRenderedDisplay(keys)).toBe(true);
   });

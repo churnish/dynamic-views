@@ -124,7 +124,7 @@ body.theme-light {
   'property-name-color',
   $selector: '.property-name, .property-name-inline'
 );
-// One setting for every property row: has-name/has-name-inline is set uniformly from settings.propertyNamePosition, so a split by whether a row shows its name would only restate that view setting.
+// One setting for every property row: has-name/has-name-inline is set uniformly from settings.propertyNames, so a split by whether a row shows its name would only restate that view setting.
 @include color-setting(
   'property-value-color',
   $selector: '.property',

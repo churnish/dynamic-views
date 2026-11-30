@@ -71,7 +71,7 @@ describe('applyDisplayStyles', () => {
   it('removes a toggle class once its setting turns off', () => {
     applyDisplayStyles([document], {
       ...DISPLAY_SETTINGS,
-      truncatePropertyValues: true,
+      truncateLongProperties: true,
     });
     expect(
       document.body.classList.contains('dynamic-views-truncate-property-values')
@@ -87,7 +87,7 @@ describe('applyDisplayStyles', () => {
   it('writes the truncate class while Truncate long properties is on', () => {
     applyDisplayStyles([document], {
       ...DISPLAY_SETTINGS,
-      truncatePropertyValues: true,
+      truncateLongProperties: true,
     });
     expect(
       document.body.classList.contains('dynamic-views-truncate-property-values')
@@ -191,7 +191,7 @@ describe('clearDisplayStyles', () => {
     // did nothing.
     applyDisplayStyles([document], {
       ...DISPLAY_SETTINGS,
-      truncatePropertyValues: true,
+      truncateLongProperties: true,
       showFileTypeBadge: true,
       trimLetterboxBars: 'both',
     });

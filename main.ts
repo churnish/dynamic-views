@@ -542,7 +542,7 @@ export default class DynamicViews extends Plugin {
   private async openRandomFileFromBase(evt: MouseEvent | null): Promise<void> {
     closeAllViewers();
     const openInNewTab =
-      this.persistenceManager.getPluginSettings().openRandomInNewTab;
+      this.persistenceManager.getPluginSettings().openRandomFileInNewTab;
     await openRandomFile(this.app, evt, openInNewTab);
   }
 

@@ -202,9 +202,9 @@ describe('property-extraction', () => {
     const dateFormat = {
       dateFormat: 'YYYY-MM-DD',
       timeFormat: 'HH:mm',
-      datetimeFormat: 'YYYY-MM-DD HH:mm',
-      timestampRecentShort: true,
-      timestampPastShort: true,
+      dateTimeFormat: 'YYYY-MM-DD HH:mm',
+      shortenRecentTimestamps: true,
+      shortenPastTimestamps: true,
     };
 
     const read = (propertyString: string) =>

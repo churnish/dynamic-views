@@ -815,7 +815,7 @@ Regular text`;
       expect(sanitizeForTextPreview(input, 'never')).toContain('padding line');
     });
 
-    it('should omit first line when omitFirstLine is always', () => {
+    it('should omit first line when omitFirstLineInTextPreview is always', () => {
       const input = `First line
 Second line
 Third line`;
@@ -853,7 +853,7 @@ Content here`;
       expect(result).toBe('Different Title Content here');
     });
 
-    it('should never omit first line when omitFirstLine is never', () => {
+    it('should never omit first line when omitFirstLineInTextPreview is never', () => {
       const input = `My File
 Content here`;
       const result = sanitizeForTextPreview(input, 'never', 'My File');
@@ -994,7 +994,10 @@ Tail text.`;
         mockFile,
         mockApp,
         'Property description',
-        { showNoteContent: true, omitFirstLine: 'never' }
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        }
       );
 
       expect(result).toBe('Property description');
@@ -1002,8 +1005,8 @@ Tail text.`;
 
     it('should return property value if valid number', async () => {
       const result = await loadNotePreview(mockFile, mockApp, 42, {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('42');
@@ -1014,7 +1017,10 @@ Tail text.`;
         mockFile,
         mockApp,
         '  Property value  ',
-        { showNoteContent: true, omitFirstLine: 'never' }
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        }
       );
 
       expect(result).toBe('Property value');
@@ -1024,8 +1030,8 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('File content');
@@ -1036,8 +1042,8 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, undefined, {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('File content');
@@ -1047,8 +1053,8 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, '', {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('File content');
@@ -1058,8 +1064,8 @@ Tail text.`;
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue('File content');
 
       const result = await loadNotePreview(mockFile, mockApp, '   ', {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('File content');
@@ -1067,20 +1073,20 @@ Tail text.`;
 
     it('should return empty string when no property and fallback disabled', async () => {
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContent: false,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: false,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('');
     });
 
-    it('should pass omitFirstLine always to sanitizeForTextPreview', async () => {
+    it('should pass omitFirstLineInTextPreview always to sanitizeForTextPreview', async () => {
       mockApp.vault.cachedRead = vi.fn().mockResolvedValue(`First line
 Second line`);
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContent: true,
-        omitFirstLine: 'always',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'always',
       });
 
       expect(result).toBe('Second line');
@@ -1094,7 +1100,10 @@ Content`);
         mockFile,
         mockApp,
         null,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         'My File'
       );
 
@@ -1109,7 +1118,10 @@ Content`);
         mockFile,
         mockApp,
         null,
-        { showNoteContent: true, omitFirstLine: 'ifMatchesTitle' },
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'ifMatchesTitle',
+        },
         undefined,
         'Title Here'
       );
@@ -1127,8 +1139,8 @@ title: Test
 **Bold** and *italic* text`);
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).not.toContain('**');
@@ -1145,8 +1157,8 @@ title: Test
 
       await expect(
         loadNotePreview(mockFile, mockApp, null, {
-          showNoteContent: true,
-          omitFirstLine: 'never',
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
         })
       ).rejects.toThrow('Read failed');
     });
@@ -1158,7 +1170,10 @@ title: Test
         mockFile,
         mockApp,
         'Property value',
-        { showNoteContent: true, omitFirstLine: 'never' }
+        {
+          showNoteContentIfPropertyUnavailable: true,
+          omitFirstLineInTextPreview: 'never',
+        }
       );
 
       expect(result).toBe('Property value');
@@ -1167,8 +1182,8 @@ title: Test
 
     it('should handle number 0 as valid property value', async () => {
       const result = await loadNotePreview(mockFile, mockApp, 0, {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('0');
@@ -1180,8 +1195,8 @@ title: Test
         .mockResolvedValue('Line one\nLine two\n\n\nLine three');
 
       const result = await loadNotePreview(mockFile, mockApp, null, {
-        showNoteContent: true,
-        omitFirstLine: 'never',
+        showNoteContentIfPropertyUnavailable: true,
+        omitFirstLineInTextPreview: 'never',
       });
 
       expect(result).toBe('Line one Line two Line three');

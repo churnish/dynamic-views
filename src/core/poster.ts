@@ -81,7 +81,7 @@ function dismissPosterReveal(cardEl: HTMLElement): void {
 export function handlePosterTapReveal(
   e: MouseEvent,
   cardEl: HTMLElement,
-  openOnTitle: boolean
+  openFilesFromTitle: boolean
 ): boolean {
   if (!cardEl.querySelector('.card-poster')) return false;
 
@@ -103,7 +103,8 @@ export function handlePosterTapReveal(
   const isInteractive = target.closest(INTERACTIVE_SELECTOR);
   const win = getOwnerWindow(cardEl);
   const hasTextSelection = (win.getSelection()?.toString().length ?? 0) > 0;
-  const isTextTarget = openOnTitle && target.closest(TEXT_TARGET_SELECTOR);
+  const isTextTarget =
+    openFilesFromTitle && target.closest(TEXT_TARGET_SELECTOR);
 
   if (!isInteractive && !isTextTarget && !hasTextSelection) {
     e.stopPropagation();

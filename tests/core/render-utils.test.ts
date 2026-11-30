@@ -16,9 +16,9 @@ describe('render-utils', () => {
     ): TimestampFormatSettings => ({
       dateFormat: 'YYYY-MM-DD',
       timeFormat: 'HH:mm',
-      datetimeFormat: 'YYYY-MM-DD, HH:mm',
-      timestampRecentShort: true,
-      timestampPastShort: true,
+      dateTimeFormat: 'YYYY-MM-DD, HH:mm',
+      shortenRecentTimestamps: true,
+      shortenPastTimestamps: true,
       ...overrides,
     });
 
@@ -88,8 +88,8 @@ describe('render-utils', () => {
 
     it('should format styled timestamps as full datetime when settings disabled', () => {
       const format = makeFormat({
-        timestampRecentShort: false,
-        timestampPastShort: false,
+        shortenRecentTimestamps: false,
+        shortenPastTimestamps: false,
       });
 
       const now = Date.now();
@@ -145,7 +145,7 @@ describe('render-utils', () => {
     });
 
     it('should show full datetime for older timestamps when past shortening is off', () => {
-      const format = makeFormat({ timestampPastShort: false });
+      const format = makeFormat({ shortenPastTimestamps: false });
 
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
@@ -155,7 +155,7 @@ describe('render-utils', () => {
     });
 
     it('should show full datetime for today when recent shortening is off', () => {
-      const format = makeFormat({ timestampRecentShort: false });
+      const format = makeFormat({ shortenRecentTimestamps: false });
 
       const now = Date.now();
       const result = formatTimestamp(now - 1000, format, false, true);
@@ -173,7 +173,7 @@ describe('render-utils', () => {
         const format = makeFormat({
           dateFormat: '',
           timeFormat: '',
-          datetimeFormat: '',
+          dateTimeFormat: '',
         });
 
         expect(formatTimestamp(timestamp, format, isDateOnly, styled)).toBe(
@@ -240,14 +240,14 @@ describe('render-utils', () => {
       overrides: Partial<ResolvedSettings> = {}
     ): ResolvedSettings =>
       ({
-        smartTimestamp: false,
+        matchTimestampToSortOrder: false,
         createdTimeProperty: '',
         modifiedTimeProperty: '',
         ...overrides,
       }) as ResolvedSettings;
 
-    it('should return true for hardcoded names regardless of smartTimestamp', () => {
-      const settings = makeSettings({ smartTimestamp: false });
+    it('should return true for hardcoded names regardless of matchTimestampToSortOrder', () => {
+      const settings = makeSettings({ matchTimestampToSortOrder: false });
       expect(isTimestampProperty('file.mtime', settings)).toBe(true);
       expect(isTimestampProperty('file.ctime', settings)).toBe(true);
       expect(isTimestampProperty('modified time', settings)).toBe(true);
@@ -255,9 +255,9 @@ describe('render-utils', () => {
     });
 
     // Match timestamp to sort order governs only the switch to whichever timestamp the view sorts by
-    it('should return true for custom names when smartTimestamp is OFF', () => {
+    it('should return true for custom names when matchTimestampToSortOrder is OFF', () => {
       const settings = makeSettings({
-        smartTimestamp: false,
+        matchTimestampToSortOrder: false,
         createdTimeProperty: 'ctd',
         modifiedTimeProperty: 'upd',
       });
@@ -265,9 +265,9 @@ describe('render-utils', () => {
       expect(isTimestampProperty('upd', settings)).toBe(true);
     });
 
-    it('should return true for custom names when smartTimestamp is ON', () => {
+    it('should return true for custom names when matchTimestampToSortOrder is ON', () => {
       const settings = makeSettings({
-        smartTimestamp: true,
+        matchTimestampToSortOrder: true,
         createdTimeProperty: 'ctd',
         modifiedTimeProperty: 'upd',
       });
@@ -275,9 +275,9 @@ describe('render-utils', () => {
       expect(isTimestampProperty('upd', settings)).toBe(true);
     });
 
-    it('should return true for note.-prefixed custom names when smartTimestamp is ON', () => {
+    it('should return true for note.-prefixed custom names when matchTimestampToSortOrder is ON', () => {
       const settings = makeSettings({
-        smartTimestamp: true,
+        matchTimestampToSortOrder: true,
         createdTimeProperty: 'ctd',
         modifiedTimeProperty: 'upd',
       });
@@ -287,7 +287,7 @@ describe('render-utils', () => {
 
     it('should return true when both property and setting have note. prefix', () => {
       const settings = makeSettings({
-        smartTimestamp: true,
+        matchTimestampToSortOrder: true,
         createdTimeProperty: 'note.created',
         modifiedTimeProperty: 'note.modified',
       });
@@ -296,9 +296,9 @@ describe('render-utils', () => {
       expect(isTimestampProperty('note.modified', settings)).toBe(true);
     });
 
-    it('should return false for unrelated properties when smartTimestamp is ON', () => {
+    it('should return false for unrelated properties when matchTimestampToSortOrder is ON', () => {
       const settings = makeSettings({
-        smartTimestamp: true,
+        matchTimestampToSortOrder: true,
         createdTimeProperty: 'ctd',
         modifiedTimeProperty: 'upd',
       });

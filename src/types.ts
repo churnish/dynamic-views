@@ -50,40 +50,40 @@ export interface DisplaySettings {
   // Title
   showFileTypeBadge: boolean;
   // Text preview
-  omitFirstLine: OmitFirstLineMode;
+  omitFirstLineInTextPreview: OmitFirstLineMode;
   // Properties
   listSeparator: string;
   hideMissingProperties: boolean;
   hideEmptyProperties: HideEmptyMode;
-  truncatePropertyValues: boolean;
+  truncateLongProperties: boolean;
   // Dates
   dateFormat: string;
   timeFormat: string;
-  datetimeFormat: string;
-  timestampRecentShort: boolean;
-  timestampPastShort: boolean;
+  dateTimeFormat: string;
+  shortenRecentTimestamps: boolean;
+  shortenPastTimestamps: boolean;
   // Images
-  imageViewerDisabled: boolean;
+  disableImageViewer: boolean;
   dimImagesInDarkMode: boolean;
   disableImageNavigation: boolean;
   // Poster
-  disableImageZoom: boolean;
+  disableHoverZoom: boolean;
   trimLetterboxBars: ViewScopePreset;
   // Cover
-  coverNavigation: CoverNavigationPreset;
+  coverNavigationMode: CoverNavigationPreset;
 }
 
 /** Plugin-level settings (settings tab only, not per-view) */
 export interface PluginSettings extends DisplaySettings {
-  openOnTitle: boolean;
-  openRandomInNewTab: boolean;
-  smartTimestamp: boolean;
+  openFilesFromTitle: boolean;
+  openRandomFileInNewTab: boolean;
+  matchTimestampToSortOrder: boolean;
   createdTimeProperty: string;
   modifiedTimeProperty: string;
-  preventSidebarSwipe: boolean;
+  disableSidebarSwipe: boolean;
   revealInNotebookNavigator: RevealInNotebookNavigatorPreset;
-  showYoutubeThumbnails: boolean;
-  showCardLinkCovers: boolean;
+  showYouTubeThumbnails: boolean;
+  showCardLinkImages: boolean;
   folderCommands: boolean;
   fullScreen: boolean;
 }
@@ -111,69 +111,69 @@ export interface ViewDefaults {
   titleProperty: string;
   titleLines: number;
   titleColor: TextColorPreset;
-  titleColorCustom: string;
+  titleCustomColor: string;
   titleColorProperty: string;
   iconProperty: string;
   iconPosition: 'left' | 'top' | 'title';
   iconColor: TextColorPreset;
-  iconColorCustom: string;
+  iconCustomColor: string;
   iconColorProperty: string;
   subtitleProperty: string;
   subtitlePosition: 'above' | 'below';
   subtitleLines: number;
   subtitleColor: TextColorPreset;
-  subtitleColorCustom: string;
+  subtitleCustomColor: string;
   subtitleColorProperty: string;
   // Text preview
   textPreviewProperty: string;
-  showNoteContent: boolean;
+  showNoteContentIfPropertyUnavailable: boolean;
   textPreviewLines: number;
   textPreviewColor: TextColorPreset;
-  textPreviewColorCustom: string;
+  textPreviewCustomColor: string;
   textPreviewColorProperty: string;
   // Image
   imageProperty: string;
   showFileImages: 'always' | 'if-unavailable' | 'never';
   imageFormat: 'thumbnail' | 'cover' | 'poster' | 'backdrop';
-  posterDisplayMode: 'fade' | 'overlay';
+  imageDisplayMode: 'fade' | 'overlay';
   tint: 'dark' | 'light' | 'adapt';
-  posterInteractToShowDetails: boolean;
-  thumbnailSize: number;
+  interactToShowDetails: boolean;
+  imageSize: number;
   imagePosition: 'left' | 'right' | 'top' | 'bottom';
   imageFit: 'crop' | 'contain';
   imageRatio: number;
   // Properties
-  propertyNamePosition: 'hide' | 'inline' | 'above';
+  propertyNames: 'hide' | 'inline' | 'above';
   propertyNameColor: TextColorPreset;
-  propertyNameColorCustom: string;
+  customPropertyNameColor: string;
   propertyNameColorProperty: string;
   propertyValueColor: TextColorPreset;
-  propertyValueColorCustom: string;
+  customPropertyValueColor: string;
   propertyValueColorProperty: string;
   showPropertiesSideBySide: boolean;
   rightSidePropertyPosition: 'left' | 'column' | 'right';
-  invertPropertyPairing: string;
+  invertPairingForProperty: string;
   urlProperty: string;
   // Card
   cardBackgroundColor: CardBackgroundPreset;
-  cardBackgroundColorCustom: string;
+  cardCustomBackgroundColor: string;
   cardBackgroundColorProperty: string;
   cardBorderColor: TextColorPreset;
-  cardBorderColorCustom: string;
+  customBorderColor: string;
   cardBorderColorProperty: string;
   cardBorderThickness: number;
   cardShadowDepth: ShadowDepthPreset;
-  cardShadowHoverOnly: boolean;
+  showShadowOnHoverOnly: boolean;
   cardShadowColor: ShadowColorPreset;
-  cardShadowColorCustom: string;
+  customShadowColor: string;
   cardShadowColorProperty: string;
   // Other
   minimumColumns: 1 | 2;
   cardGap: number;
   embeddedHeight: number;
   viewBackgroundColor: ViewBackgroundPreset;
-  viewBackgroundColorCustom: string;
-  cssclasses: string;
+  viewCustomBackgroundColor: string;
+  cssClasses: string;
 }
 
 /** Fully resolved settings — the merge of PluginSettings + ViewDefaults */

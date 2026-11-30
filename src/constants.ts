@@ -75,27 +75,27 @@ export const DISPLAY_SETTINGS: DisplaySettings = {
   // Title
   showFileTypeBadge: false,
   // Text preview
-  omitFirstLine: 'ifMatchesTitle',
+  omitFirstLineInTextPreview: 'ifMatchesTitle',
   // Properties
   listSeparator: '',
   hideMissingProperties: false,
   hideEmptyProperties: 'names-hidden',
-  truncatePropertyValues: false,
+  truncateLongProperties: false,
   // Dates
   dateFormat: '',
   timeFormat: '',
-  datetimeFormat: '',
-  timestampRecentShort: false,
-  timestampPastShort: false,
+  dateTimeFormat: '',
+  shortenRecentTimestamps: false,
+  shortenPastTimestamps: false,
   // Images
-  imageViewerDisabled: false,
+  disableImageViewer: false,
   dimImagesInDarkMode: false,
   disableImageNavigation: false,
   // Poster
-  disableImageZoom: false,
+  disableHoverZoom: false,
   trimLetterboxBars: 'masonry',
   // Cover
-  coverNavigation: 'scrub',
+  coverNavigationMode: 'scrub',
 };
 
 /** Every DisplaySettings key, in table order. */
@@ -103,16 +103,16 @@ export const DISPLAY_SETTING_KEYS: readonly (keyof DisplaySettings)[] =
   Object.keys(DISPLAY_SETTINGS) as (keyof DisplaySettings)[];
 
 export const PLUGIN_SETTINGS: PluginSettings = {
-  openOnTitle: false,
-  openRandomInNewTab: true,
-  smartTimestamp: false,
+  openFilesFromTitle: false,
+  openRandomFileInNewTab: true,
+  matchTimestampToSortOrder: false,
   // Empty reads as the file's own file.ctime and file.mtime (resolveCreatedTimeProperty, resolveModifiedTimeProperty), never a Bases display name, which changes with the app language
   createdTimeProperty: '',
   modifiedTimeProperty: '',
-  preventSidebarSwipe: true,
+  disableSidebarSwipe: true,
   revealInNotebookNavigator: 'disable',
-  showYoutubeThumbnails: true,
-  showCardLinkCovers: true,
+  showYouTubeThumbnails: true,
+  showCardLinkImages: true,
   folderCommands: true,
   fullScreen: true,
   ...DISPLAY_SETTINGS,
@@ -154,63 +154,63 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   titleProperty: '',
   titleLines: 2,
   titleColor: 'normal',
-  titleColorCustom: '',
+  titleCustomColor: '',
   titleColorProperty: '',
   iconProperty: '',
   iconPosition: 'top',
   // Matches titleColor: a deliberately colored title no longer tints the icon
   // unless the icon is set to match.
   iconColor: 'normal',
-  iconColorCustom: '',
+  iconCustomColor: '',
   iconColorProperty: '',
   subtitleProperty: '',
   subtitlePosition: 'below',
   subtitleLines: 2,
   subtitleColor: 'faint',
-  subtitleColorCustom: '',
+  subtitleCustomColor: '',
   subtitleColorProperty: '',
   // Text preview
   textPreviewProperty: '',
-  showNoteContent: true,
+  showNoteContentIfPropertyUnavailable: true,
   textPreviewLines: 5,
   textPreviewColor: 'muted',
-  textPreviewColorCustom: '',
+  textPreviewCustomColor: '',
   textPreviewColorProperty: '',
   // Image
   imageProperty: '',
   showFileImages: 'always',
   imageFormat: 'thumbnail',
-  posterDisplayMode: 'fade',
+  imageDisplayMode: 'fade',
   tint: 'adapt',
-  posterInteractToShowDetails: false,
-  thumbnailSize: 80,
+  interactToShowDetails: false,
+  imageSize: 80,
   imagePosition: 'right',
   imageFit: 'crop',
   imageRatio: 1.0,
   // Properties
-  propertyNamePosition: 'inline',
+  propertyNames: 'inline',
   propertyNameColor: 'faint',
-  propertyNameColorCustom: '',
+  customPropertyNameColor: '',
   propertyNameColorProperty: '',
   propertyValueColor: 'muted',
-  propertyValueColorCustom: '',
+  customPropertyValueColor: '',
   propertyValueColorProperty: '',
   showPropertiesSideBySide: false,
   rightSidePropertyPosition: 'column',
-  invertPropertyPairing: '',
+  invertPairingForProperty: '',
   urlProperty: '',
   // Card
   cardBackgroundColor: 'flat',
-  cardBackgroundColorCustom: '',
+  cardCustomBackgroundColor: '',
   cardBackgroundColorProperty: '',
   cardBorderColor: 'faint',
-  cardBorderColorCustom: '',
+  customBorderColor: '',
   cardBorderColorProperty: '',
   cardBorderThickness: 1,
   cardShadowDepth: 'none',
-  cardShadowHoverOnly: false,
+  showShadowOnHoverOnly: false,
   cardShadowColor: 'default',
-  cardShadowColorCustom: '',
+  customShadowColor: '',
   cardShadowColorProperty: '',
   // View
   minimumColumns: 1 as const,
@@ -218,8 +218,8 @@ export const VIEW_DEFAULTS: ViewDefaults = {
   // 800 matches Obsidian's own cap on embedded search queries (app.css `.internal-query .search-result-container`): a card list has no natural height, so an uncapped embed grows the note unbounded (#435). Clearing the field lifts the cap, matching native Bases embeds, which carry none
   embeddedHeight: 800,
   viewBackgroundColor: 'default',
-  viewBackgroundColorCustom: '',
-  cssclasses: '',
+  viewCustomBackgroundColor: '',
+  cssClasses: '',
 };
 
 /** Masonry defaults to 2 minimum columns; all other view types default to 1. */
@@ -269,7 +269,7 @@ export function effectiveViewDefaults(viewKind?: ViewKind): ViewDefaults {
   };
 }
 
-// posterInteractToShowDetails excluded — toggling requires re-render to wire hover intent + tap handlers
+// interactToShowDetails excluded — toggling requires re-render to wire hover intent + tap handlers
 // embeddedHeight excluded — although its cap is only a CSS variable, it resizes the pane, which Masonry's virtual scroll and Grid's content-visibility gating both read, so it needs the normal render path
 // cardBorderThickness excluded — it resizes the CARD, feeding the cover, poster and backdrop insets, which Masonry's virtual scroll and Grid's content-visibility gating both read through card size, so it needs the normal render path. Measured: listing it here saved nothing anyway — a thickness change rebuilt every card either way, where a genuinely CSS-only key reuses them all.
 // Members are typed so a typo fails to compile rather than silently routing that
@@ -287,8 +287,8 @@ export const NON_COLOR_CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
 >([
   'textPreviewLines',
   'imageRatio',
-  'thumbnailSize',
-  'posterDisplayMode',
+  'imageSize',
+  'imageDisplayMode',
   'tint',
   'imageFit',
   // Both surviving values leave the subtitle a sibling of .card-title inside
@@ -298,7 +298,7 @@ export const NON_COLOR_CSS_ONLY_SETTINGS_KEYS: ReadonlySet<string> = new Set<
   // The class swap alone re-lays out every pair — no card DOM changes.
   'rightSidePropertyPosition',
   // The class swap alone repaints every card's shadow — no card DOM changes.
-  'cardShadowHoverOnly',
+  'showShadowOnHoverOnly',
 ]);
 
 /** Custom event dispatched when plugin-level settings change */

@@ -287,7 +287,7 @@ function modeClassGroup(
   return values.map((value) => `${prefix}${value}`);
 }
 
-const POSTER_MODE_CLASSES = modeClassGroup('posterDisplayMode', 'poster-mode-');
+const POSTER_MODE_CLASSES = modeClassGroup('imageDisplayMode', 'poster-mode-');
 const TINT_CLASSES = modeClassGroup('tint', 'tint-');
 const IMAGE_FIT_CLASSES = modeClassGroup('imageFit', 'image-fit-');
 const SUBTITLE_POSITION_CLASSES = modeClassGroup(
@@ -353,14 +353,14 @@ interface LineAndModeValues {
   subtitleLines?: number;
   textPreviewLines?: number;
   imageRatio?: number;
-  thumbnailSize?: number;
+  imageSize?: number;
   cardBorderThickness?: number;
-  posterDisplayMode?: 'fade' | 'overlay';
+  imageDisplayMode?: 'fade' | 'overlay';
   tint?: 'dark' | 'light' | 'adapt';
   imageFit?: 'crop' | 'contain';
   subtitlePosition?: 'above' | 'below';
   rightSidePropertyPosition?: ViewDefaults['rightSidePropertyPosition'];
-  cardShadowHoverOnly?: boolean;
+  showShadowOnHoverOnly?: boolean;
   /* Full-render path only: each position parents the marker row differently, so
      a class written ahead of the rebuild would describe DOM that does not exist
      yet. */
@@ -406,10 +406,10 @@ function applyLineAndModeVariables(
     el.style.setProperty(IMAGE_ASPECT_RATIO_VAR, String(values.imageRatio));
   }
 
-  if (values.thumbnailSize !== undefined) {
+  if (values.imageSize !== undefined) {
     el.style.setProperty(
       '--dynamic-views-thumbnail-size',
-      `${values.thumbnailSize}px`
+      `${values.imageSize}px`
     );
   }
 
@@ -425,11 +425,11 @@ function applyLineAndModeVariables(
   // Every swap below runs on every onDataUpdated(), so swapExclusiveClass compares
   // before touching classList — an unconditional remove+add would invalidate
   // style for every card below.
-  if (values.posterDisplayMode !== undefined) {
+  if (values.imageDisplayMode !== undefined) {
     swapExclusiveClass(
       el,
       POSTER_MODE_CLASSES,
-      `poster-mode-${values.posterDisplayMode}`
+      `poster-mode-${values.imageDisplayMode}`
     );
   }
 
@@ -466,10 +466,10 @@ function applyLineAndModeVariables(
   }
 
   // A forced toggle writes no class attribute when the class already matches, so an unchanged pass leaves the tree clean like the swaps above.
-  if (values.cardShadowHoverOnly !== undefined) {
+  if (values.showShadowOnHoverOnly !== undefined) {
     el.classList.toggle(
       'dynamic-views-card-shadow-hover-only',
-      values.cardShadowHoverOnly
+      values.showShadowOnHoverOnly
     );
   }
 }
@@ -611,14 +611,14 @@ export function applyViewContainerStyles(
     subtitleLines: settings.subtitleLines,
     textPreviewLines: settings.textPreviewLines,
     imageRatio: settings.imageRatio,
-    thumbnailSize: settings.thumbnailSize,
+    imageSize: settings.imageSize,
     cardBorderThickness: settings.cardBorderThickness,
-    posterDisplayMode: settings.posterDisplayMode,
+    imageDisplayMode: settings.imageDisplayMode,
     tint: settings.tint,
     imageFit: settings.imageFit,
     subtitlePosition: settings.subtitlePosition,
     rightSidePropertyPosition: settings.rightSidePropertyPosition,
-    cardShadowHoverOnly: settings.cardShadowHoverOnly,
+    showShadowOnHoverOnly: settings.showShadowOnHoverOnly,
     // Through the same resolver the cards use, so the class never says `title`
     // over a view whose cards all stacked their glyph instead. titleProperty is
     // the view-level stand-in for the per-card hasTitle: readBasesSettings blanks
@@ -631,14 +631,14 @@ export function applyViewContainerStyles(
     ),
   });
 
-  // Not the raw setting: the JS regime is `settings.openOnTitle && !!displayTitle`
+  // Not the raw setting: the JS regime is `settings.openFilesFromTitle && !!displayTitle`
   // per card (see renderCard), and resolveTitleDisplay leaves displayTitle empty
   // only when titleProperty is unset — which is a view-level fact. A titleless
   // view renders no title link at all, so it must get the open-on-card text
   // selection, cursors and hover affordance however the plugin setting is set.
   applyOpenFileActionClass(
     container,
-    settings.openOnTitle && !!settings.titleProperty
+    settings.openFilesFromTitle && !!settings.titleProperty
   );
 
   // Declared here rather than in the edge-inset block below: the color, chrome
@@ -663,7 +663,7 @@ export function applyViewContainerStyles(
       scrollEl,
       VIEW_BACKGROUND_SETTING,
       settings.viewBackgroundColor,
-      settings.viewBackgroundColorCustom
+      settings.viewCustomBackgroundColor
     );
 
     // Written outside embeds too: the cap rule matches only under EMBED_HOST_CLASS, so the value is inert there and needs no embed check of its own. Parsed again because an absent key resolves to the template's raw number, which data.json lets a hand edit make fractional or negative.
@@ -764,10 +764,7 @@ export function applyViewContainerStyles(
   // Stays here rather than in applyLineAndModeVariables: the CSS fast-path pairs
   // this toggle with clip/reset transitions that have no counterpart on the
   // full-render path, where cards are rebuilt from scratch anyway.
-  container.classList.toggle(
-    'poster-static',
-    !settings.posterInteractToShowDetails
-  );
+  container.classList.toggle('poster-static', !settings.interactToShowDetails);
 }
 
 /**
@@ -788,7 +785,7 @@ export function applyViewContainerStyles(
  * wrapper below: the stylesheet caps only a wrapper carrying it, so the next
  * view type starts uncapped. The cap value goes too: inert once the class is
  * gone, but nothing else ever removes it from the reused element. The per-view
- * cssclasses go as well, so they cannot restyle whatever renders next.
+ * CSS classes go as well, so they cannot restyle whatever renders next.
  */
 export function clearViewContainerStyles(container: HTMLElement): void {
   const scrollEl = container.closest<HTMLElement>('.bases-view');
@@ -871,10 +868,10 @@ export function applyCssOnlySettings(
   // Same repair the cleanup path resets an invalid stored value through,
   // falling back to VIEW_DEFAULTS so the fallback here can never drift from
   // the declared default.
-  const posterDisplayMode = repairEnumValue(
-    'posterDisplayMode',
-    config.get('posterDisplayMode')
-  ) as ViewDefaults['posterDisplayMode'];
+  const imageDisplayMode = repairEnumValue(
+    'imageDisplayMode',
+    config.get('imageDisplayMode')
+  ) as ViewDefaults['imageDisplayMode'];
   const tint = repairEnumValue(
     'tint',
     config.get('tint')
@@ -901,15 +898,15 @@ export function applyCssOnlySettings(
     subtitleLines: getNumber('subtitleLines'),
     textPreviewLines,
     imageRatio: getNumber('imageRatio'),
-    thumbnailSize: getNumber('thumbnailSize'),
+    imageSize: getNumber('imageSize'),
     cardBorderThickness: getNumber('cardBorderThickness'),
-    posterDisplayMode,
+    imageDisplayMode,
     tint,
     imageFit,
     subtitlePosition,
     rightSidePropertyPosition,
-    // Tested against `true`, as posterInteractToShowDetails is below: an absent key writes the class off, the default.
-    cardShadowHoverOnly: config.get('cardShadowHoverOnly') === true,
+    // Tested against `true`, as interactToShowDetails is below: an absent key writes the class off, the default.
+    showShadowOnHoverOnly: config.get('showShadowOnHoverOnly') === true,
   });
 
   // Recorded outside the poster-static branch too, so re-entering static mode
@@ -938,7 +935,7 @@ export function applyCssOnlySettings(
   const wasStatic = containerEl.classList.contains('poster-static');
   containerEl.classList.toggle(
     'poster-static',
-    config.get('posterInteractToShowDetails') !== true
+    config.get('interactToShowDetails') !== true
   );
   const isStatic = containerEl.classList.contains('poster-static');
 
@@ -951,7 +948,7 @@ export function applyCssOnlySettings(
     } else {
       resetPosterClipping([...posterCards]);
     }
-  } else if (isStatic && prevMode !== null && posterDisplayMode !== prevMode) {
+  } else if (isStatic && prevMode !== null && imageDisplayMode !== prevMode) {
     // Display mode changed while static — content area size differs (fade has max-height: 70%)
     const win = getOwnerWindow(containerEl);
     win.requestAnimationFrame(() => {
@@ -963,17 +960,17 @@ export function applyCssOnlySettings(
   }
 
   // Placement follows the mode in BOTH interaction models, so this sits outside
-  // the isStatic branch above. posterDisplayMode is CSS-only and never
+  // the isStatic branch above. imageDisplayMode is CSS-only and never
   // re-renders, so without this pass the button keeps whichever side it was
   // rendered on when the mode changes.
-  if (prevMode !== null && posterDisplayMode !== prevMode) {
+  if (prevMode !== null && imageDisplayMode !== prevMode) {
     const posterCards = [
       ...containerEl.querySelectorAll<HTMLElement>(
         '.card.image-format-poster.has-poster'
       ),
     ];
     for (const cardEl of posterCards) {
-      syncPosterUrlButtonPlacement(cardEl, posterDisplayMode === 'fade');
+      syncPosterUrlButtonPlacement(cardEl, imageDisplayMode === 'fade');
     }
   }
 }
@@ -1187,7 +1184,7 @@ function resyncCardStructure(cardEl: HTMLElement): void {
 /** Move a poster card's URL button between the title area and the card itself.
  *  Fade bottom-aligns the title area, so the button is pinned to the card to reach
  *  its top-right; overlay's title area already sits at the card's top edge and keeps
- *  it. posterDisplayMode is CSS-only, so this runs on the mode switch too — the
+ *  it. imageDisplayMode is CSS-only, so this runs on the mode switch too — the
  *  render path alone would strand the button on the side it started. */
 export function syncPosterUrlButtonPlacement(
   cardEl: HTMLElement,
@@ -1649,7 +1646,7 @@ interface CardSizeState {
 interface CardRenderContext {
   readonly settings: ResolvedSettings;
   readonly doc: Document;
-  /** `invertPropertyPairing`, parsed for O(1) lookup. */
+  /** `invertPairingForProperty`, parsed for O(1) lookup. */
   readonly invertPairingSet: Set<string>;
   /** The properties whose rows a card drops because it shows them elsewhere. */
   readonly renderedElsewhere: Set<string>;
@@ -2031,9 +2028,9 @@ export class SharedCardRenderer {
     const context: CardRenderContext = {
       settings,
       doc,
-      invertPairingSet: parsePropertyList(settings.invertPropertyPairing),
+      invertPairingSet: parsePropertyList(settings.invertPairingForProperty),
       renderedElsewhere: getPropertiesRenderedElsewhere(settings),
-      subtitleSettings: { ...settings, propertyNamePosition: 'hide' },
+      subtitleSettings: { ...settings, propertyNames: 'hide' },
       hideMissing: settings.hideMissingProperties,
       hideEmptyMode: settings.hideEmptyProperties,
       listSeparator: resolveListSeparator(settings),
@@ -2581,12 +2578,12 @@ export class SharedCardRenderer {
       isPoster &&
       hasImageSource &&
       hasCardImage(card) &&
-      settings.posterInteractToShowDetails &&
+      settings.interactToShowDetails &&
       this.app.isMobile;
 
     // Open-on-title leaves a card with no title nothing to press, so the file could not be
     // opened at all. Such a card opens on card press instead.
-    const effectiveOpenOnTitle = settings.openOnTitle && !!displayTitle;
+    const effectiveOpenOnTitle = settings.openFilesFromTitle && !!displayTitle;
 
     const isCardClickable = !effectiveOpenOnTitle && !isPosterClickReveal;
     if (isCardClickable) {
@@ -2726,7 +2723,7 @@ export class SharedCardRenderer {
       (e) => {
         // A disabled image viewer's trigger leaves an image click unstopped for this handler, so the stop that keeps third-party plugins (e.g., Image Toolkit) off image clicks happens here, ahead of every guard that returns
         if (
-          settings.imageViewerDisabled &&
+          settings.disableImageViewer &&
           (e.target as HTMLElement).closest('.dynamic-views-image-embed')
         ) {
           e.stopPropagation();
@@ -2767,7 +2764,7 @@ export class SharedCardRenderer {
             target.closest('.path-segment') ||
             target.classList.contains('path-separator');
           const isImage = target.tagName === 'IMG';
-          const isZoomEnabled = !settings.imageViewerDisabled;
+          const isZoomEnabled = !settings.disableImageViewer;
 
           if (!isLink && !isPathSegment && !(isImage && isZoomEnabled)) {
             const paneType = Keymap.isModEvent(e);
@@ -2827,11 +2824,7 @@ export class SharedCardRenderer {
 
     // Poster hover intent: require mousemove before activating (ignores scroll-triggered hovers)
     // Gates content reveal (via CSS) and scroll access on desktop.
-    if (
-      isPoster &&
-      settings.posterInteractToShowDetails &&
-      context.canPrimaryHover
-    ) {
+    if (isPoster && settings.interactToShowDetails && context.canPrimaryHover) {
       setupHoverIntent(
         cardEl,
         () => {
@@ -3303,7 +3296,7 @@ export class SharedCardRenderer {
     const pinsUrlButtonToCard =
       format === 'poster' &&
       hasImageSurface &&
-      settings.posterDisplayMode === 'fade';
+      settings.imageDisplayMode === 'fade';
     const urlButtonValue =
       card.hasValidUrl && card.urlValue ? card.urlValue : null;
     // Exactly one of these is ever non-null, so each createUrlIcon() call site
@@ -3817,7 +3810,8 @@ export class SharedCardRenderer {
       const isMulti = !settings.disableImageNavigation && frameUrls.length >= 2;
       // Slide is desktop-only — mobile has no hover arrows or wheel gestures, so a scrub surface (swipe + pen hover) is what mobile uses regardless of the setting.
       const shouldScrub =
-        isMulti && (this.app.isMobile || settings.coverNavigation === 'scrub');
+        isMulti &&
+        (this.app.isMobile || settings.coverNavigationMode === 'scrub');
       const shouldShowSlideCover = isMulti && !shouldScrub;
 
       if (shouldShowSlideCover) {
@@ -3896,7 +3890,7 @@ export class SharedCardRenderer {
           this.viewerCleanupFns,
           this.viewerClones,
           effectiveOpenOnTitle,
-          settings.imageViewerDisabled
+          settings.disableImageViewer
         );
       },
       { signal }
@@ -4065,7 +4059,7 @@ export class SharedCardRenderer {
           this.viewerCleanupFns,
           this.viewerClones,
           effectiveOpenOnTitle,
-          settings.imageViewerDisabled
+          settings.disableImageViewer
         );
       },
       { signal }
@@ -4127,7 +4121,7 @@ export class SharedCardRenderer {
     // Scrubbing for covers and thumbnails (hover + touch), capped at MAX_MULTI_IMAGES
     if (scrubbableUrls) {
       imageEl.classList.add('multi-image');
-      // A scrubbable surface owns horizontal touch, so the sidebar must not also read it as a drawer swipe. Obsidian's detector is a bubble-phase `touchstart` listener on an ancestor container that walks up from the target and bails on the first `data-ignore-swipe`. This path registers only passive `pointer*` listeners and has no `touchstart` to stop, so the attribute is its only way out. Unconditional, NOT gated on the `preventSidebarSwipe` setting: that setting guards the rest of the view against accidental swipes, while here a sidebar opening mid-scrub makes the gesture unusable either way.
+      // A scrubbable surface owns horizontal touch, so the sidebar must not also read it as a drawer swipe. Obsidian's detector is a bubble-phase `touchstart` listener on an ancestor container that walks up from the target and bails on the first `data-ignore-swipe`. This path registers only passive `pointer*` listeners and has no `touchstart` to stop, so the attribute is its only way out. Unconditional, NOT gated on the `disableSidebarSwipe` setting: that setting guards the rest of the view against accidental swipes, while here a sidebar opening mid-scrub makes the gesture unusable either way.
       imageEl.dataset.ignoreSwipe = 'true';
       imgEl.classList.add('multi-image-frame', 'multi-image-frame-current');
 
@@ -4920,7 +4914,7 @@ export class SharedCardRenderer {
           prop.name,
           hideMissing,
           hideEmptyMode,
-          settings.propertyNamePosition
+          settings.propertyNames
         )
       ) {
         continue;
@@ -5000,7 +4994,7 @@ export class SharedCardRenderer {
     if (topSets.length === 0 && bottomSets.length === 0) return;
 
     // Create containers as needed
-    const namesAbove = settings.propertyNamePosition === 'above';
+    const namesAbove = settings.propertyNames === 'above';
     const topPropertiesEl =
       topSets.length > 0
         ? bodyEl.createDiv(
@@ -5136,14 +5130,14 @@ export class SharedCardRenderer {
         propertyName,
         context.hideMissing,
         context.hideEmptyMode,
-        settings.propertyNamePosition
+        settings.propertyNames
       )
     ) {
       return;
     }
 
     // Render property name if property names are enabled
-    if (settings.propertyNamePosition === 'above') {
+    if (settings.propertyNames === 'above') {
       const labelEl = container.createDiv('property-name');
       labelEl.textContent = getPropertyDisplayName(
         propertyName,
@@ -5153,7 +5147,7 @@ export class SharedCardRenderer {
     }
 
     // Add inline name if enabled (as sibling, before property-content)
-    if (settings.propertyNamePosition === 'inline') {
+    if (settings.propertyNames === 'inline') {
       const labelSpan = container.createSpan('property-name-inline');
       labelSpan.textContent =
         getPropertyDisplayName(propertyName, settings._displayNameMap) + ' ';
@@ -5297,7 +5291,7 @@ export class SharedCardRenderer {
     if (isTimestampProperty(propertyName, settings)) {
       // stringValue is already formatted by data-transform
       const timestampWrapper = propertyContent.createSpan();
-      if (settings.propertyNamePosition === 'hide') {
+      if (settings.propertyNames === 'hide') {
         const iconName = getTimestampIcon(propertyName, settings);
         const iconEl = timestampWrapper.createSpan('timestamp-icon');
         setIcon(iconEl, iconName);
@@ -5311,10 +5305,7 @@ export class SharedCardRenderer {
 
       // One-shot: measure icon alignment from first real timestamp
       // Deferred to rAF so the browser has laid out the new elements
-      if (
-        settings.propertyNamePosition === 'hide' &&
-        !this.iconAlignmentMeasured
-      ) {
+      if (settings.propertyNames === 'hide' && !this.iconAlignmentMeasured) {
         const containerEl =
           timestampWrapper.closest<HTMLElement>('.dynamic-views');
         if (containerEl) {

@@ -163,13 +163,13 @@ function validateYouTubeThumbnail(url: string): Promise<RungProbeResult> {
  * Widest a thumbnail-format image can ever render, in CSS px. Read from the
  * slider bound rather than hardcoded so the two cannot drift apart.
  */
-const THUMBNAIL_MAX_CSS_WIDTH = VIEW_DEFAULTS_RANGES.thumbnailSize[1];
+const THUMBNAIL_MAX_CSS_WIDTH = VIEW_DEFAULTS_RANGES.imageSize[1];
 
 /**
  * Widest display width a card of this format can reach, in device px.
  *
  * **Derived from stable upper bounds, never from live measurement.**
- * `thumbnailSize` is a CSS-only setting, so changing it re-renders nothing and
+ * `imageSize` is a CSS-only setting, so changing it re-renders nothing and
  * re-extracts nothing — a target read from its current value would be
  * permanently stale. `cardSize` is a *minimum* column width, and the rendered
  * width runs up to nearly twice it; a pane resize moves it with no settings

@@ -21,11 +21,11 @@ const OPEN_ON_CLASSES = [OPEN_ON_CARD_CLASS, OPEN_ON_TITLE_CLASS] as const;
 /** Swap the open file action class on one view container */
 export function applyOpenFileActionClass(
   container: HTMLElement,
-  openOnTitle: boolean
+  openFilesFromTitle: boolean
 ): void {
   swapExclusiveClass(
     container,
     OPEN_ON_CLASSES,
-    openOnTitle ? OPEN_ON_TITLE_CLASS : OPEN_ON_CARD_CLASS
+    openFilesFromTitle ? OPEN_ON_TITLE_CLASS : OPEN_ON_CARD_CLASS
   );
 }

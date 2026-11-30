@@ -15,8 +15,8 @@ import type { OmitFirstLineMode } from '../types';
 /** How a note's text preview is read — the one options object threaded from a view's settings through content-loader to `loadNotePreview`. */
 export interface TextPreviewOptions {
   /** Fall back to the note's own content when the text preview property holds nothing */
-  showNoteContent: boolean;
-  omitFirstLine: OmitFirstLineMode;
+  showNoteContentIfPropertyUnavailable: boolean;
+  omitFirstLineInTextPreview: OmitFirstLineMode;
 }
 
 /**
@@ -450,7 +450,7 @@ const BLOCK_ID_REGEX = /(^|\s)\^[a-zA-Z0-9-]+/g;
  */
 export function sanitizeForTextPreview(
   content: string,
-  omitFirstLine: OmitFirstLineMode = 'ifMatchesTitle',
+  omitFirstLineInTextPreview: OmitFirstLineMode = 'ifMatchesTitle',
   filename?: string,
   titleValue?: string
 ): string {
@@ -465,8 +465,8 @@ export function sanitizeForTextPreview(
 
   // Determine whether to omit first line based on setting
   const shouldOmit =
-    omitFirstLine === 'always' ||
-    (omitFirstLine === 'ifMatchesTitle' &&
+    omitFirstLineInTextPreview === 'always' ||
+    (omitFirstLineInTextPreview === 'ifMatchesTitle' &&
       ((filename && firstLine === filename) ||
         (titleValue && firstLine === titleValue)));
 
@@ -532,11 +532,11 @@ export async function loadNotePreview(
   }
 
   // Fallback to content if enabled
-  if (settings.showNoteContent) {
+  if (settings.showNoteContentIfPropertyUnavailable) {
     const content = await readNote(app, file);
     return sanitizeForTextPreview(
       content,
-      settings.omitFirstLine,
+      settings.omitFirstLineInTextPreview,
       fileName,
       titleValue
     );

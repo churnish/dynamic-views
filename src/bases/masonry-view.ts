@@ -854,7 +854,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
       );
 
       // Apply custom CSS classes from settings (mimics cssclasses frontmatter)
-      applyCustomClasses(this.scrollEl, settings.cssclasses);
+      applyCustomClasses(this.scrollEl, settings.cssClasses);
 
       // Check if data or settings changed - skip re-render if not (prevents tab switch flash)
       const groupByProperty = hasGroupBy(this.config)
@@ -960,7 +960,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
         containerHasChildren: !!this.masonryContainer?.children.length,
         settingsChanged,
         propertySetUnchanged,
-        invertPropertyPairing: !!settings.invertPropertyPairing,
+        invertPairingForProperty: !!settings.invertPairingForProperty,
         formulasChanged,
         changedCardsKeepGroups: () =>
           this.changedCardsKeepGroups(changedPaths, groupedData),

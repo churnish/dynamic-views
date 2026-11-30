@@ -326,12 +326,14 @@ describe('property-display', () => {
         'created time': 'file.ctime',
       };
       const settings: Record<string, unknown> = {
-        invertPropertyPairing: 'filename123, created time, url',
+        invertPairingForProperty: 'filename123, created time, url',
       };
 
       normalizeSettingsPropertyNames(mockApp, settings, reverseMap, {});
 
-      expect(settings.invertPropertyPairing).toBe('file.name,file.ctime,url');
+      expect(settings.invertPairingForProperty).toBe(
+        'file.name,file.ctime,url'
+      );
     });
 
     it('reads each name of a comma-separated picker value on its own', () => {

@@ -312,12 +312,18 @@ export function getBasesViewOptions(
       (!config ||
         isDisplayedProperty(prop, new Set(config.getOrder().map(String))));
     const resolves = displayed && !claimedByHigherRole;
-    return !resolves && !getBool('showNoteContent', d.showNoteContent);
+    return (
+      !resolves &&
+      !getBool(
+        'showNoteContentIfPropertyUnavailable',
+        d.showNoteContentIfPropertyUnavailable
+      )
+    );
   };
 
   /** Gate shared by the property name rows — a hidden name has no color to set. */
   const namesHidden = (): boolean =>
-    getString('propertyNamePosition', d.propertyNamePosition) === 'hide';
+    getString('propertyNames', d.propertyNames) === 'hide';
 
   /**
    * The image format in force, type-checked but not enum-validated — a
@@ -469,7 +475,7 @@ export function getBasesViewOptions(
     sideBySideHidden() ||
     (!getBool('showPropertiesSideBySide', d.showPropertiesSideBySide) &&
       parsePropertyList(
-        getString('invertPropertyPairing', d.invertPropertyPairing)
+        getString('invertPairingForProperty', d.invertPairingForProperty)
       ).size === 0);
 
   const schema = [
@@ -514,7 +520,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom color',
-          'titleColorCustom',
+          'titleCustomColor',
           'titleColor',
           titleHidden
         ),
@@ -565,7 +571,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom color',
-          'subtitleColorCustom',
+          'subtitleCustomColor',
           'subtitleColor',
           subtitleHidden
         ),
@@ -601,8 +607,8 @@ export function getBasesViewOptions(
         {
           type: 'toggle',
           displayName: 'Show note content if property unavailable',
-          key: 'showNoteContent',
-          default: d.showNoteContent,
+          key: 'showNoteContentIfPropertyUnavailable',
+          default: d.showNoteContentIfPropertyUnavailable,
         },
         {
           type: 'slider',
@@ -624,7 +630,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom color',
-          'textPreviewColorCustom',
+          'textPreviewCustomColor',
           'textPreviewColor',
           textPreviewHidden
         ),
@@ -634,6 +640,96 @@ export function getBasesViewOptions(
           'textPreviewColor',
           textPreviewHidden
         ),
+      ],
+    },
+    {
+      type: 'group',
+      displayName: 'Properties',
+      items: [
+        {
+          type: 'dropdown',
+          displayName: 'Property names',
+          key: 'propertyNames',
+          options: {
+            above: 'Above',
+            inline: 'Inline',
+            hide: 'Hidden',
+          },
+          default: d.propertyNames,
+        },
+        {
+          type: 'dropdown',
+          displayName: 'Property name color',
+          key: 'propertyNameColor',
+          options: TEXT_COLOR_OPTIONS,
+          default: d.propertyNameColor,
+          shouldHide: namesHidden,
+        },
+        customColorRow(
+          'Custom property name color',
+          'customPropertyNameColor',
+          'propertyNameColor',
+          namesHidden
+        ),
+        colorPropertyRow(
+          'Property name color property',
+          'propertyNameColorProperty',
+          'propertyNameColor',
+          namesHidden
+        ),
+        {
+          type: 'dropdown',
+          displayName: 'Property value color',
+          key: 'propertyValueColor',
+          options: TEXT_COLOR_OPTIONS,
+          default: d.propertyValueColor,
+        },
+        customColorRow(
+          'Custom property value color',
+          'customPropertyValueColor',
+          'propertyValueColor'
+        ),
+        colorPropertyRow(
+          'Property value color property',
+          'propertyValueColorProperty',
+          'propertyValueColor'
+        ),
+        {
+          type: 'property',
+          displayName: 'URL property',
+          key: 'urlProperty',
+          placeholder: 'Property',
+          default: d.urlProperty,
+          filter: freeTextPropertyFilter,
+        },
+        {
+          type: 'toggle',
+          displayName: 'Show properties side by side',
+          key: 'showPropertiesSideBySide',
+          default: d.showPropertiesSideBySide,
+          shouldHide: sideBySideHidden,
+        },
+        {
+          type: 'text',
+          displayName: 'Invert pairing for property',
+          key: 'invertPairingForProperty',
+          placeholder: 'Separate with commas',
+          default: d.invertPairingForProperty,
+          shouldHide: sideBySideHidden,
+        },
+        // Below the invert field, not above it: Obsidian re-runs shouldHide on every keystroke there, so a row it reveals above the field would push the field down mid-typing.
+        {
+          type: 'dropdown',
+          displayName: 'Right-side property position',
+          key: 'rightSidePropertyPosition',
+          options: {
+            left: 'Left',
+            column: 'Column',
+            right: 'Right',
+          },
+          default: d.rightSidePropertyPosition,
+          shouldHide: pairPositionHidden,
+        },
       ],
     },
     {
@@ -675,12 +771,12 @@ export function getBasesViewOptions(
         {
           type: 'dropdown',
           displayName: 'Display mode',
-          key: 'posterDisplayMode',
+          key: 'imageDisplayMode',
           options: {
             fade: 'Fade',
             overlay: 'Overlay',
           },
-          default: d.posterDisplayMode,
+          default: d.imageDisplayMode,
           shouldHide: () =>
             currentImageFormat() !== 'poster' || hasNoImageSource(),
         },
@@ -702,19 +798,19 @@ export function getBasesViewOptions(
         {
           type: 'toggle',
           displayName: 'Interact to show details',
-          key: 'posterInteractToShowDetails',
-          default: d.posterInteractToShowDetails,
+          key: 'interactToShowDetails',
+          default: d.interactToShowDetails,
           shouldHide: () =>
             currentImageFormat() !== 'poster' || hasNoImageSource(),
         },
         {
           type: 'slider',
           displayName: 'Size',
-          key: 'thumbnailSize',
-          min: VIEW_DEFAULTS_RANGES.thumbnailSize[0],
-          max: VIEW_DEFAULTS_RANGES.thumbnailSize[1],
+          key: 'imageSize',
+          min: VIEW_DEFAULTS_RANGES.imageSize[0],
+          max: VIEW_DEFAULTS_RANGES.imageSize[1],
           step: 1,
-          default: d.thumbnailSize,
+          default: d.imageSize,
           shouldHide: () =>
             currentImageFormat() !== 'thumbnail' || hasNoImageSource(),
         },
@@ -756,96 +852,6 @@ export function getBasesViewOptions(
           default: d.imageRatio,
           shouldHide: () =>
             currentImageFormat() === 'backdrop' || hasNoImageSource(),
-        },
-      ],
-    },
-    {
-      type: 'group',
-      displayName: 'Properties',
-      items: [
-        {
-          type: 'dropdown',
-          displayName: 'Property names',
-          key: 'propertyNamePosition',
-          options: {
-            above: 'Above',
-            inline: 'Inline',
-            hide: 'Hidden',
-          },
-          default: d.propertyNamePosition,
-        },
-        {
-          type: 'dropdown',
-          displayName: 'Property name color',
-          key: 'propertyNameColor',
-          options: TEXT_COLOR_OPTIONS,
-          default: d.propertyNameColor,
-          shouldHide: namesHidden,
-        },
-        customColorRow(
-          'Custom property name color',
-          'propertyNameColorCustom',
-          'propertyNameColor',
-          namesHidden
-        ),
-        colorPropertyRow(
-          'Property name color property',
-          'propertyNameColorProperty',
-          'propertyNameColor',
-          namesHidden
-        ),
-        {
-          type: 'dropdown',
-          displayName: 'Property value color',
-          key: 'propertyValueColor',
-          options: TEXT_COLOR_OPTIONS,
-          default: d.propertyValueColor,
-        },
-        customColorRow(
-          'Custom property value color',
-          'propertyValueColorCustom',
-          'propertyValueColor'
-        ),
-        colorPropertyRow(
-          'Property value color property',
-          'propertyValueColorProperty',
-          'propertyValueColor'
-        ),
-        {
-          type: 'property',
-          displayName: 'URL property',
-          key: 'urlProperty',
-          placeholder: 'Property',
-          default: d.urlProperty,
-          filter: freeTextPropertyFilter,
-        },
-        {
-          type: 'toggle',
-          displayName: 'Show properties side by side',
-          key: 'showPropertiesSideBySide',
-          default: d.showPropertiesSideBySide,
-          shouldHide: sideBySideHidden,
-        },
-        {
-          type: 'text',
-          displayName: 'Invert pairing for property',
-          key: 'invertPropertyPairing',
-          placeholder: 'Separate with commas',
-          default: d.invertPropertyPairing,
-          shouldHide: sideBySideHidden,
-        },
-        // Below the invert field, not above it: Obsidian re-runs shouldHide on every keystroke there, so a row it reveals above the field would push the field down mid-typing.
-        {
-          type: 'dropdown',
-          displayName: 'Right-side property position',
-          key: 'rightSidePropertyPosition',
-          options: {
-            left: 'Left',
-            column: 'Column',
-            right: 'Right',
-          },
-          default: d.rightSidePropertyPosition,
-          shouldHide: pairPositionHidden,
         },
       ],
     },
@@ -904,7 +910,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom color',
-          'iconColorCustom',
+          'iconCustomColor',
           'iconColor',
           iconHidden
         ),
@@ -929,7 +935,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom background color',
-          'cardBackgroundColorCustom',
+          'cardCustomBackgroundColor',
           'cardBackgroundColor'
         ),
         colorPropertyRow(
@@ -956,7 +962,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom border color',
-          'cardBorderColorCustom',
+          'customBorderColor',
           'cardBorderColor',
           borderHidden
         ),
@@ -977,8 +983,8 @@ export function getBasesViewOptions(
         {
           type: 'toggle',
           displayName: 'Show shadow on hover only',
-          key: 'cardShadowHoverOnly',
-          default: d.cardShadowHoverOnly,
+          key: 'showShadowOnHoverOnly',
+          default: d.showShadowOnHoverOnly,
           shouldHide: shadowHidden,
         },
         {
@@ -991,7 +997,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom shadow color',
-          'cardShadowColorCustom',
+          'customShadowColor',
           'cardShadowColor',
           shadowHidden
         ),
@@ -1040,7 +1046,7 @@ export function getBasesViewOptions(
         },
         customColorRow(
           'Custom background color',
-          'viewBackgroundColorCustom',
+          'viewCustomBackgroundColor',
           'viewBackgroundColor',
           renderedInEmbed
         ),
@@ -1057,14 +1063,14 @@ export function getBasesViewOptions(
         {
           type: 'text',
           displayName: 'CSS classes',
-          key: 'cssclasses',
+          key: 'cssClasses',
           placeholder: 'Separate with commas',
-          default: d.cssclasses,
+          default: d.cssClasses,
         },
         {
           type: 'toggle',
           displayName: 'Save as default settings',
-          key: 'isTemplate',
+          key: 'saveAsDefaultSettings',
           default: false,
           // A code block has no `.base` file for the toggle's config.set writes to land in — see CardViewShared.handleTemplateToggle.
           shouldHide: () => !getConfigBaseFile(config),
@@ -1195,7 +1201,7 @@ function cardWidthUpperBound(
 /**
  * Read every ViewDefaults key from Bases config against the given defaults,
  * with optional stale-config fallback for the two enum fields Obsidian's
- * duplicate onDataUpdated() calls can revert (imageFormat, propertyNamePosition).
+ * duplicate onDataUpdated() calls can revert (imageFormat, propertyNames).
  *
  * The single table readBasesSettings and extractBasesTemplate each used to
  * hand-maintain separately. Neither the property-role post-processing
@@ -1219,11 +1225,11 @@ function readViewDefaultsFromConfig(
     titleProperty: getString('titleProperty', defaults.titleProperty),
     titleLines: getNumber('titleLines', defaults.titleLines),
     titleColor: getValidEnum(config, 'titleColor', defaults.titleColor),
-    titleColorCustom: getString('titleColorCustom', defaults.titleColorCustom),
+    titleCustomColor: getString('titleCustomColor', defaults.titleCustomColor),
     iconProperty: getString('iconProperty', defaults.iconProperty),
     iconPosition: getValidEnum(config, 'iconPosition', defaults.iconPosition),
     iconColor: getValidEnum(config, 'iconColor', defaults.iconColor),
-    iconColorCustom: getString('iconColorCustom', defaults.iconColorCustom),
+    iconCustomColor: getString('iconCustomColor', defaults.iconCustomColor),
     // Spread rather than listed one by one: re-reading each key here would be a
     // second source for one value.
     ...colorProperties,
@@ -1239,24 +1245,27 @@ function readViewDefaultsFromConfig(
       'subtitleColor',
       defaults.subtitleColor
     ),
-    subtitleColorCustom: getString(
-      'subtitleColorCustom',
-      defaults.subtitleColorCustom
+    subtitleCustomColor: getString(
+      'subtitleCustomColor',
+      defaults.subtitleCustomColor
     ),
     textPreviewProperty: getString(
       'textPreviewProperty',
       defaults.textPreviewProperty
     ),
-    showNoteContent: getBool('showNoteContent', defaults.showNoteContent),
+    showNoteContentIfPropertyUnavailable: getBool(
+      'showNoteContentIfPropertyUnavailable',
+      defaults.showNoteContentIfPropertyUnavailable
+    ),
     textPreviewLines: getNumber('textPreviewLines', defaults.textPreviewLines),
     textPreviewColor: getValidEnum(
       config,
       'textPreviewColor',
       defaults.textPreviewColor
     ),
-    textPreviewColorCustom: getString(
-      'textPreviewColorCustom',
-      defaults.textPreviewColorCustom
+    textPreviewCustomColor: getString(
+      'textPreviewCustomColor',
+      defaults.textPreviewCustomColor
     ),
     imageProperty: getString('imageProperty', defaults.imageProperty),
     showFileImages: getValidEnum(
@@ -1270,47 +1279,47 @@ function readViewDefaultsFromConfig(
       defaults.imageFormat,
       previousSettings?.imageFormat
     ),
-    thumbnailSize: getNumber('thumbnailSize', defaults.thumbnailSize),
+    imageSize: getNumber('imageSize', defaults.imageSize),
     imagePosition: getValidEnum(
       config,
       'imagePosition',
       defaults.imagePosition
     ),
     imageFit: getValidEnum(config, 'imageFit', defaults.imageFit),
-    posterDisplayMode: getValidEnum(
+    imageDisplayMode: getValidEnum(
       config,
-      'posterDisplayMode',
-      defaults.posterDisplayMode
+      'imageDisplayMode',
+      defaults.imageDisplayMode
     ),
     tint: getValidEnum(config, 'tint', defaults.tint),
-    posterInteractToShowDetails: getBool(
-      'posterInteractToShowDetails',
-      defaults.posterInteractToShowDetails
+    interactToShowDetails: getBool(
+      'interactToShowDetails',
+      defaults.interactToShowDetails
     ),
     imageRatio: getNumber('imageRatio', defaults.imageRatio),
-    propertyNamePosition: getValidEnum(
+    propertyNames: getValidEnum(
       config,
-      'propertyNamePosition',
-      defaults.propertyNamePosition,
-      previousSettings?.propertyNamePosition
+      'propertyNames',
+      defaults.propertyNames,
+      previousSettings?.propertyNames
     ),
     propertyNameColor: getValidEnum(
       config,
       'propertyNameColor',
       defaults.propertyNameColor
     ),
-    propertyNameColorCustom: getString(
-      'propertyNameColorCustom',
-      defaults.propertyNameColorCustom
+    customPropertyNameColor: getString(
+      'customPropertyNameColor',
+      defaults.customPropertyNameColor
     ),
     propertyValueColor: getValidEnum(
       config,
       'propertyValueColor',
       defaults.propertyValueColor
     ),
-    propertyValueColorCustom: getString(
-      'propertyValueColorCustom',
-      defaults.propertyValueColorCustom
+    customPropertyValueColor: getString(
+      'customPropertyValueColor',
+      defaults.customPropertyValueColor
     ),
     showPropertiesSideBySide: getBool(
       'showPropertiesSideBySide',
@@ -1321,9 +1330,9 @@ function readViewDefaultsFromConfig(
       'rightSidePropertyPosition',
       defaults.rightSidePropertyPosition
     ),
-    invertPropertyPairing: getString(
-      'invertPropertyPairing',
-      defaults.invertPropertyPairing
+    invertPairingForProperty: getString(
+      'invertPairingForProperty',
+      defaults.invertPairingForProperty
     ),
     urlProperty: getString('urlProperty', defaults.urlProperty),
     cardBackgroundColor: getValidEnum(
@@ -1331,18 +1340,18 @@ function readViewDefaultsFromConfig(
       'cardBackgroundColor',
       defaults.cardBackgroundColor
     ),
-    cardBackgroundColorCustom: getString(
-      'cardBackgroundColorCustom',
-      defaults.cardBackgroundColorCustom
+    cardCustomBackgroundColor: getString(
+      'cardCustomBackgroundColor',
+      defaults.cardCustomBackgroundColor
     ),
     cardBorderColor: getValidEnum(
       config,
       'cardBorderColor',
       defaults.cardBorderColor
     ),
-    cardBorderColorCustom: getString(
-      'cardBorderColorCustom',
-      defaults.cardBorderColorCustom
+    customBorderColor: getString(
+      'customBorderColor',
+      defaults.customBorderColor
     ),
     cardBorderThickness: getNumber(
       'cardBorderThickness',
@@ -1353,18 +1362,18 @@ function readViewDefaultsFromConfig(
       'cardShadowDepth',
       defaults.cardShadowDepth
     ),
-    cardShadowHoverOnly: getBool(
-      'cardShadowHoverOnly',
-      defaults.cardShadowHoverOnly
+    showShadowOnHoverOnly: getBool(
+      'showShadowOnHoverOnly',
+      defaults.showShadowOnHoverOnly
     ),
     cardShadowColor: getValidEnum(
       config,
       'cardShadowColor',
       defaults.cardShadowColor
     ),
-    cardShadowColorCustom: getString(
-      'cardShadowColorCustom',
-      defaults.cardShadowColorCustom
+    customShadowColor: getString(
+      'customShadowColor',
+      defaults.customShadowColor
     ),
     // defaults already has template overrides merged — use it for both view types.
     minimumColumns:
@@ -1377,11 +1386,11 @@ function readViewDefaultsFromConfig(
       'viewBackgroundColor',
       defaults.viewBackgroundColor
     ),
-    viewBackgroundColorCustom: getString(
-      'viewBackgroundColorCustom',
-      defaults.viewBackgroundColorCustom
+    viewCustomBackgroundColor: getString(
+      'viewCustomBackgroundColor',
+      defaults.viewCustomBackgroundColor
     ),
-    cssclasses: getString('cssclasses', defaults.cssclasses),
+    cssClasses: getString('cssClasses', defaults.cssClasses),
   };
 }
 

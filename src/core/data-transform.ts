@@ -244,7 +244,7 @@ function resolveSmartTimestampSwap(
   settings: ResolvedSettings
 ): SmartTimestampSwap | null {
   // Only apply if smart timestamp is enabled
-  if (!settings.smartTimestamp) {
+  if (!settings.matchTimestampToSortOrder) {
     return null;
   }
 

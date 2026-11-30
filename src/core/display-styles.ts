@@ -22,7 +22,7 @@ export type DisplayStyleOutput =
 
 /**
  * Page output for the DisplaySettings keys that reach the DOM. The others carry
- * no entry — they are read by JS alone (coverNavigation, the free-text
+ * no entry — they are read by JS alone (coverNavigationMode, the free-text
  * property fields, etc).
  */
 export const DISPLAY_STYLE_OUTPUTS: Partial<
@@ -34,13 +34,13 @@ export const DISPLAY_STYLE_OUTPUTS: Partial<
     className: 'dynamic-views-show-file-type-badge',
   },
   // Properties
-  truncatePropertyValues: {
+  truncateLongProperties: {
     kind: 'toggle',
     className: 'dynamic-views-truncate-property-values',
   },
   // Dates
   // Images
-  imageViewerDisabled: {
+  disableImageViewer: {
     kind: 'toggle',
     className: 'dynamic-views-image-viewer-disabled',
   },
@@ -49,9 +49,9 @@ export const DISPLAY_STYLE_OUTPUTS: Partial<
     className: 'dynamic-views-dim-images-in-dark-mode',
   },
   // Poster
-  disableImageZoom: {
+  disableHoverZoom: {
     kind: 'toggle',
-    className: 'dynamic-views-disable-image-zoom',
+    className: 'dynamic-views-disable-hover-zoom',
   },
   trimLetterboxBars: {
     kind: 'select',

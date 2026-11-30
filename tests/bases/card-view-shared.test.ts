@@ -126,11 +126,11 @@ const recordRenderedSettings = proto.recordRenderedSettings;
 /** Only the two fields the guard reads matter; the rest of ResolvedSettings is irrelevant here. */
 const BACKDROP = {
   imageFormat: 'backdrop',
-  propertyNamePosition: 'above',
+  propertyNames: 'above',
 } as unknown as ResolvedSettings;
 const THUMBNAIL = {
   imageFormat: 'thumbnail',
-  propertyNamePosition: 'inline',
+  propertyNames: 'inline',
 } as unknown as ResolvedSettings;
 
 function stub(overrides: Partial<FallbackStub> = {}): FallbackStub {
@@ -492,8 +492,8 @@ describe('handleTemplateToggle', () => {
   });
 
   describe('first call (initialization)', () => {
-    it('should set templateInitialized and return without action when isTemplate is false', () => {
-      const view = toggleStub({ isTemplate: false });
+    it('should set templateInitialized and return without action when saveAsDefaultSettings is false', () => {
+      const view = toggleStub({ saveAsDefaultSettings: false });
 
       handleTemplateToggle.call(view);
 
@@ -502,13 +502,16 @@ describe('handleTemplateToggle', () => {
       expect(view.templateCooldownTimer).toBeNull();
     });
 
-    it('should reset stale isTemplate and start cooldown on first call', () => {
-      const view = toggleStub({ isTemplate: true });
+    it('should reset stale saveAsDefaultSettings and start cooldown on first call', () => {
+      const view = toggleStub({ saveAsDefaultSettings: true });
 
       handleTemplateToggle.call(view);
 
       expect(view.templateInitialized).toBe(true);
-      expect(view.config.set).toHaveBeenCalledWith('isTemplate', null);
+      expect(view.config.set).toHaveBeenCalledWith(
+        'saveAsDefaultSettings',
+        null
+      );
       expect(view.templateCooldownTimer).not.toBeNull();
       // Should NOT save template or show notice on first call
       expect(
@@ -517,7 +520,7 @@ describe('handleTemplateToggle', () => {
     });
 
     it('should clear cooldown after 3s timeout', () => {
-      const view = toggleStub({ isTemplate: true });
+      const view = toggleStub({ saveAsDefaultSettings: true });
 
       handleTemplateToggle.call(view);
       expect(view.templateCooldownTimer).not.toBeNull();
@@ -528,8 +531,11 @@ describe('handleTemplateToggle', () => {
   });
 
   describe('normal toggle (after initialization)', () => {
-    it('should skip when isTemplate is false', () => {
-      const view = toggleStub({ isTemplate: false }, { initialized: true });
+    it('should skip when saveAsDefaultSettings is false', () => {
+      const view = toggleStub(
+        { saveAsDefaultSettings: false },
+        { initialized: true }
+      );
 
       handleTemplateToggle.call(view);
 
@@ -540,12 +546,18 @@ describe('handleTemplateToggle', () => {
     });
 
     it('should save template, show notice, and start cooldown on toggle ON', () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
 
       handleTemplateToggle.call(view);
 
       // Resets the one-shot toggle
-      expect(view.config.set).toHaveBeenCalledWith('isTemplate', null);
+      expect(view.config.set).toHaveBeenCalledWith(
+        'saveAsDefaultSettings',
+        null
+      );
       // Saves template
       expect(
         view.plugin.persistenceManager.setSettingsTemplate
@@ -556,7 +568,7 @@ describe('handleTemplateToggle', () => {
 
     it('should use correct label for Masonry view type', async () => {
       const view = toggleStub(
-        { isTemplate: true },
+        { saveAsDefaultSettings: true },
         { initialized: true, viewKind: 'masonry' }
       );
       resetNoticeLog();
@@ -574,7 +586,10 @@ describe('handleTemplateToggle', () => {
 
     // A notice raised before the write settles would confirm a save that may still fail
     it('confirms only once the save resolves', async () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
       resetNoticeLog();
 
       handleTemplateToggle.call(view);
@@ -587,7 +602,10 @@ describe('handleTemplateToggle', () => {
     });
 
     it('reports a failed save with a notice instead of the confirmation', async () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
       view.plugin.persistenceManager.setSettingsTemplate.mockRejectedValueOnce(
         new Error('disk full')
       );
@@ -611,7 +629,10 @@ describe('handleTemplateToggle', () => {
 
     // A failed save leaves nothing a phantom re-fire could reproduce, so the retry the failure notice invites must not be swallowed by the cooldown
     it('saves a retry inside the cooldown after a failed save', async () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
       view.plugin.persistenceManager.setSettingsTemplate.mockRejectedValueOnce(
         new Error('disk full')
       );
@@ -623,7 +644,7 @@ describe('handleTemplateToggle', () => {
         handleTemplateToggle.call(view);
         await flushMicrotasks();
 
-        view.config.set('isTemplate', true);
+        view.config.set('saveAsDefaultSettings', true);
         handleTemplateToggle.call(view);
 
         expect(
@@ -639,14 +660,17 @@ describe('handleTemplateToggle', () => {
     // Bases' debounced write races the file reload, so the toggle can read ON
     // again with nothing changed — the snapshot it would save is the one just saved
     it('skips a phantom re-fire inside the cooldown that reproduces the snapshot just saved', () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
       handleTemplateToggle.call(view);
 
-      view.config.set('isTemplate', true);
+      view.config.set('saveAsDefaultSettings', true);
       handleTemplateToggle.call(view);
 
       // Still resets the toggle (one-shot)
-      expect(view.config.get('isTemplate')).toBeUndefined();
+      expect(view.config.get('saveAsDefaultSettings')).toBeUndefined();
       expect(
         view.plugin.persistenceManager.setSettingsTemplate
       ).toHaveBeenCalledTimes(1);
@@ -654,11 +678,14 @@ describe('handleTemplateToggle', () => {
 
     // The notice promises "Enable again to update"
     it('saves a second toggle inside the cooldown once a setting changed', () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
       handleTemplateToggle.call(view);
 
       view.config.set('cardSize', 400);
-      view.config.set('isTemplate', true);
+      view.config.set('saveAsDefaultSettings', true);
       handleTemplateToggle.call(view);
 
       expect(
@@ -675,21 +702,24 @@ describe('handleTemplateToggle', () => {
     // The first-call reset of a stale toggle saved nothing, so its cooldown has
     // no snapshot to tell a phantom from a real toggle, and saves nothing either
     it('saves nothing inside the cooldown the first-call reset starts', () => {
-      const view = toggleStub({ isTemplate: true });
+      const view = toggleStub({ saveAsDefaultSettings: true });
       handleTemplateToggle.call(view);
 
       view.config.set('cardSize', 400);
-      view.config.set('isTemplate', true);
+      view.config.set('saveAsDefaultSettings', true);
       handleTemplateToggle.call(view);
 
-      expect(view.config.get('isTemplate')).toBeUndefined();
+      expect(view.config.get('saveAsDefaultSettings')).toBeUndefined();
       expect(
         view.plugin.persistenceManager.setSettingsTemplate
       ).not.toHaveBeenCalled();
     });
 
     it('should save template after cooldown expires', () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
 
       // First toggle — starts cooldown
       handleTemplateToggle.call(view);
@@ -702,7 +732,7 @@ describe('handleTemplateToggle', () => {
       expect(view.templateCooldownTimer).toBeNull();
 
       // Second toggle — should save again
-      view.config.set('isTemplate', true);
+      view.config.set('saveAsDefaultSettings', true);
       handleTemplateToggle.call(view);
       expect(
         view.plugin.persistenceManager.setSettingsTemplate
@@ -712,7 +742,10 @@ describe('handleTemplateToggle', () => {
 
   describe('notice container re-attach', () => {
     it('should re-attach disconnected notice container to document body', async () => {
-      const view = toggleStub({ isTemplate: true }, { initialized: true });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { initialized: true }
+      );
 
       // Create a detached container to simulate the stale cache bug
       const noticeContainer = document.createElement('div');
@@ -747,10 +780,13 @@ describe('handleTemplateToggle', () => {
     });
   });
 
-  /** A code block resolves to no `.base` file, so the toggle's config.set writes would land nowhere useful — they'd just re-serialize the block into the note on every render whenever a stale `isTemplate: true` survives in its YAML. The guard skips the toggle entirely in that case. */
+  /** A code block resolves to no `.base` file, so the toggle's config.set writes would land nowhere useful — they'd just re-serialize the block into the note on every render whenever a stale `saveAsDefaultSettings: true` survives in its YAML. The guard skips the toggle entirely in that case. */
   describe('code-block guard', () => {
     it('skips the toggle for a code block with no backing .base file', () => {
-      const view = toggleStub({ isTemplate: true }, { withFile: false });
+      const view = toggleStub(
+        { saveAsDefaultSettings: true },
+        { withFile: false }
+      );
 
       handleTemplateToggle.call(view);
 
@@ -759,11 +795,14 @@ describe('handleTemplateToggle', () => {
     });
 
     it('runs the toggle for a view backed by a .base file', () => {
-      const view = toggleStub({ isTemplate: true });
+      const view = toggleStub({ saveAsDefaultSettings: true });
 
       handleTemplateToggle.call(view);
 
-      expect(view.config.set).toHaveBeenCalledWith('isTemplate', null);
+      expect(view.config.set).toHaveBeenCalledWith(
+        'saveAsDefaultSettings',
+        null
+      );
       expect(view.templateInitialized).toBe(true);
     });
   });
@@ -3121,7 +3160,7 @@ describe('bindPluginSettingsListener', () => {
               persistenceManager: {
                 getPluginSettings: () => ({
                   fullScreen: true,
-                  preventSidebarSwipe: true,
+                  disableSidebarSwipe: true,
                 }),
               },
             },
@@ -3153,21 +3192,22 @@ describe('bindPluginSettingsListener', () => {
     initializeScrollGradients.mockClear();
   });
 
-  it.each(['smartTimestamp', 'createdTimeProperty', 'modifiedTimeProperty'])(
-    're-renders when %s changes',
-    (key) => {
-      const { fire, onDataUpdated } = listenerStub();
+  it.each([
+    'matchTimestampToSortOrder',
+    'createdTimeProperty',
+    'modifiedTimeProperty',
+  ])('re-renders when %s changes', (key) => {
+    const { fire, onDataUpdated } = listenerStub();
 
-      fire(new Set([key]));
+    fire(new Set([key]));
 
-      expect(onDataUpdated).toHaveBeenCalledTimes(1);
-    }
-  );
+    expect(onDataUpdated).toHaveBeenCalledTimes(1);
+  });
 
   it('re-renders for a key that prints no property text', () => {
     const { fire, onDataUpdated } = listenerStub();
 
-    fire(new Set(['openOnTitle']));
+    fire(new Set(['openFilesFromTitle']));
 
     expect(onDataUpdated).toHaveBeenCalledTimes(1);
   });
@@ -3186,7 +3226,7 @@ describe('bindPluginSettingsListener', () => {
       listenerStub();
     const { textPreviews, images } = contentCache;
 
-    fire(new Set(['omitFirstLine']));
+    fire(new Set(['omitFirstLineInTextPreview']));
 
     expect(contentCache.textPreviews).not.toBe(textPreviews);
     expect(contentCache.images).toBe(images);
@@ -3211,7 +3251,7 @@ describe('bindPluginSettingsListener', () => {
   it('runs the gradient pass over the container, after the re-render, when truncation changes', () => {
     const { fire, containerEl, onDataUpdated } = listenerStub();
 
-    fire(new Set(['truncatePropertyValues']));
+    fire(new Set(['truncateLongProperties']));
 
     expect(initializeScrollGradients).toHaveBeenCalledTimes(1);
     expect(initializeScrollGradients).toHaveBeenCalledWith(containerEl);
@@ -3248,7 +3288,7 @@ describe('bindPluginSettingsListener', () => {
   it('runs the truncation gradient pass at the reveal of a hidden view', () => {
     const { fire, flushRevealCssChanges, containerEl } = listenerStub(true);
 
-    fire(new Set(['truncatePropertyValues']));
+    fire(new Set(['truncateLongProperties']));
     expect(initializeScrollGradients).not.toHaveBeenCalled();
 
     flushRevealCssChanges();
@@ -3258,7 +3298,7 @@ describe('bindPluginSettingsListener', () => {
   it('still updates a hidden view for a key a render reads', () => {
     const { fire, flushRevealCssChanges, onDataUpdated } = listenerStub(true);
 
-    fire(new Set(['showFileTypeBadge', 'omitFirstLine']));
+    fire(new Set(['showFileTypeBadge', 'omitFirstLineInTextPreview']));
 
     expect(onDataUpdated).toHaveBeenCalledTimes(1);
     expect(flushRevealCssChanges()).toBe(false);
@@ -3823,9 +3863,12 @@ describe('handleTemplateToggle — hidden pane', () => {
     }
   ).handleTemplateToggle;
 
-  /** Real prototype, so the pane test runs as shipped: jsdom lays nothing out, so the pane measures 0x0, as a hidden instance does. The config carries a stale `isTemplate: true`. */
+  /** Real prototype, so the pane test runs as shipped: jsdom lays nothing out, so the pane measures 0x0, as a hidden instance does. The config carries a stale `saveAsDefaultSettings: true`. */
   function hiddenToggleStub(initialized: boolean) {
-    const config = createBasesConfigStub({ isTemplate: true }, { live: true });
+    const config = createBasesConfigStub(
+      { saveAsDefaultSettings: true },
+      { live: true }
+    );
     const setSettingsTemplate = vi.fn().mockResolvedValue(undefined);
     const view = Object.assign(Object.create(CardViewShared.prototype), {
       app: {
@@ -3863,7 +3906,7 @@ describe('handleTemplateToggle — hidden pane', () => {
     handleTemplateToggle.call(view);
 
     expect(config.set).not.toHaveBeenCalled();
-    expect(config.get('isTemplate')).toBe(true);
+    expect(config.get('saveAsDefaultSettings')).toBe(true);
     expect(setSettingsTemplate).not.toHaveBeenCalled();
   });
 });

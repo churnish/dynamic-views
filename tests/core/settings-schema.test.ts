@@ -336,23 +336,23 @@ describe('readBasesSettings — color property keys', () => {
   );
 });
 
-describe('readBasesSettings — posterDisplayMode', () => {
-  it('should read posterDisplayMode from config', () => {
-    const config = createMockConfig({ posterDisplayMode: 'overlay' }, []);
+describe('readBasesSettings — imageDisplayMode', () => {
+  it('should read imageDisplayMode from config', () => {
+    const config = createMockConfig({ imageDisplayMode: 'overlay' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.posterDisplayMode).toBe('overlay');
+    expect(result.imageDisplayMode).toBe('overlay');
   });
 
-  it('should fall back to default for invalid posterDisplayMode', () => {
-    const config = createMockConfig({ posterDisplayMode: 'invalid' }, []);
+  it('should fall back to default for invalid imageDisplayMode', () => {
+    const config = createMockConfig({ imageDisplayMode: 'invalid' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.posterDisplayMode).toBe('fade');
+    expect(result.imageDisplayMode).toBe('fade');
   });
 
-  it('should fall back to default for stale posterDisplayMode "gradient"', () => {
-    const config = createMockConfig({ posterDisplayMode: 'gradient' }, []);
+  it('should fall back to default for stale imageDisplayMode "gradient"', () => {
+    const config = createMockConfig({ imageDisplayMode: 'gradient' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.posterDisplayMode).toBe('fade');
+    expect(result.imageDisplayMode).toBe('fade');
   });
 });
 
@@ -378,37 +378,37 @@ describe('readBasesSettings — tint', () => {
   });
 });
 
-describe('readBasesSettings — posterInteractToShowDetails', () => {
-  it('should read posterInteractToShowDetails from config', () => {
-    const config = createMockConfig({ posterInteractToShowDetails: true }, []);
+describe('readBasesSettings — interactToShowDetails', () => {
+  it('should read interactToShowDetails from config', () => {
+    const config = createMockConfig({ interactToShowDetails: true }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.posterInteractToShowDetails).toBe(true);
+    expect(result.interactToShowDetails).toBe(true);
   });
 
-  it('should default posterInteractToShowDetails to false', () => {
+  it('should default interactToShowDetails to false', () => {
     const config = createMockConfig({}, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.posterInteractToShowDetails).toBe(false);
+    expect(result.interactToShowDetails).toBe(false);
   });
 });
 
-describe('readBasesSettings — cardShadowHoverOnly', () => {
-  it('reads cardShadowHoverOnly from config', () => {
-    const config = createMockConfig({ cardShadowHoverOnly: true }, []);
+describe('readBasesSettings — showShadowOnHoverOnly', () => {
+  it('reads showShadowOnHoverOnly from config', () => {
+    const config = createMockConfig({ showShadowOnHoverOnly: true }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.cardShadowHoverOnly).toBe(true);
+    expect(result.showShadowOnHoverOnly).toBe(true);
   });
 
-  it('defaults cardShadowHoverOnly to false', () => {
+  it('defaults showShadowOnHoverOnly to false', () => {
     const config = createMockConfig({}, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.cardShadowHoverOnly).toBe(false);
+    expect(result.showShadowOnHoverOnly).toBe(false);
   });
 
   it('falls back to false for a hand-edited non-boolean', () => {
-    const config = createMockConfig({ cardShadowHoverOnly: 'true' }, []);
+    const config = createMockConfig({ showShadowOnHoverOnly: 'true' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
-    expect(result.cardShadowHoverOnly).toBe(false);
+    expect(result.showShadowOnHoverOnly).toBe(false);
   });
 });
 
@@ -528,11 +528,11 @@ describe('readBasesSettings — numeric range clamping', () => {
     ).toBe(3);
   });
 
-  it('clamps cardSize and thumbnailSize to their slider bounds', () => {
-    const config = createMockConfig({ cardSize: 5000, thumbnailSize: 2 }, []);
+  it('clamps cardSize and imageSize to their slider bounds', () => {
+    const config = createMockConfig({ cardSize: 5000, imageSize: 2 }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid');
     expect(result.cardSize).toBe(800);
-    expect(result.thumbnailSize).toBe(64);
+    expect(result.imageSize).toBe(64);
   });
 
   it('clamps imageRatio without rounding it', () => {
@@ -846,7 +846,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     const config = createMockConfig({}, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
-      'cardShadowHoverOnly'
+      'showShadowOnHoverOnly'
     );
     expect(item.type).toBe('toggle');
     expect(item.shouldHide()).toBe(true);
@@ -856,7 +856,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     const config = createMockConfig({ cardShadowDepth: 'soft' }, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
-      'cardShadowHoverOnly'
+      'showShadowOnHoverOnly'
     );
     expect(item.shouldHide()).toBe(false);
   });
@@ -866,7 +866,7 @@ describe('getBasesViewOptions — borderHidden and shadowHidden gates', () => {
     recordConfigEmbedded(config, true);
     const item = findItem(
       getBasesViewOptions('grid', config),
-      'cardShadowHoverOnly'
+      'showShadowOnHoverOnly'
     );
     expect(item.shouldHide()).toBe(true);
   });
@@ -1017,15 +1017,15 @@ describe('readBasesSettings — templateOverrides', () => {
   it('should apply templateOverrides to enum fallbacks', () => {
     const config = createMockConfig({}, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-      templateOverrides: { propertyNamePosition: 'above' },
+      templateOverrides: { propertyNames: 'above' },
     });
-    expect(result.propertyNamePosition).toBe('above');
+    expect(result.propertyNames).toBe('above');
   });
 });
 
 describe('extractBasesTemplate', () => {
-  // VIEW_DEFAULTS from mock: cardSize=300, propertyNamePosition="inline"
-  // mergedDefaults: cardSize=300, propertyNamePosition="inline"
+  // VIEW_DEFAULTS from mock: cardSize=300, propertyNames="inline"
+  // mergedDefaults: cardSize=300, propertyNames="inline"
 
   it('should return only non-default values (sparse)', () => {
     const config = createMockConfig({ cardSize: 400 }, []);
@@ -1033,10 +1033,10 @@ describe('extractBasesTemplate', () => {
     expect(result).toEqual({ cardSize: 400 });
   });
 
-  it("keeps propertyNamePosition 'hide', which differs from the default 'inline'", () => {
-    const config = createMockConfig({ propertyNamePosition: 'hide' }, []);
+  it("keeps propertyNames 'hide', which differs from the default 'inline'", () => {
+    const config = createMockConfig({ propertyNames: 'hide' }, []);
     const result = extractBasesTemplate(config, 'grid');
-    expect(result.propertyNamePosition).toBe('hide');
+    expect(result.propertyNames).toBe('hide');
   });
 
   it('should snapshot the title and subtitle properties', () => {
@@ -1055,10 +1055,10 @@ describe('extractBasesTemplate', () => {
     expect(result).toEqual({});
   });
 
-  it('should include non-default posterDisplayMode', () => {
-    const config = createMockConfig({ posterDisplayMode: 'overlay' }, []);
+  it('should include non-default imageDisplayMode', () => {
+    const config = createMockConfig({ imageDisplayMode: 'overlay' }, []);
     const result = extractBasesTemplate(config, 'grid');
-    expect(result.posterDisplayMode).toBe('overlay');
+    expect(result.imageDisplayMode).toBe('overlay');
   });
 
   it('should include non-default subtitleLines', () => {
@@ -1073,10 +1073,10 @@ describe('extractBasesTemplate', () => {
     expect(result.subtitleLines).toBeUndefined();
   });
 
-  it('should omit default posterDisplayMode', () => {
-    const config = createMockConfig({ posterDisplayMode: 'fade' }, []);
+  it('should omit default imageDisplayMode', () => {
+    const config = createMockConfig({ imageDisplayMode: 'fade' }, []);
     const result = extractBasesTemplate(config, 'grid');
-    expect(result.posterDisplayMode).toBeUndefined();
+    expect(result.imageDisplayMode).toBeUndefined();
   });
 
   it('should include non-default tint', () => {
@@ -1091,16 +1091,16 @@ describe('extractBasesTemplate', () => {
     expect(result.tint).toBeUndefined();
   });
 
-  it('should include non-default posterInteractToShowDetails', () => {
-    const config = createMockConfig({ posterInteractToShowDetails: true }, []);
+  it('should include non-default interactToShowDetails', () => {
+    const config = createMockConfig({ interactToShowDetails: true }, []);
     const result = extractBasesTemplate(config, 'grid');
-    expect(result.posterInteractToShowDetails).toBe(true);
+    expect(result.interactToShowDetails).toBe(true);
   });
 
-  it('should omit default posterInteractToShowDetails', () => {
-    const config = createMockConfig({ posterInteractToShowDetails: false }, []);
+  it('should omit default interactToShowDetails', () => {
+    const config = createMockConfig({ interactToShowDetails: false }, []);
     const result = extractBasesTemplate(config, 'grid');
-    expect(result.posterInteractToShowDetails).toBeUndefined();
+    expect(result.interactToShowDetails).toBeUndefined();
   });
 
   it('should coerce minimumColumns string to number', () => {
@@ -1145,12 +1145,12 @@ describe('readBasesSettings — getValidEnum branches', () => {
     expect(result.imageFormat).toBe('backdrop');
   });
 
-  it('should return previousValue for propertyNamePosition with invalid config', () => {
-    const config = createMockConfig({ propertyNamePosition: 'bogus' }, []);
+  it('should return previousValue for propertyNames with invalid config', () => {
+    const config = createMockConfig({ propertyNames: 'bogus' }, []);
     const result = readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-      previousSettings: { propertyNamePosition: 'above' },
+      previousSettings: { propertyNames: 'above' },
     });
-    expect(result.propertyNamePosition).toBe('above');
+    expect(result.propertyNames).toBe('above');
   });
 
   it('should return default for enum field without previousValue path', () => {
@@ -1179,16 +1179,15 @@ describe('readBasesSettings — fallback applies to absent keys', () => {
     expect(result.imageFormat).toBe('thumbnail');
   });
 
-  it('resolves propertyNamePosition the same way for an absent key', () => {
+  it('resolves propertyNames the same way for an absent key', () => {
     const config = createMockConfig({}, []);
     expect(
       readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid', {
-        previousSettings: { propertyNamePosition: 'above' },
-      }).propertyNamePosition
+        previousSettings: { propertyNames: 'above' },
+      }).propertyNames
     ).toBe('above');
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid')
-        .propertyNamePosition
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').propertyNames
     ).toBe('inline');
   });
 });
@@ -1227,11 +1226,11 @@ describe('readBasesSettings — color settings', () => {
 
   it('passes a custom color string through untouched', () => {
     const config = createMockConfig(
-      { titleColor: 'custom', titleColorCustom: 'var(--color-accent)' },
+      { titleColor: 'custom', titleCustomColor: 'var(--color-accent)' },
       []
     );
     expect(
-      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').titleColorCustom
+      readBasesSettings(config, MOCK_PLUGIN_SETTINGS, 'grid').titleCustomColor
     ).toBe('var(--color-accent)');
   });
 });
@@ -1305,18 +1304,13 @@ describe('getBasesViewOptions — custom color row gates', () => {
   // the shadow color rows hide while Shadow depth reads none, so a depth has to
   // be set before the custom/property gate is the thing under test.
   const cases: Array<[string, string, string, Record<string, unknown>?]> = [
-    ['titleColorCustom', 'titleColor', 'titleProperty'],
-    ['textPreviewColorCustom', 'textPreviewColor', ''],
-    ['propertyValueColorCustom', 'propertyValueColor', ''],
-    ['cardBackgroundColorCustom', 'cardBackgroundColor', ''],
-    ['cardBorderColorCustom', 'cardBorderColor', ''],
-    [
-      'cardShadowColorCustom',
-      'cardShadowColor',
-      '',
-      { cardShadowDepth: 'subtle' },
-    ],
-    ['viewBackgroundColorCustom', 'viewBackgroundColor', ''],
+    ['titleCustomColor', 'titleColor', 'titleProperty'],
+    ['textPreviewCustomColor', 'textPreviewColor', ''],
+    ['customPropertyValueColor', 'propertyValueColor', ''],
+    ['cardCustomBackgroundColor', 'cardBackgroundColor', ''],
+    ['customBorderColor', 'cardBorderColor', ''],
+    ['customShadowColor', 'cardShadowColor', '', { cardShadowDepth: 'subtle' }],
+    ['viewCustomBackgroundColor', 'viewBackgroundColor', ''],
   ];
 
   for (const [customKey, dropdownKey, extraKey, extraConfig] of cases) {
@@ -1357,28 +1351,25 @@ describe('getBasesViewOptions — custom color row gates', () => {
     ) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
-      'subtitleColorCustom'
+      'subtitleCustomColor'
     );
     expect(item.shouldHide()).toBe(true);
   });
 
   it('hides the property name color rows when names are hidden', () => {
     const config = createMockConfig(
-      { propertyNamePosition: 'hide', propertyNameColor: 'custom' },
+      { propertyNames: 'hide', propertyNameColor: 'custom' },
       []
     ) as any;
     const options = getBasesViewOptions('grid', config);
     expect(findItem(options, 'propertyNameColor').shouldHide()).toBe(true);
-    expect(findItem(options, 'propertyNameColorCustom').shouldHide()).toBe(
+    expect(findItem(options, 'customPropertyNameColor').shouldHide()).toBe(
       true
     );
   });
 
   it('shows the property value color dropdown unconditionally', () => {
-    const config = createMockConfig(
-      { propertyNamePosition: 'hide' },
-      []
-    ) as any;
+    const config = createMockConfig({ propertyNames: 'hide' }, []) as any;
     const item = findItem(
       getBasesViewOptions('grid', config),
       'propertyValueColor'
@@ -1450,7 +1441,7 @@ describe('getBasesViewOptions — icon rows', () => {
   );
 
   // All three ride one gate: an unset Icon property renders no icon to tint.
-  it.each(['iconColor', 'iconColorCustom', 'iconColorProperty'])(
+  it.each(['iconColor', 'iconCustomColor', 'iconColorProperty'])(
     'hides %s while the icon property is empty',
     (key) => {
       const opts = options({
@@ -1469,7 +1460,7 @@ describe('getBasesViewOptions — icon rows', () => {
       iconProperty: 'note.icon',
       iconColor: 'custom',
     });
-    for (const key of ['iconColor', 'iconColorCustom']) {
+    for (const key of ['iconColor', 'iconCustomColor']) {
       expect(findItem(opts, key).shouldHide()).toBe(false);
     }
     expect(findItem(opts, 'iconColorProperty').shouldHide()).toBe(true);
@@ -1482,7 +1473,7 @@ describe('getBasesViewOptions — icon rows', () => {
     });
     expect(findItem(opts, 'iconColor').shouldHide()).toBe(false);
     // The partner rows still need their own dropdown value.
-    expect(findItem(opts, 'iconColorCustom').shouldHide()).toBe(true);
+    expect(findItem(opts, 'iconCustomColor').shouldHide()).toBe(true);
     expect(findItem(opts, 'iconColorProperty').shouldHide()).toBe(true);
   });
 
@@ -1492,7 +1483,7 @@ describe('getBasesViewOptions — icon rows', () => {
       iconProperty: 'note.icon',
       iconColor: 'custom',
     });
-    expect(findItem(opts, 'iconColorCustom').shouldHide()).toBe(false);
+    expect(findItem(opts, 'iconCustomColor').shouldHide()).toBe(false);
     expect(findItem(opts, 'iconColorProperty').shouldHide()).toBe(true);
   });
 
@@ -1503,7 +1494,7 @@ describe('getBasesViewOptions — icon rows', () => {
       iconColor: 'property',
     });
     expect(findItem(opts, 'iconColorProperty').shouldHide()).toBe(false);
-    expect(findItem(opts, 'iconColorCustom').shouldHide()).toBe(true);
+    expect(findItem(opts, 'iconCustomColor').shouldHide()).toBe(true);
   });
 
   // A whitespace-only value renders nothing, so it must not open the rows.
@@ -1513,7 +1504,7 @@ describe('getBasesViewOptions — icon rows', () => {
       iconProperty: '   ',
       iconColor: 'custom',
     });
-    expect(findItem(opts, 'iconColorCustom').shouldHide()).toBe(true);
+    expect(findItem(opts, 'iconCustomColor').shouldHide()).toBe(true);
   });
 
   // Gated on the Icon property alone. Two of the three positions are meaningful
@@ -1608,7 +1599,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
     ) as any;
     const options = getBasesViewOptions('grid', config);
     expect(findItem(options, 'iconColor').shouldHide()).toBe(false);
-    expect(findItem(options, 'iconColorCustom').shouldHide()).toBe(false);
+    expect(findItem(options, 'iconCustomColor').shouldHide()).toBe(false);
     expect(findItem(options, 'iconPosition').shouldHide()).toBe(false);
   });
 
@@ -1642,7 +1633,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
     const config = createMockConfig(
       {
         textPreviewProperty: 'note.summary',
-        showNoteContent: false,
+        showNoteContentIfPropertyUnavailable: false,
         textPreviewColor: 'custom',
       },
       [] // note.summary absent from the displayed order
@@ -1654,7 +1645,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
 
   it('shows the text preview rows when the note content fallback is on, even with no property', () => {
     const config = createMockConfig(
-      { textPreviewProperty: '', showNoteContent: true },
+      { textPreviewProperty: '', showNoteContentIfPropertyUnavailable: true },
       []
     ) as any;
     const item = findItem(
@@ -1669,7 +1660,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
       {
         titleProperty: 'note.a',
         textPreviewProperty: 'note.a',
-        showNoteContent: false,
+        showNoteContentIfPropertyUnavailable: false,
       },
       ['note.a']
     ) as any;
@@ -1686,7 +1677,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
         titleProperty: 'note.title',
         subtitleProperty: 'note.a',
         textPreviewProperty: 'note.a',
-        showNoteContent: false,
+        showNoteContentIfPropertyUnavailable: false,
       },
       ['note.title', 'note.a']
     ) as any;
@@ -1702,7 +1693,7 @@ describe('getBasesViewOptions — property order and role-claim gates', () => {
       {
         titleProperty: 'note.a',
         textPreviewProperty: 'note.a',
-        showNoteContent: true,
+        showNoteContentIfPropertyUnavailable: true,
       },
       ['note.a']
     ) as any;
@@ -1779,7 +1770,7 @@ describe('getBasesViewOptions — side-by-side rows when no card can leave compa
       kind,
       createMockConfig(values, order) as any
     );
-    return ['showPropertiesSideBySide', 'invertPropertyPairing'].map((key) =>
+    return ['showPropertiesSideBySide', 'invertPairingForProperty'].map((key) =>
       findItem(options, key).shouldHide()
     );
   };
@@ -1910,7 +1901,7 @@ describe('getBasesViewOptions — right-side property position row', () => {
     expect(
       positionRowHidden({
         showPropertiesSideBySide: false,
-        invertPropertyPairing: 'a',
+        invertPairingForProperty: 'a',
       })
     ).toBe(false);
   });
@@ -1920,7 +1911,7 @@ describe('getBasesViewOptions — right-side property position row', () => {
     expect(
       positionRowHidden({
         showPropertiesSideBySide: false,
-        invertPropertyPairing: ' , ',
+        invertPairingForProperty: ' , ',
       })
     ).toBe(true);
   });
@@ -1941,10 +1932,13 @@ describe('getBasesViewOptions — slider bounds match VIEW_DEFAULTS_RANGES', () 
 describe('getBasesViewOptions — typed boolean gate reads', () => {
   it('treats a hand-edited string "false" as the boolean default, not as truthy', () => {
     const config = createMockConfig(
-      { showNoteContent: 'false', textPreviewProperty: '' },
+      {
+        showNoteContentIfPropertyUnavailable: 'false',
+        textPreviewProperty: '',
+      },
       []
     ) as any;
-    // showNoteContent's string "false" fails the type check and falls back to
+    // showNoteContentIfPropertyUnavailable's string "false" fails the type check and falls back to
     // the true default, so the text preview rows stay visible via the fallback.
     const item = findItem(
       getBasesViewOptions('grid', config),
@@ -2084,7 +2078,7 @@ describe('getBasesViewOptions — color property row gates', () => {
     const config = createMockConfig(
       {
         textPreviewProperty: '',
-        showNoteContent: false,
+        showNoteContentIfPropertyUnavailable: false,
         textPreviewColor: 'property',
       },
       []
@@ -2098,7 +2092,7 @@ describe('getBasesViewOptions — color property row gates', () => {
 
   it('keeps the property name color property row hidden when names are hidden', () => {
     const config = createMockConfig(
-      { propertyNamePosition: 'hide', propertyNameColor: 'property' },
+      { propertyNames: 'hide', propertyNameColor: 'property' },
       []
     ) as any;
     const item = findItem(
@@ -2173,12 +2167,12 @@ describe('extractBasesTemplate — color keys', () => {
 
   it('includes non-default colors and their custom values', () => {
     const config = createMockConfig(
-      { titleColor: 'custom', titleColorCustom: '#ff0000' },
+      { titleColor: 'custom', titleCustomColor: '#ff0000' },
       []
     );
     const result = extractBasesTemplate(config, 'grid');
     expect(result.titleColor).toBe('custom');
-    expect(result.titleColorCustom).toBe('#ff0000');
+    expect(result.titleCustomColor).toBe('#ff0000');
   });
 });
 
@@ -2293,7 +2287,7 @@ describe('getBasesViewOptions — view background embed gate', () => {
     const options = getBasesViewOptions('grid', config);
     return {
       preset: findItem(options, 'viewBackgroundColor'),
-      custom: findItem(options, 'viewBackgroundColorCustom'),
+      custom: findItem(options, 'viewCustomBackgroundColor'),
     };
   };
 
@@ -2332,19 +2326,25 @@ describe('getBasesViewOptions — view background embed gate', () => {
 });
 
 // ---------------------------------------------------------------------------
-// isTemplate row — hidden for a code block, which has no `.base` file for handleTemplateToggle's config.set writes to land in
+// saveAsDefaultSettings row — hidden for a code block, which has no `.base` file for handleTemplateToggle's config.set writes to land in
 // ---------------------------------------------------------------------------
 
-describe('getBasesViewOptions — isTemplate row', () => {
+describe('getBasesViewOptions — saveAsDefaultSettings row', () => {
   it('offers the row for a standalone view backed by a .base file', () => {
     const config = createMockConfig({}, []) as never;
-    const item = findItem(getBasesViewOptions('grid', config), 'isTemplate');
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'saveAsDefaultSettings'
+    );
     expect(item.shouldHide()).toBe(false);
   });
 
   it('hides the row for a code block, which has no .base file', () => {
     const config = createCodeBlockConfig({}, []) as never;
-    const item = findItem(getBasesViewOptions('grid', config), 'isTemplate');
+    const item = findItem(
+      getBasesViewOptions('grid', config),
+      'saveAsDefaultSettings'
+    );
     expect(item.shouldHide()).toBe(true);
   });
 });

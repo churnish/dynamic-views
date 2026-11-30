@@ -243,9 +243,9 @@ describe('setupBasesSwipePrevention', () => {
     >[1];
   }
 
-  /** Create a minimal mock PluginSettings with preventSidebarSwipe */
-  function createMockPluginSettings(preventSidebarSwipe: boolean) {
-    return { preventSidebarSwipe } as unknown as Parameters<
+  /** Create a minimal mock PluginSettings with disableSidebarSwipe */
+  function createMockPluginSettings(disableSidebarSwipe: boolean) {
+    return { disableSidebarSwipe } as unknown as Parameters<
       typeof setupBasesSwipePrevention
     >[2];
   }
@@ -487,7 +487,7 @@ function makeLoaderSettings(
 ): ResolvedSettings {
   return {
     textPreviewProperty: '',
-    showNoteContent: false,
+    showNoteContentIfPropertyUnavailable: false,
     titleProperty: '',
     imageProperty: '',
     showFileImages: 'never',
@@ -591,8 +591,8 @@ describe('loadContentForEntries — first-line title', () => {
     const app = makeLoaderApp(`note.${extension}`);
     const entry = makeLoaderEntry(extension);
     const settings = makeLoaderSettings({
-      showNoteContent: true,
-      omitFirstLine: 'ifMatchesTitle',
+      showNoteContentIfPropertyUnavailable: true,
+      omitFirstLineInTextPreview: 'ifMatchesTitle',
       titleProperty: 'note.title, file.name',
       ...settingsOverrides,
     });
@@ -649,13 +649,16 @@ describe('loadContentForEntries — first-line title', () => {
   });
 
   it('skips the title when note content is off', async () => {
-    await run({ textPreviewProperty: 'note.summary', showNoteContent: false });
+    await run({
+      textPreviewProperty: 'note.summary',
+      showNoteContentIfPropertyUnavailable: false,
+    });
 
     expect(resolveCardTitle).not.toHaveBeenCalled();
   });
 
   it('skips the title when the first line is never compared', async () => {
-    await run({ omitFirstLine: 'never' });
+    await run({ omitFirstLineInTextPreview: 'never' });
 
     expect(resolveCardTitle).not.toHaveBeenCalled();
   });

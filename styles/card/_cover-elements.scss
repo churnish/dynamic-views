@@ -217,7 +217,7 @@ body:not(#{$grid-covers-untrimmed})
    Disable image zoom toggle. Uses interact-hover, the hover-only card class, so a finger
    press never zooms; a trackpad or hovering pen zooms only on desktop, never
    on mobile even though both can set interact-hover there too. */
-body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
+body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
   .card-cover:not(.card-cover-slide):not(.multi-image)
@@ -226,7 +226,7 @@ body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
   transform: scale(1.05);
 }
 
-body:not(.dynamic-views-disable-image-zoom):not(.is-mobile)
+body:not(.dynamic-views-disable-hover-zoom):not(.is-mobile)
   .dynamic-views
   .card.image-format-cover.interact-hover
   :is(.card-cover-slide, .card-cover.multi-image)

@@ -886,14 +886,14 @@ describe('renderCard — names-above', () => {
 
   /** Render the card and return its property containers, top then bottom. */
   function propertyContainers(
-    propertyNamePosition: ResolvedSettings['propertyNamePosition']
+    propertyNames: ResolvedSettings['propertyNames']
   ): HTMLElement[] {
     const { el } = rendererFor(app).renderCard(
       container(),
       cardData(),
       NOTE_ENTRY,
       viewSettings({
-        propertyNamePosition,
+        propertyNames,
         textPreviewProperty: 'note.summary',
       })
     );
@@ -906,19 +906,19 @@ describe('renderCard — names-above', () => {
     return containers;
   }
 
-  it('added to card-properties when propertyNamePosition is above', () => {
+  it('added to card-properties when propertyNames is above', () => {
     for (const el of propertyContainers('above')) {
       expect(el.classList.contains('names-above')).toBe(true);
     }
   });
 
-  it('not added when propertyNamePosition is inline', () => {
+  it('not added when propertyNames is inline', () => {
     for (const el of propertyContainers('inline')) {
       expect(el.classList.contains('names-above')).toBe(false);
     }
   });
 
-  it('not added when propertyNamePosition is hide', () => {
+  it('not added when propertyNames is hide', () => {
     for (const el of propertyContainers('hide')) {
       expect(el.classList.contains('names-above')).toBe(false);
     }
@@ -1616,8 +1616,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
 
     applyCssOnlySettings(
       mockConfig({
-        posterDisplayMode: 'overlay',
-        posterInteractToShowDetails: false,
+        imageDisplayMode: 'overlay',
+        interactToShowDetails: false,
       }),
       container
     );
@@ -1638,8 +1638,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
 
     applyCssOnlySettings(
       mockConfig({
-        posterDisplayMode: 'fade',
-        posterInteractToShowDetails: false,
+        imageDisplayMode: 'fade',
+        interactToShowDetails: false,
       }),
       container
     );
@@ -1655,8 +1655,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
 
     applyCssOnlySettings(
       mockConfig({
-        posterDisplayMode: 'overlay',
-        posterInteractToShowDetails: false,
+        imageDisplayMode: 'overlay',
+        interactToShowDetails: false,
       }),
       container
     );
@@ -1671,8 +1671,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
 
     applyCssOnlySettings(
       mockConfig({
-        posterDisplayMode: 'fade',
-        posterInteractToShowDetails: false,
+        imageDisplayMode: 'fade',
+        interactToShowDetails: false,
       }),
       container
     );
@@ -1687,8 +1687,8 @@ describe('applyCssOnlySettings — poster display mode re-clip', () => {
 
     applyCssOnlySettings(
       mockConfig({
-        posterDisplayMode: 'overlay',
-        posterInteractToShowDetails: true,
+        imageDisplayMode: 'overlay',
+        interactToShowDetails: true,
       }),
       container
     );
@@ -1712,9 +1712,9 @@ describe('applyCssOnlySettings — class swap gating', () => {
   it('swaps the poster mode and image fit classes once across identical calls', () => {
     const container = document.createElement('div');
     const config = mockConfig({
-      posterDisplayMode: 'overlay',
+      imageDisplayMode: 'overlay',
       imageFit: 'contain',
-      posterInteractToShowDetails: true,
+      interactToShowDetails: true,
     });
 
     applyCssOnlySettings(config, container);
@@ -1731,7 +1731,7 @@ describe('applyCssOnlySettings — class swap gating', () => {
     const container = document.createElement('div');
     const config = mockConfig({
       tint: 'dark',
-      posterInteractToShowDetails: true,
+      interactToShowDetails: true,
     });
 
     applyCssOnlySettings(config, container);
@@ -1747,11 +1747,11 @@ describe('applyCssOnlySettings — class swap gating', () => {
     const container = document.createElement('div');
 
     applyCssOnlySettings(
-      mockConfig({ tint: 'dark', posterInteractToShowDetails: true }),
+      mockConfig({ tint: 'dark', interactToShowDetails: true }),
       container
     );
     applyCssOnlySettings(
-      mockConfig({ tint: 'light', posterInteractToShowDetails: true }),
+      mockConfig({ tint: 'light', interactToShowDetails: true }),
       container
     );
 
@@ -1765,11 +1765,11 @@ describe('applyCssOnlySettings — class swap gating', () => {
     const container = document.createElement('div');
 
     applyCssOnlySettings(
-      mockConfig({ tint: 'dark', posterInteractToShowDetails: true }),
+      mockConfig({ tint: 'dark', interactToShowDetails: true }),
       container
     );
     applyCssOnlySettings(
-      mockConfig({ tint: 'match', posterInteractToShowDetails: true }),
+      mockConfig({ tint: 'match', interactToShowDetails: true }),
       container
     );
 
@@ -1782,17 +1782,17 @@ describe('applyCssOnlySettings — class swap gating', () => {
 
     applyCssOnlySettings(
       mockConfig({
-        posterDisplayMode: 'fade',
+        imageDisplayMode: 'fade',
         imageFit: 'crop',
-        posterInteractToShowDetails: true,
+        interactToShowDetails: true,
       }),
       container
     );
     applyCssOnlySettings(
       mockConfig({
-        posterDisplayMode: 'overlay',
+        imageDisplayMode: 'overlay',
         imageFit: 'contain',
-        posterInteractToShowDetails: true,
+        interactToShowDetails: true,
       }),
       container
     );
@@ -1901,10 +1901,10 @@ describe('right-side property position class', () => {
 describe('shadow on hover only class', () => {
   const HOVER_ONLY = 'dynamic-views-card-shadow-hover-only';
 
-  const fastPathConfig = (cardShadowHoverOnly: unknown) =>
+  const fastPathConfig = (showShadowOnHoverOnly: unknown) =>
     ({
       get: (key: string) =>
-        key === 'cardShadowHoverOnly' ? cardShadowHoverOnly : undefined,
+        key === 'showShadowOnHoverOnly' ? showShadowOnHoverOnly : undefined,
     }) as unknown as BasesViewConfig;
 
   beforeEach(() => {
@@ -1915,13 +1915,13 @@ describe('shadow on hover only class', () => {
     const container = document.createElement('div');
     applyViewContainerStyles(
       container,
-      viewSettings({ cardShadowHoverOnly: true })
+      viewSettings({ showShadowOnHoverOnly: true })
     );
     expect(container.classList.contains(HOVER_ONLY)).toBe(true);
 
     applyViewContainerStyles(
       container,
-      viewSettings({ cardShadowHoverOnly: false })
+      viewSettings({ showShadowOnHoverOnly: false })
     );
     expect(container.classList.contains(HOVER_ONLY)).toBe(false);
   });
@@ -1948,9 +1948,9 @@ describe('applyCssOnlySettings — text preview re-clip gating', () => {
   function mockConfig(textPreviewLines: number, isStatic = true) {
     const values: Record<string, unknown> = {
       textPreviewLines,
-      posterDisplayMode: 'fade',
+      imageDisplayMode: 'fade',
       imageFit: 'crop',
-      posterInteractToShowDetails: !isStatic,
+      interactToShowDetails: !isStatic,
     };
     return { get: (key: string) => values[key] } as unknown as BasesViewConfig;
   }
@@ -2066,21 +2066,21 @@ describe('applyViewContainerStyles — open file action class', () => {
 
     applyViewContainerStyles(
       container,
-      viewSettings({ openOnTitle: true, titleProperty: 'file.name' })
+      viewSettings({ openFilesFromTitle: true, titleProperty: 'file.name' })
     );
 
     expect(container.classList.contains(OPEN_ON_TITLE)).toBe(true);
     expect(container.classList.contains(OPEN_ON_CARD)).toBe(false);
   });
 
-  // The per-card regime is `openOnTitle && !!displayTitle`, and a titleless view
+  // The per-card regime is `openFilesFromTitle && !!displayTitle`, and a titleless view
   // renders no title link for the setting to bind to.
   it('takes the card side when the setting is on but no title can render', () => {
     const container = document.createElement('div');
 
     applyViewContainerStyles(
       container,
-      viewSettings({ openOnTitle: true, titleProperty: '' })
+      viewSettings({ openFilesFromTitle: true, titleProperty: '' })
     );
 
     expect(container.classList.contains(OPEN_ON_CARD)).toBe(true);
@@ -2092,11 +2092,11 @@ describe('applyViewContainerStyles — open file action class', () => {
 
     applyViewContainerStyles(
       container,
-      viewSettings({ openOnTitle: true, titleProperty: 'file.name' })
+      viewSettings({ openFilesFromTitle: true, titleProperty: 'file.name' })
     );
     applyViewContainerStyles(
       container,
-      viewSettings({ openOnTitle: false, titleProperty: 'file.name' })
+      viewSettings({ openFilesFromTitle: false, titleProperty: 'file.name' })
     );
 
     expect(container.classList.contains(OPEN_ON_CARD)).toBe(true);
@@ -2331,7 +2331,11 @@ describe('renderCard — titleless open-on-title fallback', () => {
     ({ path: 'Note.md', title, properties: [] }) as unknown as CardData;
 
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
-    ({ ...VIEW_DEFAULTS, openOnTitle: false, ...over }) as ResolvedSettings;
+    ({
+      ...VIEW_DEFAULTS,
+      openFilesFromTitle: false,
+      ...over,
+    }) as ResolvedSettings;
 
   const container = useCardContainer();
 
@@ -2340,7 +2344,7 @@ describe('renderCard — titleless open-on-title fallback', () => {
       container(),
       cardData(),
       NOTE_ENTRY,
-      settings({ openOnTitle: true, titleProperty: '' })
+      settings({ openFilesFromTitle: true, titleProperty: '' })
     );
 
     expect(el.querySelector('.card-title')).toBeNull();
@@ -2353,7 +2357,7 @@ describe('renderCard — titleless open-on-title fallback', () => {
       container(),
       cardData('Some title'),
       NOTE_ENTRY,
-      settings({ openOnTitle: true, titleProperty: 'note.title' })
+      settings({ openFilesFromTitle: true, titleProperty: 'note.title' })
     );
 
     expect(el.querySelector('a.card-title-text')).not.toBeNull();
@@ -2367,7 +2371,7 @@ describe('renderCard — titleless open-on-title fallback', () => {
       container(),
       cardData(),
       NOTE_ENTRY,
-      settings({ openOnTitle: true, titleProperty: 'note.title' })
+      settings({ openFilesFromTitle: true, titleProperty: 'note.title' })
     );
 
     const link = el.querySelector('a.card-title-text');
@@ -2381,7 +2385,7 @@ describe('renderCard — titleless open-on-title fallback', () => {
       container(),
       cardData(),
       NOTE_ENTRY,
-      settings({ openOnTitle: false, titleProperty: '' })
+      settings({ openFilesFromTitle: false, titleProperty: '' })
     );
 
     expect(el.classList.contains('clickable-card')).toBe(true);
@@ -2779,7 +2783,7 @@ describe('applyViewContainerStyles — color settings', () => {
       container,
       viewSettings({
         viewBackgroundColor: 'custom',
-        viewBackgroundColorCustom: '#123456',
+        viewCustomBackgroundColor: '#123456',
       })
     );
 
@@ -2958,7 +2962,7 @@ describe('renderCard — open-on-title precise hover and click', () => {
       NOTE_ENTRY,
       {
         ...VIEW_DEFAULTS,
-        openOnTitle: true,
+        openFilesFromTitle: true,
         titleProperty: 'note.title',
       } as ResolvedSettings
     );
@@ -3031,7 +3035,7 @@ describe('title icon', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
       ...VIEW_DEFAULTS,
-      openOnTitle: false,
+      openFilesFromTitle: false,
       titleProperty: 'note.title',
       iconPosition: 'title',
       ...over,
@@ -3093,7 +3097,7 @@ describe('title icon', () => {
       container(),
       cardData('lucide-mails'),
       NOTE_ENTRY,
-      settings({ openOnTitle: true })
+      settings({ openFilesFromTitle: true })
     );
 
     expect(
@@ -3156,7 +3160,7 @@ describe('renderCard — promoted marker slot', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
       ...VIEW_DEFAULTS,
-      openOnTitle: false,
+      openFilesFromTitle: false,
       titleProperty: '',
       ...over,
     }) as ResolvedSettings;
@@ -3234,14 +3238,14 @@ describe('renderCard — promoted marker slot', () => {
   });
 
   it.each([[false], [true]])(
-    'leaves a titled card building its markers in the title (openOnTitle %s)',
-    (openOnTitle) => {
+    'leaves a titled card building its markers in the title (openFilesFromTitle %s)',
+    (openFilesFromTitle) => {
       const { el } = rendererFor(app).renderCard(
         container(),
         cardData({ title: 'Note', icon: 'lucide-mails' }),
         NOTE_ENTRY,
         settings({
-          openOnTitle,
+          openFilesFromTitle,
           titleProperty: 'note.title',
           iconPosition: 'title',
         })
@@ -3346,7 +3350,7 @@ describe('renderCard — icon position', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
       ...VIEW_DEFAULTS,
-      openOnTitle: false,
+      openFilesFromTitle: false,
       titleProperty: 'note.title',
       ...over,
     }) as ResolvedSettings;
@@ -3538,7 +3542,7 @@ describe('title emoji', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
       ...VIEW_DEFAULTS,
-      openOnTitle: false,
+      openFilesFromTitle: false,
       titleProperty: 'note.title',
       iconPosition: 'title',
       ...over,
@@ -3613,7 +3617,7 @@ describe('title emoji', () => {
       container(),
       cardData({ iconText: iconText('🎉', '🎉', 'emoji') }),
       NOTE_ENTRY,
-      settings({ openOnTitle: true })
+      settings({ openFilesFromTitle: true })
     );
 
     expect(
@@ -3724,7 +3728,7 @@ describe('Icon property text by position', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
       ...VIEW_DEFAULTS,
-      openOnTitle: false,
+      openFilesFromTitle: false,
       titleProperty: 'note.title',
       ...over,
     }) as ResolvedSettings;
@@ -3934,7 +3938,7 @@ describe('title color swatch', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
       ...VIEW_DEFAULTS,
-      openOnTitle: false,
+      openFilesFromTitle: false,
       titleProperty: 'note.title',
       iconPosition: 'title',
       ...over,
@@ -4048,7 +4052,7 @@ describe('title image', () => {
   const settings = (over: Partial<ResolvedSettings> = {}): ResolvedSettings =>
     ({
       ...VIEW_DEFAULTS,
-      openOnTitle: false,
+      openFilesFromTitle: false,
       titleProperty: 'note.title',
       iconPosition: 'title',
       ...over,
@@ -4377,7 +4381,7 @@ describe('renderCard — emoji and symbol text cover', () => {
  * `data-ignore-swipe`. A surface that owns horizontal touch has to carry the
  * attribute or the sidebar opens mid-gesture.
  *
- * Unconditional, NOT gated on `preventSidebarSwipe` — that setting is about
+ * Unconditional, NOT gated on `disableSidebarSwipe` — that setting is about
  * horizontal SCROLLING elsewhere in the view.
  */
 describe('renderCard — multi-image sidebar swipe opt-out', () => {
@@ -4396,7 +4400,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
     }) as unknown as CardData;
 
   /** The cover navigation mode the next render reads — scrub unless a test switches it. */
-  let coverNavigation: 'scrub' | 'slide' = 'scrub';
+  let coverNavigationMode: 'scrub' | 'slide' = 'scrub';
 
   // Multi-image affordances at all, in the mode the test asks for — the cover gate reads both navigation settings.
   const settings = (imageFormat: 'cover' | 'thumbnail') =>
@@ -4406,7 +4410,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       imagePosition: 'top',
       imageProperty: 'note.image',
       disableImageNavigation: false,
-      coverNavigation,
+      coverNavigationMode,
     }) as ResolvedSettings;
 
   const container = useCardContainer();
@@ -4437,7 +4441,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
       navigate: navigateMock,
       reset: vi.fn(),
     });
-    coverNavigation = 'scrub';
+    coverNavigationMode = 'scrub';
     // Cleared, not just reset — the preload-claim tests below index
     // createPreloadState's calls by position, and a call left over from an
     // earlier test would shift that index.
@@ -4492,7 +4496,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // Unlike scrub, slide never sets the attribute: Obsidian's own reader of it
   // only runs on mobile, and slide never renders there.
   it('leaves a slide-mode cover unmarked', () => {
-    coverNavigation = 'slide';
+    coverNavigationMode = 'slide';
 
     const slideCoverEl =
       render('cover').querySelector<HTMLElement>('.card-cover-slide');
@@ -4508,7 +4512,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // Slide is desktop-only: mobile routes a cover to the scrub surface whatever the setting says.
   it('renders a scrub surface on mobile even in slide mode', () => {
     app.isMobile = true;
-    coverNavigation = 'slide';
+    coverNavigationMode = 'slide';
 
     const cardEl = render('cover');
     const coverEl = cardEl.querySelector<HTMLElement>('.card-cover');
@@ -4539,7 +4543,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // Slide is desktop-only now, so renderSlideCover wires hover-zoom eligibility
   // unconditionally — there is no longer a mobile branch to skip it.
   it('wires hover-zoom eligibility on the slide path', () => {
-    coverNavigation = 'slide';
+    coverNavigationMode = 'slide';
 
     const cardEl = render('cover');
 
@@ -4577,7 +4581,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // `multi-image/slide.ts` is mocked here — the navigator's own degrade branch is
   // unreachable from this file and belongs with the navigator's tests.
   it('marks a slide cover single when the set degrades to one image', () => {
-    coverNavigation = 'slide';
+    coverNavigationMode = 'slide';
 
     const cardEl = render('cover');
     const slideCoverEl =
@@ -4600,7 +4604,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // preload state.
   describe('slide cover preload claim', () => {
     beforeEach(() => {
-      coverNavigation = 'slide';
+      coverNavigationMode = 'slide';
     });
 
     it("hands the navigator the card's preload state", () => {
@@ -4650,7 +4654,7 @@ describe('renderCard — multi-image sidebar swipe opt-out', () => {
   // image-ready and no ratio, so it stayed collapsed; it now takes the same
   // settle as every other failure path.
   it('settles a slide cover through the shared failure schedule once every image has failed', () => {
-    coverNavigation = 'slide';
+    coverNavigationMode = 'slide';
     vi.mocked(scheduleAllImagesFailed).mockClear();
 
     const cardEl = render('cover');
@@ -4885,7 +4889,7 @@ describe('SharedCardRenderer — per-card cleanup', () => {
         imagePosition: 'top',
         imageProperty: 'note.image',
         disableImageNavigation: false,
-        coverNavigation: 'slide',
+        coverNavigationMode: 'slide',
       })
     );
     expect(handle.el.querySelector('.card-cover-slide')).not.toBeNull();
@@ -5671,7 +5675,7 @@ describe('SharedCardRenderer render context', () => {
     const renderer = rendererFor(app);
     const settings = viewSettings({
       showPropertiesSideBySide: false,
-      invertPropertyPairing: 'note.a',
+      invertPairingForProperty: 'note.a',
     });
 
     for (let i = 0; i < 3; i++) {
@@ -6140,7 +6144,7 @@ describe('renderCard — image viewer trigger press', () => {
     ['a Slide cover', 'cover', 'slide', [URL_A, URL_B]],
   ] as const)(
     'records a touch press on %s before the click it begins',
-    (_label, imageFormat, coverNavigation, imageUrl) => {
+    (_label, imageFormat, coverNavigationMode, imageUrl) => {
       const cardEl = rendererFor(app).renderCard(
         container(),
         {
@@ -6154,7 +6158,7 @@ describe('renderCard — image viewer trigger press', () => {
           imageFormat,
           imagePosition: 'top',
           imageProperty: 'note.image',
-          coverNavigation,
+          coverNavigationMode,
           disableImageNavigation: false,
         })
       ).el;
@@ -6202,7 +6206,7 @@ describe('renderCard — image click with the image viewer disabled', () => {
   });
 
   /** The img a click on the cover of a titled card lands on, rendered with the image viewer disabled. */
-  function renderCoverImage(openOnTitle: boolean): HTMLImageElement {
+  function renderCoverImage(openFilesFromTitle: boolean): HTMLImageElement {
     const cardEl = rendererFor(app).renderCard(
       container(),
       {
@@ -6216,8 +6220,8 @@ describe('renderCard — image click with the image viewer disabled', () => {
         imageFormat: 'cover',
         imagePosition: 'top',
         imageProperty: 'note.image',
-        imageViewerDisabled: true,
-        openOnTitle,
+        disableImageViewer: true,
+        openFilesFromTitle,
         titleProperty: 'note.title',
       })
     ).el;
@@ -6250,8 +6254,8 @@ describe('renderCard — image click with the image viewer disabled', () => {
 
   it.each([false, true])(
     'keeps the click from reaching past the card, with open-on-title %s',
-    (openOnTitle) => {
-      const img = renderCoverImage(openOnTitle);
+    (openFilesFromTitle) => {
+      const img = renderCoverImage(openFilesFromTitle);
       const aboveCard = vi.fn();
       container().addEventListener('click', aboveCard);
 

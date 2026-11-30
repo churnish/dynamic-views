@@ -8,73 +8,73 @@ import { VIEW_DEFAULTS } from '../../src/constants';
 import { createBasesConfigStub } from '../helpers/bases-config';
 import type { SettingsTemplate } from '../../src/types';
 
-// Every key VIEW_DEFAULTS has shipped with, frozen by hand: removing one from VIEW_DEFAULTS fails the guard below until RETIRED_VIEW_KEYS lists it, and a new VIEW_DEFAULTS key fails it until it is added here
+// Every key VIEW_DEFAULTS has shipped with, frozen by hand: removing one from VIEW_DEFAULTS fails the guard below until RETIRED_VIEW_KEYS lists it, and a new VIEW_DEFAULTS key fails it until it is added here. A key renamed to match its setting name is listed by its new name only, so its old copies stay unretired, by decision
 const SHIPPED_VIEW_KEYS: readonly string[] = [
   'cardBackgroundColor',
-  'cardBackgroundColorCustom',
   'cardBackgroundColorProperty',
   'cardBorderColor',
-  'cardBorderColorCustom',
   'cardBorderColorProperty',
   'cardBorderThickness',
+  'cardCustomBackgroundColor',
   'cardGap',
   'cardShadowColor',
-  'cardShadowColorCustom',
   'cardShadowColorProperty',
   'cardShadowDepth',
   'cardShadowDepthHover',
-  'cardShadowHoverOnly',
   'cardSize',
-  'cssclasses',
+  'cssClasses',
+  'customBorderColor',
+  'customPropertyNameColor',
+  'customPropertyValueColor',
+  'customShadowColor',
   'embeddedHeight',
   'iconColor',
-  'iconColorCustom',
   'iconColorProperty',
+  'iconCustomColor',
   'iconPosition',
   'iconProperty',
+  'imageDisplayMode',
   'imageFit',
   'imageFormat',
   'imagePosition',
   'imageProperty',
   'imageRatio',
-  'invertPropertyPairing',
+  'imageSize',
+  'interactToShowDetails',
+  'invertPairingForProperty',
   'invertPropertyPosition',
   'minimumColumns',
-  'posterDisplayMode',
-  'posterInteractToShowDetails',
   'propertyNameColor',
-  'propertyNameColorCustom',
   'propertyNameColorProperty',
-  'propertyNamePosition',
+  'propertyNames',
   'propertyValueColor',
-  'propertyValueColorCustom',
   'propertyValueColorProperty',
   'rightSidePropertyPosition',
   'showFileImages',
-  'showNoteContent',
+  'showNoteContentIfPropertyUnavailable',
   'showPropertiesAbove',
   'showPropertiesSideBySide',
+  'showShadowOnHoverOnly',
   'subtitleColor',
-  'subtitleColorCustom',
   'subtitleColorProperty',
+  'subtitleCustomColor',
   'subtitleLines',
   'subtitlePosition',
   'subtitleProperty',
   'textPreviewColor',
-  'textPreviewColorCustom',
   'textPreviewColorProperty',
+  'textPreviewCustomColor',
   'textPreviewLines',
   'textPreviewProperty',
-  'thumbnailSize',
   'tint',
   'titleColor',
-  'titleColorCustom',
   'titleColorProperty',
+  'titleCustomColor',
   'titleLines',
   'titleProperty',
   'urlProperty',
   'viewBackgroundColor',
-  'viewBackgroundColorCustom',
+  'viewCustomBackgroundColor',
 ];
 
 /**
@@ -164,7 +164,7 @@ describe('planViewConfigRepair', () => {
     const inUse = [
       ...Object.keys(VIEW_DEFAULTS),
       'newView',
-      'isTemplate',
+      'saveAsDefaultSettings',
       'columnSize',
       'rowHeight',
       'image',
@@ -220,11 +220,11 @@ describe('planViewConfigRepair', () => {
   it('deletes values with the wrong type', () => {
     const result = repairedGrid({
       ...baseView,
-      thumbnailSize: 'compact', // string instead of number
+      imageSize: 'compact', // string instead of number
       cardSize: 400,
     });
 
-    expect(result).not.toHaveProperty('thumbnailSize');
+    expect(result).not.toHaveProperty('imageSize');
     expect(result.cardSize).toBe(400);
   });
 
@@ -242,16 +242,16 @@ describe('planViewConfigRepair', () => {
     expect(result.titleColor).toBe('normal');
   });
 
-  // propertyNamePosition's default is now 'inline', in VIEW_DEFAULTS directly —
+  // The propertyNames default is now 'inline', in VIEW_DEFAULTS directly —
   // an invalid value resets to it like any other enum, then the sparse pass
   // drops the now-default-equal key exactly as it would for any other field.
-  it('drops an invalid propertyNamePosition, which resolves to the default', () => {
+  it('drops an invalid propertyNames, which resolves to the default', () => {
     const result = repairedGrid({
       ...baseView,
-      propertyNamePosition: 'invalid-mode',
+      propertyNames: 'invalid-mode',
     });
 
-    expect(result.propertyNamePosition).toBeUndefined();
+    expect(result.propertyNames).toBeUndefined();
   });
 
   // Same repair on a key the sparse pass does strip: the invalid value becomes
@@ -307,24 +307,24 @@ describe('planViewConfigRepair', () => {
   // 'inline' is the plain VIEW_DEFAULTS default now, so 'hide' is a genuine
   // non-default choice and survives sparse cleanup like any other key;
   // titleLines: 2 still matches its own default and is still removed.
-  it('preserves a non-default propertyNamePosition while removing a default-equal key', () => {
+  it('preserves a non-default propertyNames while removing a default-equal key', () => {
     const result = repairedGrid({
       ...baseView,
-      propertyNamePosition: 'hide',
+      propertyNames: 'hide',
       titleLines: 2,
     });
 
-    expect(result.propertyNamePosition).toBe('hide');
+    expect(result.propertyNames).toBe('hide');
     expect(result).not.toHaveProperty('titleLines');
   });
 
-  it('drops propertyNamePosition when it matches the default (inline)', () => {
+  it('drops propertyNames when it matches the default (inline)', () => {
     const result = repairedGrid({
       ...baseView,
-      propertyNamePosition: 'inline',
+      propertyNames: 'inline',
     });
 
-    expect(result).not.toHaveProperty('propertyNamePosition');
+    expect(result).not.toHaveProperty('propertyNames');
   });
 
   it('preserves a non-default minimumColumns value', () => {

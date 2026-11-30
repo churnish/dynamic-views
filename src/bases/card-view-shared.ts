@@ -158,7 +158,7 @@ const EMPTY_VIEW_CLASS = 'dynamic-views-empty';
 /** The container variable a CSS-only text preview line change writes — diffed around applyCssOnlySettings by readTextPreviewLines. */
 const TEXT_PREVIEW_LINES_VAR = '--dynamic-views-text-preview-lines';
 
-/** Cooldown after each isTemplate transition (ms) — see handleTemplateToggle's own doc comment for why it exists. */
+/** Cooldown after each saveAsDefaultSettings transition (ms) — see handleTemplateToggle's own doc comment for why it exists. */
 const TEMPLATE_TOGGLE_COOLDOWN_MS = 3000;
 
 /** The class a Canvas node's own `.bases-embed` wrapper carries. The node sizes its view itself, so the stylesheet's embedded height cap leaves it out, and so does the edge fade. */
@@ -361,7 +361,7 @@ export abstract class CardViewShared extends BasesView {
 
   /** Whether handleTemplateToggle has run its first-call reset of a stale toggle. */
   private templateInitialized = false;
-  /** Pending cooldown after an isTemplate transition, or null outside one. Timers must be main-window timers, so the handle is always a number. */
+  /** Pending cooldown after a saveAsDefaultSettings transition, or null outside one. Timers must be main-window timers, so the handle is always a number. */
   private templateCooldownTimer: number | null = null;
   /** The template the running cooldown began by saving, or null — as for the first-call reset, which saves nothing. */
   private templateCooldownSnapshot: SettingsTemplate | null = null;
@@ -1846,19 +1846,20 @@ export abstract class CardViewShared extends BasesView {
    * Called from onDataUpdated() since Obsidian calls that for config changes.
    */
   protected handleTemplateToggle(): void {
-    // A code block has no `.base` file to key the settings-panel row on, so getBasesViewOptions hides it there — but a stale `isTemplate: true` left in the block's YAML would still reach here on every render. Bail before the one-shot reset below re-serializes the block for no reason.
+    // A code block has no `.base` file to key the settings-panel row on, so getBasesViewOptions hides it there — but a stale `saveAsDefaultSettings: true` left in the block's YAML would still reach here on every render. Bail before the one-shot reset below re-serializes the block for no reason.
     if (!getConfigBaseFile(this.config)) return;
 
-    const isTemplate = this.config.get('isTemplate') === true;
+    const saveAsDefaultSettings =
+      this.config.get('saveAsDefaultSettings') === true;
 
     // Every write below needs the toggle ON, and an embed's hidden Live Preview instance holds its own copy of the query, which a write would flush — the reason repairConfig runs only from a visible render. Measured only once a write is pending, since the pane test reads layout and most updates carry no toggle.
-    if (isTemplate && this.isPaneHidden()) return;
+    if (saveAsDefaultSettings && this.isPaneHidden()) return;
 
     // First call: reset stale toggles from previous sessions or duplicated files. Start cooldown to suppress phantom re-fires from the debounced-write/file-reload race.
     if (!this.templateInitialized) {
       this.templateInitialized = true;
-      if (isTemplate) {
-        this.config.set('isTemplate', null);
+      if (saveAsDefaultSettings) {
+        this.config.set('saveAsDefaultSettings', null);
         this.templateCooldownTimer = window.setTimeout(() => {
           this.templateCooldownTimer = null;
         }, TEMPLATE_TOGGLE_COOLDOWN_MS);
@@ -1867,10 +1868,10 @@ export abstract class CardViewShared extends BasesView {
     }
 
     // Only act when the toggle is ON
-    if (!isTemplate) return;
+    if (!saveAsDefaultSettings) return;
 
     // One-shot: immediately reset (transient action, not persistent state)
-    this.config.set('isTemplate', null);
+    this.config.set('saveAsDefaultSettings', null);
 
     const plugin = this.plugin;
     if (!plugin) return;
@@ -1954,7 +1955,7 @@ export abstract class CardViewShared extends BasesView {
       // Undefined while the plugin is disabled, which leaves the image viewer's default
       () =>
         this.plugin?.persistenceManager.getPluginSettings()
-          .imageViewerDisabled ?? false
+          .disableImageViewer ?? false
     );
   }
 
@@ -2130,7 +2131,7 @@ export abstract class CardViewShared extends BasesView {
         // A CSS-only change takes the no-op pass, which is what runs the underfill check: Masonry's scroll resize observer ignores height decreases
         this.onDataUpdated();
         // Truncation changes no card width, so no other pass re-reads which rows overflow or which link each ellipsis cuts
-        if (changedKeys.has('truncatePropertyValues'))
+        if (changedKeys.has('truncateLongProperties'))
           initializeScrollGradients(this.containerEl);
       })
     );
@@ -2146,7 +2147,7 @@ export abstract class CardViewShared extends BasesView {
     if (!changedKeys) return false;
     this.pendingRevealCssChanges = null;
     if (anyChangeIsCssOnly(changedKeys)) this.remeasureTextMetrics();
-    if (changedKeys.has('truncatePropertyValues'))
+    if (changedKeys.has('truncateLongProperties'))
       initializeScrollGradients(this.containerEl);
     return true;
   }

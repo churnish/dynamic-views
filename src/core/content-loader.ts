@@ -709,17 +709,18 @@ export async function loadTextPreviewForEntry(
         return { immediate: String(entry.textPreviewData).trim() };
       }
       // No property value and no note content to fall back to: empty, known just as surely without reading
-      if (!options.showNoteContent) return { immediate: '' };
+      if (!options.showNoteContentIfPropertyUnavailable)
+        return { immediate: '' };
       // Composite key includes all parameters that affect output:
-      // - showNoteContent: determines whether file content is used as fallback
-      // - omitFirstLine: affects whether first line is stripped from text preview
-      // - fileName/titleString: included when omitFirstLine="ifMatchesTitle" (affects first-line comparison)
+      // - showNoteContentIfPropertyUnavailable: determines whether file content is used as fallback
+      // - omitFirstLineInTextPreview: affects whether first line is stripped from text preview
+      // - fileName/titleString: included when omitFirstLineInTextPreview="ifMatchesTitle" (affects first-line comparison)
       const titleKey =
-        options.omitFirstLine === 'ifMatchesTitle'
+        options.omitFirstLineInTextPreview === 'ifMatchesTitle'
           ? `|${entry.fileName ?? ''}|${entry.titleString ?? ''}`
           : '';
       return {
-        cacheKey: `${options.showNoteContent}|${options.omitFirstLine}${titleKey}`,
+        cacheKey: `${options.showNoteContentIfPropertyUnavailable}|${options.omitFirstLineInTextPreview}${titleKey}`,
         load: () => resolveTextPreview(entry, app, options),
       };
     }

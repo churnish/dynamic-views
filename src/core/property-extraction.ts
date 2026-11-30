@@ -119,7 +119,7 @@ export function getFirstBasesPropertyValue(
  * neither produce nor show — one setting, one property, everywhere.
  *
  * NOT `parsePropertyList`, which stays a real list parser for
- * `invertPropertyPairing`.
+ * `invertPairingForProperty`.
  */
 export function getFirstPropertyName(propertyString: string): string {
   return propertyString.split(',')[0]?.trim() ?? '';

@@ -17,9 +17,9 @@ export type TimestampFormatSettings = Pick<
   PluginSettings,
   | 'dateFormat'
   | 'timeFormat'
-  | 'datetimeFormat'
-  | 'timestampRecentShort'
-  | 'timestampPastShort'
+  | 'dateTimeFormat'
+  | 'shortenRecentTimestamps'
+  | 'shortenPastTimestamps'
 >;
 
 // What an empty format setting reads as: the locale's own date, time, and date + time patterns — the date and date + time ones are what Obsidian's own Bases views print (as of 1.14.3)
@@ -82,7 +82,7 @@ export function formatTimestamp(
   styled: boolean = false
 ): string {
   const dateFormat = format.dateFormat || LOCALE_DATE_FORMAT;
-  const datetimeFormat = format.datetimeFormat || LOCALE_DATETIME_FORMAT;
+  const dateTimeFormat = format.dateTimeFormat || LOCALE_DATETIME_FORMAT;
 
   // For date-only properties, use date format
   if (isDateOnly) {
@@ -91,15 +91,15 @@ export function formatTimestamp(
 
   // For non-styled properties, use full datetime format
   if (!styled) {
-    return formatWithMoment(timestamp, datetimeFormat);
+    return formatWithMoment(timestamp, dateTimeFormat);
   }
 
   // Determine whether to show time-only or date-only format
   // Each timestamp evaluated independently based on its own date
   const isToday = isTimestampToday(timestamp);
   const isFuture = timestamp > Date.now();
-  const showTimeOnly = isToday && format.timestampRecentShort;
-  const showDateOnly = !isToday && !isFuture && format.timestampPastShort;
+  const showTimeOnly = isToday && format.shortenRecentTimestamps;
+  const showDateOnly = !isToday && !isFuture && format.shortenPastTimestamps;
 
   if (showTimeOnly) {
     return formatWithMoment(timestamp, format.timeFormat || LOCALE_TIME_FORMAT);
@@ -109,7 +109,7 @@ export function formatTimestamp(
   }
 
   // Full datetime for styled
-  return formatWithMoment(timestamp, datetimeFormat);
+  return formatWithMoment(timestamp, dateTimeFormat);
 }
 
 /**

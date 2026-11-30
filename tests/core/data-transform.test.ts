@@ -88,7 +88,7 @@ beforeEach(async () => {
 
 function makeSettings(overrides: Record<string, unknown> = {}) {
   return {
-    smartTimestamp: true,
+    matchTimestampToSortOrder: true,
     createdTimeProperty: '',
     modifiedTimeProperty: '',
     ...overrides,
@@ -128,10 +128,10 @@ describe('data-transform', () => {
       titleProperty: 'title',
       textPreviewProperty: 'description',
       imageProperty: 'cover',
-      smartTimestamp: false,
+      matchTimestampToSortOrder: false,
       createdTimeProperty: '',
       modifiedTimeProperty: '',
-      showNoteContent: true,
+      showNoteContentIfPropertyUnavailable: true,
       showFileImages: 'always',
       showPropertiesSideBySide: true,
     } as any;
@@ -321,7 +321,7 @@ describe('data-transform', () => {
     function makeUrlSettings(overrides: Record<string, unknown> = {}): any {
       return {
         titleProperty: '',
-        smartTimestamp: false,
+        matchTimestampToSortOrder: false,
         createdTimeProperty: '',
         modifiedTimeProperty: '',
         urlProperty: 'url',
@@ -1289,12 +1289,12 @@ describe('data-transform', () => {
       modifiedTimeProperty: 'modified time',
     };
 
-    it('should return props unchanged when smartTimestamp is false', () => {
+    it('should return props unchanged when matchTimestampToSortOrder is false', () => {
       const props = ['created time'];
       const result = applySmartTimestamp(
         props,
         'modified time-desc',
-        makeSettings({ smartTimestamp: false })
+        makeSettings({ matchTimestampToSortOrder: false })
       );
       expect(result).toEqual(['created time']);
     });
@@ -1516,7 +1516,7 @@ describe('basesEntryToCardData — color overrides', () => {
     titleColorProperty: '',
     cardBackgroundColor: 'flat',
     cardBackgroundColorProperty: '',
-    smartTimestamp: false,
+    matchTimestampToSortOrder: false,
     ...over,
   });
 
@@ -1705,7 +1705,7 @@ describe('basesEntryToCardData — icon property', () => {
     titleProperty: '',
     subtitleProperty: '',
     iconProperty: '',
-    smartTimestamp: false,
+    matchTimestampToSortOrder: false,
     ...over,
   });
 
@@ -2005,7 +2005,7 @@ describe('basesEntryToCardData — icon property', () => {
 
 describe('smartTimestampForTitlePair', () => {
   const settings = {
-    smartTimestamp: true,
+    matchTimestampToSortOrder: true,
     createdTimeProperty: '',
     modifiedTimeProperty: '',
   } as never;
@@ -2038,7 +2038,7 @@ describe('smartTimestampForTitlePair', () => {
       'file.name',
       'touched-desc',
       {
-        smartTimestamp: true,
+        matchTimestampToSortOrder: true,
         createdTimeProperty: 'made',
         modifiedTimeProperty: 'touched',
       } as never

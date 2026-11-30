@@ -116,7 +116,7 @@ export function setupBasesSwipePrevention(
   app: App,
   pluginSettings: PluginSettings
 ): void {
-  const shouldPrevent = app.isMobile && pluginSettings.preventSidebarSwipe;
+  const shouldPrevent = app.isMobile && pluginSettings.disableSidebarSwipe;
 
   if (shouldPrevent) {
     containerEl.dataset.ignoreSwipe = 'true';
@@ -609,7 +609,10 @@ export async function loadContentForEntries(
   // The two passes run together, not one after the other: on a phone's cold start the text previews wait about 100ms on disk, which the image pass's own waits (YouTube thumbnail checks, network-bound) overlap. readNote() gives both passes one read per note.
   let textPass: Promise<void> = Promise.resolve();
   // Load text previews
-  if (settings.textPreviewProperty || settings.showNoteContent) {
+  if (
+    settings.textPreviewProperty ||
+    settings.showNoteContentIfPropertyUnavailable
+  ) {
     // Split once for the batch — every entry walks the same two lists
     const textPreviewProperties = splitPropertyNames(
       settings.textPreviewProperty
@@ -681,8 +684,8 @@ export async function loadContentForEntries(
 
         // Only a Markdown note the loader will read and compare needs the title: a property value or a non-Markdown file resolves without the note, and nothing else here reads it
         const comparesFirstLine =
-          settings.omitFirstLine === 'ifMatchesTitle' &&
-          settings.showNoteContent &&
+          settings.omitFirstLineInTextPreview === 'ifMatchesTitle' &&
+          settings.showNoteContentIfPropertyUnavailable &&
           entry.file.extension === 'md' &&
           !hasTextPreviewValue(textPreviewData);
         // Get title for first-line comparison — the same resolution
@@ -712,8 +715,9 @@ export async function loadContentForEntries(
       textPreviewEntries,
       app,
       {
-        showNoteContent: settings.showNoteContent,
-        omitFirstLine: settings.omitFirstLine,
+        showNoteContentIfPropertyUnavailable:
+          settings.showNoteContentIfPropertyUnavailable,
+        omitFirstLineInTextPreview: settings.omitFirstLineInTextPreview,
       },
       textPreviews
     );
@@ -754,8 +758,8 @@ export async function loadContentForEntries(
       settings.showFileImages,
       images,
       {
-        includeYoutube: settings.showYoutubeThumbnails,
-        includeCardLink: settings.showCardLinkCovers,
+        includeYoutube: settings.showYouTubeThumbnails,
+        includeCardLink: settings.showCardLinkImages,
         youtubeTargetWidth: getYouTubeTargetWidth(
           settings.imageFormat,
           settings.cardSize,

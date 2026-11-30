@@ -1151,14 +1151,17 @@ describe('Image viewer trigger with the image viewer disabled', () => {
     teardownViewerHarness({ app, cleanupFns, clones });
   });
 
-  const clickWithViewerDisabled = (embed: HTMLElement, openOnTitle: boolean) =>
+  const clickWithViewerDisabled = (
+    embed: HTMLElement,
+    openFilesFromTitle: boolean
+  ) =>
     handleImageViewerTrigger(
       triggerClick(embed, 10, 10),
       'n.md',
       app,
       cleanupFns,
       clones,
-      openOnTitle,
+      openFilesFromTitle,
       true
     );
 
@@ -1173,7 +1176,7 @@ describe('Image viewer trigger with the image viewer disabled', () => {
 
   it.each([false, true])(
     'leaves the click to the card, with open-on-title %s',
-    (openOnTitle) => {
+    (openFilesFromTitle) => {
       const { card, embed } = buildCard('disabled-bubble');
       const cardClick = vi.fn();
       card.addEventListener('click', cardClick);
@@ -1184,7 +1187,7 @@ describe('Image viewer trigger with the image viewer disabled', () => {
           app,
           cleanupFns,
           clones,
-          openOnTitle,
+          openFilesFromTitle,
           true
         )
       );

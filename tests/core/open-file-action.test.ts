@@ -5,14 +5,14 @@ import {
 } from '../../src/core/open-file-action';
 
 describe('applyOpenFileActionClass', () => {
-  it('sets the title-opens class when openOnTitle is true', () => {
+  it('sets the title-opens class when openFilesFromTitle is true', () => {
     const container = document.createElement('div');
     applyOpenFileActionClass(container, true);
     expect(container.classList.contains(OPEN_ON_TITLE_CLASS)).toBe(true);
     expect(container.classList.contains(OPEN_ON_CARD_CLASS)).toBe(false);
   });
 
-  it('sets the card-opens class when openOnTitle is false', () => {
+  it('sets the card-opens class when openFilesFromTitle is false', () => {
     const container = document.createElement('div');
     applyOpenFileActionClass(container, false);
     expect(container.classList.contains(OPEN_ON_CARD_CLASS)).toBe(true);

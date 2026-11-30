@@ -21,7 +21,7 @@ import {
 export const VALID_VIEW_VALUES = {
   showFileImages: ['always', 'if-unavailable', 'never'],
   imageFormat: ['thumbnail', 'cover', 'poster', 'backdrop'],
-  posterDisplayMode: ['fade', 'overlay'],
+  imageDisplayMode: ['fade', 'overlay'],
   // Deliberately default-first rather than in the type union's order
   // ('dark' | 'light' | 'adapt'). Position carries NO meaning: repairEnumValue
   // resets an invalid value to VIEW_DEFAULTS[key], and nothing reads index 0 —
@@ -31,7 +31,7 @@ export const VALID_VIEW_VALUES = {
   tint: ['adapt', 'dark', 'light'],
   imagePosition: ['left', 'right', 'top', 'bottom'],
   imageFit: ['crop', 'contain'],
-  propertyNamePosition: ['hide', 'inline', 'above'],
+  propertyNames: ['hide', 'inline', 'above'],
   iconPosition: ['left', 'top', 'title'],
   subtitlePosition: ['above', 'below'],
   rightSidePropertyPosition: ['left', 'column', 'right'],
@@ -129,7 +129,7 @@ export const VIEW_DEFAULTS_RANGES: Record<string, [number, number]> = {
   cardGap: [0, 64],
   cardBorderThickness: [0, 16],
   // The max is also the YouTube thumbnail's CSS width ceiling (youtube-preview.ts)
-  thumbnailSize: [64, 128],
+  imageSize: [64, 128],
   imageRatio: [0.25, 2.5],
 };
 
