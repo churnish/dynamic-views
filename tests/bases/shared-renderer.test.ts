@@ -3967,7 +3967,7 @@ describe('title color swatch', () => {
     expect(
       swatch!.style.getPropertyValue('--dynamic-views-icon-swatch-color')
     ).toBe('#e06c75');
-    expect(swatch!.querySelector('circle')!.getAttribute('r')).toBe('10');
+    expect(swatch!.querySelector('circle')!.getAttribute('r')).toBe('12');
     expect(
       el.querySelector<HTMLElement>('.card-title-icon')!.dataset.glyph
     ).toBe('color:#e06c75');

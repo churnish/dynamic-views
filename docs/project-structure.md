@@ -2,7 +2,7 @@
 title: Project structure
 description: Maps every source, test, and stylesheet file in the Dynamic Views plugin to its responsibility.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # Project structure
 
@@ -59,7 +59,7 @@ dynamic-views/
 │   │   ├── color-scale-probe.ts      # Reads both themes off hidden probes; publishes the --color-base-* rungs the over-image text colors and the dark-veil title icon ladder read, and the dark theme's hue colors and accent for the dark-veil preset palette
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
 │   │   ├── content-loader.ts         # Async image/text loading with dedup
-│   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away, and the record of cards whose responsive classes a writer skipped while hidden
+│   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away, and the records of cards whose responsive classes or text preview clamp a pass skipped while hidden
 │   │   ├── context-menu.ts           # Right-click menus for cards/links
 │   │   ├── css-color.ts              # CSS color detection for property values that may hold a color (memoized CSS.supports)
 │   │   ├── data-transform.ts         # Normalizes Bases data -> CardData, URI validation, where the title cuts the rows (titleSplitRow)
@@ -75,7 +75,7 @@ dynamic-views/
 │   │   ├── icon-alignment.ts         # Timestamp icon optical vertical alignment (live DOM measurement + boost ratio)
 │   │   ├── image.ts                  # Image path processing, wikilink stripping, URL validation
 │   │   ├── image-extraction.ts       # Image embed extraction from file content (wikilinks, Markdown, cardlink)
-│   │   ├── image-loader.ts           # Image aspect ratio caching + fallbacks
+│   │   ├── image-loader.ts           # Image load/error handlers, aspect ratio caching (external ratios in memory only) + fallbacks, the park decision for an unproven external picture and its proof
 │   │   ├── image-viewer.ts           # Image viewer clone lifecycle, open/close FLIP animation, keyboard scope, history-back wiring
 │   │   ├── image-viewer-gestures.ts  # Image viewer's single gesture backend: wheel/pointer/touch routed by pointer type, not platform
 │   │   ├── inline-value-marker.ts    # Sentinel-prefixed JSON markers for Bases image(), icon() and html() values, which property rows, list items and the subtitle draw as an image, a Lucide icon or formatted text
@@ -98,6 +98,7 @@ dynamic-views/
 │   │   ├── opaque-scan.ts            # Lazy per-note scan of regions where syntax is literal (fenced/indented/inline code, %% and <!-- --> comments) + cardlink block bodies
 │   │   ├── open-file-action.ts       # Per-view open file action classes (open on title vs on card), set on the view container
 │   │   ├── pane-target.ts            # Owning-leaf lookup, pinned-aware pane type resolution for file and URL opens, web viewer routing
+│   │   ├── pending-picture.ts        # Pending external pictures: the imageless structure the failure path and parking share, the per-document hidden holder a parked picture loads in, park/restore/drop/discard records, unload cleanup
 │   │   ├── poster.ts                 # Poster format utilities (static clipping, scroll reset)
 │   │   ├── preset-values.ts          # Preset option lists — the single source every string-preset view setting's type, validation and schema options derive from
 │   │   ├── property-display.ts       # Property display names, settings normalization
@@ -134,7 +135,7 @@ dynamic-views/
 │   │   ├── emoji-value.ts            # Text opening with an emoji or a Unicode symbol: the whole value with VS16 added only to glyphs glued to a ZWJ, and its first glyph (v-flag, feature-detected once)
 │   │   ├── file-extension.ts         # File format + extension detection
 │   │   ├── icon-name.ts              # Lucide icon name validation against the memoized getIconIds() registry
-│   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards so their successors can join downloads in flight
+│   │   ├── image-release.ts          # Strips src/srcset from every img under a root: at once for an unmount, after a grace delay for discarded cards (parked pictures included) so their successors can join downloads in flight
 │   │   ├── link-parser.ts            # Frontmatter link parsing (internal/external)
 │   │   ├── masonry-layout.ts         # Pure masonry positioning calculations
 │   │   ├── median.ts                 # Median of a list of numbers, sorting a copy so live arrays keep their order
@@ -210,7 +211,9 @@ dynamic-views/
 │   │   ├── group-heading.test.ts
 │   │   ├── hidden-render-replay.test.ts
 │   │   ├── key-scroll-guard.test.ts
+│   │   ├── masonry-css-relayout.test.ts
 │   │   ├── masonry-reveal.test.ts
+│   │   ├── masonry-unpark.test.ts
 │   │   ├── mount-roundtrip.test.ts
 │   │   ├── pair-position-fast-path.test.ts
 │   │   ├── proportional-layout.test.ts
@@ -221,7 +224,8 @@ dynamic-views/
 │   │   ├── sync-responsive-classes.test.ts
 │   │   ├── update-cards-in-place.test.ts
 │   │   ├── utils.test.ts
-│   │   └── view-config-repair.test.ts
+│   │   ├── view-config-repair.test.ts
+│   │   └── view-load-subscriptions.test.ts
 │   ├── core/
 │   │   ├── color-scale-probe.test.ts
 │   │   ├── constants.test.ts
@@ -273,6 +277,7 @@ dynamic-views/
 │   │   ├── opaque-scan.test.ts
 │   │   ├── open-file-action.test.ts
 │   │   ├── pane-target.test.ts
+│   │   ├── pending-picture.test.ts
 │   │   ├── poster-paragraph-clamp.test.ts
 │   │   ├── poster.test.ts
 │   │   ├── preset-values.test.ts

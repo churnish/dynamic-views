@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, and the scroll pin that holds the view still while rows resize.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # Grid layout system
 
@@ -119,7 +119,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `cardContainerRef`       | `{ current: HTMLElement \| null }`        | Ref box for the card feed, which is also the keyboard-nav container. On `CardViewShared`, shared with Masonry, written by `bindKeyboardNavContainer()`. |
 | `scrollPreservation`     | `ScrollPreservation \| null`              | Scroll position save/restore manager.                                                                         |
 | `currentDoc`             | `Document`                                | Current document reference for popout-safe DOM operations.                                                    |
-| `updateLayoutRef`        | `{ current: (() => void) \| null }`       | Ref box for layout update callback.                                                                           |
+| `updateLayoutRef`        | `{ current: (() => void) \| null }`       | Ref box for the renderer's layout requests (an image load or failure, a returned picture's `'picture-unpark'`). Set to `scheduleRowEqualize()`. |
 | `lastDataUpdateTime`     | `{ value: number }`                       | Ref box for throttle timestamp tracking. On `CardViewShared`, shared with Masonry. Zeroed by every replay. |
 | `pendingDataUpdate`      | `boolean`                                 | An update arrived while a batch held `isLoading` or a full render was pending; `consumePendingDataUpdate()` replays it. On `CardViewShared`, shared with Masonry. |
 | `trailingUpdate`         | `{ timeoutId, callback }`                 | Trailing edge throttle state for data updates.                                                                |
@@ -343,7 +343,8 @@ Constants: `HIDDEN_BUFFER_MULTIPLIER = 2` (`src/core/constants.ts`), `CONTENT_HI
 
 - **Scrolling away**: visible → content-hidden → unmounted.
 - **Scrolling toward**: unmounted items stay unmounted until they enter the visible zone. Mounting just to apply content-hidden wastes the mount cost.
-- **Content-hidden → visible**: `CardViewShared.unhideCard()` removes the `content-hidden` class + `contain-intrinsic-height` inline style and queues the passes the card skipped while hidden, which `catchUpResponsiveClasses()` and `catchUpRevealedPasses()` run once per sync. No mount cost — same DOM elements reused.
+- **Content-hidden → visible**: `CardViewShared.unhideCard()` removes the `content-hidden` class + `contain-intrinsic-height` inline style and queues the passes the card skipped while hidden, which `catchUpResponsiveClasses()` and `catchUpRevealedPasses()` run once per sync: the responsive classes, then the text preview clamp, the scroll gradients and the poster clip. No mount cost — same DOM elements reused.
+- **Clamp catch-up**: a clamp pass skips a content-hidden card, and `collectPreviews()` (`text-preview-dom.ts`) records one whose preview holds paragraphs (`markStaleTextPreviewClamp()`), clearing the record when a pass visits the card visible. The reveal clamps a recorded card first, ahead of the gradients and the poster clip, since the clamp rewrites a poster's paragraph budget, which the clip reads.
 
 **Implementation details**:
 
@@ -647,6 +648,7 @@ Title truncation is CSS-only (`-webkit-line-clamp` for both multi-line and singl
 | Property reorder (`updatePropertyOrder`) | 2 only         | Container — properties updated only; title and subtitle are left untouched. |
 | Content update (`updateCardsInPlace`)    | 2 + 3          | 3: `*ForCards`, batched once after the loop, before the poster clip. 2: `*ForCards`, last. Image-change replacement: immediate 1, 4 + deferred 2, 3 via `scheduleMountRemeasure`. |
 | `onDataUpdated` CSS fast-path            | 3 only         | Container — re-measures clamps after CSS variable change.                                                        |
+| Picture unpark (`runUnparkPass()`)       | 1, 3, 2        | `*ForCards` over the cards whose parked picture returned, a frame after proof: structural resync, then 1 as a per-card `writeResponsiveClasses()` from one batch of reads, 3, the poster clip, 2, then one `scheduleRowEqualize()` through `updateLayoutRef`. See [image-loading.md](image-loading.md#unpark-pass-rununparkpass). |
 
 The per-card sequence in `updateCardContent` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)):
 
@@ -704,6 +706,7 @@ Guards 3 and 4 are the wait rule: `consumePendingDataUpdate()` (`CardViewShared`
 > For the full image loading pipeline, dedup caching, and fade-in pattern, see [image-loading.md](image-loading.md).
 
 - **No coalescing needed** — grid cards have natural height (`height: auto`). When images load, CSS Grid auto-reflows rows without JavaScript intervention.
+- **Row equalize on layout requests**: an image load or failure, and the unpark pass's `'picture-unpark'`, reach `updateLayoutRef`, which runs `scheduleRowEqualize()`: one `equalizeRowHeights()` next frame, deferred rather than dropped while a mount remeasure, a batch or momentum holds it. A taller image landing in an already-equalized row resizes no card, so the card observer alone would never re-equalize it.
 - **Cover fade-in**: a full render over cards already on screen marks the container `dynamic-views-redraw-no-fade` (`REDRAW_NO_FADE_CLASS`, set by `skipImageFadeForRedraw()`) so cached pictures show at once; it lifts the class two frames later. See `image-loading.md`.
 
 ## CSS positioning model
@@ -749,7 +752,7 @@ Cards use CSS Grid for automatic flow-based positioning:
   │       ├── .card-cover-wrapper / .card-previews
   │       ├── .card-properties-top
   │       └── .card-properties-bottom (margin-top: auto → pushed to bottom)
-  ├── .card-title-url-icon (absolute, pinned to the card's top-right corner)
+  ├── .card-url-button (absolute, pinned to the card's top-right corner)
   └── [cover-bottom variants]
 ```
 
@@ -801,7 +804,7 @@ The CSS mirrors the last two: each trim rule is gated on `.dynamic-views.image-f
 
 Cards failing the gate contribute `0` to the row max instead of their own value. The gate is load-bearing: a failed image keeps a real `--actual-aspect-ratio`, which would otherwise poison the row max. The error path writes the fallback with `image-ratio-known` and drops `has-cover` (covers) or `has-poster` (posters), which is what the gate reads.
 
-The cover pass removes the variable on an all-unloaded row rather than writing `0`. `padding-top: calc(0 * 100%)` is a height an image load cannot change, and the card `ResizeObserver` is Grid's only trigger for the next equalize pass — `updateLayoutRef` is never assigned in `grid-view.ts`, so the image-load callback is a no-op here. A row pinned at `0` would therefore stay collapsed forever.
+The cover pass removes the variable on an all-unloaded row rather than writing `0`, handing each card back to its own ratio, so a card whose shape arrives while the pass is held off (WebKit momentum) opens on its own. A card with no ratio of its own stays collapsed until its shape is known (see [Collapse until the shape is known](#collapse-until-the-shape-is-known)).
 
 ### Collapse until the shape is known
 

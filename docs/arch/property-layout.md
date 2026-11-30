@@ -2,7 +2,7 @@
 title: Property layout system
 description: Property pairing, the CSS-only paired layout, placement above and below the title and the text preview, compact stacking, truncated values, the property name cap, the URL button's room beside a pair, and scroll gradients inside cards for both views.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # Property layout system
 
@@ -29,12 +29,13 @@ For the full row DOM (names, wrappers, value spans), see [card-dom-structure.md]
 | `src/core/constants.ts` | `COMPACT_BREAKPOINT`, `SCROLL_TOLERANCE`. |
 | `styles/_properties.scss` | Column's pair halves, the Left and Right pair grid and Right's mirrored field, unpaired rows beside pairs, compact stacking, the property name cap, truncation rules. |
 | `styles/card/_url-button.scss` | The URL button's reserve beside a marked first row or pair. |
-| `styles/_scroll-gradient.scss` | Edge-fade masks on `.property-content-wrapper`, switched off under truncation. |
+| `styles/_scroll-gradient.scss` | Edge-fade masks on `.property-value-wrapper`, switched off under truncation. |
 
 ## DOM shape
 
 ```
 .card-content
+├─ .card-title-markers                       (the Top icon row, ahead of a lead: see card-dom-structure.md)
 ├─ .card-lead                                (rows above the title, when any)
 │  ├─ .card-properties.card-properties-top
 │  ├─ .card-previews                         (when the text preview property is above the title)
@@ -52,7 +53,7 @@ For the full row DOM (names, wrappers, value spans), see [card-dom-structure.md]
 
 - **`property-{K}`**: `K` is the property's 1-based index in the view's full property list (`fieldIndex`), not its position among visible rows.
 - **`property-pair-{N}`**: Pairs are numbered across every container in DOM order — lead top, lead bottom, body top, body bottom.
-- **Each `.property`**: An optional name (`.property-name` above, or `.property-name-inline` beside), then `.property-content-wrapper` (the scroller and gradient target) holding `.property-content` (the value). `.has-name` or `.has-name-inline` on the field records which name mode it rendered.
+- **Each `.property`**: An optional name (`.property-name-above` above, or `.property-name-inline` beside), then `.property-value-wrapper` (the scroller and gradient target) holding `.property-value` (the value). `.has-name-above` or `.has-name-inline` on the field records which name mode it rendered.
 
 ## Pairing logic
 
@@ -127,7 +128,7 @@ The Title property's place in the Properties menu decides which rows render abov
 
 ### Empty fields
 
-Every rendered field has content. `renderProperties()` drops a property before pairing when `shouldCollapseField()` says the empty or missing rules hide it, using the inputs `renderPropertyContent()` reads, and `renderPropertyContent()` always adds a `.property-content-wrapper`. A shown empty value renders its empty-value marker there. So a pair always has two visible fields, and no row is removed after rendering.
+Every rendered field has content. `renderProperties()` drops a property before pairing when `shouldCollapseField()` says the empty or missing rules hide it, using the inputs `renderPropertyContent()` reads, and `renderPropertyContent()` always adds a `.property-value-wrapper`. A shown empty value renders its empty-value marker there. So a pair always has two visible fields, and no row is removed after rendering.
 
 ## Pair widths
 
@@ -144,11 +145,11 @@ The stylesheet alone sizes pairs, from the view's right-side property position (
   - **One fits in half the line**: it takes its natural width, and the other takes the rest.
   - **Both need more than half**: 50/50.
 - **Wide cards only**: The grid and mirror rules are scoped to `.card:not(.compact-mode)`, so a compact card stacks its pairs the same way in every position — names before values, left-aligned (see [Compact mode](#compact-mode)).
-- **Right-hand value under Right**: A value narrower than its field (a wider name above it) hugs the edge through `margin-left: auto` on `.property-content`, not `justify-content: flex-end` on the wrapper, which would push an overflowing value's start out of scroll reach; the margin collapses to 0 when the value overflows.
+- **Right-hand value under Right**: A value narrower than its field (a wider name above it) hugs the edge through `margin-left: auto` on `.property-value`, not `justify-content: flex-end` on the wrapper, which would push an overflowing value's start out of scroll reach; the margin collapses to 0 when the value overflows.
 - **Unpaired rows beside pairs**: Under Column, `.dynamic-views-paired-property-column .card:not(.compact-mode) .card-properties.has-pairs > .property { max-width: calc((100% - var(--size-4-3)) / 2) }` holds an unpaired row to the left half, the pair gap subtracted, so it lines up with the pairs in the same container. Left and Right pairs have no fixed half line, so an unpaired row beside them keeps the full width. The renderer adds `.has-pairs` to a container when it creates the first pair in it — a render-time class rather than a `:has()` selector, as card selectors require. Without the gate, every row would be held to half width with pairing off.
 - **Inline names**: `.property.has-name-inline` lays the name and the wrapper out in a row with `gap: var(--size-2-2)`; the wrapper takes the remaining space (`flex: 1 1 0`). See [Property name cap](#property-name-cap) for the name's width.
-- **Names above**: `.property.has-name` stacks the name over the wrapper (`flex-direction: column`), and the name never scrolls.
-- **Alignment**: Every value but a Right-position right-hand one is left-aligned (`justify-content: flex-start` on `.pair-left .property-content` and on unpaired rows' `.property-content`).
+- **Names above**: `.property.has-name-above` stacks the name over the wrapper (`flex-direction: column`), and the name never scrolls.
+- **Alignment**: Every value but a Right-position right-hand one is left-aligned (`justify-content: flex-start` on `.pair-left .property-value` and on unpaired rows' `.property-value`).
 
 ## Property name cap
 
@@ -160,7 +161,7 @@ A very long property name can no longer push its value off the card or run under
   - **`overflow-x: clip`, not `hidden`**: a hidden box is a scroll container, and a selection drag scrolled the name sideways. Inline axis only: clipping both axes cut ink above and below the line box (`﷽`, Tibetan stacks, stacked combining marks).
   - **`dir="auto"`**: `renderPropertyContent()` builds the label with it, so a right-to-left name in the row's `direction: ltr` keeps its start and the ellipsis cuts its end in Chromium and WebKit alike. `unicode-bidi: plaintext` alone fixes Chromium only.
 - **Left and Right pairs**: their fields are sized to their content (`minmax(0, max-content)`), and a percentage cap applies after that sizing, so 80% cut names that fit. Under those positions on a wide card the label drops the cap and shrinks to its field instead (`max-width: none; flex-shrink: 1; min-width: 0`, (0,6,0)): ordinary names keep their width, and a long name ends 4px short of its field's edge. A name longer than its whole field still leaves the value's wrapper 0px wide.
-- **Names above**: `.property.has-name .property-name` takes at most the whole row (`max-width: 100%; overflow-x: clip`), so the name rule's `text-overflow: ellipsis` shows. Right-to-left names above lose their start at the clip, as before the cap.
+- **Names above**: `.property.has-name-above .property-name-above` takes at most the whole row (`max-width: 100%; overflow-x: clip`), so the name rule's `text-overflow: ellipsis` shows. Right-to-left names above lose their start at the clip, as before the cap.
 - **Readers**: colors, hover, text selection and the poster clip's `TEXT_TARGET_SELECTOR` select the label itself, and are unchanged.
 
 ## URL button reserve
@@ -199,9 +200,9 @@ A row whose value overflows its wrapper scrolls sideways and shows an edge fade 
 
 | Class | Element | Condition |
 | --- | --- | --- |
-| `scroll-gradient-right` | `.property-content-wrapper` | At start, content extends right. |
-| `scroll-gradient-left` | `.property-content-wrapper` | At end, content extends left. |
-| `scroll-gradient-both` | `.property-content-wrapper` | Scrolled into the middle. |
+| `scroll-gradient-right` | `.property-value-wrapper` | At start, content extends right. |
+| `scroll-gradient-left` | `.property-value-wrapper` | At end, content extends left. |
+| `scroll-gradient-both` | `.property-value-wrapper` | Scrolled into the middle. |
 
 Edge state compares `scrollLeft` against `SCROLL_TOLERANCE = 1` (px). `setGradientClasses()` caches each wrapper's current class in a `WeakMap` and skips writes that change nothing.
 
@@ -224,12 +225,13 @@ Edge state compares `scrollLeft` against `SCROLL_TOLERANCE = 1` (px). `setGradie
 | `truncateLongProperties` toggle | `initializeScrollGradients()` on the view container, since truncation changes no card width and no other pass would re-read which rows overflow. |
 | `rightSidePropertyPosition` change | Both views' `onDataUpdated()` diff `readPairedPropertyPosition()` across `applyCssOnlySettings()` and run `initializeScrollGradients()` on the view container when it moved. The change is CSS-only, so no render follows to re-read which rows overflow; the pass runs in the same task as the class swap, whose new field widths its layout read already sees. |
 | Property image load or failure | `flushImageChanges()`: one `initializeScrollGradientsForCards()` a frame later over every card whose row image loaded after render or failed and became text, an `img` inside an `html()` value included (its `load` queues the card the same way). A card in a hidden tab is held for `refreshImageChangesWhileHidden()`, which both views call when the pane returns from zero width. See [image-loading.md](image-loading.md#property-images). |
+| Parked picture returned | The unpark pass, which `flushImageChanges()` runs first in the same frame: `initializeScrollGradientsForCards()` over the cards whose parked picture returned, after their responsive pass, clamp and poster clip, and the property-row pass then skips them. A card in a hidden tab waits in a third held set, `unparkedCardsWhileHidden`, which `refreshImageChangesWhileHidden()` returns with the other two. See [image-loading.md](image-loading.md#unpark-pass-rununparkpass). |
 
 ## Truncated values
 
 The `truncateLongProperties` plugin setting (**Truncate long properties**) writes the body class `dynamic-views-truncate-property-values` through `DISPLAY_STYLE_OUTPUTS`. Under it, a value that does not fit stops at the field's edge with an ellipsis instead of scrolling. Every rule is scoped to `.card-properties`, so the subtitle, which reuses the row structure, keeps its own rules.
 
-- **The clipping box**: `.property-content` becomes a block with `overflow: hidden; text-overflow: ellipsis`. The wrapper stops scrolling (`overflow-x: visible`), and its fade mask is removed in `_scroll-gradient.scss`.
+- **The clipping box**: `.property-value` becomes a block with `overflow: hidden; text-overflow: ellipsis`. The wrapper stops scrolling (`overflow-x: visible`), and its fade mask is removed in `_scroll-gradient.scss`.
 - **Inline value pieces**: `.text-wrapper`, `.path-wrapper` and path segment groups become `display: inline`, so the ellipsis lands at the true end of a mixed value rather than hiding an atomic box whole. Tag pills stay atomic and clip with no ellipsis.
 - **Timestamps with an icon**: The icon wrapper stays `inline-flex` (the optical offset is measured against that layout), and the date inside it carries its own ellipsis.
 - **Ellipsis color**: The ellipsis paints with the clipping block's text fill. When a batch pass finds an overflowing field under truncation, `readCutLinkKind()` probes 1em inside the block's right edge against the rects of its links, and `applyCutLinkKind()` writes `cut-in-internal-link`, `cut-in-external-link` or `cut-in-unresolved-link`. The stylesheet sets `-webkit-text-fill-color` from that class; over a poster or backdrop image, the fill follows the card's text color instead. A value without links skips the style and rect reads.
@@ -245,8 +247,8 @@ The `truncateLongProperties` plugin setting (**Truncate long properties**) write
 | `.names-above` | `.card-properties` | Renderer | Names render above values; wider row gap. |
 | `.compact-mode` | Card | `syncResponsiveClasses()`, card size observer | Card narrower than `COMPACT_BREAKPOINT`; pairs stack. |
 | `.scroll-gradient-*` | Wrapper | Gradient passes | Which edge fades. |
-| `.cut-in-*-link` | `.property-content` | Batch gradient passes | Under truncation, the link kind the ellipsis cuts. |
-| `.has-html-value` | `.property-content` | Renderer (`appendInlineValue()`) | The row or a list item draws an `html()` value; holds the row to one property line (`overflow-y: clip`, not `hidden`, which would make a scroll container). The value's own span is exempt from the `.cut-in-*` link fill, so a cut in one of its links colors only the ellipsis. |
+| `.cut-in-*-link` | `.property-value` | Batch gradient passes | Under truncation, the link kind the ellipsis cuts. |
+| `.has-html-value` | `.property-value` | Renderer (`appendInlineValue()`) | The row or a list item draws an `html()` value; holds the row to one property line (`overflow-y: clip`, not `hidden`, which would make a scroll container). The value's own span is exempt from the `.cut-in-*` link fill, so a cut in one of its links colors only the ellipsis. |
 | `.content-hidden` | Card | Views' scroll syncs | Off-screen card with `content-visibility: hidden`; gradient passes skip it. |
 
 ## Settings reference
@@ -277,5 +279,5 @@ The `truncateLongProperties` plugin setting (**Truncate long properties**) write
 3. **Compact mode reads the rounded border box.** Both writers compare `offsetWidth` (or the observer entry's border-box width, rounded the same way) against the breakpoint. Comparing the content-box `contentRect.width` instead disagrees at boundary widths and toggles the class in a loop.
 4. **Gradient passes never read a content-hidden card.** A dimension read there forces layout of a subtree the browser skipped and raises Chromium's `content-visibility` warning. `initializeScrollGradients()`, `initializeScrollGradientsForCards()` and `updateScrollGradient()` skip such a card and record it in a `WeakSet` that `hasStaleScrollGradients()` reads; `initializeScrollGradientsForCards()` clears every card it reads.
 5. **A compact toggle changes field widths.** Stacking or unstacking a pair resizes its fields, so overflow read before the toggle is stale. Each trigger in [When a batch pass runs](#when-a-batch-pass-runs) runs its gradient pass after its responsive sync, and the reveal paths add every card whose classes changed to their gradient batch. The card size observer writes `.compact-mode` without a gradient pass of its own.
-6. **A card's row fades survive content-hiding.** Masonry runs the post-mount passes on the cards a sync mounted before any of them can be content-hidden, and an appended batch runs the gradient and clamp passes before the sync that culls it. Both views' `syncVirtualScroll()` reveal goes through `CardViewShared.unhideCard()`, then `catchUpResponsiveClasses()` re-syncs the responsive classes of cards recorded by `markStaleResponsiveClasses()` and adds every card whose classes changed to the cards `hasStaleScrollGradients()` flagged, and `catchUpRevealedPasses()` runs one `initializeScrollGradientsForCards()` over them; Masonry runs `processNewlyMountedCards()` between the two. A card focus reveals — arrow navigation, the delete and redraw restores — goes through the same steps in `CardViewShared.unhideFocusTarget()`. A card revealed with no record costs a set lookup and no layout read. The poster clip keeps a record of its own and is re-run on reveal after this pass (see [poster.md](poster.md#content-hidden-filter)). The text preview clamp and the title and subtitle fades keep none, so a pass of theirs that a hidden card skipped is not re-run on reveal.
-7. **Truncation keeps `scrollWidth` honest.** `.property-content` clips and the wrapper does not, so `scrollWidth` still reports the whole value and the row's fade is correct when truncation is turned off. The icon timestamp is the one exception: its date clips below `.property-content`, so a pass run under truncation marks it not scrollable, and the pass the settings listener runs when truncation is turned off restores its fade.
+6. **A card's row fades survive content-hiding.** Masonry runs the post-mount passes on the cards a sync mounted before any of them can be content-hidden, and an appended batch runs the gradient and clamp passes before the sync that culls it. Both views' `syncVirtualScroll()` reveal goes through `CardViewShared.unhideCard()`, then `catchUpResponsiveClasses()` re-syncs the responsive classes of cards recorded by `markStaleResponsiveClasses()` and adds every card whose classes changed to the cards `hasStaleScrollGradients()` flagged, and `catchUpRevealedPasses()` first clamps the text previews of cards `hasStaleTextPreviewClamp()` recorded, then runs one `initializeScrollGradientsForCards()` over the gradient cards; Masonry runs `processNewlyMountedCards()` between the two. A card focus reveals — arrow navigation, the delete and redraw restores — goes through the same steps in `CardViewShared.unhideFocusTarget()`. A card revealed with no record costs a set lookup and no layout read. The text preview clamp keeps a record of its own: `collectPreviews()` records a content-hidden card whose preview holds paragraphs and clears the record when a pass visits the card visible, and the reveal clamps it ahead of the gradients, since the clamp rewrites a poster's paragraph budget. The poster clip keeps one too and is re-run on reveal after the gradient pass (see [poster.md](poster.md#content-hidden-filter)). The title and subtitle fades keep none, so a pass of theirs that a hidden card skipped is not re-run on reveal.
+7. **Truncation keeps `scrollWidth` honest.** `.property-value` clips and the wrapper does not, so `scrollWidth` still reports the whole value and the row's fade is correct when truncation is turned off. The icon timestamp is the one exception: its date clips below `.property-value`, so a pass run under truncation marks it not scrollable, and the pass the settings listener runs when truncation is turned off restores its fade.

@@ -1,8 +1,8 @@
 ---
 title: Config reactivity
-description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, the updates that wait for a batch or a pending full render, and the rebuild of views a plugin reload leaves stale.
+description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, the updates that wait for a batch or a pending full render, Masonry's relayout after a CSS change, why a view subscribes only once loaded, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # Config reactivity
 
@@ -16,7 +16,7 @@ The plugin's reactivity pipeline decides what to re-render when a config value, 
 Obsidian fires onDataUpdated()
   │
   ├─ applyCssOnlySettings()          ← immediate, no throttle
-  ├─ initializeTextPreviewClamp()    ← re-measure clamped text
+  ├─ initializeTextPreviewClamp()    ← re-measure clamped text (textPreviewLines changed)
   │
   └─ queueMicrotask → processDataUpdate()
        │
@@ -94,6 +94,8 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 These are excluded from the settings hash so they don't trigger a full DOM rebuild.
 
 `applyCssOnlySettings()` also handles `titleLines` (sets `--dynamic-views-title-lines` + `title-single-line` class), `subtitleLines` (sets `--dynamic-views-subtitle-lines` + `subtitle-single-line` class) and `interactToShowDetails` (toggles `poster-static` class with clipping logic). These are NOT in `CSS_ONLY_SETTINGS_KEYS` — they remain in the render hash and trigger a full re-render too, but the CSS is applied eagerly for instant visual feedback.
+
+**Text preview clamp**: a `textPreviewLines` change re-runs `initializeTextPreviewClamp()` over the container in the same task, and any other fast-path update skips it. A clamp pass skips content-hidden cards, recording each whose preview holds paragraphs (`markStaleTextPreviewClamp()` in `content-visibility.ts`), and the card's reveal clamps it (`CardViewShared.unhideCard()`, then `catchUpRevealedPasses()`), ahead of its gradients and poster clip. The plugin settings path's `remeasureTextMetrics()` (below) is caught up the same way.
 
 ## Settings reading: `readBasesSettings()`
 
@@ -316,7 +318,7 @@ Rebuilds `CardData` for every loaded card and re-renders the property rows of mo
 Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `types.ts`) reach the page and card rendering through two listeners on the same `PLUGIN_SETTINGS_CHANGE` workspace event, which `PersistenceManager.setPluginSettings()` fires after every sparse save. There are no `MutationObserver`s in this path — the plugin writes its own settings directly, through an event it controls, so there is nothing to observe for out-of-band DOM changes.
 
 1. **Page-level (`main.ts`)**: registers its `PLUGIN_SETTINGS_CHANGE` listener before any Bases view type is registered, so `Events.trigger`'s registration-order dispatch (1.14.2 `app.js`) always calls it before a view's own listener — a view's synchronous re-clip would otherwise measure the previous styles. On load and on every change, it calls `applyDisplayStyles()` (`display-styles.ts`) against every open document (main window and popouts) — never just the main window, because Obsidian mirrors main-body classes and inline styles into popouts only at the next microtask, which would leave an already-open popout measuring stale styles for one task.
-2. **Render-level (`card-view-shared.ts`)**: `bindPluginSettingsListener()`, registered by `registerSharedListeners()`, which both constructors call at the same point, reacts to the same event:
+2. **Render-level (`card-view-shared.ts`)**: `bindPluginSettingsListener()`, registered by `registerSharedListeners()`, which both views' `onload()` call at the same point, reacts to the same event:
    - Every changed key in `RENDER_INERT_PLUGIN_KEYS` (`allChangesRenderInert()`) → returns early, once the swipe-prevention and full-screen mount/unmount sync above it have run.
    - Every changed key CSS-only or render-inert (`allChangesCssOnlyOrRenderInert()`) in a hidden pane (`isPaneHidden()`) → records the keys in `pendingRevealCssChanges` and returns. No hash can move, so `onDataUpdated()` would only reach the hidden bail, whose replay runs a whole update pass at the reveal, and a hidden pane measures nothing. Each view's container observer runs `flushRevealCssChanges()` at the reveal when no hidden render replays — the re-measure and the truncation gradient pass below — then its underfill check (Masonry's a frame later). A replay forced to a full render clears the record, since it re-measures every card; a replay that keeps the cards runs `flushRevealCssChanges()` itself before its update (see `replayHiddenRender()` below).
    - A key in `RENDERED_DISPLAY_KEYS` (`anyChangeIsRenderedDisplay()`) → drops the cached text previews (`contentCache.textPreviews`), which carry formatted timestamps, the omit rule and the List separator a list text preview was joined with, since a rendered display key moves `renderHash` via `displayHash` alone, never a settings hash, whose change beyond the property list is what the cache wipe normally rides on.
@@ -328,7 +330,18 @@ Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `t
 
 A color setting on Property paints the cards its property leaves uncolored with the preset the layout's saved default settings give it (see [view-configuration.md](../patterns/view-configuration.md#color-settings)), read live from `getSettingsTemplate(viewKind)` by both `applyCssOnlySettings()` and `applyViewContainerStyles()`. Both views read it through `CardViewShared.readSettingsTemplate()`, so the two cannot paint different fallbacks. Nothing else re-runs either when a template changes, so `PersistenceManager` fires `SETTINGS_TEMPLATE_CHANGE` after every save that changed something: `setSettingsTemplate()` with its kind, skipping the save and the event when the new template equals the stored one, and `clearSettingsTemplates()` once per kind that held a template. A failed save fires nothing. `bindSettingsTemplateListener()`, registered by `registerSharedListeners()` beside `bindPluginSettingsListener()`, calls `applyCssOnlySettings()` with the fresh template when the kind is the view's own — not `onDataUpdated()`. The fast path alone re-applies the template: no card data or render hash depends on it, so a full update would only run a no-op pass, and in a hidden view it would set `pendingHiddenRender` and rebuild every card on reveal. The fast path writes a hidden container too, and in a view with no color setting on Property it re-applies the values already there, changing nothing.
 
-`bindFontChangeRemeasure()` is unrelated to `PLUGIN_SETTINGS_CHANGE` — it listens for the workspace's own `css-change` event (font and theme changes) unfiltered, and re-clips posters on every firing. Another plugin's or a theme's own option change is still capable of firing `css-change`, which this listener still reacts to.
+`bindFontChangeRemeasure()` is unrelated to `PLUGIN_SETTINGS_CHANGE` — it listens for the workspace's own `css-change` event (font, theme and snippet changes) unfiltered, and re-clips posters on every firing. Another plugin's or a theme's own option change is still capable of firing `css-change`, which this listener still reacts to.
+
+### Masonry relayout after a CSS change
+
+A `css-change` can resize every card with no render to follow — a card padding snippet, a theme or font change. Grid's CSS grid reflows by itself; Masonry positions every card by hand, so the listener calls `relayoutAfterCssChange()` while the container is connected, after `invalidateCardMetrics()` and before the poster re-clip.
+
+- **Why the card size observer is not enough**: it drops its delivery while `postResizeScrollActive` holds, which a resize correction raises for up to 2s, and a card pinned to an explicit height or content-hidden delivers no change at all. Measured in a desktop popout: a 28px card padding snippet applied inside that window left 28 of 40 mounted cards overlapping the next in their column by 24-41px, still after the window closed, until the base was reopened.
+- **What runs**: `remeasureAndReposition()`, the pass the resize correction and the card size observer run, in `'ignore'` mode like content-update relayout. With no drift it stops at its drift check, so a `css-change` that moved nothing — a slider drag in another plugin's settings fires one about every 250ms — costs one layout read and the height reads (1.3-4.5ms measured on a 49-card view in a desktop popout).
+- **Content-hidden cards**: `invalidateCardMetrics()` keeps their old layout height under the new padding, and the remeasure reads their real height under the measuring class, so when the cards moved their boxes are re-sized to the new heights (`resizeContentHiddenCards()`). Measured without it: 6 hidden cards stayed 32px taller than their slots after a padding snippet came off.
+- **Unmounted items**: when the mounted cards moved, the same change resized the unmounted ones, so their measurements are cleared (`forgetUnmountedMeasurements()`) and each lays out at its old height as an estimate, the state a windowed render's unmounted items start in. The scroll sync then re-measures each in the frame it mounts. A `css-change` that moved no mounted card leaves them measured, so a scroll after it pays no extra remeasures.
+- **When it waits** (`pendingCssRelayout`): a hidden pane is served by the container observer at its return, ahead of the card size observer's own pass a frame later, which would otherwise take the drift and leave the unmounted heights unforgotten. A pending batch or resize correction is retried by the scroll-idle timer in `'ignore'` mode, as an unpark is. A full render drops the request (`clearScrollIdleRemeasureTimer()`), since it measures every card afresh.
+- **Fonts**: a `@font-face` file the change names starts loading at the layout the pass reads, and its reflow resizes cards again. When `document.fonts.status` reads `loading` after the pass, the pass runs once more on `fonts.ready`. Measured with a font served 1.5s late, landing inside the post-resize window: without the second pass 11 cards stayed overlapping the next by 9px; with it, none.
 
 ## Plugin reload rebuilds stale views
 
@@ -360,3 +373,4 @@ An in-place reload of the plugin — an update, its settings toggle, the CLI's `
 - A color setting's Property transition reaches `renderHash` through `colorPropertyHash` only, never `settingsHash`, for the same reason.
 - `updatePropertyOrder()` runs only while `renderHashExcludingOrder` is unchanged: every render hash component except the property order MUST feed it, or a change sharing an update with a reorder is lost.
 - `main.ts`'s `PLUGIN_SETTINGS_CHANGE` listener MUST be registered before `registerBasesView()` — registration order is dispatch order, and a view's own listener must never run against stale styles.
+- A card view subscribes to workspace, vault and document events, and to listeners on Bases' scroller, only in its `onload()`, never its constructor. Bases can construct a view and drop it unloaded — measured: a popout closed while its base was opening left the dropped Grid and Masonry views subscribed — and `Component.unload()` returns at once for a component never loaded, so a constructor subscription outlives the view. Each later `css-change` then reached a view whose closed popout's `FontFaceSet` has no `ready`, and threw.

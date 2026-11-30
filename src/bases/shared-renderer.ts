@@ -1304,7 +1304,7 @@ function titleGlyphKey(glyph: TitleGlyph): string {
   }
 }
 
-/** Append a filled circle of `color` to `parent`: Lucide's own 24-unit grid with the circle on its 20-unit live area, so the swatch takes the box and the footprint a Lucide icon does, and the CSS that sizes every slot svg sizes it. */
+/** Append a filled circle of `color` to `parent`: a 24-unit grid, as Lucide's, with the circle filling it edge to edge, so the swatch takes the whole slot as an emoji or an image does, rather than a Lucide icon's 20-unit live area, and the CSS that sizes every slot svg sizes it. */
 function appendColorSwatch(parent: HTMLElement, color: string): void {
   const svg = parent.createSvg('svg', {
     cls: 'dynamic-views-icon-swatch',
@@ -1312,7 +1312,7 @@ function appendColorSwatch(parent: HTMLElement, color: string): void {
   });
   // A per-card value, as the image property's color fill writes its own
   svg.style.setProperty('--dynamic-views-icon-swatch-color', color);
-  svg.createSvg('circle', { attr: { cx: 12, cy: 12, r: 10 } });
+  svg.createSvg('circle', { attr: { cx: 12, cy: 12, r: 12 } });
 }
 
 /** Remove `el`, stripping every img under it first: a detached img keeps downloading to completion. */

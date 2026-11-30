@@ -2,7 +2,7 @@
 title: Scroll position
 description: Every site that writes or restores a card view's scroll position, which trigger runs which restore in Grid and Masonry, the precedence among restores in one render, and measured pitfalls of pixel restores.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # Scroll position
 
@@ -53,7 +53,7 @@ The precedence lives only in the branch order of each view's `processDataUpdate(
 | **Full screen bars on phone** | No plugin write. Android: the spacer's height change is absorbed by `overflow-anchor`. iOS: the lift layout moves nothing on screen but the bars. | The lift switches the pane's `overflow-anchor` off, so `scrollerAnchors()` is false and Grid's model correction runs there. |
 | **Keyboard navigation reveal** | `revealCard()` / `revealIfClipped()`: `scrollTo()` on the card's scroll port only (`scrollPortTo()`), to the landing line, or to 0 for a top-row card when the port is the view's own scroller; an outer scroller (the host note) moves only as far as keeps the card in sight; `scrollIntoView()` only when there is no port. Then a drift correction once the scroll stops. | — |
 | **Batch append** | No restore write: cards append below the pane. | Grid's `appendBatch()` ends with `syncVirtualScroll()` once the user has scrolled, which runs under the scroll pin. |
-| **Cards resizing on screen** (image loads, mount remeasures, lock releases) | Layout-pass corrections. | Grid: the scroll pin, the browser's own anchoring, or the model correction. Masonry: `remeasureAndReposition()`. |
+| **Cards resizing on screen** (image loads, mount remeasures, lock releases, a CSS change) | Layout-pass corrections. | Grid: the scroll pin, the browser's own anchoring, or the model correction. Masonry: `remeasureAndReposition()`, which a CSS change reaches through `relayoutAfterCssChange()` (see [config-reactivity.md](config-reactivity.md#masonry-relayout-after-a-css-change)). |
 | **Plugin reload** | Rebuilt views start at the top, by decision. See [config-reactivity.md](config-reactivity.md#plugin-reload-rebuilds-stale-views). | — |
 
 ## Precedence within one render

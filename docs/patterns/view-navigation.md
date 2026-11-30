@@ -1,8 +1,8 @@
 ---
 title: View navigation
-description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, computed colors and shadows mid-transition, image fixtures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
+description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, computed colors and shadows mid-transition, image fixtures, pending external pictures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # View navigation
 
@@ -137,6 +137,7 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `content-hidden` | Card content hidden (content-visibility) |
 | `image-has-pixels` | The card image has painted its first rows; lifts the fade and sets the known ratio before `image-ready` |
 | `image-ready` | Cover/thumbnail image loaded |
+| `image-pending` | The card's external picture is not yet proven: its picture box waits in the body-level holder, and the card draws its failure structure (see [Pending pictures](#pending-pictures)) |
 | `multi-image` | On `.card-cover`/`.card-thumbnail` — scrubbable multi-image surface |
 | `masonry-positioned` | Absolutely positioned in masonry layout |
 
@@ -215,7 +216,7 @@ Inside the wrapper, `.bases-header`, `.bases-search-row`, `.bases-error`, `.base
 | Element | Selector | Notes |
 |---|---|---|
 | Rows above the title | `.card-content > .card-lead` | Only when a row or the text preview sits above the title in the Properties menu; holds `.card-properties-top`, `.card-previews` and `.card-properties-bottom` like the body |
-| URL button | `.card > .card-title-url-icon` | A child of the card in every format, pinned to its top-right corner — never inside `.card-title-area` |
+| URL button | `.card > .card-url-button` | A child of the card in every format, pinned to its top-right corner — never inside `.card-title-area` |
 | Card slot | `.dynamic-views-card-slot` | Each virtual item's permanent card parent, box-less while it holds the card; in Grid an empty slot carries `.dynamic-views-grid-placeholder` |
 | End indicator | `.dynamic-views-end-indicator` | Appended to container when all cards are loaded |
 | Group heading | `.bases-group-heading.mod-collapsible` | Only rendered when `groupBy` is set. Gains `.is-collapsed` when folded. Never sticky — it scrolls away with its group |
@@ -379,6 +380,12 @@ Multi-image preloading claims one card at a time — see [image-navigation.md](.
 - **A 404 mid-slide.** Set `--anim-duration-moderate: 3000ms` on the popout's `body` before the render — the renderer reads it once per render — then step while a delayed-404 first frame is still loading.
 - **Web hosts stall.** One fixture host settled four requests of a run only after 27s, and a `curl` minutes later took 60s and returned nothing while a sibling request took 2.4s.
   - **Precondition** for any timing conclusion from web fixtures: a `curl` of one frame returns within a few seconds just before the run, and a run whose requests all settle together, late, is repeated.
+
+### Pending pictures
+
+- **A parked card reads as pictureless.** A card whose first picture is external and unproven keeps its picture box in `body > .dynamic-views-pending-pictures`, outside the view, so `card.querySelector('img')`, `.card-cover` and the other picture selectors find nothing, and the card shows its failure structure without `no-valid-images`. `image-pending` on `.card` marks it; the box is in the holder of the card's own document. See [image-loading.md](../arch/image-loading.md#pending-external-pictures-pending-picturets).
+- **A picture proven since the last plugin load never parks.** Its ratio sits in the in-memory cache, which a plugin reload empties; the persisted ratio store holds vault pictures only. An element that already reports a width when its card draws (memory-cached, or streaming for another card) never parks either.
+  - **Precondition** for a probe of a pending card: reload the plugin, hold the pictures' requests (CDP `Fetch`) with the cache disabled (`Network.setCacheDisabled`), confirm the hold catches them by counting paused requests, and assert `image-pending` on the cards before reading their look.
 
 ## Probe recipes
 
