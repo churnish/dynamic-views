@@ -1,0 +1,30 @@
+{
+  "name": "explorer-folds",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./components": "./dist/index.js"
+  },
+  "peerDependencies": {
+    "esbuild": "*"
+  },
+  "quartz": {
+    "name": "explorer-folds",
+    "displayName": "Explorer folds",
+    "category": "component",
+    "version": "1.0.0",
+    "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 50,
+    "defaultEnabled": true,
+    "defaultOptions": {},
+    "components": {
+      "ExplorerFolds": {
+        "displayName": "Explorer folds",
+        "defaultPosition": "afterBody",
+        "defaultPriority": 94
+      }
+    }
+  }
+}

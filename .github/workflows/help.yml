@@ -1,0 +1,71 @@
+# Builds Dynamic Views Help from help/ with a pinned Quartz release, so the plugin repo carries only pages, config, styles and a local Quartz plugin of its own, never Quartz itself.
+name: Help site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'help/**'
+      - '.github/workflows/help.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # Bump deliberately: a new Quartz release can rename plugins or config keys in help/quartz.config.yaml.
+  QUARTZ_VERSION: v5.4.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # Named dynamic-views/, as the repo folder is locally: quartz.config.yaml's local plugin path (../dynamic-views/help/plugins/...) resolves from the Quartz checkout.
+      - uses: actions/checkout@v7
+        with:
+          path: dynamic-views
+          # Quartz reads each page's dates from git history.
+          fetch-depth: 0
+
+      - uses: actions/checkout@v7
+        with:
+          repository: jackyzha0/quartz
+          ref: ${{ env.QUARTZ_VERSION }}
+          path: quartz
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: quartz/package-lock.json
+
+      # Every npm-sourced plugin the config enables ships as an npm dependency of Quartz, so `npm ci` installs them all and `quartz plugin install` has nothing to add; the build links the local one (help/plugins/) itself.
+      - run: npm ci
+        working-directory: quartz
+
+      # Copies the help stylesheet in and rewrites interface strings, the site name's markup and the code highlighter's selector token type; see the script.
+      - run: bash dynamic-views/help/prepare-quartz.sh quartz
+
+      # Quartz's own CLI entry point rather than `npx quartz`, which knip reports as a binary this repo never installs.
+      - run: node quartz/bootstrap-cli.mjs build -d ../dynamic-views/help/content -C ../dynamic-views/help/quartz.config.yaml
+        working-directory: quartz
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: quartz/public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,30 @@
+{
+  "name": "search-dropdown",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./components": "./dist/index.js"
+  },
+  "peerDependencies": {
+    "esbuild": "*"
+  },
+  "quartz": {
+    "name": "search-dropdown",
+    "displayName": "Search dropdown",
+    "category": "component",
+    "version": "1.0.0",
+    "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 50,
+    "defaultEnabled": true,
+    "defaultOptions": {},
+    "components": {
+      "SearchDropdown": {
+        "displayName": "Search dropdown",
+        "defaultPosition": "afterBody",
+        "defaultPriority": 90
+      }
+    }
+  }
+}

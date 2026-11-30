@@ -1,0 +1,30 @@
+{
+  "name": "graph-neighbors",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./components": "./dist/index.js"
+  },
+  "peerDependencies": {
+    "preact": "*"
+  },
+  "quartz": {
+    "name": "graph-neighbors",
+    "displayName": "Graph neighbors",
+    "category": "component",
+    "version": "1.0.0",
+    "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 50,
+    "defaultEnabled": true,
+    "defaultOptions": {},
+    "components": {
+      "GraphNeighbors": {
+        "displayName": "Graph neighbors",
+        "defaultPosition": "right",
+        "defaultPriority": 9
+      }
+    }
+  }
+}

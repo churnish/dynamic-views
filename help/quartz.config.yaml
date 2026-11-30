@@ -1,0 +1,398 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jackyzha0/quartz/v5.4.0/quartz/plugins/quartz-plugins.schema.json
+configuration:
+  pageTitle: Dynamic Views Help
+  # Browser tab titles read "<page> - Dynamic Views Help", like Obsidian Help's "<page> - Obsidian Help"
+  pageTitleSuffix: " - Dynamic Views Help"
+  enableSPA: true
+  # Hover previews are off for now. Keep everything that sets them up: this setting, their styles in custom.css (size, frame, title) and their rewrite in prepare-quartz.sh. Do not delete any of it; turning this back on restores them as they were.
+  enablePopovers: false
+  analytics: null
+  locale: en-US
+  # Obsidian Help's system font stacks (Obsidian's --font-default and --font-monospace). Local origin loads no web fonts; unlike theme.typography, these values are used unquoted, so a whole stack fits.
+  fonts:
+    fontOrigin: local
+    title: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
+    header: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
+    body: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
+    interface: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica", "Arial", "Segoe UI", "InterVariable", "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif
+    code: ui-monospace, SFMono-Regular, "Cascadia Mono", "Roboto Mono", "DejaVu Sans Mono", "Liberation Mono", Menlo, Monaco, "Consolas", "Source Code Pro", monospace
+  baseUrl: churnish.github.io/dynamic-views
+  ignorePatterns:
+    - private
+    - templates
+    - .obsidian
+  theme:
+    fontOrigin: local
+    cdnCaching: true
+    # Pages render in the `fonts` stacks below; these names only reach generated link-preview images, so they name Inter, part of Obsidian's stack
+    typography:
+      header: Inter
+      body: Inter
+      code: IBM Plex Mono
+    colors:
+      lightMode:
+        # Background, text (dark, darkgray, secondary) and muted text (gray) match Obsidian Help (obsidian.md/help), which colors links like body text; the accent (tertiary: link underlines and hover) is Help's purple, its --text-accent (#8a5cf5 / #a68af9)
+        light: "#ffffff"
+        lightgray: "#e5e5e5"
+        gray: "#5c5c5c"
+        darkgray: "#222222"
+        dark: "#222222"
+        secondary: "#222222"
+        tertiary: "#8a5cf5"
+        highlight: rgba(143, 159, 169, 0.15)
+        textHighlight: "#fff23688"
+      darkMode:
+        light: "#101010"
+        lightgray: "#393639"
+        gray: "#b3b3b3"
+        darkgray: "#dadada"
+        dark: "#dadada"
+        secondary: "#dadada"
+        tertiary: "#a68af9"
+        highlight: rgba(143, 159, 169, 0.15)
+        textHighlight: "#b3aa0288"
+  links:
+    markdownLinkResolution: shortest
+  contentIndex:
+    enableSiteMap: true
+    enableRSS: true
+plugins:
+  - source: "@quartz-community/created-modified-date"
+    enabled: true
+    options:
+      defaultDateType: modified
+      priority:
+        - frontmatter
+        - git
+        - filesystem
+    order: 10
+  - source: "@quartz-community/syntax-highlighting"
+    enabled: true
+    options:
+      theme:
+        light: github-light
+        dark: github-dark
+      keepBackground: false
+    order: 20
+  - source: "@quartz-community/obsidian-flavored-markdown"
+    enabled: true
+    options:
+      enableInHtmlEmbed: false
+      enableCheckbox: true
+    order: 40
+  - source: "@quartz-community/github-flavored-markdown"
+    enabled: true
+    order: 30
+  - source: "@quartz-community/table-of-contents"
+    enabled: true
+    order: 50
+    layout:
+      position: right
+      priority: 30
+  - source: "@quartz-community/description"
+    enabled: true
+    order: 70
+  - source: "@quartz-community/latex"
+    enabled: true
+    options:
+      renderEngine: katex
+    order: 80
+  - source: "@quartz-community/citations"
+    enabled: false
+    order: 85
+  - source: "@quartz-community/ox-hugo"
+    enabled: false
+    order: 91
+  - source: "@quartz-community/roam"
+    enabled: false
+    order: 92
+  - source: "@quartz-themes/core"
+    enabled: false
+    options:
+      theme: Tokyo Night
+      mode: both
+  - source: "@quartz-community/explicit-publish"
+    enabled: false
+  - source: "@quartz-community/unlisted-pages"
+    enabled: true
+    options: {}
+    order: 45
+  - source: "@quartz-community/encrypted-pages"
+    enabled: true
+    options:
+      iterations: 600000
+      passwordField: password
+      unlistWhenEncrypted: false
+      outputPath: static/encryptedContentIndex.json
+  - source: "@quartz-community/stacked-pages"
+    enabled: false
+    layout:
+      position: afterBody
+      priority: 50
+      display: all
+  - source: "@quartz-community/alias-redirects"
+    enabled: true
+  - source: "@quartz-community/favicon"
+    enabled: true
+  - source: "@quartz-community/og-image"
+    enabled: true
+  # Off: only a custom domain needs a CNAME file, and GitHub Pages ignores one in an Actions-deployed site
+  - source: "@quartz-community/cname"
+    enabled: false
+  - source: "@quartz-community/canvas-page"
+    enabled: true
+  - source: "@quartz-community/content-page"
+    enabled: true
+  # Off: no generated pages that only list a folder's pages; folders just fold in the sidebar
+  - source: "@quartz-community/folder-page"
+    enabled: false
+  - source: "@quartz-community/tag-page"
+    enabled: true
+  - source: "@quartz-community/explorer"
+    enabled: true
+    options:
+      # Clicking a folder name folds or unfolds it, as on Obsidian Help, instead of opening a folder page
+      folderClickBehavior: collapse
+      # Folders open only as help/plugins/explorer-folds sets them on each page, as on Obsidian Help, so the explorer neither restores nor remembers which folders the reader unfolded (localStorage fileTree)
+      useSavedState: false
+      # Sidebar order, like Obsidian Publish's navigation order: folders always above files at the same level, so top-level pages sit at the bottom of the tree; then listed names in this order, the rest alphabetically after them. Kept as source text, not a quartz.ts override, because the explorer only ever stringifies this function and rebuilds it in the browser, so the order list must stay inside it. The build warns that sortFn is an unknown option (did you mean "sort"?): the explorer's own sort rules (folder, title, name, date, tag) cannot express a fixed order, and it still reads sortFn.
+      sortFn: |-
+        (a, b) => {
+          if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1
+          const order = ["Getting started", "Create a Grid or Masonry view", "Cards", "Title, subtitle, and text preview", "Properties", "Image", "URL property", "Icon", "Card appearance", "Card colors", "Date and time", "Image formats", "Thumbnail", "Cover", "Poster", "Backdrop", "View", "View appearance", "Groups", "End-of-view line", "Default view settings", "Shuffle a base", "Navigation", "Keyboard navigation", "Mobile", "Image viewer", "Open a random file", "Integrations", "CSS snippets", "Home"]
+          const rank = (node) => {
+            const index = order.indexOf(node.displayName)
+            return index === -1 ? order.length : index
+          }
+          return rank(a) - rank(b) || a.displayName.localeCompare(b.displayName, undefined, { numeric: true, sensitivity: "base" })
+        }
+    layout:
+      position: left
+      priority: 50
+  - source: "@quartz-community/graph"
+    enabled: true
+    options:
+      # Help's local graph shows pages only, no tags
+      localGraph:
+        showTags: false
+        # Spread like Help's: linked pages settle 55 to 80px from the open page (Help: 30 to 85px), where Quartz's defaults (30, 0.5) packed them within 35 to 55px
+        linkDistance: 50
+        repelForce: 1
+      # Help's global graph also shows pages only. Its layout forces are set by the graph-look plugin in Help's own units, which these options cannot express (a pull toward the middle on every page); the radial force, which would arrange pages in a ring, is off.
+      globalGraph:
+        showTags: false
+        enableRadial: false
+    layout:
+      position: right
+      priority: 10
+  # Draws the local and global graphs as Obsidian Help draws its own: node and label sizes, colors, hover highlighting, its eased fades and the global graph's layout. help/prepare-quartz.sh hooks Quartz's graph into it.
+  - source: "../dynamic-views/help/plugins/graph-look"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 94
+  # Marks a page with no links to or from other pages, whose graph help/custom.css hides
+  - source: "../dynamic-views/help/plugins/graph-neighbors"
+    enabled: true
+    layout:
+      position: right
+      priority: 9
+  # Redraws the graph when its box changes width, which Quartz's graph never does by itself
+  - source: "../dynamic-views/help/plugins/graph-redraw"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 92
+  # Closes the phone menu on narrowing and shows the page list on widening, which Quartz's explorer decides only at page load
+  - source: "../dynamic-views/help/plugins/explorer-menu-width"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 93
+  # Opens only the folder holding the current page, folding the rest, as Obsidian Help does: Quartz's explorer cannot find a page's folder through permalinks
+  - source: "../dynamic-views/help/plugins/explorer-folds"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 94
+  - source: "@quartz-community/search"
+    enabled: true
+    # No page preview beside the results: Obsidian Help lists its results alone, in a card under the search field (help/custom.css)
+    options:
+      enablePreview: false
+    layout:
+      position: left
+      priority: 20
+      group: toolbar
+      groupOptions:
+        grow: true
+  - source: "@quartz-community/backlinks"
+    enabled: true
+    # Below the page text, where Obsidian Help lists "Links to this page"
+    layout:
+      position: afterBody
+      priority: 50
+  - source: "@quartz-community/article-title"
+    enabled: true
+    layout:
+      position: beforeBody
+      priority: 10
+  # Off: Obsidian Help shows no dates or reading time
+  - source: "@quartz-community/content-meta"
+    enabled: false
+    layout:
+      position: beforeBody
+      priority: 20
+  - source: "@quartz-community/tag-list"
+    enabled: false
+    layout:
+      position: beforeBody
+      priority: 30
+  - source: "@quartz-community/page-title"
+    enabled: true
+    layout:
+      position: left
+      priority: 10
+  # Top of the right sidebar, above the graph, where Obsidian Help puts its theme switch
+  - source: "@quartz-community/darkmode"
+    enabled: true
+    layout:
+      position: right
+      priority: 5
+      group: sidebar-controls
+  # Our own local plugin (help/plugins/language-switcher), left of the theme switch at the top of the right sidebar, where Obsidian Help puts its language menu. The path resolves from the Quartz checkout's working directory, so help.yml checks this repo out as dynamic-views/, beside quartz/, as it sits locally.
+  # Off while the help pages exist only in English; kept, with its styles in help/custom.css, for when they're translated into more languages: turning this back on restores the menu as it was.
+  - source: "../dynamic-views/help/plugins/language-switcher"
+    enabled: false
+    layout:
+      position: right
+      priority: 4
+      group: sidebar-controls
+  # Closes the search card on a click outside it and gives each result Help's excerpts and folder, as Obsidian Help's search lists them
+  - source: "../dynamic-views/help/plugins/search-dropdown"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 90
+  # Selecting a heading's link button copies the heading's link, as Help's "Copy link" does, instead of scrolling the heading to the top
+  - source: "../dynamic-views/help/plugins/heading-link-copy"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 90
+  # Marks the "On this page" entry for the section being read, as Help highlights it
+  - source: "../dynamic-views/help/plugins/outline-current"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 91
+  # Selecting a picture in the page text opens it full screen, as Obsidian Help's image viewer does: it grows out of the picture, steps through the page's pictures, zooms and pans
+  - source: "../dynamic-views/help/plugins/image-viewer"
+    enabled: true
+    layout:
+      position: afterBody
+      priority: 95
+  # The 404 page's message as Obsidian Help shows it: a page drawing with "404", "Not found" and "This page does not exist". Renders on the 404 page only.
+  - source: "../dynamic-views/help/plugins/not-found"
+    enabled: true
+    layout:
+      position: beforeBody
+      priority: 1
+  - source: "@quartz-community/reader-mode"
+    enabled: false
+    layout:
+      position: left
+      priority: 35
+      group: toolbar
+  # Off: Obsidian Help shows no breadcrumb trail above the page title
+  - source: "@quartz-community/breadcrumbs"
+    enabled: false
+    layout:
+      position: beforeBody
+      priority: 5
+      condition: not-index
+  - source: "@quartz-community/comments"
+    enabled: false
+    options:
+      provider: giscus
+      options: {}
+    layout:
+      position: afterBody
+      priority: 10
+  - source: "@quartz-community/footer"
+    enabled: true
+    # No links: the home page's Support section carries the ways to ask questions and give feedback
+    options:
+      links: {}
+    layout:
+      position: footer
+      priority: 50
+  - source: "@quartz-community/recent-notes"
+    enabled: false
+  - source: "@quartz-community/spacer"
+    enabled: true
+    options: {}
+    order: 25
+    layout:
+      position: left
+      priority: 25
+      display: mobile-only
+  - source: "@quartz-community/bases-page"
+    enabled: true
+    options: {}
+    order: 50
+  - source: "@quartz-community/note-properties"
+    enabled: true
+    options:
+      includeAll: false
+      includedProperties:
+        - description
+        - tags
+        - aliases
+      excludedProperties: []
+      # Hidden like Obsidian Help; description still feeds page metadata
+      hidePropertiesView: true
+    order: 5
+    layout:
+      position: beforeBody
+      priority: 15
+      display: all
+layout:
+  groups:
+    toolbar:
+      priority: 35
+      direction: row
+      gap: 0.5rem
+    # The language switcher and theme switch in one row, 8px apart, as on Obsidian Help. The switcher's lower priority puts it first; the group needs none of its own.
+    sidebar-controls:
+      direction: row
+      gap: 8px
+  byPageType:
+    # The 404 page in the same frame as every page, as on Obsidian Help: the left column with the site name, search and page list, and the language switcher and theme switch at the top right, but no graph, outline or links to the page. The not-found plugin draws its message; help/custom.css hides Quartz's own 404 text.
+    "404":
+      template: default
+      exclude:
+        - article-title
+        - note-properties
+        - table-of-contents
+        - graph
+        - graph-neighbors
+        - backlinks
+    content: {}
+    folder:
+      exclude:
+        - reader-mode
+      positions:
+        right: []
+    tag:
+      exclude:
+        - reader-mode
+      positions:
+        right: []
+    canvas: {}
+    bases: {}
+  sidebars:
+    # Stays in view while the page scrolls, as Help's left column does. "fit" keeps the sidebar one window tall: the site name and search stay put and the page list scrolls by itself when it's longer than the window. Applies above phone width.
+    left: fit
+    # Stays in view while the page scrolls, as Help's right column does: language switcher, theme switch, graph and outline. "scroll" lets the sidebar scroll by itself only when it's taller than the window, keeping each part at its natural height. Applies at desktop width only; narrower layouts put the sidebar under the page.
+    right: scroll
