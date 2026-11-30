@@ -19,7 +19,7 @@ dynamic-views/
 │   ├── plugins/
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
 │   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
-│   │   ├── explorer-folds/            # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does, overriding the folds Quartz restores from the browser
+│   │   ├── explorer-folds/            # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does, overriding the folds Quartz restores from the browser, and stops Quartz scrolling the page to the current page's row on load
 │   │   ├── graph-look/               # Local Quartz component plugin: draws the local graph (in the sidebar or enlarged) and the global graph as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
 │   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global or enlarged local graph, when its box changes width, as after widening a window that loaded with the graph hidden
 │   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
