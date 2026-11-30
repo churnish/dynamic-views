@@ -19,6 +19,7 @@ dynamic-views/
 │   ├── plugins/
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
 │   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
+│   │   ├── explorer-folds/            # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does, overriding the folds Quartz restores from the browser
 │   │   ├── graph-look/               # Local Quartz component plugin: draws the local graph (in the sidebar or enlarged) and the global graph as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
 │   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global or enlarged local graph, when its box changes width, as after widening a window that loaded with the graph hidden
 │   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
@@ -55,7 +56,7 @@ dynamic-views/
 │   │
 │   ├── core/                         # Core logic (shared across views)
 │   │   ├── card-data.ts              # CardData + CardHandle type definitions
-│   │   ├── color-scale-probe.ts      # Captures both --color-base-* scales from hidden probes; publishes the rungs the over-image text colors read
+│   │   ├── color-scale-probe.ts      # Reads both themes off hidden probes; publishes the --color-base-* rungs the over-image text colors and the dark-veil title icon ladder read, and the dark theme's hue colors and accent for the dark-veil preset palette
 │   │   ├── constants.ts              # Infinite scroll, throttling, batch size constants
 │   │   ├── content-loader.ts         # Async image/text loading with dedup
 │   │   ├── content-visibility.ts     # `CONTENT_HIDDEN_CLASS`, the class both views' scroll syncs give a card scrolling away, and the record of cards whose responsive classes a writer skipped while hidden
@@ -86,7 +87,7 @@ dynamic-views/
 │   │   │   ├── nav-target.ts         # Pure target math: navigation rects, which card an arrow key moves to, arrow key test
 │   │   │   └── selectors.ts          # Card selectors more than one module above matches against
 │   │   ├── multi-image/              # Multi-image covers and thumbnails in Slide and Scrub mode, split by what each part serves
-│   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits; the one write path for scrub and Slide element src
+│   │   │   ├── frame-state.ts        # Which frame each multi-image <img> shows or awaits, and the source each card picture holds (a YouTube entry's start rung); the one write path for card picture src
 │   │   │   ├── hover-zoom.ts         # Cover hover zoom: eligibility for the frame a hover starts on, canceled on the first frame change
 │   │   │   ├── icon.ts               # Multi-image corner icon hidden state: exclusivity slot, restore, shared throttled scroll listener
 │   │   │   ├── preload.ts            # Preload scheduling (one card at a time), the display paths a navigated frame is shown through, external image status probe, module image state init and cleanup
@@ -119,7 +120,8 @@ dynamic-views/
 │   │   ├── viewer-navigation.ts      # Pure index stepper for image viewer arrow navigation, plus swipe arm and commit deciders
 │   │   ├── virtual-scroll.ts         # Virtual scrolling: VirtualItem, syncVisibleItems
 │   │   ├── visual-value.ts           # The resolver the Icon property and the image property share: the value's function first (icon(), image(), html(), link), then color, Lucide icon, image reference, emoji or symbol, or any text that is not a link or URL; plus each text's lead glyph
-│   │   └── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder, target-width rung selection, thumbnail validation
+│   │   ├── youtube-preview.ts        # YouTube video ID extraction (forward + reverse), WebP rung ladder (build, recognize, next rung), target-width rung selection, stand-in check, missing-rung memo, the image viewer's thumbnail validation
+│   │   └── youtube-step-down.ts      # The step-down every element given a YouTube rung carries: past the 120x90 stand-in to the next rung, or an error after the last; the per-rung time limit; the hidden-until-proven class
 │   │
 │   ├── utils/                        # Pure utility functions
 │   │   ├── after-two-frames.ts       # Runs work two animation frames out, standing it down when a caller-supplied guard finds it stale in either frame
@@ -169,7 +171,7 @@ dynamic-views/
 │   │   ├── _url-button.scss          # URL button: glyph, pinned position on .card, the first element's clearance (url-clear marks), over-image look, hover background
 │   │   └── _url-button-selectors.scss # Shared URL button selector variables for cards whose corner is on an image (emits no CSS)
 │   │
-│   ├── _color-presets.scss           # Shared color preset list for the card background, shadow color and view background loops
+│   ├── _color-presets.scss           # Shared color preset list for the card background, shadow color and view background loops; the dark-veil card selectors and stock dark palette the card preset palette re-points with
 │   ├── _compact.scss                 # Narrow pane breakpoints, compact toolbar
 │   ├── _container.scss               # Container queries, width system, scroll fade
 │   ├── _focus.scss                   # Focus rings, focus-visible
@@ -180,7 +182,7 @@ dynamic-views/
 │   ├── _image-viewer.scss            # Image viewer overlay, chrome, cursor rules
 │   ├── _masonry-view.scss            # Masonry: absolute positioning, container rules, transitions
 │   ├── _properties.scss              # Property row system, labels, timestamps, paths, paired property layout
-│   ├── _property-colors.scss         # Color presets for labels, text, subtitle, title
+│   ├── _property-colors.scss         # Color presets for labels, text, subtitle, title, title icon; the card preset palette and its dark-veil re-point
 │   ├── _scroll-gradient.scss         # Horizontal/vertical gradient masks for scrollable content
 │   ├── _selectors.scss               # Shared structural selectors — the two ancestor chains that scope rules to this plugin's views
 │   ├── _tags.scss                    # Tag styles (outline/fill/plaintext/theme)
@@ -294,7 +296,8 @@ dynamic-views/
 │   │   ├── view-validation.test.ts
 │   │   ├── virtual-scroll.test.ts
 │   │   ├── visual-value.test.ts
-│   │   └── youtube-preview.test.ts
+│   │   ├── youtube-preview.test.ts
+│   │   └── youtube-step-down.test.ts
 │   ├── helpers/                      # Shared test fixture factories
 │   │   ├── async.ts                  # flushMicrotasks — drains microtasks, fake timers or not; deferred — a promise the test settles
 │   │   ├── bases-config.ts           # createBasesConfigStub() — minimal BasesViewConfig stand-in
