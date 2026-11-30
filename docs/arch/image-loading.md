@@ -1,8 +1,8 @@
 ---
 title: Image loading and caching pipeline
-description: Image URL resolution, two-tier dedup cache, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
+description: Image URL resolution, two-tier dedup cache, YouTube thumbnails (the ladder's first rung, the missing-rung memo, the step-down past YouTube's stand-in, the per-rung time limit and the hidden-until-proven class), the reserve that refills a failed slot, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Image loading and caching pipeline
 
@@ -19,7 +19,8 @@ The image loading pipeline resolves property values and in-note embeds into rend
 | `src/core/image.ts`           | Image path processing, wikilink stripping, URL helpers (`isExternalUrl`, `isClearedImageSrc`, `toSerializedUrl`), and the inline image reference and its per-draw resolution (`toInlineImageReference`, `resolveInlineImageSrc`), shared by the Icon property's image and `image()` property values. |
 | `src/core/visual-value.ts`    | `resolveVisualValue()`, the resolver the image property and the Icon property share: the value's Bases function decides first (`icon()`, `image()`, `html()`, a link), then a plain value tries color, icon, image reference and emoji or symbol text, and shows any other text unless it is a link or URL. |
 | `src/core/image-extraction.ts` | In-note embed extraction (`extractImageEmbeds()`).                                          |
-| `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, thumbnail probes and their memo.                   |
+| `src/core/youtube-preview.ts` | YouTube video ID parsing, rung selection, ladder URLs (build, recognize, next rung), the stand-in check, the missing-rung memo, and the image viewer's thumbnail probes and their memo. |
+| `src/core/youtube-step-down.ts` | The step-down every element given a ladder URL carries, the per-rung time limit, and the hidden-until-proven class (`dynamic-views-rung-pending`). |
 | `src/core/opaque-scan.ts`     | Positions where Markdown syntax is literal — code and comments — plus cardlink block bodies. |
 | `src/utils/image-release.ts`  | Strips `src`/`srcset` from a card's images as it unmounts, or after a grace delay once discarded. |
 | `src/bases/shared-renderer.ts` | Imperative image load handler setup.                                                         |
@@ -41,10 +42,10 @@ One `ContentChannel` per kind of load, `imageChannel` and `textPreviewChannel`, 
 
 - **Keyed by `TFile`, then by a composite key.** Obsidian mutates `TFile.path` in place on rename, so a path key would orphan its entry and later serve it to whatever file takes the vacated path.
 - **Image key**: `propertyKey|showFileImages|includeYoutube|includeCardLink|youtubeKey`. `propertyKey` is the image property values, each as `type:text` so `html("red")` and `"red"` never share an outcome, joined with NUL (`\x00`). A frontmatter string can hold a NUL (YAML `"\0"`), so only a value carrying one, which no editor writes, can make two lists share a key. `youtubeKey` is `youtubeRungKey(youtubeTargetWidth)` — the first rung of the ladder the width selects — and is empty while YouTube embeds are excluded. Keyed by the raw width, every card size change missed every file. Keyed while YouTube embeds are excluded, where the ladder changes nothing, a card size change across a rung boundary missed every file for nothing.
-- **Text key**: `showNoteContent|omitFirstLine[|fileName|titleString]|preserveHeadings`, the name pair only under `omitFirstLine: 'ifMatchesTitle'`. Built only for a load that must read the note — see [Cache interaction](#cache-interaction) for the answers that need no key.
+- **Text key**: `showNoteContentIfPropertyUnavailable|omitFirstLineInTextPreview[|fileName|titleString]|preserveHeadings`, the name pair only under `omitFirstLineInTextPreview: 'ifMatchesTitle'`. Built only for a load that must read the note — see [Cache interaction](#cache-interaction) for the answers that need no key.
 - **Every parameter affecting output is in the key.** The same file under different settings is a different entry.
 
-The module entry of an image result (`CachedImageResult`) carries the outcome plus what later events are matched against, derived once as the load settles: the decoded paths of its resource URLs, the lowercased names its unresolved links point at, and whether a YouTube probe failed on the network (`transient`).
+The module entry of an image result (`CachedImageResult`) carries the outcome plus what later events are matched against, derived once as the load settles: the decoded paths of its resource URLs and of its reserve's vault images (see [Reserve](#reserve)), and the lowercased names its unresolved links point at. The reserve's external URLs stay out: they never match a vault event, and an uncapped reserve would fill the index with them.
 
 ### Tier 2: Caller cache (per view)
 
@@ -52,7 +53,7 @@ The module entry of an image result (`CachedImageResult`) carries the outcome pl
 
 | Structure      | Type                           | Purpose |
 | -------------- | ------------------------------ | ------- |
-| `images`       | `WeakMap<TFile, ImageOutcome>` | The file's resolved outcome: `images`, `hasImage`, `color`, `icon`, `emoji` (any text, whole), `html` (an `html()` value's raw HTML) |
+| `images`       | `WeakMap<TFile, ImageOutcome>` | The file's resolved outcome: `images`, `reserveImages` (the pictures past the cap), `hasImage`, `color`, `icon`, `emoji` (any text, whole), `html` (an `html()` value's raw HTML) |
 | `textPreviews` | `WeakMap<TFile, string>`       | The file's resolved text preview |
 
 A hit means this view already resolved the file, so the load returns before computing a key. Two maps rather than one, so a file resolved for one kind of content still loads the kind it misses. A view drops both when its settings change, both entries of a file an in-place update changed, and its text previews when a rendered display setting changes.
@@ -67,15 +68,15 @@ loadThroughCaches(channel, file, callerCache, plan)
   4. Module cache hit? → caller cache, return
   5. Register the load and await it (image: the value's function, then color, icon, image, emoji or symbol and text tests, property images, embeds)
   6. File's generation moved? → drop the result
-     Else → caller cache, then promote while still the registered load, past no nameless invalidation, and canPromote
+     Else → caller cache, then promote while still the registered load and past no nameless invalidation
   7. Release the load's own registration
 ```
 
-A text preview is answered at step 2 in three cases, checked in this order: a non-Markdown file, answered `''` whatever its property value; a text preview property value, answered trimmed; and `showNoteContent` off, answered `''`. None of them computes a key, joins or registers a load, or reaches the module cache — only the caller cache records the answer.
+A text preview is answered at step 2 in three cases, checked in this order: a non-Markdown file, answered `''` whatever its property value; a text preview property value, answered trimmed; and `showNoteContentIfPropertyUnavailable` off, answered `''`. None of them computes a key, joins or registers a load, or reaches the module cache — only the caller cache records the answer.
 
 Every image outcome is a whole `ImageOutcome` built on `EMPTY_IMAGE_OUTCOME`, so each field the outcome did not produce is at its empty value. Replacing the whole record is what keeps `mails → photo.png → red` from leaving a stale icon or image behind.
 
-An outcome with a transient YouTube miss (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)) answers its caller but is not promoted to the module cache (`canPromote` on the image channel).
+Every settled outcome is promoted the same way. Extraction no longer waits on YouTube, so no outcome lacks a thumbnail only for now (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
 
 ### Invalidation
 
@@ -150,7 +151,19 @@ Parses file content to find image references not declared in properties.
 3. Build an opaque scan of the content via `scanOpaque()` (see [Opaque regions](#opaque-regions))
 4. Extract three embed types sequentially (cardlink, wikilink, markdown), collect with document positions, then sort by position, so extraction order never decides image order
 5. Sort by document position, deduplicate by path
-6. Resolve internal paths, validate YouTube thumbnails, limit to `maxImages`
+6. Resolve every embed to a URL — an internal path through the metadata cache, a YouTube video to its ladder's first rung — and deduplicate by resolved URL, against the caller's own property images too (`seenUrls`)
+7. Fill the first `maxImages` slots in document order; every image past them goes to the `reserve`, uncapped
+
+### Reserve
+
+`ExtractedImageEmbeds.reserve` holds every image past the slots, so a slot whose picture fails at runtime takes the next picture the note holds. Extraction already reads every embed in the first 100,000 characters with no count cap; a 100KB link dump of 8,000 embeds resolves in 42ms on desktop (measured), and a typical note holds a handful.
+
+- **Deduplicated by URL**: two paths to one picture (`youtu.be/X` beside `watch?v=X`, `![[a.png]]` beside `![](a.png)`) take one slot, and an embed repeating a property image takes none, so the next picture takes the other slot instead of the renderer's own dedup showing one fewer. `resolveImageOutcome()` deduplicates the property images among themselves the same way.
+- **Unresolved links past the last slot are not reported**: an image created under such a name could only reach the reserve.
+- **The outcome's reserve** (`ImageOutcome.reserveImages`, null when empty): the property images past the cap first, then the embed reserve. With 10 or more property images under `'always'` extraction never runs, so the reserve holds property images only. It reaches the card as `CardData.reserveImageUrls`, set by `basesEntryToCardData()` and carried by every place that rebuilds `CardData` (`transformBasesEntries()`, both views' `updateCardsInPlace()`, the `mountVirtualItem()` back-fill and both views' `updatePropertyOrder()`).
+- **Not drawn**: neither the render hash nor `hasImageChanged()` reads it.
+- **Refilled per surface**: the renderer builds one `createReserveRefill()` closure per image surface and draw, which `nextReserveUrl()` serves: the first reserve URL neither marked broken nor already in the surface's live set. Each surface takes at most `MAX_MULTI_IMAGES` reserve URLs per draw, since where a host is unreachable every refill fails too. Nothing is removed from the reserve, which is shared through the module cache. Scrub and Slide refill in place (see [image-navigation.md](image-navigation.md#failures)); the sequential fallback takes from it once the set is exhausted (see [Sequential fallback](#sequential-fallback-setupsequentialfallback)); the single-image path never refills, since a set of one leaves the reserve empty.
+- **Accepted limit**: a failed property image under `if-unavailable` still does not fall back to the note's embeds, since extraction does not run there.
 
 ### Opaque regions
 
@@ -181,16 +194,25 @@ Two details are load-bearing:
 ### YouTube thumbnail extraction
 
 - Triggered for YouTube URLs in embeds (not in properties -- YouTube URLs in properties are skipped as non-images)
-- **A YouTube page is never an image, and one naming no video takes no slot.** `isYouTubePageUrl()` (`youtube-preview.ts`) matches `youtu.be` and every `youtube.com` host except `img.youtube.com`, with or without a video ID. `processImagePaths()` skips every such property value, and `resolveEmbedCandidate()` turns such an embed into a thumbnail probe only when it names a video and YouTube embeds are included — any other page fills no slot. `img.youtube.com` serves thumbnails, so its URLs pass as ordinary external images
+- **A YouTube page is never an image, and one naming no video takes no slot.** `isYouTubePageUrl()` (`youtube-preview.ts`) matches `youtu.be` and every `youtube.com` host except `img.youtube.com`, with or without a video ID. `processImagePaths()` skips every such property value, and `resolveEmbedCandidate()` turns such an embed into a thumbnail only when it names a video and YouTube embeds are included — any other page fills no slot. `img.youtube.com` serves thumbnails, so its URLs pass as ordinary external images
+- **An ID outside `[A-Za-z0-9_-]` takes no slot either** (`isYouTubeVideoId()`). `getYouTubeVideoId()` returns whatever text the URL carries (`youtu.be/abc/def`, `watch?v=ID?t=10`), whose built URL answers the stand-in (measured) and could not be recognized as a rung. The builder and the recognizer (`buildThumbnailUrl()`, `isYouTubeThumbnailUrl()`) are therefore exact inverses
+- **Cards wait on nothing**: an embed fills its slot at once, in document order, with the first rung of the ladder the card's target width selects — `buildThumbnailUrl(videoId, youtubeRungKey(youtubeTargetWidth))`, a stable set entry. No `Image` is built and no probe runs during extraction. Before, a view whose notes embed YouTube links showed no card until each thumbnail was checked: 9–10s where YouTube is blocked (Pixel, measured)
 - Served as WebP from `i.ytimg.com/vi_webp`, roughly half the bytes of the JPEG at identical pixels
-- Rungs, widest first: `maxresdefault` (1280x720) -> `sddefault` (640x480) -> `hqdefault` (480x360) -> `mqdefault` (320x180)
-- Each rung validated with 5s timeout, `naturalWidth >= 320px` check (placeholders are 120x90)
-- **Result kinds**: `resolveYouTubeThumbnail()` answers `found` at the first valid rung. A definitive miss (`none`) is every rung answering the placeholder, and is memoized for the session. A network `error` or timeout on any rung, with none valid, makes the result `transient`: neither memoized nor promoted to the module cache, so the next fresh load (base reopened, view switched, a rendered setting changed, or the note edited) retries it
-- **Accepted limits**: a scroll-back, or a redraw that reuses the view's own loaded results (`contentCache.images`, kept across a sort, a search, or a file added or removed), does not re-resolve a transient miss. While offline, each fresh load re-probes every YouTube embed a card reaches, bounded by the `maxImages` pre-starts and the 5s timeout per rung
+- Rungs, widest first, measured 2026-11-29:
+
+| Rung | Size | Shape | Exists |
+|---|---|---|---|
+| `maxresdefault` | 1280×720 | 16:9 | Some videos |
+| `sddefault` | 640×480 | 4:3, letterboxed | Some videos |
+| `hqdefault` | 480×360 | 4:3, letterboxed | Every video that has any thumbnail |
+| `mqdefault` | 320×180 | 16:9 | Every video that has any thumbnail |
+| Missing | 120×90 | — | HTTP 404, decodes |
+
+- **Accepted slot change**: a dead video keeps its slot until it fails at runtime, where the reserve refills it (see [Reserve](#reserve))
 
 #### Rung selection
 
-Selection starts at the **narrowest rung that covers the card's target width**, then descends. `mq`/`hq` exist for every live video; `sd`/`maxres` are conditional, which is what makes descent mandatory rather than an optimization. A target wider than every rung uses the full ladder.
+The set entry is the **narrowest rung that covers the card's target width**. A target wider than every rung starts at `maxresdefault`.
 
 Targets come from **stable upper bounds, never live values** (`getYouTubeTargetWidth`):
 
@@ -199,17 +221,54 @@ Targets come from **stable upper bounds, never live values** (`getYouTubeTargetW
 | `thumbnail` | `128` (the slider maximum) x DPR |
 | `cover` / `poster` / `backdrop` | `2 x cardSize` x DPR |
 
-`thumbnailSize` is a CSS-only setting, so changing it re-renders nothing and re-extracts nothing -- a target read from its live value would be permanently stale. `cardSize` is a *minimum* column width, and a pane resize moves the rendered width with no settings change at all. Both bounds over-fetch slightly, which costs a rung at worst and can never go blurry.
+`imageSize` is a CSS-only setting, so changing it re-renders nothing and re-extracts nothing -- a target read from its live value would be permanently stale. `cardSize` is a *minimum* column width, and a pane resize moves the rendered width with no settings change at all. Both bounds over-fetch slightly, which costs a rung at worst and can never go blurry.
 
 DPR is read **in the view** via `getOwnerWindow(containerEl)` and threaded down as a number: bare `window` is prohibited in `src/core/` and `src/bases/`, and a popout on a differently-scaled monitor genuinely has a different ratio.
 
-The `MIN_THUMBNAIL_WIDTH` check is load-bearing and applies on both hosts. A missing rung answers **HTTP 404 carrying a decodable 120x90 gray image**, and `<img>` decides load-vs-error by whether the bytes decode, not by status -- so the placeholder fires `onload` and only the width check rejects it.
+#### The stand-in
 
-The resolved-thumbnail memo (`thumbnailCache` in `resolveYouTubeThumbnail()`) is keyed by **video ID plus the rung ladder the target width selects** — `youtubeRungKey()`, the ladder's first rung. A width picks one of only four ladders, and every width that picks the same one probes the same rungs to the same answer; keyed by the raw width, each card size change re-probed every video. Keyed by ID alone, the first caller's rung would win for the whole session and a thumbnail-sized view would inherit a poster-sized view's 1280px image. The *resolved* rung cannot be the key -- it is unknown until the probe finishes. An omitted target, which is how the image viewer asks for full resolution, keys the maxres-first ladder. A `transient` result leaves the memo as it settles, only while the memo still holds that probe: callers already waiting on it share it, and the next caller probes afresh.
+A missing rung answers **HTTP 404 carrying a decodable 120x90 gray image**, and `<img>` decides load-vs-error by whether the bytes decode, not by status -- so the stand-in fires `load` (46 of 46 loads, measured) and only the width tells it apart. `isThumbnailStandIn(img)` holds when the element's `src` attribute is a ladder URL and `0 < naturalWidth < MIN_THUMBNAIL_WIDTH` (320). Both states occur before `load`: `complete` at width 120 in 46 of 46 loads, and incomplete at 120 in 2 of 40.
 
-Probes are pre-started concurrently before the resolution loop, keyed by **video ID** so `youtu.be/X` and `watch?v=X` share one (upstream dedup is by path). `maxImages` is the slots left for embeds once the caller's own images are counted: `resolveImageOutcome()` in `content-loader.ts` passes `MAX_MULTI_IMAGES - validImages.length` under `'always'`, and the full `MAX_MULTI_IMAGES` under `'if-unavailable'`, which extracts only when the properties gave none. It bounds both the result and the probes: pre-starting stops once the slots earlier embeds fill for certain, plus the probes started, reach it. At most `maxImages` pre-start: a 100KB link dump admits thousands of YouTube embeds, and sequential requests for each would compete with real card images on a phone when only `maxImages` can be shown. Embeds past that bound resolve lazily inside the loop, which is reachable because a YouTube embed resolving to no thumbnail fills no result slot.
+#### Missing-rung memo
 
-Each embed the loop reaches whose result is `transient` reports its video ID in the returned `transientYouTubeIds` (`ExtractedImageEmbeds`); a pre-started probe the loop never reaches reports nothing. `resolveImageOutcome()` gathers them, and a non-empty list marks the module entry `transient`, which `canPromote` refuses.
+`missingRungs` in `youtube-preview.ts`, keyed by video ID, holds the rung names that answered the stand-in, for the plugin session (`clearYouTubeThumbnailCache()` clears it too).
+
+- **Only a stand-in `load` records** (`recordMissingRung()`), never an `error`: an error is a network failure and says nothing about the rung.
+- **`startThumbnailUrl(entry)`** maps a set entry to the first rung, from the entry's own rung down, not in the memo — the source `assignFrame` and the preload worker give an element. Never above the entry's rung, so a narrow view never asks for more than its card needs, and a rung recorded through one ladder applies to every other ladder of the video. With every rung from there down recorded, it answers `mqdefault`, so a dead video costs one round trip per draw rather than four. A URL off the ladder is unchanged.
+- **`nextUnknownThumbnailUrl()`**: the next smaller rung not in the memo, or null once every smaller rung is recorded — the step-down's shortcut. **`isThumbnailKnownDead()`**: `mqdefault` recorded for the video, which the preload worker reads (see [image-navigation.md](image-navigation.md#external-image-status-probe)).
+- **Why a memo**: without it every draw, remount and reopen asks for the same missing rung again, and the stand-in carries `cache-control: max-age=30`, so each step is a round trip (55–282ms on desktop).
+- **No found-rung memo**: a found rung recorded by a narrow view would hand a wide cover a 320px picture.
+
+#### Step-down (`youtube-step-down.ts`)
+
+`watchThumbnailStepDown(img, onStep)` sits on every element given a ladder URL: `assignFrame` installs it through `watchFrameStepDown()` (see [image-navigation.md](image-navigation.md#frame-record-frame-statets)), the image viewer on its clone, and the preload worker on its `Image`. Idempotent per element (a module `WeakSet`), keeping the first callback.
+
+- **One capture-phase `load` listener.** At the target, capture listeners run before `onload` and before every non-capture listener, `{ once: true }` ones included, which a stopped event does not consume (measured). It acts only on a ladder `src`.
+- **Real rung** (`naturalWidth >= 320`): removes the pending class, ends the rung's wait (see [Rung time limit](#rung-time-limit)) and lets the event through.
+- **Stand-in with a next rung**: records the rung, `stopImmediatePropagation()`, `removeAttribute('src')`, writes the next rung not in the memo and calls `onStep(next)`, so the caller records the source the element now holds.
+- **Stand-in on the last rung**, or with every smaller rung already recorded: records it, `stopImmediatePropagation()`, then `dispatchEvent(new Event('error'))`. The synthetic `error` reaches every `error` listener synchronously, and every existing handler's guards pass it, so the existing broken-picture path runs.
+- **One capture-phase `error` listener**, which only ends the rung's wait: a network `error` passes through untouched, as for any external image. Both listeners stop the late outcome of a request the time limit abandoned.
+
+#### Rung time limit
+
+Where YouTube is unreachable (the Pixel with its VPN off), an `<img>` request to `i.ytimg.com` fires `error` only after 42–141s (measured), all that time an empty, hidden picture area, where a picture on a host that answers settles at once. The removed pre-draw probe gave up after 5s a rung. So every element waits `YOUTUBE_RUNG_TIMEOUT_MS` (5000, `src/core/constants.ts`) on each rung, then fails it.
+
+- **Armed** by `armRungTimeout()` whenever an element is given a ladder URL whose request is still running (not `complete`): in `syncRungPending()`, so at the same writes that add the pending class (`assignFrame`, the step, which re-arms it for the next rung), plus the image viewer's clone at open and the preload worker's `Image`. A complete element has its answer already; a stand-in among them steps on at its `load` and arms the next rung.
+- **One main-window timer per element** (`window.setTimeout`), whichever window holds it: a popout's timer dies with the popout (see [popout-window-safety.md](../patterns/popout-window-safety.md)). The wait lives in a module `WeakMap` keyed by the element.
+- **Cleared** by a real `load`, by the final `error` (the last rung's stand-in, or a network `error`), by a first-rows width of 320 or more (`endRungPendingIfReal()`: a proven rung streams on past the limit), by `clearFrame`, and by every later write through the frame record, ladder or not (`syncRungPending()` replaces it, `endRungPending()` ends it).
+- **At the limit**, when the element still holds that URL with no decoded width and no network `error`: a network failure for this draw. No rung is recorded missing, so the next draw asks for it again. The step-down dispatches the same synthetic `error` the last rung's stand-in uses, so every existing error handler runs: the sequential fallback, the single image's settle (`handleAllImagesFailed()`), scrub and Slide recovery, the image viewer's error bail and its step recovery. The pending class stays, so nothing paints. A decoded width at the limit is an answer: a real rung streaming, or the stand-in, whose `load` steps on.
+- **The abandoned request keeps running**, and its own late outcome must reach no handler: a late real `load` would run `handleImageLoad()` on a card already settled as failed, and a late `error` would run the failure handlers a second time. Unless a handler moved the element on during the dispatch, the wait is marked abandoned; both capture listeners then stop that request's `load` or `error` (`stopImmediatePropagation()`), and `endRungPendingIfReal()` leaves its pending class. Any later write clears the mark.
+- **The preload worker** resolves `false` at the same limit, with nothing recorded missing, so `loadPreloadUrl` takes it as a network failure and defers it rather than reporting it (see [image-navigation.md](image-navigation.md#native-loads)).
+
+#### Hidden until proven (`dynamic-views-rung-pending`)
+
+A rendering update can land between a picture completing and its `load`, so the stand-in can paint before any listener runs: on a visible card it painted in 15 of 51 trials even with the attribute cleared first, and with a plain write it stayed until the next rung completed (6 of 6). Hidden with `visibility: hidden` while it holds a rung not yet proven real, it painted in 0 of 70 trials on desktop and 0 of 14 on the Pixel.
+
+- **The rule**: `img.dynamic-views-rung-pending { visibility: hidden; }` in `styles/card/_image.scss`, at the top level. Unscoped, so it reaches poster and backdrop images and the image viewer's clone, which sits on `body` outside `.dynamic-views`.
+- **Added** where a ladder URL is written (`assignFrame`, the step), through `syncRungPending()`, unless the write left the element `complete` with `naturalWidth >= 320`: a memory-cached real rung reads complete at once (160 of 160, measured), and hiding it would blank one frame of every hover-scrub step onto a loaded frame. `complete` and the width are tested together: on Chromium a write of an uncached URL over a complete real picture still reads the old picture's width until the next microtask (12 of 12, measured). A stand-in still held in the document's memory cache reads complete at 120 and keeps the class.
+- **Removed** by the step-down on a real `load`, and by the [first-rows watch](#first-rows-watch-watchfirstrows) the moment it reads `naturalWidth >= 320`, which a real rung reports well before `load` on a slow connection (measured) and the stand-in never does.
+- **Kept through the final `error`**: the element still holds the decoded stand-in, and emptying it would break the readers of its `src` attribute (`heldFrame`, `isClearedImageSrc`, `scheduleAllImagesFailed`). A native network `error` or the [time limit](#rung-time-limit) on a pending rung leaves the class too, which the element's next `assignFrame` ends.
+- **`assignFrame` on an element carrying the class** removes its `src` before the write, so the stand-in leaves the element, then the class follows the new source: kept or re-added for a ladder URL, dropped for any other. `clearFrame` drops it too.
 
 ## Broken URL tracking
 
@@ -218,23 +277,24 @@ Each embed the loop reaches whose result is `transient` reports its video ID in 
 | `brokenImageUrls` | `Set<string>` | Module | Until the card that saw it draws again | Failures of cards drawn since plugin load that have not drawn again |
 
 - `markImageBroken(url)`: Called on any load error
-- `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — which then tries each URL again. Native Cards view retries only when recycling redraws a card, see [Native comparison](#native-comparison)
+- `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — for the card's set and its reserve (`CardData.reserveImageUrls`), so the draw tries each URL again, a reserve picture that failed refilling a slot included. Native Cards view retries only when recycling redraws a card, see [Native comparison](#native-comparison)
 - **Skip set within a draw**: scrub, Slide, preload and the image viewer read it. An `img` `error` cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw
 - Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [multi-image/preload.ts](../../src/core/multi-image/preload.ts) (see [image-navigation.md](image-navigation.md#external-image-status-probe) for the external image status probe's lifecycle)
 
 Accepted outcomes:
 
 - **Retry points**: A failed picture retries when the base is reopened, the view redraws, the note's image changes, or its card scrolls back into view from beyond the mounted zone. A card that stays inside the mounted zone keeps its placeholder until one of those.
-- **Broken pictures are retried**: A genuinely broken picture (HTTP error, bad file) is requested again on each draw of its card and shows the empty cover until its `error`. The cover then takes the placeholder's size, moving the cards below. On a scroll-back remount that move waits until scrolling settles, since a remounted card's height stays locked until then (`mountVirtualItem` in both views).
-- **Shared addresses**: A card forgetting a URL also clears it for another card showing the same URL; that card's next Slide or image viewer step onto it tries it again. A card that spliced the URL out of its own frames (scrub frame recovery, the preload status probe's `broken`) keeps it out until its own next draw.
+- **Broken pictures are retried**: A genuinely broken picture (HTTP error, bad file) is requested again on each draw of its card and shows the empty cover until its `error`. An unreachable host gives no `error` for 42–141s (measured); a YouTube rung gives up after `YOUTUBE_RUNG_TIMEOUT_MS` (5s) instead (see [Rung time limit](#rung-time-limit)), while any other external picture still waits on the engine's own `error`. The cover then takes the placeholder's size, moving the cards below. On a scroll-back remount that move waits until scrolling settles, since a remounted card's height stays locked until then (`mountVirtualItem` in both views).
+- **Shared addresses**: A card forgetting a URL also clears it for another card showing the same URL; that card's next Slide or image viewer step onto it tries it again. A card that refilled or spliced the URL out of its own frames (scrub frame recovery, the preload status probe's `broken`, a known-dead YouTube video) keeps it out until its own next draw.
 
 Rejected: retrying only on a full redraw, and retrying when the device comes back online — nothing listens for `online`. Both views draw a card afresh when it scrolls back from beyond the mounted zone, so the per-draw retry needs no mechanism of its own.
 
-Three failure memories live outside this set:
+Four failure memories live outside this set:
 
 - **`brokenStatusUrls`** in [multi-image/preload.ts](../../src/core/multi-image/preload.ts): a URL whose host answered the preload status probe with an HTTP error status answers `broken` for the plugin session, with no second request.
 - **`transientStatusUrls`** in [multi-image/preload.ts](../../src/core/multi-image/preload.ts): a URL whose host answered the probe with a status below 400 — the image exists, but its native load failed — answers `transient` for the plugin session, with no second request. A network failure with no status is not remembered.
-- **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts): a definitive miss, meaning every rung answered the placeholder, is memoized for the plugin session; a network failure is not (see [YouTube thumbnail extraction](#youtube-thumbnail-extraction)).
+- **The missing-rung memo** (`missingRungs`) in [youtube-preview.ts](../../src/core/youtube-preview.ts): each rung that answered YouTube's stand-in, for the plugin session; a network failure records nothing (see [Missing-rung memo](#missing-rung-memo)).
+- **The YouTube `thumbnailCache`** in [youtube-preview.ts](../../src/core/youtube-preview.ts), which only the image viewer's full-resolution upgrade reads: a definitive miss, meaning every rung answered the placeholder, is memoized for the plugin session; a network failure is not (see [image-viewer.md](image-viewer.md#youtube-resolution-upgrade)).
 
 ### Icon property images
 
@@ -287,6 +347,8 @@ Native Cards view retries a failed cover only as a side effect of recycling its 
 | -------------------- | ------------------------------------ | ------ | ------------------------ |
 | `imageMetadataCache` | `Map<url, { aspectRatio: number; decodedPath: string \| null }>` | Module | User's vault image count |
 
+- **Keyed by the set entry the element holds**: `handleImageLoad()`, the first-rows watch and `applyCachedImageMetadata()` all read the key as `heldFrame(img) ?? img.src` (`ratioKeyOf()`), the entry every reader of the cache already uses (Masonry's estimate, `grid-equalize.ts`). A YouTube entry is shown from a lower rung or stepped down, so its `src` would file the ratio where its own card never finds it. `heldFrame`, not `frameRaw`: an element awaiting its next frame still shows and measures the previous picture, which `frameRaw` would file under the awaited entry. An element with no frame record falls back to its `src`
+- **Never a stand-in's ratio**: the step-down stops a stand-in `load` before `handleImageLoad()` sees it, and the first-rows watch and the already-loaded check both skip an element holding one, so YouTube's 120x90 never caches its 0.75 as the card's ratio. (A ratio of 0.75 alone proves nothing: `hqdefault` is 480x360.)
 - **Default**: `DEFAULT_ASPECT_RATIO = 0.75` (4:3 landscape), used on error or invalid dimensions
 - **Set in** `handleImageLoad()` when `naturalWidth >= 1px` and `naturalHeight >= 1px` — or earlier, at first rows, by the first-rows watch for a card not yet carrying `image-ratio-known` (see [First-rows watch](#first-rows-watch-watchfirstrows) below)
 - **Applied pre-render** via `applyCachedImageMetadata()` -> sets `--actual-aspect-ratio` CSS variable
@@ -321,11 +383,12 @@ Native Cards view retries a failed cover only as a side effect of recycling its 
 All three card loader entry points — `setupImageLoadHandler()`, `setupBackdropImageLoader()` and `setupSequentialFallback()` — take one options object (`CardImageOptions`: `signal`, `onLayoutUpdate`, `onFailed`) and return nothing. The render's `signal` is the whole teardown: every listener is bound to it, the first-rows watch stops on its `abort`, and a pending failure settle stands down once it has aborted.
 
 1. Apply cached metadata upfront (`applyCachedImageMetadata`), unless the card is already `image-ready`
-2. Check already-loaded state (`complete && naturalWidth > 0 && naturalHeight > 0 && !image-ready`)
+2. Check already-loaded state (`complete && naturalWidth > 0 && naturalHeight > 0 && !image-ready`), never for an element holding YouTube's stand-in (`isThumbnailStandIn()`), which reads complete at 120 wide before its `load`: the step-down takes that `load`
 3. If loaded: call `handleImageLoad()` at once — synchronously, inside `renderCard` — and return
 4. Otherwise: register `load`/`error` listeners with `{ once: true, signal }`, and start a first-rows watch (`watchFirstRows()`)
 5. On `load`: a remount whose ratio is already known bails through `handleKnownRatioRemountLoad()` (see the remount case below); any other load runs `handleImageLoad()`
-6. On `error`: ignored after a measured load (`aspectRatioSet`) or for a cleared `src` (`isClearedImageSrc()`). Otherwise the URL is marked broken and, unless the surface settles its own failure (`framesSettleOwnFailure`, set for a multi-frame surface), `scheduleAllImagesFailed()` settles the card two frames out — standing down if the element's `src` has moved on since (`failedSrc`)
+6. On `error`: ignored after a measured load (`aspectRatioSet`) or for a cleared `src` (`isClearedImageSrc()`). Otherwise the set entry the element holds, `heldFrame(img) ?? img.src`, is marked broken — a stepped YouTube element's final failure marks its entry, never the rung — and, unless the surface settles its own failure (`framesSettleOwnFailure`, set for a multi-frame surface), `scheduleAllImagesFailed()` settles the card two frames out — standing down if `heldFrame(img) ?? img.src` has moved on from that entry since (`failedSrc`). Not `frameRaw`: while the element awaits its next frame, `frameRaw` names the awaited entry, which never failed
+   - **Accepted**: for a frame failing while its element awaits another, `heldFrame` answers undefined and the mark falls back to `img.src`, a rung URL no set holds for a YouTube frame. The failed entry is then neither marked nor refilled until the next step onto it walks to the final `error` again
 
 ### First-rows watch (`watchFirstRows()`)
 
@@ -340,7 +403,9 @@ No event marks an image's first painted rows — `naturalWidth`/`naturalHeight` 
 - **Element-keyed, not `src`-keyed**: an entry follows the `<img>` element itself. A `src` rewritten inside an `error` handler (the backdrop's own multi-URL fallback, or the Slide navigator's recovery path) is picked up on the watch's next check with no special-case code — the element simply reports `complete: false` again once a new `src` is assigned.
 - **Remount case**: a Masonry virtual-scroll remount or a Grid remount adds `image-ready` at mount, behind `skip-image-fade`, once `renderCard` returns — before any `load` or `error` event can fire. A card carrying `image-ready` without `image-ratio-known` is left watched: a streaming remount gets its ratio, cached, from the watch at first rows; one arriving whole gets it from `handleImageLoad()`. With both classes present, the asynchronous `load` bails through `handleKnownRatioRemountLoad()` — no re-measure, no relayout — but still marks the card measured (`aspectRatioSet`) when the picture decoded, so a later Slide step keeps the card's ratio and a later `error` stays ignored. The backdrop loader, which posters use too, runs the same guard (see [Guard conditions](#guard-conditions) below).
 - **A memory-cached picture never reaches that bail**: a cover, poster or backdrop already `complete` when its loader runs is handled synchronously inside `renderCard`, before the view adds `image-ready`, so `handleImageLoad()` runs and calls the layout callback. The call costs no layout read: Masonry's layout function returns before reading geometry while any card is unmounted, and the card being remounted counts as unmounted until `renderCard` returns. In Grid the callback is a no-op, since Grid never sets a layout function.
-- **Stops on**: disconnection, `image-has-pixels` already set, `image-ready` together with `image-ratio-known`, or `img.complete` becoming true (at which point the `load`/`error` handlers own the card).
+- **YouTube's stand-in is skipped**: an element where `isThumbnailStandIn()` holds stays watched, complete or not, and neither lifts the fade nor gives the card a ratio, so the next rung the step-down gives the element is caught at its own first rows.
+- **Ends the hidden state**: reading `naturalWidth >= 320` on an element carrying `dynamic-views-rung-pending` proves the rung real at its first rows, so the watch removes the class (`endRungPendingIfReal()`) and the streaming reveal and the cover's fade run as for any picture (see [Hidden until proven](#hidden-until-proven-dynamic-views-rung-pending)).
+- **Stops on**: disconnection, `image-has-pixels` already set, `image-ready` together with `image-ratio-known`, or `img.complete` becoming true on anything but a stand-in (at which point the `load`/`error` handlers own the card).
 - **Known exclusion**: a scrub frame gets no watch of its own. External scrub frames now stream into an emptied element, which the watch does not watch unless it is the watched element itself: a scrub during a first picture's download can move the watched element onto the scrubbed-to `src` and have the watch measure that frame instead, external or vault, which `load` later overwrites once its own image finishes.
 
 ### `handleImageLoad()`
@@ -370,7 +435,7 @@ Both callbacks guard `isConnected` to handle cards unmounted between frames.
 
 ## Backdrop multi-image fallback (`setupBackdropImageLoader()`)
 
-Poster and backdrop images both load through `setupBackdropImageLoader()`, which falls back through the card's image set on error.
+Poster and backdrop images both load through `setupBackdropImageLoader()`, which falls back through the card's image set on error. The renderer gives their first entry through `assignFrame`, as every other card picture, so a YouTube entry starts at its first rung not known missing and steps down.
 
 1. Apply cached metadata, and handle an already-loaded image synchronously, as `setupImageLoadHandler()` does
 2. On `load`: stand down once the signal has aborted, bail through the remount guard (`handleKnownRatioRemountLoad()`), else run `handleImageLoad()`
@@ -379,11 +444,12 @@ Poster and backdrop images both load through `setupBackdropImageLoader()`, which
 
 ### Sequential fallback (`setupSequentialFallback()`)
 
-Shared by the backdrop loader and by a cover or thumbnail with several images and no scrub surface (`renderImage`). It walks the set on one element, one entry per `error`, from entry 0, which the caller has already shown:
+Shared by the backdrop loader and by a cover or thumbnail with several images and no scrub surface (`renderImage`). It walks the set on one element, one entry per `error`, from entry 0, which the caller has already shown, then the [reserve](#reserve):
 
 - **A cleared `src` is no failure.** An `error` on an img whose `src` attribute is empty or missing (`isClearedImageSrc()`) is ignored, since clearing a `src` fires `error` too.
 - **Marked by set entry, not by `src`.** The failed entry goes into `brokenImageUrls`, the key every reader looks up. The element's `src` getter reads an entry back in serialized form, which one with a space or non-ASCII need not match.
-- **The next entry goes through `show`.** The caller's `show(raw)` gives the element the next entry's raw URL: unhidden, for the backdrop loader, and through the frame record (`assignFrame`), which the image viewer reads its opening index from, for `renderImage`. Nothing is shown for an aborted signal or a disconnected element.
+- **The next entry goes through `show`.** The caller's `show(raw)` gives the element the next entry through the frame record (`assignFrame`), which unhides it, starts a YouTube entry at its first rung not known missing, and is what the image viewer reads its opening index from. Nothing is shown for an aborted signal or a disconnected element.
+- **The set first, then the reserve.** Only once every entry of the set has failed does it take from the surface's refill, one reserve picture per `error`, each marked by its own URL, before settling the card. A poster whose note holds 10 broken pictures and then a good 11th shows the 11th.
 - **The last failure settles the card.** `scheduleAllImagesFailed()` then runs `handleAllImagesFailed()` two frames out, so a failed poster or backdrop loses its element like any other format (see below).
 
 ## Placeholder injection (`handleAllImagesFailed()`)
@@ -410,7 +476,9 @@ Called through `scheduleAllImagesFailed()` once every card image has failed at r
 | `image-ready` class guard | Double-processing prevention. The load handler bails on `image-ready` together with `image-ratio-known` (`handleKnownRatioRemountLoad()`), and the error handler on a measured load (`aspectRatioSet`), since a remount adds `image-ready` before any outcome. On a multi-frame surface (`framesSettleOwnFailure`), the error handler only marks, and the surface's own recovery settles the placeholder | `setupImageLoadHandler()`, `setupBackdropImageLoader()` |
 | `AbortSignal` check       | Orphaned operations after teardown: every listener, the first-rows watch, a pending failure settle | All three loaders, `scheduleAllImagesFailed()` |
 | Cleared `src`             | Taking the `error` a cleared `src` fires for a failure | `isClearedImageSrc()` in `setupImageLoadHandler()`, `setupSequentialFallback()`, the Icon property image's error listener (`fillTitleGlyph()`) and the property image's (`appendInlineValue()`) |
-| URL match on error        | Settling a card whose img another handler has already advanced | `scheduleAllImagesFailed()` (`failedSrc`), passed by `setupImageLoadHandler()`'s error handler |
+| URL match on error        | Settling a card whose img another handler has already advanced | `scheduleAllImagesFailed()` (`failedSrc`, compared as `heldFrame(img) ?? img.src`, the key the mark used), passed by `setupImageLoadHandler()`'s error handler |
+| YouTube stand-in          | A 120x90 "missing" answer read as a picture: shown, measured or cached as the card's ratio | The step-down's capture-phase `load` listener (`watchThumbnailStepDown()`), ahead of every other `load` handler; `isLoadedUnhandled()` and the first-rows watch (`isThumbnailStandIn()`); the pending class (`dynamic-views-rung-pending`) for a paint before any listener runs |
+| Abandoned YouTube rung    | A request the time limit already failed re-showing its settled card with a late `load`, or running the failure handlers twice with a late `error` | The step-down's capture-phase `load` and `error` listeners (`stopImmediatePropagation()`), and `endRungPendingIfReal()`, which keeps its pending class (see [Rung time limit](#rung-time-limit)) |
 | Dimension validation      | Bad aspect ratios from corrupt/broken images (< 1px) | `handleImageLoad()`                                   |
 
 ## Invariants
@@ -422,15 +490,19 @@ Called through `scheduleAllImagesFailed()` once every card image has failed at r
 5. YouTube URLs in properties skipped as non-images (thumbnails only extracted from embeds)
 6. Frontmatter stripped before embed parsing
 7. `aspectRatioSet` flag prevents aspect ratio updates during multi-image navigation after first successful load
-8. Embed paths deduplicated -- no image loaded twice even if referenced multiple ways
+8. Embeds deduplicated by resolved URL, against the property images too -- no picture takes two slots, whichever paths or URL forms name it
 9. `image-ready` class is the single source of truth for "image processing complete" -- both success and error paths set it. `image-has-pixels` is an earlier, partial signal from the first-rows watch (fade and ratio only) and never substitutes for it. A remount adds `image-ready` before any outcome arrives, so the load and error handlers key on the ratio (`image-ratio-known`) and on a measured load (`aspectRatioSet`) instead of on `image-ready` alone
 10. The broken URL set is never persisted, and no `brokenImageUrls` entry hides a picture past its card's next draw
 11. `skip-image-fade` (card-level, set inside `renderCard` before image handlers run) makes `handleImageLoad` add `image-ready` synchronously instead of deferring via double-rAF -- prevents re-fade on virtual scroll remount. `dynamic-views-redraw-no-fade` (`REDRAW_NO_FADE_CLASS`, exported from `image-loader.ts`) sits on the view container (`.dynamic-views`) during any full render that redraws existing cards, shuffle included -- `skipImageFadeForRedraw()` sets it before `empty()` when cards are present and lifts it two frames out. It suppresses image transitions only (`transition: none !important`), never forcing opacity, and `handleImageLoad` adds `image-ready` synchronously under it. A first render has no cards to redraw and keeps the fade; a picture still loading when the class lifts fades in as usual
 12. A loaded card image is held at full opacity, unconditionally -- `_image.scss` forces `opacity: 1 !important` on every `:is(.image-ready, .image-has-pixels)` card's `img` (excluding the four multi-image enter/exit states, which keyframe their own opacity), so no theme's own image-dimming (e.g., Baseline's Dim media in dark mode, Minimal's image muting) ever reaches a card. `Dim images in dark mode` -- which dims the image's wrapper, never the `img` -- is therefore the only dimming control cards have. Any future opacity change on a loaded card image MUST target the wrapper, not the `img`, or this rule overrides it
+13. An element holding a YouTube rung not yet proven real carries `dynamic-views-rung-pending` and is hidden: from the write of a ladder URL that did not leave a real rung complete, until a real `load` or a first-rows width of 320 or more. It keeps the class through the final `error`
+14. No element waits on one YouTube rung longer than `YOUTUBE_RUNG_TIMEOUT_MS`: a request still running then fails through the synthetic `error`, recording nothing, and its own late outcome reaches no handler
 
 ## Reactive image updates (Bases)
 
-When a file's content changes and the image URL differs between old and new `CardData`, the card views detect this via `SharedCardRenderer.hasImageChanged()`:
+A content change re-resolves a card's image and redraws it in place: the note's mtime moves, which puts its path in `changedPaths` (see [config-reactivity.md](config-reactivity.md#content-change-detection)).
+
+The card views detect that the image URL differs between old and new `CardData` via `SharedCardRenderer.hasImageChanged()`:
 
 - Normalizes `imageUrl` (which may be `undefined`, `string`, or `string[]` for backdrop/multi-image covers) to arrays
 - Compares length and element-wise equality

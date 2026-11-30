@@ -120,6 +120,14 @@ declare module 'obsidian' {
     /** The query controller behind a Bases leaf's view (undocumented API). Declared on every view because the Bases leaf's view class is not exported; only a Bases leaf's view is known to carry it, so narrow the result before trusting it. */
     controller?: QueryController;
   }
+  interface Vault {
+    /** Fires with the changed key after an app setting is written, such as `accentColor`. Undocumented — emitted by `Vault.setConfig`. */
+    on(
+      name: 'config-changed',
+      callback: (key: string) => unknown,
+      ctx?: unknown
+    ): EventRef;
+  }
   interface Workspace {
     /** Appends native's URL actions (Copy URL, Open link in default browser) to an existing menu and fires `url-menu`. Undocumented — verified present in 1.13.7. */
     handleExternalLinkContextMenu(menu: Menu, url: string): boolean;

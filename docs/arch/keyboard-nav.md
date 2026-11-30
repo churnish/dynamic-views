@@ -2,7 +2,7 @@
 title: Keyboard navigation
 description: Spatial arrow-key navigation across card views — activation modes, the reveal, the roving tab stop, the Mod+Arrow open, per-container focus state, virtual rect navigation, the delete and redraw focus restores, and popout rebinding.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Keyboard navigation
 
@@ -15,7 +15,7 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 | File | Role |
 |---|---|
 | [keyboard-nav/index.ts](../../src/core/keyboard-nav/index.ts) | Entry point the views and the card renderer import from: `handleArrowNavigation()` (2D spatial nav), `setupHoverKeyboardNavigation()` (capture-phase keydown), `isImageViewerBlockingNav()`, the modal guard, and re-exports of the folder's public API. |
-| [keyboard-nav/nav-target.ts](../../src/core/keyboard-nav/nav-target.ts) | Pure target maths: `VirtualCardRect`, `toVirtualCardRect()`, `findNavigationTarget()` and its row and column-only walkers, `reachFrom()`/`gapBelow()` (vertical bypass cap), `isArrowKey()`. |
+| [keyboard-nav/nav-target.ts](../../src/core/keyboard-nav/nav-target.ts) | Pure target math: `VirtualCardRect`, `toVirtualCardRect()`/`writeVirtualCardRect()`, `findNavigationTarget()` and its row and column-only walkers, `reachFrom()`/`gapBelow()` (vertical bypass cap), `isArrowKey()`, `isVerticalKey()`. |
 | [keyboard-nav/card-reveal.ts](../../src/core/keyboard-nav/card-reveal.ts) | Reveal: `planCardReveal()`, `verticalRevealBlock()`, `revealCard()`, `revealIfClipped()`, the scrollers above the port (`keepInOuterScrollers()`), the report of each smooth scroll issued (`SmoothScrollReport`), the drift correction, and the in-flight reveal token (`cancelPendingReveal()`). |
 | [keyboard-nav/focus-state.ts](../../src/core/keyboard-nav/focus-state.ts) | Per-container state in a module-private `WeakMap`: `setKeyboardNavActive()`/`isKeyboardNavActive()`, ring fade, `holdKeyboardNavAcrossDelete()`/`lapseKeyboardNavHold()`/`releaseKeyboardNavHold()` (delete hold), `setCardRingHeld()` (ring without focus), `holdsFocus()` (virtual-scroll cull guard), `initializeContainerFocus()` (focusin/focusout handlers). |
 | [keyboard-nav/delete-successor.ts](../../src/core/keyboard-nav/delete-successor.ts) | Pure delete successor resolvers: `resolveSuccessorIndex()`, `resolveEmptiedGroupSuccessor()`, `findNearestIndex()`. |
@@ -28,8 +28,8 @@ The keyboard navigation system provides spatial arrow-key navigation across card
 
 | File | Role |
 |---|---|
-| [shared-renderer.ts](../../src/bases/shared-renderer.ts) | `CardKeyboardNavHooks`, the hooks a view hands every card. Card keydown handler (Enter/Space/Arrow/Escape), the Mod+Arrow open (`openWhileNavigating()`), roving tabindex and its stand-in (`moveStandInTabStop()`), focus/blur state, delete key binding and its `onCardDeleteRequested`/`onCardDeleteSettled` reports. |
-| [card-view-shared.ts](../../src/bases/card-view-shared.ts) | Wiring both views share: the card hooks (`keyboardNavHooks`), `registerKeyboardNavigation()` (`setupHoverKeyboardNavigation`), `bindKeyboardNavContainer()` (`cardContainerRef`, `reattach()` and `initializeContainerFocus` on each full render's container), `getKeyboardNavContainer()`, `getVirtualRects()`, the un-hide of a focus target (`unhideFocusTarget()`), the cull guard (`isCullExempt()`), the stand-in tab stop kept in the pane (`keepStandInTabStopInPane()`), the reveal's smooth-scroll report (`noteRevealScroll()`), the pending-delete record and its restore, and the redraw focus restore (`captureCardFocus()`/`restoreCardFocus()`). |
+| [shared-renderer.ts](../../src/bases/shared-renderer.ts) | `CardKeyboardNavHooks`, the hooks a view hands every card. Card keydown handler (Enter/Space/Arrow/Escape), the Mod+Arrow open (`openWhileNavigating()`), roving tabindex (`moveTabStop()`, `handOffTabStop()`), focus/blur state, delete key binding and its `onCardDeleteRequested`/`onCardDeleteSettled` reports. |
+| [card-view-shared.ts](../../src/bases/card-view-shared.ts) | Wiring both views share: the card hooks (`keyboardNavHooks`), `registerKeyboardNavigation()` (`setupHoverKeyboardNavigation`), `bindKeyboardNavContainer()` (`cardContainerRef`, `reattach()` and `initializeContainerFocus` on each full render's container), `getKeyboardNavContainer()`, `getVirtualRects()`, the un-hide of a focus target (`unhideFocusTarget()`), the cull guard (`isCullExempt()`), the tab stop's placement in the pane (`placeTabStopInPane()`), the reveal's smooth-scroll report (`noteRevealScroll()`), the pending-delete record and its restore, and the redraw focus restore (`captureCardFocus()`/`restoreCardFocus()`). |
 | [grid-view.ts](../../src/bases/grid-view.ts) | Grid's hooks: `mountVirtualItemByIndex()`, `resolveInGroupSuccessor()`; its card feed is the keyboard-nav container. Captures and restores focus around its full render and `updateCardsInPlace`. |
 | [masonry-view.ts](../../src/bases/masonry-view.ts) | Masonry's hooks: `mountVirtualItemByIndex()`, `resolveInGroupSuccessor()`; its masonry container is the keyboard-nav container. Captures and restores focus around its full render and `updateCardsInPlace`. |
 
@@ -60,17 +60,20 @@ Defined in `src/types.ts`. Held as `cardNavMemory`, an instance field on `CardVi
 
 | Field | Type | Purpose |
 |---|---|---|
-| `tabStopIndex` | `number` | Item index of the card with `tabindex="0"` (roving tabindex), passed to `renderCard` under the same name. Updated through the card hooks' `onFocusChange`, which each card's own focus listener calls. |
+| `lastFocusedPath` | `string \| null` | Path of the note a card last took focus on, null before any has. Updated through the card hooks' `onFocusChange`, which each card's own focus listener calls. Read by `placeTabStopInPane()` (see [Roving tabindex](#roving-tabindex)). |
 | `hoveredCard` | `HTMLElement \| null` | Currently hovered card element. Set by `onHoverStart`/`onHoverEnd` callbacks in `renderCard`. Read by `setupHoverKeyboardNavigation` via `getHoveredCard()` getter. Cleared by `bindKeyboardNavContainer()` on every full render, whose aborted card listeners fire no `pointerleave`, and by `forgetHovered()` when its card unmounts or an in-place update replaces it. |
 
 ## Roving tabindex
 
-One card has `tabindex="0"` (the "focusable" card), all others have `tabindex="-1"`.
+One card has `tabindex="0"` (the "focusable" card), all others have `tabindex="-1"`. The renderer keeps that one stop as cards mount and unmount; the view decides where it sits.
 
-`cardNavMemory.tabStopIndex` on the view class is passed to `renderCard` as `tabStopIndex` and applied in shared-renderer.ts. The renderer keeps the stop on the last-focused card (`tabStopCard`), seeding it on the card mounting at `tabStopIndex`.
-
-- **Stand-in**: When the last-focused card unmounts, `handOffTabStop()` passes the stop to the next slot's card, else to the first mounted card, marked as a stand-in, so Tab can still enter the view. The last-focused card takes it back when it remounts.
-- **Kept in the pane**: Either pick sits at the top of the mounted window, about two pane heights above the pane, so Tab focused a content-hidden card there and the browser's focus scroll threw the pane back to it — measured, from `scrollTop` 2700 to 693. `recordIdleTopLeft()`, at scroll idle and at the end of every full render, ends in `keepStandInTabStopInPane()`, which moves a stand-in onto the pane's top-left card through `moveStandInTabStop()`. `isCullExempt()` keeps that card mounted, and a card in the pane is never content-hidden. A stop on the last-focused card stays where it is.
+- **Where it sits**: On the card the user last focused while all of it shows in the pane — mounted, not content-hidden, wholly inside the view's scroll pane — so Shift+Tab out and Tab back in returns to it. In every other case, on the top-left card that shows whole, or, when no card fits the pane (cards taller than it), on the card that shows most of itself (`tabStopCardInPane()`): that card is cut by the pane's edge or has scrolled out of it, a full render left it unmounted, its note left the results, or no card was ever focused.
+- **Whole, not partly**: Chromium's focus scroll centers a card that fits the pane but shows only in part, and scrolls a card taller than the pane only to its nearest edge, not at all when it covers the pane. Measured (Obsidian 1.15.1, Chrome 150): Tab onto a card 56px above the pane top moved the pane 393px; on a 420px card in a 185px pane, no scroll when it covered the pane, 57px when cut at one edge, 300px when only 3px of it showed, so the fallback takes the card showing most.
+- **Why**: Tab then never lands outside the pane, so the browser's focus scroll never throws the pane back. Measured before: from `scrollTop` 2700 to 693 onto a stand-in at the top of the mounted window, and, in Grid, from 1766 to 0 onto the first card after a config edit, which every full render made the stop.
+- **Remembered by path**: `cardNavMemory.lastFocusedPath`, which each card's focus listener writes through `onFocusChange`. A path survives a full render and a group collapse, both of which renumber items.
+- **Placed where the pane settles**: `recordIdleTopLeft()`, at scroll idle and at the end of every full render, ends in `placeTabStopInPane()`, which moves the stop through the renderer's `moveTabStop()`. It reads the rects there, after layout has settled, so a Tab press needs no layout read of its own, and it counts a card visible by the top-left record's own test (`showsInPane()`), notch band included.
+- **Between placements**: The renderer keeps exactly one stop. The first card to mount while no mounted card carries it takes it, so Tab can always enter the view: on a first render, the first card. A card unmounting with the stop hands it to the next slot's card, else to the first mounted card (`handOffTabStop()`), and its note's card takes the stop back when it mounts again (`tabStopHandOffPath`), as when an in-place update or Grid's column change rebuilds it. The next placement moves any of these picks that lies outside the pane.
+- **A focused card scrolled out of the pane**: The placement holds even while that card keeps DOM focus with the ring on, which the cull guard spares, so it then carries `tabindex="-1"`. Tab or Shift+Tab from it follows DOM order, so it reaches the top-left card when that card lies in the direction of the key, and leaves the view otherwise. Not yet measured in the app.
 
 ## Navigation algorithm
 
@@ -115,7 +118,7 @@ That tolerance is derived, not tuned: the smallest positive reach among all cand
 
 | Path | Data source | Virtual scrolling |
 |---|---|---|
-| **Virtual** | Pre-computed `VirtualCardRect[]` with stored x/y/width/height. If target is unmounted, calls `onMountItem()` first. See [grid-layout.md](grid-layout.md) and [masonry-layout.md](masonry-layout.md). | Yes |
+| **Virtual** | Pre-computed `VirtualCardRect[]` with stored x/y/width/height, handed over with the view's other inputs in one `ArrowNavigationInputs` object (`virtualRects`, `currentIndex`, `rowLayout`, `viewScroller`, `onMountItem`, `unhide`, `onSmoothScroll`). If the target is unmounted, `onMountItem()` mounts it first. See [grid-layout.md](grid-layout.md) and [masonry-layout.md](masonry-layout.md). | Yes |
 
 ## Activation flows
 
@@ -123,7 +126,7 @@ That tolerance is derived, not tuned: the smallest positive reach among all cand
 
 1. User hovers card, presses arrow key
 2. Capture-phase keydown on `ownerDocument` fires (before card handlers)
-3. Four-case priority check:
+3. Four-case priority check. Case 1 and the cheap takeover preconditions are tested first; the editable-target, image viewer and modal guards run only for a press that may act (Cases 2 and 3), and the layout read `isOutsideScrollPort()` last:
    - **Case 1**: Card visibly focused — return early (let card's handler navigate). Skipped when no part of the focused card is inside its scroll pane and another card holds hover intent, so Case 2 takes the press — see [Hover takes over an unseen ring](#hover-takes-over-an-unseen-ring)
    - **Case 2**: Hovering card — swallow the press, `setKeyboardNavActive(container, true)`, focus the hovered card; its own focus listener moves the roving tab stop
    - **Case 3**: Card has DOM focus but not visible — `setKeyboardNavActive(container, true)` when the card is in this view's container, and let the event propagate to the card handler
@@ -140,7 +143,7 @@ Once the ring has scrolled wholly out of the pane, as after a wheel or trackpad 
 
 ### Flow 2: Tab-to-start
 
-Browser natively focuses the card with `tabindex="0"` (roving tabindex): the last-focused card, or once that has unmounted, a stand-in on the pane's top-left card (see [Roving tabindex](#roving-tabindex)). `initializeContainerFocus()`'s focusin handler switches nav on when the focused card matches `:focus-visible` — an input to the decision, never the ring's selector — and its focusout handler switches it off when focus leaves this container's cards.
+Browser natively focuses the card with `tabindex="0"` (roving tabindex): the last-focused card while all of it shows in the pane, else the top-left card that shows whole (see [Roving tabindex](#roving-tabindex)). `initializeContainerFocus()`'s focusin handler switches nav on when the focused card matches `:focus-visible` — an input to the decision, never the ring's selector — and its focusout handler switches it off when focus leaves this container's cards.
 
 ### Escape
 
@@ -148,11 +151,12 @@ Switches nav off (`setKeyboardNavActive(container, false)`), blurs focused card.
 
 ## Mod+Arrow open
 
-Mod held while arrowing opens the note focus lands on, as the file explorer's Mod+Arrow does, and `openWhileNavigating()` hands focus back to the card once the open lands, so the next arrow keeps navigating. It hands focus back only when nothing has moved on since:
+Mod held while arrowing opens the note focus lands on, as the file explorer's Mod+Arrow does. Every press opens, key repeats included, so holding Mod+Down opens each note the ring passes, matching the file explorer. `openWhileNavigating()` hands focus back to the card once the open lands, so the next arrow keeps navigating. It hands focus back only when nothing has moved on since:
 
 - **A newer open**: `navigateOpenGeneration` counts opens, and each completion checks it, so a held Mod+Arrow's earlier opens stand down.
-- **A plain arrow press**: The card must still carry the tab stop as the last-focused card (`tabStopCard`), which a press moving the ring takes elsewhere.
-- **An Escape**: It leaves the tab stop on the card, so it bumps `navigateOpenGeneration` instead, invalidating every open still loading.
+- **Focus left the card**: The card must still hold DOM focus (`activeElement`), which a plain arrow press moving the ring, an Escape blurring the card and a click into an editor all take away. An inactive open never moves focus itself (measured: no focusin left the card during one), so a card still holding focus means nothing else took it.
+
+`resolveNavigateOpenPlan()` looks for another tab group in the base's own window: a leaf counts only when it shares both `getRoot()` and `getContainer()` with the base, since every popout's root is the one shared floating split and the main window's sidebars share its container. With no other tab group to take the open (it returns `sourceGroup`), `openFileAtTarget()` creates the tab itself, so it reads the vault's `focusNewTab` ("Always focus new tabs") as native `createLeafInTabGroup()` does: on, it reveals the tab, which takes focus and ends navigation; off, it hands activity back to the base before the open (`createLeafInParent()` activates its leaf regardless), without `focus`, so the card keeps DOM focus and each press adds one background tab.
 
 ## Delete restore
 
@@ -307,7 +311,7 @@ Grid's column-change remount-and-cull loop (`updateColumns()`) additionally stri
 1. **Capture phase intercepts before card handlers.** `setupHoverKeyboardNavigation` binds in capture phase so it can activate focus state before the card's own keydown handler fires, and swallow the press that starts navigation from a hovered card.
 2. **`setKeyboardNavActive()` is the only writer of nav state.** The `WeakMap` state and the container's `dynamic-views-keyboard-nav` class change together, so JS decisions and the ring never disagree. Readers go through `isKeyboardNavActive()`.
 3. **Nav must be off after mouse interaction.** Mouse clicks do not activate visible focus — they set DOM focus only. Ensures focus rings only appear during keyboard navigation.
-4. **Roving tabindex tracks the last-focused card.** When arrow navigation moves focus, the `onFocusChange`/`onNavigate` callback updates the focusable index so the tabindex follows. While that card is unmounted, a stand-in carries the stop, kept on the pane's top-left card from each idle record, so Tab never lands on a content-hidden card above the pane.
+4. **The tab stop sits where Tab lands without scrolling.** Exactly one card carries `tabindex="0"`: the last-focused card while all of it shows in the pane, else the top-left card that shows whole, else the card that shows most, placed by `placeTabStopInPane()` from each idle record, the one at the end of every full render included. See [Roving tabindex](#roving-tabindex).
 5. **Virtual rects include unmounted items.** In Bases, `getVirtualRects()` returns positions for ALL items (mounted and unmounted), refreshing group offsets a layout left dirty first, in one array the view overwrites on each call. `handleArrowNavigation` calls `onMountItem()` to mount the target before focusing.
 6. **Image viewer blocks arrow navigation.** When an image viewer is active, `isImageViewerBlockingNav()` prevents arrow keys from moving card focus.
 7. **One visible-focus container at a time.** Case 3 in `setupHoverKeyboardNavigation` only switches nav on when the focused card is in THIS container (`focusedCardContainer === getContainerRef()`), preventing cross-view focus activation when multiple views exist.

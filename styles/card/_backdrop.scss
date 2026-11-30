@@ -3,8 +3,8 @@
    The pairs sit close together on purpose: over a photograph every preset is
    pushed toward the contrast ceiling, because legibility outranks separating one
    preset from the next. Do NOT widen them to match the theme's scale — that was
-   tried and it dropped Faint from 18.4:1 to 2.3:1 against the veil. The ICON is
-   the deliberate exception and reads --dynamic-views-icon-* instead. */
+   tried and it dropped Faint from 18.4:1 to 2.3:1 against the veil.
+   The ICON is the deliberate exception and reads --dynamic-views-icon-* instead: the theme's own three-step ladder in every format, on a dark-veil card in light mode the title's Normal and the dark theme's Muted and Faint (see _property-colors.scss). */
 /* Normal and Muted are base-10 and base-30 of the OPPOSITE theme's
    --color-base-* scale: a dark veil takes the light scale's light end, a light
    veil the dark scale's dark end. Two rungs apart rather than one because the

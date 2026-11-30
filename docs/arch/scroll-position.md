@@ -2,7 +2,7 @@
 title: Scroll position
 description: Every site that writes or restores a card view's scroll position, which trigger runs which restore in Grid and Masonry, the precedence among restores in one render, and measured pitfalls of pixel restores.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Scroll position
 
@@ -31,7 +31,7 @@ The precedence lives only in the branch order of each view's `processDataUpdate(
 | Trigger | Restore that runs | Grid / Masonry difference |
 |---|---|---|
 | **First render** | Full render with no cards to anchor on: `restoreEphemeralScroll()` when Obsidian handed state, else `restoreAfterRender()`, which writes nothing with no saved position, so the pane starts at the top. | — |
-| **Update, `skip` path** | `restoreEphemeralScroll()`, else `restoreAfterRender()`. | Grid runs its underfill check at once, Masonry a frame later (`scheduleUnderfillCheck()`), after the restore's write. |
+| **Update, `skip` path** | `restoreEphemeralScroll()`, else `restoreAfterRender()`; then `endSkipPath()` (`CardViewShared`) runs the underfill check in the same task. The check's reads force no layout there: `isPaneHidden()` read the pane's height at the top of the update, and a `scrollTop` write dirties none. | — |
 | **Update, `in-place` path** | No restore write. Heights the redrawn cards change are corrected by the layout-pass corrections. | Grid leaves them to the card observer (`remeasureMountedCards()`) and, for replaced cards, the mount remeasure under the scroll pin. Masonry's `updateCardsInPlace()` calls `remeasureAndReposition()` itself when a card's height changed and `correctionBlocked('ignore')` allows it. |
 | **Update, `reorder` path** | `updatePropertyOrder()` ends with `restoreEphemeralScroll()`, else `restoreAfterRender()`. | — |
 | **Full render, order unchanged** (a setting, a formula, a display setting, a forced render) | Redraw anchor, captured without exclusions. A settings change beyond the property list in a view past its first batch resets the batch and the pane to the top instead. | — |
@@ -51,7 +51,7 @@ The precedence lives only in the branch order of each view's `processDataUpdate(
 | **Hidden pane revealed** (`replayHiddenRender()`) | With laid-out cards at the same width: the update chooses its own path, usually `skip`. Otherwise a forced full render with the redraw anchor when cards exist. | Grid replays only on a 0 → positive width (`lastNonZeroObservedWidth`); Masonry on any positive width while `pendingHiddenRender` holds (`lastLayoutWidth`). |
 | **Popout move** (`handleDocumentChange()`) | Forced full render, entries unchanged, so the redraw anchor. | — |
 | **Full screen bars on phone** | No plugin write. Android: the spacer's height change is absorbed by `overflow-anchor`. iOS: the lift layout moves nothing on screen but the bars. | The lift switches the pane's `overflow-anchor` off, so `scrollerAnchors()` is false and Grid's model correction runs there. |
-| **Keyboard navigation reveal** | `revealCard()` / `revealIfClipped()`: `scrollIntoView()`, or `scrollTo({ top: 0 })` for a top-row card, then a drift correction once the scroll stops. | — |
+| **Keyboard navigation reveal** | `revealCard()` / `revealIfClipped()`: `scrollTo()` on the card's scroll port only (`scrollPortTo()`), to the landing line, or to 0 for a top-row card when the port is the view's own scroller; an outer scroller (the host note) moves only as far as keeps the card in sight; `scrollIntoView()` only when there is no port. Then a drift correction once the scroll stops. | — |
 | **Batch append** | No restore write: cards append below the pane. | Grid's `appendBatch()` ends with `syncVirtualScroll()` once the user has scrolled, which runs under the scroll pin. |
 | **Cards resizing on screen** (image loads, mount remeasures, lock releases) | Layout-pass corrections. | Grid: the scroll pin, the browser's own anchoring, or the model correction. Masonry: `remeasureAndReposition()`. |
 | **Plugin reload** | Rebuilt views start at the top, by decision. See [config-reactivity.md](config-reactivity.md#plugin-reload-rebuilds-stale-views). | — |

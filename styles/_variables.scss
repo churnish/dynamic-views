@@ -134,14 +134,14 @@ body {
 
   /* Colors */
   --dynamic-views-color-base-100: var(--color-base-100, #222222);
-  --dynamic-views-color-red: var(--color-red, #fb464c);
-  --dynamic-views-color-orange: var(--color-orange, #e9973f);
-  --dynamic-views-color-yellow: var(--color-yellow, #e0de71);
-  --dynamic-views-color-green: var(--color-green, #44cf6e);
-  --dynamic-views-color-cyan: var(--color-cyan, #53dfdd);
-  --dynamic-views-color-blue: var(--color-blue, #027aff);
-  --dynamic-views-color-purple: var(--color-purple, #a882ff);
-  --dynamic-views-color-pink: var(--color-pink, #fa99cd);
+  --dynamic-views-color-red: var(--color-red, #e93147);
+  --dynamic-views-color-orange: var(--color-orange, #ec7500);
+  --dynamic-views-color-yellow: var(--color-yellow, #e0ac00);
+  --dynamic-views-color-green: var(--color-green, #08b94e);
+  --dynamic-views-color-cyan: var(--color-cyan, #00bfbc);
+  --dynamic-views-color-blue: var(--color-blue, #086ddd);
+  --dynamic-views-color-purple: var(--color-purple, #7852ee);
+  --dynamic-views-color-pink: var(--color-pink, #d53984);
   --dynamic-views-color-accent: var(--color-accent, hsl(258, 88%, 66%));
 
   /* Backgrounds */
@@ -210,14 +210,7 @@ body {
 
   /* Text */
   --dynamic-views-text-faint: var(--text-faint, #ababab);
-  /* What a GLYPH reads, as opposed to text. Declared here on body, ABOVE the
-     card, which is the whole point: a custom property substitutes its var()
-     references at the element that declares it, so these resolve against the
-     theme's tokens and a card's over-image re-point can never reach them. The
-     contrast boost poster and backdrop apply is a treatment for TEXT over a
-     photograph; a glyph keeps the theme's ordinary three-step ladder in every
-     format, which is also what keeps Normal, Muted and Faint distinguishable
-     from one another on a glyph. */
+  /* What a GLYPH reads, as opposed to text. Declared here on body, ABOVE the card, which is the whole point: a custom property substitutes its var() references at the element that declares it, so these resolve against the theme's tokens and a card's over-image contrast boost can never reach them. That boost is a treatment for TEXT over a photograph; a glyph keeps the theme's own three-step ladder in every format, on a dark-veil card in light mode the title's Normal and the dark theme's Muted and Faint (re-declared on the card in _property-colors.scss), which is also what keeps Normal, Muted and Faint distinguishable from one another on a glyph. */
   --dynamic-views-icon-normal: var(--text-normal, #222222);
   --dynamic-views-icon-muted: var(--text-muted, #5c5c5c);
   --dynamic-views-icon-faint: var(--text-faint, #ababab);

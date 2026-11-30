@@ -2,7 +2,7 @@
 title: View navigation
 description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, computed colors and shadows mid-transition, image fixtures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-25
+updated: 2026-11-29
 ---
 # View navigation
 
@@ -128,10 +128,10 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `card-thumbnail-right` | Thumbnail on right side |
 | `clickable-card` | Card opens note on click |
 | `has-card-content` | Card has text preview or thumbnail |
-| `has-properties-bottom` | Properties rendered below content |
-| `has-title-area` | Card has a title area (title/subtitle) |
-| `has-url-icon` | Card renders a URL button in its title area |
-| `has-title-block` | Card title area carries a title or subtitle, not just the URL button |
+| `has-properties-bottom` | The body holds bottom properties (a `.card-lead`'s bottom rows do not count) |
+| `has-url-icon` | Card renders a URL button (a child of `.card`) |
+| `has-title-block` | Card has a title block: a title, a subtitle or a Top marker row |
+| `url-previews-first`, `url-previews-thumb` | URL clearance marks: previews are the card's first visible element, beside a thumbnail for `-thumb` (the first row carries `url-clear`, a first pair `url-clear-pair`) |
 | `compact-mode` | Compact card layout |
 | `compact-stacked` | Compact with stacked layout |
 | `content-hidden` | Card content hidden (content-visibility) |
@@ -215,6 +215,8 @@ Inside the wrapper, `.bases-header`, `.bases-search-row`, `.bases-error`, `.base
 
 | Element | Selector | Notes |
 |---|---|---|
+| Rows above the title | `.card-content > .card-lead` | Only when a row or the text preview sits above the title in the Properties menu; holds `.card-properties-top`, `.card-previews` and `.card-properties-bottom` like the body |
+| URL button | `.card > .card-title-url-icon` | A child of the card in every format, pinned to its top-right corner — never inside `.card-title-area` |
 | Card slot | `.dynamic-views-card-slot` | Each virtual item's permanent card parent, box-less while it holds the card; in Grid an empty slot carries `.dynamic-views-grid-placeholder` |
 | End indicator | `.dynamic-views-end-indicator` | Appended to container when all cards are loaded |
 | Group heading | `.bases-group-heading.mod-collapsible` | Only rendered when `groupBy` is set. Gains `.is-collapsed` when folded. Never sticky — it scrolls away with its group |
@@ -331,9 +333,9 @@ Each of these reads as a broken feature, or as a passing check, when a probe mis
 
 ### Network requests
 
-- **YouTube thumbnail probes run in the main window, even for a popout card.** `validateYouTubeThumbnail()` in `youtube-preview.ts` loads each rung through a bare `new Image()`, which is the main window's. CDP `Network.setBlockedURLs` with `*i.ytimg.com*` on the main page target blocks the probes (`blockedReason: inspector`); the popout's target sees only the card's own `img`. While blocked, every fresh load re-probes each rung of its ladder, since a network failure is never memoized. Once unblocked, the next fresh load — a view switch — resolves the first rung and the card shows it.
+- **Card thumbnails load in the card's own window; only the image viewer's full-resolution upgrade probes in the main window.** A card's YouTube thumbnail is its own `img` — and, for a multi-image card, its preload worker's `Image`, built on the card's window — so a popout card's rungs, each step past YouTube's stand-in included, are requests of the popout's page target. `validateYouTubeThumbnail()` in `youtube-preview.ts`, which only `upgradeYouTubeResolution` calls, loads each rung through a bare `new Image()`, which is the main window's. CDP `Network.setBlockedURLs` with `*i.ytimg.com*` on the popout target blocks a popout card's thumbnails; on the main page target it blocks only the upgrade's probes (`blockedReason: inspector`).
   - **Precondition** for a request-blocking probe: block on the target whose realm makes the request.
-- **Holding the image viewer's YouTube upgrade.** Enable CDP `Fetch` for `*i.ytimg.com*` on the main page target, where the probes run, and on the popout target too, where the card's own `img` loads. Use a made-up video ID, fresh per run, and fulfill every held request with a local JPEG at least 320px wide — a narrower one reads as YouTube's placeholder — except the one the image viewer's open sends, which stays held until the step under test.
+- **Holding the image viewer's YouTube upgrade.** Enable CDP `Fetch` for `*i.ytimg.com*` on the main page target, where the upgrade's probes run, and on the popout target too, where the card's own `img` and the image viewer's clone load. Use a made-up video ID, fresh per run, and fulfill every held request with a local JPEG at least 320px wide — a narrower one reads as YouTube's placeholder — except the one the image viewer's open sends, which stays held until the step under test.
   - **Precondition**: a video ID the app has not resolved since it last started. The maxres-first result the image viewer asks for is memoized, so a second open of the same video answers from memory and holds nothing.
   - **Precondition**: a card that shows a rung below `maxresdefault`, or the upgrade has nothing to swap in. A cover's target of 2 × card size × DPR already selects `maxresdefault` at the default card size on a 2x display; a thumbnail card's 128px × DPR target selects `mqdefault` at a DPR of 2.5 or less.
 

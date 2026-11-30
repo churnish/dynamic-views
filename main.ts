@@ -137,16 +137,18 @@ export default class DynamicViews extends Plugin {
       )
     );
 
-    // Both --color-base-* scales, captured for the over-image text colors. A
-    // dark veil wants light ink whichever mode the app is in, so the rungs it
-    // reads belong to whichever scale is not currently live.
+    // Rungs of both --color-base-* scales, for the over-image text colors and the dark-veil title icon's Muted and Faint, and the dark theme's hue colors and accent, for the dark-veil preset palette. A dark veil wants light ink and dark-theme presets whichever mode the app is in, so what it reads belongs to whichever theme is not currently live.
     publishColorScales(this.getAllDocuments());
-    // Fires after the new stylesheet is applied, so the re-read sees the incoming
-    // theme's scale — measured across a real theme switch. It also fires twice
-    // per switch, which is why this stays a four-property write and nothing more.
+    // Fires after the new stylesheet is applied, so the re-read sees the incoming theme's values — measured across a real theme switch. It also fires twice per switch, which is why this stays a fifteen-property write and nothing more.
     this.registerEvent(
       this.app.workspace.on('css-change', () => {
         publishColorScales(this.getAllDocuments());
+      })
+    );
+    // An accent change fires no css-change, so without this Accent text on a dark-veil card keeps the old accent. config-changed fires with accentColor after Obsidian wrote the new --accent-h/s/l, so a dark probe read here returns the new value (measured); popout bodies are then overwritten by Obsidian's body-style mirror.
+    this.registerEvent(
+      this.app.vault.on('config-changed', (key) => {
+        if (key === 'accentColor') publishColorScales(this.getAllDocuments());
       })
     );
 

@@ -2,7 +2,7 @@
 title: Hover and touch interactions
 description: Complete inventory of all hover and touch interactions, their gating mechanism, pointer type support, and CSS/JS implementation — reference for adding, modifying, or debugging hover/touch behavior.
 author: Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-11-29
 ---
 # Hover and touch interactions
 
@@ -167,8 +167,8 @@ Pressure is only checked for `pen` — mouse and touch are filtered by `pointerT
 | **Poster image zoom**                                                      | CSS `.interact-hover` scoped, desktop only (`body:not(.is-mobile)`) | No — mobile is gated off regardless of pen hover | -- (tap-to-reveal uses `.poster-revealed`) |
 | **Tag hover colors** (property-row tags only; subtitle tags are plain text and have no hover) | CSS `.interact .card-properties .tag:is(:hover, :active)` | Same                                         | `.interact` + `:active`             |
 | **Property link hover**                                                    | CSS `.interact .property a:is(:hover, :active)`   | Same                                                 | `.interact` + `:active`             |
-| **URL button hover bg** (in header, no image behind it)                     | CSS `.card.interact-hover .card-title-url-icon:is(:hover, :active)` | Same                                | -- (never set by touch)             |
-| **URL button hover bg** (over a cover, poster or backdrop)                  | CSS `.interact` scoped, one arm per image format  | Same                                                 | `.interact` + `:active`             |
+| **URL button hover bg** (on the card's surface, no image behind it)         | CSS `.card.interact-hover .card-title-url-icon:is(:hover, :active)` | Same                                | -- (never set by touch)             |
+| **URL button hover bg** (over a cover, an unstacked right thumbnail, a poster or a backdrop) | CSS `.interact` scoped, one arm per image format  | Same                                                 | `.interact` + `:active`             |
 | **Title link press opacity** (open-on-title)                               | CSS `.card-title a:active` (brief flash on click)  | Same                                                 | CSS `.card-title a:active` (sustained on press) |
 | **Pointer cursor gating**                                                  | CSS `.interact` scoped (hover-only)               | Same                                                 | --                                   |
 | **Poster content scroll** -- `overflow-y: auto` on hover                   | CSS `.poster-hover-active` via `canPrimaryHover`  | No (tap-to-reveal)                                   | --                                   |
@@ -200,7 +200,7 @@ A theme's own image dimming is suppressed separately and unconditionally — not
 | File                 | What                                    | Gate                                     |
 | -------------------- | --------------------------------------- | ---------------------------------------- |
 | `shared-renderer.ts` | Card hover intent (Bases)               | `context.canHoverInput` — the render's `canHoverInput()`, read once per render |
-| `shared-renderer.ts` | Card touch press (Bases)                | Always (pointer events filter internally)|
+| `shared-renderer.ts` | Card touch press (Bases)                | Always (pointer events filter internally). With Open file on title on mobile, a filter accepts only a press inside `.card-title` or on the URL button: the button is actionable too, and without it its press never set `interact`, so its touch background never showed. A press on it gives the card the effects a title press does (border step, image dim lift, over-image link dims), by design |
 | `hover-and-touch.ts` | Card touch press suppression on a swipe surface | `closest(SWIPE_SURFACE_SELECTOR)` -- `.card-thumbnail.multi-image, .card-cover.multi-image, .card-cover-slide` |
 | `shared-renderer.ts` | Poster hover intent (Bases)             | `context.canPrimaryHover` — the render's `canPrimaryHover()` |
 | `shared-renderer.ts` | Scrubbing gate, covers + thumbnails (Bases) | No gate (multi-image + setting/mode)  |

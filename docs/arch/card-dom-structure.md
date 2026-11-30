@@ -2,7 +2,7 @@
 title: Card DOM structure
 description: Card DOM hierarchy, class names, and property rows for Grid and Masonry views.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Card DOM structure
 
@@ -24,9 +24,10 @@ Both backends produce the same DOM structure with minor element-type differences
 div.card                                    ← data-path="{path}"
 │ [format classes: image-format-{cover|thumbnail|poster|backdrop}]
 │ [position classes: card-cover-{top|bottom|left|right}, card-thumbnail-{position}]
-│ [structural: has-card-content, has-title-area, has-title, has-title-block, has-url-icon, has-properties-bottom,
-│              has-poster, has-backdrop, has-cover, has-cover-placeholder,
+│ [structural: has-card-content, has-title, has-title-block, has-url-icon, has-properties-bottom,
+│              has-promoted-markers, has-poster, has-backdrop, has-cover, has-cover-placeholder,
 │              has-cover-wrapper-placeholder, has-image-icon, has-image-emoji]
+│ [URL clearance: url-previews-first, url-previews-thumb — see the structural class table]
 │ [state: clickable-card, compact-mode, thumbnail-stack]
 │ [color markers: has-{stem}-property, one per Property color setting the card resolved a color for]
 │ [transient: interact, poster-hover-active, poster-revealed]
@@ -61,28 +62,33 @@ div.card                                    ← data-path="{path}"
 │  [.image-emoji on either: centered two-span text, no img]
 │
 ├─ div.card-content                          ← poster format: scroll container (overflow-y: auto)
-│   ├─ div.card-title-area                      ← present when title, subtitle, promoted markers, or URL button exist
+│   ├─ div.card-lead                        ← the rows above the title in the Properties menu (card.titleRow);
+│   │   │                                      absent when the title is first, or with no Title property
+│   │   ├─ div.card-properties.card-properties-top [.names-above]
+│   │   ├─ div.card-previews                ← only when the text preview property is above the title too
+│   │   └─ div.card-properties.card-properties-bottom [.names-above]   ← rows between the text preview and the title
+│   │
+│   ├─ div.card-title-area                      ← present when a title, a subtitle or a Top marker row exists
 │   │   ├─ div.card-title-block
 │   │   │   ├─ div.card-title-markers       ← promoted glyph row, `iconPosition: top` only; first child of the block
-│   │   │   │                                  (Left hangs it off .card-content, or off .card-body on a
-│   │   │   │                                   titleless card); holds the one span.card-title-icon, which
-│   │   │   │                                   at Top may hold span.dynamic-views-glyph-run instead of an svg
+│   │   │   │                                  (Left hangs it off .card-content); holds the one
+│   │   │   │                                   span.card-title-icon, which at Top may hold
+│   │   │   │                                   span.dynamic-views-glyph-run instead of an svg
 │   │   │   ├─ div.card-title               ← tabIndex=-1; the -webkit-box line-clamp host
-│   │   │   │   ├─ [openOnTitle on]:
+│   │   │   │   ├─ [openFilesFromTitle on]:
 │   │   │   │   │   └─ a.internal-link.card-title-text ← clickable link; tabIndex=-1; a plain block inside the clamp
 │   │   │   │   │       ├─ span.card-title-icon     ← data-glyph="{kind}:{value}"; the Icon property's glyph
 │   │   │   │   │       │   └─ svg (Lucide) | svg.dynamic-views-emoji-glyph | svg.dynamic-views-icon-swatch | img
 │   │   │   │   │       ├─ span.card-title-ext      ← extension badge, shown while Show file type badge is on; data-ext="{ext}"
 │   │   │   │   │       ├─ (text: title)
 │   │   │   │   │       └─ span.card-title-ext-suffix   ← ".ext" when the title is file.name or file.fullname; hidden while the badge shows
-│   │   │   │   └─ [openOnTitle off]:
+│   │   │   │   └─ [openFilesFromTitle off]:
 │   │   │   │       └─ span.card-title-text      ← a plain block inside the clamp
 │   │   │   │           ├─ span.card-title-icon
 │   │   │   │           ├─ span.card-title-ext
 │   │   │   │           ├─ (text: title)
 │   │   │   │           └─ span.card-title-ext-suffix
-│   │   │   └─ div.card-subtitle            ← subtitlePosition: above | below
-│   │   └─ a.card-title-url-icon            ← .text-icon-button.svg-icon; URL button; href, aria-label
+│   │   │   └─ div.card-subtitle            ← subtitlePosition: above | below; stays here wherever its property sits in the menu
 │   │
 │   └─ div.card-body
 │       ├─ div.card-properties.card-properties-top [.names-above]
@@ -97,8 +103,15 @@ div.card                                    ← data-path="{path}"
 │       │       OR div.card-thumbnail-placeholder
 │       └─ div.card-properties.card-properties-bottom [.names-above]
 │
+├─ a.card-title-url-icon                    ← .text-icon-button.svg-icon; URL button; href, aria-label;
+│                                              a child of .card in every format, pinned to its top-right corner
+│
 └─ div.card-cover-wrapper                   ← cover format, position=bottom|right (after .card-content)
 ```
+
+**Title position note**: The Title property's place in the Properties menu decides where the title sits, as the text preview property's place decides where the text preview sits. `titleSplitRow()` ([data-transform.ts](../../src/core/data-transform.ts)) counts the rows above the title into `CardData.titleRow`, a cut rather than the title's own row: with Match timestamp to sort order on, the title's row can be swapped for a plain timestamp row, which renders below the title. `renderCard()` builds `.card-lead` ahead of the title area when a row the card does not show elsewhere, or the text preview, sits above the cut (`leadNeeded()`), and `previewsHostFor()` builds `.card-previews` in the lead when the text preview property is above the title. The subtitle stays in `.card-title-block` beside the title, and its own place decides nothing. A reorder across the title or the text preview takes the full render (`titleSplitKey()` in [change-detection.ts](../../src/bases/change-detection.ts)), since `rerenderProperties()` neither builds nor removes the lead and never moves the previews. See [property-layout.md](property-layout.md#placement) for the rows.
+
+**URL button note**: The button is a child of `.card` in every format (`createUrlIcon()`), pinned at the card's top-right corner (`inset-inline-end`, so top-left in a right-to-left interface), so it never moves with the title and no title area exists for it alone. Not inside `.card-content`: a poster's content carries the reveal slide's transform, which would make it the button's containing block. The card's first visible element reserves room beside it, through the URL clearance marks `syncUrlClearanceMarks()` writes (see the structural class table), except where the corner is on an image — see [_url-button.scss](../../styles/card/_url-button.scss).
 
 **Title icon note**: `.card-title-icon` is the one slot every title glyph draws into, and it holds only the Icon property's glyph: a card whose Icon property resolves to nothing gets no span, so a span that exists always shows. Every kind shares the span and its box, 1em × 1lh in the title and `--icon-xl` square in the marker row — except a text run, which is one line tall and as wide as it draws. The Icon property's value resolves through `resolveVisualValue()` ([visual-value.ts](../../src/core/visual-value.ts)), the resolver the image property shares, so both accept the same values in the same order — the value's function first (`icon()`, `image()`, `html()`), then for a plain value color, Lucide icon, image, emoji or symbol, then any text that is not a link or URL:
 
@@ -143,9 +156,11 @@ Where the row hangs is `ensureMarkerRow()`'s decision, and the two promoting pos
 | `iconPosition` | Parent | In flow? |
 | --- | --- | --- |
 | `top` | `.card-title-block`, first child | Yes — the block's column flex stacks row, title, subtitle, and the three **coexist** |
-| `left` | `.card-content`, or `.card-body` on a titleless card whose body has visible content | No — absolutely positioned into the gutter |
+| `left` | `.card-content`, appended after the body | No — absolutely positioned into the gutter |
 
-The `left` parent is chosen by `resolveMarkerHost()` and is the box whose padding box starts where the card's **first text** does, because the row is pinned one cap clamp below that top and nothing else. `.card-content` answers for a card with a title, whose title area is its first child and shares its top. `.card-body` answers when there is none: a title area holding only the URL button is 20px of header the content box's top no longer describes, and a row left on `.card-content` floats that far above the first text. Neither the title area nor the title block can host — the area is the containing block a cover card's absolutely positioned URL button resolves against, and the block sits inside the area, which poster clips. `syncStructuralClasses()` marks the chosen parent `marker-host`, which is what carries the glyph's height reservation.
+The `left` parent is `.card-content`, the box whose padding box starts where the card's **first text** does, because the row is pinned one cap clamp below that top and nothing else. Its first child — the title area, the `.card-lead` holding the rows above the title, or on a titleless card the `.card-body` (the URL button sits on `.card`, so no title area exists for it alone) — shares its top, so the glyph pins beside the title, the lead's first row or the body's first text. The clamp is tuned to the title font, so beside a row it may sit a few px off: accepted. `ensureMarkerRow()` appends the row, so a titleless card's body stays `.card-content`'s first child, which the stylesheet's bottom-row rule keys on; and since the row never sits inside the body, a body that empties in place (its only thumbnail fails, a reorder removes its last row) leaves the glyph visible where a glyph-only card puts it. Neither the title area nor the title block can host — the block sits inside the area, which poster clips.
+
+A `top` row above the title keeps 16px from what sits above it: from the card's edge on a card without a lead, and from the lead's last row on one with a lead, where the row's top padding is what is left of `--size-4-4` after `.card-content`'s `--size-2-3` gap ([_title-area.scss](../../styles/card/_title-area.scss)).
 
 Only the **glyph** promotes. `renderCard()` resolves the glyph once and hands `appendTitleMarkers()` either that glyph or `null`, so the row gets `.card-title-icon` and no badge, while the title keeps its `.card-title-ext` badge and no glyph — exactly one container holds the glyph at a time, in the render path and in `updateTitleIcon()` alike. A text badge annotating a filename reads as debris on a row of its own, and a titleless card has no filename for it to annotate.
 
@@ -169,7 +184,7 @@ The elements are the **same ones** the title carries, and only the glyph, of any
 
 **Color marker note**: A color setting on **Property** writes its per-card color as `--dynamic-views-{stem}-property` inline on `.card`, and `applyCardColorOverrides()` ([view-colors.ts](../../src/core/view-colors.ts)) toggles the matching `has-{stem}-property` marker with it, on every render and every in-place update. The marker is what separates a card that resolved a color from one whose property is missing, empty or not a color: the container carries the fallback preset's class for every card (see [view-configuration.md](../patterns/view-configuration.md#color-settings)), and the Property arms gate on the marker, so an unmarked card keeps the fallback. A class rather than `:has()` or a test on the variable, since CSS cannot select on whether a custom property is set.
 
-**Poster format note**: In poster format, `.card-content` is the scroll container (not `.card-body`). Both `.card-title-area` and `.card-body` are direct children of `.card-content` and scroll together when content overflows.
+**Poster format note**: In poster format, `.card-content` is the scroll container (not `.card-body`). `.card-lead`, `.card-title-area` and `.card-body` are direct children of `.card-content` and scroll together when content overflows; the URL button, a child of `.card`, stays pinned.
 
 **Image viewer note**: Opening a `.dynamic-views-image-embed` deep-clones it out of the card and mounts the copy on `body`. The copy grows a `.dynamic-views-viewer-media` wrapper around the image — the inset box the gesture backend listens on and measures — plus three sibling children the card's own embed never has: `.dynamic-views-viewer-backdrop`, `.dynamic-views-viewer-titlebar` and `.dynamic-views-viewer-close`. A search that finds any of those class names has left the card DOM. See [image-viewer.md](image-viewer.md).
 
@@ -238,31 +253,36 @@ Both backends use the shared `VISIBLE_BODY_SELECTOR` module-level constant:
 
 | Class | Element | Selector | CSS effect |
 |---|---|---|---|
-| `has-title-area` | `.card` | `.card-title-area` exists | Prevents cover-only padding reset from zeroing padding on title-only cards |
-| `has-url-icon` | `.card` | `URL_ICON_SELECTOR` (`.card-title-url-icon`) exists | Gates the poster header's `padding-block-end` strip (and the card/body rules that hand the 4px back), which contain the icon's hover halo where it bleeds past the header |
-| `has-card-content` | `.card` | `VISIBLE_BODY_SELECTOR` on card descendants | Drives title divider border and cover-only padding resets |
-| `has-body-content` | `.card-body` | `VISIBLE_BODY_SELECTOR` on body children | Without it, `card-body` is `display: none` (collapses to avoid gap from `card-content` flex layout) |
-| `has-properties-bottom` | `.card` | `.card-properties-bottom` exists | Gates rules that need to know a bottom property row is present |
-| `has-title-block` | `.card` | `.card-title-block` exists | Gates the URL button's cover overlay; distinguishes a button-only header from one carrying text or promoted markers |
-| `has-title` | `.card` | `.card-title` exists | Gates all four title divider rules — the divider must follow the title element, not the block, so a marker-only card draws no line while a promoted glyph above a real title still draws one |
+| `has-url-icon` | `.card` | `URL_ICON_SELECTOR` (`.card-title-url-icon`) exists | Gates the URL clearance rules and the over-image glyph selectors in [_url-button.scss](../../styles/card/_url-button.scss) |
+| `has-card-content` | `.card` | `VISIBLE_BODY_SELECTOR` on card descendants | With `has-title-block` and `has-promoted-markers`, marks a cover-only card: the cover-only padding reset ([_cover.scss](../../styles/card/_cover.scss)), Grid's slider ratio for an unknown cover ([_grid-view.scss](../../styles/_grid-view.scss)), and the URL button's over-cover look |
+| `has-body-content` | `.card-body`, `.card-lead` | `VISIBLE_BODY_SELECTOR` on that container's descendants | Without it, the container is `display: none` (collapses to avoid a gap from `card-content` flex layout) |
+| `has-properties-bottom` | `.card` | `.card-body > .card-properties-bottom` exists | Grid's cover-top bottom-row alignment (`margin-top: auto`). The body's only: a lead's bottom rows sit above the title |
+| `has-title-block` | `.card` | `.card-title-block` exists | A title, a subtitle or a Top marker row: keeps the cover-only padding reset and the URL button's over-cover look off the card |
+| `has-title` | `.card` | `.card-title` exists | The Top marker row's block-end padding on a titleless card (`.card:not(.has-title) .card-title-markers`) — the row's neighbor below is then the body, not the title, so a marker-only card sets `has-title-block` without it |
+| `has-promoted-markers` | `.card` | `.card-title-markers` exists | The Left gutter arms, and a Left glyph's card keeping its cover-only padding |
+| `url-clear` | the title area, a row, or a text wrapper | First visible element of a card with a URL button (below) | Reserves room beside the button |
+| `url-clear-pair` | `.property-pair` | Same, when it is a pair | Reserves room inside the field beside the button |
+| `url-previews-first`, `url-previews-thumb` | `.card` | Same, when it is a `.card-previews`; `-thumb` when the previews' host holds a `.card-thumbnail` | Zero or keep the text wrapper's reserve by thumbnail position and `thumbnail-stack`; over an unstacked right thumbnail, the over-image glyph |
 
-`has-url-icon` is derived from the DOM rather than from `CardData.hasValidUrl`: the class must track the icon, and a valid URL on a card with no `.card-content` renders no icon at all.
+`has-url-icon` is derived from the DOM rather than from `CardData.hasValidUrl`, so it tracks the icon `updateUrlButton()` adds and removes in place.
 
-Both exclude `.card-previews.thumbnail-placeholder-only` — a previews container with only a thumbnail placeholder, which CSS always hides (`.card-previews.thumbnail-placeholder-only { display: none }` in `_previews.scss`): thumbnail placeholders never show.
+`VISIBLE_BODY_SELECTOR` excludes `.card-previews.thumbnail-placeholder-only` — a previews container with only a thumbnail placeholder, which CSS always hides (`.card-previews.thumbnail-placeholder-only { display: none }` in `_previews.scss`): thumbnail placeholders never show.
+
+**URL clearance marks**: `syncUrlClearanceMarks()` clears the four marks, then, when the card has a URL button, marks the first in DOM order of the title area, the first row or pair of the first property container in a `.card-lead` or `.card-body` with `has-body-content`, and a `.card-previews` that is not `thumbnail-placeholder-only`. A previews box marks the card (`url-previews-first`, plus `url-previews-thumb`) and its text wrapper (`url-clear`). The marks read structure only, never layout or a layout class: the stylesheet decides what each reserves from the classes it already reads (`compact-mode`, `thumbnail-stack`, the pair position), so the five `compact-mode` writers and a pair position switch, which re-render nothing, need no resync. Marking one element rather than whole containers by selector keeps a hidden placeholder, a title under a lead and a stacked thumbnail out of the reserve. The marks change only with structure, which every `syncStructuralClasses()` call site and both views' `updatePropertyOrder()` (through `resyncCardStructure()`) cover.
 
 For the full interaction gating architecture (pointer type filtering, `canHover`, touch press feedback), see [hover-and-touch.md](../patterns/hover-and-touch.md).
 
 ## Spacing
 
-`.card-content` and `.card-body` use separate gaps declared in [styles/card/_core.scss](../../styles/card/_core.scss):
+`.card-content`, `.card-body` and `.card-lead` use gaps declared in [styles/card/_core.scss](../../styles/card/_core.scss):
 
-- `.card-content` (header↔body): `gap: var(--size-2-3)`
-- `.card-body` (propsTop↔previews↔propsBottom): `gap: var(--size-4-2)`
+- `.card-content` (lead↔header↔body): `gap: var(--size-2-3)`
+- `.card-body` and `.card-lead` (propsTop↔previews↔propsBottom): `gap: var(--size-4-2)`
 - `.card-properties` (between property rows): `gap: var(--size-4-2)`, or `var(--size-4-3)` when `.names-above` is present
 
 Key behaviors:
 
-- **`margin-top: auto`**: Works with gap — gap provides the minimum, auto absorbs remaining space. Used on `.card-properties-bottom` in Grid (fixed-height cards) to push it to the bottom.
+- **`margin-top: auto`**: Works with gap — gap provides the minimum, auto absorbs remaining space. Used on `.card-properties-bottom` in Grid (fixed-height cards) to push it to the bottom. The lead takes no flex-grow and no `min-height`, so its own bottom rows have no slack to spend and stay right above the title.
 - **`display: none` children**: Gap automatically skips them — no compensation rules needed for hidden placeholders.
 - **No owl selectors**: The previous `> * + *:not(:empty)` approach required 7+ scattered padding/margin compensation rules across [_grid-view.scss](../../styles/_grid-view.scss), [_masonry-view.scss](../../styles/_masonry-view.scss), and [_cover-elements.scss](../../styles/card/_cover-elements.scss). Gap eliminated all of them.
 

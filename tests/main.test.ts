@@ -1,5 +1,5 @@
 /**
- * The three vault listeners main.ts registers, and the stale view heal it wires up, driven through the real onload() so a listener that is dropped, renamed or re-scoped fails here.
+ * The five vault listeners main.ts registers, and the stale view heal it wires up, driven through the real onload() so a listener that is dropped, renamed or re-scoped fails here.
  *
  * The caches they invalidate are mocked: each cache's own behavior is covered in its module's suite, and the question here is only which invalidators each vault event reaches.
  */
@@ -28,6 +28,7 @@ import {
 } from '../src/core/content-loader';
 import { invalidateCacheForFile } from '../src/core/image-loader';
 import { rebuildStaleCardViews } from '../src/bases/stale-views';
+import { publishColorScales } from '../src/core/color-scale-probe';
 import { planViewConfigRepair } from '../src/bases/view-config-repair';
 
 vi.mock('../src/core/content-loader', async (importOriginal) => ({
@@ -39,6 +40,11 @@ vi.mock('../src/core/content-loader', async (importOriginal) => ({
 vi.mock('../src/core/image-loader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/image-loader')>()),
   invalidateCacheForFile: vi.fn(),
+}));
+// The probe reads theme stylesheets jsdom does not have, covered in tests/core/color-scale-probe.test.ts; here the question is only which events republish.
+vi.mock('../src/core/color-scale-probe', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/core/color-scale-probe')>()),
+  publishColorScales: vi.fn(),
 }));
 // The rebuild walks live workspace internals, covered in tests/bases/stale-views.test.ts; here the question is only when onload triggers it.
 vi.mock('../src/bases/stale-views', () => ({
@@ -147,6 +153,23 @@ describe('onload — vault listeners', () => {
     fire('rename', file, 'Notes/note.md');
 
     expect(invalidateImageResultsForFile).toHaveBeenCalledWith(file);
+  });
+
+  // An accent change fires no css-change, so without this listener Accent text on a dark-veil card keeps the old accent
+  it('republishes the color scales when the accent color changes', () => {
+    vi.mocked(publishColorScales).mockClear();
+
+    vaultListeners.get('config-changed')!('accentColor');
+
+    expect(publishColorScales).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not republish the color scales for another config key', () => {
+    vi.mocked(publishColorScales).mockClear();
+
+    vaultListeners.get('config-changed')!('focusNewTab');
+
+    expect(publishColorScales).not.toHaveBeenCalled();
   });
 });
 

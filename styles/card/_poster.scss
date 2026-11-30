@@ -291,8 +291,10 @@ body.theme-light
    contrast the fade tint. Every preset is pushed toward the contrast ceiling on
    purpose — over a photograph legibility outranks preset separation, which is
    why Normal and Muted sit close together here. The ICON deliberately escapes
-   this: it reads the container-level --dynamic-views-icon-* tokens instead, so a
-   glyph keeps the theme's ordinary three-step scale. */
+   this: it reads the body-level --dynamic-views-icon-* tokens instead, so a
+   glyph keeps the theme's ordinary three-step scale (on a dark-veil card in
+   light mode the title's Normal and the dark theme's Muted and Faint, see
+   _property-colors.scss). */
 .dynamic-views.poster-mode-fade .card.image-format-poster.has-poster {
   justify-content: flex-end;
   --text-normal: var(--dynamic-views-poster-fade-text, #fafafa);

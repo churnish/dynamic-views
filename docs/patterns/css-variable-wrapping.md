@@ -2,7 +2,7 @@
 title: CSS variable wrapping
 description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, resolution semantics, and default-class selector techniques.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-30
 ---
 # CSS variable wrapping
 
@@ -60,7 +60,7 @@ Plugin-internal variables are NOT wrapped — they're defined by the plugin itse
 
 ## JS-set CSS variables
 
-Some `--dynamic-views-*` variables are set at runtime from JavaScript rather than SCSS. These interact with SCSS-defined variables in two ways: container-scoped inline styles from view settings, and body-level reads for layout computation.
+Some `--dynamic-views-*` variables are set at runtime from JavaScript rather than SCSS. These interact with SCSS-defined variables in three ways: container-scoped inline styles from view settings, body-level reads for layout computation, and body-level theme values the hidden theme probe publishes.
 
 ### `applyCssOnlySettings()` (per-view container)
 
@@ -70,9 +70,9 @@ Defined in `shared-renderer.ts`. Called on every `onDataUpdated()` callback, out
 |---|---|---|
 | `--dynamic-views-text-preview-lines` | `config.get('textPreviewLines')` | Consumed by `-webkit-line-clamp` |
 | `--dynamic-views-title-lines` | `config.get('titleLines')` | Also toggles `title-single-line` class |
-| `--dynamic-views-subtitle-lines` | `config.get('subtitleLines')` | Consumed by `max-height`, not `-webkit-line-clamp` — see `card-dom-structure.md`. Also toggles `subtitle-scroll` class |
+| `--dynamic-views-subtitle-lines` | `config.get('subtitleLines')` | Consumed by `max-height`, not `-webkit-line-clamp` — see `card-dom-structure.md`. Also toggles `subtitle-single-line` class |
 | `--dynamic-views-image-aspect-ratio` | `config.get('imageRatio')` | Consumed directly by the cover, poster, and thumbnail height calcs |
-| `--dynamic-views-thumbnail-size` | `config.get('thumbnailSize')` | Set with `px` unit |
+| `--dynamic-views-thumbnail-size` | `config.get('imageSize')` | Set with `px` unit |
 
 `applyViewContainerStyles()` (same file, called from the render pass rather than the CSS fast-path) sets one more container variable:
 
@@ -80,15 +80,30 @@ Defined in `shared-renderer.ts`. Called on every `onDataUpdated()` callback, out
 |---|---|---|
 | `--dynamic-views-card-spacing-desktop` / `-phone` | `settings.cardGap` / the fixed `PHONE_CARD_GAP` constant | Only the current platform's variable is written (`Platform.isPhone`). Feeds both the `gap` rules in `_grid-view.scss` and `getCardSpacing()`. Written only when the value changes, because each write must be followed by `clearCardSpacingCache()` |
 
-These are per-view — each Bases leaf's container gets its own values. `textPreviewLines`, `imageRatio`, and `thumbnailSize` are in `CSS_ONLY_SETTINGS_KEYS` (excluded from the render hash — CSS-only changes skip full DOM rebuild). `titleLines` and `subtitleLines` are NOT in that set — they also trigger a full re-render because they toggle the `title-single-line` and `subtitle-scroll` classes, which affect card layout and, for the subtitle, which scroll gradients get wired up at render time. The function also toggles classes for `posterDisplayMode` (`poster-mode-fade`/`poster-mode-overlay`), `imageFit` (`image-fit-crop`/`image-fit-contain`) `subtitlePosition` (`dynamic-views-subtitle-position-above`/`-below`), `rightSidePropertyPosition` (`dynamic-views-paired-property-left`/`-column`/`-right`) and `cardShadowHoverOnly` (`dynamic-views-card-shadow-hover-only`), which are in `CSS_ONLY_SETTINGS_KEYS` despite being class toggles rather than CSS variables.
+These are per-view — each Bases leaf's container gets its own values. `textPreviewLines`, `imageRatio`, and `imageSize` are in `CSS_ONLY_SETTINGS_KEYS` (excluded from the render hash — CSS-only changes skip full DOM rebuild). `titleLines` and `subtitleLines` are NOT in that set — they also trigger a full re-render because they toggle the `title-single-line` and `subtitle-single-line` classes, which affect card layout and, for the subtitle, which scroll gradients get wired up at render time. The function also toggles classes for `imageDisplayMode` (`poster-mode-fade`/`poster-mode-overlay`), `imageFit` (`image-fit-crop`/`image-fit-contain`) `subtitlePosition` (`dynamic-views-subtitle-position-above`/`-below`), `rightSidePropertyPosition` (`dynamic-views-paired-property-left`/`-column`/`-right`) and `showShadowOnHoverOnly` (`dynamic-views-card-shadow-hover-only`), which are in `CSS_ONLY_SETTINGS_KEYS` despite being class toggles rather than CSS variables.
 
 ### `card-spacing.ts` (body/container-level read)
 
 `getCardSpacing()` is the one remaining function that reads a `--dynamic-views-*` variable via `getComputedStyle()` for a JS layout calculation — it reads `--dynamic-views-card-spacing-desktop` or `--dynamic-views-card-spacing-phone`. The container element is authoritative: `applyViewContainerStyles()` writes the per-view gap setting (desktop and tablet) or the fixed `PHONE_CARD_GAP` constant (phone) there as an inline style, so the container read comes first and wins everywhere — including embeds, where the CSS `gap` rules also apply. Only when the container carries no value does it fall back to `--size-4-2` (inside `.internal-embed`) or to the `body`-level value.
 
-The compact breakpoint, the date/time/datetime formats and the list separator are typed settings read directly off `ResolvedSettings` — `settings.compactBreakpoint`, `format.dateFormat`/`timeFormat`/`datetimeFormat` and `resolveListSeparator()` (`render-utils.ts`) — and the empty-value marker is the `EMPTY_VALUE_MARKER` constant, never a CSS variable or a `getComputedStyle()` call.
+The compact breakpoint, the date/time/datetime formats and the list separator are typed settings read directly off `ResolvedSettings` — `settings.compactBreakpoint`, `format.dateFormat`/`timeFormat`/`dateTimeFormat` and `resolveListSeparator()` (`render-utils.ts`) — and the empty-value marker is the `EMPTY_VALUE_MARKER` constant, never a CSS variable or a `getComputedStyle()` call.
 
 `getCardSpacing()`'s own result is cached per container (`containerSpacingCache` in `card-spacing.ts`), cleared by `clearCardSpacingCache()` to avoid layout thrashing from repeated `getComputedStyle()` calls.
+
+### `color-scale-probe.ts` (body-level, both themes)
+
+`publishColorScales()` reads values off a hidden `theme-light` and a hidden `theme-dark` probe element and writes them inline on every open document's `body` — at load, on `css-change` (a theme switch) and on the vault's `config-changed` event with `accentColor` (an accent change fires no `css-change`). It exists because only one theme's palette is live on `body` at a time, while an over-image card needs the other theme's values.
+
+| Variable | Probe read | Consumers |
+|---|---|---|
+| `--dynamic-views-scale-{light,dark}-{10,30}` | `--color-base-10`, `--color-base-30` | Over-image text colors (`overlay-text-colors()` in `_backdrop.scss`, the poster fade block in `_poster.scss`) |
+| `--dynamic-views-scale-dark-{50,70}` | `--color-base-50`, `-70`, dark probe only | The title icon's Muted and Faint on dark-veil cards (`_property-colors.scss`); its Normal reads `--dynamic-views-scale-light-10`, the title's Normal there |
+| `--dynamic-views-dark-color-{red,orange,yellow,green,cyan,blue,purple,pink}` | `--color-{hue}`, dark probe only | The card preset palette's dark-veil re-point (see [Card preset palette](#card-preset-palette-and-the-dark-veil-re-point)) |
+| `--dynamic-views-dark-text-accent` | `--text-accent`, dark probe only | Same |
+
+- **Six rungs and nine palette values**: fifteen properties per document. A scale with any empty rung keeps all its previous rungs, and an empty palette read keeps that value, so the SCSS fallbacks render only before the first successful read.
+- **The theme's text tokens cannot be probed**: `--text-normal` and its siblings are declared on `body` and substitute there, so a `theme-dark` probe reads the light value. The icon's Muted and Faint therefore come from the base scale (`--text-muted` = base-70, `--text-faint` = base-50, measured in Obsidian 1.15.1).
+- **Removed on unload**: `clearColorScales()` removes all fifteen.
 
 ### Other JS-set variables (element-scoped)
 
@@ -132,15 +147,15 @@ The wrapper `--dynamic-views-text-normal` was computed on `body` and the resolve
 Wherever bare `--text-*` overrides are set (poster text, backdrop text), also set the `--dynamic-views-text-*` wrappers:
 
 ```scss
-// Backdrop dark overlay — light text
+// Backdrop dark overlay — light text (overlay-text-colors('dark') in _backdrop.scss)
 .dynamic-views.tint-dark .card.image-format-backdrop.has-backdrop {
-  --text-normal: #fafafa;
-  --text-muted: #f5f5f5;
-  --text-faint: color-mix(in srgb, #f5f5f5 60%, transparent);
+  --text-normal: var(--dynamic-views-scale-light-10, #fafafa);
+  --text-muted: var(--dynamic-views-scale-light-30, #e4e4e4);
+  --text-faint: color-mix(in srgb, var(--dynamic-views-scale-light-30, #e4e4e4) 70%, transparent);
   // Must also set wrappers — they won't pick up the bare overrides above
-  --dynamic-views-text-normal: #fafafa;
-  --dynamic-views-text-muted: #f5f5f5;
-  --dynamic-views-text-faint: color-mix(in srgb, #f5f5f5 60%, transparent);
+  --dynamic-views-text-normal: var(--dynamic-views-scale-light-10, #fafafa);
+  --dynamic-views-text-muted: var(--dynamic-views-scale-light-30, #e4e4e4);
+  --dynamic-views-text-faint: color-mix(in srgb, var(--dynamic-views-scale-light-30, #e4e4e4) 70%, transparent);
 }
 ```
 
@@ -163,7 +178,27 @@ On a poster card the resting text is `#fafafa` (set at the card) but this hover 
 
 **Rule**: a variable whose value references a `--dynamic-views-text-*` wrapper, and which is consumed inside cards, must be declared at or below `.card` — not on `body` and not on `.dynamic-views`. The semantic and custom arms of `hover-color-vars` (`_property-colors.scss`) are scoped to `.dynamic-views… .card` for this reason.
 
-Named-color presets are exempt: they resolve to literal palette colors that are card-independent by design, so they stay at the container. The same split already exists on the non-hover side — `color-setting` applies its semantic arm as a `color` declaration on the target element, which is why resting colors were never affected. It is also why moving the preset classes from `body` to the container changed nothing here: the container is above `.card` just as `body` was.
+Named-color presets are exempt from this rule for hover: they resolve to literal palette colors, so their `hover-color-vars` mix stays at the container. Their resting value is declared at both levels — the gate-level `--dynamic-views-{stem}-value` the container hover mix reads, and a card-level one from the card preset palette (see [Card preset palette](#card-preset-palette-and-the-dark-veil-re-point)), which the application rules inherit. The same split already exists for the semantic arms — `color-setting` applies them as a `color` declaration on the target element, which is why resting colors were never affected. It is also why moving the preset classes from `body` to the container changed nothing here: the container is above `.card` just as `body` was.
+
+### Card preset palette and the dark-veil re-point
+
+A dark veil — a poster in Fade or Overlay with Tint Dark, or a backdrop with Tint Dark — needs dark-theme preset colors when the app is in light mode, and a gate-level `--dynamic-views-{stem}-value: var(--dynamic-views-color-red)` substitutes at the container against the light palette, beyond any card's reach. So the six text color settings (Title, Icon, Subtitle, Text preview, Property name, Property value) read their accent and hue presets from a palette declared on the card ([_property-colors.scss](../../styles/_property-colors.scss)):
+
+```scss
+.dynamic-views .card {
+  --dynamic-views-preset-accent: var(--dynamic-views-text-accent);
+  --dynamic-views-preset-red: var(--dynamic-views-color-red);
+  // … one per hue
+}
+.dynamic-views.dynamic-views-title-color-red .card {
+  --dynamic-views-title-color-value: var(--dynamic-views-preset-red);
+}
+```
+
+- **The re-point**: under `body.theme-light`, the three `$dark-veil-cards` selectors ([_color-presets.scss](../../styles/_color-presets.scss)) re-declare every `--dynamic-views-preset-*` as `var(--dynamic-views-dark-color-{hue}, <stock dark>)` and `var(--dynamic-views-dark-text-accent, <stock dark>)`, the probe's values (see [color-scale-probe.ts](#color-scale-probets-body-level-both-themes)). The same block re-declares `--dynamic-views-icon-normal` from the light scale's base-10 (the title's Normal over a dark veil, so a Normal icon is as bright as a Normal title) and `-muted` and `-faint` from the dark scale's base-70 and base-50, keeping three distinct steps.
+- **Light mode only**: under `body.theme-dark` the live palette is already dark, and `tint-adapt` is dark only there.
+- **Override point on dark-veil cards**: a per-view `--dynamic-views-color-*` override (a `cssClasses` helper class) still reaches every other card, but not preset text on a dark-veil card in light mode. Override `--dynamic-views-dark-color-*` / `--dynamic-views-dark-text-accent` there instead, or `--dynamic-views-preset-*` on the card itself in a rule that outranks the re-point.
+- **Unchanged**: Custom and Property values resolve against the app's live theme, so a `var(--color-red)` value shows the light red. Background, Border and Shadow color presets keep the live palette.
 
 Tag colors show the correct shape from the other direction: `--tag-text-color` is declared on the property-row `.tag` itself, and every tag color, hover included, derives from it at the element. Subtitle tags render as plain list text instead and take the subtitle's own colors.
 

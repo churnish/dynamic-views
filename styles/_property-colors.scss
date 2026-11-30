@@ -1,4 +1,5 @@
 @use 'sass:list';
+@use 'sass:map';
 @use 'sass:string';
 @use 'color-presets' as *;
 
@@ -48,6 +49,17 @@
     }
   }
 
+  // Accent and color presets — card-level variable from the card preset palette below, so a dark-veil card's re-point reaches the text; the gate-level arms above stay for the container-level hue hover mix in hover-color-vars. The application rules pick this up by inheritance, and the Property arm (0,5,0) still outranks the application rule (0,2,0), so marked cards keep their note color.
+  @if $selector {
+    @each $preset in $preset-colors {
+      #{$gate}.dynamic-views-#{$class-stem}-#{$preset} .card {
+        --dynamic-views-#{$var-stem}-value: var(
+          --dynamic-views-preset-#{$preset}
+        );
+      }
+    }
+  }
+
   // Namespaced fallback variable (e.g. --text-faint -> --dynamic-views-text-faint)
   $namespaced-fallback: --dynamic-views-#{string.slice($fallback, 3)};
 
@@ -77,6 +89,34 @@
         );
       }
     }
+  }
+}
+
+// Card preset palette — the preset colors the six text color settings read, declared on the card because a gate-level value substitutes at the container against the light palette, which no card-level re-point can reach.
+// Light mode only: a dark-veil card under body.theme-dark already resolves the live palette to the dark values, and tint-adapt is dark only there.
+// Hover needs nothing: over-image cards dim hover from currentColor (card/_poster.scss), so it follows the re-pointed resting color.
+.dynamic-views .card {
+  --dynamic-views-preset-accent: var(--dynamic-views-text-accent);
+  @each $color in $hue-presets {
+    --dynamic-views-preset-#{$color}: var(--dynamic-views-color-#{$color});
+  }
+}
+// The title icon's Normal, Muted and Faint arms read --dynamic-views-icon-* at the icon element, so this card-level re-declaration reaches them. Normal takes the same light scale base-10 the title's Normal reads over a dark veil (overlay-text-colors('dark') in card/_backdrop.scss), so a Normal icon is as bright as a Normal title; Muted and Faint keep the dark theme's own steps below it (text-muted = base-70, text-faint = base-50, measured in Obsidian 1.15.1).
+body.theme-light {
+  #{$dark-veil-cards} {
+    --dynamic-views-preset-accent: var(
+      --dynamic-views-dark-text-accent,
+      #{map.get($dark-stock-palette, 'accent')}
+    );
+    @each $color in $hue-presets {
+      --dynamic-views-preset-#{$color}: var(
+        --dynamic-views-dark-color-#{$color},
+        #{map.get($dark-stock-palette, $color)}
+      );
+    }
+    --dynamic-views-icon-normal: var(--dynamic-views-scale-light-10, #fafafa);
+    --dynamic-views-icon-muted: var(--dynamic-views-scale-dark-70, #b3b3b3);
+    --dynamic-views-icon-faint: var(--dynamic-views-scale-dark-50, #666666);
   }
 }
 
@@ -294,8 +334,8 @@
     );
   }
 
-  /* Icon color application — the accent and hue presets only write the
-     container-level -value, so the variable the glyph reads is resolved here. */
+  /* Icon color application — the accent and hue presets only write -value (on
+     the container and the card), so the variable the glyph reads is resolved here. */
   .card-title-icon {
     --dynamic-views-title-icon-color: var(
       --dynamic-views-icon-color-value,
@@ -308,7 +348,7 @@
   }
 }
 
-/* The three semantic icon arms read the container-level glyph tokens rather than
+/* The three semantic icon arms read the body-level glyph tokens rather than
    the card-level text ones. Poster and backdrop re-point --dynamic-views-text-*
    per card to push TEXT toward the contrast ceiling over a photograph, and a
    glyph has no business inheriting that: it made Faint translucent, since the
@@ -316,7 +356,10 @@
    through, and it collapsed Normal, Muted and Faint onto one another, since the
    boost compresses the whole ladder.
    Reading the body-level tokens escapes both, because a custom property
-   substitutes at the element that declares it — see _variables.scss.
+   substitutes at the element that declares it — see _variables.scss. The one
+   card-level re-declaration is on a dark-veil card in light mode, in the card
+   preset palette above: Normal as the title's Normal, Muted and Faint the dark
+   theme's.
    Same specificity as the mixin's own semantic arms, which write the same
    variable, and declared after them, which is what makes these win. */
 @each $variant in normal, muted, faint {

@@ -179,8 +179,8 @@ When image is unchanged, `updateCardContent()` handles surgical DOM updates incl
 
 1. `settingsChanged` — settings hash differs from last render.
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
-3. `!settings.invertPropertyPairing` — pairing is position-dependent; reorder changes row count.
-4. `settingsHashExcludingOrder === last` — the settings hash without property order (like `settingsHash`, it leaves out CSS-only fields such as `textPreviewLines`, `imageRatio` and `thumbnailSize`). `titleProperty` and `subtitleProperty` ride in it, so a title or subtitle change fails this check.
+3. `!settings.invertPairingForProperty` — pairing is position-dependent; reorder changes row count.
+4. `settingsHashExcludingOrder === last` — the settings hash without property order (like `settingsHash`, it leaves out CSS-only fields such as `textPreviewLines`, `imageRatio` and `imageSize`). `titleProperty` and `subtitleProperty` ride in it, so a title or subtitle change fails this check.
 5. `pathsUnchanged && changedPaths.size === 0` — no file additions/removals/modifications.
 
 **Execution** (`updatePropertyOrder()`):

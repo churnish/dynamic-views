@@ -32,30 +32,30 @@ Plugin-level settings from the settings tab. Not per-view.
 
 | Field                       | Type                                              | Purpose                               |
 | --------------------------- | ------------------------------------------------- | ------------------------------------- |
-| `smartTimestamp`            | `boolean`                                         | Switch timestamp rows to the sort     |
+| `matchTimestampToSortOrder` | `boolean`                                         | Switch timestamp rows to the sort     |
 | `createdTimeProperty`       | `string`                                          | Property name for created time        |
 | `modifiedTimeProperty`      | `string`                                          | Property name for modified time       |
-| `openOnTitle`               | `boolean`                                         | Title, rather than card, opens files  |
-| `preventSidebarSwipe`       | `boolean`                                         | Prevent sidebar swipe on mobile       |
+| `openFilesFromTitle`        | `boolean`                                         | Title, rather than card, opens files  |
+| `disableSidebarSwipe`       | `boolean`                                         | Prevent sidebar swipe on mobile       |
 | `revealInNotebookNavigator` | `'disable' \| 'files-folders' \| 'tags' \| 'all'` | Notebook Navigator integration        |
-| `showYoutubeThumbnails`     | `boolean`                                         | Fetch YouTube thumbnails              |
-| `showCardLinkCovers`        | `boolean`                                         | Fetch card link cover images          |
+| `showYouTubeThumbnails`     | `boolean`                                         | Fetch YouTube thumbnails              |
+| `showCardLinkImages`        | `boolean`                                         | Fetch card link cover images          |
 | `folderCommands`            | `boolean`                                         | Show folder commands in context menus |
 | `fullScreen`                | `boolean`                                         | Hide interface on scroll (phone)      |
-| `openRandomInNewTab`        | `boolean`                                         | Open random file in new tab           |
+| `openRandomFileInNewTab`    | `boolean`                                         | Open random file in new tab           |
 
-**Not in this table**: `omitFirstLine` is a `DisplaySettings` field, inherited via `PluginSettings extends DisplaySettings` — the table above lists only `PluginSettings`' own added fields, not the 17 inherited `DisplaySettings` ones (configured in the plugin's settings tab; see `types.ts`, `constants.ts`).
+**Not in this table**: `omitFirstLineInTextPreview` is a `DisplaySettings` field, inherited via `PluginSettings extends DisplaySettings` — the table above lists only `PluginSettings`' own added fields, not the 17 inherited `DisplaySettings` ones (configured in the plugin's settings tab; see `types.ts`, `constants.ts`).
 
 ### ViewDefaults (`src/types.ts`)
 
-Per-view visual settings. 50 fields covering card size, title, text preview, image, properties, card appearance, and layout.
+Per-view visual settings. 62 fields covering card size, title, text preview, properties, image, card appearance, and layout.
 
 | Field                     | Type                            | Default         | Notes                                                                               |
 | ------------------------- | ------------------------------- | --------------- | ----------------------------------------------------------------------------------- |
 | `cardSize`                | `number`                        | `300`           | Card width in pixels                                                                |
 | `titleProperty`           | `string`                        | `''`            | Blanked when absent from `getOrder()`. Seeded `file.name` on an uninitialized view whose key is absent |
 | `subtitleProperty`        | `string`                        | `''`            | Blanked when absent from `getOrder()`, and whenever `titleProperty` is empty        |
-| `propertyNamePosition`           | `'hide' \| 'inline' \| 'above'` | `'inline'`      | Has stale config guard                                                              |
+| `propertyNames`           | `'hide' \| 'inline' \| 'above'` | `'inline'`      | Has stale config guard                                                              |
 | `minimumColumns`          | `1 \| 2`                        | `1`             | Masonry default is `2` (view-type-specific, via `effectiveViewDefaults()`)          |
 | `imageFormat`             | enum                            | `'thumbnail'`   | Has stale config guard                                                              |
 | `titleColor`              | enum                            | `'normal'`      | Preset class on `.dynamic-views`; CSS-only                                          |
@@ -63,13 +63,13 @@ Per-view visual settings. 50 fields covering card size, title, text preview, ima
 | `textPreviewColor`        | enum                            | `'muted'`       | CSS-only                                                                            |
 | `propertyNameColor`       | enum                            | `'faint'`       | CSS-only                                                                            |
 | `propertyValueColor`      | enum                            | `'muted'`       | CSS-only. Replaced the with-names/without-names split                               |
-| `cardBackgroundColor`               | enum                            | `'flat'`        | CSS-only                                                                            |
+| `cardBackgroundColor`     | enum                            | `'flat'`        | CSS-only                                                                            |
 | `cardBorderColor`         | enum                            | `'faint'`       | CSS-only                                                                            |
 | `cardShadowDepth`         | enum                            | `'none'`        | CSS-only                                                                            |
-| `cardShadowHoverOnly`     | `boolean`                       | `false`         | CSS-only: toggles `dynamic-views-card-shadow-hover-only` on the container             |
+| `showShadowOnHoverOnly`   | `boolean`                       | `false`         | CSS-only: toggles `dynamic-views-card-shadow-hover-only` on the container             |
 | `cardShadowColor`         | enum                            | `'default'`     | CSS-only                                                                            |
-| `viewBackgroundColor`          | enum                            | `'default'`     | Preset class on `.bases-view`, not the container; CSS-only                          |
-| `*Custom` (×9)            | `string`                        | `''`            | Free-form CSS color, written inline as `--dynamic-views-{stem}-custom`; CSS-only    |
+| `viewBackgroundColor`     | enum                            | `'default'`     | Preset class on `.bases-view`, not the container; CSS-only                          |
+| Custom colors (×10)       | `string`                        | `''`            | The `CustomColorSettingKey` keys (`titleCustomColor`, `customBorderColor` and the rest). Free-form CSS color, written inline as `--dynamic-views-{stem}-custom`; CSS-only    |
 | `embeddedHeight`          | `number`                        | `800`           | Text field, no ceiling; `800` matches Obsidian's cap on embedded search queries, and `0`, stored as a blank field, means no cap. Written as `--dynamic-views-embedded-height-setting` on `.bases-view`, which a snippet's `--dynamic-views-embedded-height` overrides. NOT CSS-only — resizes the pane, so it takes the render path |
 
 ### Resolved types
@@ -172,7 +172,7 @@ Steps 1–2 here and in the Bases path above are the same `effectiveViewDefaults
 | `getBool(key, fallback)` | `boolean` | Non-boolean → fallback |
 | `getNumber(key, fallback)` | `number` (finite only) | Non-number or `NaN`/`Infinity` → fallback |
 
-Enum fields (`imageFormat`, `propertyNamePosition`, `showFileImages`, etc.) use `getValidEnum()` instead. It validates against `VALID_VIEW_VALUES` and optionally falls back to `previousSettings` before the default — this is the stale config guard mechanism.
+Enum fields (`imageFormat`, `propertyNames`, `showFileImages`, etc.) use `getValidEnum()` instead. It validates against `VALID_VIEW_VALUES` and optionally falls back to `previousSettings` before the default — this is the stale config guard mechanism.
 
 ### When each layer is consulted
 
@@ -311,7 +311,7 @@ Obsidian fires duplicate `onDataUpdated()` callbacks ~150-200ms after the correc
 | Field            | Guard behavior                                                                                                                                                |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `imageFormat`    | Validate against `'thumbnail' \| 'cover' \| 'poster' \| 'backdrop'`. If invalid: fall back to `previousSettings.imageFormat`, then to `defaults.imageFormat`. |
-| `propertyNamePosition`  | Validate against `'hide' \| 'inline' \| 'above'`. If invalid: fall back to `previousSettings.propertyNamePosition`, then to `defaults.propertyNamePosition`.                 |
+| `propertyNames`  | Validate against `'hide' \| 'inline' \| 'above'`. If invalid: fall back to `previousSettings.propertyNames`, then to `defaults.propertyNames`.                 |
 
 The `previousSettings` parameter is passed from the view class — it stores the last successfully resolved settings. Without these guards, stale config would revert user settings to defaults on every duplicate callback.
 
@@ -334,11 +334,11 @@ Bases YAML stores dropdown values as strings (`"one"`, `"two"`), but `ViewDefaul
 
 ### Saving a template
 
-1. User toggles `isTemplate` ON in Bases view settings.
-2. `extractBasesTemplate()` reads all config values with same coercion as `readBasesSettings()`, compares against `effectiveViewDefaults(viewType)` (`VIEW_DEFAULTS`, then the kind's `minimumColumns` default), returns only non-default pairs.
+1. User toggles `saveAsDefaultSettings` ON in Bases view settings.
+2. `extractBasesTemplate()` reads all config values with same coercion as `readBasesSettings()`, compares against `effectiveViewDefaults(viewType)` (`VIEW_DEFAULTS`, then the kind's `minimumColumns` default), returns only non-default pairs. `titleProperty` is compared against `SEEDED_TITLE_PROPERTY` instead, the title a new view starts with: a cleared title extracts as `''` and is kept, so new views from the template stay titleless instead of taking the seed, and the stored-template cleanup (`repairViewSettingsRecord`, `store: 'template'`) keeps that `''` although it equals `VIEW_DEFAULTS.titleProperty`.
 3. `PersistenceManager.setSettingsTemplate()` stores the sparse template keyed by view type.
 
-`CardViewShared.handleTemplateToggle()`, run from every `onDataUpdated()`, carries out steps 2 and 3. The toggle is one-shot: it resets `isTemplate` (`config.set('isTemplate', null)`) in the same call that saves.
+`CardViewShared.handleTemplateToggle()`, run from every `onDataUpdated()`, carries out steps 2 and 3. The toggle is one-shot: it resets `saveAsDefaultSettings` (`config.set('saveAsDefaultSettings', null)`) in the same call that saves.
 
 - **The notice follows the save.** "Saved as default settings" shows once `setSettingsTemplate()` resolves, and a rejected save shows a failure notice instead, since the toggle is user-initiated. The Reset button (`clearSettingsTemplates()`) does the same.
 - **A failed save leaves memory matching disk.** `setSettingsTemplate()` and `clearSettingsTemplates()` restore the templates they replaced when `save()` throws, then reject, so new views keep taking what `data.json` holds. Each restores only a slot no overlapping call has written since. An unchanged template skips the save altogether, and so does a reset with neither layout holding one.
@@ -442,12 +442,12 @@ Invalid enum values are reset directly to `VIEW_DEFAULTS[key]` — the field's o
 
 ## Key invariants
 
-1. **Template is read-only until explicitly toggled.** The `isTemplate` toggle is the only way to snapshot current settings as a template. Templates are never auto-updated.
+1. **Template is read-only until explicitly toggled.** The `saveAsDefaultSettings` toggle is the only way to snapshot current settings as a template. Templates are never auto-updated.
 2. **New view detection is one predicate, read three times.** `isUninitializedViewRecord()` answers for the record `planViewConfigRepair()` computes against; `isUninitializedViewConfig()` answers for a live config in both `CardViewShared` and `getBasesViewOptions()`, adding the fileless guard. Config fallbacks in `readBasesSettings()` follow from that same config-shaped check, not from a value `planViewConfigRepair()` returns — its return is a patch `Map`, not an `isNew` flag.
 3. **One property, one text role.** `titleProperty`, `subtitleProperty` and `textPreviewProperty` are de-duplicated in that fixed precedence at resolution, so no id is ever held by two roles — `getPropertiesRenderedElsewhere()` would otherwise suppress one row against two claims.
 4. **A subtitle never renders without a title.** `readBasesSettings()` blanks `subtitleProperty` whenever `titleProperty` is empty, as the last step after order-set blanking, so `hasTitle === false` implies `hasSubtitle === false`.
 5. **A title is seeded only where there is no `titleProperty` key at all.** `planViewConfigRepair()`'s patch stamps `newView: false` on first render, so an initialized view is never revisited; and within the uninitialized branch the seed tests key presence, so a title cleared before the first repair — a picker assigns `undefined`, which still counts as present — is not re-seeded either.
-6. **Stale config guards prevent reverts from duplicate callbacks.** `imageFormat` and `propertyNamePosition` fall back to `previousSettings` when config returns invalid values.
+6. **Stale config guards prevent reverts from duplicate callbacks.** `imageFormat` and `propertyNames` fall back to `previousSettings` when config returns invalid values.
 7. **`minimumColumns` requires coercion at every boundary.** Bases YAML stores `"one"`/`"two"` strings; internal types use `1 | 2` numbers. Masonry defaults to `2`, Grid to `1`. All sites use `getMinimumColumnsDefault(viewType)` as single source of truth. A view's stored value is never dropped as default-equal, and a layout switch with nothing stored carries the previous layout's default over.
 8. **Sparse storage ensures new defaults propagate.** Only non-default values are persisted, so adding a new default or changing an existing one automatically applies to all users who haven't overridden it — except for a view's keys the sparse pass keeps when default-equal (see [Legacy YAML cleanup](#legacy-yaml-cleanup-planviewconfigrepair)).
 9. **Template cleanup runs on every plugin load.** Stale keys, wrong types, and invalid enum values are removed from templates before use.

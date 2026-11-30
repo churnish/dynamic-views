@@ -1,8 +1,8 @@
 ---
 title: Image navigation
-description: Multi-image covers and thumbnails — Slide and Scrub navigation, gesture detection, animation, the per-element frame record, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery, and visibility reset.
+description: Multi-image covers and thumbnails — Slide and Scrub navigation, gesture detection, animation, the per-element frame record and its YouTube start rung, native frame preloading with its HTTP status probe and the reasons behind its scheduling, failed image recovery and the reserve that refills a failed slot, and visibility reset.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Image navigation
 
@@ -39,14 +39,14 @@ The two share the global `brokenImageUrls` skip set, the only record of failed f
 
 ## Cover navigation modes
 
-Multi-image covers navigate in one of two modes, chosen by the plugin's **Cover navigation mode** setting (`coverNavigation`). All four cover positions honor both.
+Multi-image covers navigate in one of two modes, chosen by the plugin's **Cover navigation mode** setting (`coverNavigationMode`). All four cover positions honor both.
 
 | Mode | Body class | Interaction | Engine |
 |---|---|---|---|
 | Scrub (default) | `dynamic-views-cover-navigation-scrub` | Pointer X position across the cover picks the frame; touch swipes advance one image | `multi-image/scrub.ts`, shared with thumbnails |
 | Slide | `dynamic-views-cover-navigation-slide` | Hover arrows, wheel/trackpad gestures, touch swipe | `multi-image/slide.ts`, described by the rest of this document |
 
-`shared-renderer.ts` reads `settings.coverNavigation === 'scrub'` directly — and unconditionally on mobile, regardless of the setting: Slide's hover arrows and wheel/trackpad gestures have no mobile equivalent, so the setting is desktop-only there too. `coverNavigation` is in `RENDERED_DISPLAY_KEYS`, so switching it re-renders cards.
+`shared-renderer.ts` reads `settings.coverNavigationMode === 'scrub'` directly — and unconditionally on mobile, regardless of the setting: Slide's hover arrows and wheel/trackpad gestures have no mobile equivalent, so the setting is desktop-only there too. `coverNavigationMode` is in `RENDERED_DISPLAY_KEYS`, so switching it re-renders cards.
 
 Scrub mode reuses the thumbnail path wholesale: `renderCoverWrapper` creates a plain `.card-cover` and hands `renderImage` the capped URL array, which builds the dual `multi-image-frame` pair, wires hover scrub and `setupTouchSwipeNavigation`, and calls `setViewerImageSet`. The cover gets `.multi-image` and, unless the icon is hidden, a `.multi-image-icon`. It does NOT get nav arrows or wheel gestures. It does get the hover zoom, applied as `scale` rather than `transform` so it cannot fight the frame slide animation, and only on the frame the hover started on — the first frame change cancels it.
 
@@ -54,9 +54,9 @@ The **Disable image navigation** setting (`disableImageNavigation`) still turns 
 
 ### URL button dead zone
 
-Some layouts park the URL button over the image, where it sits directly in the pointer's path. `getDeadRect()`, inside `renderImage` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)), carves out a rectangle around that button which the hover scrub ignores. The pointer is tested against it with `pointInRect()` ([point-in-rect.ts](../../src/utils/point-in-rect.ts)), an edge-inclusive test the image viewer's close restore shares.
+The URL button is pinned to the card's top-right corner in every layout, so where the image reaches that corner (a top or right cover, a right thumbnail) the button sits directly in the pointer's path. `getDeadRect()`, inside `renderImage` ([shared-renderer.ts](../../src/bases/shared-renderer.ts)), carves out a rectangle around that button which the hover scrub ignores. The pointer is tested against it with `pointInRect()` ([point-in-rect.ts](../../src/utils/point-in-rect.ts)), an edge-inclusive test the image viewer's close restore shares.
 
-- **Eligibility is an intersection test.** The button's rect is tested against the image's rect, and no zone exists when the two do not overlap. The layouts that keep the button in the header away from the image are exactly the ones that need no zone, so naming none of them keeps layouts nobody has thought of yet correct for free.
+- **Eligibility is an intersection test.** The button's rect is tested against the image's rect, and no zone exists when the two do not overlap. The layouts whose image does not reach the button's corner (a left or bottom cover, a left thumbnail) are exactly the ones that need no zone, so naming none of them keeps layouts nobody has thought of yet correct for free.
 - **Geometry comes from live rects.** The zone is flush to the card's top and right edges, inset from the button on the left by the button's own right-hand gap and below it by the button's own top gap, then clipped to the image on every side. Card padding is a plugin setting slider and the button's box is bigger on mobile, so any literal would be wrong at most settings.
 - **`pointermove` freezes the frame, it does not reset it.** While the pointer is inside the zone the handler returns before computing an index, so traveling to the button no longer drags the frame along with the pointer. The frame the user scrubbed to is still the one on screen when they come back.
 - **A `pointerleave` inside the zone is not a leave.** The button is not a descendant of the image, so moving onto it fires `pointerleave` on the image. When the event's coordinates fall inside the zone the handler returns early: no reset to the first image, no `.scrub-hover` removal, no rect invalidation, and no touch state sync. Clipping the zone to the image is what tells the two exits apart — a pointer moving onto the button reports a point inside the image, while a geometric exit reports one outside it altogether.
@@ -64,7 +64,9 @@ Some layouts park the URL button over the image, where it sits directly in the p
 
 ### Image cap
 
-Both covers and thumbnails cap at `MAX_MULTI_IMAGES` (10) from `src/core/constants.ts`. It is a compile-time constant, applied in `content-loader.ts` (embed limit + final slice), `image-extraction.ts` (probe and result bounds), and at both `renderImage` call sites. There is no user-facing setting for it.
+Both covers and thumbnails cap at `MAX_MULTI_IMAGES` (10) from `src/core/constants.ts`. It is a compile-time constant, applied in `content-loader.ts` (embed limit + final slice), `image-extraction.ts` (where the slots end and the reserve begins), and at both `renderImage` call sites. There is no user-facing setting for it.
+
+The pictures past the cap are not dropped: they form the card's reserve (`CardData.reserveImageUrls`, see [image-loading.md](image-loading.md#reserve)), which refills the slot of a frame that fails at runtime — see [Failures](#failures). A card whose 4th picture fails still shows 10 when the note holds more.
 
 ## Navigator state
 
@@ -132,24 +134,27 @@ The Slide pair above, and a scrub surface's pair, reuse two `<img>` elements for
 
 | Field | Holds |
 |---|---|
-| `raw` | The image set's own entry — the frame the element shows or waits on, and the very source the element is given for it |
+| `raw` | The image set's own entry — the frame the element shows or waits on |
+| `shown` | The source the element holds for it. It equals `raw`, except for a YouTube entry shown from the first rung not known missing, or stepped down since. `awaitingFrame` sets it to `raw` |
 | `awaiting` | Whether the frame still waits on its download, its source not yet given |
 
-**The one write path for scrub and Slide `src`.** Every write to those elements' `src` goes through three writers, which keep the record in step with it, all but the image release that strips an unmounting or discarded card's pictures (`image-release.ts`):
+**The one write path for card picture `src`.** Every write to a scrub or Slide element's `src`, and to every other card picture's — single cover and thumbnail, sequential fallback, poster and backdrop — and the image viewer's, goes through three writers, which keep the record in step with it. The exceptions: the image release that strips an unmounting or discarded card's pictures (`image-release.ts`), the YouTube step-down, which reports each rung it moves to, and the image viewer's full-resolution upgrade:
 
 | Writer | Effect |
 |---|---|
-| `assignFrame(el, raw)` | Sets `src` to the raw URL and records the frame, unhides the element, and ends `scrub-loading` |
+| `assignFrame(el, raw)` | Writes `startThumbnailUrl(raw)` — the raw URL itself, or for a YouTube entry its first rung not known missing — and records `{ raw, shown }`. For a ladder URL it adds `dynamic-views-rung-pending` unless the write left a real rung complete, and installs the step-down through `watchFrameStepDown()`; for any other URL it drops the class. An element already carrying the class has its `src` removed before the write, so a stand-in never paints until the new picture arrives. Unhides the element, and ends `scrub-loading` |
 | `awaitingFrame(el, raw)` | Records the frame as awaiting and adds `scrub-loading`, leaving `src` alone |
-| `clearFrame(el)` | Empties `src`, forgets the frame and ends `scrub-loading`. An element already empty is left alone, since rewriting an empty `src` fires another `error` |
+| `clearFrame(el)` | Empties `src`, forgets the frame, and ends `scrub-loading` and the pending class. An element already empty is left alone, since rewriting an empty `src` fires another `error` |
 
-The one exception is `streamFrame`'s `removeAttribute('src')`, followed at once by `assignFrame` — see [Streaming into an emptied element](#streaming-into-an-emptied-element).
+**`watchFrameStepDown(el)`** installs the YouTube step-down with the callback that writes each rung into the record's `shown` (see [image-loading.md](image-loading.md#step-down-youtube-step-downts)). The callback closes over the element alone and reads the record at step time: the step-down installs once per element and keeps its first callback, while `assignFrame` and `awaitingFrame` replace the record on every frame of a reused element, so a callback closing over one record would write into a dead object from the second frame on. The image viewer installs it on its clone through this export, so the clone's callback is the one `assignFrame` would register.
+
+The one exception outside the module is `streamFrame`'s `removeAttribute('src')`, followed at once by `assignFrame` — see [Streaming into an emptied element](#streaming-into-an-emptied-element).
 
 **Reads go through accessors, never through `src`:**
 
 - **`frameRaw(el)`**: the entry the element holds or waits on.
 - **`awaitsFrame(el, raw)`**: whether the element waits on that entry's download.
-- **`heldFrame(el)`**: the entry the element holds, but only while it is not awaiting and the element still carries it as its source — the image release's strip moves it on. It compares the `src` attribute, which reads back exactly what was assigned, never the getter's serialized form.
+- **`heldFrame(el)`**: the entry the element holds, but only while it is not awaiting and the element still carries the source recorded for it — the image release's strip moves it on. It compares the `src` attribute with `shown`, and returns `raw`: the attribute reads back exactly what was assigned, never the getter's serialized form, and a stepped YouTube element holds a lower rung, so a comparison with `raw` would make Slide (`watchShownFrame`, `moveOnFromIncoming`) and scrub (`setupFrameRecovery`) ignore its final failure.
 - **`roleElements(surface)`**, **`slideElementsOf(embed)`**: the two elements by role, current and next, re-read on every use because a finished slide swaps them.
 
 The image viewer reads the record too, from the card's own element: `locateCardFrame()` resolves its opening index from `frameRaw`, and an open onto a frame the card still awaits checks `awaitsFrame` — see [Index independence](image-viewer.md#index-independence). The module stands alone because the display paths in `preload.ts`, the frame steps in `steps.ts` and both mode engines write through it or read it, while `steps.ts` depends on nothing else in the folder.
@@ -292,7 +297,8 @@ The navigator keeps no failure record of its own. Every step reads the global br
 
 - **The skip loop.** `firstUnbrokenIndex()` (`viewer-navigation.ts`) walks from the landing index in the step's direction, wrapping, past every entry `brokenImageUrls` holds. It gives up after checking every entry, or on landing back on the frame on screen.
 - **Exhaustion.** `isExhausted()` holds once every entry of the set is in `brokenImageUrls`, and a failure or a recovery step then runs `onAllFailed()`. A user step that finds nothing else to show is not exhaustion.
-- **Marked, not spliced.** A frame the navigator showed that then fails — slid in (`moveOnFromIncoming`) or shown in place (`watchShownFrame`) — is marked broken and stays in the set. Only a background prefetch failure splices a frame out, see [Failures](#failures).
+- **Marked, then refilled.** A frame the navigator showed that then fails — slid in (`moveOnFromIncoming(true)`) or shown in place (`watchShownFrame`) — is marked broken, and gives its slot to the next reserve picture through the surface's refill, which the navigator shares with its preload broken handler. With nothing to refill from it stays a mark, skipped by the skip loop, and is never spliced. `moveOnFromIncoming(false)` runs after the worker's `reportBroken` already refilled the entry. `isExhausted()` and the `multi-image-single` count read after the replacement. Only a background prefetch failure splices a frame out, see [Failures](#failures). Entries another card or the image viewer marked stay skipped and get no refill until the next draw.
+- **Landing on a replaced slot.** When the frame on screen was replaced rather than removed, `stepFromShownFrame` lands on the replaced index, forward and backward alike: with both neighbors found, the slot between them holds a replacement when `(indexOf(after) - indexOf(before)) mod length` is not 1, and the landing index is `indexOf(after) - 1` (mod length), so a set of one lands on 0. Without neighbors (scrub) the stored index stands, which is the slot itself. Otherwise a forward step would land one past it and skip the picture that took the slot until the next lap.
 - **A single frame still navigates.** `navigateFrame` returns early only for an empty set, never for a set of one, because recovery after a splice must be able to land on the one frame left. A step from the frame on screen lands back on it, which the skip loop reports as `-1`, so a user step there does nothing.
 
 ### Global tracking (`brokenImageUrls` in [image-loader.ts](../../src/core/image-loader.ts))
@@ -308,8 +314,8 @@ The navigator keeps no failure record of its own. Every step reads the global br
 
 | Scenario                  | Behavior                                                                    |
 | ------------------------- | --------------------------------------------------------------------------- |
-| First image fails         | `watchShownFrame()` marks it broken, hides it and steps on in place: `navigateFrame(1, false, skipAnimation = true, userInitiated = false)` |
-| Image fails mid-animation | `moveOnFromIncoming()` marks it broken and hides the incoming img. Unless a newer step has begun, it waits `animationDuration + 50ms`, then runs `navigateFrame(direction, honorGestureDirection, false, userInitiated = false)` |
+| First image fails         | `watchShownFrame()` marks it broken and refills its slot from the reserve, hides it and steps on in place — onto the picture that took the slot, if one did: `navigateFrame(1, false, skipAnimation = true, userInitiated = false)` |
+| Image fails mid-animation | `moveOnFromIncoming()` marks it broken, refills its slot, and hides the incoming img. Unless a newer step has begun, it waits `animationDuration + 50ms`, then runs `navigateFrame(direction, honorGestureDirection, false, userInitiated = false)`, which lands on the picture that took the slot, if one did |
 | Skip-animation failure    | `watchShownFrame()` again: `navigateFrame(direction, honorGestureDirection, true, false)`, same direction |
 | All images exhausted      | `onAllFailed()`, which the renderer answers with `scheduleAllImagesFailed()`; an exhaustion mid-slide also clears `isAnimating` |
 
@@ -382,6 +388,8 @@ Automatic recovery never claims. The Slide navigator's recovery — the first-im
 
 A worker loads every frame, vault or web, through an `Image` built on the card's own window (`loadNatively`). `requestUrl` only probes a frame's HTTP status after a native failure — see [Failures](#failures).
 
+- **A YouTube frame loads its start rung.** The worker writes `startThumbnailUrl(url)`, the rung `assignFrame` gives the element shown it later, so the worker and the element ask for the same URL and share one download. For a ladder URL only, it installs the step-down on the worker `Image`, which then resolves `true` on a real rung and `false` on the last rung's stand-in, and arms the rung time limit, so a rung unanswered after `YOUTUBE_RUNG_TIMEOUT_MS` resolves `false` too, with nothing recorded missing: a network failure, deferred rather than reported (see [image-loading.md](image-loading.md#rung-time-limit)). The preload stubs settle by calling `onload`/`onerror` directly, so suites loading no YouTube frame are untouched.
+
 - **Downloads are shared within one document only.** A detached `Image` and an attached `<img>` given the same URL share one request, and the `<img>` paints from it. Across windows they never share, even though every window runs in one renderer process: a main-window `Image` plus a popout `<img>` make two requests, while an `Image` built from the popout's own window makes one. Hence `win`.
 - **The element joins the load.** A frame the user navigated to with no ready source becomes the card's demand. The worker that takes it settles the demand `native` the moment its load starts, and the element is handed the raw URL to stream that same download, rather than waiting for the file to finish.
 - **Ready means held.** `isFrameReady` holds for a web frame once an element was given its raw URL (`native`) or a worker of the card holds a load of it (`nativeLoads`) — the element then fetches it itself, or shares that load. `focusFrame` answers such a frame `{ ready: true }`: every frame is shown from its raw URL, so there is no source to hand back.
@@ -394,7 +402,7 @@ A worker loads every frame, vault or web, through an `Image` built on the card's
 An `<img>` already showing a picture keeps painting it until the new `src` is complete, and never streams the new one, in Blink and WebKit alike. So `showRequestedFrame` empties the element before handing it an external raw URL — on `focusFrame`'s `{ ready: true }`, or a `native` or `transient` outcome, the only ways a frame is shown.
 
 - **Empty, then assign.** `el.removeAttribute('src')` just before `assignFrame` fires no `error`. The emptied element paints the new picture's rows as they arrive, and a memory-cached URL still reads `complete` true synchronously. The removal is the one `src` write outside `frame-state.ts`'s writers.
-- **No placeholder.** A streamed frame leaves `scrub-loading` off: its own first rows replace the previous picture.
+- **No placeholder, except for a YouTube rung.** A streamed frame leaves `scrub-loading` off: its own first rows replace the previous picture. A YouTube frame is hidden under `dynamic-views-rung-pending` instead until its rung is proven real — at its first rows, through the first-rows watch, or its `load` — since YouTube's stand-in can paint before any listener sees it (see [image-loading.md](image-loading.md#hidden-until-proven-dynamic-views-rung-pending)).
 - **Vault frames never wait.** A vault frame is always ready, so it never becomes a demand, and it is assigned its raw URL as it is.
 - **Moving on cancels nothing the worker holds.** When an `<img>`'s `src` changes mid-download, Chromium aborts the old request unless another client in the document holds that URL — the worker's `Image` does — and WebKit never aborts it.
 
@@ -415,10 +423,11 @@ A native `error` cannot tell a broken image from a dropped connection, so a work
 | The failed frame | What follows |
 |---|---|
 | Held by an element (`native`) | Deleted from `native` and deferred, with no fetch. An element that reported the failure put the frame in `brokenImageUrls`, which pick and ready check first; one that moved on leaves it to a background retry on the next claim. Neither depends on which `error` fires first |
-| Held by no element | `probeExternalImageStatus` asks the host for its HTTP status — see [External image status probe](#external-image-status-probe): `broken` marks it broken and splices it through `onBroken`, `transient` defers it. A demand that arrived while the probe ran takes its outcome, and its element streams the raw URL unless it is `broken` |
+| Held by no element | `probeExternalImageStatus` asks the host for its HTTP status — see [External image status probe](#external-image-status-probe): `broken` marks it broken and refills or splices it through `onBroken`, `transient` defers it. A YouTube frame skips the probe and splits on the missing-rung memo instead. A demand that arrived while the probe ran takes its outcome, and its element streams the raw URL unless it is `broken` |
 
-- **Slide covers mark, they do not splice.** A frame given raw to a Slide cover's element that then fails is marked broken by the navigator (`moveOnFromIncoming`, `watchShownFrame`) and stays in the set.
-- **Where splices come from now.** Background-prefetch failures, through the status probe's `broken`, and scrub-surface frame recovery (`setupFrameRecovery`).
+- **Slide covers mark, they do not splice.** A frame given raw to a Slide cover's element that then fails is marked broken by the navigator (`moveOnFromIncoming`, `watchShownFrame`) and gives its slot to the next reserve picture, or stays in the set when the reserve has nothing left.
+- **Where entries leave the set now: replaced from the reserve.** Every multi-image entry leaves through `createPreloadBrokenHandler`: background-prefetch failures (the status probe's `broken`, a known-dead YouTube video) through `reportBroken`, and scrub-surface frame recovery (`setupFrameRecovery`) through `spliceBroken`, for Slide and scrub covers alike. The handler replaces the entry at its index with the surface's refill (`nextReserveUrl()` over the card's reserve), and splices only when the refill returns null. The renderer builds one refill closure per surface (`createReserveRefill()`) and hands it to the broken handler and the navigator, so every site of one surface shares one bound of `MAX_MULTI_IMAGES` takes per draw.
+- **Scrub's all-broken branch** (`showFirstFrame`): after passing each broken entry to `onFrameBroken`, it searches again for the first unbroken entry and shows it when the set is not empty. With replace-in-place the set no longer empties, so without this the surface showed nothing although it held loadable reserve pictures.
 
 ## Navigation methods
 
@@ -458,16 +467,18 @@ The observer is built from `getOwnerWindow(el).IntersectionObserver`, so a popou
 
 ## External image status probe
 
-A native image `error` cannot tell a dead image from a dropped connection. When a worker's native load of a frame no element holds fails, `probeExternalImageStatus` asks the host for the frame's HTTP status through `requestUrl` (Obsidian API, bypasses CORS), so background preloading can splice a dead frame out of the card's set.
+A native image `error` cannot tell a dead image from a dropped connection. When a worker's native load of a frame no element holds fails, `probeExternalImageStatus` asks the host for the frame's HTTP status through `requestUrl` (Obsidian API, bypasses CORS), so background preloading can refill or splice a dead frame out of the card's set.
 
 - **It never shows a frame.** A picture that will not load natively is not shown, as in Obsidian's own embeds. The probe once copied the image's bytes into a same-origin `blob:` URL instead; measured on desktop and Android across 20 hosts, that copy rescued no real image, and it was removed with its byte-capped cache.
 - **HEAD first.** `requestUrl({ url, method: 'HEAD', throw: false })` learns the status without downloading the image. A host that answers HEAD with 405 or 501 does not support the method, which says nothing about the image, so the probe asks once more with GET and leaves its body unread.
 - **`throw: false` returns the status.** Without it, Obsidian's `requestUrl` rejects every status of 400 or above with an Error carrying a numeric `status`; with it, the status comes back on the response. A network failure — timeout, dropped connection, DNS — rejects without a status either way (desktop rejects with a bare string). A rejection that does carry a status is still read as the host's answer.
 - **Why a 2xx answer is not a verdict.** Some hosts refuse browser image requests yet answer `requestUrl`: browser image loads send `Sec-Fetch-Dest: image` and `Sec-Fetch-Site: cross-site`, `requestUrl` sends `Sec-Fetch-Dest: empty`, and neither sends `Referer` (measured). The image exists, but the engine will not load it.
 
+**YouTube frames skip the probe.** `loadPreloadUrl` never probes a ladder URL: the probe would ask about the set entry's own rung, which answers 404 for a video lacking it, and record a transient failure as a dead picture for the session (`brokenStatusUrls`). The worker's `false` splits on the missing-rung memo instead. When `mqdefault` is recorded missing for the video (`isThumbnailKnownDead()`) — a video without it has no rung of the ladder (measured, one that exists but has no thumbnail at all included) — the video is dead and the worker calls `reportBroken`, as a dead external picture is reported ahead of the user. Otherwise it is a network failure, and the frame is deferred with nothing remembered.
+
 | Answer | Outcome | What follows |
 |---|---|---|
-| Status 400 or above (after the GET retry for 405 and 501) | `broken` | Marked broken and spliced through `onBroken`; remembered for the plugin session |
+| Status 400 or above (after the GET retry for 405 and 501) | `broken` | Marked broken and refilled or spliced through `onBroken`; remembered for the plugin session |
 | Status below 400 | `transient` | Deferred to the next claim, which loads it natively again; remembered for the plugin session, so a probe after another failure answers `transient` without a request |
 | Rejection with no status | `transient` | Deferred to the next claim, which loads it natively again; nothing remembered, so a probe after another failure asks again, since the same request may succeed later |
 | Probe after unload, or answered after it | `transient` | Nothing recorded |
@@ -479,7 +490,7 @@ A native image `error` cannot tell a dead image from a dropped connection. When 
 | `transientStatusUrls` | `Set<string>` | URLs whose host answered a probe with a status below 400, answered `transient` for the plugin session without a request: the image exists, so a card claimed again would otherwise ask the host the same question after every native failure |
 | `isCleanedUp` | `boolean` | Set on unload, so a worker of the unloaded module sends no further request and a probe in flight records nothing |
 
-`brokenStatusUrls` outlives `brokenImageUrls`: a card's next draw clears its frames from `brokenImageUrls` and tries each natively again, and a frame the host already called dead is spliced again with no second request. A URL in `transientStatusUrls` changes nothing a card shows: its frame is still deferred and retried natively on each claim, only without the request.
+`brokenStatusUrls` outlives `brokenImageUrls`: a card's next draw clears its frames from `brokenImageUrls` and tries each natively again, and a frame the host already called dead is refilled or spliced again with no second request. A URL in `transientStatusUrls` changes nothing a card shows: its frame is still deferred and retried natively on each claim, only without the request.
 
 Only the workers call the probe, so it runs only for frames 1 onward whose native load failed — never for the image a card is already displaying, whose failure its element reports. Copying that image on every card load, before the probe existed, was measured and removed:
 
@@ -533,7 +544,7 @@ Abort behavior:
 1. **Single animation at a time.** `isAnimating` is a boolean, not a counter. `finishAnimation()` is idempotent (returns early if `!isAnimating`).
 2. **Broken frames skipped before navigation.** `firstUnbrokenIndex()` reads `brokenImageUrls`, and gives up after checking every entry or on landing back on the frame on screen.
 3. **Undo window cleared on any non-wrap navigation.** `lastWrapFromFirstTimestamp` is set only on First-to-Last wrap, nulled on all other navigations.
-4. **A prefetch failure removes a frame only when its status probe finds the image unusable** — an HTTP error status. A timeout or dropped connection leaves it in place, and a failed load of a frame an element holds is that element's to report: the Slide navigator marks it broken without splicing, and a scrub surface's frame recovery splices it.
+4. **A prefetch failure removes a frame only when its status probe finds the image unusable** — an HTTP error status — or, for a YouTube frame, when the missing-rung memo holds `mqdefault`. A timeout or dropped connection leaves it in place, and a failed load of a frame an element holds is that element's to report: the Slide navigator marks it broken and refills its slot, and a scrub surface's frame recovery refills or splices it. A removed frame's slot goes to the next reserve picture whenever the reserve has one.
 5. **Current image always has higher z-index.** Role classes (and thus z-index) are swapped only in `finishAnimation()`, never mid-animation.
 6. **Gesture accumulation reset on direction change.** `sign(deltaX)` change triggers immediate full reset — always intentional.
 7. **Decay phase recovery requires both 5+ events AND meaningful acceleration.** Both `WHEEL_DECAY_MIN_EVENTS` and `WHEEL_RESUME_RATIO`/`WHEEL_RESUME_DELTA` must be satisfied to detect a new gesture.

@@ -2,7 +2,7 @@
 title: Grid layout system
 description: CSS Grid column layout for card views. Render pipeline, guard system, virtual scrolling, committed-row lock mount ordering, and the scroll pin that holds the view still while rows resize.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Grid layout system
 
@@ -76,7 +76,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 | `LastGroupState`       | `key: string \| undefined`, `container: HTMLElement \| null` | Tracks last-used group container for batch append.        |
 | `ScrollThrottleState`  | `listener: (() => void) \| null`, `timeoutId: number \| null` | Infinite scroll throttle bookkeeping.                    |
 | `SortState`            | `isShuffled: boolean`, `order: TFile[]`, `lastMethod: string \| null` | Shuffle/sort persistence state, held by `CardViewShared` for both views. `order` is written only through the `shuffledOrder` setter, which bumps `shuffleGeneration` for the render hash. |
-| `CardNavMemory`        | `tabStopIndex: number`, `hoveredCard: HTMLElement \| null` | Where Tab re-enters the view and which card holds hover intent, held by `CardViewShared` as `cardNavMemory`. See [keyboard-nav.md](keyboard-nav.md#cardnavmemory). |
+| `CardNavMemory`        | `lastFocusedPath: string \| null`, `hoveredCard: HTMLElement \| null` | The note a card last took focus on, which keeps the tab stop while it shows in the pane, and which card holds hover intent, held by `CardViewShared` as `cardNavMemory`. See [keyboard-nav.md](keyboard-nav.md#cardnavmemory). |
 
 ### Key maps and collections on `DynamicViewsGridView`
 
@@ -139,7 +139,7 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 
 `onDataUpdated()` → `queueMicrotask()` → `processDataUpdate()`
 
-1. `applyCssOnlySettings()` — set CSS variables (`textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`) and CSS classes (`posterDisplayMode`, `imageFit`) directly on container. Bypasses throttle for instant feedback.
+1. `applyCssOnlySettings()` — set CSS variables (`textPreviewLines`, `titleLines`, `imageRatio`, `imageSize`) and CSS classes (`imageDisplayMode`, `imageFit`) directly on container. Bypasses throttle for instant feedback.
 2. Read settings with stale-config fallback (`lastRenderedSettings`), normalize property names. (For the full resolution chain, stale config guards, and sparse storage, see [settings-resolution.md](settings-resolution.md).)
 3. Apply per-view CSS classes and variables (`applyViewContainerStyles`).
 4. Compute `renderHash` via `computeRenderHashes()` (`change-detection.ts`) — settings + display settings + Property color tokens + sort + group order + formulas + shuffle + properties, no entry data. The fold set comes back beside it as `collapsedHash`, compared against `lastCollapsedHash` rather than hashed, since a surgical fold is drawn without a full render. Entry churn is detected by `detectEntryChanges()` alone, and recorded by `commitMtimes()` (order or path set changed) or `applyMovedMtimes()` (only mtimes moved) in the same module. See [config-reactivity.md](config-reactivity.md).
@@ -161,11 +161,11 @@ Tracks render versioning and change detection hashes to skip no-op re-renders.
 
 ### 2. Content update fast path (`updateCardsInPlace`)
 
-Triggered when file **content** changed (mtime differs) but file paths and settings are unchanged.
+Triggered when file **content** changed (mtime differs) or a shown formula result moved with no edit, while file paths and settings are unchanged.
 
 **Detection** (`chooseRenderPath()` returns `in-place`):
 
-1. `changedPaths.size > 0` — at least one file has a new mtime.
+1. `changedPaths.size > 0` — at least one file has a new mtime, or a shown formula result that moved (`addFormulaResultChanges()`).
 2. `renderHash === lastRenderHash` — no other change shares the update: a forced full render (`invalidateRender()`), a shuffle, a display setting or a group order change takes the full render even with a note edit in it. `!settingsChanged` and `!formulasChanged` are checked too.
 3. `collapsedHash === lastCollapsedHash` — the fold set is the one drawn. A fold drawn surgically is claimed, so the edit after it stays on this path; one changed without being drawn takes the full render.
 4. `changedCardsKeepGroups()` — every changed card in the loaded window still belongs to the groups it is drawn in. The flat order follows the sort alone, so a note edited into another group under a sort that ignores the group-by property passes the order check below and would stay under its old heading.
@@ -200,15 +200,15 @@ Triggered when only property **order** changed (not the set of properties, not a
 
 1. `settingsChanged` — settings hash differs from last render.
 2. `propertySetUnchanged` — sorted property names hash unchanged (same properties, different order).
-3. `!settings.invertPropertyPairing` — pairing is position-dependent; reorder changes row count.
-4. `renderHashExcludingOrder === last` — every render hash input except the property order, `titleProperty` and `subtitleProperty` included. A display setting, Property color, shuffle or group order change processed in the same update as a reorder fails it and takes the full render, since this path redraws property rows alone and then claims `renderHash`. So does a forced full render: `invalidateRender()` clears the stored value.
+3. `!settings.invertPairingForProperty` — pairing is position-dependent; reorder changes row count.
+4. `renderHashExcludingOrder === last` — every render hash input except the property order, `titleProperty` and `subtitleProperty` included, and of the order which rows sit above the title and above the text preview (`titleSplitKey()`), so a move across either takes the full render (see [config-reactivity.md](config-reactivity.md#renderhashexcludingorder)). A display setting, Property color, shuffle or group order change processed in the same update as a reorder fails it and takes the full render, since this path redraws property rows alone and then claims `renderHash`. So does a forced full render: `invalidateRender()` clears the stored value.
 5. `collapsedHash === lastCollapsedHash` — a fold set not drawn rides in no render hash, so it is compared on its own.
 6. `orderUnchanged && changedPaths.size === 0` — no file additions, removals, modifications or reorders. The order, not just the path set: this path keeps the cards where they are, and `commitMtimes()` has already recorded a new entry order.
 
 **Execution**:
 
 1. For each `VirtualItem` (including unmounted): rebuild `CardData` via `basesEntryToCardData()` (preserves cached `textPreview`/`imageUrl`). Update properties DOM only for mounted cards (`if (item.el)`).
-2. Update properties DOM in-place (`rerenderProperties()`) — title and subtitle are left untouched.
+2. Update properties DOM in-place (`rerenderProperties()`) — title and subtitle are left untouched — then re-derive the card's structural classes (`resyncCardStructure()`), since the rebuild destroys the row carrying the URL clearance mark.
 3. Reinitialize scroll gradients (property widths may have changed).
 4. Restore scroll position.
 
@@ -574,7 +574,7 @@ Measured failures of the model correction alone, which the pin replaced:
 - **Keys stamp only when unconsumed**: `onUnconsumedScrollKey`, a bubble-phase listener on the document, sets `keyScrollAt` for an edge key or a `SCROLL_KEYS` key whose `defaultPrevented` is still false. The card handlers run before it, in the target phase, and consume the arrow keys, Enter and Space, so a press that moves the ring holds no writes unless its reveal scrolls: stamped from the key, one that scrolled nothing held them for the whole `KEY_SCROLL_MAX_MS`, with no `scrollend` to close it. Left and Right never stamp from the key, since nothing scrolls on them natively.
 - **Reveals report their own**: A reveal calls its `onSmoothScroll` report — `ArrowNavigationInputs.onSmoothScroll` for an arrow press, `revealIfClipped()`'s for the delete restore — with each scroller a smooth scroll it issues moves, and `noteRevealScroll()` stamps `keyScrollAt` when that is this view's pane, so the guard never infers from key names which reveals animate.
 - **Scroll sources**: `onScrollKey`, a capture-phase listener, stamps `edgeKeyAt` for edge keys and `scrollInputAt` for step keys whether or not a card consumes them, for `isEdgeJump()`.
-- **Own keys only**: A key stamps only when it targets `body` (the pane clicked, no card focused) or an element inside this view's own leaf (`isOwnKeyTarget()`), since a key aimed at the file explorer, a Reading view or another card view scrolls nothing here. A key whose target sits in an `input`, `textarea`, `[contenteditable]` or `.cm-editor` does not stamp `keyScrollAt` either, since typing in an editor animates no card view.
+- **Own keys only**: A key stamps only when it targets `body` (the pane clicked, no card focused) or an element inside this view's own leaf (`isOwnKeyTarget()`), since a key aimed at the file explorer, a Reading view or another card view scrolls nothing here. A key whose target itself edits text (`isEditableKeyTarget()`: a form field, or inside an editable `contenteditable` region, never a `contenteditable="false"` widget such as a base in a Live Preview note) does not stamp `keyScrollAt` either, since typing in an editor animates no card view.
 - **Close**: The pane's `scrollend` sets `scrollEndAt`. A key scroll counts as running while `keyScrollAt > scrollEndAt` and less than `KEY_SCROLL_MAX_MS` has passed since the stamp — a key that scrolls nothing fires no `scrollend`, which is why a reveal's scroll to where the pane already sits is not reported. Home, End and Page Up/Down take 140–200ms in Chromium.
 - **What it holds back**: The pin, Grid's model correction, and Masonry's `remeasureAndReposition()` write.
 
@@ -740,11 +740,16 @@ Cards use CSS Grid for automatic flow-based positioning:
 ```
 .card (flex-direction: column, height: 100%)
   ├── .card-content (flex-grow: 1)
+  │   ├── .card-lead (flex-shrink: 0, no flex-grow — rows above the title, when any)
+  │   │   ├── .card-properties-top
+  │   │   ├── .card-previews (when the text preview property is above the title)
+  │   │   └── .card-properties-bottom
   │   ├── .card-title-area (title, subtitle)
   │   └── .card-body (flex-grow: 1)
   │       ├── .card-cover-wrapper / .card-previews
   │       ├── .card-properties-top
   │       └── .card-properties-bottom (margin-top: auto → pushed to bottom)
+  ├── .card-title-url-icon (absolute, pinned to the card's top-right corner)
   └── [cover-bottom variants]
 ```
 
@@ -836,7 +841,7 @@ See [keyboard-nav.md](keyboard-nav.md) for the full architecture. Arrow keys nav
 5. **`collapsedGroups` is loaded once from persistence.** First render loads from the per-device group fold store (`loadGroupFolds()`, keyed by base path and view name); thereafter the in-memory `Set` is authoritative. Reloading on every `onDataUpdated` would wipe state due to plugin-settings-triggered callbacks with stale persistence.
 6. **Container height is preserved during DOM wipe.** `--dynamic-views-preserve-height` sets `min-height` before clearing the container, preventing the scroll parent from resetting scroll position.
 7. **Virtual scrolling replaces content visibility.** Grid uses full virtual scrolling (mount/unmount) with a content-hidden intermediate tier on desktop. Mobile skips the content-hidden tier entirely (WebKit enters infinite reflow loops with IO-toggled `content-visibility: hidden` — see `ios-webkit-quirks.md` — and on Android it cost flick smoothness), relying on single-tier mount/unmount only, enforced by the `!Platform.isMobile` guard in `syncVirtualScroll`. The `content-hidden` class and the inline `contain-intrinsic-height` are removed from keyboard navigation targets before focusing, through `CardViewShared.unhideFocusTarget()`.
-8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `thumbnailSize`, `posterDisplayMode`, and `imageFit` changes.
+8. **CSS-only settings bypass the render pipeline.** `applyCssOnlySettings()` runs before throttle and hash comparison, setting CSS variables and classes directly for instant feedback on `textPreviewLines`, `titleLines`, `imageRatio`, `imageSize`, `imageDisplayMode`, and `imageFit` changes.
 9. **Viewport fill must be checked after any operation that changes content height.** Five call sites ensure `checkAndLoadMore` runs: scroll listener, post-batch chain (version-guarded — aborted batches must NOT chain), post-height-preservation removal, renderHash early-exit, and post-card-remeasure. Without these, a viewport that becomes underfilled (from a settings change or CSS-only card shrinkage) stalls infinite scroll permanently. No update cuts a batch chain short: one arriving while a batch holds `isLoading` or a full render is pending waits and replays after, and no batch starts while a full render is pending.
 10. **`hasUserScrolled` gates virtual scroll activation.** Initial render mounts all cards for measurement. Virtual scrolling (unmounting far cards) activates only after first user scroll, matching the mount-all-then-cull pattern.
 11. **`isLayoutBusy` prevents concurrent layout operations.** Set during batch append, column-change reflow, and group expand. `syncVirtualScroll` skips when busy; `cardResizeObserver` defers via `cardResizeDirty` flag.

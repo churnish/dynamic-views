@@ -2,7 +2,7 @@
 title: Config reactivity
 description: How config changes propagate from onDataUpdated through dirty-checking, render hash comparison, and the CSS fast-path to re-render decisions — covers all hash inputs (formula edits included), the drawn fold set the surgical collapse and expand record, formula results that change with no edit, stale config guards, incremental update paths, plugin settings reactivity, the updates that wait for a batch or a pending full render, and the rebuild of views a plugin reload leaves stale.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 # Config reactivity
 
@@ -83,17 +83,17 @@ Obsidian calls `onDataUpdated()` on the view instance whenever the `.base` file 
 |---|---|
 | `textPreviewLines` | `--dynamic-views-text-preview-lines` |
 | `imageRatio` | `--dynamic-views-image-aspect-ratio` |
-| `thumbnailSize` | `--dynamic-views-thumbnail-size` |
-| `posterDisplayMode` | `.poster-mode-fade` / `.poster-mode-overlay` class toggle |
+| `imageSize` | `--dynamic-views-thumbnail-size` |
+| `imageDisplayMode` | `.poster-mode-fade` / `.poster-mode-overlay` class toggle |
 | `tint` | `.tint-dark` / `.tint-light` / `.tint-adapt` class toggle |
 | `imageFit` | `.image-fit-crop` / `.image-fit-contain` class toggle |
 | `subtitlePosition` | `.dynamic-views-subtitle-position-above` / `-below` class toggle, which flips flex `order` inside `.card-title-block` |
 | `rightSidePropertyPosition` | `.dynamic-views-paired-property-left` / `-column` / `-right` class toggle, which re-lays out every pair. Both views diff it across `applyCssOnlySettings()` and run a gradient pass when it moved, since no render follows to re-read which rows overflow |
-| `cardShadowHoverOnly` | `.dynamic-views-card-shadow-hover-only` class toggle, which drops the resting shadow from every card not interacting. The fast path tests the raw value against `true`, so an absent key writes the class off, the default |
+| `showShadowOnHoverOnly` | `.dynamic-views-card-shadow-hover-only` class toggle, which drops the resting shadow from every card not interacting. The fast path tests the raw value against `true`, so an absent key writes the class off, the default |
 
 These are excluded from the settings hash so they don't trigger a full DOM rebuild.
 
-`applyCssOnlySettings()` also handles `titleLines` (sets `--dynamic-views-title-lines` + `title-single-line` class), `subtitleLines` (sets `--dynamic-views-subtitle-lines` + `subtitle-scroll` class) and `posterInteractToShowDetails` (toggles `poster-static` class with clipping logic). These are NOT in `CSS_ONLY_SETTINGS_KEYS` — they remain in the render hash and trigger a full re-render too, but the CSS is applied eagerly for instant visual feedback.
+`applyCssOnlySettings()` also handles `titleLines` (sets `--dynamic-views-title-lines` + `title-single-line` class), `subtitleLines` (sets `--dynamic-views-subtitle-lines` + `subtitle-single-line` class) and `interactToShowDetails` (toggles `poster-static` class with clipping logic). These are NOT in `CSS_ONLY_SETTINGS_KEYS` — they remain in the render hash and trigger a full re-render too, but the CSS is applied eagerly for instant visual feedback.
 
 ## Settings reading: `readBasesSettings()`
 
@@ -110,7 +110,7 @@ See `settings-resolution.md` for the full merge pipeline and type coercion rules
 Obsidian fires duplicate `onDataUpdated()` callbacks ~150-200ms later with stale cached values. Two enum fields have fallback guards to prevent visual flicker:
 
 - **`imageFormat`**: Validated against `['thumbnail', 'cover', 'poster', 'backdrop']`. If stale/invalid → falls back to `previousSettings.imageFormat`, then to the default.
-- **`propertyNamePosition`**: Validated against `['hide', 'inline', 'above']`. Same fallback chain.
+- **`propertyNames`**: Validated against `['hide', 'inline', 'above']`. Same fallback chain.
 
 The caller passes `this.lastRenderedSettings` as the fallback source, which stores the last successfully resolved settings.
 
@@ -157,7 +157,13 @@ It decides whether a full render drops the text preview and image caches and, pa
 
 ### `renderHashExcludingOrder`
 
-`settingsHashExcludingOrder` plus `propertyLabels` and components 4–9 above: every render hash input except the property order. A pure reorder moves `renderHash` but not this hash, which is how both views detect a reorder-only change (`renderState.lastRenderHashExcludingOrder`, recorded beside `lastSettingsHashExcludingOrder`). The labels ride here although `settingsHashExcludingOrder` leaves them out, so a rename sharing an update with a reorder keeps it off the reorder path.
+`settingsHashExcludingOrder` plus `propertyLabels`, components 4–9 above and the title split key: every render hash input except the property order, and of the order only which rows sit above the title and the text preview. A pure reorder within those moves `renderHash` but not this hash, which is how both views detect a reorder-only change (`renderState.lastRenderHashExcludingOrder`, recorded beside `lastSettingsHashExcludingOrder`). The labels ride here although `settingsHashExcludingOrder` leaves them out, so a rename sharing an update with a reorder keeps it off the reorder path.
+
+**The title split key** (`titleSplitKey()`, appended to this hash only — `renderHash` already carries the whole order): from `titleSplitRow()`, the row names before `CardData.titleRow` without the subtitle's, sorted and joined with `\0`, or `''` when the title is first or absent; then `\0\0` and the row names before the text preview property's row, sorted, leaving out the title, subtitle and text preview properties, read off the settings (importing `getPropertiesRenderedElsewhere` from `shared-renderer.ts` would make an import cycle), `''` when the order holds no text preview property. A reorder within those sets keeps the fast path; one across the title or the text preview takes the full render:
+
+- **Across the title**: `rerenderProperties()` neither creates nor removes `.card-lead` nor moves `.card-previews`, so the fast path would leave rows on the wrong side of the title. Moving the title itself, or a smart timestamp title across a row, changes the set too. The subtitle's place decides nothing, so moving it across the title keeps the fast path, while the text preview's name stays in, since it moves the previews into or out of the lead.
+- **Across the text preview**: the move changes card height with side by side on (+24.9px measured), with a URL property at phone sizes, through the URL button's block reserve and the text preview rewrapping (0 or +15px), and with names above, where the body's 8px gap gives way to the container's 12px (4px, up to 19px at phone sizes with a URL). Unmounted cards would keep stale heights, and a full render for every such move is simpler than gating it.
+- **Inverted properties** already keep every reorder off the fast path (`invertPairingForProperty`).
 
 It replaced `settingsHashExcludingOrder` in that gate because `updatePropertyOrder()` redraws only the property rows of mounted cards and then claims `renderHash`. Gated on the settings hash alone, a reorder processed in the same update as a display setting, a Property color, a shuffle or a group order change — a throttle trailing call, a hidden-view or `isLoading` replay, a batched `.base` edit — took the reorder path, and the other change was lost. A forced full render (a popout move recreating observers, fold-all, a hidden-view replay) fails the gate too: `invalidateRender()` clears `lastRenderHashExcludingOrder`, so a reorder processed in the same update cannot downgrade it to a row rewrite. A fold set not drawn rides in no render hash, so the gate compares it on its own.
 
@@ -295,15 +301,15 @@ Surgically updates only the changed cards:
 
 ### Property reorder (`updatePropertyOrder`)
 
-**Conditions** (the third arm of `chooseRenderPath()`): `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPropertyPairing` AND `orderUnchanged` AND `changedPaths.size === 0` AND `!formulasChanged` AND `collapsedHash === lastCollapsedHash` AND `renderHashExcludingOrder` unchanged.
+**Conditions** (the third arm of `chooseRenderPath()`): `settingsChanged` AND `propertySetUnchanged` AND `!settings.invertPairingForProperty` AND `orderUnchanged` AND `changedPaths.size === 0` AND `!formulasChanged` AND `collapsedHash === lastCollapsedHash` AND `renderHashExcludingOrder` unchanged.
 
 The last two conditions keep every other render input that shares the update — a display setting, a Property color, a shuffle, a group order change, a fold set not drawn, a forced full render — on the full render, since this path redraws property rows alone and then claims `renderHash`. See [`renderHashExcludingOrder`](#renderhashexcludingorder).
 
 `orderUnchanged`, not just the path set: the same notes in a new order with no mtime moved (a sort on a `this` or `now()` formula) would otherwise keep the cards where they are, and `commitMtimes()` has already recorded the new order, so no later update would see it.
 
-The `invertPropertyPairing` guard is necessary because pairing inversion is position-dependent — reordering properties changes which pairs get inverted, affecting card height.
+The `invertPairingForProperty` guard is necessary because pairing inversion is position-dependent — reordering properties changes which pairs get inverted, affecting card height.
 
-Rebuilds `CardData` for every loaded card and re-renders the property rows of mounted cards without full re-render — title and subtitle are left untouched, and card heights are invariant under property reorder (when pairing inversion is off).
+Rebuilds `CardData` for every loaded card and re-renders the property rows of mounted cards without full re-render — title and subtitle are left untouched, and card heights hold under a reorder within the rows above the title and within the rows above the text preview (when pairing inversion is off): a move across either takes the full render through the title split key (see [`renderHashExcludingOrder`](#renderhashexcludingorder)). After each card's rows, `resyncCardStructure()` re-derives its structural classes: the rebuild destroys the row carrying the URL clearance mark, and would leave `has-properties-bottom` as the old rows set it.
 
 ## Plugin settings reactivity
 
@@ -316,7 +322,7 @@ Display settings (a typed `DisplaySettings` slice of `PluginSettings` — see `t
    - A key in `RENDERED_DISPLAY_KEYS` (`anyChangeIsRenderedDisplay()`) → drops the cached text previews (`contentCache.textPreviews`), which carry formatted timestamps, the omit rule and the List separator a list text preview was joined with, since a rendered display key moves `renderHash` via `displayHash` alone, never a settings hash, whose change beyond the property list is what the cache wipe normally rides on.
    - A key in `CSS_ONLY_PLUGIN_KEYS` (`anyChangeIsCssOnly()`) → `remeasureTextMetrics()` (re-clamps text previews, then re-clips poster cards), since the page-level listener above has already written the new styles and no render will follow to pick up the moved metrics.
    - `onDataUpdated()` runs afterward in a shown pane — even for a CSS-only change, since that is what runs Masonry's underfill check (its scroll resize observer ignores height decreases).
-   - `truncatePropertyValues` → the gradient pass over the container, after the update.
+   - `truncateLongProperties` → the gradient pass over the container, after the update.
 
 ### Template changes
 
@@ -349,7 +355,7 @@ An in-place reload of the plugin — an update, its settings toggle, the CLI's `
 - The render hash carries NO entry data. Any new early-exit condition MUST consult `detectEntryChanges()` output, never the hash, to learn about entry churn.
 - A formula edit reaches `renderHash` through `formulasKey` only, never `settingsHash`, and drops the content caches without resetting the batch or scroll.
 - A formula result that changes with no edit reaches the cards through `changedPaths`, never a hash — and only from an entry object Bases replaced, since results are cached per entry.
-- Stale config guards only protect `imageFormat` and `propertyNamePosition` — other enum settings are not known to produce stale callbacks.
+- Stale config guards only protect `imageFormat` and `propertyNames` — other enum settings are not known to produce stale callbacks.
 - A rendered display key change reaches `renderHash` through `displayHash` only, never `settingsHash` — routing it through `settingsHash` instead would drop every image outcome and, in a view scrolled past its first batch, reset `virtualItemCount` and `scrollTop` to 0.
 - A color setting's Property transition reaches `renderHash` through `colorPropertyHash` only, never `settingsHash`, for the same reason.
 - `updatePropertyOrder()` runs only while `renderHashExcludingOrder` is unchanged: every render hash component except the property order MUST feed it, or a change sharing an update with a reorder is lost.

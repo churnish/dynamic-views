@@ -1,8 +1,8 @@
 @use 'sass:list';
 
-// Shared color-preset list, card color defaults and the Property arms' gating rule.
+// Shared color-preset list, card color defaults, the Property arms' gating rule, and the dark-veil card selectors with the stock dark palette they fall back to.
 //
-// Consumed by the card background loop, the shadow color preset loop and its gate (all three in card/_core.scss), the border hue arms (card/_border-colors.scss), both mixins in _property-colors.scss, and the view background preset loop and both of its gates (_grid-masonry-shared.scss). Every consumer must offer the same colors in the same order, so the list lives here rather than being repeated — adding a color is then a one-line change that reaches all of them.
+// The preset list is consumed by the card background loop, the shadow color preset loop and its gate (all three in card/_core.scss), the border hue arms (card/_border-colors.scss), both mixins and the card preset palette in _property-colors.scss, and the view background preset loop and both of its gates (_grid-masonry-shared.scss). Every consumer must offer the same colors in the same order, so the list lives here rather than being repeated — adding a color is then a one-line change that reaches all of them. The dark-veil selectors and stock dark palette are consumed by the card preset palette in _property-colors.scss.
 //
 // Mirrors THEME_COLOR_PRESETS in src/core/preset-values.ts, with accent first. No compile step links the two, so a theme color added there needs its name added here too, or the setting offers it and paints nothing.
 //
@@ -29,3 +29,22 @@ $hue-presets: ();
 // The surface and border a card paints with its setting at the default — Flat and Faint, VIEW_DEFAULTS.cardBackgroundColor and cardBorderColor in src/constants.ts. Read at every default and fallback site, so changing either default is one edit here.
 $card-background-default: var(--dynamic-views-background-primary);
 $card-border-default: var(--dynamic-views-background-modifier-border);
+
+// Cards whose text sits over a dark veil whatever the app's mode is: the forced Dark tint of each over-image format. Mirrors the tint-dark text re-point arms in card/_poster.scss and card/_backdrop.scss character for character, so a format or mode added there needs its selector here. tint-adapt needs none: it is dark only under body.theme-dark, where the live palette is already dark.
+$dark-veil-cards:
+  '.dynamic-views.tint-dark.poster-mode-fade .card.image-format-poster.has-poster',
+  '.dynamic-views.tint-dark.poster-mode-overlay .card.image-format-poster.has-poster:not(.has-image-icon):not(.has-image-emoji)',
+  '.dynamic-views.tint-dark .card.image-format-backdrop.has-backdrop';
+
+// Stock dark-theme values (Obsidian 1.15.1 theme-dark) of the presets, keyed as in $preset-colors: the fallbacks for the probe's --dynamic-views-dark-* values, rendered before its first run. Values quoted so Sass emits them as written instead of re-serializing a color.
+$dark-stock-palette: (
+  'accent': 'hsl(255, 89.76%, 75.9%)',
+  'red': '#fb464c',
+  'orange': '#e9973f',
+  'yellow': '#e0de71',
+  'green': '#44cf6e',
+  'cyan': '#53dfdd',
+  'blue': '#027aff',
+  'purple': '#a882ff',
+  'pink': '#fa99cd',
+);

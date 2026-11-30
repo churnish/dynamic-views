@@ -2,7 +2,7 @@
 title: SCSS organization
 description: SCSS partial structure, loading order rationale, dependency relationships, and file categories — documents the stylesheet architecture and why partials are organized as they are.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-11-30
 ---
 # SCSS organization
 
@@ -61,9 +61,9 @@ The image viewer overlay — fixed-position, full-screen, appended to `body`. Lo
 
 ### Card internals (`card/_core`, `card/_border-colors`, `card/_previews`, `card/_title-area`, `card/_url-button`)
 
-Card container structure: flexbox layout, padding, backgrounds, borders, fade-in animation, content spacing, thumbnail sizing, text preview truncation, and header layout. `card/_border-colors` holds the card border color presets, gated on the view container. These are format-agnostic — they apply to all cards regardless of image format.
+Card container structure: flexbox layout, padding, backgrounds, borders, fade-in animation, content spacing (the lead above the title included), thumbnail sizing, text preview truncation, and header layout. `card/_border-colors` holds the card border color presets, gated on the view container. These are format-agnostic — they apply to all cards regardless of image format.
 
-`card/_url-button` carries everything that paints or positions the URL button, and must load immediately after `card/_title-area` — several of its rules tie with title-area rules on specificity, so the relative order of the two files is load-bearing. The title area keeps the layout the URL button forces on it: its icon strip and the `.card-body` give-backs.
+`card/_url-button` carries everything that paints, positions or makes room for the URL button: its glyph, its pinned position on `.card`, and the reserve the card's first visible element takes beside it (the URL clearance marks), zeroed where the corner is on an image. The title area carries no URL layout: the button is a child of `.card`, so no title area exists for it, and the old icon strip and `.card-body` give-backs are gone. `card/_url-button` loads after `card/_title-area` to keep the two adjacent; none of its rules ties with a title-area rule on a property both set, so their order is not load-bearing.
 
 ### Image formats (`card/_cover*`, `card/_image`, `card/_backdrop`, `card/_poster`, `card/_image-color`, `card/_multi-image`)
 
@@ -93,11 +93,11 @@ Many partials contain selectors gated on `body.dynamic-views-*` classes. These a
 
 ### Sass module dependency
 
-Several partials `@use` one another for shared Sass values and mixins, alongside the built-in `sass:list`/`sass:string` modules `_property-colors.scss` imports for its `@mixin color-setting()` generator:
+Several partials `@use` one another for shared Sass values and mixins, alongside the built-in `sass:list`/`sass:map`/`sass:string` modules `_property-colors.scss` imports for its `@mixin color-setting()` generator and card preset palette:
 
-- `_color-presets.scss` — the shared `$preset-colors` list — is used by `_property-colors.scss`, `_grid-masonry-shared.scss` and `card/_core.scss`.
+- `_color-presets.scss` — the shared `$preset-colors` list, plus the `$dark-veil-cards` selectors and the `$dark-stock-palette` fallbacks the card preset palette in `_property-colors.scss` re-points dark-veil cards with — is used by `_property-colors.scss`, `_grid-masonry-shared.scss`, `card/_core.scss` and `card/_border-colors.scss`.
 - `_selectors.scss` — the shared `plugin-view` mixin and `$bases-leaf` selector — is used by `_container.scss`, `_hover-and-touch.scss`, `_grid-masonry-shared.scss`, `_masonry-view.scss` and `card/_core.scss`.
-- `card/_url-button-selectors.scss` — the shared URL button selector variables — is used by `card/_title-area.scss` and `card/_url-button.scss`.
+- `card/_url-button-selectors.scss` — the shared URL button selector variables, marking the cards whose corner is on an image — is used by `card/_url-button.scss`.
 - `card/_backdrop.scss` exports `@mixin overlay-text-colors()`, reused by `card/_poster.scss` for its own tint text colors.
 
 `_color-presets.scss`, `_selectors.scss` and `card/_url-button-selectors.scss` emit no CSS of their own, so `@use`-ing them cannot disturb the cascade order `main.scss` establishes. `card/_backdrop.scss` does emit CSS, but `main.scss` already loads it before `card/_poster.scss`, so the `@use` inside `_poster.scss` pulls in the mixin only — the module's own CSS keeps the position `main.scss` gave it.
