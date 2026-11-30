@@ -19,9 +19,9 @@ dynamic-views/
 │   ├── plugins/
 │   │   ├── graph-neighbors/          # Local Quartz component plugin: marks pages with no links to or from other pages, whose graph the stylesheet hides
 │   │   ├── explorer-menu-width/      # Local Quartz component plugin: closes the phone menu on narrowing to phone width and shows the page list on widening, which Quartz decides only at page load
-│   │   ├── explorer-folds/            # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does, overriding the folds Quartz restores from the browser, and stops Quartz scrolling the page to the current page's row on load
+│   │   ├── explorer-folds/           # Local Quartz component plugin: opens only the folder holding the current page and folds the rest, as Obsidian Help's sidebar does (Quartz cannot find a page's folder through its permalink), keeping the page list's place across page changes and the current page's row in view
 │   │   ├── graph-look/               # Local Quartz component plugin: draws the local graph (in the sidebar or enlarged) and the global graph as Obsidian Help draws its own (sizes, colors, label font, hover highlighting, eased fades, the global graph's layout, recoloring on a theme change instead of redrawing), hooked into Quartz's graph by prepare-quartz.sh
-│   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global or enlarged local graph, when its box changes width, as after widening a window that loaded with the graph hidden
+│   │   ├── graph-redraw/             # Local Quartz component plugin: redraws the local graph, or the open global or enlarged local graph, when its box changes width, as when the window is resized with the global graph open
 │   │   ├── heading-link-copy/        # Local Quartz component plugin: a heading's link button copies its link instead of scrolling to it
 │   │   ├── image-viewer/             # Local Quartz component plugin: Obsidian Help's image viewer for pictures in the page text (grows out of the picture, steps through the page's pictures, zoom, pan, touch gestures), its styles in the component's own CSS
 │   │   ├── language-switcher/        # Local Quartz component plugin: Obsidian Help's language menu (English only), hand-written dist/index.js

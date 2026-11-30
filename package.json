@@ -22,6 +22,7 @@
   "knip": {
     "ignore": [
       "archive/**",
+      "help/plugins/**",
       "styles/**"
     ],
     "ignoreDependencies": [
