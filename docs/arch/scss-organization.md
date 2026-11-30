@@ -61,7 +61,7 @@ The image viewer overlay — fixed-position, full-screen, appended to `body`. Lo
 
 ### Card internals (`card/_core`, `card/_border-colors`, `card/_previews`, `card/_title-area`, `card/_url-button`)
 
-Card container structure: flexbox layout, padding, backgrounds, borders, fade-in animation, content spacing (the lead above the title included), thumbnail sizing, text preview truncation, and header layout. `card/_border-colors` holds the card border color presets, gated on the view container. These are format-agnostic — they apply to all cards regardless of image format.
+Card container structure: flexbox layout, padding, backgrounds, borders, content spacing (the lead above the title included), thumbnail sizing, text preview truncation, and header layout. `card/_border-colors` holds the card border color presets, gated on the view container. These are format-agnostic — they apply to all cards regardless of image format.
 
 `card/_url-button` carries everything that paints, positions or makes room for the URL button: its glyph, its pinned position on `.card`, and the reserve the card's first visible element takes beside it (the URL clearance marks), zeroed where the corner is on an image. The title area carries no URL layout: the button is a child of `.card`, so no title area exists for it, and the old icon strip and `.card-body` give-backs are gone. `card/_url-button` loads after `card/_title-area` to keep the two adjacent; none of its rules ties with a title-area rule on a property both set, so their order is not load-bearing.
 

@@ -65,7 +65,7 @@ Current mount zone on mobile: viewport ± 1× pane height. With poster images as
 
 Reduces mounted cards from ~34 to ~20-24, cutting decoded image memory proportionally.
 
-**Tradeoff**: More visible card pop-in during fast scroll. Poster cards already have fade-in animation, so visual impact may be minimal.
+**Tradeoff**: More visible card pop-in during fast scroll.
 
 ### 5. JS-computed visibility tiers (replace broken IO)
 

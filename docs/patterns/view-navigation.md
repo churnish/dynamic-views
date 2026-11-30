@@ -135,7 +135,6 @@ leaf.view.containerEl.querySelectorAll('.dynamic-views .card').length
 | `compact-mode` | Compact card layout |
 | `compact-stacked` | Compact with stacked layout |
 | `content-hidden` | Card content hidden (content-visibility) |
-| `card-fade-in` | Fade-in animation class |
 | `image-has-pixels` | The card image has painted its first rows; lifts the fade and sets the known ratio before `image-ready` |
 | `image-ready` | Cover/thumbnail image loaded |
 | `multi-image` | On `.card-cover`/`.card-thumbnail` — scrubbable multi-image surface |

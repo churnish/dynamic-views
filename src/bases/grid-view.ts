@@ -224,8 +224,6 @@ export class DynamicViewsGridView extends CardViewShared {
   private isMountRemeasuring = false;
   private frameMountCount: number = 0;
   private newlyMountedEls: HTMLElement[] = [];
-  /** Set while a windowed re-render or a large group expansion mounts its window. mountVirtualItem fades every mount in from transparent, and those cards must paint at once, as a full render's do; back/forward restore keeps the fade. */
-  private suppressMountFadeIn = false;
   private lastMeasuredCardWidth = 0;
   private cardVerticalPadding: number | null = null;
   // WebKit momentum mitigation state (all gated on this.measureLane)
@@ -487,12 +485,7 @@ export class DynamicViewsGridView extends CardViewShared {
     // After the finally: inside the busy window onMountRemeasure would defer, leaving the window's cards height-locked
     if (windowedExpand) {
       this.hasUserScrolled = true;
-      this.suppressMountFadeIn = true;
-      try {
-        this.mountDeferredCards();
-      } finally {
-        this.suppressMountFadeIn = false;
-      }
+      this.mountDeferredCards();
     }
     // Immediate cull: expanding a large group can dump many cards into DOM
     if (this.hasUserScrolled) this.syncVirtualScroll();
@@ -1880,12 +1873,7 @@ export class DynamicViewsGridView extends CardViewShared {
         if (windowedRender) {
           this.hasUserScrolled = true;
           this.refreshGroupOffsets();
-          this.suppressMountFadeIn = !useDeferredMount;
-          try {
-            this.mountDeferredCards();
-          } finally {
-            this.suppressMountFadeIn = false;
-          }
+          this.mountDeferredCards();
           // Remove scaffolding min-height — real rows now drive container height
           this.feedContainerRef.current?.style.removeProperty('min-height');
         }
@@ -2374,7 +2362,6 @@ export class DynamicViewsGridView extends CardViewShared {
             startIndex + newCardsRendered,
             settings
           );
-          handle.el.classList.add('card-fade-in');
           newCardEls.push(handle.el);
 
           const item = this.createVirtualItem(
@@ -2950,7 +2937,6 @@ export class DynamicViewsGridView extends CardViewShared {
       handle.el.style.height = `${item.height}px`;
       handle.el.classList.add('dynamic-views-height-locked');
       this.scrollMountLockedEls.add(handle.el);
-      if (!this.suppressMountFadeIn) handle.el.classList.add('card-fade-in');
       if (isRemount) {
         // skip-image-fade already set inside renderCard before image handlers ran
         handle.el.classList.add('image-ready');
@@ -2976,7 +2962,6 @@ export class DynamicViewsGridView extends CardViewShared {
 
       handle.el.style.height = `${item.height}px`;
       handle.el.classList.add('dynamic-views-height-locked');
-      if (!this.suppressMountFadeIn) handle.el.classList.add('card-fade-in');
       if (isRemount) {
         // skip-image-fade already set inside renderCard before image handlers ran
         handle.el.classList.add('image-ready');

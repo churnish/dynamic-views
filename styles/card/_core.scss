@@ -31,11 +31,6 @@ $shadow-reach: 37px;
 }
 
 .dynamic-views {
-  /* Fade-in animation for newly rendered cards (batch append + scroll mount) */
-  .card.card-fade-in {
-    animation: cardFadeIn var(--dynamic-views-anim-duration-fast) ease-out;
-  }
-
   .card.clickable-card {
     cursor: pointer;
   }
@@ -59,15 +54,6 @@ $shadow-reach: 37px;
   /* Grid: title-group grows horizontally inside card-title-area to fill space beside URL button */
   .dynamic-views-grid .card-title-area .card-title-block {
     flex-grow: 1;
-  }
-}
-
-@keyframes cardFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 

@@ -238,8 +238,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
   private lastLayoutGap: number = 0;
   private cardVerticalPadding: number | null = null;
   private newlyMountedEls: HTMLElement[] = [];
-  /** Set while a windowed re-render or a large group expansion mounts its window. mountVirtualItem fades every mount in from transparent, and those cards must paint at once, as a full render's do; back/forward restore keeps the fade. */
-  private suppressMountFadeIn = false;
   private trailingUpdate: {
     timeoutId: number | null;
     callback: (() => void) | null;
@@ -454,18 +452,13 @@ export class DynamicViewsMasonryView extends CardViewShared {
     // Both layout paths sync responsive classes for the expanded cards — layoutExpandedGroup for this group, the full-layout fallback for every card — so no separate call is needed here.
     // A large expansion's cards paint at once, as a small one's do. The suppression spans the layout too: layoutExpandedGroup's own sync and the fallback's remount both mount through mountVirtualItem.
     let windowMounted = false;
-    this.suppressMountFadeIn = windowedExpand;
-    try {
-      if (!this.layoutExpandedGroup(expandGroupKey, settings)) {
-        this.updateLayoutRef.current?.('expand-group');
-      } else if (windowedExpand) {
-        this.refreshGroupOffsets();
-        this.hasUserScrolled = true;
-        this.mountDeferredCards();
-        windowMounted = true;
-      }
-    } finally {
-      this.suppressMountFadeIn = false;
+    if (!this.layoutExpandedGroup(expandGroupKey, settings)) {
+      this.updateLayoutRef.current?.('expand-group');
+    } else if (windowedExpand) {
+      this.refreshGroupOffsets();
+      this.hasUserScrolled = true;
+      this.mountDeferredCards();
+      windowMounted = true;
     }
     // mountDeferredCards has already run both passes on the window, and the rest of the group is unmounted
     if (!windowMounted) {
@@ -1598,12 +1591,7 @@ export class DynamicViewsMasonryView extends CardViewShared {
           // Windowed render (restore or large re-render): enable virtual scroll and mount pane cards
           this.hasUserScrolled = true;
           this.updateCachedGroupOffsets(true);
-          this.suppressMountFadeIn = !useDeferredMount;
-          try {
-            this.mountDeferredCards();
-          } finally {
-            this.suppressMountFadeIn = false;
-          }
+          this.mountDeferredCards();
         }
         // Every completed full render retires the restore copy: a restore that stayed at or under DEFERRED_MOUNT_THRESHOLD left it set, and a later render above the threshold would size its cards from the stale count and height
         this.deferredMountState = null;
@@ -3211,7 +3199,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
     handle.el.classList.add('masonry-positioned');
     const isRemount = item.hasBeenMounted;
     item.hasBeenMounted = true;
-    if (!this.suppressMountFadeIn) handle.el.classList.add('card-fade-in');
     if (isRemount) {
       // skip-image-fade already set inside renderCard before image handlers ran
       handle.el.classList.add('image-ready');
@@ -4140,7 +4127,6 @@ export class DynamicViewsMasonryView extends CardViewShared {
             startIndex + newCardsRendered,
             settings
           );
-          handle.el.classList.add('card-fade-in');
           newCardEls.push(handle.el);
           if (!newCardsPerGroup.has(currentGroupKey)) {
             newCardsPerGroup.set(currentGroupKey, []);
