@@ -2,7 +2,7 @@
 title: Image loading and caching pipeline
 description: Image URL resolution, two-tier dedup cache, YouTube thumbnails (the ladder's first rung, the missing-rung memo, the step-down past YouTube's stand-in, the per-rung time limit and the hidden-until-proven class), the reserve that refills a failed slot, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, pending external pictures (parked until proven, then the unpark pass), the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Image loading and caching pipeline
 
@@ -128,7 +128,7 @@ Five details are load-bearing:
 - **Color is tested first, and that ordering is permanent.** Lucide gains icons steadily, so the overlap between icon names and CSS color keywords only grows. Color-first means a future addition can never change what an existing card renders; icon-first means shipping an icon named after a color would silently flip existing cards from a swatch to a glyph. As of the bundled set the overlap is exactly `menu` and `wheat`.
 - **`lucide-` is the escape hatch, and it needs no list.** `CSS.supports('color', 'lucide-…')` is false for every input, so a prefixed name always reaches the icon test. This holds for collisions that do not exist yet.
 - **The decision lives here, not in `data-transform`.** Both caches already key on the joined value list; `data-transform` cannot see a comma-separated multi-property string.
-- **The image test precedes the text test.** A path or URL can open with a symbol, such as `~` or `$`, so `~photo.png` would otherwise draw as text. Color, icon and image are disjoint for everything Obsidian ships: a Lucide id has no `.`, `/` or `:`, and no color ends in an image extension. `addIcon` stores ids verbatim with no sanitizing, so a plugin *could* register an id that also reads as an image or a glyph and have the icon test claim it — recorded rather than coded around.
+- **The image test precedes the text test.** A path or URL can open with a symbol, such as `~` or `$`, so `~photo.png` would otherwise draw as text. Color, icon and image are disjoint for everything Obsidian ships: a Lucide id has no `.`, `/` or `:`, and no color ends in an image extension. `addIcon` accepts any id as given, so a plugin *could* register an id that also reads as an image or a glyph and have the icon test claim it — recorded rather than coded around.
 - **Text is kept whole.** Any plain value left after the four tests is text, and the outcome holds the whole trimmed value: `★★★`, `🎉 🔥`, `★ Favorite`, `Favorite`, `N/A` and `x/y` each draw whole, where the Icon property draws only the first glyph at Left. A link or a URL (`isLinkOrUrl()`: a whole wikilink, embed or Markdown link, or text with a `://` scheme) is never text, so a missing note link never turns into words; a path with an image extension resolves as an image first, so a missing cover never does either. A glyph glued to a ZWJ is stored in emoji presentation, so a bare `❤‍🔥` combines; a lone `❤` stays as typed, a symbol; see [emoji-value.ts](../../src/utils/emoji-value.ts) for the VS16 rules.
 
 The first candidate decides for the whole list — a list led by a color, an icon name, html or text ignores every path after it, and a list led by a path takes the multi-image route unchanged.

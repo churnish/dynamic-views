@@ -2,7 +2,7 @@
 title: CLS elimination
 description: Post-resize scroll-idle CLS in masonry layout (#358) — problem definition, proven constraints, estimation model, industry survey, all tried approaches, remaining candidates, and key source files.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-12-02
 ---
 # CLS elimination (#358)
 
@@ -202,7 +202,7 @@ DevTools Performance trace captured during resize→scroll→idle→`remeasureAn
 | Layout shifts | 13 in 132ms cluster (CLS 0.053) |
 | Style recalculations | 12 × 42-82ms each (2.8K-7.2K elements) |
 | Forced reflow total | 418ms |
-| Top reflow sources | `eagerPreMeasure` 53ms, minified layout funcs 137/120/93ms |
+| Top reflow sources | `eagerPreMeasure` 53ms, three other layout functions 137/120/93ms |
 
 **Root cause identified**: The CLS is NOT a single jump — it's 13 layout shifts across ~8 paint frames over 132ms. Inline `top`/`left`/`width` + CSS custom property writes to ~50 mounted cards during `remeasureAndReposition` invalidate layout. `updateCachedGroupOffsets()` then forces layout via `getBoundingClientRect()`. Each style recalculation cascades through 2.8K-7.2K elements (42-82ms), long enough for the browser to yield and render intermediate frames with partial position updates.
 

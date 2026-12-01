@@ -35,11 +35,10 @@ const aliasResults = new Map<string, boolean>();
  * list.
  *
  * `getIconIds()` reports the Lucide keys, the plugin-registered ids and the
- * built-ins, and nothing else. `getIcon` tries all three and then falls back to
- * Obsidian's legacy alias map — `gear`, `trash`, `pencil`, `magnifying-glass`
- * and around forty more — so a name in that map renders perfectly while being
- * absent from every list. This is the only route to it that does not mean
- * hardcoding Obsidian's internals.
+ * built-ins, and nothing else. `getIcon` also draws Obsidian's legacy aliases —
+ * `gear`, `trash`, `pencil`, `magnifying-glass` and others — so such a name
+ * renders perfectly while being absent from every list. This is the only route to it that does not mean
+ * hardcoding a copy of Obsidian's aliases.
  */
 function isDrawableIconName(name: string): boolean {
   const cached = aliasResults.get(name);
@@ -72,9 +71,9 @@ function getRegisteredIconIds(): Set<string> {
  * either. Exactly one prefix is ever added, so `lucide-lucide-mails` fails
  * rather than collapsing to `lucide-mails`.
  *
- * A legacy alias is returned as written. `setIcon` resolves it through the same
- * map `getIcon` does, so no translation to the underlying Lucide id is needed —
- * and doing one would mean reading Obsidian's internals rather than asking it.
+ * A legacy alias is returned as written. `setIcon` draws it just as `getIcon`
+ * does, so no translation to the underlying Lucide id is needed — and doing one
+ * would mean keeping a copy of the aliases rather than asking Obsidian.
  */
 export function resolveLucideIconName(value: unknown): string | null {
   if (typeof value !== 'string') return null;

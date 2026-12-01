@@ -2,7 +2,7 @@
 title: Write path safety
 description: Inventories all file write operations, documents allowed APIs, and lists invariants that prevent data corruption.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-27
+updated: 2026-12-02
 ---
 # Write path safety
 
@@ -100,7 +100,7 @@ Two stores, neither of which touches a file. Both are vault-scoped by Obsidian a
   - **Layout-ready, not `onload`**: asking whether a stored path resolves needs the file index populated.
   - **A startup sweep, not a `delete` listener**: a sync client delivers a rename as delete-then-create, so a delete event cannot be trusted to mean the file is gone, while asking whether the path resolves right now needs no such trust.
   - **Through `window.localStorage`**: `app.loadLocalStorage()`/`saveLocalStorage()` address one key at a time and cannot enumerate, and the lint config restricts the bare `localStorage` global. The sweep builds its prefix from `app.appId` as that pair does, so it stays vault-scoped.
-  - **Verified across a restart**: a planted orphan was removed; a live record and an unrelated key of the plugin's own were kept; native's own orphan was cleared by native's sweep, not this one.
+  - **Verified across a restart**: a planted orphan was removed; a live record and an unrelated key of the plugin's own were kept; native's own orphan was cleared by Obsidian itself, not by this sweep.
 
 ### 7. Editor insertion — `editor.replaceRange()` / `replaceSelection()`
 

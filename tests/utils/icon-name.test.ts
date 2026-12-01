@@ -4,9 +4,9 @@ import { vi, describe, it, expect } from 'vitest';
 // call count, and every other assertion here works the same either way.
 const { getIconIds, getIcon } = vi.hoisted(() => {
   const ids = ['lucide-mails', 'lucide-star', 'plugin-registered-icon'];
-  // Models the one thing that matters about the real getIcon: it resolves
-  // Obsidian's legacy alias map after the id list misses, so it says yes to
-  // names getIconIds() never returns.
+  // Models the one thing that matters about the real getIcon: it also draws
+  // Obsidian's legacy aliases, so it says yes to names getIconIds() never
+  // returns.
   const aliases = ['gear', 'trash', 'pencil'];
   return {
     getIconIds: vi.fn(() => ids),

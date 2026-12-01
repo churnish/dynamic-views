@@ -63,7 +63,7 @@ function isStaleCardViewController(
  * delay. `view` is null in this state (construction never ran, or was torn
  * down right before the factory lookup failed), so isStaleCardViewController's
  * own `view` narrowing cannot see it — this reads the controller's raw view
- * config instead, the same lookup Bases' own update() uses internally.
+ * config instead, whose `type` names the view the controller builds.
  */
 function isUnknownViewTypeController(
   value: unknown
@@ -75,8 +75,8 @@ function isUnknownViewTypeController(
     error?: unknown;
     view?: unknown;
     /** The raw view record ({ type, name, ... }) this controller is currently
-     *  configured for — the same lookup update() uses internally, with no view
-     *  name falling back to the query's first view. */
+     *  configured for, with no view name falling back to the query's first
+     *  view. */
     getViewConfig?: () => { type?: unknown } | null | undefined;
     clearError?: unknown;
     update?: unknown;
@@ -111,7 +111,7 @@ function rebuildStaleController(controller: StaleCardViewController): void {
   }
 
   try {
-    // update() only builds a new view when the live one's type differs from the config, so nulling view here is what forces the rebuild — same order as Obsidian's own selectView. Guarded like every other step: a detached or foreign viewContainerEl could otherwise throw here and strand every controller still waiting in the walk.
+    // update() only builds a new view when the live one's type differs from the config, so nulling view here is what forces the rebuild. Guarded like every other step: a detached or foreign viewContainerEl could otherwise throw here and strand every controller still waiting in the walk.
     controller.view = null;
     controller.viewContainerEl.empty();
   } catch (error) {

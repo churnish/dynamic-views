@@ -2,7 +2,7 @@
 title: Scroll position
 description: Every site that writes or restores a card view's scroll position, which trigger runs which restore in Grid and Masonry, the precedence among restores in one render, and measured pitfalls of pixel restores.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Scroll position
 
@@ -207,7 +207,7 @@ Card heights that change on screen move every card below them. Grid holds a pass
 ### A query-scope change must wait for new data
 
 - **Precondition**: a filter edit or view switch, followed by a plugin-internal update (late config recheck, trailing throttle, pending replay, settings event) before Bases delivers the new results.
-- **Mechanism**: Bases' `notifyView()` builds a new data object on every notification and sends none while a query re-run scans. The plugin's own updates reuse the previous data.
+- **Mechanism**: every Bases notification brings a new data object, and none arrives while a query re-run scans. The plugin's own updates reuse the previous data.
 - **Measured**: reporting the change on such an update let the new results open mid-list, at 395px instead of the top.
 - **Consequence**: `consumeQueryScopeChange()` reports the change only on an update carrying a data object Bases delivered after it.
 

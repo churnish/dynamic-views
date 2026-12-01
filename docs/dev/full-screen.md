@@ -2,7 +2,7 @@
 title: Full screen
 description: Research log for full screen mobile scrolling — native behavior spec, WebKit/Chromium compositor constraints, rejected approaches, and the spacer + overflow-anchor implementation.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Full screen
 
@@ -15,7 +15,7 @@ This document is a chronological research log. Sections reflect the order in whi
 - [`odkb/android-chromium-quirks.md`](https://github.com/churnish/odkb/blob/main/android-chromium-quirks.md)
 - [`odkb/undocumented-obsidian-apis.md`](https://github.com/churnish/odkb/blob/main/undocumented-obsidian-apis.md)
 
-## Native implementation
+## Native behavior
 
 Observed behavior from Obsidian v1.12.7, verified empirically on Android Pixel 8a and iPhone 13.
 
@@ -70,18 +70,18 @@ Full screen only activates when `auto-full-screen` is present.
 }
 ```
 
-### Scroll handler behavior
+### Scroll behavior
 
-Native full screen is driven by an internal `markdown-scroll` event (CodeMirror-level, not fired in Bases views). Scroll values are LINE NUMBERS (fractional), not pixels.
+Full screen hides and shows the bars as a Markdown note scrolls. Scrolling a Bases view does not toggle them.
 
 **Observed behavior**:
 
-1. **Phone-only**: Only activates on phone, not tablet. Suppressed when soft keyboard is visible.
-2. **Top guard**: Both current and previous scroll positions below 0.1 lines → skip (prevents toggling at document top).
-3. **Dead zone**: Absolute delta below 0.125 lines (~3px at default line height) → skip. No accumulation — each event is evaluated independently.
-4. **Direction**: Positive delta (scrolling down) → hide bars. Negative delta (scrolling up) → restore bars.
-5. **Hide**: Adds `is-hidden-nav` body class + hides system status bar via Capacitor `StatusBar` plugin.
-6. **Restore**: Removes `is-hidden-nav` body class + shows system status bar. Optionally disables CSS transitions for instant (non-animated) restore.
+1. **Phone-only**: Only activates on phone, not tablet. Never toggles while the soft keyboard is up.
+2. **Top guard**: At the very top of a note, scrolling toggles nothing.
+3. **Small steps**: A scroll step of about 3px or less toggles nothing, however many such steps follow one another.
+4. **Direction**: Scrolling down hides the bars; scrolling up shows them.
+5. **Hide**: The `is-hidden-nav` body class appears and the system status bar hides.
+6. **Restore**: The `is-hidden-nav` body class goes and the system status bar returns.
 
 ### Native tap shield
 
@@ -112,30 +112,26 @@ Native Obsidian does NOT reposition the header or add special classes for tap in
 
 Native Obsidian restores bars on:
 
-- `mousedown` on `window` — unconditional, no velocity check (see below)
-- `keyboardWillHide` event
-- `active-leaf-change` (tab switch)
-- `autoFullScreen` config changed to false
+- A tap or click anywhere in the window, whatever the scroll state
+- The soft keyboard closing
+- Switching tabs
+- Turning off the full screen setting
 
-### `mousedown` handler behavior
+### Apparent velocity discrimination
 
-A `mousedown` listener on `window` unconditionally calls the restore function (with animation) on ANY mousedown anywhere in the window. No velocity check, no scroll state check, no guard of any kind.
+Native appears to "ignore" status bar taps during fast scroll and "respond" during slow scroll. The small-step threshold alone accounts for it; no velocity threshold is needed to explain it.
 
-### Emergent velocity discrimination
+**Fast momentum**: The tap brings the bars back, but the next scroll step lands within one frame (~16ms) and is larger than about 3px, so it hides them again before the transition paints a visible frame. The flash is invisible.
 
-Native appears to "ignore" status bar taps during fast scroll and "respond" during slow scroll. This is emergent, not explicit — native tracks no velocity.
+**Slow/dying momentum**: The tap brings the bars back. The next scroll step is about 3px or less, so it toggles nothing. Bars stay visible.
 
-**Fast momentum**: `mousedown` → restore → `is-hidden-nav` removed (bars appear). But the next scroll event fires within one frame (~16ms) with a positive delta above the 0.125 dead zone → hide → `is-hidden-nav` re-added. The re-hide happens before the CSS transition renders a visible frame. The flash is invisible.
+**Stationary**: The tap brings the bars back. No scroll steps follow, so they stay.
 
-**Slow/dying momentum**: `mousedown` → restore → bars appear. The next scroll event has a delta below 0.125 lines (dead zone) → no action. Bars stay visible.
-
-**Stationary**: `mousedown` → bars appear. No scroll events → bars stay.
-
-The 0.125 line-unit dead zone IS the velocity discriminator. At default theme line height (24px on Android, similar on iOS): `0.125 × 24 = 3px`. Scroll events with per-event delta below 3px are considered dying momentum and do not trigger re-hide.
+At the default theme line height (24px on Android, similar on iOS), the threshold is about an eighth of a line.
 
 ### Short-view strategy
 
-Native relies on CM6's `scrollPastEnd` extension adding ~50% viewport height as `padding-bottom` on `.cm-content`. Even a 1-line file has enough scroll range. Native has no short-view guard — if a view truly can't scroll, scroll events never fire and bars stay visible implicitly.
+In a Markdown note, `.cm-content` carries about 50% of the viewport height as `padding-bottom` (CM6's `scrollPastEnd`). Even a 1-line file has enough scroll range. A view that truly can't scroll never hides its bars, since nothing scrolls to hide them.
 
 ### Undocumented APIs to track
 
@@ -163,12 +159,12 @@ Tap on the status bar zone while bars are hidden and content is scrolling:
 |---|---|---|
 | **Fling momentum** | Killed on tap | Preserved |
 | **Bars during fast momentum** | Not revealed | Not revealed |
-| **Bars during dying momentum** | Not revealed | Revealed (delta below dead zone) |
+| **Bars during dying momentum** | Not revealed | Revealed (steps of about 3px or less) |
 | **Bars when stationary** | Revealed | Revealed |
 
-**Android**: Chromium's `GestureFlingCancel` kills momentum unconditionally on any touch contact. The `mousedown` restore fires but bars are not visually revealed because the fling is already dead and no subsequent scroll events trigger re-hide cycling.
+**Android**: Chromium's `GestureFlingCancel` kills momentum unconditionally on any touch contact, so the fling is already dead when the tap lands.
 
-**iOS**: WebKit's UIScrollView preserves momentum through touch. The emergent velocity discrimination (§ [Emergent velocity discrimination](#emergent-velocity-discrimination)) determines the outcome — the restore fires on `mousedown`, but the next scroll event re-hides if delta exceeds the 0.125-line dead zone. As momentum dies down and delta drops below the dead zone, bars stay visible.
+**iOS**: WebKit's UIScrollView preserves momentum through touch. The apparent velocity discrimination (§ [Apparent velocity discrimination](#apparent-velocity-discrimination)) determines the outcome — the tap brings the bars back, but the next scroll step hides them again if it is larger than about 3px. As momentum dies down and the steps shrink below that, bars stay visible.
 
 ### Fling cancellation on Android (GestureFlingCancel)
 
@@ -218,28 +214,28 @@ Differences between native Obsidian's full screen and the Dynamic Views implemen
 
 | Aspect | Native | Dynamic Views |
 |---|---|---|
-| Dead zone | 0.125 lines (~2.6px) | 30px accumulated |
-| Accumulation | None — single-sample delta | Yes — builds over scroll events |
-| Short-view guard | None — `scrollPastEnd` padding guarantees range | `range >= 3 * totalShift` |
-| Cooldown | None | 300ms |
-| Sustain gate | None | 80ms (iOS) |
-| Scroll event | `markdown-scroll` (CM6-level) | Passive `scroll` listener |
+| Dead zone | Steps of about 3px or less toggle nothing | 30px accumulated |
+| Accumulation | None seen — a run of small steps never toggles | Yes — builds over scroll events |
+| Short-view guard | Not needed — `scrollPastEnd` padding guarantees range | `range >= 3 * totalShift` |
+| Cooldown | None seen — a tap during fast momentum re-hides within a frame | 300ms |
+| Sustain gate | None seen | 80ms (iOS) |
+| Scroll source | A Markdown note's editor scroll; a Bases view never toggles | Passive `scroll` listener |
 | Visual hide | CSS class (`is-hidden-nav`) | CSS class + inline styles + WAAPI |
 | Layout changes | Header + navbar transform only | Header + navbar + toolbar + search + gap fill |
 
 ### Why Dynamic Views cannot copy native 1:1
 
-Native's emergent approach relies on each scroll event independently deciding hide/show with no cooldown, no accumulator, and no sustain gate. Dynamic Views' scroll handler requires these guards because:
+Native toggles on single scroll steps, with no cooldown, accumulation or sustain gate visible in its behavior. Dynamic Views' scroll handler requires these guards because:
 
-- **Accumulator + 30px dead zone**: Prevents toggling on tiny jitter deltas. Native's 0.125-line dead zone is sufficient because CM6 scroll events are smoother than raw passive `scroll` listener events.
+- **Accumulator + 30px dead zone**: Prevents toggling on tiny jitter deltas. Native's ~3px threshold is enough in a Markdown note, whose editor scrolls more smoothly than raw passive `scroll` listener events report.
 - **300ms cooldown**: Prevents rapid hide/show cycling during deceleration. Native doesn't need this because its CSS-only transitions (class toggle) are cheap. Dynamic Views has WAAPI animations, bridge architecture, and inline style management that make rapid cycling expensive and visually jarring.
-- **80ms sustain gate (iOS)**: Filters iOS deceleration bounce (reverse-direction noise at momentum end). Native doesn't fire `markdown-scroll` during bounce, so it's not exposed to this.
+- **80ms sustain gate (iOS)**: Filters iOS deceleration bounce (reverse-direction noise at momentum end). In a Markdown note, the bounce at momentum end shows no bars, so native is not exposed to this.
 
 Stripping these guards to match native would reintroduce rapid cycling and bounce bugs. The deferred-timer approach on `onHeaderTap` achieves the same user-visible behavior without touching the scroll handler (see `arch/full-screen.md` § "Header tap intercept").
 
 ### Tap shield adaptation
 
-Native's invisible header at its natural layout position IS the tap shield (see [Native tap shield](#native-tap-shield-empirically-verified-android-pixel-8a-2026-04-02)). Dynamic Views adapts this with `min-height: calc(safe-area-inset-top + view-header-height)` on `.view-header` during `full-screen-active` to match the ~90px zone. The `dynamic-views-tap-shield` class adds `margin-top: 0` (overrides Obsidian's safe-area margin so shield starts at y=0), `transform: translateY(0)` (returns to layout position), and `z-index: 30` (above `::before` scrim at z-index 10/25 and scroll content). `pointer-events: none` on the base `full-screen-active` rule prevents the inflated header from intercepting toolbar taps during the show phase — only the tap-shield class restores `pointer-events: auto`.
+Native's invisible header at its natural layout position IS the tap shield (see [Native tap shield](#native-tap-shield)). Dynamic Views adapts this with `min-height: calc(safe-area-inset-top + view-header-height)` on `.view-header` during `full-screen-active` to match the ~90px zone. The `dynamic-views-tap-shield` class adds `margin-top: 0` (overrides Obsidian's safe-area margin so shield starts at y=0), `transform: translateY(0)` (returns to layout position), and `z-index: 30` (above `::before` scrim at z-index 10/25 and scroll content). `pointer-events: none` on the base `full-screen-active` rule prevents the inflated header from intercepting toolbar taps during the show phase — only the tap-shield class restores `pointer-events: auto`.
 
 ### Short-view adaptation
 
@@ -727,7 +723,7 @@ Android-specific CSS overrides also keep margin-top at 0 and toolbar/search hidd
 
 ### Native animation corrected (v72)
 
-See [Native implementation § Navbar animation](#navbar-animation-corrected) for corrected timing. Summary: native DOES animate — v58's conclusion of instant toggle was wrong.
+See [Native behavior § Navbar animation](#navbar-animation-corrected) for corrected timing. Summary: native DOES animate — v58's conclusion of instant toggle was wrong.
 
 ### Animated hide (v84)
 
@@ -902,7 +898,7 @@ Under the transform bridge architecture, the persistent `translateY(-totalShift)
 
 - **Instant bridge resolve at idle (50ms timer at scrollTop=0)**: 150px content drop in a single frame is visually jarring even when batched with `full-screen-active` removal restyle. The "massive restyle subsumes repaint" theory holds for flash prevention but NOT for position-change perception.
 - **Synchronous resolve in scroll handler at scrollTop <= 1** (Opus second opinion): At scrollTop=0, Chromium fling is dead (clamped, no elastic bounce). Class removal triggers massive restyle that subsumes repaint. Zero delay. Rejected: 150px instant content drop is just as jarring — fling arrival doesn't mask the shift. User eyes track content even at fling end.
-- **ChatGPT overlay/portal approaches**: `position: fixed` toolbar/search and DOM reparenting of Obsidian-owned `.bases-header`/`.bases-search-row` are non-starters — Obsidian holds internal references. Scroll anchoring spec suppresses at `scrollTop=0`.
+- **ChatGPT overlay/portal approaches**: `position: fixed` toolbar/search and DOM reparenting of Obsidian-owned `.bases-header`/`.bases-search-row` are non-starters — Obsidian owns those elements and keeps updating them in place. Scroll anchoring spec suppresses at `scrollTop=0`.
 
 ### Scroll-linked unwind (implemented, then superseded)
 
@@ -919,7 +915,7 @@ The spacer + overflow-anchor architecture eliminated the false top structurally.
 
 ### Native reference
 
-See [Native implementation § Android scroll coordination](#android-scroll-coordination).
+See [Native behavior § Android scroll coordination](#android-scroll-coordination).
 
 ### Key constraint confirmed
 

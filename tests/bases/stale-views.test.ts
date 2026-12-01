@@ -276,8 +276,8 @@ describe('rebuildStaleCardViews', () => {
   describe('healing controllers stuck on Unknown view type', () => {
     /** A controller in the broken state a base opened while Dynamic Views was
      *  unregistered leaves behind: `view` null, `error: 'view'`, and
-     *  `getViewConfig()` answering with the raw view record — the same lookup
-     *  Bases' own update() uses internally to decide what to (re)construct. */
+     *  `getViewConfig()` answering with the raw view record, whose `type`
+     *  names the view the controller builds. */
     function buildUnknownViewTypeController(
       type: unknown,
       options: { getViewConfigThrows?: boolean } = {}

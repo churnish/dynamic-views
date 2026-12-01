@@ -2,7 +2,7 @@
 title: Full screen
 description: Spacer + scroll anchoring (Android) and the lift layout (iOS) for hiding and showing bars during scroll, gradient swap mask-image management, direction detection, tap shields, and platform-specific branches.
 author: 🤖 Generated with Claude Code
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Full screen
 
@@ -43,7 +43,7 @@ Where `leaf` is any Bases leaf from `app.workspace.iterateAllLeaves()`.
 
 ## System overview
 
-On phone, Bases card views have a fixed header, a static toolbar (`.bases-header`), an optional search row, and a fixed navbar. Native Obsidian full screen works in Markdown views (driven by CodeMirror's internal `markdown-scroll` event) but not in Bases views — Bases does not fire that event. The plugin implements its own scroll-driven bar management.
+On phone, Bases card views have a fixed header, a static toolbar (`.bases-header`), an optional search row, and a fixed navbar. Native Obsidian full screen works in Markdown views but not in Bases views — scrolling a Bases view never toggles the bars. The plugin implements its own scroll-driven bar management.
 
 ### Bases vs Markdown constraint
 
@@ -282,7 +282,7 @@ Synchronous (one style recalc):
 
 - **Nothing on screen moves but the bars**: the scroller rises by SHIFT and its content drops by SHIFT, so the cards stay put and the vacated band shows the content that sat under the bars. The scroller's box does not change, so a coasting list keeps its momentum and its position.
 - **No `scrollTop` write**: neither the hide nor the show writes it.
-- **CSS transitions**: the bars, cover, scroller and container animate through the lift rules' transitions (transform 300ms, opacity 200ms). Native's own navbar transition animates the navbar inlines.
+- **CSS transitions**: the bars, cover, scroller and container animate through the lift rules' transitions (transform 300ms, opacity 200ms). Obsidian's own transition on `.mobile-navbar` animates the navbar inlines.
 - **`-instant` removed in the same tick**: a toggle landing within two frames of a SHIFT write would otherwise snap the scroller and container while the bars slide.
 - **`shieldTimer`**: after `FULL_SCREEN_ANIM_MS`, adds `-shielded` if the bars are still hidden, which grows the shield.
 - **`topZoneTimer`**: after `FULL_SCREEN_TOGGLE_COOLDOWN_MS`, shows the bars if they are still hidden, the safe area is not settling and `scrollTop < totalShift`. It mirrors `onScroll`'s auto-show: a reversal that ends inside the top band during the cooldown would otherwise leave the band blank until the next scroll.
@@ -317,7 +317,7 @@ Synchronous:
   ├── clearLiftTimers()
   ├── Remove -hidden, -shielded, -instant (bars, cover, scroller and container slide back)
   ├── Capacitor status bar show ({ animation: 'FADE' }, as when Obsidian brings its own bars back)
-  ├── clearNavbarInlines() — native's navbar transition animates the return
+  ├── clearNavbarInlines() — Obsidian's `.mobile-navbar` transition animates the return
   ├── restoreMaskImage() (cached gradient)
   ├── isActiveHider = false
   └── pendingLayout = settleAfterShow, armIdleSettle()
@@ -348,7 +348,7 @@ Idle (2000ms):
 
 ### Keyboard
 
-- **`isKeyboardUp()`**: reads `--keyboard-height`, which Obsidian writes on the document element at `keyboardWillShow` and `keyboardWillHide`.
+- **`isKeyboardUp()`**: reads `--keyboard-height`, which Obsidian sets on the document element as the soft keyboard opens and clears as it closes.
 - **PANE held**: while the keyboard is up, PANE keeps its last keyboard-free value and the scroller's bottom padding and `scroll-padding-bottom` carry the keyboard height instead. Growing the box's height mid-coast pushes the scroll position, and the hide's blur closes the keyboard mid-coast.
 
 ### Layout rules
