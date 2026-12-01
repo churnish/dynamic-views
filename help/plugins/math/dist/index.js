@@ -1,0 +1,89 @@
+// Math for Dynamic Views Help: a Quartz transformer plugin of our own that renders math as Obsidian Help does, in place of Quartz's math plugin, which is turned off in quartz.config.yaml. Help renders each formula in the reader's browser with MathJax 4 (HTML output, its TeX font); Quartz's plugin offered KaTeX or MathJax 3 with SVG output, which draw formulas at other sizes. The build only marks the formulas up as Help's are (span.math.math-inline, div.math.math-block, holding the TeX), and a script renders them. remark-math is installed into the Quartz checkout by prepare-quartz.sh. Hand-written ESM, since Quartz links a local plugin without ever building it.
+import { transformSync } from 'esbuild';
+import remarkMath from 'remark-math';
+
+const textOf = (node) =>
+  node.type === 'text' ? node.value : (node.children ?? []).map(textOf).join('');
+
+const hasClass = (node, name) =>
+  node.type === 'element' && (node.properties?.className ?? []).includes(name);
+
+// remark-math hands formulas over as code elements (`code.math-inline`, `pre > code.math-display`); each becomes Help's element holding the plain TeX
+function markUpFormulas(node) {
+  node.children?.forEach((child, index) => {
+    if (hasClass(child, 'math-inline')) {
+      node.children[index] = {
+        type: 'element',
+        tagName: 'span',
+        properties: { className: ['math', 'math-inline'] },
+        children: [{ type: 'text', value: textOf(child) }],
+      };
+    } else if (child.type === 'element' && child.tagName === 'pre' && child.children.some((code) => hasClass(code, 'math-display'))) {
+      node.children[index] = {
+        type: 'element',
+        tagName: 'div',
+        properties: { className: ['math', 'math-block'] },
+        children: [{ type: 'text', value: textOf(child).replace(/\n$/, '') }],
+      };
+    } else {
+      markUpFormulas(child);
+    }
+  });
+}
+
+// Runs in the browser, so it uses nothing from this module. MathJax loads only on a page with math, once, configured as Help configures it (HTML output, the TeX font, no menu). Each formula is typeset at MathJax's own size, 100% of the text, as on Help; matching the surrounding letters' height (getMetricsFor) would enlarge it.
+function renderMath() {
+  const MATHJAX_URL = 'https://cdn.jsdelivr.net/npm/mathjax@4.1.3/tex-chtml.js';
+  let mathjaxReady;
+  const loadMathJax = () => {
+    mathjaxReady ??= new Promise((resolve, reject) => {
+      window.MathJax = {
+        startup: { typeset: false, ready: () => { window.MathJax.startup.defaultReady(); window.MathJax.startup.promise.then(resolve, reject); } },
+        output: { font: 'mathjax-tex' },
+        options: { enableMenu: false },
+      };
+      const script = document.createElement('script');
+      script.src = MATHJAX_URL;
+      script.async = true;
+      script.onerror = reject;
+      document.head.append(script);
+    });
+    return mathjaxReady;
+  };
+  const render = async () => {
+    const formulas = [...document.querySelectorAll('article .math:not(.is-loaded)')];
+    if (!formulas.length) return;
+    await loadMathJax();
+    const { MathJax } = window;
+    for (const formula of formulas) {
+      const display = formula.classList.contains('math-block');
+      const tex = formula.textContent;
+      const container = await MathJax.tex2chtmlPromise(tex, { display });
+      formula.replaceChildren(container);
+      formula.classList.add('is-loaded');
+    }
+    MathJax.startup.document.clear();
+    MathJax.startup.document.updateDocument();
+  };
+  const run = () => render().catch((error) => console.error(error));
+  document.addEventListener('nav', run);
+  document.addEventListener('render', run);
+}
+
+// Quartz's own esbuild, linked into node_modules/ through peerDependencies: Quartz ships an inline script as written, so it is minified here, as Quartz's own scripts are
+const renderScript = transformSync(`(${renderMath.toString()})()`, { minify: true }).code;
+
+export default function MathFormulas() {
+  return {
+    name: 'MathFormulas',
+    markdownPlugins() {
+      return [remarkMath];
+    },
+    htmlPlugins() {
+      return [() => (tree) => markUpFormulas(tree)];
+    },
+    externalResources() {
+      return { js: [{ script: renderScript, loadTime: 'afterDOMReady', contentType: 'inline' }] };
+    },
+  };
+}

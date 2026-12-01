@@ -1,5 +1,5 @@
 {
-  "name": "graph-redraw",
+  "name": "graph-resize",
   "private": true,
   "type": "module",
   "exports": {
@@ -10,8 +10,8 @@
     "esbuild": "*"
   },
   "quartz": {
-    "name": "graph-redraw",
-    "displayName": "Graph redraw",
+    "name": "graph-resize",
+    "displayName": "Graph resize",
     "category": "component",
     "version": "1.0.0",
     "quartzVersion": ">=5.0.0",
@@ -20,8 +20,8 @@
     "defaultEnabled": true,
     "defaultOptions": {},
     "components": {
-      "GraphRedraw": {
-        "displayName": "Graph redraw",
+      "GraphResize": {
+        "displayName": "Graph resize",
         "defaultPosition": "afterBody",
         "defaultPriority": 92
       }

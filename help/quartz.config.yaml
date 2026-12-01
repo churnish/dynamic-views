@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/jackyzha0/quartz/v5.4.0/quartz/plugins/quartz-plugins.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jackyzha0/quartz/v5.4.2/quartz/plugins/quartz-plugins.schema.json
 configuration:
   pageTitle: Dynamic Views Help
   # Browser tab titles read "<page> - Dynamic Views Help", like Obsidian Help's "<page> - Obsidian Help"
@@ -66,22 +66,32 @@ plugins:
         - git
         - filesystem
     order: 10
+  # Off: help/plugins/code-blocks colors code with Prism and adds the copy button, as Obsidian Help does
   - source: "@quartz-community/syntax-highlighting"
+    enabled: false
+  # Renders math as Obsidian Help does: marked up at build time, typeset with MathJax 4 in the browser
+  - source: "../dynamic-views/help/plugins/math"
     enabled: true
-    options:
-      theme:
-        light: github-light
-        dark: github-dark
-      keepBackground: false
     order: 20
+  # Builds code blocks as Obsidian Help does: colored by Prism, with Help's copy button
+  - source: "../dynamic-views/help/plugins/code-blocks"
+    enabled: true
+    order: 25
   - source: "@quartz-community/obsidian-flavored-markdown"
     enabled: true
     options:
       enableInHtmlEmbed: false
       enableCheckbox: true
     order: 40
+  # Writes each interface icon into the page as its own <svg> at build time, so icons appear with the page text instead of loading after it as Quartz's <object> embeds do
+  - source: "../dynamic-views/help/plugins/inline-icons"
+    enabled: true
+    order: 90
   - source: "@quartz-community/github-flavored-markdown"
     enabled: true
+    options:
+      # Straight quotes and apostrophes stay straight, as on Help; Quartz curled them
+      enableSmartyPants: false
     order: 30
   - source: "@quartz-community/table-of-contents"
     enabled: true
@@ -92,11 +102,9 @@ plugins:
   - source: "@quartz-community/description"
     enabled: true
     order: 70
+  # Off: help/plugins/math renders math as Obsidian Help does
   - source: "@quartz-community/latex"
-    enabled: true
-    options:
-      renderEngine: katex
-    order: 80
+    enabled: false
   - source: "@quartz-community/citations"
     enabled: false
     order: 85
@@ -197,8 +205,8 @@ plugins:
     layout:
       position: right
       priority: 9
-  # Redraws the graph when its box changes width, which Quartz's graph never does by itself
-  - source: "../dynamic-views/help/plugins/graph-redraw"
+  # Resizes the graph's canvas with its box, keeping the layout, which Quartz's graph never does by itself
+  - source: "../dynamic-views/help/plugins/graph-resize"
     enabled: true
     layout:
       position: afterBody
@@ -262,8 +270,9 @@ plugins:
       group: sidebar-controls
   # Our own local plugin (help/plugins/language-switcher), left of the theme switch at the top of the right sidebar, where Obsidian Help puts its language menu. The path resolves from the Quartz checkout's working directory, so help.yml checks this repo out as dynamic-views/, beside quartz/, as it sits locally.
   # Off while the help pages exist only in English; kept, with its styles in help/custom.css, for when they're translated into more languages: turning this back on restores the menu as it was.
+  # TEMP: on for a look; set back to false when done
   - source: "../dynamic-views/help/plugins/language-switcher"
-    enabled: false
+    enabled: true
     layout:
       position: right
       priority: 4

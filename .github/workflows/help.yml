@@ -20,7 +20,7 @@ concurrency:
 
 env:
   # Bump deliberately: a new Quartz release can rename plugins or config keys in help/quartz.config.yaml.
-  QUARTZ_VERSION: v5.4.0
+  QUARTZ_VERSION: v5.4.2
 
 jobs:
   build:
@@ -49,7 +49,7 @@ jobs:
       - run: npm ci
         working-directory: quartz
 
-      # Copies the help stylesheet in and rewrites interface strings, the site name's markup and the code highlighter's selector token type; see the script.
+      # Installs Prism and the math parser for our code block and math plugins, copies the help stylesheet in and rewrites interface strings and the site name's markup; see the script.
       - run: bash dynamic-views/help/prepare-quartz.sh quartz
 
       # Quartz's own CLI entry point rather than `npx quartz`, which knip reports as a binary this repo never installs.

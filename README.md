@@ -1,64 +1,62 @@
-<img src="https://github.com/user-attachments/assets/e4aae73c-4388-4cc9-88e7-1d6798ebc05c" />
+<img src="screenshots/cover.png" alt="Masonry view with the Cover image format" />
 
-<br>
+<img src="screenshots/thumbnail.png" alt="Grid view with the Thumbnail image format" />
 
-<img src="https://github.com/user-attachments/assets/d367680e-9857-4d28-8a8a-ce7c279d02a2" />
+<img src="screenshots/poster.png" alt="Masonry view with the Poster image format" />
 
-<br>
-
-<img src="https://github.com/user-attachments/assets/5eda2513-c0dc-4d08-975d-931eb3afb99d" />
-
-<br>
-
-<img src="https://github.com/user-attachments/assets/f811aec9-8885-4783-afa6-c937f3617b98" />
+<img src="screenshots/backdrop.png" alt="Grid view with the Backdrop image format" />
 
 ## Features
 
-- Display note images as thumbnails, covers, posters, or card backdrops
-- Slide through images
-- Open images in full screen
-- Show text previews from note content
+- Preview note text
 - Wrap long titles
 - Scroll long properties sideways
-- Hide menus when scrolling on phone
-- Extensive customization options
+- Display note images as thumbnails, covers, posters, or backdrops
+- Flip through images
+- View images in full screen
+- Display note icons
+- Set card and text color
+- Hide menus when scrolling on a phone
 
 ### Extras
 
-- Position images on top, bottom, left or right of text
-- Position property names above, inline, or hide them
-- Display properties stacked or side-by-side
+- Place property names above, inline, or hide them
+- Display properties stacked or side by side
 - Navigate with keyboard
 - Configure default settings for new views
-- Select card text
 - Toggle checkbox properties
-- Apply [CSS snippets](https://obsidian.md/help/snippets#Writing+CSS+for+Obsidian) to individual views
-- “Open URL ↗” card button
-- “Open random file” and “Shuffle view” ribbon buttons
+- Open URLs from a card button
+- Select card text
+- **Open random file from base** and **Shuffle base** ribbon buttons
+- Apply CSS snippets to individual views
 
 And numerous other quality‑of‑life improvements over the default Bases Cards view.
 
 ### Integrations
 
-- Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator)
-- Show YouTube thumbnails
 - Show [Link Embed](https://community.obsidian.md/plugins/obsidian-link-embed) or [Auto Card Link](https://community.obsidian.md/plugins/auto-card-link) images
+- Reveal files, folders and tags in [Notebook Navigator](https://community.obsidian.md/plugins/notebook-navigator), and show its note icons and colors
+- Show note icons set in [Pretty Properties](https://community.obsidian.md/plugins/pretty-properties)
+- Display rich previews of notes clipped with [Web Clipper](https://obsidian.md/clipper)
+- Open web links from cards in [Web viewer](https://obsidian.md/help/plugins/web-viewer), next to the base
+- Show YouTube thumbnails
 
 ## Perfect for
 
-- Mood boards
+- Bookmarks
 - Media libraries
 - Image galleries
+- Mood boards
 - Everyday notes
-- [Web Clipper](https://obsidian.md/clipper)
-- [Web viewer](https://obsidian.md/help/plugins/web-viewer)
 
 ## Support
 
-- Have a question? [Start a discussion](https://github.com/churnish/dynamic-views/discussions).
-- Have a feature request or found a bug? [Open an issue](https://github.com/churnish/dynamic-views/issues).
-- [Contributors welcome](https://github.com/churnish/dynamic-views#contributing-ov-file).
+- [Help site](https://churnish.github.io/dynamic-views/)
+- [Discussions](https://github.com/churnish/dynamic-views/discussions)
+- [Request features or report bugs](https://github.com/churnish/dynamic-views/issues)
+- [Contribute](https://github.com/churnish/dynamic-views#contributing-ov-file)
 
-## Credits
+## Network use
 
-The theme in the screenshots is [Cupertino](https://community.obsidian.md/themes/cupertino).
+To show them on cards, Dynamic Views can load external images and YouTube thumbnails from your notes.
+
