@@ -1,8 +1,8 @@
 ---
 title: Drag handlers
-description: Drag handler factory system, platform quirks, hover suppression strategy, and dataset freshness pattern for stale closures.
+description: Drag handler factory system, platform quirks, hover suppression strategy, the WebKit card drag fade, and dataset freshness pattern for stale closures.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-12-02
 ---
 # Drag handlers
 
@@ -15,7 +15,7 @@ The plugin supports four drag types, all implemented as factory functions in [`d
 | Factory | Drag source | DataTransfer content | Notes |
 |---|---|---|---|
 | `createTagDragHandler` | Tag | `text/plain`: `#tag` | Nullifies `app.dragManager.draggable` so editor's dragover accepts via else-path |
-| `createCardDragHandler` | Card / title | Obsidian link drag | Delegates to `app.dragManager.dragLink` |
+| `createCardDragHandler` | Card / title | Obsidian link drag | Delegates to `app.dragManager.dragLink`. On WebKit, marks a dragged card for the [card drag fade](#webkit-card-drag-fade) |
 | `createExternalLinkDragHandler` | External link `<a>` | `text/plain`: URL, or `[caption](url)` when caption differs from URL | Uses `DRAG_MARKER` MIME for `text/uri-list` suppression |
 | `createUrlButtonDragHandlers` | URL button `<a>` | `text/plain`: URL | Returns `{ onDragStart, onDragEnd, onTouchStart }` + registers mousedown internally |
 
@@ -27,7 +27,7 @@ Native `<a href>` drag auto-populates `text/uri-list`, `text/html`, and `text/pl
 2. `setData(DRAG_MARKER, '')` marks the drag as plugin-initiated
 3. `setData('text/plain', url)` sets the drop text
 
-The `getData` patch returns `''` for `text/uri-list` when `DRAG_MARKER` is present, causing Obsidian to skip wrapping and let CodeMirror's native handler insert `text/plain` directly. The patch must be applied per-window (each Electron `BrowserWindow` has its own `DataTransfer.prototype`). See [`electron-popout-quirks.md`](../../../odkb/electron-popout-quirks.md).
+The `getData` patch returns `''` for `text/uri-list` when `DRAG_MARKER` is present, causing Obsidian to skip wrapping and let CodeMirror's native handler insert `text/plain` directly. The patch must be applied per-window (each Electron `BrowserWindow` has its own `DataTransfer.prototype`). See [`odkb/electron-popout-quirks.md`](https://github.com/churnish/odkb/blob/main/electron-popout-quirks.md).
 
 ### `effectAllowed`
 
@@ -45,11 +45,11 @@ The deferred `setTimeout(0)` also sets `pointer-events: none` on the icon itself
 
 ## WebKit touch handling
 
-WebKit native touch drags only partly follow the HTML5 DnD API. `dragend` never fires (see `ios-webkit-quirks.md`), so cleanup logic in `onDragEnd` (tooltip removal, pointer-events restore, body class removal) needs an alternative path — only drop-target events reach the receiving element.
+WebKit native touch drags only partly follow the HTML5 DnD API. Whether `dragend` reaches the URL button in Obsidian's WKWebView is unchecked (see [`dragend` on WebKit touch drags](#dragend-on-webkit-touch-drags)), so the cleanup in `onDragEnd` (tooltip removal, pointer-events restore, body class removal) also runs from a `drop` fallback.
 
 `dragstart` **does** fire for the URL button. Measured on iPadOS, the sequence is `touchstart` → `touchcancel` at ~165ms (the system drag taking the gesture over) → `dragstart` at ~321ms. What never fires for a drag gesture is `touchend`.
 
-**`onTouchStart` fallback**: Registers a document-level `drop` listener that runs the same `cleanup` function as `onDragEnd`. A `touchend` listener (also `{ once: true }`) removes the `drop` listener if the touch ends without initiating a drag — safe precisely because `touchend` is absent once a drag starts.
+**`onTouchStart` fallback**: Registers a document-level `drop` listener that runs the same `cleanup` function as `onDragEnd`. `cleanup` sets `cleanedUp`, so when both `drop` and `dragend` arrive the second call is a no-op. A `touchend` listener (also `{ once: true }`) removes the `drop` listener if the touch ends without initiating a drag — safe precisely because `touchend` is absent once a drag starts.
 
 **Long-press context menu (`Platform.isIosApp` only)**: `onDragStart` additionally calls `app.dragManager.onDragStart()`. WebKit dispatches no `contextmenu` for a touch long press; Obsidian's `DragManager.onDragEnd` synthesizes one when a *registered* drag ends without having moved more than 5px, so registering here is what makes the card menu reachable from the URL button (#430). Gated to WebKit: on desktop the registration would replace the native two-line link drag ghost that the handler's `DataTransfer` setup exists to produce.
 
@@ -57,7 +57,34 @@ WebKit native touch drags only partly follow the HTML5 DnD API. `dragend` never 
 
 **Click handler tooltip removal**: The `click` handler also removes `.tooltip` synchronously. This covers the iPad scenario where pressing the button opens Safari, and the tooltip persists when switching back to Obsidian.
 
+## WebKit card drag fade
+
+WebKit fades a drag source's text but not its backgrounds or pictures (see [WebKit drag source fade](#webkit-drag-source-fade)). A dragged card would otherwise show faded text beside full-strength image area backgrounds, so the plugin fades those backgrounds to match.
+
+- **Class on**: `createCardDragHandler` adds `dynamic-views-drag-source` (`DRAG_SOURCE_CLASS` in `drag.ts`) to the card on `dragstart`, only when `Platform.isIosApp` is true and the drag source is the card itself. The same handler on the title link, draggable when the view opens files on the title, adds nothing: WebKit fades only the link's text there.
+- **Class off**: a once-only `dragend` listener on the card removes it. This rests on `dragend` reaching the card in Obsidian's WKWebView, which is unchecked — see [`dragend` on WebKit touch drags](#dragend-on-webkit-touch-drags).
+- **Stylesheet**: `card/_cover-placeholders.scss` sets `--dynamic-views-image-background-alpha: 0.25` on `.dynamic-views .card.dynamic-views-drag-source`.
+- **What fades**: every `--dynamic-views-image-background-dimmed` definition reads that alpha (default `1`) — the resting ones in `_grid-masonry-shared.scss` and the hover ones in `_hover-and-touch.scss`. The cover, thumbnail, poster, backdrop and cover placeholder backgrounds all read the dimmed color, so they fade with the text.
+- **What does not**: the card's own background, its borders and its `<img>` pictures stay as WebKit paints them, at full strength.
+- **Android**: no class. Android's WebView shows no fade.
+
 ## Platform quirks
+
+### WebKit drag source fade
+
+**Observed**: 2026-11-29, iOS 27.2.
+
+- **Text only**: for the whole drag, WebKit paints the drag source's text at 0.25 alpha through a DraggedContent document marker. Backgrounds, borders and `<img>` pictures keep full strength. Measured in Mobile Safari in the iOS Simulator, on a standalone page.
+- **Invisible to CSS**: the source's computed `opacity`, `filter` and `color` are unchanged, and `:-webkit-drag` never matches. No selector can follow the fade, so the source needs a class set from JavaScript.
+- **Android**: Obsidian's Android WebView shows no fade.
+
+### `dragend` on WebKit touch drags
+
+**Observed**: 2026-12-02, iOS 27.2.
+
+- **Fires in Mobile Safari**: measured in Mobile Safari in the iOS Simulator, `dragend` fired on the drag source after a drop, and after a press that lifted the source and was then released without a drop.
+- **Unchecked in Obsidian**: not measured in Obsidian's WKWebView, nor on an `<a>` drag source such as the URL button. The URL button therefore keeps its `drop` fallback, while the card drag fade removes its class on `dragend` alone, with no fallback.
+- **No `touchend` either way**: a drag gesture ends its touch with `touchcancel`, never `touchend` (measured on iPadOS, see [WebKit touch handling](#webkit-touch-handling)), so the `drop` fallback's `touchend` disarm holds whether or not `dragend` fires.
 
 ### Chromium drag source resolution
 
