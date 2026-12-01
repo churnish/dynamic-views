@@ -43,7 +43,7 @@ And numerous other quality‑of‑life improvements over the default Bases Cards
 
 ## Perfect for
 
-- Web bookmarks
+- Clipped web pages
 - Media libraries
 - Image galleries
 - Mood boards
