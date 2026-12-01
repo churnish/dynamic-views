@@ -2,7 +2,7 @@
 title: View navigation
 description: Definitive reference for navigating Dynamic Views plugin views and elements across platforms — view identification, DOM hierarchy, correct selectors, full-screen elements, platform-specific probing patterns, probe preconditions (mount state, popout realms, which window makes a request, which leaves a click opened, the current build, preload probes, computed colors and shadows mid-transition, image fixtures, pending external pictures), probe recipes (phone emulation, base creation, vault read attribution, card drops, stripped cards, memory), and which interactions synthetic events cannot drive.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # View navigation
 
@@ -389,15 +389,15 @@ Multi-image preloading claims one card at a time — see [image-navigation.md](.
 
 ## Probe recipes
 
-**Observed**: Obsidian 1.14.2 (the `app.js` line numbers below are read against it), desktop on macOS.
+**Observed**: Obsidian 1.14.2, desktop on macOS.
 
 ### Phone emulation on desktop
 
 Exercises the plugin's own phone branches without a device.
 
 1. **Emulate mobile.** `app.emulateMobile(true)` reloads the app with `Platform.isMobile` and the `is-mobile` body class both set, so a `Platform.isMobile` gate and a body-class gate agree — they diverge only when a probe toggles the class by hand. See "Safe-area insets and mobile emulation" in `odkb/obsidian-ui-internals.md` for the other flags emulation sets.
-2. **Narrow the main page.** Override the main window's viewport to under 600px wide — a CDP device-metrics override at 390×844, without touch emulation. `Platform.isPhone` and `body.is-phone` follow the main window's `matchMedia` (`app.js` L227131–227140), so an override on a popout alone leaves `isPhone` false. A popout's body copies the main body's classes.
-3. **Open popouts afterwards.** They still open under emulation — `openPopout` checks `isDesktopApp`, which the desktop boot always sets — but the reload in step 1 restores none, so open the emulated popout after it.
+2. **Narrow the main page.** Override the main window's viewport to under 600px wide — a CDP device-metrics override at 390×844, without touch emulation. `Platform.isPhone` and `body.is-phone` follow the main window's width, so an override on a popout alone leaves `isPhone` false. A popout's body copies the main body's classes.
+3. **Open popouts afterwards.** They still open under emulation — `Platform.isDesktopApp` stays true — but the reload in step 1 restores none, so open the emulated popout after it.
 4. **Undo.** Clear the viewport override, then run `app.emulateMobile(false)`, which reloads and restores popouts from the saved layout. Leaf references taken before either reload are stale, so find a leftover popout again by the file it shows.
 
 - **Synthetic touches need real time between them.** `TouchEvent.timeStamp` is fixed when the event is constructed, and its init key is ignored, so build each `touchmove` after a real-time wait. A sequence built in one task has a `dt` of 0 and a velocity that stays 0, which reads as a broken flick.
@@ -428,7 +428,7 @@ A card drag carries its note as an `obsidian://` URL, which the plugin's own `ed
 
 A multi-image card whose frames prove broken down to one is stripped in place, not redrawn: `markSingle` (`shared-renderer.ts`) keeps the two-`img` scrub pair, removes `multi-image` and, on a cover, adds `multi-image-single`. A card drawn single from scratch has one `img` and no `multi-image-single`.
 
-- **Timing the change on a device**: a `MutationObserver` over `.dynamic-views` with `attributeOldValue` on `class`, plus a temporary `DOMTokenList.prototype.add`/`remove` wrapper that captures `new Error().stack`, timed a degrade to the same millisecond as the `scrub-hover` that began the swipe.
+- **Timing the change on a device**: a `MutationObserver` over `.dynamic-views` with `attributeOldValue` on `class`, plus a temporary `DOMTokenList.prototype.add`/`remove` wrapper that captures `new Error().stack`, timed a degrade to the same millisecond as the class that began the swipe (`swipe-active` now, `scrub-hover` when measured).
 - **Safari stacks**: plugin frames print as a bare `@` with no URL, so a captured stack identifies the path only through Obsidian's own `enhance.js` frames around them.
 
 ### Memory on desktop

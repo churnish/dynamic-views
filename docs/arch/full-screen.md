@@ -2,7 +2,7 @@
 title: Full screen
 description: Spacer + scroll anchoring (Android) and the lift layout (iOS) for hiding and showing bars during scroll, gradient swap mask-image management, direction detection, tap shields, and platform-specific branches.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 # Full screen
 
@@ -204,7 +204,7 @@ createFullScreenController(scrollEl, containerEl, plugin, register, isImageViewe
 4. **Lock height** (Android): Set inline `height` on `scrollEl` to decouple `clientHeight` from flex layout changes. iOS never locks the height: the lift rules size the scroller themselves.
 5. **Scroll-past-end**: Set the `--dynamic-views-scroll-past-end` CSS variable to half the pane height. On iOS it reads the native layout, ahead of `activateLift()`.
 6. **Pre-promote** (Android): Add `dynamic-views-navbar-animated` class on navbar (`will-change: transform, opacity`).
-7. **Attach listeners**: `scroll` (passive), `touchstart`/`touchend` (passive) on scrollEl, `touchend` (non-passive) on viewHeaderEl, `resize` on window, `drop` on viewHeaderEl (blocks Obsidian `handleDrop` from opening files when the header tap shield intercepts native drag events). Set up a `ResizeObserver` on the search row: Android calls `syncShowLayoutForSearch()` (coalesced via `searchSyncRafId` rAF), iOS calls `onSearchRowResizeLift()`.
+7. **Attach listeners**: `scroll` (passive), `touchstart`/`touchend` (passive) on scrollEl, `touchend` (non-passive) on viewHeaderEl, `resize` on window, `drop` on viewHeaderEl (blocks Obsidian's workspace drop handling from opening files when the header tap shield intercepts native drag events). Set up a `ResizeObserver` on the search row: Android calls `syncShowLayoutForSearch()` (coalesced via `searchSyncRafId` rAF), iOS calls `onSearchRowResizeLift()`.
 8. **Lift** (iOS): `mountLift()` — see [Lift layout (iOS)](#lift-layout-ios).
 
 ### Unmount
@@ -316,7 +316,7 @@ Idle (500ms):
 Synchronous:
   ├── clearLiftTimers()
   ├── Remove -hidden, -shielded, -instant (bars, cover, scroller and container slide back)
-  ├── Capacitor status bar show ({ animation: 'FADE' }, as native restoreNavigation passes)
+  ├── Capacitor status bar show ({ animation: 'FADE' }, as when Obsidian brings its own bars back)
   ├── clearNavbarInlines() — native's navbar transition animates the return
   ├── restoreMaskImage() (cached gradient)
   ├── isActiveHider = false
@@ -709,7 +709,7 @@ Three elements above the leaf (`body`, `.app-container`, `.workspace`) receive i
 - **Sustain gate**: 80ms on both directions.
 - **Hide gate**: no hide while `scrollTop < totalShift` or before the lift is active.
 - **Mask-image**: `restoreMaskImage()` synchronous in show. `clearMaskImageInline()` at show idle or unmount.
-- **Status bar**: `StatusBar.show()` takes `{ animation: 'FADE' }`, what native `restoreNavigation` passes.
+- **Status bar**: `StatusBar.show()` takes `{ animation: 'FADE' }`, so the status bar fades back as it does when Obsidian brings its own bars back.
 
 ### Android
 

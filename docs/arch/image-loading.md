@@ -2,7 +2,7 @@
 title: Image loading and caching pipeline
 description: Image URL resolution, two-tier dedup cache, YouTube thumbnails (the ladder's first rung, the missing-rung memo, the step-down past YouTube's stand-in, the per-rung time limit and the hidden-until-proven class), the reserve that refills a failed slot, broken URL tracking, the Icon property image's and property images' failure policy, aspect ratio caching, load handler wiring for both backends, pending external pictures (parked until proven, then the unpark pass), the downloads a view starts at open, and the release of a discarded card's downloads.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Image loading and caching pipeline
 
@@ -54,7 +54,7 @@ The module entry of an image result (`CachedImageResult`) carries the outcome pl
 
 | Structure      | Type                           | Purpose |
 | -------------- | ------------------------------ | ------- |
-| `images`       | `WeakMap<TFile, ImageOutcome>` | The file's resolved outcome: `images`, `reserveImages` (the pictures past the cap), `hasImage`, `color`, `icon`, `emoji` (any text, whole), `html` (an `html()` value's raw HTML) |
+| `images`       | `WeakMap<TFile, ImageOutcome>` | The file's resolved outcome: `images`, `reserveImages` (the pictures past the cap), `hasImage`, `color`, `icon`, `text` (any text, whole), `html` (an `html()` value's raw HTML) |
 | `textPreviews` | `WeakMap<TFile, string>`       | The file's resolved text preview |
 
 A hit means this view already resolved the file, so the load returns before computing a key. Two maps rather than one, so a file resolved for one kind of content still loads the kind it misses. A view drops both when its settings change, both entries of a file an in-place update changed, and its text previews when a rendered display setting changes.
@@ -118,8 +118,8 @@ The image property does not have to name a path. `getAllPropertyValues()` ([prop
 | 1 | CSS color | `isCssColor()` ([css-color.ts](../../src/core/css-color.ts)) | `color` | `CardData.imageColor` |
 | 2 | Lucide icon name | `resolveLucideIconName()` ([icon-name.ts](../../src/utils/icon-name.ts)) | `icon` | `CardData.imageIcon` |
 | 3 | Image reference | `toInlineImageReference()` ([image.ts](../../src/core/image.ts)) | — (path pipeline) | `CardData.imageUrl` |
-| 4 | Opens with an emoji or symbol | `resolveGlyphText()` ([emoji-value.ts](../../src/utils/emoji-value.ts)) | `emoji`, the whole text | `CardData.imageEmoji` |
-| 5 | Any other text, unless a link or URL (`isLinkOrUrl()`) | `resolveVisualValue()` | `emoji`, the whole text | `CardData.imageEmoji` |
+| 4 | Opens with an emoji or symbol | `resolveGlyphText()` ([emoji-value.ts](../../src/utils/emoji-value.ts)) | `text`, the whole text | `CardData.imageText` |
+| 5 | Any other text, unless a link or URL (`isLinkOrUrl()`) | `resolveVisualValue()` | `text`, the whole text | `CardData.imageText` |
 
 The tests run only for a plain value (type null). A value's function decides before them: `icon()` resolves only as an icon, `image()` and a link value only as an image reference, and `html()` to `html` (`CardData.imageHtml`), and only when its text is non-empty once its media is dropped (`analyzeHtmlValue()`, [html-value.ts](../../src/core/html-value.ts)). A media-only `html()` value is no outcome, so the card keeps its embeds.
 
@@ -281,7 +281,7 @@ A rendering update can land between a picture completing and its `load`, so the 
 - `markImageBroken(url)`: Called on any load error
 - `forgetBrokenUrls(urls)`: Called at the start of every card draw — a full render, an in-place replacement for an image change, or a virtual-scroll remount, in Grid and Masonry alike — for the card's set and its reserve (`CardData.reserveImageUrls`), so the draw tries each URL again, a reserve picture that failed refilling a slot included. Native Cards view retries only when recycling redraws a card, see [Native comparison](#native-comparison)
 - **Skip set within a draw**: scrub, Slide, preload and the image viewer read it. An `img` `error` cannot tell a broken picture from an unreachable host, so neither may outlive the card's next draw
-- Cleared on plugin load and unload via `initImageCaches()` / `cleanupImageCaches()` in [multi-image/preload.ts](../../src/core/multi-image/preload.ts) (see [image-navigation.md](image-navigation.md#external-image-status-probe) for the external image status probe's lifecycle)
+- Cleared on plugin load and unload via `resetBrokenImageUrls()`, beside the set in [image-loader.ts](../../src/core/image-loader.ts) (see [image-navigation.md](image-navigation.md#external-image-status-probe) for the external image status probe's lifecycle, reset beside it by `initStatusProbe()` / `cleanupStatusProbe()`)
 
 Accepted outcomes:
 
@@ -303,7 +303,7 @@ Four failure memories live outside this set:
 The title icon's `img` ([card-dom-structure.md](card-dom-structure.md)) runs outside this pipeline: no cache, no `brokenImageUrls` entry, no placeholder. It follows the same retry policy by construction.
 
 - **Resolved at each draw**: `CardData.iconImage` keeps the reference — a serialized URL or a vault link path, from `toInlineImageReference()` — and every render, remount and in-place update resolves it with `resolveInlineImageSrc()`. A file created after its note, renamed or modified (a new `?mtime` src) shows on the card's next draw, and a deleted one leaves no src and so no failed load. A card that stays mounted keeps what it drew.
-- **A failure redraws without it**: the img's `error` calls `dropFailedIconImage()`, which redraws the slot from a copy of the card with `iconImage` cleared, then reruns the passes an in-place content change needs — structural classes, the text preview clamp, the poster clip, scroll gradients — since the card's outer box may not change. No empty box or empty marker row remains, and the card shows no icon.
+- **A failure redraws without it**: the img's `error` calls `dropFailedIconImage()`, which redraws the slot at once from a copy of the card with `iconImage` cleared, then queues the card for the [unpark pass](#unpark-pass-rununparkpass), whose passes are the ones an in-place content change needs — structural classes, the text preview clamp, the poster clip, scroll gradients — since the card's outer box may not change. Batched into the next frame with every other failure and unpark, so a burst of failures (one unreachable icon URL a template shares across many notes) costs one set of layouts rather than two or three per card. No empty box or empty marker row remains, and the card shows no icon.
 - **Retried on the next draw**: `CardData` is not mutated, so the next draw tries the image again, as covers do.
 - **Ignored errors**: an `error` on an img that is no longer connected, or whose `src` was cleared (`isClearedImageSrc()`), changes nothing.
 
@@ -336,12 +336,12 @@ A row image that is not `complete` at render is 0 wide until it loads, so the mo
 
 ### Native comparison
 
-**Observed**: 2026-09-26, Obsidian 1.14.2 — `app.js:182190-182240` (`updateVirtualDisplay`), `:181727` (`w8`).
+**Observed**: 2026-09-26, Obsidian 1.14.2.
 
 Native Cards view retries a failed cover only as a side effect of recycling its card items:
 
-- **Items are recycled, not redrawn.** `updateVirtualDisplay` keeps the item of an entry that stays visible, and draws an entering entry into an item popped from its unused pool, oldest first, or into a new one. The pool is capped at max(10, 2 × cards per row).
-- **The same value never refetches.** `w8` writes the cover's `background-image` only when it differs from that item's last value. Measured in Obsidian's Chromium: re-setting a failed `background-image` to the same value fetches nothing, while switching through `none` or another URL first fetches it again.
+- **Items are recycled, not redrawn.** Native keeps the item of an entry that stays visible, and draws an entering entry into an item popped from its unused pool, oldest first, or into a new one. The pool is capped at max(10, 2 × cards per row).
+- **The same value never refetches.** An item writes the cover's `background-image` only when it differs from that item's last value. Measured in Obsidian's Chromium: re-setting a failed `background-image` to the same value fetches nothing, while switching through `none` or another URL first fetches it again.
 - **So native retries by chance.** A card that scrolls out and back into an item that last showed another card retries its picture. One that stays on screen, or lands back in its own item, keeps the failure. Retrying on every draw is the deterministic superset.
 
 ## Aspect ratio caching
@@ -536,11 +536,12 @@ Both proof paths run `unparkForProof()`: take the record, remove `image-pending`
 
 `queueUnparkedCard` adds the card to `unparkedCards` on `SharedCardRenderer` and requests the image-change frame (`requestImageChangeFrame()`, shared with the [batched follow-up](#batched-follow-up-queueimagechange)). `flushImageChanges()` runs the unpark pass first, ahead of the property-row pass, which skips the cards it covered, and of the subtitle pass.
 
+- **Also the Icon property image's failures**: `dropFailedIconImage()` queues its card here after redrawing the slot (see [Icon property images](#icon-property-images)).
 - **Batched**: a load-path proof runs per card in its own task, so a pass per card would force, with each card's reads, the layout the previous card's growth dirtied (measured: 6.5 ms per card vs 2.0 ms batched, for 60 Grid cards).
 - **Held while hidden**: `takeMeasurableCards()` moves a card reading `clientWidth` 0 to `unparkedCardsWhileHidden`, the third held set `refreshImageChangesWhileHidden()` returns and flushes. A card proven in a hidden tab measures zero geometry, so its clamp would count every paragraph as one line and its poster clip would measure nothing (measured: card `clientWidth` 0, paragraph `offsetHeight` 0).
 - **Dropped with the cards**: `cleanup()` empties both sets.
 
-All reads come before all writes, in the order `dropFailedIconImage()` documents:
+All reads come before all writes, with structure, clamp, clip and gradients in the order both views' `updateCardsInPlace` run them:
 
 | # | Step | Why |
 | --- | --- | --- |

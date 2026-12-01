@@ -2,7 +2,7 @@
 title: Scroll position
 description: Every site that writes or restores a card view's scroll position, which trigger runs which restore in Grid and Masonry, the precedence among restores in one render, and measured pitfalls of pixel restores.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Scroll position
 
@@ -43,9 +43,9 @@ The precedence lives only in the branch order of each view's `processDataUpdate(
 | **Delete made elsewhere** (`takeDeletionOnlyChange()`) | Both resets gated off; redraw anchor as for a note-driven change. | — |
 | **Back/forward navigation** (`setEphemeralState()`) | The next update's path consumes `scrollRestoreState` through `restoreEphemeralScroll()`. A first render also sizes its window from it. | Masonry's state carries a mount estimate profile (`buildMountEstimateProfile()`); Grid's never does. |
 | **Shuffle** (`shuffle()` → `pendingShuffleScroll`) | Full render with no anchor: the top for the first group or an ungrouped view, else `scrollToGroupIndex()` to the group that was at the pane top. | — |
-| **Group collapse** (`toggleGroupCollapse()`) | When the heading had scrolled past the pane top, `scrollTop` moves by the heading's distance above it, bringing the heading to the top. | — |
-| **Group expand** (`expandGroup()`) | No write. | — |
-| **Fold all / unfold all** | Full render (fold-all through `invalidateRender()`); the redraw anchor, dropped when its group is folded (`displayIndexOf()` returns -1), which leaves `restoreAfterRender()`. | — |
+| **Group collapse** (`toggleGroupCollapse()`) | Surgical, on an idle view: when the heading had scrolled past the pane top, `scrollTop` moves by the heading's distance above it, bringing the heading to the top. A collapse queued behind a pending full render, a batch or an expand's load writes nothing and does not bring a clipped heading to the top: the full render its update replays runs its own restore, or the pending render's tail does. | — |
+| **Group expand** (`expandGroup()`) | No write. One below a group the render budget cut short draws nothing, and the batches add its cards below the pane. An unfold queued behind a load is drawn by a full render, with that render's restore. | — |
+| **Fold all / unfold all** | Full render (both through `invalidateRender()`); the redraw anchor, dropped when its group is folded (`displayIndexOf()` returns -1), which leaves `restoreAfterRender()`. | — |
 | **Resize** | Each view's own restore, then the resize settle (`scheduleResizeSettle()`) on every width change. | Grid writes only on a column change (`updateColumns()`), parking the anchor one gap below the pane top. Masonry writes in its proportional fast path (`anchorRestoreScrollTop()`, or the gap for a focused anchor); its full-measure path writes nothing. |
 | **Tab switch in the same pane** | `ScrollPreservation` saves on switching away and restores on switching back (`active-leaf-change`). | — |
 | **Hidden pane revealed** (`replayHiddenRender()`) | With laid-out cards at the same width: the update chooses its own path, usually `skip`. Otherwise a forced full render with the redraw anchor when cards exist. | Grid replays only on a 0 → positive width (`lastNonZeroObservedWidth`); Masonry on any positive width while `pendingHiddenRender` holds (`lastLayoutWidth`). |
@@ -218,5 +218,5 @@ Card heights that change on screen move every card below them. Grid holds a pass
 
 ### Probing
 
-- **Dispatch a scroll event after setting `scrollTop`**: native table's `lastScroll` is a fraction refreshed only by `updateVirtualDisplay()`. A probe that sets `scrollTop` without dispatching a `scroll` event leaves it stale, and the next update restores the old fraction. Dispatch `new Event('scroll')` and wait before comparing.
+- **Dispatch a scroll event after setting `scrollTop`**: native table keeps its position as a fraction (`lastScroll` on the view) that only a `scroll` event refreshes. A probe that sets `scrollTop` without dispatching a `scroll` event leaves it stale, and the next update restores the old fraction. Dispatch `new Event('scroll')` and wait before comparing.
 - **Check visibility before a reveal probe**: a popout occluded by another window reports `document.visibilityState` `hidden` and gets no ResizeObserver delivery, so a reveal never replays there.

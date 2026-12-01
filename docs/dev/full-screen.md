@@ -2,7 +2,7 @@
 title: Full screen
 description: Research log for full screen mobile scrolling — native behavior spec, WebKit/Chromium compositor constraints, rejected approaches, and the spacer + overflow-anchor implementation.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 # Full screen
 
@@ -106,7 +106,7 @@ Native Obsidian does NOT reposition the header or add special classes for tap in
 
 **Hit-testing**: Chromium hit-tests `position: fixed` elements against their pre-transform **layout box**, not the post-transform visual rect. Layout box: `top: 0` + `margin-top: 46px` + `height: 44px` = **y=0 through y=90**. `elementFromPoint` confirms: y=0–90 returns `.view-header`, y=91+ returns `.cm-line` (scroll content).
 
-**Mechanism**: The header's `touchend` / `mousedown` listener fires `restoreNavigation()`. No repositioning, no min-height inflation, no z-index changes. The invisible header at its natural layout position IS the tap shield.
+**Mechanism**: A `touchend` / `mousedown` on the header restores the bars. No repositioning, no min-height inflation, no z-index changes. The invisible header at its natural layout position IS the tap shield.
 
 ### Restore triggers
 
@@ -123,11 +123,11 @@ A `mousedown` listener on `window` unconditionally calls the restore function (w
 
 ### Emergent velocity discrimination
 
-Native appears to "ignore" status bar taps during fast scroll and "respond" during slow scroll. This is emergent, not explicit — no velocity-aware code exists.
+Native appears to "ignore" status bar taps during fast scroll and "respond" during slow scroll. This is emergent, not explicit — native tracks no velocity.
 
-**Fast momentum**: `mousedown` → `restoreNavigation()` → `is-hidden-nav` removed (bars appear). But the next `onScroll` event fires within one frame (~16ms) with a positive delta above the 0.125 dead zone → `hideNavigation()` → `is-hidden-nav` re-added. The re-hide happens before the CSS transition renders a visible frame. The flash is invisible.
+**Fast momentum**: `mousedown` → restore → `is-hidden-nav` removed (bars appear). But the next scroll event fires within one frame (~16ms) with a positive delta above the 0.125 dead zone → hide → `is-hidden-nav` re-added. The re-hide happens before the CSS transition renders a visible frame. The flash is invisible.
 
-**Slow/dying momentum**: `mousedown` → `restoreNavigation()` → bars appear. The next scroll event has a delta below 0.125 lines (dead zone) → no action. Bars stay visible.
+**Slow/dying momentum**: `mousedown` → restore → bars appear. The next scroll event has a delta below 0.125 lines (dead zone) → no action. Bars stay visible.
 
 **Stationary**: `mousedown` → bars appear. No scroll events → bars stay.
 
@@ -135,7 +135,7 @@ The 0.125 line-unit dead zone IS the velocity discriminator. At default theme li
 
 ### Short-view strategy
 
-Native relies on CM6's `scrollPastEnd` extension adding ~50% viewport height as `padding-bottom` on `.cm-content`. Even a 1-line file has enough scroll range. No explicit short-view guard exists — if a view truly can't scroll, scroll events never fire and bars stay visible implicitly.
+Native relies on CM6's `scrollPastEnd` extension adding ~50% viewport height as `padding-bottom` on `.cm-content`. Even a 1-line file has enough scroll range. Native has no short-view guard — if a view truly can't scroll, scroll events never fire and bars stay visible implicitly.
 
 ### Undocumented APIs to track
 
@@ -166,9 +166,9 @@ Tap on the status bar zone while bars are hidden and content is scrolling:
 | **Bars during dying momentum** | Not revealed | Revealed (delta below dead zone) |
 | **Bars when stationary** | Revealed | Revealed |
 
-**Android**: Chromium's `GestureFlingCancel` kills momentum unconditionally on any touch contact. The `mousedown` → `restoreNavigation()` path fires but bars are not visually revealed because the fling is already dead and no subsequent scroll events trigger re-hide cycling.
+**Android**: Chromium's `GestureFlingCancel` kills momentum unconditionally on any touch contact. The `mousedown` restore fires but bars are not visually revealed because the fling is already dead and no subsequent scroll events trigger re-hide cycling.
 
-**iOS**: WebKit's UIScrollView preserves momentum through touch. The emergent velocity discrimination (§ [Emergent velocity discrimination](#emergent-velocity-discrimination)) determines the outcome — `restoreNavigation()` fires on `mousedown`, but the next scroll event re-hides if delta exceeds the 0.125-line dead zone. As momentum dies down and delta drops below the dead zone, bars stay visible.
+**iOS**: WebKit's UIScrollView preserves momentum through touch. The emergent velocity discrimination (§ [Emergent velocity discrimination](#emergent-velocity-discrimination)) determines the outcome — the restore fires on `mousedown`, but the next scroll event re-hides if delta exceeds the 0.125-line dead zone. As momentum dies down and delta drops below the dead zone, bars stay visible.
 
 ### Fling cancellation on Android (GestureFlingCancel)
 
@@ -1204,7 +1204,7 @@ Deferring scrollTop + height unlock + mask-image to nested rAF (frame 2) elimina
 
 ### File-open on long-press root cause
 
-On Android, long-press on `draggable="true"` element initiates native drag. When finger lifts, browser fires `drop` at same location. Obsidian's workspace `handleDrop` interprets this as a link drop and opens the file.
+On Android, long-press on `draggable="true"` element initiates native drag. When finger lifts, browser fires `drop` at same location. Obsidian's workspace drop handling treats this as a link drop and opens the file.
 
 The full-screen tap shield sets `pointer-events: auto` on `.view-header` (z-index 30, ~90px from top), making it a valid native drag/drop target. `e.target` inside the header passes the `headerEl.contains(e.target)` check. Fix: `e.preventDefault()` on `drop` events hitting the view-header when `barsHidden`. `canDropAnywhere` is confirmed `false` on Bases views. Vanilla Bases cards don't have this issue because vanilla doesn't have a full-screen tap shield expanding the header's interactive area.
 

@@ -2,7 +2,7 @@
 title: CSS variable wrapping
 description: Plugin-namespaced CSS variable wrappers, variable catalog, JS-set variables, resolution semantics, and default-class selector techniques.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # CSS variable wrapping
 
@@ -92,23 +92,28 @@ The compact breakpoint, the date/time/datetime formats and the list separator ar
 
 ### `color-scale-probe.ts` (body-level, both themes)
 
-`publishColorScales()` reads values off a hidden `theme-light` and a hidden `theme-dark` probe element and writes them inline on every open document's `body` — at load, on `css-change` (a theme switch) and on the vault's `config-changed` event with `accentColor` (an accent change fires no `css-change`). It exists because only one theme's palette is live on `body` at a time, while an over-image card needs the other theme's values.
+`publishColorScales()` reads values off a hidden `theme-light` and a hidden `theme-dark` probe element and writes them inline on the main window's `body` — at load, on `css-change` (a theme switch) and on the vault's `config-changed` event with `accentColor` (an accent change fires no `css-change`). It exists because only one theme's palette is live on `body` at a time, while an over-image card needs the other theme's values.
+
+- **Popouts through Obsidian's body mirror**: Obsidian copies every `--` inline property of the main body onto each popout's body a microtask later, adding, changing and removing as the main body does (Obsidian 1.15.1), so a popout, one opened later included, gets the values without a probe of its own. A popout probed directly at `css-change` would read the previous theme anyway: its stylesheets arrive through the same mirror.
+- **One forced style recalculation per call**: both probes are inserted and read before anything is written, so a write cannot dirty `body` between the two reads.
 
 | Variable | Probe read | Consumers |
 |---|---|---|
-| `--dynamic-views-scale-{light,dark}-{10,30}` | `--color-base-10`, `--color-base-30` | Over-image text colors (`overlay-text-colors()` in `_backdrop.scss`, the poster fade block in `_poster.scss`) |
-| `--dynamic-views-scale-dark-{50,70}` | `--color-base-50`, `-70`, dark probe only | The title icon's Muted and Faint on dark-veil cards (`_property-colors.scss`); its Normal reads `--dynamic-views-scale-light-10`, the title's Normal there |
-| `--dynamic-views-dark-color-{red,orange,yellow,green,cyan,blue,purple,pink}` | `--color-{hue}`, dark probe only | The card preset palette's dark-veil re-point (see [Card preset palette](#card-preset-palette-and-the-dark-veil-re-point)) |
-| `--dynamic-views-dark-text-accent` | `--text-accent`, dark probe only | Same |
+| `--dynamic-views-scale-{light,dark}-{10,30}` | `--color-base-10`, `--color-base-30` | Over-image text colors (`overlay-text-colors()` in `_backdrop.scss`, which the backdrop arms and the poster Fade and Overlay arms include), read through `scale-rung()` in `_color-presets.scss` |
+| `--dynamic-views-scale-{light,dark}-{50,70}` | `--color-base-50`, `-70` | The title icon's Muted and Faint on a veil of that theme in the other mode, dark-veil cards in light mode and light-veil cards in dark mode (`_property-colors.scss`); its Normal reads base-10 of the opposite scale, the title's Normal there |
+| `--dynamic-views-{light,dark}-color-{red,orange,yellow,green,cyan,blue,purple,pink}` | `--color-{hue}` | The card preset palette's veil re-points (see [Card preset palette](#card-preset-palette-and-the-veil-re-points)) |
+| `--dynamic-views-dark-text-accent` | `--text-accent`, dark probe | Same |
+| `--dynamic-views-light-text-accent` | `--color-accent`, light probe | Same. Not `--text-accent`: Obsidian declares light mode's `--text-accent: var(--color-accent)` on `body`, where it substitutes against the live theme, and only `.theme-dark` re-declares it, so in dark mode a `theme-light` probe inherits the dark value (`app.css` 1.15.1) |
 
-- **Six rungs and nine palette values**: fifteen properties per document. A scale with any empty rung keeps all its previous rungs, and an empty palette read keeps that value, so the SCSS fallbacks render only before the first successful read.
-- **The theme's text tokens cannot be probed**: `--text-normal` and its siblings are declared on `body` and substitute there, so a `theme-dark` probe reads the light value. The icon's Muted and Faint therefore come from the base scale (`--text-muted` = base-70, `--text-faint` = base-50, measured in Obsidian 1.15.1).
-- **Removed on unload**: `clearColorScales()` removes all fifteen.
+- **Eight rungs and eighteen palette values**: twenty-six properties on the main body. Their stock fallbacks live in `$stock-scale` and `$stock-palette` (`_color-presets.scss`), read through `scale-rung()` and `palette-color()`. A scale with any empty rung keeps all its previous rungs, and an empty palette read keeps that value, so the SCSS fallbacks render only before the first successful read.
+- **The theme's text tokens cannot be probed**: `--text-normal` and its siblings are declared on `body` and substitute there, so a probe of the other theme reads the live value. The icon's Muted and Faint therefore come from the base scale (`--text-muted` = base-70, `--text-faint` = base-50, measured in Obsidian 1.15.1).
+- **Removed on unload**: `clearColorScales()` removes all twenty-six from the main body, and the mirror removes the popouts' copies.
 
 ### Other JS-set variables (element-scoped)
 
 A few variables are set on individual elements rather than the container:
 
+- `--dynamic-views-embed-chrome` — set on the `.bases-embed` wrapper of an embedded view by `measureEmbedChrome()` (`shared-renderer.ts`): the height of the toolbar, search row and error row above the scroller, which the drop tint's `top` reads (`_grid-masonry-shared.scss`). Measured on each `dragenter` the view's `.bases-view` receives, through a capture listener (`bindEmbedChromeMeasure()` in `card-view-shared.ts`) that runs before the bubbling one Obsidian's drag manager adds `is-being-dragged-over` from, so the two rect reads never force the restyle and relayout that class sets off. Not measured per render, where the reads come after Bases has refreshed the embed and can force a layout of the hosting note on every update. Removed by `clearViewContainerStyles()`.
 - `--hover-scale-x`, `--hover-scale-y` — set per-card in `grid-view.ts` and `masonry-view.ts` for hover enlarge transforms. Written only where the enlarge rule can read them — skipped when the body carries `is-mobile` and for a base in a note (embedded or code block), both of which the rule is scoped out of (`cardReadsHoverScale` in `src/core/hover-and-touch.ts`).
 
 These are exempt from the wrapping convention because they are scoped to individual DOM elements, not inherited from `body`.
@@ -176,37 +181,39 @@ A preset resolver declared on `body` computes its value on `body`, so it capture
 
 On a poster card the resting text is `#fafafa` (set at the card) but this hover color stays at the theme's near-black — the symptom is text that reads correctly until it is hovered, then jumps to the wrong end of the contrast range.
 
-**Rule**: a variable whose value references a `--dynamic-views-text-*` wrapper, and which is consumed inside cards, must be declared at or below `.card` — not on `body` and not on `.dynamic-views`. The semantic and custom arms of `hover-color-vars` (`_property-colors.scss`) are scoped to `.dynamic-views… .card` for this reason.
+**Rule**: a variable whose value references a `--dynamic-views-text-*` wrapper, and which is consumed inside cards, must be declared at or below `.card` — not on `body` and not on `.dynamic-views` — unless every card that re-points the wrappers declares that variable itself.
 
-Named-color presets are exempt from this rule for hover: they resolve to literal palette colors, so their `hover-color-vars` mix stays at the container. Their resting value is declared at both levels — the gate-level `--dynamic-views-{stem}-value` the container hover mix reads, and a card-level one from the card preset palette (see [Card preset palette](#card-preset-palette-and-the-dark-veil-re-point)), which the application rules inherit. The same split already exists for the semantic arms — `color-setting` applies them as a `color` declaration on the target element, which is why resting colors were never affected. It is also why moving the preset classes from `body` to the container changed nothing here: the container is above `.card` just as `body` was.
+- **The one exception, `hover-color-vars`** (`_property-colors.scss`): its semantic and Custom arms are declared on the container, as the example above is. Every card that re-points the text tokens is a poster or backdrop over an image, and those cards declare both hover variables themselves, as the tinted dim in `_poster.scss`, at (0,4,0) over the value the container hands down by inheritance. A card-level re-point of the text tokens added anywhere else must come with the same cover, or its hover jumps to the theme's near-black (#400).
+- **Named-color presets** need no exception: they resolve to literal palette colors, so their `hover-color-vars` mix stays at the container. Their resting value is declared at the card (see [Card preset palette](#card-preset-palette-and-the-veil-re-points)), which the application rules inherit; the gate-level `--dynamic-views-{stem}-value` the container hover mix reads exists only for the two settings with a hover mix, Subtitle and Property value (`$container-hues`).
+- **Resting semantic colors** were never affected: `color-setting` applies them as a `color` declaration on the target element.
 
-### Card preset palette and the dark-veil re-point
+### Card preset palette and the veil re-points
 
-A dark veil — a poster in Fade or Overlay with Tint Dark, or a backdrop with Tint Dark — needs dark-theme preset colors when the app is in light mode, and a gate-level `--dynamic-views-{stem}-value: var(--dynamic-views-color-red)` substitutes at the container against the light palette, beyond any card's reach. So the six text color settings (Title, Icon, Subtitle, Text preview, Property name, Property value) read their accent and hue presets from a palette declared on the card ([_property-colors.scss](../../styles/_property-colors.scss)):
+A dark veil — a poster in Fade or Overlay with Tint Dark, or a backdrop with Tint Dark — needs dark-theme preset colors when the app is in light mode, and a light veil — the same formats with Tint Light — needs light-theme preset colors when the app is in dark mode. A gate-level `--dynamic-views-{stem}-value: var(--dynamic-views-color-red)` substitutes at the container against the live palette, beyond any card's reach. So the six text color settings (Title, Icon, Subtitle, Text preview, Property name, Property value) resolve their accent and hue presets at the card, from a palette only those veil cards declare, falling back to the live palette ([_property-colors.scss](../../styles/_property-colors.scss)):
 
 ```scss
-.dynamic-views .card {
-  --dynamic-views-preset-accent: var(--dynamic-views-text-accent);
-  --dynamic-views-preset-red: var(--dynamic-views-color-red);
-  // … one per hue
-}
 .dynamic-views.dynamic-views-title-color-red .card {
-  --dynamic-views-title-color-value: var(--dynamic-views-preset-red);
+  --dynamic-views-title-color-value: var(
+    --dynamic-views-preset-red,
+    var(--dynamic-views-color-red)
+  );
 }
 ```
 
-- **The re-point**: under `body.theme-light`, the three `$dark-veil-cards` selectors ([_color-presets.scss](../../styles/_color-presets.scss)) re-declare every `--dynamic-views-preset-*` as `var(--dynamic-views-dark-color-{hue}, <stock dark>)` and `var(--dynamic-views-dark-text-accent, <stock dark>)`, the probe's values (see [color-scale-probe.ts](#color-scale-probets-body-level-both-themes)). The same block re-declares `--dynamic-views-icon-normal` from the light scale's base-10 (the title's Normal over a dark veil, so a Normal icon is as bright as a Normal title) and `-muted` and `-faint` from the dark scale's base-70 and base-50, keeping three distinct steps.
-- **Light mode only**: under `body.theme-dark` the live palette is already dark, and `tint-adapt` is dark only there.
-- **Override point on dark-veil cards**: a per-view `--dynamic-views-color-*` override (a `cssClasses` helper class) still reaches every other card, but not preset text on a dark-veil card in light mode. Override `--dynamic-views-dark-color-*` / `--dynamic-views-dark-text-accent` there instead, or `--dynamic-views-preset-*` on the card itself in a rule that outranks the re-point.
-- **Unchanged**: Custom and Property values resolve against the app's live theme, so a `var(--color-red)` value shows the light red. Background, Border and Shadow color presets keep the live palette.
+Every other card declares no `--dynamic-views-preset-*`, so the fallback resolves the live palette at the card, and no card pays for nine palette declarations it never reads.
+
+- **The re-points**: one `veil-palette()` mixin, included twice. Under `body.theme-light`, the three `$dark-veil-cards` selectors ([_color-presets.scss](../../styles/_color-presets.scss)) re-declare every `--dynamic-views-preset-*` as `var(--dynamic-views-dark-color-{hue}, <stock dark>)` and `var(--dynamic-views-dark-text-accent, <stock dark>)`; under `body.theme-dark`, the three `$light-veil-cards` selectors re-declare them from `--dynamic-views-light-*` with the stock light values. Both are the probe's values (see [color-scale-probe.ts](#color-scale-probets-body-level-both-themes)), read through `palette-color()`. The same blocks re-declare the title icon's ladder: `--dynamic-views-title-icon-normal` from base-10 of the scale opposite the veil (the title's Normal over that veil, so a Normal icon contrasts as strongly as a Normal title), and `-muted` and `-faint` from the veil theme's own base-70 and base-50, keeping three distinct steps. Each selector list is the one the tint-dark or tint-light text re-point arms in `_poster.scss` and `_backdrop.scss` interpolate, so the two cannot drift apart.
+- **Only where veil and mode differ**: a dark veil under `body.theme-dark` or a light veil under `body.theme-light` already resolves the live palette to its own theme's values, and `tint-adapt` always matches the mode.
+- **Override point on veil cards**: a per-view `--dynamic-views-color-*` override (a `cssClasses` helper class) still reaches every other card, but not preset text on a re-pointed veil card. Override `--dynamic-views-{dark,light}-color-*` / `--dynamic-views-{dark,light}-text-accent` there instead, or `--dynamic-views-preset-*` in a rule that outranks the re-point. Declared on an ancestor, `--dynamic-views-preset-*` reaches every card of it, veil or not, since only the re-points declare it on a card.
+- **Unchanged**: Custom and Property values resolve against the app's live theme, so a `var(--color-red)` value shows the live theme's red. Background, Border and Shadow color presets keep the live palette.
 
 Tag colors show the correct shape from the other direction: `--tag-text-color` is declared on the property-row `.tag` itself, and every tag color, hover included, derives from it at the element. Subtitle tags render as plain list text instead and take the subtitle's own colors.
 
 ### Override sites
 
-Six sites currently redefine both bare and wrapped variables:
+Seven sites currently redefine both bare and wrapped variables, all but the last through `overlay-text-colors()` in [_backdrop.scss](../../styles/card/_backdrop.scss):
 
-- [_poster.scss](../../styles/card/_poster.scss) — fade mode (light text), overlay light-theme (dark text), overlay dark-theme (light text)
+- [_poster.scss](../../styles/card/_poster.scss) — fade dark tint (light text), fade light tint (dark text), overlay light tint (dark text), overlay dark tint (light text)
 - [_backdrop.scss](../../styles/card/_backdrop.scss) — dark overlay (light text), light overlay (dark text)
 - [_grid-masonry-shared.scss](../../styles/_grid-masonry-shared.scss) — `--bases-view-padding` on plugin view types (Obsidian sets this on `.workspace-leaf-content`, not `body`, so the `body`-level wrapper resolves to the fallback; the redefinition on `.bases-view[data-view-type]` provides the correct inherited value)
 

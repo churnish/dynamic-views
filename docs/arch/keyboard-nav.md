@@ -2,7 +2,7 @@
 title: Keyboard navigation
 description: Spatial arrow-key navigation across card views — activation modes, the reveal, the roving tab stop, the Mod+Arrow open, per-container focus state, virtual rect navigation, the delete and redraw focus restores, and popout rebinding.
 author: 🤖 Generated with Claude Code
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Keyboard navigation
 
@@ -61,7 +61,7 @@ Defined in `src/types.ts`. Held as `cardNavMemory`, an instance field on `CardVi
 | Field | Type | Purpose |
 |---|---|---|
 | `lastFocusedPath` | `string \| null` | Path of the note a card last took focus on, null before any has. Updated through the card hooks' `onFocusChange`, which each card's own focus listener calls. Read by `placeTabStopInPane()` (see [Roving tabindex](#roving-tabindex)). |
-| `hoveredCard` | `HTMLElement \| null` | Currently hovered card element. Set by `onHoverStart`/`onHoverEnd` callbacks in `renderCard`. Read by `setupHoverKeyboardNavigation` via `getHoveredCard()` getter. Cleared by `bindKeyboardNavContainer()` on every full render, whose aborted card listeners fire no `pointerleave`, and by `forgetHovered()` when its card unmounts or an in-place update replaces it. |
+| `hoveredCard` | `HTMLElement \| null` | Currently hovered card element. Set by the `onHoverStart`/`onHoverEnd` callbacks `renderCard` hands the card's hover intent (`setupCardHoverIntent`), whose end also runs when the image viewer closes with the cursor off the card. Read by `setupHoverKeyboardNavigation` via `getHoveredCard()` getter. Cleared by `bindKeyboardNavContainer()` on every full render, whose aborted card listeners fire no `pointerleave`, and by `forgetHovered()` when its card unmounts or an in-place update replaces it. |
 
 ## Roving tabindex
 
@@ -138,7 +138,7 @@ That tolerance is derived, not tuned: the smallest positive reach among all cand
 
 Once the ring has scrolled wholly out of the pane, as after a wheel or trackpad scroll, the pointer marks where the user is. An arrow press then focuses the card holding hover intent instead of navigating from the unseen card, which scrolled the pane back to it: measured, from `scrollTop` 3000 back to 266.
 
-- **Hover intent, not entry**: `getHoveredCard()` returns a card only after a pointer move inside it (`setupHoverIntent`), so cards scrolling under a still pointer, as during held-key navigation, never take over.
+- **Hover intent, not entry**: `getHoveredCard()` returns a card only after a pointer move inside it (the card's hover intent, `setupCardHoverIntent`), so cards scrolling under a still pointer, as during held-key navigation, never take over.
 - **Wholly outside only**: `isOutsideScrollPort()` requires no overlap with the scroll pane. A ring still partly in view keeps navigating.
 - **The press only moves the ring**: like any hover-to-start press, it focuses the hovered card and navigates nowhere. The next press navigates from that card.
 
@@ -157,7 +157,7 @@ Mod held while arrowing opens the note focus lands on, as the file explorer's Mo
 - **A newer open**: `navigateOpenGeneration` counts opens, and each completion checks it, so a held Mod+Arrow's earlier opens stand down.
 - **Focus left the card**: The card must still hold DOM focus (`activeElement`), which a plain arrow press moving the ring, an Escape blurring the card and a click into an editor all take away. An inactive open never moves focus itself (measured: no focusin left the card during one), so a card still holding focus means nothing else took it.
 
-`resolveNavigateOpenPlan()` looks for another tab group in the base's own window: a leaf counts only when it shares both `getRoot()` and `getContainer()` with the base, since every popout's root is the one shared floating split and the main window's sidebars share its container. With no other tab group to take the open (it returns `sourceGroup`), `openFileAtTarget()` creates the tab itself, so it reads the vault's `focusNewTab` ("Always focus new tabs") as native `createLeafInTabGroup()` does: on, it reveals the tab, which takes focus and ends navigation; off, it hands activity back to the base before the open (`createLeafInParent()` activates its leaf regardless), without `focus`, so the card keeps DOM focus and each press adds one background tab.
+`resolveNavigateOpenPlan()` looks for another tab group in the base's own window: a leaf counts only when it shares both `getRoot()` and `getContainer()` with the base, since every popout's root is the one shared floating split and the main window's sidebars share its container. With no other tab group to take the open (it returns `sourceGroup`), `openFileAtTarget()` creates the tab itself, so it reads the vault's `focusNewTab` ("Always focus new tabs") as native new tabs do: on, it reveals the tab, which takes focus and ends navigation; off, it hands activity back to the base before the open (`createLeafInParent()` activates its leaf regardless), without `focus`, so the card keeps DOM focus and each press adds one background tab.
 
 ## Delete restore
 
