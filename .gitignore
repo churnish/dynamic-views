@@ -11,6 +11,7 @@ plans/
 profiling/
 temp/
 media/
+help/reference/
 
 *.map
 *.zip
